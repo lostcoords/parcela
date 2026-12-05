@@ -1060,6 +1060,10 @@ mod tests {
     /// one tag where `scan` says, and only on a whole HTML page.
     #[test]
     fn a_response_only_ever_gains_the_tag() {
+        // One listener for every round: a fresh one each round left its port in TIME_WAIT, and
+        // 20,000 stress rounds ran macOS out of ephemeral ports.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
         crate::fuzz::rounds(300, |rng| {
             let status = *rng.pick(&[200u16, 204, 206, 301, 304, 404, 500]);
             let mut head = format!("HTTP/1.1 {status} X\r\n");
@@ -1108,10 +1112,9 @@ mod tests {
                 .map(|_| rng.below(response.len() + 1))
                 .collect();
 
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let address = listener.local_addr().unwrap();
+            let upstream = TcpStream::connect(address).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
             let app = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
                 let mut from = 0;
                 let mut cuts = splits;
                 cuts.sort_unstable();
@@ -1125,7 +1128,7 @@ mod tests {
             });
             let mut output = Vec::new();
             respond(
-                BufReader::new(Upstream::new(TcpStream::connect(address).unwrap(), None).unwrap()),
+                BufReader::new(Upstream::new(upstream, None).unwrap()),
                 &mut output,
             )
             .unwrap();
