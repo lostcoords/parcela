@@ -8,8 +8,20 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import time
 
 from live.common import BINARY, SERVICE, Live, wait_for
+
+def route_evidence(live, ready, after):
+    """Leases, Caddy's loaded routes and status for one session, when its URL did not answer."""
+    token = ready['recorded_session']['token']
+    leases = sorted(path.name for path in (live.state / 'proxy/leases').glob(f'*/{token}/*'))
+    loaded = json.loads((live.state / 'proxy/loaded.json').read_text())
+    routes = loaded['apps']['http']['servers']['https']['routes']
+    ids = [route['@id'] for route in routes if token in route.get('@id', '')]
+    live_now = {key: after['live'].get(key) for key in ('state', 'route_published', 'router_owned', 'http_ready')}
+    return f'now {time.time():.3f}, leases {leases}, loaded routes {ids}, status before {ready["live"]["state"]}, after {live_now}'
+
 
 MANIFEST = f'''version: 1
 project: sets
@@ -156,8 +168,13 @@ def run(caddy, **_):
         wait_for(lambda: request('sets.localhost', 503), [proxy])
         request('api-sets.localhost', 503)
         unhealthy.unlink()
-        wait_for(lambda: status(primary)['state'] == 'ready', [proxy])
-        assert request('sets.localhost')['pid'] == frontend_pid
+        ready = wait_for(lambda: (observed := status(primary))['state'] == 'ready' and observed, [proxy])
+        try:
+            answer = request('sets.localhost')
+        except ValueError as error:
+            # Seen only on Linux CI: a 503 right after ready. Say what Parcela saw then.
+            raise AssertionError(f'{error}\n{route_evidence(live, ready, status(primary))}') from error
+        assert answer['pid'] == frontend_pid
         cases.append('changed-secondary-listener-withdraws-and-reestablishes-group')
         before_pid = request('api-sets.localhost')['pid']
         owner = status(primary)['live']['owner_pid']
