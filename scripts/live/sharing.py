@@ -60,6 +60,9 @@ def lan_fetch(live, ip, host, headers='', path='/', method='GET'):
             if path == '/ws':
                 break
     head, _, body = data.partition(b'\r\n\r\n')
+    if not head:
+        # The listener closed without answering, as while Caddy reloads: wait_for retries it.
+        raise ConnectionError(f'{host}{path}: closed without a response')
     return int(head.split(b' ', 2)[1]), head.decode(), body
 
 
