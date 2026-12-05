@@ -55,7 +55,7 @@ impl Environment {
     fn from_row(row: &Value) -> Self {
         let string = |field: &Value| field.as_str().unwrap_or_default().to_owned();
         Self {
-            id: row["workspace"]["id"].as_str().map(str::to_owned),
+            id: environment::handle(row).map(str::to_owned),
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
             state: string(&row["state"]),

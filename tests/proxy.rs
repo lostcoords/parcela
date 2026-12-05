@@ -601,9 +601,42 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
         "version: 1\nproject: notes\nservices: {web: {command: python3 mailer.py $PORT, http: {healthcheck: /}}}\n",
     )
     .unwrap();
+    // A worktree nobody has started yet, which the page may start.
+    let trial = checkout.with_file_name("trial");
+    for args in [
+        &["init", "--quiet", "--initial-branch", "main"][..],
+        &["add", "."],
+        &[
+            "-c",
+            "user.name=Parcela Tests",
+            "-c",
+            "user.email=tests@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            trial.to_str().unwrap(),
+        ],
+    ] {
+        let git = Command::new("git")
+            .arg("-C")
+            .arg(&checkout)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(git.status.success(), "git {args:?}: {}", stderr(&git));
+    }
     let environments = Environments {
         state: &proxy.state,
-        paths: vec![checkout.clone()],
+        paths: vec![checkout.clone(), trial.clone()],
     };
     // Sharing through the environment, so the proxy this run starts is spawned with it too.
     let up = Command::new(env!("CARGO_BIN_EXE_parcela"))
@@ -749,10 +782,17 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
         "the dashboard name never answers for an environment: {spoofed}"
     );
 
+    let own = |listed: &Value| {
+        listed["environments"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["key"] == environment.as_str()))
+            .cloned()
+            .unwrap_or_default()
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let listed = loop {
         let listed: Value = serde_json::from_str(&body(get("/_parcela/environments"))).unwrap();
-        if listed["environments"][0]["url"].is_string() {
+        if own(&listed)["url"].is_string() {
             break listed;
         }
         assert!(
@@ -761,7 +801,7 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
         );
         std::thread::sleep(std::time::Duration::from_millis(200));
     };
-    let this = &listed["environments"][0];
+    let this = own(&listed);
     assert_eq!(this["current"], true);
     assert_eq!(this["key"], environment.as_str());
     assert_eq!(this["url"], app.as_str());
@@ -803,6 +843,57 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
         unregistered.starts_with("HTTP/2 404"),
         "pages never start a checkout by path: {unregistered}"
     );
+    // The page lists its project's other worktree and starts it, which registers it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let listed: Value = serde_json::from_str(&body(get("/_parcela/environments"))).unwrap();
+        let found = listed["environments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["key"] == "trial-notes.localhost"
+                    && row["state"] == "not started"
+                    && row["manageable"] == true
+            });
+        if found {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the page never listed the worktree: {listed}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let sibling = |action: &str| {
+        local(
+            "POST",
+            &format!("{app}/_parcela/environments/trial-notes.localhost/{action}"),
+            &["X-Parcela-Action: 1", &origin],
+        )
+    };
+    let refused = sibling("stop");
+    assert!(refused.starts_with("HTTP/2 409"), "{refused}");
+    let accepted = sibling("start");
+    assert!(accepted.starts_with("HTTP/2 202"), "{accepted}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        // Until `up` registers it, status says the checkout has not been started.
+        let status = cli(
+            &proxy.state,
+            &["--path", trial.to_str().unwrap(), "status", "--current"],
+        );
+        let status: Value = serde_json::from_slice(&status.stdout).unwrap_or_default();
+        if status["state"] == "ready" {
+            assert_eq!(status["workspace"]["label"], "trial");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "start from the page never brought the worktree up: {status}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
     let accepted = act("restart", &["X-Parcela-Action: 1", &origin]);
     assert!(accepted.starts_with("HTTP/2 202"), "{accepted}");
     // The page is down while its own environment restarts, so wait on the action through it but
@@ -811,7 +902,7 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
     loop {
         let response = get("/_parcela/environments");
         let listed: Value = serde_json::from_str(&body(response.clone())).unwrap_or_default();
-        let action = &listed["environments"][0]["action"];
+        let action = &own(&listed)["action"];
         if action["name"] == "restart" && action["state"] == "done" {
             break;
         }

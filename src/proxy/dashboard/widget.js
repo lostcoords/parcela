@@ -3,6 +3,7 @@
   if (document.getElementById('parcela-switcher')) return;
   if (!document.currentScript) return;
   const page = document.currentScript.hasAttribute('data-page');
+  const go = document.currentScript.hasAttribute('data-go');
   // A shared name is read-only and serves no logs or opened files; the server enforces it.
   const shared = !location.hostname.endsWith('.localhost');
   // A LAN name shows only this environment's state and where to get the root certificate. Its
@@ -18,6 +19,26 @@
   const TAB = 'parcela:tab';
   const LARGE = 'parcela:large';
   const POSITION = 'parcela:position';
+  const OPEN = 'parcela:open';
+
+  // `/_parcela/go#STATE`: another worktree of this project hands over the menu as it was, and this
+  // page becomes the same path on this host. Storage is per origin, so the state rides the hash.
+  if (go) {
+    try {
+      const { to, tab, large, position } = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+      const target = new URL(to, location.origin);
+      if (target.origin === location.origin) {
+        if (tab) localStorage.setItem(TAB, tab);
+        if (large) localStorage.setItem(LARGE, large);
+        if (position) localStorage.setItem(POSITION, position);
+        sessionStorage.setItem(OPEN, 'true');
+        location.replace(target.href);
+        return;
+      }
+    } catch {}
+    location.replace(own('/'));
+    return;
+  }
 
   const EDGES = ['top', 'right', 'bottom', 'left'];
   const MARGIN = 8;
@@ -79,6 +100,7 @@
     h3{margin:6px 10px 4px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
     .environment{padding:6px 4px 6px 10px}
     .environment.current{background:var(--raised)}
+    .environment.switch{cursor:pointer}.environment.switch:hover{background:var(--hover)}
     .dot{flex:none;width:8px;height:8px;border-radius:50%;background:#5c5e64}
     .dot.ready{background:var(--ready)}.dot.busy{background:var(--busy)}.dot.failed{background:var(--failed)}
     .who{flex:1;min-width:0}
@@ -390,6 +412,10 @@
       select(tab in views ? tab : current);
       return;
     }
+    if (sessionStorage.getItem(OPEN)) {
+      sessionStorage.removeItem(OPEN);
+      badge.click();
+    }
     // Turbo and similar libraries swap in a new <body> without running head scripts again.
     new MutationObserver(() => {
       if (!host.isConnected && document.body) document.body.append(host);
@@ -495,6 +521,17 @@
       }
       refresh();
     };
+    // The same path on another worktree, in this tab, with the menu as it is now.
+    const switchTo = environment => {
+      const target = new URL('/_parcela/go', environment.url);
+      target.hash = encodeURIComponent(JSON.stringify({
+        to: location.pathname + location.search + location.hash,
+        tab: localStorage.getItem(TAB),
+        large: localStorage.getItem(LARGE),
+        position: localStorage.getItem(POSITION),
+      }));
+      location.assign(target.href);
+    };
     // Parcela lost its supervisor: Start takes back whatever is still running.
     const adrift = environment => environment.state === 'interrupted' || environment.state === 'unknown';
     const row = environment => {
@@ -507,20 +544,28 @@
       const button = (name, label, onclick, danger) => Object.assign(iconButton(name, label, onclick, danger), { disabled: running });
       const buttons = [];
       if (ready && environment.url && !environment.current) buttons.push(iconLink('external', 'Open', sameEntry(environment.url)));
-      // Pages act only on registered environments they may manage: an app page its own, the
-      // dashboard's page every one. `parcela up` in a checkout registers it.
+      // An app page manages its own project's environments, the dashboard's page every one.
+      // Start on a checkout nobody started runs `parcela up` there, which registers it.
       if (environment.key && environment.manageable) {
         if (stopped) buttons.push(button('start', 'Start', () => act(environment, 'start')));
         else if (adrift(environment)) buttons.push(button('start', 'Start', () => act(environment, 'start')), button('stop', 'Stop', () => act(environment, 'stop'), true));
         else buttons.push(button('restart', 'Restart', () => act(environment, 'restart')), button('stop', 'Stop', () => act(environment, 'stop'), true));
         if (environment.processes.length) buttons.push(button('terminal', 'Logs', () => view.onLogs?.(environment.key)));
       }
-      return element('li', { className: `environment${environment.current ? ' current' : ''}` },
+      const switchable = !page && !shared && ready && environment.url && !environment.current;
+      const item = element('li', { className: `environment${environment.current ? ' current' : ''}${switchable ? ' switch' : ''}` },
         element('span', { className: `dot ${dot}` }),
         element('span', { className: 'who' },
           element('strong', {}, environment.name || 'unregistered', environment.current ? element('span', { className: 'tag', textContent: 'this page' }) : null),
           element('small', { textContent: status })),
         element('span', { className: 'buttons' }, ...buttons));
+      if (switchable) {
+        Object.assign(item, { tabIndex: 0, title: `Switch to ${environment.name}` });
+        item.setAttribute('role', 'link');
+        item.addEventListener('click', event => { if (!event.target.closest('.buttons')) switchTo(environment); });
+        item.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target === item) switchTo(environment); });
+      }
+      return item;
     };
     const refresh = async () => {
       try {

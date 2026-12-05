@@ -15,6 +15,8 @@ use std::{
 
 const PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Parcela</title></head><body style=\"margin:0;background:color-mix(in oklab,#12354e 24%,oklch(21% 0 0))\"><script src=\"/_parcela/widget.js\" data-page></script></body></html>";
 
+/// Where a row in another worktree's menu lands: the script carries the menu over and moves on.
+const GO: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Parcela</title></head><body><script src=\"/_parcela/widget.js\" data-go></script></body></html>";
 const BADGE: &[u8] = include_bytes!("badge.png");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const UNAVAILABLE: &str = include_str!("unavailable.html");
@@ -40,7 +42,8 @@ pub(super) struct Request<'a> {
     pub shared: bool,
     pub lan: bool,
     /// Empty on the dashboard's own name, which may manage every environment. An app page
-    /// manages only its own, so a script on one app cannot stop another or read its logs.
+    /// manages only its own project's, so a script on one app cannot stop another project or
+    /// read its logs.
     pub environment: &'a str,
     pub hostname: &'a str,
 }
@@ -50,8 +53,11 @@ impl Request<'_> {
         self.environment.is_empty()
     }
 
-    fn manages(&self, key: &str) -> bool {
-        self.dashboard() || key == self.environment
+    fn manages(&self, rows: &[Value], row: &Value) -> bool {
+        self.dashboard()
+            || find(rows, self.environment)
+                .and_then(|own| own["workspace"]["project_id"].as_str())
+                .is_some_and(|project| row["workspace"]["project_id"] == project)
     }
 }
 
@@ -130,6 +136,10 @@ pub(super) fn respond(
                 UNAVAILABLE.as_bytes().to_vec(),
             )
         },
+        "go" if !request.dashboard() => Response {
+            policy: Some(POLICY),
+            ..Response::new(200, "text/html; charset=utf-8", GO.as_bytes().to_vec())
+        },
         "unavailable.js" if !request.dashboard() => Response::new(
             200,
             "text/javascript; charset=utf-8",
@@ -154,11 +164,12 @@ pub(super) fn respond(
                 .lock()
                 .map(|actions| actions.clone())
                 .unwrap_or_default();
-            // An app page sees only its own environment; the dashboard's name lists them all.
-            let environments: Vec<_> = rows()
+            // An app page sees its own project's environments; the dashboard's name lists them all.
+            let rows = rows();
+            let environments: Vec<_> = rows
                 .iter()
-                .filter(|row| request.dashboard() || key(row) == Some(request.environment))
-                .map(|row| Listed::new(row, request, &actions))
+                .filter(|row| request.manages(&rows, row))
+                .map(|row| Listed::new(row, &rows, request, &actions))
                 .collect();
             Response::json(200, &json!({"environments": environments}))
         }
@@ -235,10 +246,14 @@ fn parameter(query: &str, name: &str) -> Option<String> {
         .and_then(|(_, value)| crate::proxy::opens::decode(&value.replace('+', " ")).ok())
 }
 
-/// Pages name environments by registered id only: an unregistered checkout is never started
-/// from a page, since that would run commands nobody has started there before.
 fn key(row: &Value) -> Option<&str> {
     row["workspace"]["id"].as_str()
+}
+
+/// How a page names an environment: its registered id, or for a checkout Parcela found but nobody
+/// started, the hostname `up` would give it. Only Start acts on such a checkout.
+pub(super) fn handle(row: &Value) -> Option<&str> {
+    key(row).or_else(|| row["workspace"]["hostname"].as_str())
 }
 
 fn find<'a>(rows: &'a [Value], wanted: &str) -> Option<&'a Value> {
@@ -260,16 +275,21 @@ struct Listed {
     action: Option<Action>,
 }
 impl Listed {
-    fn new(row: &Value, request: &Request, actions: &BTreeMap<String, Action>) -> Self {
+    fn new(
+        row: &Value,
+        rows: &[Value],
+        request: &Request,
+        actions: &BTreeMap<String, Action>,
+    ) -> Self {
         let string = |field: &Value| field.as_str().unwrap_or_default().to_owned();
-        let key = key(row).map(str::to_owned);
+        let key = handle(row).map(str::to_owned);
         Self {
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
             role: string(&row["workspace"]["role"]),
             state: string(&row["state"]),
             current: !request.dashboard() && key.as_deref() == Some(request.environment),
-            manageable: key.as_deref().is_some_and(|key| request.manages(key)),
+            manageable: key.is_some() && request.manages(rows, row),
             url: row["url"].as_str().map(str::to_owned),
             processes: row["processes"]
                 .as_array()
@@ -277,7 +297,14 @@ impl Listed {
                 .flatten()
                 .map(|process| json!({"name": process["name"], "state": process["state"]}))
                 .collect(),
-            action: key.as_ref().and_then(|key| actions.get(key)).cloned(),
+            // A checkout started from a page ran its action under its hostname, before `up`
+            // registered it, so the row shows whichever of the two ran last.
+            action: [key.as_deref(), row["workspace"]["hostname"].as_str()]
+                .into_iter()
+                .flatten()
+                .filter_map(|name| actions.get(name))
+                .max_by_key(|action| action.at_unix_ms)
+                .cloned(),
             key,
         }
     }
@@ -312,12 +339,13 @@ impl Listed {
 }
 
 fn logs(request: &Request, state: &Path, query: &str, rows: &[Value]) -> Response {
-    let Some(id) = parameter(query, "environment").filter(|wanted| find(rows, wanted).is_some())
+    let Some((id, row)) = parameter(query, "environment")
+        .and_then(|wanted| find(rows, &wanted).map(|row| (wanted, row)))
     else {
         return Response::text(404, "No such environment");
     };
-    if !request.manages(&id) {
-        return Response::text(403, "Open the dashboard for another environment's logs");
+    if !request.manages(rows, row) {
+        return Response::text(403, "Open the dashboard for another project's logs");
     }
     let directory = crate::environment::logs::directory(&state.join("environments").join(id));
     let names = crate::environment::logs::names(&directory).unwrap_or_default();
@@ -342,7 +370,8 @@ fn logs(request: &Request, state: &Path, query: &str, rows: &[Value]) -> Respons
 /// Start, stop or restart an environment through the CLI, in the background. Only environments
 /// from the inventory can be named, only on a loopback name, only by a same-origin script (the
 /// custom header makes a cross-site request preflight, which this server never approves), and
-/// from an app page only its own environment.
+/// from an app page only its own project's. Starting a checkout nobody started runs `up` in it,
+/// which registers it.
 fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Actions) -> Response {
     if !request.acting || !same_origin(request.origin, request.host) {
         return Response::text(403, "Cross-origin action refused");
@@ -359,26 +388,28 @@ fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Ac
         "restart" => &["restart", "--detach"],
         _ => return Response::text(404, "No such action"),
     };
-    let Some(key) = crate::proxy::opens::decode(wanted)
-        .ok()
-        .filter(|wanted| find(rows, wanted).is_some())
-    else {
+    let Some((key, row)) = crate::proxy::opens::decode(wanted).ok().and_then(|wanted| {
+        let row = rows.iter().find(|row| handle(row) == Some(&wanted))?;
+        Some((wanted, row))
+    }) else {
         return Response::text(404, "No such environment");
     };
-    if !request.manages(&key) {
-        return Response::text(403, "Manage other environments from the dashboard");
+    if !request.manages(rows, row) {
+        return Response::text(403, "Manage other projects from the dashboard");
     }
     let Some(parcela) = executable() else {
         return Response::text(500, "Parcela executable unavailable");
     };
     let mut command = Command::new(parcela);
-    command
-        .arg("--state-dir")
-        .arg(state)
-        .arg("--workspace")
-        .arg(&key)
-        .args(arguments)
-        .stdin(Stdio::null());
+    command.arg("--state-dir").arg(state);
+    if self::key(row).is_some() {
+        command.arg("--workspace").arg(&key);
+    } else if let ("start", Some(source)) = (name, row["workspace"]["source"].as_str()) {
+        command.current_dir(source);
+    } else {
+        return Response::text(409, "Start this checkout first");
+    }
+    command.args(arguments).stdin(Stdio::null());
     // The proxy keeps the environment of the run that started it. Its sharing variables never
     // apply to what a page starts; the host's `sharing` settings do, as for any `up`.
     for name in crate::share::VARIABLES {
@@ -612,9 +643,12 @@ mod tests {
     fn snapshot() -> Mutex<Snapshot> {
         Mutex::new(Snapshot {
             rows: vec![
-                json!({"workspace": {"id": "abc", "source": "/src/shop"}}),
-                json!({"workspace": {"id": "xyz", "source": "/src/blog"}}),
-                json!({"workspace": {"source": "/src/new"}}),
+                json!({"workspace": {"id": "abc", "project_id": "shop", "source": "/src/shop"}}),
+                json!({"workspace": {"id": "sib", "project_id": "shop", "hostname": "sib-shop.localhost", "source": "/src/auth"}}),
+                json!({"workspace": {"id": "xyz", "project_id": "blog", "source": "/src/blog"}}),
+                json!({"workspace": {"project_id": "shop", "hostname": "new-shop.localhost", "source": "/src/new"},
+                    "state": "not started"}),
+                json!({"workspace": {"source": "/src/odd"}}),
             ],
             ..Snapshot::default()
         })
@@ -649,8 +683,8 @@ mod tests {
         }
     }
 
-    fn post(path: &str, local: bool, actions: &Actions) -> u16 {
-        let request = request("POST", path, local, "abc");
+    fn post(path: &str, local: bool, environment: &str, actions: &Actions) -> u16 {
+        let request = request("POST", path, local, environment);
         respond(
             &request,
             Path::new("/nonexistent"),
@@ -662,11 +696,34 @@ mod tests {
     }
 
     #[test]
-    fn actions_refuse_shares_unregistered_checkouts_and_a_second_action() {
+    fn actions_refuse_shares_paths_other_projects_and_a_second_action() {
         let actions = Actions::default();
-        assert_eq!(post("environments/abc/stop", false, &actions), 403);
-        assert_eq!(post("environments/%2Fsrc%2Fnew/start", true, &actions), 404);
-        assert_eq!(post("environments/abc/delete", true, &actions), 404);
+        assert_eq!(post("environments/abc/stop", false, "abc", &actions), 403);
+        assert_eq!(
+            post("environments/%2Fsrc%2Fnew/start", true, "abc", &actions),
+            404
+        );
+        assert_eq!(post("environments/abc/delete", true, "abc", &actions), 404);
+        assert_eq!(
+            post(
+                "environments/new-shop.localhost/start",
+                true,
+                "xyz",
+                &actions
+            ),
+            403,
+            "another project's checkout"
+        );
+        assert_eq!(
+            post(
+                "environments/new-shop.localhost/stop",
+                true,
+                "abc",
+                &actions
+            ),
+            409,
+            "a checkout nobody started only starts"
+        );
         let running = Action {
             name: "start".into(),
             state: "running",
@@ -674,11 +731,12 @@ mod tests {
             at_unix_ms: 0,
         };
         actions.lock().unwrap().insert("abc".into(), running);
-        assert_eq!(post("environments/abc/stop", true, &actions), 409);
+        assert_eq!(post("environments/abc/stop", true, "abc", &actions), 409);
+        assert!(actions.lock().unwrap().len() == 1, "nothing else ran");
     }
 
     #[test]
-    fn an_app_page_manages_only_its_own_environment_and_the_dashboard_every_one() {
+    fn an_app_page_manages_its_own_project_and_the_dashboard_every_one() {
         let actions = Actions::default();
         let status = |method, path: &str, environment| {
             let request = request(method, path, true, environment);
@@ -694,12 +752,24 @@ mod tests {
         assert_eq!(status("POST", "environments/xyz/stop", "abc"), 403);
         assert_eq!(status("GET", "logs?environment=xyz", "abc"), 403);
         assert_eq!(status("GET", "logs?environment=abc", "abc"), 200);
+        assert_eq!(status("GET", "logs?environment=sib", "abc"), 200);
         assert_eq!(status("GET", "logs?environment=xyz", ""), 200);
         assert_eq!(
             status("GET", "opens", ""),
             404,
             "the dashboard has no opened files"
         );
+        actions.lock().unwrap().insert(
+            "sib-shop.localhost".into(),
+            Action {
+                name: "start".into(),
+                state: "failed",
+                message: Some("setup failed".into()),
+                at_unix_ms: 1,
+            },
+        );
+        assert_eq!(status("GET", "go", "abc"), 200);
+        assert_eq!(status("GET", "go", ""), 404, "the dashboard is no worktree");
         let listed = respond(
             &request("GET", "environments", true, "abc"),
             Path::new("/nonexistent"),
@@ -708,13 +778,21 @@ mod tests {
             &actions,
         );
         let listed: Value = serde_json::from_slice(&listed.body).unwrap();
-        let keys: Vec<_> = listed["environments"]
-            .as_array()
-            .unwrap()
+        let rows = listed["environments"].as_array().unwrap();
+        let keys: Vec<_> = rows
             .iter()
             .map(|row| row["key"].as_str().unwrap())
             .collect();
-        assert_eq!(keys, ["abc"], "an app page never lists another environment");
+        assert_eq!(
+            keys,
+            ["abc", "sib", "new-shop.localhost"],
+            "an app page lists its own project only"
+        );
+        assert!(rows.iter().all(|row| row["manageable"] == true));
+        assert_eq!(
+            rows[1]["action"]["message"], "setup failed",
+            "a start from before registration stays on the row"
+        );
         let listed = respond(
             &request("GET", "environments", true, ""),
             Path::new("/nonexistent"),
@@ -723,7 +801,7 @@ mod tests {
             &actions,
         );
         let listed: Value = serde_json::from_slice(&listed.body).unwrap();
-        assert_eq!(listed["environments"].as_array().unwrap().len(), 3);
+        assert_eq!(listed["environments"].as_array().unwrap().len(), 5);
     }
 
     #[test]

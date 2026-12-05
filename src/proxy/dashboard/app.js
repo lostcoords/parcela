@@ -75,7 +75,7 @@
     });
   };
 
-  const logsAt = environment => environment.id && environment.manageable && (environment.processes.length || failure(environment))
+  const logsAt = environment => environment.id && environment.manageable && environment.state !== 'not started' && (environment.processes.length || failure(environment))
     ? `/logs?environment=${encodeURIComponent(environment.id)}`
     : null;
 

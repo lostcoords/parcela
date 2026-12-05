@@ -200,14 +200,14 @@ On a LAN name only an approved device gets the menu, and its paths sit behind th
 
 A Parcela icon sits in the page's top-right corner. Drag it to any edge of the window, or focus it and press the arrow keys; each host remembers its place per browser. On a `.localhost` name it shows a count of new items your app opened and opens a panel with two tabs:
 
-- **Environments**, on an app page, shows only that page's environment, with Restart, Stop and Logs. The grid button opens `parcela-dashboard.localhost`, which lists every project and worktree Parcela knows, stopped and unregistered ones included, and gives registered ones Open, Start, Stop, Restart and Logs. Run `parcela up` in a checkout once to register it. Actions ignore `PARCELA_LAN`, `PARCELA_TAILSCALE` and `PARCELA_DOMAIN`, but [host `sharing`](#config) applies. Actions run `parcela up --detach`, `down` or `restart --detach` in the background; the row shows progress and the last error line.
+- **Environments**, on an app page, lists every worktree of that page's project, unregistered ones included, with Open, Start, Restart, Stop and Logs. The grid button opens `parcela-dashboard.localhost`, which does the same for every project Parcela knows. Start on an unregistered worktree runs `parcela up --detach` there, which registers it. Clicking a running worktree's row opens the same path there in this tab, with the menu still open: `/_parcela/go` on that host carries the menu's tab, size and position over in the URL fragment, which never reaches the app. Actions ignore `PARCELA_LAN`, `PARCELA_TAILSCALE` and `PARCELA_DOMAIN`, but [host `sharing`](#config) applies. Actions run `parcela up --detach`, `down` or `restart --detach` in the background; the row shows progress and the last error line.
 - **Logs** tails each process of the chosen environment and follows new output. It keeps the program's own terminal colors and highlights timestamps, HTTP methods and statuses, durations, and error and warning lines. Filter narrows to matching lines; Wrap toggles line wrapping, on by default on narrow screens.
 
 When a process asks a browser to open something, such as a mail preview (see [browse](#browse)), it appears in **Opened by your app** above the environments, only while there is something to show. Remove items one by one or clear them all; removal is kept per browser.
 
 The expand button grows the panel to nearly the whole window, and the open button shows the same menu as a full page at `/_parcela/` in a new tab.
 
-Escape, the close button or a click outside closes the panel. Actions accept only same-origin requests that carry `X-Parcela-Action`. A script on an app page can see, start, stop and read the logs of that page's own environment only; other environments need the dashboard's own name.
+Escape, the close button or a click outside closes the panel. Actions accept only same-origin requests that carry `X-Parcela-Action`. A script on an app page can see, start, stop and read the logs of its own project's environments only; other projects need the dashboard's own name.
 
 ## browse
 
