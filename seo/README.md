@@ -1,3 +1,3 @@
 # Parcela SEO
 
-Search and speed measurement for parcela.run; see [performance/sources.json](performance/sources.json).
+Search and speed measurement for parcela.run; see [sources.json](sources.json).
