@@ -1,7 +1,7 @@
-require_relative "boot"
+ENV["BUNDLE_GEMFILE"] ||= File.expand_path("../Gemfile", __dir__)
+require "bundler/setup"
 
 require "rails"
-require "active_model/railtie"
 require "action_controller/railtie"
 require "action_view/railtie"
 
@@ -20,8 +20,23 @@ require_relative "../lib/downloads"
 
 module Site
   class Application < Rails::Application
-    config.load_defaults Rails::VERSION::STRING.to_f
-    config.autoload_lib(ignore: %w[assets tasks])
+    config.load_defaults 8.1
+    config.enable_reloading = Rails.env.development?
+    config.eager_load = Rails.env.production?
+    config.consider_all_requests_local = Rails.env.test? || (Rails.env.development? && !Preview::SUPERVISED)
+    config.action_controller.perform_caching = Rails.env.production?
+    config.log_level = :warn if Rails.env.production?
+    config.hosts.clear if Rails.env.test?
+
+    if Rails.env.development?
+      config.cache_store = :null_store
+      config.active_support.deprecation = :log
+
+      # Rails allows .localhost by default. Kiln renders search at the canonical host.
+      config.hosts << "parcela.run"
+      config.hosts.concat(Preview::HOSTS)
+    end
+
     config.middleware.insert_before 0, Downloads
   end
 end

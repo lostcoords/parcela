@@ -3,18 +3,17 @@ source "https://rubygems.org"
 # parcela.run: a Rails app rendered to static files by Kiln, styled with lostcoords-ui. Pages are
 # Kiln Markdown views in app/views/pages; Tensaku edits them on the page in development.
 
-gem "rails", "~> 8.1.0"
 gem "propshaft"
 gem "importmap-rails"
 gem "stimulus-rails"
 gem "tailwindcss-rails", "~> 4.4"
-gem "puma"
+gem "puma", group: :development
 
 gem "lostcoords-ui", "~> 0.28.2"
 
 gem "kiln", "~> 0.5.0"
-gem "commonmarker", "~> 2.9"
-gem "rouge"
+gem "commonmarker", "~> 2.9", require: false
+gem "rouge", require: false
 
 group :development do
   gem "tensaku", "~> 0.3.5", require: false
