@@ -13,7 +13,7 @@ use std::{
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 21] = [
+pub const KEYS: [&str; 22] = [
     "sharing.domains",
     "sharing.previews",
     "sharing.domain_port",
@@ -35,6 +35,7 @@ pub const KEYS: [&str; 21] = [
     "github.repository",
     "github.reviewers",
     "github.cli",
+    "github.token_file",
 ];
 
 /// Where backend ports come from unless `ports.backend` says otherwise. Below every OS
@@ -71,6 +72,7 @@ pub struct Github {
     pub repository: Option<String>,
     pub reviewers: Vec<NonZeroU64>,
     pub cli: Option<PathBuf>,
+    pub token_file: Option<PathBuf>,
 }
 
 impl Github {
@@ -88,6 +90,12 @@ impl Github {
         ensure!(
             self.cli.as_ref().is_none_or(|path| path.is_absolute()),
             "github.cli requires an absolute path to the trusted gh executable"
+        );
+        ensure!(
+            self.token_file
+                .as_ref()
+                .is_none_or(|path| path.is_absolute() && path.file_name().is_some()),
+            "github.token_file requires an absolute path to a private fine-grained token file"
         );
         Ok(())
     }
@@ -312,6 +320,7 @@ impl Host {
             "github.repository" => json!(self.github.repository),
             "github.reviewers" => json!(self.github.reviewers),
             "github.cli" => json!(self.github.cli),
+            "github.token_file" => json!(self.github.token_file),
             _ => bail!(unknown(key)),
         })
     }
@@ -396,6 +405,10 @@ impl Host {
                     .collect::<Result<_, _>>()
                     .context("github.reviewers requires comma-separated numeric GitHub user IDs")?;
             }
+            "github.token_file" => {
+                self.github.token_file = Some(value.into());
+                self.github.validate()?;
+            }
             "github.cli" => {
                 self.github.cli = Some(value.into());
                 self.github.validate()?;
@@ -466,6 +479,7 @@ impl Host {
             "github.repository" => self.github.repository = None,
             "github.reviewers" => self.github.reviewers.clear(),
             "github.cli" => self.github.cli = None,
+            "github.token_file" => self.github.token_file = None,
             _ => bail!(unknown(key)),
         }
         Ok(())
@@ -636,6 +650,7 @@ mod tests {
             ("github.repository", "org/demo#123"),
             ("github.reviewers", "12, 34"),
             ("github.cli", "/opt/bin/gh"),
+            ("github.token_file", "/home/alice/private/inbox"),
         ] {
             host.set(key, value).unwrap();
         }
@@ -672,6 +687,7 @@ mod tests {
                 ["github.repository", "org/demo#123"],
                 ["github.reviewers", [12, 34]],
                 ["github.cli", "/opt/bin/gh"],
+                ["github.token_file", "/home/alice/private/inbox"],
             ])
         );
         assert_eq!(parsed.backend_ports(), 30000..=30999);

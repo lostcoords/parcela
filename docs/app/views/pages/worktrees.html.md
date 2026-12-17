@@ -74,15 +74,22 @@ This opens GitHub in your browser. Parcela never fetches, pushes or submits a pu
 
 ### Reviewing an agent’s pull request
 
-To list incoming requests in the private dashboard, sign in to GitHub CLI with your own account. Get the numeric IDs with `gh api repos/OWNER/REPO --jq .id` and `gh api user --jq .id`. Substitute those IDs and the repository name below.
+The private dashboard can list open pull requests from one repository. Install GitHub CLI and get the repository and reviewer IDs with `gh api repos/OWNER/REPO --jq .id` and `gh api user --jq .id` using your normal GitHub login. The reviewer needs Maintain or Admin access.
+
+Create a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) for that reviewer. Select only the repository you want to review. Grant **Pull requests** read-only and keep the required **Metadata** access. Choose a short expiration. Parcela checks the token format and reviewer identity. Check the actual grants on GitHub.
+
+Save the token as a single line in a private file outside your checkouts. Use a directory you own with mode 0700 and a regular file with mode 0600 or 0400. Keep the token out of shell history, project environments and YAML. Configure the file path and substitute your own repository and numeric IDs.
 
 ```sh
 parcela config set github.repository 'owner/repo#123'
 parcela config set github.reviewers '45'
+parcela config set github.token_file "$HOME/.config/parcela/inbox/github.token"
 parcela ui
 ```
 
-Choose **Refresh** under **Pull requests**. Parcela asks GitHub for up to 20 recently updated open requests, checks the repository ID and checks that the signed-in CLI account is an allowed maintainer or administrator. The list clears after five minutes. Anyone with that dashboard session uses the same local CLI identity. The inbox never checks out or runs a change. Disable it with `parcela config unset github.repository`.
+Choose **Refresh** under **Pull requests**. Parcela passes the token only to a dedicated [GitHub CLI invocation](https://cli.github.com/manual/gh_help_environment) with an empty profile. Missing or rejected credentials stop the refresh. Parcela requests up to 20 recently updated open requests and verifies the repository ID, reviewer ID and reviewer permissions. The list clears after five minutes. Anyone with that dashboard session sees the same inbox. The inbox never checks out or runs a change.
+
+To disable the inbox, use `parcela config unset github.token_file` and revoke the token on GitHub. A private file still allows other programs running as your OS user to read it. Keep untrusted code in a separate guest without access to your credentials.
 
 Read the diff on GitHub before running a branch. A linked worktree shares repository state. Startup hooks, dependency installers and services run with your account’s access. Even `--no-share` only changes network publishing. For code you do not trust, use a disposable VM with no personal credentials or host mounts. Parcela does not automatically start pull requests.
 

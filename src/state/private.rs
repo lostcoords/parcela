@@ -54,6 +54,27 @@ fn open_private(path: &Path, create: bool) -> Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    check_private_file(path, file)
+}
+
+/// Read-only credentials may have mode 0400. Check the open file rather
+/// than trusting metadata collected before opening a potentially new path.
+pub(crate) fn credential(path: &Path) -> Result<File> {
+    existing_directory(path.parent().context("credential directory missing")?)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let file = check_private_file(path, file)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.nlink() == 1 && matches!(meta.mode() & 0o7777, 0o400 | 0o600),
+        "credential must be private"
+    );
+    Ok(file)
+}
+
+fn check_private_file(path: &Path, file: File) -> Result<File> {
     let metadata = file.metadata()?;
     // SAFETY: getuid has no pointers or failure case.
     ensure!(

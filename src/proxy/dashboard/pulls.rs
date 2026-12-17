@@ -7,6 +7,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    io::Read,
     path::Path,
     process::Command,
     thread::JoinHandle,
@@ -30,7 +31,8 @@ const QUERY: &str = r#"query($owner: String!, $repo: String!) {
 type Result<T> = std::result::Result<T, &'static str>;
 type Reply = (u16, &'static str, Vec<u8>);
 const INVALID: &str = "GitHub returned incomplete data. Check access and refresh.";
-const FAILED: &str = "Could not read GitHub. Check your gh login and network, then refresh.";
+const FAILED: &str =
+    "Could not read GitHub. Check your inbox token, repository access and network, then refresh.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,7 +82,7 @@ fn inspect(config: &Github, response: &[u8]) -> Result<Value> {
             Some("MAINTAIN" | "ADMIN")
         )
     {
-        return Err("Use an allowed gh account with Maintain or Admin access.");
+        return Err("Use an allowed GitHub account with Maintain or Admin access.");
     }
     let pulls: Vec<Pull> =
         serde_json::from_value(repo["pullRequests"]["nodes"].clone()).map_err(|_| INVALID)?;
@@ -116,6 +118,30 @@ fn inspect(config: &Github, response: &[u8]) -> Result<Value> {
     Ok(json!({"repository":slug,"pulls":rows}))
 }
 
+const TOKEN_ERROR: &str = "Check github.token_file. Use a private fine-grained token file (600) in a private directory (700).";
+
+fn token(path: &Path) -> Result<String> {
+    let mut value = String::new();
+    let file = crate::state::private::credential(path).map_err(|_| TOKEN_ERROR)?;
+    file.take(1025)
+        .read_to_string(&mut value)
+        .map_err(|_| TOKEN_ERROR)?;
+    if value.len() > 1024 {
+        return Err(TOKEN_ERROR);
+    }
+    let value = value.trim_end_matches(['\r', '\n']);
+    // The prefix rejects classic PATs. GitHub controls the actual grants.
+    if !value.strip_prefix("github_pat_").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }) {
+        return Err(TOKEN_ERROR);
+    }
+    Ok(value.to_owned())
+}
+
 fn fetch(config: &Github) -> Result<Value> {
     let (slug, _) = config.pin().ok_or(INVALID)?;
     let (owner, repo) = slug.split_once('/').ok_or(INVALID)?;
@@ -129,20 +155,21 @@ fn fetch(config: &Github) -> Result<Value> {
                 .find(|path| path.is_file())
         })
         .ok_or("Install GitHub CLI or set github.cli to its absolute path.")?;
-    // No project cwd, PATH, GH_TOKEN, API override, pager, proxy or VCS config.
+    // Only an explicit refresh opens the credential. No inherited gh login,
+    // keyring, checkout settings, pager, proxy or VCS configuration.
+    let credential = token(config.token_file.as_deref().ok_or(TOKEN_ERROR)?)?;
+    let home = tempfile::tempdir().map_err(|_| FAILED)?;
     let mut command = Command::new(program);
     command
         .current_dir("/")
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("HOME", home.path())
+        .env("GH_CONFIG_DIR", home.path())
+        .env("GH_TOKEN", credential)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
-    for key in ["HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
     command
         .args(["api", "--hostname", "github.com", "graphql"])
         .args([
@@ -202,7 +229,9 @@ impl Inbox {
             self.pending = None;
         }
         let policy = &self.policy;
-        let pin = policy.pin().filter(|_| !policy.reviewers.is_empty());
+        let pin = policy
+            .pin()
+            .filter(|_| !policy.reviewers.is_empty() && policy.token_file.is_some());
         if method == "GET" && route.is_empty() {
             return reply(
                 200,
@@ -212,7 +241,7 @@ impl Inbox {
         if pin.is_none() {
             return reply(
                 403,
-                json!({"error":"Configure github.repository and github.reviewers first."}),
+                json!({"error":"Configure github.repository, github.reviewers and github.token_file first."}),
             );
         }
         if method == "POST" && route.is_empty() {
@@ -296,10 +325,12 @@ mod tests {
         }
         assert!(Host::default().set("github.reviewers", "0").is_err());
         assert!(Host::parse("github: {cli: ./gh}").is_err());
+        assert!(Host::parse("github: {token_file: ./token}").is_err());
         assert!(Host::parse("github: {reviewers: [0]}").is_err());
         let mut inbox = Inbox::default();
         for disabled in [
             Github::default(),
+            policy(),
             Github {
                 reviewers: vec![],
                 ..policy()
@@ -359,6 +390,35 @@ mod tests {
     }
 
     #[test]
+    fn credential_is_bounded_private_and_cannot_be_a_classic_token() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("private");
+        crate::state::private::directory(&dir).unwrap();
+        let path = dir.join("token");
+        for bad in [
+            "ghp_secret",
+            "github_pat_",
+            "github_pat_a b",
+            "github_pat_a\ngithub_pat_b",
+            &format!("github_pat_{}", "a".repeat(1024)),
+        ] {
+            crate::state::private::write_bytes(&path, bad.as_bytes()).unwrap();
+            assert_eq!(token(&path).unwrap_err(), TOKEN_ERROR);
+        }
+        crate::state::private::write_bytes(&path, b"github_pat_fixture\r\n").unwrap();
+        let link = dir.join("link");
+        symlink(&path, &link).unwrap();
+        assert!(token(&link).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(token(&path).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(token(&path).unwrap(), "github_pat_fixture");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(token(&path).is_err());
+    }
+
+    #[test]
     fn only_explicit_refresh_can_launch_the_cli_and_results_are_single_use() {
         let temp = tempfile::tempdir().unwrap();
         let bin = temp.path().join("bin");
@@ -372,7 +432,11 @@ test "$PWD" = /
 test "$1 $2 $3 $4" = 'api --hostname github.com graphql'
 test "$6" = owner=acme
 test "$8" = repo=shop
-test -z "${{GH_TOKEN-}}${{GITHUB_TOKEN-}}${{PARCELA_CONFIG-}}"
+test -z "${{GITHUB_TOKEN-}}${{PARCELA_CONFIG-}}${{DBUS_SESSION_BUS_ADDRESS-}}"
+test "$GH_TOKEN" = github_pat_fixture
+test "$HOME" = "$GH_CONFIG_DIR"
+test ! -e "$HOME/hosts.yml"
+case "$*" in *github_pat_*) exit 5 ;; esac
 touch "${{0%/*}}/called"
 echo 'secret' >&2
 echo '{}'
@@ -380,14 +444,19 @@ echo '{}'
             fixture()
         );
         crate::state::private::write_executable(&cli, script.as_bytes()).unwrap();
+        let credential = bin.join("token");
         let policy = Github {
             cli: Some(cli),
+            token_file: Some(credential.clone()),
             ..policy()
         };
         let mut inbox = Inbox::default();
         let get = |inbox: &mut Inbox, sess, route| inbox.handle("GET", route, sess, policy.clone());
         assert_eq!(get(&mut inbox, "owner", "").0, 200);
         assert!(!marker.exists());
+        assert_eq!(fetch(&policy).unwrap_err(), TOKEN_ERROR);
+        assert!(!marker.exists());
+        crate::state::private::write_bytes(&credential, b"github_pat_fixture\n").unwrap();
         let (code, _, body) = inbox.handle("POST", "", "owner", policy.clone());
         assert_eq!(code, 202);
         let job: Value = serde_json::from_slice(&body).unwrap();

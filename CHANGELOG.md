@@ -14,6 +14,8 @@
 
 ### Breaking changes
 
+- The GitHub inbox now requires `github.token_file` with a dedicated fine-grained token. A regular GitHub CLI login alone cannot activate it.
+
 - Saved sharing defaults apply only to primary checkouts unless `sharing.previews` is enabled. Explicit transports replace the saved set. A plain restart keeps the running environment's sharing settings.
 - On shared hosts, give each account its own wildcard domain and loopback port. If you tried the unreleased `sharing.domain_prefix` setting, stop those runs before upgrading and remove that key from your account YAML. Parcela rejects the old setting to prevent accidental publication at a shorter name.
 - Stop existing Tailscale runs before upgrading. Direct Serve requires Unix socket targets and a refreshed proxy to enforce readiness and expiry.

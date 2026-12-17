@@ -128,7 +128,7 @@ fn default(key: &str) -> String {
         }
         "proxy.port" => "1443",
         "proxy.caddy" => "caddy",
-        "env.command" | "github.repository" | "github.reviewers" => "none",
+        "env.command" | "github.repository" | "github.reviewers" | "github.token_file" => "none",
         "github.cli" => "system gh",
         _ => "-",
     }
