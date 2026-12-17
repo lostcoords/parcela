@@ -89,6 +89,20 @@ Restores a snapshot into a fresh registered environment whose data directory doe
 
 Restore does not start services or mark setup complete. The next `up` runs the normal setup and prestart hooks. Those commands must preserve restored data. Seed and external database export/import commands remain explicitly configured [tasks](#task).
 
+## sharing
+
+```text
+parcela sharing [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ...] [--domain-port N] [--no-share]
+```
+
+Preview the sharing choices for a **new** [up](#up) or [restart](#restart) in this checkout. Pass the sharing flags you intend to use. The preview reads the manifest and account settings. It runs no project commands, starts no proxy, writes no state and sends no telemetry. It checks the requested settings without testing network interfaces, publisher availability, DNS or connectivity. Use [status](#status) for a live run.
+
+JSON includes `http` (whether the project has HTTP services), `no_share`, `domains`, `domain_port`, `lan`, `lan_ip`, `tailscale` and `sources`. Each entry in `sources` names the flag, environment variable, account setting or default behind that choice. The domain port and LAN address are null when unused. With LAN enabled, a null address means detection happens at startup.
+
+A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. The port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. LAN and Tailscale flags and environment variables add to the account defaults. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
+
+Use `--no-share` to disable all three for one run. A worker-only project ignores account sharing defaults and rejects explicit requests to share. See the [preview examples](/docs/worktrees#preview-sharing).
+
 ## up
 
 ```text
@@ -317,6 +331,20 @@ One background Caddy serves all environments. Owners recover an unexpected proxy
 | `status` | Shows the port, PIDs, version, and log path. Exits 1 if stopped. |
 
 The port is the host's [`proxy.port`](#config), else the port saved by `proxy start --port`, else `PARCELA_HTTPS_PORT`, else 1443. Port 443 omits the port from URLs and requires permission to bind it; [`relay`](#relay) is the usual way to get URLs without a port. The proxy redirects plain HTTP on its listener to HTTPS.
+
+### Which port wins?
+
+Use `parcela doctor` to see the source behind the HTTPS port. The following examples describe separate setups. Use your own free ports.
+
+| Setup | What to check |
+| --- | --- |
+| Account setting | If `parcela config get proxy.port` prints 2443, that setting takes priority over saved state and the environment. |
+| Saved state | With the account setting unset, a port saved by `parcela proxy start --port 3443` wins. Even `PARCELA_HTTPS_PORT=4443 parcela proxy status` reports 3443. The saved port belongs to that state directory. |
+| Fresh state | Without either setting, `PARCELA_HTTPS_PORT=4443 parcela proxy status` reports 4443. Without the variable it reports 1443. A stopped proxy reports its planned port and exits 1. |
+| Relay | Run `parcela relay status`. If installed, the relay can forward 443 to the proxy on 2443. The browser URL omits the port. Compare the relay's `target` with this account's `proxy_port` before moving the proxy. |
+| Domain sharing | Run `parcela sharing --domain dev.example.com --domain-port 1481`. A separate front proxy would forward requests to plain HTTP on `127.0.0.1:1481`. The local HTTPS port stays the same. |
+
+`parcela config unset proxy.port` resets the saved port to the current environment default or 1443. It does not restore a previous saved port. For two accounts, see [Shared machines](/docs/shared-machines#route-a-shared-domain).
 
 ## devices
 

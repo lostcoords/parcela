@@ -60,6 +60,35 @@ impl Cli {
     }
 }
 
+/// The same flags and environment variables apply to up, restart and their preview.
+#[derive(clap::Args)]
+pub struct Sharing {
+    /// Also serve at .local names on the LAN
+    #[arg(long, hide_env_values = true, env = "PARCELA_LAN", value_parser = clap::builder::FalseyValueParser::new())]
+    pub lan: bool,
+    /// LAN address for --lan (default: detected)
+    #[arg(long, value_name = "IP")]
+    pub lan_ip: Option<std::net::Ipv4Addr>,
+    /// Also serve on your tailnet with tailscale serve
+    #[arg(long, hide_env_values = true, env = "PARCELA_TAILSCALE", value_parser = clap::builder::FalseyValueParser::new())]
+    pub tailscale: bool,
+    /// Also serve at <name>.<DOMAIN> through your own HTTPS proxy, which forwards to --domain-port; repeatable
+    #[arg(
+        long = "domain",
+        hide_env_values = true,
+        env = "PARCELA_DOMAIN",
+        value_name = "DOMAIN",
+        value_delimiter = ','
+    )]
+    pub domains: Vec<String>,
+    /// Loopback HTTP port for --domain [default: 1480]
+    #[arg(long, hide_env_values = true, env = "PARCELA_DOMAIN_PORT")]
+    pub domain_port: Option<String>,
+    /// Disable all sharing for this run, including host and environment defaults
+    #[arg(long)]
+    pub no_share: bool,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Create a parcela.yaml
@@ -117,29 +146,8 @@ pub enum Command {
         /// Port for the main service
         #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
         backend_port: Option<u16>,
-        /// Also serve at .local names on the LAN
-        #[arg(long, env = "PARCELA_LAN", value_parser = clap::builder::FalseyValueParser::new())]
-        lan: bool,
-        /// LAN address for --lan (default: detected)
-        #[arg(long, value_name = "IP")]
-        lan_ip: Option<std::net::Ipv4Addr>,
-        /// Also serve on your tailnet with tailscale serve
-        #[arg(long, env = "PARCELA_TAILSCALE", value_parser = clap::builder::FalseyValueParser::new())]
-        tailscale: bool,
-        /// Also serve at <name>.<DOMAIN> through your own HTTPS proxy, which forwards to --domain-port; repeatable
-        #[arg(
-            long = "domain",
-            env = "PARCELA_DOMAIN",
-            value_name = "DOMAIN",
-            value_delimiter = ','
-        )]
-        domains: Vec<String>,
-        /// Loopback HTTP port for --domain [default: 1480]
-        #[arg(long, env = "PARCELA_DOMAIN_PORT", value_parser = clap::value_parser!(u16).range(1024..))]
-        domain_port: Option<u16>,
-        /// Disable all sharing for this run, including host and environment defaults
-        #[arg(long)]
-        no_share: bool,
+        #[command(flatten)]
+        sharing: Sharing,
         /// Readiness timeout in seconds, instead of readiness_timeout_seconds
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400), hide = true)]
         readiness_timeout: Option<u64>,
@@ -169,29 +177,8 @@ pub enum Command {
         /// Port for the main service
         #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
         backend_port: Option<u16>,
-        /// Also serve at .local names on the LAN
-        #[arg(long, env = "PARCELA_LAN", value_parser = clap::builder::FalseyValueParser::new())]
-        lan: bool,
-        /// LAN address for --lan (default: detected)
-        #[arg(long, value_name = "IP")]
-        lan_ip: Option<std::net::Ipv4Addr>,
-        /// Also serve on your tailnet with tailscale serve
-        #[arg(long, env = "PARCELA_TAILSCALE", value_parser = clap::builder::FalseyValueParser::new())]
-        tailscale: bool,
-        /// Also serve at <name>.<DOMAIN> through your own HTTPS proxy, which forwards to --domain-port; repeatable
-        #[arg(
-            long = "domain",
-            env = "PARCELA_DOMAIN",
-            value_name = "DOMAIN",
-            value_delimiter = ','
-        )]
-        domains: Vec<String>,
-        /// Loopback HTTP port for --domain [default: 1480]
-        #[arg(long, env = "PARCELA_DOMAIN_PORT", value_parser = clap::value_parser!(u16).range(1024..))]
-        domain_port: Option<u16>,
-        /// Disable all sharing for this run, including host and environment defaults
-        #[arg(long)]
-        no_share: bool,
+        #[command(flatten)]
+        sharing: Sharing,
         /// Readiness timeout in seconds, instead of readiness_timeout_seconds
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400), hide = true)]
         readiness_timeout: Option<u64>,
@@ -255,6 +242,9 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["workspace", "prune"])]
         orphans: bool,
     },
+    /// Preview sharing for a new run without starting anything
+    #[command(display_order = 16)]
+    Sharing(Sharing),
     /// Check the setup
     #[command(display_order = 17)]
     Doctor {

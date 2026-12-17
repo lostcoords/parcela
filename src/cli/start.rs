@@ -102,15 +102,9 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         parcela::project::compose::resolve(&mut manifest, &source)?;
         (source, manifest)
     };
-    if start.no_share {
-        start.share = Share::default();
-    } else if snapshot.is_none() {
+    if !start.no_share && snapshot.is_none() {
         parcela::state::host::Host::current()?.share(&mut start.share, &manifest);
     }
-    ensure!(
-        start.share.domain_port.is_none() || !start.share.domains.is_empty(),
-        "--domain-port requires --domain or `parcela config add sharing.domains`"
-    );
     let readiness_timeout = start
         .readiness_timeout
         .unwrap_or(manifest.readiness_timeout_seconds);
@@ -121,6 +115,7 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         readiness_timeout,
         &start.share,
     )?;
+    start.share.validate()?;
     let (mut registry, workspace) = if start.restart || snapshot.is_some() {
         ensure!(
             start.request.name.is_none() && !start.request.primary,

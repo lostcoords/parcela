@@ -1,0 +1,159 @@
+//! The request for a new run, before touching a registry, network interface or publisher.
+use super::{args::Sharing, commands::project, output::Output};
+use anyhow::{Context, Result, anyhow, ensure};
+use clap::{ArgMatches, parser::ValueSource};
+use parcela::{
+    environment::launch::{Launch, validate_request},
+    proxy::frontdoor::FrontDoor,
+    share::{DOMAIN_PORT, Request},
+    state::host::Host,
+};
+use serde_json::json;
+use std::path::Path;
+
+impl Sharing {
+    pub(super) fn request(self) -> Result<Request> {
+        if self.no_share {
+            return Ok(Request::default());
+        }
+        // Parse only when used. A malformed environment default must neither defeat
+        // --no-share nor be quoted in an error (it may contain a credential).
+        let domain_port =
+            self.domain_port
+                .map(|text| {
+                    text.parse::<u16>().ok().filter(|p| *p >= 1024).context(
+                        "--domain-port or PARCELA_DOMAIN_PORT must be between 1024 and 65535",
+                    )
+                })
+                .transpose()?;
+        Ok(Request {
+            lan: self.lan,
+            lan_ip: self.lan_ip,
+            tailscale: self.tailscale,
+            domains: self.domains,
+            domain_port,
+        })
+    }
+}
+
+pub(super) fn preview(
+    state: &Path,
+    path: &Path,
+    sharing: Sharing,
+    matches: &ArgMatches,
+    out: Output,
+) -> Result<i32> {
+    let (_, manifest) = project(path).map_err(|_| {
+        anyhow!("cannot read a valid parcela.yaml here. Run `parcela doctor` in the project")
+    })?;
+    let no_share = sharing.no_share;
+    let mut request = sharing.request()?;
+    let http = !manifest.services.is_empty();
+    let host = if no_share {
+        Host::default()
+    } else {
+        // Suppress parser context that may contain part of the user's YAML.
+        Host::current()
+            .map_err(|_| anyhow!("cannot read valid host settings. Check `parcela config`"))?
+    };
+    host.share(&mut request, &manifest);
+    validate_request(
+        &manifest,
+        Launch::Up,
+        None,
+        manifest.readiness_timeout_seconds,
+        &request,
+    )?;
+    request.validate()?;
+    let domains = request.domain_names().map_err(|_| anyhow!("invalid sharing domain. Use a DNS name such as dev.example.com, without a URL, port or credentials"))?;
+    let domain_port = (!domains.is_empty()).then_some(request.domain_port.unwrap_or(DOMAIN_PORT));
+    if let Some(port) = domain_port {
+        let proxy = FrontDoor::load(state)
+            .map_err(|_| anyhow!("cannot read the HTTPS port. Check `parcela doctor`"))?;
+        ensure!(
+            port != proxy.https,
+            "--domain-port {port} is the proxy's HTTPS port. Pick another"
+        );
+    }
+    let lan_enabled = request.lan || request.lan_ip.is_some();
+    let source = |key: &str, flag: &str, env: &str, configured: bool| {
+        if no_share {
+            return "--no-share".to_owned();
+        }
+        // Boolean environment values add to saved defaults. A false value never
+        // turns off an enabled host setting. --lan-ip implies LAN on its own.
+        let requested = !matches!(key, "lan" | "tailscale") || matches.get_flag(key);
+        match matches.value_source(key) {
+            Some(ValueSource::CommandLine) => flag,
+            _ if key == "lan" && !requested && matches.contains_id("lan_ip") => "--lan-ip",
+            Some(ValueSource::EnvVariable) if requested || !configured => env,
+            _ if configured && http => return format!("sharing.{key}"),
+            _ => "default",
+        }
+        .to_owned()
+    };
+    let lan_source = source("lan", "--lan", "PARCELA_LAN", host.sharing.lan.is_some());
+    let tailscale_source = source(
+        "tailscale",
+        "--tailscale",
+        "PARCELA_TAILSCALE",
+        host.sharing.tailscale.is_some(),
+    );
+    let domains_source = source(
+        "domains",
+        "--domain",
+        "PARCELA_DOMAIN",
+        !host.sharing.domains.is_empty(),
+    );
+    let port_source = source(
+        "domain_port",
+        "--domain-port",
+        "PARCELA_DOMAIN_PORT",
+        host.sharing.domain_port.is_some(),
+    );
+    let ip_source = if matches.contains_id("lan_ip") {
+        "--lan-ip"
+    } else if request.lan_ip.is_some() {
+        "sharing.lan_ip"
+    } else {
+        "detected at startup"
+    };
+    let report = json!({
+        "http": http,
+        "no_share": no_share,
+        "domains": domains,
+        "domain_port": domain_port,
+        "lan": lan_enabled,
+        "lan_ip": request.lan_ip,
+        "tailscale": request.tailscale,
+        "sources": {
+            "domains": domains_source,
+            "domain_port": domain_port.map(|_| &port_source),
+            "lan": lan_source,
+            "lan_ip": lan_enabled.then_some(ip_source),
+            "tailscale": tailscale_source,
+        },
+    });
+    out.emit(&report, |style| {
+        let heading = if !http {
+            "No HTTP services to share"
+        } else if request.any() {
+            "Sharing for a new run"
+        } else {
+            "Local only for a new run"
+        };
+        let domain = match domain_port {
+            Some(port) => format!("{} ({domains_source}) via 127.0.0.1:{port} ({port_source})", domains.join(", ")),
+            None => format!("off ({domains_source})"),
+        };
+        let lan = if lan_enabled {
+            match request.lan_ip {
+                Some(ip) => format!("on ({lan_source}) at {ip} ({ip_source})"),
+                None => format!("on ({lan_source}), address detected at startup"),
+            }
+        } else { format!("off ({lan_source})") };
+        let tail = if request.tailscale { "on" } else { "off" };
+        format!("{}\n  Domains    {domain}\n  LAN        {lan}\n  Tailnet    {tail} ({tailscale_source})\n\n--no-share disables all three for one run. Existing runs are unchanged.\n",style.bold(heading))
+    })?;
+    Ok(0)
+}

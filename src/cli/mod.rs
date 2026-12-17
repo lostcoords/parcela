@@ -11,14 +11,17 @@ mod lifecycle;
 mod output;
 mod proxy;
 mod render;
+mod sharing;
 mod start;
 mod telemetry;
 mod upgrade;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
 pub fn main() {
-    let args = args::Args::parse();
+    // Keep clap's value sources so the sharing preview can explain flags vs environment.
+    let matches = args::Args::command().get_matches();
+    let args = args::Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     if let Err(error) = upgrade::prepare(&args) {
         let paint = parcela::paint::Paint::stderr();
         eprintln!(
@@ -28,9 +31,11 @@ pub fn main() {
         );
         std::process::exit(1);
     }
-    let session = telemetry::begin(args.global.state_dir.clone());
+    // A sharing preview must not create even a first-run telemetry record.
+    let session = (!matches!(args.command, Some(args::Command::Sharing(_))))
+        .then(|| telemetry::begin(args.global.state_dir.clone()));
     let result = match args.command {
-        Some(command) => commands::run(args::Cli::new(args.global, command)),
+        Some(command) => commands::run(args::Cli::new(args.global, command), &matches),
         None => commands::bare(args.global),
     };
     let code = match result {
@@ -45,6 +50,8 @@ pub fn main() {
             1
         }
     };
-    session.finish(code);
+    if let Some(session) = session {
+        session.finish(code);
+    }
     std::process::exit(code);
 }

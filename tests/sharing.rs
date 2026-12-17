@@ -1,0 +1,211 @@
+//! Sharing preview must work before first startup, including on a machine with no
+//! Caddy, Tailscale or LAN interface. Nothing from the project is executed.
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+use tempfile::TempDir;
+
+const WEB: &str =
+    "version: 1\nproject: shop\nservices: {web: {command: 'touch ran', http: {healthcheck: /}}}\n";
+
+struct Preview(TempDir);
+impl Preview {
+    fn new(project: &str, settings: &str) -> Self {
+        let temp = TempDir::new().unwrap();
+        fs::write(temp.path().join("parcela.yaml"), project).unwrap();
+        fs::write(temp.path().join("config.yaml"), settings).unwrap();
+        Self(temp)
+    }
+
+    fn run(&self, flags: &[&str], env: &[(&str, &str)]) -> Result<Value, String> {
+        let dir = self.0.path();
+        let output = Command::new(env!("CARGO_BIN_EXE_parcela"))
+            .current_dir(dir)
+            .env_clear()
+            .env("HOME", dir)
+            .env("PATH", dir)
+            .env("PARCELA_STATE_DIR", dir.join("state"))
+            .env("PARCELA_CONFIG", dir.join("config.yaml"))
+            .env("PARCELA_NO_TRUST", "1")
+            .env("PARCELA_HTTPS_PORT", "32443")
+            .env("PARCELA_TELEMETRY_DEBUG", "1")
+            .envs(env.iter().copied())
+            .args(["--json", "sharing"])
+            .args(flags)
+            .output()
+            .unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("SECRET") && !error.contains("SECRET"));
+        assert!(!dir.join("state").exists() && !dir.join("ran").exists());
+        assert!(!error.contains("install_id"));
+        if !output.status.success() {
+            assert!(text.is_empty());
+            return Err(error);
+        }
+        Ok(serde_json::from_str(&text).unwrap())
+    }
+}
+
+#[test]
+fn explains_the_winner_for_each_setting_without_starting_services() {
+    let cli = Preview::new(
+        WEB,
+        "env:\n  command: 'touch ran && echo SECRET'\nsharing:\n  domains: [home.example.org]\n  domain_port: 32480\n  lan: true\n  lan_ip: 10.0.0.3\n",
+    );
+    let host = cli.run(&[], &[]).unwrap();
+    assert_eq!(host["domains"], json!(["home.example.org"]));
+    assert_eq!(host["domain_port"], 32480);
+    assert_eq!(host["lan_ip"], "10.0.0.3");
+    assert_eq!(
+        host["sources"],
+        json!({
+            "domains":"sharing.domains", "domain_port":"sharing.domain_port",
+            "lan":"sharing.lan", "lan_ip":"sharing.lan_ip", "tailscale":"default"
+        })
+    );
+
+    let env = [
+        (
+            "PARCELA_DOMAIN",
+            "Beta.Example.org.,a.example.org,beta.example.org",
+        ),
+        ("PARCELA_DOMAIN_PORT", "32481"),
+        ("PARCELA_LAN", "0"),
+        ("PARCELA_TAILSCALE", "1"),
+    ];
+    let inherited = cli.run(&[], &env).unwrap();
+    assert_eq!(
+        inherited["domains"],
+        json!(["a.example.org", "beta.example.org"])
+    );
+    assert_eq!(inherited["domain_port"], 32481);
+    assert_eq!(inherited["tailscale"], true);
+    assert_eq!(inherited["lan"], true);
+    assert_eq!(inherited["sources"]["domains"], "PARCELA_DOMAIN");
+    assert_eq!(inherited["sources"]["domain_port"], "PARCELA_DOMAIN_PORT");
+    assert_eq!(inherited["sources"]["lan"], "sharing.lan");
+    assert_eq!(inherited["sources"]["tailscale"], "PARCELA_TAILSCALE");
+
+    let flags = [
+        "--domain",
+        "cli.example.org",
+        "--domain-port",
+        "32482",
+        "--lan-ip",
+        "10.0.0.4",
+        "--tailscale",
+    ];
+    let explicit = cli.run(&flags, &env).unwrap();
+    assert_eq!(explicit["domains"], json!(["cli.example.org"]));
+    assert_eq!(explicit["domain_port"], 32482);
+    assert_eq!(explicit["lan_ip"], "10.0.0.4");
+    assert_eq!(
+        explicit["sources"],
+        json!({
+            "domains":"--domain", "domain_port":"--domain-port", "lan":"--lan-ip", "lan_ip":"--lan-ip", "tailscale":"--tailscale"
+        })
+    );
+}
+
+#[test]
+fn no_share_wins_over_flags_settings_and_malformed_environment_values() {
+    let cli = Preview::new(WEB, "sharing: {domains: [home.example.org], lan: true}");
+    let report = cli
+        .run(
+            &["--tailscale", "--lan", "--no-share"],
+            &[
+                ("PARCELA_DOMAIN", "SECRET"),
+                ("PARCELA_DOMAIN_PORT", "SECRET"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(report["no_share"], true);
+    assert_eq!(report["lan"], false);
+    assert_eq!(report["tailscale"], false);
+    assert_eq!(report["domains"], json!([]));
+    assert_eq!(report["domain_port"], Value::Null);
+    assert_eq!(report["sources"]["domains"], "--no-share");
+}
+
+#[test]
+fn ignores_project_sharing_and_disabled_lan_address() {
+    let cli = Preview::new(
+        &format!("{WEB}sharing: {{domain: 'SECRET'}}\n"),
+        "sharing: {lan_ip: 10.0.0.3}",
+    );
+    let report = cli.run(&[], &[]).unwrap();
+    assert_eq!(report["domains"], json!([]));
+    assert_eq!(report["lan"], false);
+    assert!(report["lan_ip"].is_null());
+    let report = cli
+        .run(&["--lan", "--domain", "test.example.org"], &[])
+        .unwrap();
+    assert_eq!(report["domain_port"], 1480);
+    assert_eq!(report["lan_ip"], "10.0.0.3");
+    assert_eq!(report["sources"]["lan"], "--lan");
+}
+
+#[test]
+fn workers_skip_host_defaults_and_reject_explicit_sharing() {
+    let cli = Preview::new(
+        "version: 1\nproject: job\nservices: {worker: {command: work}}",
+        "sharing: {lan: true, domains: [home.example.org]}",
+    );
+    let report = cli.run(&[], &[]).unwrap();
+    assert_eq!(report["http"], false);
+    assert_eq!(report["domains"], json!([]));
+    assert_eq!(report["lan"], false);
+    assert!(
+        cli.run(&["--lan"], &[])
+            .unwrap_err()
+            .contains("need an HTTP service")
+    );
+}
+
+#[test]
+fn rejects_invalid_settings_without_quoting_credentials() {
+    let cli = Preview::new(WEB, "");
+    assert!(
+        cli.run(&["--domain-port", "32480"], &[])
+            .unwrap_err()
+            .contains("requires --domain")
+    );
+    assert!(
+        cli.run(
+            &["--domain", "dev.example.com", "--domain-port", "32443"],
+            &[]
+        )
+        .unwrap_err()
+        .contains("HTTPS port")
+    );
+    assert!(
+        cli.run(&["--lan-ip", "8.8.8.8"], &[])
+            .unwrap_err()
+            .contains("private")
+    );
+    assert!(
+        cli.run(
+            &[],
+            &[("PARCELA_DOMAIN", "https://user:SECRET@dev.example.com")]
+        )
+        .unwrap_err()
+        .contains("DNS name")
+    );
+    assert!(
+        cli.run(&[], &[("PARCELA_DOMAIN_PORT", "SECRET")])
+            .unwrap_err()
+            .contains("1024")
+    );
+    assert!(
+        Preview::new(WEB, "sharing: {domains: ['user:SECRET@example.com']}")
+            .run(&[], &[])
+            .unwrap_err()
+            .contains("host settings")
+    );
+    assert!(
+        Preview::new("version: SECRET", "")
+            .run(&[], &[])
+            .unwrap_err()
+            .contains("parcela.yaml")
+    );
+}

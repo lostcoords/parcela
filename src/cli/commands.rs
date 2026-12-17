@@ -8,7 +8,6 @@ use parcela::{
     project::config::{Manifest, locate},
     project::startup,
     proxy::frontdoor::FrontDoor,
-    share::Request as Share,
     state::registry::{NOT_STARTED, Registry, Workspace},
 };
 use std::path::{Path, PathBuf};
@@ -140,7 +139,10 @@ pub fn bare(global: Global) -> Result<i32> {
             let registered = Registry::open(&state_dir(global.state_dir.clone())?, false)?
                 .is_some_and(|registry| registry.registered(&source).is_ok());
             if registered {
-                return run(Cli::new(global, Command::Status { current: true }));
+                return run(
+                    Cli::new(global, Command::Status { current: true }),
+                    &Default::default(),
+                );
             }
             "Not started yet. Run `parcela up`."
         }
@@ -151,7 +153,7 @@ pub fn bare(global: Global) -> Result<i32> {
     Ok(0)
 }
 
-pub fn run(mut cli: Cli) -> Result<i32> {
+pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
     let out = Output::detect(cli.json);
     if matches!(cli.command, Command::Skill) {
         use std::io::Write;
@@ -307,6 +309,15 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             readiness_timeout,
             &argv,
         ),
+        Command::Sharing(sharing) => super::sharing::preview(
+            &state,
+            &cli.path,
+            sharing,
+            matches
+                .subcommand_matches("sharing")
+                .expect("sharing arguments"),
+            out,
+        ),
         Command::Up {
             name,
             primary,
@@ -314,12 +325,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             readiness_timeout,
             detach,
             setup,
-            lan,
-            lan_ip,
-            tailscale,
-            domains,
-            domain_port,
-            no_share,
+            sharing,
             launch_file,
         } => super::start::start(
             &state,
@@ -331,14 +337,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 readiness_timeout,
                 detach,
                 setup,
-                share: Share {
-                    lan,
-                    lan_ip,
-                    tailscale,
-                    domains,
-                    domain_port,
-                },
-                no_share,
+                no_share: sharing.no_share,
+                share: sharing.request()?,
                 launch_file,
             },
             out,
@@ -348,12 +348,7 @@ pub fn run(mut cli: Cli) -> Result<i32> {
             readiness_timeout,
             detach,
             setup,
-            lan,
-            lan_ip,
-            tailscale,
-            domains,
-            domain_port,
-            no_share,
+            sharing,
             launch_file,
         } => super::start::start(
             &state,
@@ -365,14 +360,8 @@ pub fn run(mut cli: Cli) -> Result<i32> {
                 readiness_timeout,
                 detach,
                 setup,
-                share: Share {
-                    lan,
-                    lan_ip,
-                    tailscale,
-                    domains,
-                    domain_port,
-                },
-                no_share,
+                no_share: sharing.no_share,
+                share: sharing.request()?,
                 launch_file,
             },
             out,

@@ -126,6 +126,18 @@ Then ask Claude Code something bounded:
 
 Sharing is off by default and lasts for one run. Pass the flag again after a restart, or set a [host default](/docs/cli#config) to share every run on this machine.
 
+### Preview sharing
+
+Before starting a checkout, run [parcela sharing](/docs/cli#sharing) with the flags you plan to use. It shows which settings come from the shell, your account or the command line. These examples leave existing runs untouched.
+
+```sh
+parcela sharing
+PARCELA_DOMAIN=team.example.com parcela sharing --domain preview.example.com
+parcela sharing --no-share
+```
+
+The second command selects only `preview.example.com` for domain sharing. It keeps any configured LAN or Tailscale sharing. The third shows a local-only run. To start it that way, use `parcela up --detach --no-share`. For an already shared environment, use `parcela restart --detach --no-share`.
+
 ### Share on the same network
 
 ```text

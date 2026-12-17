@@ -491,8 +491,8 @@ impl Manifest {
         fields.retain(|key, _| !key.starts_with("x-"));
         // Sharing is per machine since 0.8. An old file still loads, so environments it started
         // can be stopped and inspected after an upgrade; the project's sharing is never applied.
-        if let Some(sharing) = fields.remove("sharing") {
-            moved_sharing(&sharing);
+        if fields.remove("sharing").is_some() {
+            moved_sharing();
         }
         let file: File = serde_json::from_value(Value::Object(fields)).map_err(|error| {
             if error.to_string().starts_with("unknown field `") {
@@ -973,16 +973,13 @@ mod schema {
 }
 
 /// Warn once per process about a `sharing` block, with the command that replaces it.
-fn moved_sharing(sharing: &Value) {
+fn moved_sharing() {
     static WARNED: std::sync::Once = std::sync::Once::new();
     WARNED.call_once(|| {
-        let command = match sharing.get("domain").and_then(Value::as_str) {
-            Some(domain) => format!("`parcela config add sharing.domains {domain}`"),
-            None => "`parcela config`".into(),
-        };
-        crate::paint::Paint::note(&format!(
-            "sharing in parcela.yaml is ignored since 0.8; set it for this machine with {command}, then remove it from parcela.yaml"
-        ));
+        // Never echo untrusted project data as a suggested shell command.
+        crate::paint::Paint::note(
+            "sharing in parcela.yaml is ignored since 0.8. Remove it from parcela.yaml and use `parcela config` for this account",
+        );
     });
 }
 

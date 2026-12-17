@@ -26,6 +26,32 @@ pub struct Request {
 }
 
 impl Request {
+    /// Check choices that do not require a live interface or listener.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.domain_port.is_none() || !self.domains.is_empty(),
+            "--domain-port requires --domain or `parcela config add sharing.domains`"
+        );
+        if let Some(ip) = self.lan_ip {
+            ensure!(
+                private_network(ip),
+                "--lan-ip requires a private or link-local address"
+            );
+        }
+        Ok(())
+    }
+
+    /// Caddy routes every domain by hostname. Case and a trailing dot do not
+    /// make another route. This step never probes addresses or starts a proxy.
+    pub fn domain_names(&self) -> Result<Vec<String>> {
+        let names: BTreeSet<_> = self
+            .domains
+            .iter()
+            .map(|name| domain_name(name))
+            .collect::<Result<_>>()?;
+        Ok(names.into_iter().collect())
+    }
+
     pub fn any(&self) -> bool {
         self.lan || self.lan_ip.is_some() || self.tailscale || !self.domains.is_empty()
     }
@@ -157,13 +183,8 @@ impl Share {
                 "--domain-port {port} is the proxy's HTTPS port; pick another"
             );
             probe_domain(state, port)?;
-            // Caddy routes every domain by hostname, so they share one loopback port.
-            let names: BTreeSet<String> = request
-                .domains
-                .iter()
-                .map(|name| domain_name(name))
-                .collect::<Result<_>>()?;
-            share.domains = names
+            share.domains = request
+                .domain_names()?
                 .into_iter()
                 .map(|name| Domain { name, port })
                 .collect();
