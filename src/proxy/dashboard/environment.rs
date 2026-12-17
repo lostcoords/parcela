@@ -204,6 +204,7 @@ fn shared(request: &Request, path: &str, dashboard: &str, rows: &[Value]) -> Res
         "badge.png" => Response::new(200, "image/png", BADGE.to_vec()),
         "environments" => {
             let own = find(rows, request.environment);
+            let route = own.and_then(|row| SharedRoute::find(row, request.hostname));
             let environments: Vec<_> = rows
                 .iter()
                 .filter(|row| {
@@ -212,7 +213,15 @@ fn shared(request: &Request, path: &str, dashboard: &str, rows: &[Value]) -> Res
                     })
                 })
                 .filter(|row| key(row) == Some(request.environment) || row["state"] == "ready")
-                .map(|row| Listed::shared(row, request))
+                .filter_map(|row| {
+                    let current = key(row) == Some(request.environment);
+                    let url = if current {
+                        None
+                    } else {
+                        Some(route.as_ref()?.sibling(row)?)
+                    };
+                    Some(Listed::shared(row, current, url))
+                })
                 .collect();
             Response::json(200, &json!({"environments": environments}))
         }
@@ -438,16 +447,43 @@ impl Listed {
     }
 }
 
+/// Only link to the same service on a sibling actually published in this
+/// namespace. A local name alone says nothing about its sharing policy.
+struct SharedRoute<'a> {
+    service: &'a str,
+    prefix: &'a str,
+    domain: &'a str,
+}
+
+impl<'a> SharedRoute<'a> {
+    fn find(row: &'a Value, hostname: &'a str) -> Option<Self> {
+        let (label, domain) = hostname.split_once('.')?;
+        let url = format!("https://{hostname}");
+        let (service, endpoint) = row["live"]["endpoints"]
+            .as_object()?
+            .iter()
+            .find(|(_, endpoint)| endpoint["shared_kinds"][&url] == "domain")?;
+        let local = endpoint["hostname"].as_str()?.strip_suffix(".localhost")?;
+        let prefix = label.strip_suffix(local)?;
+        Some(Self {
+            service,
+            prefix,
+            domain,
+        })
+    }
+
+    fn sibling(&self, row: &Value) -> Option<String> {
+        let endpoint = &row["live"]["endpoints"][self.service];
+        let label = endpoint["hostname"].as_str()?.strip_suffix(".localhost")?;
+        let url = format!("https://{}{label}.{}", self.prefix, self.domain);
+        (origin(&url) && endpoint["shared_kinds"][&url] == "domain").then_some(url)
+    }
+}
+
 impl Listed {
-    /// A row for a shared name: no id, processes or actions, and URLs under the page's own domain.
-    fn shared(row: &Value, request: &Request) -> Self {
+    /// A row for a shared name: no id, processes or actions.
+    fn shared(row: &Value, current: bool, url: Option<String>) -> Self {
         let string = |field: &Value| field.as_str().unwrap_or_default().to_owned();
-        let current = key(row) == Some(request.environment);
-        let domain = request.hostname.split_once('.').map(|(_, domain)| domain);
-        let label = row["url"]
-            .as_str()
-            .and_then(|url| url.strip_prefix("https://")?.split_once('.'))
-            .map(|(label, _)| label);
         Self {
             key: None,
             git: None,
@@ -458,10 +494,7 @@ impl Listed {
             state: string(&row["state"]),
             current,
             manageable: false,
-            url: label
-                .zip(domain)
-                .filter(|_| !current)
-                .map(|(label, domain)| format!("https://{label}.{domain}")),
+            url,
             services: BTreeMap::new(),
             addresses: Vec::new(),
             processes: Vec::new(),
@@ -1081,6 +1114,14 @@ mod tests {
                 "source_exists": true,
                 "url": format!("https://{label}.localhost:1443"),
                 "urls": {"secret": "https://private.localhost:1443"},
+                "live": {"endpoints": {"web": {
+                    "hostname": format!("{label}.localhost"),
+                    "shared_kinds": (match id {
+                        "private" => json!({}),
+                        "wrong" => json!({"https://bob--other-shop.tower.example.com": "domain"}),
+                        _ => json!({format!("https://alice--{label}.tower.example.com"): "domain"}),
+                    })
+                }}},
                 "processes": [{"name": "web", "state": "running", "pid": 7}],
             })
         };
@@ -1088,6 +1129,8 @@ mod tests {
             rows: vec![
                 row("abc", "shop", "ready", "shop"),
                 row("sib", "shop", "ready", "auth-shop"),
+                row("private", "shop", "ready", "hidden-shop"),
+                row("wrong", "shop", "ready", "other-shop"),
                 row("off", "shop", "stopped", "old-shop"),
                 row("xyz", "blog", "ready", "blog"),
             ],
@@ -1097,7 +1140,7 @@ mod tests {
         let shared = |method, path: &str| {
             let mut request = request(method, path, false, "abc");
             request.shared = true;
-            request.hostname = "shop.tower.example.com";
+            request.hostname = "alice--shop.tower.example.com";
             respond(&request, Path::new("/nonexistent"), "", &snapshot, &actions)
         };
         for (method, path) in [
@@ -1131,7 +1174,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["shop", "auth-shop"], "this project's running ones");
         assert!(rows[0]["url"].is_null() && rows[0]["current"] == true);
-        assert_eq!(rows[1]["url"], "https://auth-shop.tower.example.com");
+        assert_eq!(rows[1]["url"], "https://alice--auth-shop.tower.example.com");
     }
 
     #[test]

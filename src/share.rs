@@ -14,7 +14,8 @@ use std::{
 };
 
 /// What `up --lan`, `up --tailscale` and `up --domain` asked for.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     pub lan: bool,
     /// The address for `--lan` instead of the detected one.
@@ -23,6 +24,7 @@ pub struct Request {
     pub domains: Vec<String>,
     /// The loopback port for `--domain` instead of [`DOMAIN_PORT`].
     pub domain_port: Option<u16>,
+    pub domain_prefix: Option<String>,
 }
 
 impl Request {
@@ -32,6 +34,9 @@ impl Request {
             self.domain_port.is_none() || !self.domains.is_empty(),
             "--domain-port requires --domain or `parcela config add sharing.domains`"
         );
+        if let Some(prefix) = &self.domain_prefix {
+            domain_prefix(prefix)?;
+        }
         if let Some(ip) = self.lan_ip {
             ensure!(
                 private_network(ip),
@@ -106,12 +111,41 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(
 pub struct Domain {
     pub name: String,
     pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+}
+
+pub(crate) fn domain_prefix(prefix: &str) -> Result<()> {
+    crate::project::config::dns_label(prefix).context("sharing.domain_prefix")?;
+    ensure!(
+        prefix.len() <= 60 && !prefix.contains("--") && prefix != "xn",
+        "sharing.domain_prefix must leave space for -- and a name, cannot contain -- and cannot be xn"
+    );
+    Ok(())
 }
 
 impl Domain {
-    /// `notes.localhost` on this machine is `notes.<domain>` behind the front proxy.
+    /// Keep the entire name inside the front proxy's one-label wildcard.
     pub fn host(&self, hostname: &str) -> String {
-        format!("{}.{}", hostname.trim_end_matches(".localhost"), self.name)
+        let label = hostname.trim_end_matches(".localhost");
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}--{label}.{}", self.name),
+            None => format!("{label}.{}", self.name),
+        }
+    }
+
+    fn check_hosts(&self, endpoints: &[Endpoint]) -> Result<()> {
+        if let Some(prefix) = &self.prefix {
+            domain_prefix(prefix)?;
+        }
+        for endpoint in endpoints {
+            let host = self.host(&endpoint.hostname);
+            ensure!(
+                host.len() <= 253 && host.split('.').next().unwrap_or_default().len() <= 63,
+                "shared hostname {host} exceeds DNS limits. Use a shorter --name, sharing.domain_prefix or domain"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -195,8 +229,16 @@ impl Share {
             share.domains = request
                 .domain_names()?
                 .into_iter()
-                .map(|name| Domain { name, port })
-                .collect();
+                .map(|name| {
+                    let domain = Domain {
+                        name,
+                        port,
+                        prefix: request.domain_prefix.clone(),
+                    };
+                    domain.check_hosts(endpoints)?;
+                    Ok(domain)
+                })
+                .collect::<Result<_>>()?;
         }
         Ok(share)
     }
@@ -600,15 +642,39 @@ mod tests {
             }),
             domains: vec![
                 Domain {
+                    prefix: None,
                     name: "dev.example.com".into(),
                     port: DOMAIN_PORT,
                 },
                 Domain {
+                    prefix: None,
                     name: "tower.example.org".into(),
                     port: DOMAIN_PORT,
                 },
             ],
         }
+    }
+
+    #[test]
+    fn prefix_keeps_service_names_in_one_dns_label_and_survives_recovery() {
+        let mut plan = shared();
+        plan.domains[0].prefix = Some("alice".into());
+        let saved = serde_json::to_string(&plan).unwrap();
+        let restored: Share = serde_json::from_str(&saved).unwrap();
+        let domain = &restored.domains[0];
+        assert_eq!(
+            domain.host("api-pr42-shop.localhost"),
+            "alice--api-pr42-shop.dev.example.com"
+        );
+        let validate = |n| {
+            domain.check_hosts(&[endpoint(
+                "web",
+                &format!("{}.localhost", "a".repeat(n)),
+                3000,
+            )])
+        };
+        assert!(validate(56).is_ok());
+        assert!(validate(57).is_err());
     }
 
     #[test]

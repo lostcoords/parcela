@@ -348,21 +348,6 @@ pub fn detached(
     for name in crate::share::VARIABLES {
         command.env_remove(name);
     }
-    if share.lan {
-        command.arg("--lan");
-    }
-    if let Some(ip) = share.lan_ip {
-        command.arg("--lan-ip").arg(ip.to_string());
-    }
-    if share.tailscale {
-        command.arg("--tailscale");
-    }
-    for domain in &share.domains {
-        command.arg("--domain").arg(domain);
-    }
-    if let Some(port) = share.domain_port {
-        command.args(["--domain-port", &port.to_string()]);
-    }
     // The snapshot contains checkout-specific tool variables. Keep it private and
     // remove it before releasing launch.lock, including on spawn or readiness failure.
     struct SnapshotFile(std::path::PathBuf);
@@ -378,6 +363,7 @@ pub fn detached(
             source: workspace.source.clone(),
             manifest: manifest.clone(),
             predecessor: previous.clone(),
+            sharing: share.clone(),
             tools,
         },
     )?;
@@ -531,6 +517,7 @@ pub struct LaunchSnapshot {
     pub source: std::path::PathBuf,
     pub manifest: crate::project::config::Manifest,
     pub predecessor: Option<Session>,
+    pub sharing: crate::share::Request,
     pub tools: std::collections::BTreeMap<String, String>,
 }
 

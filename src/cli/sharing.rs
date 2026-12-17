@@ -32,6 +32,7 @@ impl Sharing {
             tailscale: self.tailscale,
             domains: self.domains,
             domain_port,
+            domain_prefix: None,
         })
     }
 }
@@ -123,6 +124,7 @@ pub(super) fn preview(
         "no_share": no_share,
         "domains": domains,
         "domain_port": domain_port,
+        "domain_prefix": request.domain_prefix,
         "lan": lan_enabled,
         "lan_ip": request.lan_ip,
         "tailscale": request.tailscale,
@@ -145,6 +147,10 @@ pub(super) fn preview(
         let domain = match domain_port {
             Some(port) => format!("{} ({domains_source}) via 127.0.0.1:{port} ({port_source})", domains.join(", ")),
             None => format!("off ({domains_source})"),
+        };
+        let domain = match &request.domain_prefix {
+            Some(prefix) => format!("{domain}\n  Prefix     {prefix}-- (sharing.domain_prefix)"),
+            None => domain,
         };
         let lan = if lan_enabled {
             match request.lan_ip {

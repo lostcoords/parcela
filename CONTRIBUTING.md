@@ -31,7 +31,7 @@ The `updates` suite runs an installer round-trip with local download fixtures an
 
 The `dashboard` suite checks the local UI over real Caddy. Set `PARCELA_PLAYWRIGHT_MODULE` to an installed Playwright module path to also run its Chromium interaction checks. `PARCELA_CHROMIUM_EXECUTABLE` can select an existing Chromium binary. The browser runs headless, and its HTTP requests verify Caddy with the fixture's CA without changing system trust. Set `PARCELA_DASHBOARD_ARTIFACTS` to a directory to retain desktop and mobile screenshots.
 
-On Linux, `scripts/check-accounts` runs two disposable accounts with separate state, HTTPS ports and dashboard sessions behind one front Caddy. It requires unprivileged user namespaces, subordinate UID and GID ranges, `ip`, `curl`, `setpriv`, `lsof` and Caddy. It runs on a private network and uses no sudo.
+On Linux, `scripts/check-accounts` runs two disposable accounts with separate state, HTTPS ports and dashboard sessions behind one front Caddy with a disposable wildcard TLS certificate. It requires OpenSSL, unprivileged user namespaces, subordinate UID and GID ranges, `ip`, `curl`, `setpriv`, `lsof` and Caddy. It runs on a private network and uses no sudo.
 
 Set `PARCELA_UPGRADE_BINARY` to test a local copy of an older CLI with `scripts/check-live upgrades`. By default the `upgrades` suite downloads the two latest releases older than the build (or the tags in `PARCELA_UPGRADE_FROM`), starts environments and the proxy with each, then checks that the build answers their old owners, replaces the old proxy without restarting apps, and stops, restarts and starts them. It needs network access to GitHub.
 

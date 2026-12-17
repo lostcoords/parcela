@@ -209,3 +209,21 @@ fn rejects_invalid_settings_without_quoting_credentials() {
             .contains("parcela.yaml")
     );
 }
+
+#[test]
+fn account_prefix_is_inert_until_domain_sharing_is_requested() {
+    let cli = Preview::new(WEB, "sharing: {domain_prefix: alice}");
+    let local = cli.run(&[], &[]).unwrap();
+    assert_eq!(local["domains"], json!([]));
+    assert!(local["domain_prefix"].is_null());
+    let domain = cli.run(&["--domain", "dev.example.org"], &[]).unwrap();
+    assert_eq!(domain["domain_prefix"], "alice");
+    let disabled = cli
+        .run(&["--no-share"], &[("PARCELA_DOMAIN", "dev.example.org")])
+        .unwrap();
+    assert!(disabled["domain_prefix"].is_null());
+    for bad in ["", "Alice", "alice--other", "bad.name", "xn", "a-", "a/b"] {
+        let invalid = Preview::new(WEB, &format!("sharing: {{domain_prefix: '{bad}'}}"));
+        assert!(invalid.run(&[], &[]).is_err(), "{bad}");
+    }
+}

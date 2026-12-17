@@ -270,10 +270,12 @@ mod tests {
             lan: Some("192.168.1.20".parse().unwrap()),
             domains: vec![
                 Domain {
+                    prefix: None,
                     name: "tower.example.com".into(),
                     port: 1480,
                 },
                 Domain {
+                    prefix: None,
                     name: "dev.example.org".into(),
                     port: 1480,
                 },

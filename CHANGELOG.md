@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On shared machines, `sharing.domain_prefix` gives each account its own names under a wildcard certificate. Shared widgets only list siblings that publish the same service under the same domain and prefix.
+
 ### Breaking changes
 
 - The previously hidden `context` command now reports a startup plan. Unregistered checkouts have no environment ID or runtime directory.

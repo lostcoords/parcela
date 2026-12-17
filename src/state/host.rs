@@ -13,9 +13,10 @@ use std::{
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 16] = [
     "sharing.domains",
     "sharing.domain_port",
+    "sharing.domain_prefix",
     "sharing.lan",
     "sharing.lan_ip",
     "sharing.tailscale",
@@ -81,6 +82,8 @@ pub struct Sharing {
     /// Serve `<name>.<domain>` under each, for front proxies on this machine.
     pub domains: Vec<String>,
     pub domain_port: Option<u16>,
+    /// Optional account namespace. Setting this alone never turns sharing on.
+    pub domain_prefix: Option<String>,
     /// Also serve `.local` names on the LAN.
     pub lan: Option<bool>,
     /// The LAN address when LAN sharing is on, instead of the detected one.
@@ -112,6 +115,9 @@ pub struct Ports {
 
 impl Sharing {
     pub fn validate(&self) -> Result<()> {
+        if let Some(prefix) = &self.domain_prefix {
+            crate::share::domain_prefix(prefix)?;
+        }
         for domain in &self.domains {
             crate::share::domain_name(domain)?;
         }
@@ -247,6 +253,7 @@ impl Host {
         Ok(match key {
             "sharing.domains" => json!(sharing.domains),
             "sharing.domain_port" => json!(sharing.domain_port),
+            "sharing.domain_prefix" => json!(sharing.domain_prefix),
             "sharing.lan" => json!(sharing.lan),
             "sharing.lan_ip" => json!(sharing.lan_ip),
             "sharing.tailscale" => json!(sharing.tailscale),
@@ -277,6 +284,10 @@ impl Host {
                 }
                 ensure!(!domains.is_empty(), "{key}: name at least one domain");
                 sharing.domains = domains;
+            }
+            "sharing.domain_prefix" => {
+                crate::share::domain_prefix(value)?;
+                sharing.domain_prefix = Some(value.to_owned());
             }
             "sharing.domain_port" => {
                 let port = value
@@ -374,6 +385,7 @@ impl Host {
         match key {
             "sharing.domains" => (sharing.domains, sharing.domain_port) = (Vec::new(), None),
             "sharing.domain_port" => sharing.domain_port = None,
+            "sharing.domain_prefix" => sharing.domain_prefix = None,
             "sharing.lan" => sharing.lan = None,
             "sharing.lan_ip" => sharing.lan_ip = None,
             "sharing.tailscale" => sharing.tailscale = None,
@@ -410,6 +422,9 @@ impl Host {
             request.domains = sharing.domains.clone();
         }
         request.domain_port = request.domain_port.or(sharing.domain_port);
+        if !request.domains.is_empty() {
+            request.domain_prefix.clone_from(&sharing.domain_prefix);
+        }
         request.lan |= sharing.lan == Some(true);
         request.tailscale |= sharing.tailscale == Some(true);
         if request.lan || request.lan_ip.is_some() {
@@ -520,6 +535,7 @@ mod tests {
         for (key, value) in [
             ("sharing.domains", "Tower.Example.com.,mb.example.org"),
             ("sharing.domain_port", "1481"),
+            ("sharing.domain_prefix", "alice"),
             ("sharing.lan", "yes"),
             ("sharing.lan_ip", "192.168.1.20"),
             ("sharing.tailscale", "false"),
@@ -547,6 +563,7 @@ mod tests {
             json!([
                 ["sharing.domains", ["tower.example.com", "mb.example.org"]],
                 ["sharing.domain_port", 1481],
+                ["sharing.domain_prefix", "alice"],
                 ["sharing.lan", true],
                 ["sharing.lan_ip", "192.168.1.20"],
                 ["sharing.tailscale", false],

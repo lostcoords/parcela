@@ -204,6 +204,8 @@ $ parcela up --detach --domain dev.example.com
             https://api-hello.dev.example.com
 ```
 
+If two accounts use the same machine, [assign each a prefix and domain port](/docs/shared-machines#route-a-shared-domain). For example, Alice's preview API could be `alice--api-review-hello.dev.example.com`.
+
 Every environment's name becomes one label under your domain, so one wildcard certificate covers all of them. Parcela answers these names in plain HTTP on `127.0.0.1:1480` only (`--domain-port N` changes the port). Parcela never opens the port to other machines and never holds the certificate or DNS credentials. Your own HTTPS proxy does that, so it decides who can reach the names. For example, with a Caddy that has a DNS provider module, listening on this machine's tailnet address:
 
 ```text

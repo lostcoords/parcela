@@ -12,7 +12,7 @@ use parcela::{
         lifecycle, variables,
     },
     project::{config::Manifest, startup},
-    share::Request as Share,
+    share::{DOMAIN_PORT, Domain, Request as Share},
     state::registry::{Registry, Workspace},
 };
 use std::path::{Path, PathBuf};
@@ -104,7 +104,13 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         parcela::project::compose::resolve(&mut manifest, &source)?;
         (source, manifest)
     };
-    if !start.no_share && snapshot.is_none() {
+    if let Some(snapshot) = &snapshot {
+        ensure!(
+            !start.no_share && !start.share.any(),
+            "unexpected sharing override for pinned startup"
+        );
+        start.share.clone_from(&snapshot.sharing);
+    } else if !start.no_share {
         parcela::state::host::Host::current()?.share(&mut start.share, &manifest);
     }
     let readiness_timeout = start
@@ -331,13 +337,21 @@ fn already_running(
     }
     for domain in &share.domains {
         let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+        let route = Domain {
+            name: domain.clone(),
+            port: share.domain_port.unwrap_or(DOMAIN_PORT),
+            prefix: share.domain_prefix.clone(),
+        };
+        let expected = format!("https://{}", route.host(&workspace.hostname));
         let retrying = status["live"]["unavailable_domains"]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|item| item["name"] == domain);
+            .any(|item| {
+                item["name"] == domain && item["prefix"].as_str() == share.domain_prefix.as_deref()
+            });
         ensure!(
-            retrying || available(&format!(".{domain}")),
+            retrying || shared.contains(&expected.as_str()),
             "{name} is already running without --domain {domain}; run `parcela restart --domain {domain}`"
         );
     }

@@ -109,7 +109,7 @@ fn move_proxy(state: &Path, path: &Path, previous: &Host, host: &Host) -> Result
 /// What an unset key means, for `parcela config list`.
 fn default(key: &str) -> String {
     match key {
-        "sharing.domains" => "none",
+        "sharing.domains" | "sharing.domain_prefix" => "none",
         "sharing.domain_port" => "1480",
         "sharing.lan" | "sharing.tailscale" => "false",
         "sharing.lan_ip" => "detected",

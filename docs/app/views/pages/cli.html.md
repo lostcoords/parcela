@@ -117,6 +117,8 @@ Preview the sharing choices for a **new** [up](#up) or [restart](#restart) in th
 
 JSON includes `http` (whether the project has HTTP services), `no_share`, `domains`, `domain_port`, `lan`, `lan_ip`, `tailscale` and `sources`. Each entry in `sources` names the flag, environment variable, account setting or default behind that choice. The domain port and LAN address are null when unused. With LAN enabled, a null address means detection happens at startup.
 
+Use lowercase letters, digits and internal hyphens for `sharing.domain_prefix`. The separator `--` and the prefix `xn` are reserved. The prefix, separator and service name together must fit in 63 characters. Shorten the prefix or preview name if startup refuses an overlong URL.
+
 A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. The port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. LAN and Tailscale flags and environment variables add to the account defaults. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
 
 Use `--no-share` to disable all three for one run. A worker-only project ignores account sharing defaults and rejects explicit requests to share. See the [preview examples](/docs/worktrees#preview-sharing).
@@ -539,6 +541,7 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 | Key | Value |
 | --- | --- |
 | `sharing.domains` | Shares every run under each domain in the list, like `--domain`. `--domain` replaces the list for a run. Removing the last one also unsets `sharing.domain_port`. |
+| `sharing.domain_prefix` | Account prefix for [shared machines](/docs/shared-machines#route-a-shared-domain). `alice` turns `shop.dev.example.com` into `alice--shop.dev.example.com`. Applies to all domain shares, including explicit flags. Leaves local, LAN and Tailscale names unchanged. Setting it alone keeps sharing off. |
 | `sharing.domain_port` | The loopback port for `sharing.domains`, 1480 by default, minimum 1024. Requires `sharing.domains`. |
 | `sharing.lan` | `true` shares every run at `.local` names, like `--lan`. |
 | `sharing.lan_ip` | The LAN address when LAN sharing is on, like `--lan-ip`. It does not turn LAN sharing on. |

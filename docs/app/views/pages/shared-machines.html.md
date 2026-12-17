@@ -56,40 +56,69 @@ Discuss system trust with everyone who uses the machine before accepting a passw
 
 One wildcard pointing at one port serves one account. For example, a front proxy that forwards all of `*.dev.example.com` to `127.0.0.1:1480` can only reach the account listening there. The second person's local HTTPS port has no effect on that route.
 
-To share both accounts, assign distinct names and [domain ports](/docs/cli#config). For example, route `shop.dev.example.com` to the first account and `review.dev.example.com` to the second. The front proxy must preserve the hostname. Configure the second account to use port 1481 for domain sharing. Keep both domain listeners on loopback.
+Give each account its own prefix and loopback port. Alice and Bob can both run a project called `shop` and a preview called `review`. The prefix goes before the full service name, so one wildcard certificate still covers every route.
 
-For a one-off test, run the first command in the first account's `shop` project and the second command in the second account's `review` project. Set the second account's HTTPS port first, as above. Start with stopped projects.
+| Service | Alice | Bob |
+| --- | --- | --- |
+| Primary | `alice--shop.dev.example.com` | `bob--shop.dev.example.com` |
+| Preview | `alice--review-shop.dev.example.com` | `bob--review-shop.dev.example.com` |
+| Preview API | `alice--api-review-shop.dev.example.com` | `bob--api-review-shop.dev.example.com` |
 
-```sh
-parcela up --detach --domain dev.example.com --domain-port 1480
-parcela up --detach --domain dev.example.com --domain-port 1481
-```
-
-Inside the existing [wildcard Caddy site](/docs/worktrees#share-under-your-own-domain), replace its single `reverse_proxy` line with these handlers. Keep the existing bind address, TLS configuration and access controls.
+The front proxy belongs to the machine administrator. Inside the existing [wildcard Caddy site](/docs/worktrees#share-under-your-own-domain), replace its single `reverse_proxy` line with these handlers. Keep the bind address, certificate and access controls. The last handler refuses names without an assigned prefix.
 
 ```text
-@review host review.dev.example.com
-handle @review {
+@alice expression `{http.request.host}.matches("(?i)^alice--")`
+@bob expression `{http.request.host}.matches("(?i)^bob--")`
+handle @alice {
+    reverse_proxy 127.0.0.1:1480
+}
+handle @bob {
     reverse_proxy 127.0.0.1:1481
 }
 handle {
-    reverse_proxy 127.0.0.1:1480
+    respond "unknown account" 404
 }
 ```
 
-Caddy forwards the request internally. The browser keeps its HTTPS URL. Add the second account's other hostnames to the matcher, including any API and preview names. All unmatched names go to the first account. If both accounts need the same project name, give one a different environment name or a separate wildcard domain with its own DNS and certificate.
+Set each person's prefix in their own shell. A prefix alone leaves sharing off. For a single run, Alice uses the following commands.
+
+```sh
+parcela config set sharing.domain_prefix alice
+parcela up --detach --domain dev.example.com --domain-port 1480
+```
+
+Bob uses a different local HTTPS port and domain port.
+
+```sh
+parcela config set proxy.port 2443
+parcela config set sharing.domain_prefix bob
+parcela up --detach --domain dev.example.com --domain-port 1481
+```
+
+To opt in to sharing future HTTP projects, Bob can save the domain and port. Alice uses the same domain with port 1480.
+
+```sh
+parcela config add sharing.domains dev.example.com
+parcela config set sharing.domain_port 1481
+parcela sharing
+```
+
+Restart existing runs to pick up a new prefix. Pass the domain and port again for one-off runs. `--no-share` keeps a run local. To stop sharing by default, unset `sharing.domains`. The prefix stays available for explicit shares until you unset `sharing.domain_prefix`.
 
 ```mermaid
 flowchart TD
-    Client["Authorized device"] -->|"HTTPS 443"| Front["Front proxy"]
-    Front -->|"shop.dev.example.com"| First["HTTP 127.0.0.1:1480"]
-    Front -->|"review.dev.example.com"| Second["HTTP 127.0.0.1:1481"]
-    Local["Local browser"] -->|"HTTPS 1443"| A["First account's Caddy"]
-    Local -->|"HTTPS 2443"| B["Second account's Caddy"]
+    Client["Authorized device"] -->|"HTTPS 443"| Front["Machine Caddy · wildcard TLS"]
+    Front -->|"alice--shop.dev.example.com"| First["HTTP 127.0.0.1:1480"]
+    Front -->|"bob--shop.dev.example.com"| Second["HTTP 127.0.0.1:1481"]
+    Front -->|"Unknown prefix"| Deny["404"]
+    Local["Local browser"] -->|"HTTPS 1443"| A["Alice's Parcela Caddy"]
+    Local -->|"HTTPS 2443"| B["Bob's Parcela Caddy"]
     First --> A
     Second --> B
-    A -->|"HTTP"| Shop["Shop on port 20001"]
-    B -->|"HTTP"| Review["Review on port 30001"]
+    A -->|"HTTP"| Shop["Alice's shop on 20001"]
+    B -->|"HTTP"| Review["Bob's shop on 30001"]
 ```
 
-The backend ports in this example are leases. Use the URLs from `parcela status --current` instead of hardcoding those ports. See [Architecture](/docs/architecture#sharing-for-one-run) for the LAN and Tailscale paths. Use `--no-share` to override sharing defaults for one local run.
+The front proxy preserves the hostname. Each account's Caddy accepts only names that its running environments have published. The backend ports shown here are leases. Check `parcela status --current` for actual URLs.
+
+These prefixes route requests. Anyone with access to the front proxy can try either prefix, and other local users can bind a free loopback port. Restrict access at the front proxy. Use separate machines or VMs for mutually untrusted users.
