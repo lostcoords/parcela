@@ -1,4 +1,5 @@
 //! The owner loop of one running generation: readiness, routes, control requests and stop.
+mod restart;
 use super::{health::Health, launch::SETUP_DONE};
 use crate::{
     environment::control::{self, Action, EndpointHealth, LiveState, LiveStatus},
@@ -98,6 +99,7 @@ pub(super) struct Owner<'a> {
     /// Set once every service answered; an adopted run that was ready starts set.
     pub(super) ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) health: Health,
+    pub(super) replacement: Option<restart::Replacement>,
 }
 impl Owner<'_> {
     /// Supervise until a stop request, a signal, the supervisor's exit or a failure, then stop
@@ -105,6 +107,9 @@ impl Owner<'_> {
     pub(super) fn monitor(mut self, timeout: u64) -> Result<i32> {
         let mut requested_stop = self.record.phase == Phase::Stopping;
         let result = self.watch(timeout, &mut requested_stop);
+        self.finish_restart(Err(anyhow::anyhow!(
+            "environment stopped during service restart"
+        )));
         self.wind_down()?;
         result
     }
@@ -139,6 +144,7 @@ impl Owner<'_> {
             .endpoints(self.record.manifest.default_service.as_deref());
         let mut deadline = Instant::now() + Duration::from_secs(timeout);
         let mut ready = false;
+        let mut replacing_http = false;
         // A process that exits after the first ready is reported, not fatal.
         let mut became_ready = self.ready.load(std::sync::atomic::Ordering::Relaxed);
         let mut listener = BTreeMap::new();
@@ -152,17 +158,25 @@ impl Owner<'_> {
             if *requested_stop {
                 return Ok(0);
             }
+            if self.signals.received() != 0 {
+                *requested_stop = true;
+                return Ok(128 + self.signals.received() as i32);
+            }
             self.advance()?;
+            if self.waiting_for_http_restart() {
+                ready = false;
+                published = None;
+                replacing_http = true;
+            }
+            self.advance_restart(timeout)?;
             self.remember_setup()?;
             if let Some(failure) = self.supervisor.failure(!became_ready) {
                 anyhow::bail!(failure);
             }
-            if let Some(code) = self.supervisor.finished() {
+            if self.replacement.is_none()
+                && let Some(code) = self.supervisor.finished()
+            {
                 return Ok(code);
-            }
-            if self.signals.received() != 0 {
-                *requested_stop = true;
-                return Ok(128 + self.signals.received() as i32);
             }
             // `ps` and `lsof` run every tick only while starting; a ready run is checked less often,
             // but at once when a new proxy starts, so its routes are back within a tick.
@@ -173,7 +187,12 @@ impl Owner<'_> {
             };
             let new_proxy = proxy_token.is_some() && proxy_token != proxy_seen;
             proxy_seen = proxy_token;
-            if ready && !new_proxy && observed_at.is_some_and(|at| at.elapsed() < READY_CHECK) {
+            // A failed manual HTTP replacement leaves siblings up for a retry.
+            // Keep checking the lease without busy-polling the failed endpoint.
+            if (ready || (replacing_http && self.replacement.is_none()))
+                && !new_proxy
+                && observed_at.is_some_and(|at| at.elapsed() < READY_CHECK)
+            {
                 self.idle(Duration::from_millis(200), requested_stop)?;
                 continue;
             }
@@ -266,7 +285,10 @@ impl Owner<'_> {
                 })
                 .chain(startup)
                 .collect::<Vec<_>>();
-            let healthy = waiting.is_empty();
+            let healthy = waiting.is_empty() && !self.waiting_for_http_restart();
+            if healthy {
+                replacing_http = false;
+            }
             listener = observed;
             let announce = healthy && !ready;
             if healthy != ready {
@@ -362,7 +384,7 @@ impl Owner<'_> {
                 deadline = Instant::now() + Duration::from_secs(timeout);
             }
             ensure!(
-                ready || Instant::now() < deadline,
+                ready || replacing_http || Instant::now() < deadline,
                 "not ready after {timeout}s: {}",
                 waiting.join("; ")
             );
@@ -378,6 +400,11 @@ impl Owner<'_> {
                 thread::sleep(Duration::from_millis(10));
                 continue;
             };
+            if let Action::RestartService { service } = &pending.action {
+                let name = service.clone();
+                self.queue_restart(pending, name)?;
+                continue;
+            }
             let response = self.answer(&pending.action, requested_stop);
             // A caller that stopped waiting, such as an inventory past its budget, is not news.
             if let Err(error) = pending.reply(&self.record.session, response)
@@ -423,6 +450,16 @@ impl Owner<'_> {
             &self.health,
         )?;
         live["services"] = self.supervisor.list()["services"].take();
+        if self.replacement.is_some() && self.record.phase != Phase::Stopping {
+            live["state"] = json!("starting");
+        } else if live["state"] == "ready" && self.supervisor.replacement_unhealthy() {
+            live["state"] = json!("unhealthy");
+        }
+        for row in live["services"].as_array_mut().into_iter().flatten() {
+            if !self.eligible(row["name"].as_str().unwrap_or_default()) {
+                row["restartable"] = json!(false);
+            }
+        }
         Ok(live)
     }
 
@@ -436,6 +473,7 @@ impl Owner<'_> {
                 *requested_stop = true;
                 Ok(stop_accepted(&self.record.session))
             }
+            Action::RestartService { .. } => Err(anyhow::anyhow!("service restart unavailable")),
             Action::Services => Ok(self.supervisor.list()),
         }
     }
@@ -478,6 +516,9 @@ impl Owner<'_> {
                 let response = match pending.action {
                     Action::Stop => Ok(stop_accepted(&self.record.session)),
                     Action::Status => self.status(),
+                    Action::RestartService { .. } => {
+                        Err(anyhow::anyhow!("service restart unavailable"))
+                    }
                     Action::Services => Ok(self.supervisor.list()),
                 };
                 let _ = pending.reply(&self.record.session, response);

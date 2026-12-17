@@ -216,10 +216,13 @@ pub(super) fn prepare(args: &Args) -> Result<()> {
                     },
                     ..
                 }
-                | CliCommand::Restart(super::args::StartOptions {
-                    launch_file: None,
-                    ..
-                })
+                | CliCommand::Restart {
+                    options: super::args::StartOptions {
+                        launch_file: None,
+                        ..
+                    },
+                    service: None,
+                }
         )
     );
     if !foreground {

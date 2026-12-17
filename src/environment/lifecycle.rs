@@ -124,6 +124,7 @@ pub fn inventory_status(
                     .map(|process| {
                         json!({
                             "name": process["name"],
+                            "restartable": process["restartable"]==true,
                             "state": process["status"].as_str().map(str::to_ascii_lowercase),
                             "pid": process["pid"].as_u64().filter(|pid| *pid > 0),
                         })
@@ -137,6 +138,31 @@ pub fn inventory_status(
     }
     status["processes"] = json!(processes);
     Ok(status)
+}
+
+/// Ask only the authenticated owner of this run. A missing or older owner
+/// must never turn a targeted request into a whole-environment restart.
+pub fn restart_service(registry: &Registry, workspace: &Workspace, service: &str) -> Result<Value> {
+    registry.check_source(workspace)?;
+    let session = registry.session(&workspace.id)?.context("no active run")?;
+    ensure!(
+        session.kind == "up"
+            && matches!(
+                session.status,
+                SessionStatus::Ready | SessionStatus::Starting
+            ),
+        "restart SERVICE requires an active environment started with parcela up"
+    );
+    let path = registry.runtime_path(workspace);
+    let record = crate::environment::record::Record::read(&path, &session)?;
+    control::request_with_timeout(
+        &path,
+        &session,
+        Action::RestartService {
+            service: service.into(),
+        },
+        Duration::from_secs(record.manifest.readiness_timeout_seconds.saturating_add(45)),
+    )
 }
 
 pub fn down(registry: &Registry, workspace: &Workspace) -> Result<Value> {

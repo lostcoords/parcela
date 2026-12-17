@@ -199,6 +199,7 @@ pub fn recover(
     });
     let health = Health::start(&record);
     let result = Owner {
+        replacement: None,
         registry,
         health,
         workspace: &resolved,

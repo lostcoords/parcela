@@ -4,6 +4,7 @@
 //!
 //! The owner ticks the graph. If the owner dies, the processes keep running, and the next owner
 //! adopts them by their recorded birth identity and signals them only while that identity holds.
+pub(super) mod restart;
 use crate::{
     process::{self, Identity, OwnedChild},
     project::config::Manifest,
@@ -858,7 +859,7 @@ impl Supervisor {
                     State::Running(_) => slot.identity.as_ref().map(|identity| identity.pid),
                     _ => None,
                 };
-                serde_json::json!({"name": node.name, "status": state, "pid": pid})
+                serde_json::json!({"name": node.name, "status": state, "pid": pid, "restartable": self.restart_index(&node.name).is_ok()})
             })
             .collect();
         serde_json::json!({ "services": processes })

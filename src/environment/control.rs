@@ -20,6 +20,7 @@ pub enum Action {
     Status,
     Stop,
     Services,
+    RestartService { service: String },
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

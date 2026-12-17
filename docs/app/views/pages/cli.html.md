@@ -145,7 +145,7 @@ Registers the checkout on first use and starts the configured services. If HTTP 
 
 `hooks.prestart` runs on every new start after setup. A hook failure, an HTTP service exit, or a nonzero process exit before first readiness stops startup. A non-HTTP process may finish with code 0. If it declares a healthcheck, the check must pass before the process exits.
 
-After readiness, ordinary services are not restarted automatically. Exits are reported. If an HTTP service stops listening for longer than the readiness timeout, `readiness_timeout_seconds` in `parcela.yaml` (60 seconds by default), the environment stops. Sharing publishers have a separate retry policy.
+After readiness, ordinary services are not restarted automatically. Exits are reported. If an HTTP service unexpectedly stops listening for longer than the readiness timeout, `readiness_timeout_seconds` in `parcela.yaml` (60 seconds by default), the environment stops. Sharing publishers have a separate retry policy.
 
 `--backend-port`, `--lan`, `--lan-ip`, `--tailscale` and `--domain` need an HTTP service. [Share with another device](/docs/worktrees#share-with-another-device) covers each kind of sharing.
 
@@ -165,10 +165,17 @@ Stops the selected environment in reverse dependency order. Once nothing that de
 ## restart
 
 ```text
+parcela restart SERVICE
 parcela restart [--detach] [--setup] [--backend-port N] [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ... [--domain-port N]] [--no-share]
 ```
 
-Checks the replacement configuration, tool environment and port availability before stopping the old run. A failed `env.command` leaves the old run in place. New URL reservations, hooks and the actual service start happen after shutdown and can still fail. Options match `up`. Pass sharing flags again for the new run or use [host settings](#config). `restart` refuses environments started with `run`.
+With a service name, `parcela restart web` asks the live owner to replace that process using the current run’s command, environment, ports and sharing settings. It waits for the replacement to pass readiness and leaves sibling processes running. A worker restart keeps HTTP routes published. During an HTTP restart, all of the environment’s HTTP routes pause until every endpoint passes readiness again.
+
+Use this for an ordinary service in a run started with `up`, after initial readiness. Check `processes[].restartable` in `status --current --json`. Services with live dependents, a custom stop command or Compose configuration require a whole-environment restart. Hooks and sharing publishers are excluded. An active task or restart can also block replacement.
+
+A targeted restart takes no startup or sharing flags. It uses the saved configuration, skips setup and prestart and appends to the existing logs. After selection, success returns `restarted: true`, the service name, replacement PID, environment ID and generation. On failure the command exits 1 and returns `restarted: false` with a diagnostic. A timeout can leave the replacement running. Check status and logs before retrying. If every process exits, start the environment again with `up`.
+
+Without a service name, Parcela checks the replacement configuration, tool environment and port availability before stopping the old run. A failed `env.command` leaves the old run in place. New URL reservations, hooks and the actual service start happen after shutdown and can still fail. Options match `up`. Pass sharing flags again for the new run or use [host settings](#config). `restart` refuses environments started with `run`.
 
 ## context
 

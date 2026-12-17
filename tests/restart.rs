@@ -200,3 +200,195 @@ fn restart_reuses_only_its_own_ports_in_a_full_range() {
         assert_eq!(next["live"]["route_published"], true);
     }
 }
+
+fn process<'a>(status: &'a Value, name: &str) -> &'a Value {
+    status["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .unwrap()
+}
+
+#[test]
+fn restart_service_keeps_sibling_pid_ports_setup_and_generation() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let fixture = Fixture::new(&format!("{WEB}{API}"), "");
+    fixture.success(&["up", "--detach", "--no-share"]);
+    let before = fixture.success(&["status", "--current"]);
+    let old = process(&before, "web");
+    assert_eq!(old["restartable"], true);
+    assert_eq!(process(&before, "setup")["restartable"], false);
+    let file = fixture.0.path().join("parcela.yaml");
+    fs::write(&file, "invalid manifest").unwrap();
+    // Use the original graph even if someone has started editing the manifest.
+    let id = before["workspace"]["id"].as_str().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_parcela"))
+        .args(["--json", "--workspace", id, "--state-dir"])
+        .arg(fixture.0.path().join("state"))
+        .env("PARCELA_CONFIG", fixture.0.path().join("config.yaml"))
+        .env("DO_NOT_TRACK", "1")
+        .env("PARCELA_DOMAIN", "ignored.example.test")
+        .args(["restart", "web"])
+        .output()
+        .unwrap();
+    fs::write(file, format!("{WEB}{API}")).unwrap();
+    assert!(
+        output.status.success(),
+        "{output:?} {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["restarted"], true);
+    assert_eq!(
+        result["generation"],
+        before["recorded_session"]["generation"]
+    );
+    assert_ne!(result["pid"], old["pid"]);
+    let after = fixture.success(&["status", "--current"]);
+    assert_eq!(after["state"], "ready");
+    assert_eq!(after["live"]["route_published"], true);
+    assert_eq!(process(&after, "web")["pid"], result["pid"]);
+    assert_eq!(process(&before, "api"), process(&after, "api"));
+    assert_eq!(before["recorded_session"], after["recorded_session"]);
+    assert_eq!(before["live"]["owner_pid"], after["live"]["owner_pid"]);
+    assert_eq!(after["live"]["endpoints"]["web"]["shared"], Value::Null);
+    assert_eq!(
+        fs::read_to_string(fixture.0.path().join("setups")).unwrap(),
+        "done\n"
+    );
+}
+
+#[test]
+fn restart_worker_checks_dependencies_and_replaces_failed_service() {
+    let fixture = Fixture::new(
+        r#"version: 1
+project: restart
+services:
+  db: {command: 'exec sleep 300'}
+  worker:
+    command: 'if test -f fail; then exit 9; fi; exec sleep 300'
+    depends_on: [db]
+    healthcheck: 'test ! -f unavailable'
+  managed: {command: 'exec sleep 300', stop: 'echo stopped >> stops'}
+"#,
+        "",
+    );
+    fixture.success(&["up", "--detach", "--no-share"]);
+    let before = fixture.success(&["status", "--current"]);
+    for name in ["managed", "db", "bad"] {
+        let result = fixture.run(&["restart", name]);
+        assert!(!result.status.success());
+        let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(row["restarted"], false);
+        assert!(row["diagnostic"].is_string());
+        if name != "bad" {
+            assert_eq!(process(&before, name)["restartable"], false)
+        }
+    }
+    for flag in ["--detach", "--setup", "--no-share", "--lan"] {
+        assert!(!fixture.run(&["restart", "worker", flag]).status.success());
+    }
+    let status = || fixture.success(&["status", "--current"]);
+    assert_eq!(before["processes"], status()["processes"]);
+    let fail = fixture.0.path().join("fail");
+    fs::write(&fail, "").unwrap();
+    let result = fixture.run(&["restart", "worker"]);
+    assert!(!result.status.success());
+    let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(row["diagnostic"].as_str().unwrap().contains("exited"));
+    assert_eq!(process(&status(), "worker")["state"], "exited");
+    assert_eq!(status()["state"], "unhealthy");
+    fs::remove_file(fail).unwrap();
+    let ready = fixture.success(&["restart", "worker"]);
+    let after = status();
+    assert_eq!(ready["pid"], process(&after, "worker")["pid"]);
+    assert_eq!(process(&before, "db"), process(&after, "db"));
+    assert!(!fixture.0.path().join("stops").exists());
+}
+
+#[test]
+fn down_cancels_restart_during_worker_readiness() {
+    let fixture = Fixture::new(
+        r#"version: 1
+project: restart
+services:
+  worker:
+    command: 'echo running >> starts; exec sleep 300'
+    healthcheck: 'test ! -f unavailable'
+"#,
+        "",
+    );
+    fixture.success(&["up", "--detach", "--no-share"]);
+    fs::write(fixture.0.path().join("unavailable"), "").unwrap();
+    std::thread::scope(|scope| {
+        let child = scope.spawn(|| fixture.run(&["restart", "worker"]));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fs::read_to_string(fixture.0.path().join("starts"))
+            .unwrap()
+            .lines()
+            .count()
+            < 2
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            fixture.success(&["status", "--current"])["state"],
+            "starting"
+        );
+        assert!(!fixture.run(&["restart", "worker"]).status.success());
+        fixture.success(&["down"]);
+        let result = child.join().unwrap();
+        assert!(!result.status.success());
+        let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(
+            row["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("stopped during")
+        );
+    });
+    assert_eq!(
+        fixture.success(&["status", "--current"])["state"],
+        "stopped"
+    );
+}
+
+#[test]
+fn failed_http_replacement_withdraws_routes_but_keeps_siblings_for_retry() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let manifest = WEB.replace(
+        "exec python3",
+        "if test -f fail; then exit 5; fi; exec python3",
+    );
+    let fixture = Fixture::new(&format!("{manifest}{API}"), "");
+    fixture.success(&["up", "--detach", "--no-share"]);
+    let status = || fixture.success(&["status", "--current"]);
+    let before = status();
+    let fail = fixture.0.path().join("fail");
+    fs::write(&fail, "").unwrap();
+    let result = fixture.run(&["restart", "web"]);
+    assert!(!result.status.success());
+    let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(row["diagnostic"].as_str().unwrap().contains("exited"));
+    let error = status();
+    assert_eq!(error["live"]["route_published"], false);
+    assert_eq!(
+        process(&before, "api")["pid"],
+        process(&error, "api")["pid"]
+    );
+    fs::remove_file(fail).unwrap();
+    fixture.success(&["restart", "web"]);
+    let after = status();
+    assert_eq!(after["state"], "ready");
+    assert_eq!(after["live"]["route_published"], true);
+    assert_eq!(
+        process(&before, "api")["pid"],
+        process(&after, "api")["pid"]
+    );
+}

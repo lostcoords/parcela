@@ -227,8 +227,13 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["workspace", "all"])]
         all_projects: bool,
     },
-    /// Restart the environment
-    Restart(StartOptions),
+    /// Restart the environment, or replace one service in the live run
+    Restart {
+        /// Service to restart alone, using the current run's configuration
+        service: Option<String>,
+        #[command(flatten)]
+        options: StartOptions,
+    },
     /// Show environments and their URLs
     #[command(alias = "ls")]
     Status {

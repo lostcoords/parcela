@@ -211,7 +211,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             cli.command,
             Command::Run { .. }
                 | Command::Up { .. }
-                | Command::Restart(_)
+                | Command::Restart { service: None, .. }
                 | Command::Task { .. }
                 | Command::Create(_)
                 | Command::Snapshot { .. }
@@ -380,8 +380,41 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
         Command::Up { naming, options } => {
             super::start::start(&state, &cli.path, options.start(Some(naming))?, out)
         }
-        Command::Restart(options) => {
-            super::start::start(&state, &cli.path, options.start(None)?, out)
+        Command::Restart {
+            service: None,
+            options,
+        } => super::start::start(&state, &cli.path, options.start(None)?, out),
+        Command::Restart {
+            service: Some(service),
+            ..
+        } => {
+            let args = matches
+                .subcommand_matches("restart")
+                .expect("restart arguments");
+            for flag in [
+                "detach",
+                "setup",
+                "backend_port",
+                "readiness_timeout",
+                "launch_file",
+                "lan",
+                "lan_ip",
+                "tailscale",
+                "domains",
+                "domain_port",
+                "no_share",
+            ] {
+                ensure!(
+                    args.value_source(flag) != Some(clap::parser::ValueSource::CommandLine),
+                    "restart SERVICE preserves the live run and takes no startup or sharing flags"
+                );
+            }
+            let registry = Registry::open(&state, false)?.context(NOT_STARTED)?;
+            let workspace = match id {
+                Some(id) => by_id(&registry, id)?,
+                None => registry.registered(&locate(&cli.path)?)?,
+            };
+            super::lifecycle::restart_service(&registry, &workspace, &service, out)
         }
         Command::Recover { detach } => {
             let (existing, workspace) = reader()?;

@@ -33,6 +33,34 @@ pub(super) fn recover(
     Ok(0)
 }
 
+pub(super) fn restart_service(
+    registry: &Registry,
+    workspace: &Workspace,
+    service: &str,
+    out: Output,
+) -> Result<i32> {
+    let result = lifecycle::restart_service(registry, workspace, service);
+    let (value, code) = match result {
+        Ok(value) => (value, 0),
+        Err(error) => (
+            serde_json::json!({"environment_id":workspace.id,"service":service,"restarted":false,"diagnostic":format!("{error:#}")}),
+            1,
+        ),
+    };
+    if code != 0 && out == Output::Human {
+        anyhow::bail!("{}", value["diagnostic"].as_str().unwrap_or_default());
+    }
+    out.emit(&value, |style| {
+        format!(
+            "{} Restarted {service} in {} (PID {})",
+            style.ok(),
+            workspace.label,
+            value["pid"]
+        )
+    })?;
+    Ok(code)
+}
+
 pub(super) fn down(registry: &Registry, workspace: &Workspace, out: Output) -> Result<i32> {
     let result = lifecycle::down(registry, workspace)?;
     let name = render::name(&serde_json::to_value(workspace)?);

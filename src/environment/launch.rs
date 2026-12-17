@@ -195,6 +195,7 @@ pub fn run(
     );
     let health = Health::start(&record);
     let result = Owner {
+        replacement: None,
         registry,
         health,
         workspace: &workspace,
