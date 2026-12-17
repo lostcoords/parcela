@@ -60,6 +60,25 @@ impl Cli {
     }
 }
 
+#[derive(clap::Args)]
+pub struct Naming {
+    /// Environment name (default: the worktree name)
+    #[arg(long, conflicts_with_all = ["primary", "workspace"])]
+    pub name: Option<String>,
+    /// Use the project's main URL
+    #[arg(long, conflicts_with = "workspace")]
+    pub primary: bool,
+}
+
+impl From<Naming> for parcela::project::startup::Request {
+    fn from(naming: Naming) -> Self {
+        Self {
+            name: naming.name,
+            primary: naming.primary,
+        }
+    }
+}
+
 /// The same flags and environment variables apply to up, restart and their preview.
 #[derive(clap::Args)]
 pub struct Sharing {
@@ -101,6 +120,9 @@ pub enum Command {
         #[arg(long)]
         command: Option<String>,
     },
+    /// Reserve names for this checkout without running the project
+    #[command(display_order = 12)]
+    Register(Naming),
     /// Create a worktree or jj workspace without starting it
     #[command(display_order = 12)]
     Create {
@@ -131,12 +153,8 @@ pub enum Command {
     /// Start the environment
     #[command(display_order = 1)]
     Up {
-        /// Environment name (default: the worktree name)
-        #[arg(long, conflicts_with_all = ["primary", "workspace"])]
-        name: Option<String>,
-        /// Use the project's main URL
-        #[arg(long, conflicts_with = "workspace")]
-        primary: bool,
+        #[command(flatten)]
+        naming: Naming,
         /// Run in the background
         #[arg(short, long)]
         detach: bool,
@@ -298,12 +316,8 @@ pub enum Command {
     /// Run a command as the web service
     #[command(display_order = 10)]
     Run {
-        /// Environment name (default: the worktree name)
-        #[arg(long, conflicts_with_all = ["primary", "workspace"])]
-        name: Option<String>,
-        /// Use the project's main URL
-        #[arg(long, conflicts_with = "workspace")]
-        primary: bool,
+        #[command(flatten)]
+        naming: Naming,
         /// Port for the command
         #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
         backend_port: Option<u16>,

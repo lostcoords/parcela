@@ -148,7 +148,7 @@ def run(caddy, **_):
         assert request('api-review-sets.localhost')['id'] != workspace['id']
         cases.append('independent-worktree-service-set')
         collision = live.checkout('collision', MANIFEST)
-        refused = cli(collision, 'up', '--name', 'api', '--lan-ip', '192.0.2.1', check=False)
+        refused = cli(collision, 'register', '--name', 'api', check=False)
         assert refused.returncode == 1 and 'is already used by' in refused.stderr, refused
         assert request('api-sets.localhost')['id'] == workspace['id']
         cases.append('secondary-host-cannot-be-another-worktree-base')

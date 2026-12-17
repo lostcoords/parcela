@@ -212,6 +212,23 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
         | Command::Upgrade { .. }
         | Command::Completion { .. }
         | Command::ComposeForward { .. } => unreachable!("handled above"),
+        Command::Register(naming) => {
+            ensure!(
+                cli.workspace.is_none(),
+                "register takes a checkout path; use --path instead of --workspace"
+            );
+            let (source, manifest) = project(&cli.path)?;
+            let (_, workspace) = startup_registry(&state, &source, &manifest, &naming.into())?;
+            out.emit(&workspace, |style| {
+                format!(
+                    "{} Registered {} at {}\n",
+                    style.ok(),
+                    workspace.hostname,
+                    workspace.source.display()
+                )
+            })?;
+            Ok(0)
+        }
         Command::Create {
             name,
             directory,
@@ -296,15 +313,14 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             &caddy.unwrap_or_else(parcela::state::host::caddy),
         ),
         Command::Run {
-            name,
-            primary,
+            naming,
             backend_port,
             readiness_timeout,
             argv,
         } => super::start::literal(
             &state,
             &cli.path,
-            &startup::Request { name, primary },
+            &naming.into(),
             backend_port,
             readiness_timeout,
             &argv,
@@ -319,8 +335,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             out,
         ),
         Command::Up {
-            name,
-            primary,
+            naming,
             backend_port,
             readiness_timeout,
             detach,
@@ -331,7 +346,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             &state,
             &cli.path,
             super::start::Start {
-                request: startup::Request { name, primary },
+                request: naming.into(),
                 restart: false,
                 backend_port,
                 readiness_timeout,

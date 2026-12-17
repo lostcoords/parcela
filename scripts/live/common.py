@@ -143,11 +143,9 @@ class Live:
         return self.proxy
 
     def register(self, path, role, label):
-        """Register a checkout as its first `up` does, stopping at preflight on an absent LAN address."""
+        """Reserve a fixture's names without starting its services."""
         naming = ['--primary'] if role == 'primary' else ['--name', label]
-        started = self.cli(path, 'up', *naming, '--lan-ip', '192.0.2.1', check=False)
-        assert started.returncode == 1 and 'no network interface has that address' in started.stderr, started.stderr
-        workspace = self.json(path, '--json', 'status', '--current')['workspace']
+        workspace = self.json(path, 'register', *naming)
         assert (workspace['role'], workspace['label']) == (role, label), workspace
         return workspace
 

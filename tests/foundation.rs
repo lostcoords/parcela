@@ -33,18 +33,10 @@ fn cli(path: &Path, state: &Path, args: &[&str]) -> Output {
         .output()
         .unwrap()
 }
-/// Register through a first `up` that stops at preflight.
-fn register(path: &Path, state: &Path, flags: &[&str]) -> Output {
-    let mut args = vec![
-        "up",
-        // Registers the checkout, then preflight refuses the proxy's port before anything starts.
-        "--backend-port",
-        "1443",
-    ];
+fn register(path: &Path, state: &Path, flags: &[&str]) -> serde_json::Value {
+    let mut args = vec!["--json", "register"];
     args.extend_from_slice(flags);
-    let output = cli(path, state, &args);
-    assert_eq!(output.status.code(), Some(1));
-    output
+    value(&cli(path, state, &args))
 }
 fn value(output: &Output) -> serde_json::Value {
     assert!(
@@ -241,8 +233,8 @@ fn cli_json_errors_and_source_preservation() {
     let state = temp.path().join("state");
     let before = fs::read(path.join("parcela.yaml")).unwrap();
     let first = register(&path, &state, &["--name", "auth"]);
-    assert!(first.stdout.is_empty());
     let context = value(&cli(&path, &state, &["context"]));
+    assert_eq!(first["id"], context["workspace"]["id"]);
     assert_eq!(
         (
             &context["workspace"]["role"],
@@ -252,7 +244,8 @@ fn cli_json_errors_and_source_preservation() {
     );
     assert_eq!(before, fs::read(path.join("parcela.yaml")).unwrap());
     assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
-    let error = register(&path, &state, &["--primary"]);
+    let error = cli(&path, &state, &["--json", "register", "--primary"]);
+    assert_eq!(error.status.code(), Some(1));
     assert!(error.stdout.is_empty());
     assert_eq!(
         String::from_utf8_lossy(&error.stderr),
@@ -351,16 +344,17 @@ fn concurrent_cli_adoption_is_idempotent_with_one_owner() {
             let barrier = barrier.clone();
             thread::spawn(move || {
                 barrier.wait();
-                String::from_utf8(register(&path, &state, &["--name", "auth"]).stderr).unwrap()
+                register(&path, &state, &["--name", "auth"])
             })
         })
         .collect();
-    for handle in handles {
-        let stderr = handle.join().unwrap();
-        assert!(stderr.contains("is the proxy's port"), "{stderr}");
-    }
+    let replies: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
     let registry = Registry::open(&state, false).unwrap().unwrap();
-    assert_eq!(registry.list(None).unwrap().len(), 1);
+    let rows = registry.list(None).unwrap();
+    assert_eq!(rows.len(), 1);
+    for reply in replies {
+        assert_eq!(reply["id"], rows[0].id);
+    }
 }
 #[test]
 fn concurrent_conflicting_adoption_has_exactly_one_winner() {
@@ -376,9 +370,9 @@ fn concurrent_conflicting_adoption_has_exactly_one_winner() {
             let barrier = barrier.clone();
             thread::spawn(move || {
                 barrier.wait();
-                String::from_utf8(register(&path, &state, &["--primary"]).stderr)
-                    .unwrap()
-                    .contains("is the proxy's port")
+                cli(&path, &state, &["register", "--primary"])
+                    .status
+                    .success()
             })
         })
         .collect();
@@ -515,9 +509,8 @@ fn uuid_target_inspection_and_stop_survive_missing_source() {
     let temp = TempDir::new().unwrap();
     let path = checkout(temp.path(), "app");
     let state = temp.path().join("state");
-    register(&path, &state, &["--name", "auth"]);
-    let context = value(&cli(&path, &state, &["context"]));
-    let id = context["workspace"]["id"].as_str().unwrap();
+    let registered = register(&path, &state, &["--name", "auth"]);
+    let id = registered["id"].as_str().unwrap();
     fs::remove_file(path.join("parcela.yaml")).unwrap();
     fs::remove_dir(&path).unwrap();
     for command in ["status", "down", "url"] {

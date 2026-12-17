@@ -19,20 +19,21 @@ fn cli(path: &Path, state: &Path, args: &[&str]) -> Output {
         .arg(path)
         .arg("--state-dir")
         .arg(state)
+        .env("PARCELA_CONFIG", state.with_file_name("config.yaml"))
         .args(args)
         .output()
         .unwrap()
 }
-fn attempt(path: &Path, state: &Path, flags: &[&str]) {
-    let mut args = vec![
-        "up",
-        // Registers the checkout, then preflight refuses the proxy's port before anything starts.
-        "--backend-port",
-        "1443",
-    ];
+fn register(path: &Path, state: &Path, flags: &[&str]) -> serde_json::Value {
+    let mut args = vec!["--json", "register"];
     args.extend_from_slice(flags);
     let result = cli(path, state, &args);
-    assert!(!result.status.success());
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
 }
 fn registered(state: &Path) -> Vec<parcela::state::registry::Workspace> {
     Registry::open(state, false)
@@ -53,22 +54,40 @@ fn jj(path: &Path, args: &[&str]) {
     );
 }
 #[test]
-fn plain_up_registers_selected_project_without_an_adopt_command() {
+fn register_reserves_names_without_running_the_project_or_allocating_ports() {
     let t = TempDir::new().unwrap();
     let path = t.path().join("project");
     source(&path);
     let state = t.path().join("state");
-    attempt(&path, &state, &[]);
-    let rows = registered(&state);
+    let manifest = format!("{MANIFEST}hooks:\n  setup: {{command: touch setup-ran}}\n");
+    fs::write(path.join("parcela.yaml"), &manifest).unwrap();
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    fs::write(
+        t.path().join("config.yaml"),
+        format!("ports:\n  backend: {port}-{port}\nenv:\n  command: 'touch tools-ran; exit 9'\n"),
+    )
+    .unwrap();
+    let first = register(&path, &state, &[]);
+    assert_eq!(first["role"], "primary");
+    assert_eq!(first["hostname"], "demo.localhost");
+    assert_eq!(register(&path, &state, &[])["id"], first["id"]);
+    let registry = Registry::open(&state, false).unwrap().unwrap();
+    let rows = registry.list(None).unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].role, Role::Primary);
-    assert_eq!(rows[0].hostname, "demo.localhost");
-    let id = rows[0].id.clone();
-    attempt(&path, &state, &[]);
-    assert_eq!(registered(&state)[0].id, id);
+    assert_eq!(first["id"], rows[0].id);
+    assert_eq!(
+        registry.hosts(&rows[0].id).unwrap()["web"],
+        "demo.localhost"
+    );
+    assert!(registry.sessions().unwrap().is_empty());
+    assert!(!registry.runtime_path(&rows[0]).exists());
+    assert!(!state.join("proxy").exists());
+    assert!(!path.join("tools-ran").exists());
+    assert!(!path.join("setup-ran").exists());
     assert_eq!(
         fs::read_to_string(path.join("parcela.yaml")).unwrap(),
-        MANIFEST
+        manifest
     );
 }
 #[test]
@@ -77,19 +96,27 @@ fn named_preview_is_persisted_and_cannot_be_implicitly_renamed() {
     let path = t.path().join("project");
     source(&path);
     let state = t.path().join("state");
-    attempt(&path, &state, &["--name", "review"]);
+    register(&path, &state, &["--name", "review"]);
     let rows = registered(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].role, Role::Preview);
     assert_eq!(rows[0].hostname, "review-demo.localhost");
     let id = rows[0].id.clone();
-    attempt(&path, &state, &[]);
-    attempt(&path, &state, &["--name", "other"]);
+    register(&path, &state, &[]);
+    assert!(
+        !cli(&path, &state, &["register", "--name", "other"])
+            .status
+            .success()
+    );
     let rows = registered(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, id);
     assert_eq!(rows[0].label, "review");
-    attempt(&path, &state, &["--primary"]);
+    assert!(
+        !cli(&path, &state, &["register", "--primary"])
+            .status
+            .success()
+    );
     assert_eq!(registered(&state)[0].role, Role::Preview);
 }
 #[test]
@@ -99,7 +126,11 @@ fn invalid_explicit_name_does_not_create_registry_state() {
     source(&path);
     for name in ["../escape", "Upper", "", "a.b"] {
         let state = t.path().join("state");
-        attempt(&path, &state, &["--name", name]);
+        assert!(
+            !cli(&path, &state, &["register", "--name", name])
+                .status
+                .success()
+        );
         assert!(!state.exists());
     }
 }
@@ -111,18 +142,22 @@ fn preview_name_collision_preserves_both_sources_and_existing_identity() {
     source(&a);
     source(&b);
     let state = t.path().join("state");
-    attempt(&a, &state, &["--name", "review"]);
+    register(&a, &state, &["--name", "review"]);
     let rows = registered(&state);
     assert_eq!(rows.len(), 1);
     let id = rows[0].id.clone();
-    attempt(&b, &state, &["--name", "review"]);
+    assert!(
+        !cli(&b, &state, &["register", "--name", "review"])
+            .status
+            .success()
+    );
     let rows = registered(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, id);
     assert_eq!(rows[0].source, a.canonicalize().unwrap());
 }
 #[test]
-fn first_jj_linked_start_is_preview_and_main_stays_available() {
+fn first_jj_linked_registration_is_preview_and_main_stays_available() {
     let t = TempDir::new().unwrap();
     let main = t.path().join("main");
     source(&main);
@@ -141,16 +176,16 @@ fn first_jj_linked_start_is_preview_and_main_stays_available() {
         ],
     );
     let state = t.path().join("state");
-    attempt(&preview, &state, &[]);
+    register(&preview, &state, &[]);
     let rows = registered(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].role, Role::Preview);
     assert_eq!(rows[0].hostname, "review-test-demo.localhost");
     let id = rows[0].id.clone();
     jj(&preview, &["workspace", "rename", "renamed"]);
-    attempt(&preview, &state, &[]);
+    register(&preview, &state, &[]);
     assert_eq!(registered(&state)[0].id, id);
-    attempt(&main, &state, &[]);
+    register(&main, &state, &[]);
     let rows = registered(&state);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows.iter().filter(|w| w.role == Role::Primary).count(), 1);
@@ -204,7 +239,7 @@ fn git(path: &Path, args: &[&str]) {
     );
 }
 #[test]
-fn first_detached_git_worktree_start_is_not_promoted_to_primary() {
+fn first_detached_git_worktree_registration_is_not_promoted_to_primary() {
     let t = TempDir::new().unwrap();
     let main = t.path().join("main");
     source(&main);
@@ -231,12 +266,12 @@ fn first_detached_git_worktree_start_is_not_promoted_to_primary() {
     );
     source(&preview);
     let state = t.path().join("state");
-    attempt(&preview, &state, &[]);
+    register(&preview, &state, &[]);
     let rows = registered(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].role, Role::Preview);
     assert_eq!(rows[0].hostname, "review-copy-demo.localhost");
-    attempt(&main, &state, &[]);
+    register(&main, &state, &[]);
     assert_eq!(registered(&state).len(), 2);
 }
 #[test]
@@ -247,12 +282,12 @@ fn conflicting_primary_never_replaces_the_existing_owner() {
     source(&a);
     source(&b);
     let state = t.path().join("state");
-    attempt(&a, &state, &[]);
+    register(&a, &state, &[]);
     let id = registered(&state)[0].id.clone();
-    attempt(&b, &state, &[]);
+    assert!(!cli(&b, &state, &["register"]).status.success());
     assert_eq!(registered(&state).len(), 1);
     assert_eq!(registered(&state)[0].id, id);
-    attempt(&b, &state, &["--name", "other"]);
+    register(&b, &state, &["--name", "other"]);
     assert_eq!(registered(&state).len(), 2);
 }
 #[test]
@@ -284,6 +319,6 @@ fn primary_override_is_explicit_and_inspection_never_registers() {
         cli(&linked, &state, &args);
         assert!(!state.exists());
     }
-    attempt(&linked, &state, &["--primary"]);
+    register(&linked, &state, &["--primary"]);
     assert_eq!(registered(&state)[0].role, Role::Primary);
 }

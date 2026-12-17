@@ -17,13 +17,18 @@ fn cli(path: &Path, state: &Path, args: &[&str]) -> Output {
         .output()
         .unwrap()
 }
-fn up(path: &Path, state: &Path, flags: &[&str]) -> String {
-    let mut args = vec![
-        "up",
-        // Registers the checkout, then preflight refuses the proxy's port before anything starts.
-        "--backend-port",
-        "1443",
-    ];
+fn register(path: &Path, state: &Path, flags: &[&str]) {
+    let mut args = vec!["register"];
+    args.extend_from_slice(flags);
+    let output = cli(path, state, &args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+fn up_error(path: &Path, state: &Path, flags: &[&str]) -> String {
+    let mut args = vec!["up"];
     args.extend_from_slice(flags);
     let output = cli(path, state, &args);
     assert_eq!(output.status.code(), Some(1));
@@ -77,24 +82,24 @@ fn registration_conflicts_name_the_holder_and_the_fix() {
     let first = checkout(&root, "first", manifest);
     let second = checkout(&root, "second", manifest);
     let third = checkout(&root, "third", manifest);
-    up(&first, &state, &[]);
+    register(&first, &state, &[]);
     assert_eq!(
-        up(&second, &state, &[]),
+        up_error(&second, &state, &[]),
         format!(
             "parcela: demo already has a primary checkout at {}; start this one as a preview with --name <name>\n",
             first.display()
         )
     );
-    up(&second, &state, &["--name", "review"]);
+    register(&second, &state, &["--name", "review"]);
     assert_eq!(
-        up(&third, &state, &["--name", "review"]),
+        up_error(&third, &state, &["--name", "review"]),
         format!(
             "parcela: preview name review is already used by {}; choose another with --name <name>\n",
             second.display()
         )
     );
     assert_eq!(
-        up(&third, &state, &["--name", "api"]),
+        up_error(&third, &state, &["--name", "api"]),
         format!(
             "parcela: api-demo.localhost is already used by {}; choose another preview name with --name <name>\n",
             first.display()
@@ -179,7 +184,7 @@ fn missing_manifest_and_unstarted_checkout_point_to_the_next_command() {
             "{command}"
         );
     }
-    up(&app, &state, &[]);
+    register(&app, &state, &[]);
     let bare = cli(&app, &state, &[]);
     let status: serde_json::Value = serde_json::from_slice(&bare.stdout).unwrap();
     assert_eq!(status["state"], "stopped");
@@ -211,16 +216,8 @@ fn missing_manifest_and_unstarted_checkout_point_to_the_next_command() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let renamed = Command::new(env!("CARGO_BIN_EXE_parcela"))
-        .arg("--path")
-        .arg(&app)
-        .arg("--state-dir")
-        .arg(&state)
-        .args(["up", "--backend-port", "1443"])
-        .output()
-        .unwrap();
     assert_eq!(
-        String::from_utf8_lossy(&renamed.stderr),
+        up_error(&app, &state, &[]),
         "parcela: parcela.yaml now gives this checkout shop.localhost, but it was started as app.localhost; forget the old one with `parcela rm`, then run `parcela up`\n"
     );
     let forget = cli(&app, &state, &["rm"]);
@@ -229,5 +226,5 @@ fn missing_manifest_and_unstarted_checkout_point_to_the_next_command() {
         "{}",
         String::from_utf8_lossy(&forget.stderr)
     );
-    assert!(up(&app, &state, &[]).contains("1443"));
+    register(&app, &state, &[]);
 }
