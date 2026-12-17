@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Check Kiln's static output against the reviewed sitemap and keyword map."""
+
+import csv
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from xml.etree import ElementTree
+
+root = Path(__file__).resolve().parents[1]
+workshop = Path(os.environ.get("LOSTCOORDS_SEO", root.parent / "lostcoords-seo"))
+seo = workshop / "bin/seo"
+build = root / "target/docs"
+if not seo.is_file():
+    sys.exit("Set LOSTCOORDS_SEO to the lostcoords-seo checkout.")
+if not (build / "sitemap.xml").is_file():
+    sys.exit("Build the site first with (cd docs && RAILS_ENV=production bin/rails kiln:build).")
+
+lint = subprocess.run([seo, "lint", root])
+if lint.returncode:
+    sys.exit(lint.returncode)
+origin = json.loads((root / "seo/sources.json").read_text())["origin"]
+with (root / "seo/search/pages.csv").open(newline="") as inventory:
+    paths = [row["path"] for row in csv.DictReader(inventory) if row["listing"] == "listed"]
+
+expected = {origin + path for path in paths}
+sitemap = ElementTree.parse(build / "sitemap.xml")
+urls = [loc.text for loc in sitemap.findall("{*}url/{*}loc")]
+if set(urls) != expected or len(urls) != len(expected):
+    sys.exit(f"Sitemap differs from pages.csv. Missing {sorted(expected - set(urls))}, "
+             f"unexpected {sorted(set(urls) - expected)}, duplicates {len(urls) - len(set(urls))}.")
+
+# The workshop keyword checker expects the HTML of each successful response.
+# Read it from disk here. Check HTTP status, headers and redirects after deployment.
+pages = []
+for path in paths:
+    file = build / ("index.html" if path == "/" else f"{path[1:]}.html")
+    if not file.is_file():
+        sys.exit(f"Missing built page {file}")
+    pages.append({"url": origin + path, "status": 200, "html": file.read_text()})
+
+capture = {"roots": [origin + "/"], "pages": pages}
+result = subprocess.run(
+    [seo, "keywords", "-", "--csv", root / "seo/search/keywords.csv"],
+    input=json.dumps(capture), text=True,
+)
+sys.exit(result.returncode)

@@ -1,1 +1,16 @@
-{"origin": "https://parcela.run", "pages": [], "search": {"google": "sc-domain:parcela.run", "bing": "https://parcela.run/"}, "umami": {"website": "a242c1f7-ebe8-46f6-8a94-ec8bc2dce82a", "url": "https://umami.lostcoords.com"}, "posthog": {"project": 675364}, "lab": ["/"], "max_increase": {"lcp": 250, "inp": 50, "cls": 0.02, "ttfb": 200, "tbt": 100}}
+{
+  "origin": "https://parcela.run",
+  "pages": [
+    "/",
+    "/docs/getting-started",
+    "/docs/worktrees",
+    "/docs/frameworks",
+    "/docs/tutorial",
+    "/docs/troubleshooting"
+  ],
+  "search": { "google": "sc-domain:parcela.run", "bing": "https://parcela.run/" },
+  "umami": { "website": "a242c1f7-ebe8-46f6-8a94-ec8bc2dce82a", "url": "https://umami.lostcoords.com" },
+  "posthog": { "project": 675364 },
+  "lab": ["/", "/docs/getting-started", "/docs/worktrees"],
+  "max_increase": { "lcp": 250, "inp": 50, "cls": 0.02, "ttfb": 200, "tbt": 100 }
+}
