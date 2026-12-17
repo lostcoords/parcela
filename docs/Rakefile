@@ -1,3 +1,9 @@
 require_relative "config/application"
 
 Rails.application.load_tasks
+
+# A production boot can cache the asset list before Kiln builds the CSS.
+# Refresh it before Propshaft compiles the manifest, including in a fresh worktree.
+Rake::Task["tailwindcss:build"].enhance do
+  Rails.application.assets.load_path.cache_sweeper.execute
+end
