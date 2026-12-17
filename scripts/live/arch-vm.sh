@@ -47,21 +47,44 @@ StandardOutput=file:/dev/console
 StandardError=inherit
 ExecStart=/check
 UNIT
-# No disks, host mounts, input devices or network adapters. Poweroff
-# discards the in-memory filesystem even when the guest test fails.
+# No default devices, host mounts or network adapters. The handoff test
+# explicitly adds a disposable task disk. The base filesystem is RAM only.
 pack_guest() (
     cd "$root"
     find . -path ./var -prune -o -path ./usr/share/locale -prune -o -readable -print0 |
         cpio --quiet --null -o -H newc --owner=0:0 >"$tmp/root.cpio"
 )
 
+# /proc/uptime is monotonic across wall-clock changes and includes suspend.
+boot_centiseconds() {
+    local uptime
+    read -r uptime _ </proc/uptime
+    echo "$((10#${uptime/./}))"
+}
+
 run_guest() {
     local seconds=$1 cpus=$2 output=${3:-$tmp}
+    # A writable raw disk requires a file limit covering its final offset.
+    local file_limit=1048576
+    local -a disk=()
+    if [[ -n ${5:-} ]]; then
+        [[ $5 =~ ^[a-z]+-[a-z]+$ && -f task.raw ]] || return 2
+        file_limit=$((128 * 1024 * 1024))
+        disk=(-drive "file=task.raw,format=raw,if=none,id=task"
+              -device "virtio-blk-pci,drive=task,serial=$5")
+        # Recheck the remaining lease immediately before launching the VM.
+        local remaining
+        remaining=$((${6:?missing task deadline} - $(boot_centiseconds)))
+        ((remaining>0)) || return 75
+        if ((remaining<seconds*100)); then
+            printf -v seconds '%d.%02d' "$((remaining/100))" "$((remaining%100))"
+        fi
+    fi
     env -i PATH="$PATH" HOME="$tmp" timeout -k 3 "$seconds" \
-        setpriv --pdeathsig KILL prlimit --fsize=1048576:1048576 -- \
+        setpriv --pdeathsig KILL prlimit --fsize="$file_limit:$file_limit" -- \
         qemu-system-x86_64 -nodefaults -nic none -display none -serial stdio \
         -no-reboot -pidfile "$output/qemu.pid" -machine accel=kvm -cpu host -m 3072 -smp "$cpus" \
         -kernel "$kernel" -initrd "$tmp/root.cpio" \
         -append "console=ttyS0${4:+ parcelacount=$4} quiet panic=1 parcelavm systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no" \
-        </dev/null >"$output/log" 2>&1
+        "${disk[@]}" </dev/null >"$output/log" 2>&1
 }

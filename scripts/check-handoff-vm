@@ -1,0 +1,174 @@
+#!/bin/bash
+# Fixed, trusted test only. No user-selected task, code, guest or disk.
+set -euo pipefail
+shopt -s inherit_errexit
+[[ $# -ge 4 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP LSOF_PACKAGE GIT_PACKAGE JUJUTSU_PACKAGE [DEPENDENCY ...]" >&2
+    exit 2
+}
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/handoff-guest.sh"
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+pack_guest
+trap 'wait; discard_guest' EXIT
+
+# One host-owned directory per synthetic task. Each operation locks the
+# directory before checking a session. Keep the lock until QEMU is reaped.
+create_task() {
+    local dir=$tmp/$1
+    mkdir -m700 "$dir"
+    printf '%s\n' "$2" >"$dir/policy"
+    truncate -s 128M "$dir/task.raw"
+}
+control() (
+    local name=$1 policy=$2 action=$3 token=${4:-} now deadline editor phase revision expiry
+    cd "$tmp/$name"
+    exec 9<.
+    flock -n -E 75 9 || exit "$?"
+    [[ -f task.raw && $(<policy) == "$policy" ]] || exit 75
+    now=$(boot_centiseconds)
+    if [[ -e lease ]]; then
+        read -r deadline editor <lease || exit 1
+        if ((deadline<=now)); then rm lease; fi
+    fi
+    case $action in
+        acquire)
+            [[ ! -e lease && ! -e interrupted ]] || exit 75
+            deadline=$((now+6000))
+            if [[ -e revision ]]; then
+                [[ -f retain-until ]] || exit 75
+                expiry=$(<retain-until)
+                ((expiry>now)) || exit 75
+                if ((expiry<deadline)); then deadline=$expiry; fi
+            fi
+            token=$(</proc/sys/kernel/random/uuid)
+            printf '%s %s\n' "$deadline" "$token" >lease
+            echo "$token"
+            ;;
+        retain)
+            [[ -e revision && ! -e lease && ! -e retain-until ]] || exit 75
+            echo "$((now+18000))" >retain-until
+            ;;
+        discard)
+            [[ ! -e lease ]] || exit 75
+            rm task.raw
+            ;;
+        release|run)
+            [[ -f lease && $token == "$editor" ]] || exit 75
+            if [[ $action == release ]]; then
+                rm lease
+                exit
+            fi
+            phase=edit
+            if [[ -f revision ]]; then
+                [[ -f retain-until && $(<retain-until) -ge $deadline ]] || exit 75
+                phase=resume
+            fi
+            # A failed first boot must never trigger reformatting on retry.
+            [[ ! -f interrupted ]] || exit 1
+            touch interrupted
+            run_guest 60 1 "$PWD" '' "$name-$phase" "$deadline"
+            now=$(boot_centiseconds)
+            ((now<deadline)) || exit 75
+            if [[ -e qemu.pid ]] || ! grep -q "^PASS $name-$phase" log; then
+                tail -20 log >&2
+                exit 1
+            fi
+            revision=$(awk -v t="$name" -v p="$phase" '$1=="VERIFIED" && $2==t && $3==p {print $4}' log | tr -d '\r')
+            [[ $revision =~ ^[a-f0-9]{40}$ ]]
+            if [[ $phase == edit ]]; then
+                echo "$revision" >revision
+            else
+                [[ $revision == "$(<revision)" ]]
+            fi
+            rm interrupted
+            echo "PASS $phase $name, reviewed commit $revision"
+            ;;
+        *) exit 2 ;;
+    esac
+)
+
+denied() {
+    local rc=0
+    control "$@" >/dev/null &
+    wait "$!" || rc=$?
+    [[ $rc == 75 ]]
+}
+
+# These are synthetic policy identifiers. No credentials enter the guest.
+policy=owner:trusted:read-only
+declare -A writer=() previous=()
+for task in alpha beta; do
+    create_task "$task" "$policy"
+    writer[$task]=$(control "$task" "$policy" acquire)
+    denied "$task" "$policy" acquire
+    denied "$task" "$policy" discard
+done
+
+run_pair() {
+    control alpha "$policy" run "${writer[alpha]}" &
+    local first=$!
+    control beta "$policy" run "${writer[beta]}" &
+    local second=$!
+    # Prove overlap and fence even a valid editor while its guest is live.
+    until [[ -s $tmp/alpha/qemu.pid && -s $tmp/beta/qemu.pid ]]; do
+        kill -0 "$first" "$second" 2>/dev/null || return 1
+        sleep .05
+    done
+    denied alpha "$policy" release "${writer[alpha]}"
+    denied beta "$policy" release "${writer[beta]}"
+    wait "$first"
+    wait "$second"
+}
+run_pair
+
+for task in alpha beta; do
+    previous[$task]=${writer[$task]}
+    denied "$task" "$policy" run "${previous[$task]}"
+    control "$task" "$policy" release "${previous[$task]}"
+    denied "$task" "$policy" acquire
+    control "$task" "$policy" retain
+    for other in other:trusted:read-only owner:pr:read-only owner:trusted:write; do
+        denied "$task" "$other" acquire
+    done
+    writer[$task]=$(control "$task" "$policy" acquire)
+    denied "$task" "$policy" run "${previous[$task]}"
+    denied "$task" "$policy" release "${previous[$task]}"
+done
+denied alpha "$policy" run "${writer[beta]}"
+echo 'PASS owner, trust, credential scope and single-editor checks'
+run_pair
+
+for task in alpha beta; do
+    # Advance the synthetic lease to its exact expiry without a 60s wait.
+    echo "0 ${writer[$task]}" >"$tmp/$task/lease"
+    denied "$task" "$policy" run "${writer[$task]}"
+    [[ -f $tmp/$task/task.raw ]]
+    writer[$task]=$(control "$task" "$policy" acquire)
+    echo 0 >"$tmp/$task/retain-until"
+    denied "$task" "$policy" run "${writer[$task]}"
+    control "$task" "$policy" release "${writer[$task]}"
+    denied "$task" "$policy" acquire
+    control "$task" "$policy" discard
+    [[ ! -e $tmp/$task/task.raw ]]
+    denied "$task" "$policy" acquire
+done
+echo 'PASS expired editor refused, retained disks explicitly discarded'
+
+# Exercise real expiry with a serving guest, independently of simulated
+# expiration checks above. The guest stays live until the host stops it.
+create_task expiry "$policy"
+token=$(control expiry "$policy" acquire)
+deadline=$(($(boot_centiseconds)+1200))
+echo "$deadline $token" >"$tmp/expiry/lease"
+control expiry "$policy" run "$token" &
+result=0
+wait "$!" || result=$?
+[[ $result == 124 && ! -e $tmp/expiry/qemu.pid ]]
+grep -q '^PREVIEW LIVE' "$tmp/expiry/log"
+(($(boot_centiseconds)>=deadline))
+denied expiry "$policy" run "$token"
+denied expiry "$policy" acquire
+control expiry "$policy" discard
+echo 'PASS live VM reaped on editor deadline, interrupted disk fenced'
