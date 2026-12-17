@@ -1,0 +1,70 @@
+#!/bin/bash
+# Run the actual relay and CA changes inside a networkless Arch Linux VM.
+# Requires x86_64 Linux, KVM, a local kernel, QEMU, bsdtar, GNU cpio, Caddy
+# and the Arch keyring. Run as an ordinary user. No downloads or host sudo.
+#
+# scripts/check-relay-vm /path/to/archlinux-bootstrap-x86_64.tar.zst \
+#   /path/to/sudo-*.pkg.tar.zst /path/to/lsof-*.pkg.tar.zst
+#
+# Use official Arch images and packages, with their .sig files beside them.
+set -euo pipefail
+[[ $# == 3 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP SUDO_PACKAGE LSOF_PACKAGE" >&2
+    exit 2
+}
+kernel=${KERNEL:-/usr/lib/modules/$(uname -r)/vmlinuz}
+[[ -r $kernel && -r /dev/kvm && -w /dev/kvm ]] || {
+    echo 'Need a readable KERNEL and access to /dev/kvm' >&2
+    exit 2
+}
+base=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d -t parcela-relay.XXXXXXXX)
+# The bootstrap has read-only certificate directories.
+trap 'chmod -R u+rwX "$tmp" && rm -r -- "$tmp"' EXIT
+export GNUPGHOME=$tmp/gpg
+root=$tmp/root
+mkdir -m700 "$GNUPGHOME" "$root"
+gpg --batch --dearmor -o "$tmp/arch.gpg" /usr/share/pacman/keyrings/archlinux.gpg
+for package in "$@"; do
+    gpgv --keyring "$tmp/arch.gpg" "$package.sig" "$package"
+done
+bsdtar -xf "$1" -C "$root" --strip-components=1 --no-same-owner --exclude 'root.x86_64/var'
+for package in "$2" "$3"; do
+    bsdtar -xf "$package" -C "$root" --no-same-owner
+done
+(
+    cd "$base"
+    cargo build --locked
+    install -m755 "${CARGO_TARGET_DIR:-target}/debug/parcela" "$root/usr/local/bin/parcela"
+)
+install -m755 "$(command -v caddy)" "$root/usr/local/bin/caddy"
+install -m755 "$base/scripts/live/relay-guest.sh" "$root/check"
+ln -s /usr/lib/systemd/systemd "$root/init"
+cat >"$root/etc/systemd/system/parcela-check.service" <<'UNIT'
+[Unit]
+After=basic.target
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+StandardOutput=file:/dev/console
+StandardError=inherit
+ExecStart=/check
+UNIT
+(
+    cd "$root"
+    find . -path ./var -prune -o -path ./usr/share/locale -prune -o -readable -print0 |
+        cpio --quiet --null -o -H newc --owner=0:0 >"$tmp/root.cpio"
+)
+# No disks, host mounts, input devices or network adapters. Poweroff discards
+# the in-memory filesystem even when the guest test fails.
+if ! timeout 120 qemu-system-x86_64 -nodefaults -nic none -display none -serial stdio \
+        -no-reboot -machine accel=kvm -cpu host -m 3072 -smp 2 \
+        -kernel "$kernel" -initrd "$tmp/root.cpio" \
+        -append 'console=ttyS0 quiet panic=1 parcelavm systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no' \
+        </dev/null >"$tmp/log" 2>&1 || ! grep -q '^PARCELA-VM-COMPLETE' "$tmp/log"; then
+    tail -n 60 "$tmp/log" >&2
+    exit 1
+fi
+grep '^PASS ' "$tmp/log"

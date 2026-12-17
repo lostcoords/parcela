@@ -128,13 +128,46 @@ fn relays_http() -> bool {
 /// The proxy port the installed relay forwards to, read from its service file. It is fixed at
 /// install, and only the state directory that installed it has its proxy there.
 pub fn target() -> Option<u16> {
-    if cfg!(target_os = "macos") {
-        let plist = std::fs::read_to_string(PLIST).ok()?;
-        target_in(&plist, "<string>127.0.0.1</string><string>", '<')
+    let service = installed_service().ok()?;
+    relay_target(&service, cfg!(target_os = "macos"))
+}
+
+fn installed_service() -> Result<String> {
+    let path = if cfg!(target_os = "macos") {
+        PLIST.to_owned()
     } else {
-        let unit = std::fs::read_to_string(format!("{UNITS}/{HTTPS_UNIT}.service")).ok()?;
-        target_in(&unit, "-proxyd 127.0.0.1:", '\n')
+        format!("{UNITS}/{HTTPS_UNIT}.service")
+    };
+    std::fs::read_to_string(&path).with_context(|| format!("read installed relay at {path}"))
+}
+
+fn relay_target(service: &str, macos: bool) -> Option<u16> {
+    if macos {
+        target_in(service, "<string>127.0.0.1</string><string>", '<')
+    } else {
+        target_in(service, "-proxyd 127.0.0.1:", '\n')
     }
+}
+
+// Loopback ports are machine-wide. Only the account and port recorded in
+// the installed relay may reconfigure it, even if another user has sudo.
+fn check_owner(service: &str, macos: bool, user: &str, port: u16) -> Result<()> {
+    let owner = if macos {
+        format!("<key>UserName</key><string>{user}</string>")
+    } else {
+        format!("User={user}")
+    };
+    ensure!(
+        service.lines().any(|line| line.trim() == owner),
+        "the installed relay does not identify {user} as its owner; use the account that installed it"
+    );
+    let target =
+        relay_target(service, macos).context("cannot verify the installed relay target")?;
+    ensure!(
+        target == port,
+        "the installed relay targets :{target}, but this proxy uses :{port}; use the original proxy settings to uninstall it first"
+    );
+    Ok(())
 }
 
 fn target_in(text: &str, before: &str, end: char) -> Option<u16> {
@@ -169,7 +202,10 @@ fn sudo(script: &str, args: &[&str]) -> Result<()> {
         .args(args)
         .status()
         .context("run sudo")?;
-    ensure!(status.success(), "sudo failed ({status}); nothing changed");
+    ensure!(
+        status.success(),
+        "sudo failed ({status}); check `parcela relay status`"
+    );
     Ok(())
 }
 
@@ -180,9 +216,15 @@ pub fn install(state: &Path, front_door: FrontDoor) -> Result<FrontDoor> {
         "`parcela relay install` supports macOS and Linux"
     );
     ensure!(front_door.https != 443, "the proxy already listens on 443");
-    if !installed()
-        && let Some(holder) = busy(443)
-    {
+    let user = user()?;
+    if installed() {
+        check_owner(
+            &installed_service()?,
+            cfg!(target_os = "macos"),
+            &user,
+            front_door.https,
+        )?;
+    } else if let Some(holder) = busy(443) {
         bail!("port 443 is already in use by {holder}; Parcela never takes it over");
     }
     // Port 80 is optional: a busy one only loses the http:// redirect.
@@ -196,7 +238,6 @@ pub fn install(state: &Path, front_door: FrontDoor) -> Result<FrontDoor> {
     } else {
         true
     };
-    let user = user()?;
     eprintln!(
         "Installing {} so URLs need no port. It may ask for your password.\n  undo  parcela relay uninstall",
         location()
@@ -251,6 +292,14 @@ pub fn install(state: &Path, front_door: FrontDoor) -> Result<FrontDoor> {
 
 /// Remove the relay and the LAN redirect, and return the front door without the relay.
 pub fn uninstall(front_door: FrontDoor) -> Result<FrontDoor> {
+    if installed() {
+        check_owner(
+            &installed_service()?,
+            cfg!(target_os = "macos"),
+            &user()?,
+            front_door.https,
+        )?;
+    }
     if lan_installed() {
         uninstall_lan()?;
     }
@@ -260,8 +309,16 @@ pub fn uninstall(front_door: FrontDoor) -> Result<FrontDoor> {
             &[LABEL, PLIST],
         )?;
     } else if cfg!(target_os = "linux") && installed() {
+        // Port 80 is optional. Naming an absent HTTP unit makes systemctl
+        // skip stopping HTTPS, even if it already removed the enable symlink.
         sudo(
-            r#"cd "$1" && systemctl disable --now parcela-https.socket parcela-http.socket 2>/dev/null; rm -f parcela-https.socket parcela-https.service parcela-http.socket parcela-http.service && systemctl daemon-reload"#,
+            r#"set -e
+cd "$1"
+set -- parcela-https.socket
+if test -f parcela-http.socket; then set -- "$@" parcela-http.socket; fi
+systemctl disable --now "$@"
+for socket do rm -f "$socket" "${socket%.socket}.service"; done
+systemctl daemon-reload"#,
             &[UNITS],
         )?;
     }
@@ -447,6 +504,23 @@ fn uninstall_lan() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_different_account_or_proxy_port_cannot_change_an_installed_relay() {
+        let (_, service) = super::units(
+            "parcela-https",
+            "ann",
+            443,
+            1443,
+            "/usr/lib/systemd/systemd-socket-proxyd",
+        );
+        for (config, macos) in [(service, false), (super::plist("ann", 1443, true), true)] {
+            assert!(super::check_owner(&config, macos, "ann", 1443).is_ok());
+            assert!(super::check_owner(&config, macos, "an", 1443).is_err());
+            assert!(super::check_owner(&config, macos, "ann", 2443).is_err());
+            assert!(super::check_owner(&config.replace("1443", "?"), macos, "ann", 1443).is_err());
+        }
+    }
+
     #[test]
     fn the_relay_runs_nc_as_the_user_on_a_launchd_socket() {
         let plist = super::plist("you", 1443, false);
