@@ -11,7 +11,12 @@ const path = require('node:path');
   try {
     const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
     await context.addInitScript(() => {
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { async writeText() {} } });
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        async writeText(text) {
+          if (window.blockCopy) throw new Error('Clipboard denied');
+          window.copied = text;
+        },
+      } });
     });
     // Verify every real Caddy response with the disposable CA, without modifying system trust.
     let failStatus = false;
@@ -130,13 +135,16 @@ const path = require('node:path');
     await application.getByRole('heading', { name: 'Local application' }).waitFor();
     await application.locator('#parcela-switcher button.badge').click();
     await application.locator('#parcela-panel').waitFor();
-    const allow = context.waitForEvent('page');
-    await application.getByRole('link', { name: 'Allow access' }).click();
-    const approval = await allow;
-    await approval.getByRole('button', { name: 'Allow access' }).click();
-    await approval.getByText('Access granted').waitFor();
-    await application.getByRole('button', { name: 'Restart', exact: true }).first().waitFor();
-    await approval.close();
+    const grantAccess = async () => {
+      const link = application.getByRole('link', { name: 'Allow access' });
+      await link.waitFor();
+      const [approval] = await Promise.all([context.waitForEvent('page'), link.press('Enter')]);
+      await approval.getByRole('button', { name: 'Allow access' }).click();
+      await approval.getByText('Access granted').waitFor();
+      await application.getByRole('button', { name: 'Restart', exact: true }).first().waitFor();
+      await approval.close();
+    };
+    await grantAccess();
     application.on('pageerror', error => errors.push(error.message));
     const panel = application.locator('#parcela-panel');
     const filter = panel.getByRole('searchbox', { name: 'Find a worktree' });
@@ -150,6 +158,12 @@ const path = require('node:path');
     await newWorktree.click();
     const creation = await creationTab;
     creation.on('pageerror', error => errors.push(error.message));
+    await panel.getByText('Addresses · web · Local only', { exact: true }).click();
+    assert.equal(await application.evaluate(() => window.copied), undefined);
+    await panel.getByRole('button', { name: 'Copy Local URL' }).click();
+    await panel.getByText('Local URL copied.', { exact: true }).waitFor();
+    assert.equal(await application.evaluate(() => window.copied), new URL(application.url()).origin);
+    assert.equal(await panel.getByRole('button', { name: 'Copy Domain URL' }).count(), 0);
     if (artifacts) await panel.screenshot({ path: path.join(artifacts, 'widget.png') });
     await filter.fill('primary');
     assert.equal(await panel.locator('.environment').count(), 1);
@@ -176,10 +190,57 @@ const path = require('node:path');
     await filter.waitFor();
     await application.evaluate(() => history.replaceState({}, '', '/second?tab=detail#item'));
     const sibling = new URL(await panel.getByRole('link', { name: 'Open web in primary' }).getAttribute('href'));
+    const compare = panel.getByRole('button', { name: 'Compare web in primary' });
+    const openComparison = async pathname => {
+      const opened = context.waitForEvent('page');
+      await compare.click();
+      const tab = await opened;
+      await tab.waitForURL(new URL(pathname, sibling).href);
+      assert.equal(await tab.evaluate(() => window.opener === null && !document.referrer), true);
+      assert.equal(await tab.evaluate(() => localStorage.getItem('parcela:session') === null), true);
+      return tab;
+    };
+    const parallel = await openComparison('/second');
+    await parallel.getByRole('heading', { name: 'Local application' }).waitFor();
+    assert.equal(await parallel.locator('iframe').count(), 0);
+    await parallel.close();
+    // An SPA can change the URL without touching the widget.
+    await application.evaluate(() => history.replaceState({}, '', '/strict?token=sensitive#private'));
+    const strict = await openComparison('/strict');
+    assert.equal(await strict.locator('#parcela-switcher').count(), 0);
+    await strict.close();
+    await application.evaluate(() => history.replaceState({}, '', '/second?tab=detail#item'));
     await panel.getByTitle('Switch to primary', { exact: true }).click();
     await application.waitForURL(new URL('/second?tab=detail#item', sibling).href);
-    await panel.getByRole('link', { name: 'Allow access' }).waitFor();
+    await grantAccess();
+    await panel.getByText('Addresses · web · 1 shared', { exact: true }).click();
+    const domain = panel.getByRole('button', { name: 'Copy Domain URL (https://dashboard-demo.dashboard.example.test)', exact: true });
+    await domain.click();
+    await panel.getByText('Domain URL copied.', { exact: true }).waitFor();
+    assert.equal(await application.evaluate(() => window.copied), 'https://dashboard-demo.dashboard.example.test');
+    if (artifacts) await panel.screenshot({ path: path.join(artifacts, 'widget-shared-urls.png') });
+    await application.evaluate(() => { window.blockCopy = true; });
+    await domain.click();
+    await panel.getByText(/Copy blocked/).waitFor();
+    // Replay the widget with a paired-device response without publishing an mDNS name.
+    const script = await application.evaluate(() => fetch('/_parcela/widget.js').then(response => response.text()));
     await application.close();
+    const paired = await context.newPage();
+    paired.on('pageerror', error => errors.push(error.message));
+    await paired.route('**/*', route => {
+      const url = new URL(route.request().url());
+      assert.equal(url.hostname, 'paired.local');
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<script src="/_parcela/widget.js"></script>' });
+      if (url.pathname === '/_parcela/widget.js') return route.fulfill({ contentType: 'text/javascript', body: script });
+      if (url.pathname === '/_parcela/lan') return route.fulfill({ json: { name: 'review', state: 'ready' } });
+      return route.fulfill({ status: 404 });
+    });
+    await paired.goto('https://paired.local/');
+    await paired.locator('button.badge').click();
+    await paired.getByText('review', { exact: true }).waitFor();
+    await paired.getByRole('link', { name: 'Download the certificate' }).waitFor();
+    assert.equal(await paired.locator('.addresses, .compare, [href*=".localhost"]').count(), 0);
+    await paired.close();
     if (artifacts) await page.screenshot({ path: path.join(artifacts, 'dashboard.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -219,6 +280,6 @@ const path = require('node:path');
     await creation.locator('#stopped-list [data-slot=list-row]').filter({ hasText: 'browser-trial' }).waitFor({ state: 'attached' });
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_switch', 'worktree_review_and_create', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

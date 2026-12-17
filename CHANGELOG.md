@@ -4,6 +4,7 @@
 
 ### Breaking changes
 
+- `parcela task NAME -- ARGS` requires a command list such as `command: [bin/rails, test]`. Arguments pass directly to the executable. Shell commands still work without extra arguments.
 - `parcela init` requires `--command` if it cannot detect a development server. It no longer serves the whole checkout as a fallback.
 - `parcela ls` is now an alias for `parcela status`. Both show the current project first. Use `parcela relay install` and `parcela relay uninstall` for the optional system relay. The hidden `proxy install` and `proxy uninstall` aliases have been removed.
 
@@ -11,6 +12,7 @@
 
 ### Added
 
+- The local app menu lists each service's addresses and lets you compare the same path in another worktree without forwarding the query or fragment.
 - The local app menu can filter worktrees, open individual services and hand off a new worktree to the dashboard for confirmation. The new checkout starts stopped.
 - The dashboard explains failed health checks and links to the affected service’s logs. It shows the last successful check when known for this run.
 

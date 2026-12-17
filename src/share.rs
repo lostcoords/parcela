@@ -124,6 +124,15 @@ pub struct Tailnet {
     pub ports: BTreeMap<String, u16>,
 }
 
+/// The publisher, independent of what the hostname happens to look like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteKind {
+    Lan,
+    Tailscale,
+    Domain,
+}
+
 /// Processes Parcela adds to the graph start with this, so no project service may.
 const PREFIX: &str = "parcela-";
 const TAILNET_PORTS: [u16; 9] = [443, 8443, 8444, 8445, 8446, 8447, 8448, 8449, 8450];
@@ -217,27 +226,39 @@ impl Share {
 
     /// The URLs other devices use for `endpoint`.
     pub fn urls(&self, endpoint: &Endpoint) -> Vec<String> {
-        let mut urls = Vec::new();
+        self.routes(endpoint)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect()
+    }
+
+    pub(crate) fn routes(&self, endpoint: &Endpoint) -> Vec<(String, RouteKind)> {
+        let mut routes = Vec::new();
         if self.lan.is_some() {
             let host = local_host(&endpoint.hostname);
-            urls.push(match self.lan_port {
+            let url = match self.lan_port {
                 Some(443) => format!("https://{host}"),
                 Some(port) => format!("https://{host}:{port}"),
                 None => endpoint.public_url.replacen(&endpoint.hostname, &host, 1),
-            });
+            };
+            routes.push((url, RouteKind::Lan));
         }
         if let Some(tailnet) = &self.tailscale
             && let Some(port) = tailnet.ports.get(&endpoint.service)
         {
-            urls.push(match port {
+            let url = match port {
                 443 => format!("https://{}", tailnet.host),
                 port => format!("https://{}:{port}", tailnet.host),
-            });
+            };
+            routes.push((url, RouteKind::Tailscale));
         }
         for domain in &self.domains {
-            urls.push(format!("https://{}", domain.host(&endpoint.hostname)));
+            routes.push((
+                format!("https://{}", domain.host(&endpoint.hostname)),
+                RouteKind::Domain,
+            ));
         }
-        urls
+        routes
     }
 
     /// `PARCELA_SHARE_HOSTS`: every hostname other devices send, for a dev server's host check.
@@ -622,6 +643,19 @@ mod tests {
         let web = endpoint("web", "notes.localhost", 24001);
         let api = endpoint("api", "api-notes.localhost", 24002);
         let share = shared();
+        assert_eq!(
+            share
+                .routes(&web)
+                .into_iter()
+                .map(|(_, kind)| kind)
+                .collect::<Vec<_>>(),
+            [
+                RouteKind::Lan,
+                RouteKind::Tailscale,
+                RouteKind::Domain,
+                RouteKind::Domain
+            ]
+        );
         assert_eq!(
             share.urls(&web),
             [

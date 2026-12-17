@@ -44,6 +44,9 @@ pub struct EndpointHealth {
     /// Where other devices reach it, when the run is shared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
+    /// Publisher for each advertised origin. Owners before this field only report `shared`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shared_kinds: std::collections::BTreeMap<String, crate::share::RouteKind>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LiveStatus {
@@ -52,6 +55,9 @@ pub struct LiveStatus {
     pub listener_owned: bool,
     pub router_owned: bool,
     pub route_published: bool,
+    /// Present only on LAN runs. Caddy can lose the interface while mDNS is still running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_published: Option<bool>,
     /// Requested by this generation but currently missing their loopback listener.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unavailable_domains: Vec<crate::share::Domain>,

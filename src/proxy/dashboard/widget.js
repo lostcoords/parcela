@@ -86,7 +86,7 @@
     .action{padding:5px 10px;border-radius:8px;background:var(--raised);font-size:12px;font-weight:550;color:var(--text);text-decoration:none;white-space:nowrap}
     .action:hover{background:var(--hover)}
     .scroll{flex:1;min-height:0;overflow:auto;padding:0 6px 8px}
-    ol{list-style:none;margin:0;padding:0}
+    ol,ul{list-style:none;margin:0;padding:0}
     li{display:flex;align-items:center;gap:6px;border-radius:9px}
     .tray{flex:none;margin:0 8px 8px;padding:2px 2px 4px;border-radius:10px;background:var(--raised)}
     .tray header{display:flex;align-items:center;justify-content:space-between;padding-right:2px}
@@ -100,10 +100,20 @@
     h3{margin:6px 10px 4px;font-size:13px;font-weight:600;overflow-wrap:anywhere}
     .environment{padding:8px 6px 8px 10px;flex-wrap:wrap}
     .services{display:flex;flex-wrap:wrap;gap:5px;width:100%;padding-left:14px}
-    .services a{display:flex;align-items:center;gap:4px;max-width:100%;overflow-wrap:anywhere;background:var(--well);padding:4px 8px;border-radius:6px;color:var(--text);font-size:12px;text-decoration:none}
-    .services a:hover{background:var(--selected)}
+    .services a,.compare{display:flex;align-items:center;gap:4px;max-width:100%;overflow-wrap:anywhere;background:var(--well);padding:4px 8px;border-radius:6px;color:var(--text);font-size:12px;text-decoration:none}
+    .services a:hover,.compare:hover{background:var(--selected)}
     .services svg{flex:none;width:12px;height:12px}
     .services [aria-current]{color:var(--ready)}
+    .compare{margin-left:auto}
+    .addresses{width:100%;min-width:0;padding:2px 4px 0 14px;font-size:12px}
+    .addresses summary{cursor:pointer;color:var(--muted)}
+    .addresses summary:hover,.addresses[open] summary{color:var(--text)}
+    .addresses summary:focus-visible{outline:2px solid var(--ready)}
+    .addresses li{margin-top:6px;padding:4px 6px;background:var(--well)}
+    .addresses small{font-size:11px;color:var(--muted)}
+    .addresses code{display:block;white-space:normal;overflow-wrap:anywhere}
+    .addresses [role=status]:not(:empty){margin-top:5px;color:var(--ready)}
+    .addresses .issue{color:var(--failed);overflow-wrap:anywhere}
     .toolbar a{display:flex;align-items:center;gap:5px}
     .action:focus-visible,.filter:focus-visible{outline:2px solid var(--ready)}
     @media(max-width:420px){
@@ -179,6 +189,8 @@
   // Built node by node: an app's Trusted Types policy can refuse innerHTML.
   const GLYPHS = {
     close: ['M6 6l12 12', 'M18 6L6 18'],
+    copy: ['M8 8h12v13H8z', 'M4 16V3h12'],
+    compare: ['M3 4h18v16H3z', 'M12 4v16'],
     expand: ['M14 4h6v6', 'M20 4l-6 6', 'M10 20H4v-6', 'M4 20l6-6'],
     collapse: ['M4 14h6v6', 'M10 14l-6 6', 'M20 10h-6V4', 'M14 10l6-6'],
     external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'],
@@ -553,8 +565,25 @@
   const accessPrompt = () => element('p', { className: 'empty' },
     link(dashboard + '/_parcela/login?allow=' + location.hostname, 'Allow access'), ' to manage this project.');
 
+  // The page can navigate without reloading. Read only its current path at click time.
+  // Assigning pathname also keeps a leading // from replacing the sibling host.
+  const compare = (url, service, name) => {
+    const target = new URL(url);
+    if (target.protocol !== 'https:' || !target.hostname.endsWith('.localhost')) return null;
+    return element('button', {
+      className: 'compare', title: `Compare ${service} in ${name} without query or fragment`,
+      ariaLabel: `Compare ${service} in ${name}`,
+      onclick: () => {
+        const route = new URL(target.origin);
+        if (!location.pathname.startsWith('/_parcela/')) route.pathname = location.pathname;
+        window.open(route.href, '_blank', 'noopener,noreferrer');
+      },
+    }, glyph('compare'), 'Compare');
+  };
+
   const environments = tray => {
     const list = element('div', { className: 'scroll' });
+    const prompt = accessPrompt();
     const filter = element('input', { type: 'search', className: 'filter', placeholder: 'Find a worktree', ariaLabel: 'Find a worktree' });
     const create = link(dashboard + '/worktrees/new', 'New worktree');
     create.className = 'action';
@@ -568,7 +597,34 @@
     let entries = [];
     let pending = null;
     let service = null;
-    const destination = environment => (service && environment.services?.[service]) || environment.url;
+    let addressesOpen = false;
+    const addresses = routes => {
+      const feedback = element('div', { role: 'status' });
+      const items = routes.map(({ label, url, issue }) => {
+        const copy = url && iconButton('copy', `Copy ${label} URL (${url})`, async () => {
+          try {
+            await navigator.clipboard.writeText(url);
+            feedback.textContent = `${label} URL copied.`;
+          } catch {
+            feedback.textContent = 'Copy blocked. Select the address and copy it manually.';
+          }
+        });
+        return element('li', {},
+          element('div', { className: 'who' },
+            element('small', { textContent: label }),
+            url ? element('code', { textContent: url }) : element('div', { className: 'issue', textContent: issue })),
+          copy);
+      });
+      const issue = routes.some(entry => entry.issue);
+      const scope = issue ? 'Check routes' : routes.length === 1 ? 'Local only' : `${routes.length - 1} shared`;
+      const details = element('details', { className: 'addresses', open: addressesOpen },
+        element('summary', { textContent: `Addresses · ${service} · ${scope}` }),
+        element('ul', {}, ...items), feedback);
+      details.ontoggle = () => { addressesOpen = details.open; };
+      return details;
+    };
+    const sameService = environment => service && Object.hasOwn(environment.services || {}, service) && environment.services[service];
+    const destination = environment => sameService(environment) || environment.url;
 
     const act = async (environment, name) => {
       failures.delete(environment.key);
@@ -627,15 +683,21 @@
           element('small', { textContent: status, title: status })),
         element('span', { className: 'buttons' }, ...buttons));
       item.dataset.key = environment.key || '';
-      if (ready && environment.services && Object.keys(environment.services).length > 1) {
-        const links = Object.entries(environment.services).map(([name, url]) => {
+      const matching = switchable && sameService(environment);
+      const services = Object.entries(environment.services || {});
+      if (ready && (services.length > 1 || matching)) {
+        const links = services.length === 1 ? [] : services.map(([name, url]) => {
           const entry = link(url, name, glyph('external'));
           entry.title = url;
           entry.setAttribute('aria-label', `Open ${name} in ${environment.name}`);
           if (new URL(url).origin === location.origin) entry.setAttribute('aria-current', 'page');
           return entry;
         });
+        if (matching) links.push(compare(matching, service, environment.name));
         item.append(element('div', { className: 'services' }, ...links));
+      }
+      if (!shared && environment.current && service && environment.addresses?.length) {
+        item.append(addresses(environment.addresses));
       }
       return item;
     };
@@ -676,7 +738,8 @@
         entries = [];
         toolbar.hidden = true;
         if (error.message === 'signed out') {
-          list.replaceChildren(accessPrompt());
+          // Leave the approval link focused while polling for a grant.
+          if (!list.contains(prompt)) list.replaceChildren(prompt);
           return;
         }
         list.replaceChildren(element('p', { className: 'empty', textContent: 'Could not reach Parcela. Retrying.' }));
@@ -692,10 +755,6 @@
   // What a paired device sees on a LAN name: this environment and how to trust the certificate.
   const device = () => {
     const list = element('div', { className: 'scroll' });
-    const filter = element('input', { type: 'search', className: 'filter', placeholder: 'Find a worktree', ariaLabel: 'Find a worktree' });
-    const create = link(dashboard + '/worktrees/new', 'New worktree');
-    create.className = 'action';
-    const toolbar = element('div', { className: 'toolbar', hidden: true }, filter, create);
     const view = { element: element('div', { className: 'view', hidden: true }, list) };
     view.shown = async () => {
       try {
@@ -704,10 +763,7 @@
         list.replaceChildren(
           element('ol', {}, element('li', { className: 'environment current' },
             element('span', { className: `dot ${ready ? 'ready' : 'busy'}` }),
-            element(switchable ? 'button' : 'span', {
-          className: 'who',
-          ...(switchable ? { title: `Switch to ${environment.name}`, onclick: () => switchTo(environment) } : {}),
-        },
+            element('span', { className: 'who' },
               element('strong', { textContent: name || 'This page' }),
               element('small', { textContent: state || 'unknown' })))),
           element('h3', { textContent: 'Certificate' }),

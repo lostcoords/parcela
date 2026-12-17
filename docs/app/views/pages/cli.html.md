@@ -174,6 +174,8 @@ With no selection, shows an overview of registered environments across projects,
 
 `ls` is an alias for `status`. Overview JSON contains `{runtime_verified, workspaces, unregistered}`. Overview rows have a `current` marker and a `urls` map. Registered rows also include `processes`. Scripts that previously read `.state` from plain `status --json` must use `status --current --json` or select `--workspace ENV`.
 
+In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL to `domain`, `lan` or `tailscale`. For a LAN run, `live.lan_published` reports whether the proxy owns the route and listens at the LAN address. Older running environments may lack these fields until restarted.
+
 | Environment state | Meaning |
 | --- | --- |
 | `ready` | The configured processes have started, hooks have completed, and explicit readiness checks pass. |
@@ -218,6 +220,10 @@ A Parcela icon sits in the page's top-right corner. Drag it to any edge of the w
 
 - **Environments** puts the current worktree first. Filter by name, project or state. Use a service link to open a specific app in a new tab. The grid button opens the local dashboard for all projects.
 - **Logs** follows a process in the chosen environment. Filter lines, change process or wrap long lines. A dashboard health failure links to the affected process’s logs.
+
+On an approved `.localhost` app, expand **Addresses** on the current worktree to see the local and shared URLs for the service. **Copy** copies one base URL. An unavailable publisher or failed domain listener has no copy button. The menu shows what Parcela has published. It cannot check connectivity from another device.
+
+**Compare** opens the matching service in another worktree in a new tab. It keeps the path and leaves out the query, fragment, opener and referrer.
 
 Use the left and right arrow keys on the tabs to switch views. Escape closes the menu and returns focus to the badge. When a search has text, Escape clears it first.
 

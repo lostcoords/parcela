@@ -536,6 +536,17 @@ fn live_status(
         .is_some_and(|router| router::route_published(registry, router, &current));
     let (share, unavailable_domains) =
         share.published(registry.state_path(), router_owned && route_published);
+    let lan_published = share.lan.map(|ip| {
+        router_owned
+            && route_published
+            && current_router.as_ref().is_some_and(|router| {
+                router::listening(
+                    registry.state_path(),
+                    "lan",
+                    &format!("{ip}:{}", router.front_door.https),
+                )
+            })
+    });
     let mut endpoints = BTreeMap::new();
     let mut listeners = Vec::new();
     let all = session.endpoints(manifest.default_service.as_deref());
@@ -562,10 +573,12 @@ fn live_status(
             }
         };
         listeners.extend(&pids);
+        let routes = share.routes(&endpoint);
         endpoints.insert(
             endpoint.service.clone(),
             EndpointHealth {
-                shared: share.urls(&endpoint),
+                shared: routes.iter().map(|(url, _)| url.clone()).collect(),
+                shared_kinds: routes.into_iter().collect(),
                 hostname: endpoint.hostname,
                 public_url: endpoint.public_url,
                 backend_port: endpoint.backend_port,
@@ -600,6 +613,7 @@ fn live_status(
         listener_owned,
         router_owned,
         route_published,
+        lan_published,
         unavailable_domains,
         owner_pid: std::process::id(),
         listener_pids: listeners,

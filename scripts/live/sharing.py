@@ -12,6 +12,7 @@ import socket
 import ssl
 
 from live.common import SERVICE, Live, free_port, listening, wait_for
+from live.dashboard import session
 
 MANIFEST = f'''version: 1
 project: shop
@@ -146,6 +147,15 @@ def lan_pairing(live, source, cases):
     # The dashboard's snapshot can still show the run stopped just before.
     own = lambda: json.loads(lan_fetch(live, ip, 'shop.local', paired, path='/_parcela/lan')[2])
     wait_for(lambda: own() == {'name': 'primary', 'state': 'ready'}, [live.proxy])
+    # The private app view includes the LAN origin only while its publisher and listener are live.
+    auth = session(live, 'shop.localhost')
+    def local_addresses():
+        status, _, body = live.fetch('shop.localhost', '/_parcela/environments', headers=auth,
+                                     host_header=f'shop.localhost:{live.https}')
+        assert status == 200
+        return next(row for row in json.loads(body)['environments'] if row['current']).get('addresses', [])
+    wait_for(lambda: {'label': 'Paired LAN', 'url': f'https://shop.local:{live.https}'} in local_addresses(), [live.proxy])
+    cases.append('local-widget-offers-the-active-lan-origin')
     code, _, body = lan_fetch(live, ip, 'shop.local', paired, path='/_parcela/widget.js')
     assert code == 200 and b'const lan' in body and b'localhost:' not in body, (code, body[:200])
     code, _, _ = lan_fetch(live, ip, 'shop.local', paired + 'X-Parcela-Action: 1\r\nContent-Length: 0\r\n', path='/_parcela/lan', method='POST')

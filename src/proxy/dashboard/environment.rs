@@ -261,6 +261,106 @@ fn find<'a>(rows: &'a [Value], wanted: &str) -> Option<&'a Value> {
     rows.iter().find(|row| key(row) == Some(wanted))
 }
 
+/// Only the authorized app on the current service receives its address list.
+/// An unavailable route carries an explanation instead of a link a user could copy.
+#[derive(Serialize)]
+struct Address {
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<&'static str>,
+}
+
+impl Address {
+    fn new(label: &str, url: &str, issue: Option<&'static str>) -> Self {
+        Self {
+            label: label.into(),
+            url: issue.is_none().then(|| url.into()),
+            issue,
+        }
+    }
+}
+
+/// Accept only an HTTPS origin, even when an old owner's reply contains an unexpected URL.
+fn origin(value: &str) -> bool {
+    let Some(authority) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let host = match authority.split_once(':') {
+        Some((host, port)) if port.parse::<std::num::NonZeroU16>().is_ok() => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    host.contains('.')
+        && host
+            .split('.')
+            .all(|part| crate::project::config::dns_label(part).is_ok())
+}
+
+fn addresses(row: &Value, hostname: &str) -> Vec<Address> {
+    let live = &row["live"];
+    let Some((name, endpoint)) = live["endpoints"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(_, endpoint)| endpoint["hostname"] == hostname)
+    else {
+        return Vec::new();
+    };
+    let Some(local) = endpoint["public_url"].as_str().filter(|url| origin(url)) else {
+        return Vec::new();
+    };
+    let service_issue = (endpoint["listener_owned"] != true || endpoint["http_ready"] != true)
+        .then_some("Service unavailable");
+    let proxy_issue = service_issue.or_else(|| {
+        (live["router_owned"] != true || live["route_published"] != true)
+            .then_some("Proxy route unavailable")
+    });
+    let mut addresses = vec![Address::new("Local", local, proxy_issue)];
+    let publisher_issue = |kind: &str| {
+        let publisher = format!("parcela-{kind}-{name}");
+        let running = row["processes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|process| process["name"] == publisher && process["state"] == "running");
+        (!running).then_some("Publisher unavailable")
+    };
+    for url in endpoint["shared"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|url| origin(url))
+    {
+        let (label, issue) = match endpoint["shared_kinds"][url].as_str() {
+            Some("lan") => (
+                "Paired LAN",
+                proxy_issue
+                    .or_else(|| {
+                        (live["lan_published"] != true).then_some("LAN listener unavailable")
+                    })
+                    .or_else(|| publisher_issue("lan")),
+            ),
+            Some("tailscale") => (
+                "Tailscale",
+                service_issue.or_else(|| publisher_issue("tailscale")),
+            ),
+            Some("domain") => ("Domain", proxy_issue),
+            // Older owners report URLs without identifying the publisher.
+            _ => ("Shared", Some("Restart to verify sharing")),
+        };
+        addresses.push(Address::new(label, url, issue));
+    }
+    for domain in live["unavailable_domains"].as_array().into_iter().flatten() {
+        if let Some(name) = domain["name"].as_str() {
+            addresses.push(Address::new(name, "", Some("Domain listener unavailable")));
+        }
+    }
+    addresses
+}
+
 #[derive(Serialize)]
 struct Listed {
     key: Option<String>,
@@ -274,6 +374,8 @@ struct Listed {
     url: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     services: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    addresses: Vec<Address>,
     processes: Vec<Value>,
     action: Option<Action>,
 }
@@ -286,12 +388,18 @@ impl Listed {
     ) -> Self {
         let string = |field: &Value| field.as_str().unwrap_or_default().to_owned();
         let key = handle(row).map(str::to_owned);
+        let current = !request.dashboard() && key.as_deref() == Some(request.environment);
         Self {
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
             role: string(&row["workspace"]["role"]),
             state: string(&row["state"]),
-            current: !request.dashboard() && key.as_deref() == Some(request.environment),
+            current,
+            addresses: if current {
+                addresses(row, request.hostname)
+            } else {
+                Vec::new()
+            },
             manageable: key.is_some() && request.manages(rows, row),
             url: row["url"].as_str().map(str::to_owned),
             services: row["urls"]
@@ -342,6 +450,7 @@ impl Listed {
                 .filter(|_| !current)
                 .map(|(label, domain)| format!("https://{label}.{domain}")),
             services: BTreeMap::new(),
+            addresses: Vec::new(),
             processes: Vec::new(),
             action: None,
         }
@@ -807,6 +916,67 @@ mod tests {
     }
 
     #[test]
+    fn only_the_current_local_service_lists_copyable_origins() {
+        let mut own = json!({
+            "workspace": {"id": "abc", "project_id": "shop"},
+            "live": {
+                "router_owned": true, "route_published": true, "lan_published": true,
+                "endpoints": {
+                    "web": {
+                        "hostname": "shop.localhost", "public_url": "https://shop.localhost:1443",
+                        "listener_owned": true, "http_ready": true,
+                        "shared": ["https://shop.local:1443", "https://machine.tail.ts.net", "https://shop.dev.example", "https://shop.dev.example/login#secret", "https://user:secret@host.example"],
+                        "shared_kinds": {"https://shop.local:1443": "lan", "https://machine.tail.ts.net": "tailscale", "https://shop.dev.example": "domain"}
+                    },
+                    "api": {"hostname": "api-shop.localhost", "public_url": "https://api-shop.localhost:1443"}
+                }
+            },
+            "processes": [{"name": "parcela-lan-web", "state": "running"}, {"name": "parcela-tailscale-web", "state": "running"}]
+        });
+        let req = request("GET", "environments", true, "abc");
+        let listed = |row: &Value| {
+            serde_json::to_value(Listed::new(
+                row,
+                std::slice::from_ref(row),
+                &req,
+                &BTreeMap::new(),
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            listed(&own)["addresses"],
+            json!([
+                {"label":"Local", "url":"https://shop.localhost:1443"},
+                {"label":"Paired LAN", "url":"https://shop.local:1443"},
+                {"label":"Tailscale", "url":"https://machine.tail.ts.net"},
+                {"label":"Domain", "url":"https://shop.dev.example"}
+            ])
+        );
+        own["live"]["lan_published"] = json!(false);
+        own["processes"][1]["state"] = json!("restarting");
+        let failed = listed(&own);
+        for index in [1, 2] {
+            assert!(failed["addresses"][index]["url"].is_null());
+            assert!(failed["addresses"][index]["issue"].is_string());
+        }
+        own["live"]["endpoints"]["web"]["shared_kinds"] = Value::Null;
+        let legacy = listed(&own);
+        assert!(legacy["addresses"][1]["url"].is_null());
+        assert_eq!(legacy["addresses"][1]["label"], "Shared");
+        own["live"]["endpoints"]["web"]["shared"] = json!([]);
+        own["live"]["unavailable_domains"] = json!([{"name":"dev.example", "port":1480}]);
+        assert_eq!(
+            listed(&own)["addresses"],
+            json!([
+                {"label":"Local", "url":"https://shop.localhost:1443"},
+                {"label":"dev.example", "issue":"Domain listener unavailable"}
+            ])
+        );
+        own["workspace"]["id"] = json!("sibling");
+        assert!(listed(&own).get("addresses").is_none());
+    }
+
+    #[test]
     fn a_shared_name_only_reads_and_never_sees_logs_ids_or_paths() {
         let row = |id: &str, project: &str, state: &str, label: &str| {
             json!({
@@ -853,6 +1023,7 @@ mod tests {
         for row in rows {
             assert!(row["key"].is_null() && row["manageable"] == false, "{row}");
             assert!(row.get("services").is_none(), "{row}");
+            assert!(row.get("addresses").is_none(), "{row}");
             assert_eq!(row["processes"], json!([]), "{row}");
         }
         let names: Vec<_> = rows
