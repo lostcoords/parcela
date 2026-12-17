@@ -4,6 +4,8 @@
 
 ### Breaking changes
 
+- The previously hidden `context` command now reports a startup plan. Unregistered checkouts have no environment ID or runtime directory.
+
 - For custom JavaScript dev scripts, pass `parcela init --command CMD`. Parcela only appends server flags to recognized Vite and Next.js scripts.
 - `parcela task NAME -- ARGS` requires a command list such as `command: [bin/rails, test]`. Arguments pass directly to the executable. Shell commands still work without extra arguments.
 - `parcela init` requires `--command` if it cannot detect a development server. It no longer serves the whole checkout as a fallback.
@@ -12,6 +14,12 @@
 - Run `parcela ui` to sign in to the local dashboard. Each private link works once and expires in five minutes. Sign in again after a proxy restart or 12 hours. Approve app controls separately and only for trusted apps. Scripts on an approved page can read project logs and control its environments. Local app ports remain reachable by other accounts on the computer.
 
 ### Added
+
+- Click a documentation heading to open or share its section URL.
+- The local dashboard can review and create a new branch or attach a free local branch.
+- `parcela register --reconnect ENV` preserves names and data after a verified directory move. Cleanup previews include Git change counts and commits ahead of the local upstream ref.
+- `parcela wait` reports readiness for one run. `parcela context` previews the process graph and port budget before registration.
+- The Redis worker example exercises queue and upload isolation, SQLite snapshots, fixture restore and shared cache reuse.
 
 - `parcela init --prompt` prints the same setup instructions as the homepage copy button. The project guide includes a shared PostgreSQL server with a database per worktree.
 - `parcela create signup --new-branch feature/signup --up` starts a Git worktree and waits for readiness. Use `--branch` for an existing local branch. Plain `create` still leaves the environment stopped.

@@ -41,7 +41,8 @@ data on teardown by default.
 
 Ask before creating worktrees, provisioning or migrating databases,
 seeding, starting workers with external effects or changing trust or
-sharing. Never use production data. Run parcela doctor and parcela sharing.
+sharing. Never use production data. Preview the plan with parcela context.
+Run parcela doctor and parcela sharing.
 With approval, start locally using parcela up --detach --no-share.
 Verify two checkouts have different URLs and independent data using
 a disposable test record. Stop one and check the other still works.

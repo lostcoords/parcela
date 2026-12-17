@@ -33,6 +33,8 @@ For a new integration, `parcela init --prompt` prints the setup checklist. Inspe
 
 If the checkout has no `parcela.yaml` and the user asks to configure it, `parcela init` writes a minimal one with a guessed command. Review the guess with the user. If detection fails, `init` writes nothing. Use `parcela init --command CMD` with the project's dev server listening on `127.0.0.1:$PORT`. Never serve the checkout root as a fallback. `init` never overwrites a file.
 
+Use `parcela --json --path "$CHECKOUT" context` to see dependencies, hooks, readiness checks, planned URLs and minimum port demand before registration. Inspect sharing separately. Neither preview starts services or reserves resources.
+
 ## Names and data
 
 The main checkout gets the project URL. A linked jj workspace or Git worktree gets its own name on its first `up`; `--name NAME` picks one, and `--primary` gives the project URL to a checkout only when the user intends that. Names stay after the first `up`.
@@ -40,6 +42,8 @@ The main checkout gets the project URL. A linked jj workspace or Git worktree ge
 A separate URL does not separate databases, uploads, secrets or queues. Read the project's `parcela.yaml` and instructions before the first `up`, and refuse to start until its data bindings suit the request. https://parcela.run/docs/frameworks shows per-environment SQLite, PostgreSQL, Redis and uploads, and host checks for common frameworks; propose such a change rather than make it unasked.
 
 `up` runs `hooks.setup` on an environment's first start and `hooks.prestart` on every start. Tell the user what they will do, such as installing packages or migrating. `up --setup` reruns setup; use it only when asked. Do not run preparation commands that `parcela.yaml` does not declare.
+
+For an authorized directory move, stop the original environment first. Run `parcela --path "$CHECKOUT" register --reconnect "$ENVIRONMENT_ID"` from the new checkout before starting it or pruning missing registrations. Stop if Parcela cannot verify the original directory. Never remove a registration to bypass a mismatch.
 
 ## Create a disposable test environment
 
@@ -76,6 +80,7 @@ parcela --path "$CHECKOUT" status --current
 parcela --path "$CHECKOUT" url api
 ```
 
+- When another process is starting the checkout, `parcela --json --workspace "$ENVIRONMENT_ID" wait --timeout 30` observes that run. Read `diagnostic` on failure. A deadline expires with code 124. Inspect a replacement run before waiting again.
 - If the environment is already `ready`, reuse it unless the user asks for a restart. `up` on a ready environment prints its URLs and exits 0.
 - For HTTP environments, `up` starts the shared HTTPS proxy when none runs. Watcher-only environments need no proxy or certificate trust. The shared proxy serves HTTP environments for this OS user. do not stop or restart it unless asked. `parcela proxy status` reports it.
 - Use the URLs Parcela returns; they carry the proxy port (`:1443` by default). Use declared service names, never an assumed port.
