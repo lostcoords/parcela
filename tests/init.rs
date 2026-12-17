@@ -60,13 +60,14 @@ fn init_writes_a_valid_one_line_manifest_named_after_the_directory() {
     assert!(output.status.success());
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        result,
-        serde_json::json!({
-            "created": path.join("parcela.yaml"),
-            "project": "notes-app",
-            "url": "https://notes-app.localhost:1443",
-            "services": {"web": "python3 -m http.server $PORT --bind 127.0.0.1"}
-        })
+        result["created"],
+        serde_json::json!(path.join("parcela.yaml"))
+    );
+    assert_eq!(result["project"], "notes-app");
+    assert_eq!(result["url"], "https://notes-app.localhost:1443");
+    assert_eq!(
+        result["services"]["web"],
+        "python3 -m http.server $PORT --bind 127.0.0.1"
     );
     assert_eq!(
         fs::read_to_string(path.join("parcela.yaml")).unwrap(),
@@ -75,6 +76,29 @@ fn init_writes_a_valid_one_line_manifest_named_after_the_directory() {
             Some("No dev server detected; this serves the directory, replace it with yours"),
             "python3 -m http.server $PORT --bind 127.0.0.1"
         )
+    );
+}
+
+#[test]
+fn init_explains_data_isolation_without_copying_external_database_settings() {
+    let t = TempDir::new().unwrap();
+    let path = directory(&t, "shop");
+    let settings =
+        "DATABASE_URL=postgres://shared.invalid/shop\nREDIS_URL=redis://shared.invalid\n";
+    fs::write(path.join(".env"), settings).unwrap();
+    let output = cli(&path, &["--json", "init", "--command", "bin/web"]);
+    assert!(output.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let note = result["notes"][0].as_str().unwrap();
+    assert!(note.contains("PARCELA_DATA_DIR"));
+    assert!(note.contains("external database"));
+    assert!(note.contains("Redis"));
+    assert!(note.contains("https://parcela.run/docs/frameworks#separate-data"));
+    assert!(!result.to_string().contains("shared.invalid"));
+    assert_eq!(fs::read_to_string(path.join(".env")).unwrap(), settings);
+    assert_eq!(
+        fs::read_to_string(path.join("parcela.yaml")).unwrap(),
+        expected("shop", None, "bin/web")
     );
 }
 

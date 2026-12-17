@@ -4,6 +4,11 @@ use parcela::{project::config::Manifest, proxy::frontdoor::FrontDoor};
 use std::{fs, io::Write, path::Path};
 
 const DOCS: &str = "https://parcela.run/docs/configuration/";
+const DATA_NOTE: &str = concat!(
+    "Separate URLs can still share data. Use PARCELA_DATA_DIR for SQLite and uploads.\n",
+    "Give each environment its own external database and Redis key prefix.\n",
+    "https://parcela.run/docs/frameworks#separate-data",
+);
 const SCHEMA: &str = "https://parcela.run/schema/v1.json";
 
 /// A guessed dev server command and the evidence it came from.
@@ -130,10 +135,11 @@ pub fn run(
         "project": manifest.project.name,
         "url": url,
         "services": {"web": suggestion.command},
+        "notes": [DATA_NOTE],
     });
     out.emit(&result, |style| {
         format!(
-            "{} Created {}\n  web  {}\n  url  {}\n\nNext: {}\n",
+            "{} Created {}\n  web  {}\n  url  {}\n\n{DATA_NOTE}\n\nNext, run {}\n",
             style.ok(),
             path.display(),
             suggestion.command,
