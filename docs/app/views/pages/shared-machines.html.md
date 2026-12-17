@@ -38,7 +38,7 @@ The relay and a front proxy serve different addresses. A front proxy bound to th
 | `https://shop.localhost:1443` | The first user’s Caddy on loopback | The app |
 | `https://shop.localhost:2443` | The second user’s Caddy on loopback | The other app |
 | `https://shop.localhost` | Optional loopback relay on 443 | One chosen user’s HTTPS port |
-| `https://shop.dev.example.com` | A separate front proxy on the tailnet IP, port 443 | The selected user’s loopback HTTP port |
+| `https://alice--shop.dev.example.com` | A separate front proxy on the tailnet IP, port 443 | The selected user’s loopback HTTP port |
 
 ## Check the other ports and certificates
 

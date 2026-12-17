@@ -137,6 +137,33 @@ for prefix, uid in [('alice', a), ('bob', b)]:
 for unknown in ('shop', 'guest--shop', 'alice-shop', 'notalice--shop'):
     assert visit(unknown) == 'unknown account|404'
 print('PASS  port conflict, identical projects and API routes under one TLS wildcard, unknown names denied')
+# A preview published alongside a private sibling must not reveal the latter
+# in the shared switcher. Service selection survives the namespace prefix.
+for name, flags in [('review', []), ('private', ['--no-share'])]:
+    account(a, 'mkdir', name)
+    account(a, 'cp', '-r', 'parcela.yaml', 'api', 'public', name)
+    cli(a, '--path', name, 'up', '--detach', '--name', name, *flags)
+for service in ('', 'api-'):
+    for _ in range(80):
+        response = visit(f'alice--{service}shop', '/_parcela/environments')
+        body, status = response.rsplit('|', 1)
+        assert status == '200', status
+        rows = json.loads(body)['environments']
+        assert 'private' not in body, rows
+        if len(rows) == 2:
+            break
+        time.sleep(.1)
+    assert len(rows) == 2, rows
+    sibling, = [row for row in rows if not row['current']]
+    assert sibling['url'] == f'https://alice--{service}review-shop.dev.test', sibling
+    assert visit(f'alice--{service}review-shop').endswith('|200')
+for name in ('review', 'private'):
+    cli(a, '--path', name, 'down')
+cli(a, 'config', 'set', 'sharing.domain_prefix', 'newname')
+stale = account(a, 'parcela', '--json', 'up', '--detach', check=False)
+assert stale.returncode and 'restart' in stale.stderr + stale.stdout
+cli(a, 'config', 'set', 'sharing.domain_prefix', 'alice')
+print('PASS  actual published preview links, private siblings hidden and prefix change requires restart')
 for owner, peer, port, other in [(a,b,32443,32444), (b,a,32444,32443)]:
     ticket = cli(owner,'ui')['url'].split('#')[1]
     private = f'/tmp/home-{owner}/.local/state/parcela/proxy/dashboard-login.json'
