@@ -14,6 +14,7 @@ use std::{
 use uuid::Uuid;
 
 type Range = std::ops::RangeInclusive<u16>;
+type Probe = fn(u16) -> Option<TcpListener>;
 
 pub(crate) type Allocation = (Vec<Endpoint>, BTreeMap<String, u16>, Vec<TcpListener>);
 
@@ -66,17 +67,17 @@ pub(crate) fn allocate(
     }
     reusable.retain(|p| range.contains(p) && router.is_none_or(|r| !r.listens_on(*p)));
     unavailable.extend(&reusable);
-    let mut automatic = |preferred: Option<u16>| -> Result<u16> {
+    let mut automatic = |preferred: Option<u16>, probe: Probe| -> Result<u16> {
         // These ports are already in unavailable, so a slot can only be counted once.
         if let Some(port) = reusable.pop_first() {
             return Ok(port);
         }
         let reused = preferred
             .filter(|p| range.contains(p) && !unavailable.contains(p))
-            .and_then(claim);
+            .and_then(probe);
         let probe = match reused {
             Some(probe) => probe,
-            None => free_port(&range, &unavailable)?,
+            None => free_port(&range, &unavailable, probe)?,
         };
         let port = probe.local_addr()?.port();
         probes.push(probe);
@@ -87,7 +88,7 @@ pub(crate) fn allocate(
         let backend_port =
             match port.filter(|_| Some(service.as_str()) == manifest.default_service.as_deref()) {
                 Some(port) => port,
-                None => automatic(None)?,
+                None => automatic(None, claim)?,
             };
         ensure!(
             backend_port >= 1024 && router.is_none_or(|router| !router.listens_on(backend_port)),
@@ -106,15 +107,15 @@ pub(crate) fn allocate(
     let mut ports = BTreeMap::new();
     for name in &manifest.ports {
         let preferred = previous.and_then(|s| s.ports.get(name)).copied();
-        ports.insert(name.clone(), automatic(preferred)?);
+        ports.insert(name.clone(), automatic(preferred, claim_named)?);
     }
     Ok((endpoints, ports, probes))
 }
 
-fn free_port(range: &Range, unavailable: &BTreeSet<u16>) -> Result<TcpListener> {
+fn free_port(range: &Range, unavailable: &BTreeSet<u16>, probe: Probe) -> Result<TcpListener> {
     let start = range.start() + (Uuid::new_v4().as_u128() % range.len() as u128) as u16;
     candidates(range, start, unavailable)
-        .find_map(claim)
+        .find_map(probe)
         .with_context(|| {
             format!(
                 "no free backend port in {}-{}; foreign listeners are never stopped",
@@ -139,13 +140,23 @@ fn candidates<'a>(
 /// Hold `port` on 127.0.0.1 unless any socket owns it on a loopback or wildcard address.
 /// std binds with SO_REUSEADDR, which lets 127.0.0.1 succeed beside a 0.0.0.0, [::] or [::1] owner.
 pub(crate) fn claim(port: u16) -> Option<TcpListener> {
+    claim_with_reuse(port, true)
+}
+
+// Named ports may serve programs that use plain sockets. A port in TIME_WAIT
+// can pass std's SO_REUSEADDR probe but still fail for such a program.
+fn claim_named(port: u16) -> Option<TcpListener> {
+    claim_with_reuse(port, false)
+}
+
+fn claim_with_reuse(port: u16, reuse: bool) -> Option<TcpListener> {
     let addresses: [IpAddr; 3] = [
         Ipv4Addr::UNSPECIFIED.into(),
         Ipv6Addr::UNSPECIFIED.into(),
         Ipv6Addr::LOCALHOST.into(),
     ];
     let occupied = addresses.into_iter().any(|ip| {
-        bind_only(SocketAddr::new(ip, port))
+        bind_only(SocketAddr::new(ip, port), reuse)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
     });
     if occupied {
@@ -154,8 +165,8 @@ pub(crate) fn claim(port: u16) -> Option<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()
 }
 
-/// Bind with SO_REUSEADDR like std, but never listen, so a wildcard probe accepts nothing.
-fn bind_only(address: SocketAddr) -> std::io::Result<OwnedFd> {
+/// Never listen, so a wildcard probe accepts nothing.
+fn bind_only(address: SocketAddr, reuse: bool) -> std::io::Result<OwnedFd> {
     let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     let length = match address {
         SocketAddr::V4(address) => {
@@ -182,7 +193,7 @@ fn bind_only(address: SocketAddr) -> std::io::Result<OwnedFd> {
         return Err(std::io::Error::last_os_error());
     }
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-    let enable: libc::c_int = 1;
+    let enable: libc::c_int = reuse.into();
     let bound = unsafe {
         libc::setsockopt(
             fd,
@@ -212,6 +223,22 @@ mod tests {
     const IPV6_LOOPBACK_PORT: u16 = 47343;
     const IPV4_LOOPBACK_PORT: u16 = 47344;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn named_ports_exclude_time_wait_even_when_http_can_rebind() {
+        use std::{io::Read, net::TcpStream};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut peer = TcpStream::connect(address).unwrap();
+        drop(listener.accept().unwrap());
+        peer.read_to_end(&mut Vec::new()).unwrap();
+        drop(peer);
+        drop(listener);
+        assert!(claim(address.port()).is_some());
+        assert!(claim_named(address.port()).is_none());
+    }
+
     #[test]
     fn candidates_cover_the_range_once_without_leased_ports() {
         let leased = BTreeSet::from([20000, 25000, 29999]);
@@ -229,7 +256,7 @@ mod tests {
     #[test]
     fn free_port_is_outside_the_ephemeral_ranges_and_skips_leases() {
         let leased: BTreeSet<_> = BACKEND_PORTS.filter(|port| port % 2 == 0).collect();
-        let probe = free_port(&BACKEND_PORTS, &leased).unwrap();
+        let probe = free_port(&BACKEND_PORTS, &leased, claim).unwrap();
         let port = probe.local_addr().unwrap().port();
         assert!(BACKEND_PORTS.contains(&port) && port % 2 == 1, "{port}");
         assert!(probe.local_addr().unwrap().ip().is_loopback());
@@ -237,7 +264,8 @@ mod tests {
 
     #[test]
     fn exhausted_range_is_a_clear_error() {
-        let error = free_port(&(30000..=30001), &BTreeSet::from([30000, 30001])).unwrap_err();
+        let error =
+            free_port(&(30000..=30001), &BTreeSet::from([30000, 30001]), claim).unwrap_err();
         assert_eq!(
             error.to_string(),
             "no free backend port in 30000-30001; foreign listeners are never stopped"
@@ -256,9 +284,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_port_owned_on_a_wildcard_address_is_busy() {
-        let _v4 = bind_only((Ipv4Addr::UNSPECIFIED, 47341).into()).unwrap();
+        let _v4 = bind_only((Ipv4Addr::UNSPECIFIED, 47341).into(), true).unwrap();
         assert!(claim(47341).is_none(), "0.0.0.0 owner");
-        let _v6 = bind_only((Ipv6Addr::UNSPECIFIED, 47342).into()).unwrap();
+        let _v6 = bind_only((Ipv6Addr::UNSPECIFIED, 47342).into(), true).unwrap();
         assert!(claim(47342).is_none(), "[::] owner");
     }
 }
