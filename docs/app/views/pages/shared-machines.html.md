@@ -52,11 +52,27 @@ curl --cacert "$(parcela trust --print)" "$(parcela url)"
 
 Discuss system trust with everyone who uses the machine before accepting a password prompt. Keep private keys and state directories in their owner's account.
 
+## Choose who can open the app
+
+The front proxy decides who can reach a domain. Once through, visitors can use the app, including any writes the app permits. The shared widget has read-only controls. A visitor gets no dashboard session.
+
+To require your approval for each browser on each domain host, run these commands in the account that owns the environment. Repeat any one-off sharing flags when restarting.
+
+```sh
+parcela config set sharing.pair_domains true
+parcela restart --detach
+parcela devices
+```
+
+Have the visitor open the page. Check the ID on their waiting screen with them before running `parcela devices approve ID`. Use `parcela devices revoke ID` to block further requests. Approval lasts up to 12 hours and ends when the environment restarts. API calls without approval receive a 403. Use application authentication for accounts and permissions inside the app.
+
+Pairing applies to domain routes only. A LAN share has its own approval. Direct backend ports, local URLs and Tailscale Serve bypass domain approval. Use `parcela restart --detach --no-share` to withdraw all shared URLs for this run.
+
 ## Route a shared domain
 
 One wildcard pointing at one port serves one account. For example, a front proxy that forwards all of `*.dev.example.com` to `127.0.0.1:1480` can only reach the account listening there. The second person's local HTTPS port has no effect on that route.
 
-Give each account its own prefix and loopback port. Alice and Bob can both run a project called `shop` and a preview called `review`. The prefix goes before the full service name, so one wildcard certificate still covers every route.
+If each person already has a wildcard such as `*.alice.example.com` and `*.bob.example.com`, forward each zone to its own loopback port and leave prefixes unset. For a single wildcard, give each account its own prefix and loopback port. Alice and Bob can both run a project called `shop` and a preview called `review`. The prefix goes before the full service name, so one wildcard certificate still covers every route.
 
 | Service | Alice | Bob |
 | --- | --- | --- |

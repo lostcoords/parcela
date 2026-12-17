@@ -31,7 +31,7 @@ From another directory, target an environment by its ID: `parcela --workspace "$
 
 For a new integration, `parcela init --prompt` prints the setup checklist. Inspect the repository's actual process and dependency configuration. Propose what is shared and what is private before changing it. With PostgreSQL, prefer one verified local server with a database per environment when compatible. Use a short prefix and `PARCELA_ENVIRONMENT_ID`, and verify the effective database in the web, worker, migration and test processes. Separate schemas require explicit app support. Do not add automatic database deletion or grant privileges implicitly.
 
-If the checkout has no `parcela.yaml` and the user asks to configure it, `parcela init` writes a minimal one with a guessed command. Review the guess with the user. If detection fails, `init` writes nothing. Use `parcela init --command CMD` with the project's dev server listening on `127.0.0.1:$PORT`. Never serve the checkout root as a fallback. `init` never overwrites a file.
+Preview the YAML with `parcela init --dry-run` before writing. If the checkout has no `parcela.yaml` and the user asks to configure it, `parcela init` writes a minimal one with a guessed command. Review the guess with the user. If detection fails, `init` writes nothing. Use `parcela init --command CMD` with the project's dev server listening on `127.0.0.1:$PORT`. Never serve the checkout root as a fallback. `init` never overwrites a file.
 
 Use `parcela --json --path "$CHECKOUT" context` to see dependencies, hooks, readiness checks, planned URLs and minimum port demand before registration. Inspect sharing separately. Neither preview starts services or reserves resources. Compare `active_environments` and `environment_limit` before planning parallel starts. Do not change an account limit without permission.
 
@@ -100,6 +100,10 @@ parcela --path "$CHECKOUT" up --detach --lan        # https://<name>.local:1443 
 parcela --path "$CHECKOUT" up --detach --tailscale  # https://<machine>.<tailnet>.ts.net on the tailnet
 parcela --path "$CHECKOUT" up --detach --domain dev.example.com  # https://<name>.dev.example.com via the user's own proxy
 ```
+
+For a bounded preview use `up --ttl 30m`. The deadline includes startup. Expiry stops services and retains data. Read the actual URL after startup because inferred preview names can gain a numeric suffix.
+
+Domain visitors can use the app, including writes. `sharing.pair_domains` requires browser approval for domain routes. Verify the intended visitor before approving. Never run incoming pull requests automatically.
 
 On a shared machine, check `parcela sharing` for an account prefix. A domain name can be `alice--api-review-shop.dev.example.com`. Use the reported URL. Shared URLs appear under each service in `up` and `status` output, and in `.live.endpoints.<service>.shared`. Sharing lasts for that run and `down` ends it. Run `parcela sharing` with the intended sharing flags before starting. It shows the effective domain, LAN and Tailscale choices for a new run, including account and environment defaults, without starting anything. `--no-share` disables all sharing; use `restart --no-share` to withdraw an existing shared run. Do not add sharing defaults or change `parcela config` unless asked. Never use Tailscale Funnel. A `--lan` device sees a pairing page until the user approves it on this machine; an approved device reaches the app as a loopback request, as trusted as this machine, so never approve devices yourself. `--domain` (repeatable) serves plain HTTP on `127.0.0.1:1480` (`--domain-port`) for a front proxy the user already runs; do not set up that proxy or its DNS unasked. A dev server that rejects the host needs `PARCELA_SHARE_HOSTS` in its allowed hosts; that is a project change, so propose it rather than make it unasked.
 

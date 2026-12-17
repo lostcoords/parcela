@@ -10,7 +10,7 @@ To run coding agents in parallel, give each one a checkout. Run the same `parcel
 | jj workspace or Git worktree `signup` | `https://signup-shop.localhost:1443` |
 | HTTP service with `subdomain: api` in `signup` | `https://api-signup-shop.localhost:1443` |
 
-Parcela remembers identity on first registration. Renaming a branch keeps the same URL. A conflicting name is refused. Use `--name review` on first start to choose a name, or `--primary` for the main URL after the old holder releases it with `rm`. Long derived names are shortened to fit DNS limits and get a hash suffix.
+Parcela remembers identity on first registration. Renaming a branch keeps the same URL. If two inferred preview names collide, Parcela reserves the next available name, such as `review-2`. Explicit names and the primary URL stay fixed. An explicit conflict stops startup. Use `--name review` on first start to choose a name, or `--primary` for the main URL after the old holder releases it with `rm`. Long derived names are shortened to fit DNS limits and get a hash suffix.
 
 Each environment has its own processes, ports, logs, and runtime directory. Processes still run as your user. Separate databases and queues in [your app configuration](/docs/frameworks#separate-data).
 
@@ -74,7 +74,19 @@ This opens GitHub in your browser. Parcela never fetches, pushes or submits a pu
 
 ### Reviewing an agent’s pull request
 
+To list incoming requests in the private dashboard, sign in to GitHub CLI with your own account. Get the numeric IDs with `gh api repos/OWNER/REPO --jq .id` and `gh api user --jq .id`. Substitute those IDs and the repository name below.
+
+```sh
+parcela config set github.repository 'owner/repo#123'
+parcela config set github.reviewers '45'
+parcela ui
+```
+
+Choose **Refresh** under **Pull requests**. Parcela asks GitHub for up to 20 recently updated open requests, checks the repository ID and checks that the signed-in CLI account is an allowed maintainer or administrator. The list clears after five minutes. Anyone with that dashboard session uses the same local CLI identity. The inbox never checks out or runs a change. Disable it with `parcela config unset github.repository`.
+
 Read the diff on GitHub before running a branch. A linked worktree shares repository state. Startup hooks, dependency installers and services run with your account’s access. Even `--no-share` only changes network publishing. For code you do not trust, use a disposable VM with no personal credentials or host mounts. Parcela does not automatically start pull requests.
+
+For a trusted preview, [set a time limit](/docs/cli#time-limits-for-previews) with `parcela create review --up --ttl 30m --no-share`. The local widget shows the stop time. Expand **Addresses** to copy a service root or the current page path without its query string or fragment. Check the path itself for sensitive information before sharing.
 
 ## Clean up
 

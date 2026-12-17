@@ -54,11 +54,13 @@ Parcela removes every `PARCELA_` variable, and `PORT`, from the environment of t
 ## init
 
 ```text
-parcela init [--name NAME] [--command CMD]
+parcela init [--dry-run] [--name NAME] [--command CMD]
 parcela init --prompt
 ```
 
 `--prompt` prints the [setup prompt](/docs/getting-started#install-it-with-your-agent) as plain text, even when piped. Paste it into your coding agent from the project root. This option needs no configuration, writes no files and runs no services.
+
+Use `parcela init --dry-run` to print the exact YAML before writing it. Add `--name` or `--command` to refine the result. With `--json`, read the `yaml` and `notes` fields. Previewing still checks for an existing manifest and never starts the command.
 
 Writes a minimal `parcela.yaml` with one HTTP service, `web`, without replacing an existing file. Parcela recognizes direct Vite and Next.js dev scripts in `package.json`, Rails (`Gemfile` and `bin/rails`) and Django (`manage.py`). It chooses pnpm, yarn, bun or npm by lockfile. Custom scripts and commands with their own port flags need `--command`. If detection fails, pass `--command` to choose what runs. Review the generated command and [separate the app’s data](/docs/frameworks#separate-data) before starting. The reminder also appears in the JSON `notes` array. The project name defaults to the main checkout's directory name; `--name` sets it, turned into a DNS label.
 
@@ -75,7 +77,7 @@ After a [directory move](/docs/worktrees#move-a-worktree), run `parcela register
 ## create
 
 ```text
-parcela create NAME [--directory DIR] [--from SNAPSHOT] [--up [SHARING FLAGS]]
+parcela create NAME [--directory DIR] [--from SNAPSHOT] [--up [--ttl DURATION] [SHARING FLAGS]]
                     [--branch BRANCH | [--new-branch BRANCH] [--revision REV]]
 ```
 
@@ -126,7 +128,7 @@ Use `--no-share` to disable all three for one run. A worker-only project ignores
 ## up
 
 ```text
-parcela up [--detach] [--setup] [--name NAME | --primary] [--backend-port N] [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ... [--domain-port N]] [--no-share]
+parcela up [--detach] [--ttl DURATION] [--setup] [--name NAME | --primary] [--backend-port N] [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ... [--domain-port N]] [--no-share]
 ```
 
 Registers the checkout on first use and starts the configured services. If HTTP services are configured, it starts the proxy as needed and opens routes after readiness. Without HTTP services, it supervises processes without a proxy or URL. A ready environment is reused. If the owner process died but services survived, `up` adopts the recorded processes instead of starting duplicates.
@@ -153,6 +155,12 @@ After readiness, ordinary services are not restarted automatically. Exits are re
 
 For an HTTP environment, the first `up` in a terminal may offer system CA trust. It is offered once per CA. `PARCELA_NO_TRUST=1` or [`trust false`](#config) suppresses it. Nonterminal runs never change trust.
 
+### Time limits for previews
+
+`parcela create review --up --no-share --ttl 2h` starts a local preview for up to two hours. You can also use `up --ttl 30m` on a stopped preview. Choose a positive integer followed by `s`, `m`, `h` or `d`. Checkout creation and setup count toward the deadline in `live.expires_at_unix_ms`. Primary environments reject this option.
+
+A whole-environment restart keeps the active deadline. Use `restart --ttl 1h` to set a new one. Timed runs skip login startup. At expiry the proxy withdraws routes and the owner starts normal shutdown. Existing connections and slow hooks can outlive the deadline. If the owner has crashed, check status and run `down` to stop surviving processes. The checkout and data remain. The next fresh start is untimed unless you specify a duration.
+
 ## down
 
 ```text
@@ -169,7 +177,7 @@ Stops the selected environment in reverse dependency order. Once nothing that de
 
 ```text
 parcela restart SERVICE
-parcela restart [--detach] [--setup] [--backend-port N] [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ... [--domain-port N]] [--no-share]
+parcela restart [--detach] [--ttl DURATION] [--setup] [--backend-port N] [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ... [--domain-port N]] [--no-share]
 ```
 
 With a service name, `parcela restart web` asks the live owner to replace that process using the current run’s command, environment, ports and sharing settings. It waits for the replacement to pass readiness and leaves sibling processes running. A worker restart keeps HTTP routes published. During an HTTP restart, all of the environment’s HTTP routes pause until every endpoint passes readiness again.
@@ -213,7 +221,7 @@ With no selection, shows an overview of registered environments across projects,
 
 For Git worktrees the CLI shows the branch and short commit. The optional `git` object in both detailed and overview JSON has `branch` and `head`. A detached worktree has a null branch. A branch with no commits has a null head. Git details also appear on the authenticated local dashboard and approved local apps. Shared previews omit them.
 
-In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL to `domain`, `lan` or `tailscale`. For a LAN run, `live.lan_published` reports whether the proxy owns the route and listens at the LAN address. Older running environments may lack these fields until restarted.
+In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL to `domain`, `paired_domain`, `lan` or `tailscale`. For a LAN run, `live.lan_published` reports whether the proxy owns the route and listens at the LAN address. Older running environments may lack these fields until restarted.
 
 | Environment state | Meaning |
 | --- | --- |
@@ -445,20 +453,22 @@ Use `parcela doctor` to see the source behind the HTTPS port. The following exam
 parcela devices [list | approve ID | revoke ID | revoke --all]
 ```
 
-Decides which devices may open runs shared with `--lan`. A device that opens a `.local` name without approval gets a page saying it waits for approval on this machine, with its device id, and Parcela lists it as pending. The page asks again every 3 seconds without reloading, or reloads every 3 seconds when scripts are off, and opens the app once the device is approved. Requests that are not page loads, such as images or `fetch`, get a plain `403` and ask for nothing.
+Manages browser approvals for LAN shares and [paired domains](/docs/shared-machines#choose-who-can-open-the-app). A browser that opens a protected name without approval gets a page saying it waits for approval on this machine, with its device id, and Parcela lists it as pending. The page asks again every 3 seconds without reloading, or reloads every 3 seconds when scripts are off, and opens the app once the device is approved. Requests that are not page loads, such as images or `fetch`, get a plain `403` and ask for nothing.
 
 | Subcommand | Effect |
 | --- | --- |
-| `list` | The default. Lists pending and paired devices with their id, `.local` name, address and browser. JSON is `{devices}`, each with `id`, `standing` (`pending` or `approved`), `host`, `address`, `user_agent`, `requested_at_unix_ms` and `decided_at_unix_ms`. |
-| `approve ID` | Lets the device open that `.local` name. |
+| `list` | The default. Lists pending and paired devices with their id, host, address and browser. JSON is `{devices}`, each with `id`, `standing` (`pending` or `approved`), `host`, `address`, `user_agent`, `requested_at_unix_ms` and `decided_at_unix_ms`. |
+| `approve ID` | Lets the browser open the requested host. |
 | `revoke ID` | Forgets the device, pending or approved. Its next page load asks again. |
 | `revoke --all` | Forgets every device. |
 
-The dashboard at `parcela-dashboard.localhost` shows the same list under **Devices on the LAN**, with Approve for a pending device and Revoke for an approved one. Only the dashboard's own name decides, with the same same-origin rule as its other actions. LAN names never reach the dashboard, so a device cannot approve itself.
+The dashboard at `parcela-dashboard.localhost` shows the same list under **Browser approvals**, with Approve for a pending device and Revoke for an approved one. Only the dashboard's own name decides, with the same same-origin rule as its other actions. LAN names never reach the dashboard, so a device cannot approve itself.
 
-Approval is per device and `.local` name: browsers keep no cookie across single-label `.local` domains, so a phone that opens `shop.local` and `api-shop.local` is approved for each. The cookie, `parcela_device`, is `Secure`, `HttpOnly` and `SameSite=Lax`, lasts 400 days, and never reaches the app. Parcela stores a SHA-256 hash of its token in `proxy/devices.json` in the state directory. At most 20 requests stay pending; older ones make room, so 20 page loads without a cookie can push out a real request. Approve the id the device's page shows, and if it is no longer listed, reload the page there to ask again. Revoking a device stops its next request, but a WebSocket it already opened stays open until either side closes it.
+A paired domain uses a separate `__Host-parcela_device` cookie for each host. Parcela checks it against the current run and expires it after 12 hours. Restarting the environment or revoking approval ends access on the next request. The front proxy supplies the certificate.
 
-The waiting page offers the root certificate as a one-tap download and links to `/_parcela/certificate`, which every `.local` name serves before pairing: the certificate's SHA-256 fingerprint, which should match `parcela trust --fingerprint` on this machine, and install steps for iPhone, Android and desktop browsers. `/_parcela/ca.crt` downloads the certificate in DER as `application/x-x509-ca-cert`; the private key is never served. Both are HTTPS only: plain `http://` on the LAN is redirected to HTTPS before any route, so the first visit shows the browser's warning. Read [what trusting the certificate authority allows](/docs/faq#what-does-trusting-the-certificate-authority-allow) first. Certificate trust on a phone is not verified working yet: after the root was installed on an iPhone, Brave on iOS still showed the `.local` page as not trusted. The cause has not been investigated.
+On the LAN, approval is per device and `.local` name: browsers keep no cookie across single-label `.local` domains, so a phone that opens `shop.local` and `api-shop.local` is approved for each. The cookie, `parcela_device`, is `Secure`, `HttpOnly` and `SameSite=Lax`, lasts 400 days, and never reaches the app. Parcela stores a SHA-256 hash of its token in `proxy/devices.json` in the state directory. At most 20 requests stay pending; older ones make room, so 20 page loads without a cookie can push out a real request. Approve the id the device's page shows, and if it is no longer listed, reload the page there to ask again. Revoking a device stops its next request, but a WebSocket it already opened stays open until either side closes it.
+
+The LAN waiting page offers the root certificate as a one-tap download and links to `/_parcela/certificate`, which every `.local` name serves before pairing: the certificate's SHA-256 fingerprint, which should match `parcela trust --fingerprint` on this machine, and install steps for iPhone, Android and desktop browsers. `/_parcela/ca.crt` downloads the certificate in DER as `application/x-x509-ca-cert`; the private key is never served. Both are HTTPS only: plain `http://` on the LAN is redirected to HTTPS before any route, so the first visit shows the browser's warning. Read [what trusting the certificate authority allows](/docs/faq#what-does-trusting-the-certificate-authority-allow) first. Certificate trust on a phone is not verified working yet: after the root was installed on an iPhone, Brave on iOS still showed the `.local` page as not trusted. The cause has not been investigated.
 
 An approved device is as trusted as this machine. Its requests reach the app as loopback requests: Caddy removes `X-Forwarded-For`, `Forwarded`, `X-Real-IP` and similar headers that would name the device, whether Caddy added them or the device sent them, and keeps `X-Forwarded-Proto` and `X-Forwarded-Host`, so the app still sees HTTPS on the `.local` name. Tools that answer only local requests, such as Rails' web-console, should therefore answer an approved device; that has not been tested. Approve only devices you would let use this computer. Apps need no change and learn nothing about pairing. Unapproved devices never reach the app. Tailscale and `--domain` shares are not gated and still pass the real client address.
 
@@ -542,12 +552,16 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 | --- | --- |
 | `sharing.domains` | Shares every run under each domain in the list, like `--domain`. `--domain` replaces the list for a run. Removing the last one also unsets `sharing.domain_port`. |
 | `sharing.domain_prefix` | Account prefix for [shared machines](/docs/shared-machines#route-a-shared-domain). `alice` turns `shop.dev.example.com` into `alice--shop.dev.example.com`. Applies to all domain shares, including explicit flags. Leaves local, LAN and Tailscale names unchanged. Setting it alone keeps sharing off. |
+| `sharing.pair_domains` | Require [browser approval](/docs/shared-machines#choose-who-can-open-the-app) for every domain share, including explicit domains. Defaults to `false`. Restart affected runs after changes. |
 | `sharing.domain_port` | The loopback port for `sharing.domains`, 1480 by default, minimum 1024. Requires `sharing.domains`. |
 | `sharing.lan` | `true` shares every run at `.local` names, like `--lan`. |
 | `sharing.lan_ip` | The LAN address when LAN sharing is on, like `--lan-ip`. It does not turn LAN sharing on. |
 | `sharing.tailscale` | `true` shares every run through `tailscale serve`, like `--tailscale`. Never uses Funnel. |
 | `telemetry` | `false` turns off anonymous usage data, like `parcela telemetry disable`. |
 | `updates` | `false` turns off release checks, like `PARCELA_NO_UPDATE=1`. |
+| `github.repository` | Pin one [dashboard inbox](/docs/worktrees#reviewing-an-agents-pull-request) to `OWNER/REPO#NUMERIC_ID`. Unset to disable it. |
+| `github.reviewers` | Comma-separated numeric GitHub account IDs allowed to refresh the inbox. The active account also needs Maintain or Admin access. |
+| `github.cli` | Absolute path to a trusted GitHub CLI executable if `gh` is outside the standard locations. |
 | `worktrees.directory` | Where `create` puts new checkouts, as `<directory>/<repository>-<NAME>`. An absolute path or one under `~/`. |
 | `limits.environments` | Maximum simultaneous environments per state directory, a positive integer. Unlimited by default. |
 | `ports.backend` | The backend port range, like `30000-30999`, from 1024 up. Default `20000-29999`. |

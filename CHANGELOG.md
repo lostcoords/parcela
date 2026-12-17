@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Review generated YAML with `init --dry-run`. Inferred preview names use the first available suffix when they collide.
+- Limit a preview with `--ttl 30m`. The local widget shows the deadline, explains who can reach each address and copies page links without queries or fragments.
+- Require browser approval on domain routes with `sharing.pair_domains`.
+- Review open pull requests on demand in the private dashboard with a pinned GitHub repository and allowlisted reviewer IDs.
+- The shared PostgreSQL example tests isolated roles, repeatable seed data and restarts. The Rails example uses a private socket.
+
 - Relay installation and removal check the original account and proxy port. Linux now stops an HTTPS-only relay when another service occupies port 80.
 
 - On shared machines, `sharing.domain_prefix` gives each account its own names under a wildcard certificate. Shared widgets only list siblings that publish the same service under the same domain and prefix.

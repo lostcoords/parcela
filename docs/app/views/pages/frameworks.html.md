@@ -109,11 +109,13 @@ env:
 
 For an app that reads `DATABASE_URL` instead, use `postgres://127.0.0.1:5432/shop_${PARCELA_ENVIRONMENT_ID}` with your local authentication settings. Check for other settings that can override the target. Configure a project script to provision a missing database and apply migrations safely. PostgreSQL requires [permission to create databases](https://www.postgresql.org/docs/current/sql-createdatabase.html). Keep provisioning privileges out of the normal web and worker roles.
 
-Try the [shared PostgreSQL example](https://github.com/lostcoords/parcela/tree/main/examples/shared-postgres) with a disposable server. In your own project, verify `SELECT current_database()` through each app connection, then write a disposable row through one checkout and check that the other cannot see it. Repeat for background jobs and tests. Budget connections across all pools in all worktrees.
+Try the [shared PostgreSQL example](https://github.com/lostcoords/parcela/tree/main/examples/shared-postgres) with a disposable server. The verifier creates a database and a restricted login per checkout. It checks that each login can only connect to its database, runs the sample seed twice and verifies that an app restart preserves edits. Keep provisioning credentials outside the checkout. Processes running under the same OS account can still read that account’s secrets.
+
+In your own project, verify `SELECT current_database()` through each app connection, then write a disposable row through one checkout and check that the other cannot see it. Repeat for background jobs and tests. Budget connections across all pools in all worktrees.
 
 `parcela down` stops the environment. A database on an external server outlives the checkout. Keep deletion separate from automatic teardown. Record the database name before forgetting the environment and explicitly review any later cleanup. Parcela file snapshots do not back up a PostgreSQL server.
 
-**A server per environment.** Run `postgres` as a service on a named port, as in [the Rails and PostgreSQL example](https://github.com/lostcoords/parcela/blob/main/examples/rails-postgres/parcela.yaml). Its files live in `PARCELA_DATA_DIR` and `down` stops it.
+**A server per environment.** Run `postgres` as a service on a private Unix socket with TCP disabled, as in [the Rails and PostgreSQL example](https://github.com/lostcoords/parcela/blob/main/examples/rails-postgres/parcela.yaml). The socket lives in `PARCELA_RUNTIME_DIR` and PostgreSQL checks the operating system user. Its files live in `PARCELA_DATA_DIR` and `down` stops it.
 
 **A container per environment.** Run the image your `docker-compose.yml` already pins, so every worktree and every teammate gets the same version. The Compose file stays as it is:
 
