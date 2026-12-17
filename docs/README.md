@@ -23,11 +23,11 @@ bundle install
 npm ci
 ```
 
-Run `parcela up --detach --no-share` from the repository root and open the URL it prints. Its prestart hook builds the CSS and a second service rebuilds it on change. Pages re-render when their Markdown changes.
+Run `parcela up --detach` from the repository root and open the URL it prints. Its prestart hook builds the CSS and a second service rebuilds it on change. Pages re-render when their Markdown changes.
 
-Keep the development server on a trusted machine. For previews on other devices, serve only the static build in `target/docs`.
+For a domain preview, use [domain sharing](https://parcela.run/docs/worktrees#share-under-your-own-domain) or your account defaults. Rails accepts the names in `PARCELA_SHARE_HOSTS`. The local and shared URLs use the same Rails process and CSS watcher. When that list has entries, Rails omits the editor and detailed error pages for the whole run. Use `parcela restart --detach --no-share` to edit locally.
 
-In development, [Tensaku](https://tensaku.lostcoords.com) runs on the pages. Alt-click text to edit it in its Markdown or ERB source, or press Alt+Shift+T to leave a note. Notes are files in `docs/tmp/tensaku/notes/`, and `.claude/skills/tensaku` tells a coding agent how to work through them.
+On a local-only run, [Tensaku](https://tensaku.lostcoords.com) runs on the pages. Alt-click text and press E to edit its source. Alt+Shift-click an element to leave a note. Tensaku stores notes in a SQLite database in your user data folder. Read them with `bundle exec tensaku notes`.
 
 Without Parcela, run `bin/rails tailwindcss:build` and then `bin/rails server -p 3000`.
 
@@ -38,6 +38,8 @@ Without Parcela, run `bin/rails tailwindcss:build` and then `bin/rails server -p
 3. Link pages by route, such as `/docs/cli#config`, and downloads by their `/assets/` path. The build fails on a broken link or anchor.
 4. Use one H1.
 5. Run the checks.
+
+A ```` ```mermaid ```` fence renders as an SVG with expandable source in development and in the static build. Use a short flowchart under a descriptive heading. Check the labels at phone width.
 
 A ```` ```diagram ```` fence keeps its columns and gets no copy button. Tool names in prose, such as Rails or Claude Code, gain their mark from `config/brands.json`; code, headings and link text stay as written.
 

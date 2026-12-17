@@ -1,3 +1,5 @@
+require "open3"
+
 module ApplicationHelper
   REPOSITORY = "https://github.com/lostcoords/parcela".freeze
 
@@ -41,6 +43,7 @@ module ApplicationHelper
   # Links to parcela.run in files read on GitHub (CONTRIBUTING.md) stay on the site being viewed.
   def page_html(html)
     fragment = Brands.mark!(Nokogiri::HTML5.fragment(html))
+    render_diagrams(fragment)
     fragment.css('pre[data-language="diagram"]').each do |pre|
       pre.inner_html = ERB::Util.html_escape(pre.text)
       pre["class"] = "diagram"
@@ -53,5 +56,24 @@ module ApplicationHelper
       pre.replace(block.to_s)
     end
     fragment.to_html.html_safe
+  end
+
+  private
+
+  def render_diagrams(fragment)
+    blocks = fragment.css('pre[data-language="mermaid"]')
+    return if blocks.empty?
+
+    output, error, status = Open3.capture3("node", Rails.root.join("mermaid.mjs").to_s,
+      stdin_data: JSON.generate(blocks.map(&:text)))
+    raise "Mermaid rendering failed: #{error}" unless status.success?
+
+    images = JSON.parse(output)
+    blocks.each_with_index do |block, index|
+      title = block.at_xpath("preceding::h2[1]")&.text || "Diagram"
+      image = tag.img(src: images.fetch(index), alt: title, loading: "lazy")
+      source = tag.details { safe_join([ tag.summary("Mermaid source"), tag.pre(block.text) ]) }
+      block.replace(tag.figure(safe_join([ tag.div(image, class: "diagram-scroll", tabindex: 0), source ]), class: "mermaid").to_s)
+    end
   end
 end

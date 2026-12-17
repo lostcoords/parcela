@@ -4,6 +4,22 @@ Parcela turns one checkout's configuration into a supervised environment. It own
 
 ## Ownership
 
+Each running environment has its own owner. HTTP environments using the same state directory share a proxy and a Caddy process. Here is a detached run with one HTTP service.
+
+```mermaid
+flowchart TD
+    Start["parcela up --detach"] -->|"starts"| Owner["Environment owner"]
+    CLI["parcela status or down"] -->|"Unix control socket"| Owner
+    Start -->|"reuses or starts"| Proxy["Parcela proxy"]
+    Owner -->|"leases ports"| Registry["SQLite registry"]
+    Owner -->|"runs"| Services["Hooks and services"]
+    Services -->|"project writes"| Data["PARCELA_DATA_DIR"]
+    Owner -->|"routes via admin socket"| Caddy["Caddy"]
+    Proxy -->|"supervises"| Caddy
+```
+
+The owner sends route updates over HTTP on Caddy's private Unix socket. Stopping a checkout leaves the shared proxy running. The project chooses which files and databases to keep under `PARCELA_DATA_DIR`.
+
 | Component | Responsibility |
 | --- | --- |
 | CLI | Finds configuration, selects an environment, and renders text or JSON. |
@@ -26,9 +42,9 @@ The CLI accepts only standard input, output, and error as inherited descriptors.
 `parcela up` performs these steps:
 
 1. Find and validate the nearest `parcela.yaml`.
-2. Register the checkout on first use. A main checkout gets the project URL. A linked jj workspace or Git worktree gets a preview name.
-3. Reserve service hostnames and lease backend ports from 20000 through 29999 (the host's `ports.backend` changes the range), including each port a `compose` service's containers publish. Port leases use one transaction.
-4. Start the shared proxy if HTTP endpoints are configured. Watcher-only environments skip the proxy and trust setup.
+2. Register the checkout on first use and reserve service hostnames. A main checkout gets the project URL. A linked jj workspace or Git worktree gets a preview name.
+3. Start the shared proxy if HTTP endpoints are configured and it is not already running. Watcher-only environments skip the proxy and trust setup.
+4. Lease backend ports from 20000 through 29999 (the host's `ports.backend` changes the range), including each port a `compose` service's containers publish. Port leases use one transaction.
 5. Build the process graph. Start hook dependencies, setup if due, prestart, and the remaining services in dependency order.
 6. Wait for hooks to complete, services to start, and explicit readiness checks to pass. For HTTP services, confirm that listeners belong to the graph and readiness paths return 2xx.
 7. Publish the environment's HTTP routes, if any. A detached start returns when its owner reports readiness.
@@ -46,6 +62,19 @@ A dependency is ready after its readiness check passes, after it starts if it ha
 If the owner dies, services may survive. The next lifecycle operation acquires the ownership lock and compares recorded PIDs, start times, and boot identity with live processes. Matching processes are adopted. Parcela never signals a bare PID from disk. A small check-to-signal PID reuse race remains possible.
 
 ## Proxy and route leases
+
+On the development machine, a browser opens a name such as `https://shop.localhost:1443`. Caddy terminates TLS and picks a route by hostname and request type. The arrows follow requests to a ready service with the badge enabled. Responses travel back along the same path.
+
+```mermaid
+flowchart TD
+    Browser["Local browser"] -->|"HTTPS"| Caddy["Caddy on 127.0.0.1:1443"]
+    Caddy -->|"Dashboard and menu"| Dashboard["Dashboard socket"]
+    Caddy -->|"Top-level page GET"| Injector["Badge injector socket"]
+    Caddy -->|"Assets, API, WebSockets"| App["App on a loopback port"]
+    Injector -->|"HTTP"| App
+```
+
+The dashboard and injector run inside the proxy process and use private Unix sockets. Ordinary app requests go over HTTP to the service's leased port. The HTTPS listener is reachable by other accounts on the same machine. Separate state directories and ports avoid collisions but do not restrict who can connect.
 
 The background `parcela proxy run` process supervises one Caddy instance. Every second it renews a lease file per active route; Caddy matches a route only while the file for the current second exists, so routes expire five seconds after the last renewal even if the proxy process dies. Owners publish and withdraw their routes at once; renewal only keeps them alive.
 
@@ -94,6 +123,23 @@ Caddy names the backend in `X-Parcela-Upstream`, replacing any value from the cl
 A domain name can be reachable by other people, so its `/_parcela/*` carries `X-Parcela-Access: shared` and is read-only: the script and its icon, a menu page, this environment's state, and the same project's ready environments with URLs under the page's own domain. Rows carry no environment IDs, processes or checkout paths. Actions, logs and opened files, which can hold secrets and sign-in links, answer 403. Caddy replaces the access header, so a client cannot claim `local`. A LAN name's `/_parcela/widget.js`, `/_parcela/badge.png` and `/_parcela/lan` pass the device gate and then carry `X-Parcela-Access: lan`: the script, without the dashboard's address, its icon, and this environment's name and state. Every other request with that access answers 403, and the name's other `/_parcela/` paths are the app's. A sibling's URL assumes that run shares the same domain; one started with `--no-share` answers with Parcela's 404.
 
 ## Sharing for one run
+
+Sharing is off by default. Each column shows one optional path from another device to the same service. The diagram uses the default LAN and domain ports and omits badge injection.
+
+```mermaid
+flowchart TD
+    subgraph Host["Host"]
+        Local["Caddy on LAN IP"] -->|"Approved device, HTTP"| App["App on loopback"]
+        Front["Your front proxy"] -->|"HTTP :1480"| Route["Caddy domain route"]
+        Route -->|"HTTP"| App
+        Serve["Tailscale Serve"] -->|"HTTP"| App
+    end
+    LAN["LAN device"] -->|"HTTPS :1443"| Local
+    Domain["Domain visitor"] -->|"HTTPS"| Front
+    Peer["Tailnet device"] -->|"HTTPS"| Serve
+```
+
+Only the LAN path asks Parcela for device approval. For a domain, the front proxy must reach the machine's loopback listener. Tailscale Serve forwards directly to the app. Parcela picks a free HTTPS port for each service, trying 443 first, then 8443 and higher.
 
 LAN sharing records the selected interface address with the run. Caddy adds a server on that address and the HTTPS port for the shared environment's `.local` names. Each of its routes first asks the device gate: a `forward_auth` request over the dashboard socket with `X-Parcela-Access: device`, the `.local` name and the client's address, which Caddy sets and the client cannot. The gate looks up the `parcela_device` cookie's SHA-256 hash in `proxy/devices.json`. An approved device gets `200`, and Caddy proxies its request to the app without that cookie and without the headers that name a client's address: `X-Forwarded-For`, `Forwarded`, `X-Real-IP` and similar ones, Caddy's own and the device's. `X-Forwarded-Proto` and `X-Forwarded-Host` stay. The app sees a loopback request, which is the trust approval grants: an approved device is as trusted as this machine. Anything else gets the gate's own answer: a page that registers a pending request, offers the root certificate and checks every 3 seconds without reloading until approval, or a plain `403` for requests that are not page loads. A proxy older than protocol 10 serves no LAN names, rather than serve them ungated. Ahead of the gate, the LAN server sends `/_parcela/certificate` and `/_parcela/ca.crt` to the dashboard socket with `X-Parcela-Access: certificate`, which answers only those two paths: a page with the root certificate's fingerprint and install steps, and the root certificate in DER. It reads `root.crt` and never the key. The LAN listener redirects plain HTTP to HTTPS before any route runs, so these paths need the browser's warning accepted once. It serves those names only while the interface still holds the address. The run's `.local` URLs carry that port, unless the LAN redirect targets it on the interface holding the address; then they use 443. If the LAN listener cannot load, the proxy retries configuration without it so loopback routes can remain available.
 

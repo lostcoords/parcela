@@ -141,3 +141,22 @@ header [data-slot="button"][aria-current="page"] {
 .page-outline a:hover {
   color: var(--parcela-brand);
 }
+
+.mermaid .diagram-scroll {
+  overflow: auto;
+  background: #101923;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.lc-prose .mermaid img {
+  margin: 0 auto;
+  max-width: none;
+}
+
+.mermaid summary {
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  cursor: pointer;
+}

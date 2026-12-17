@@ -10,6 +10,7 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
-    "@resvg/resvg-js": "2.6.2"
+    "@resvg/resvg-js": "2.6.2",
+    "beautiful-mermaid": "1.1.3"
   }
 }

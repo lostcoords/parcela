@@ -105,6 +105,20 @@ class SiteTest < ActiveSupport::TestCase
     assert_includes blocks, install
   end
 
+  test "architecture renders self-contained diagrams and keeps their source" do
+    diagrams = Nokogiri::HTML5(html(Docs.find("architecture"))).css("figure.mermaid")
+    assert_operator diagrams.size, :>=, 3
+    diagrams.each do |diagram|
+      image = diagram.at_css("img")
+      assert image["alt"].present?
+      assert image["src"].start_with?("data:image/svg+xml;base64,")
+      svg = image["src"].split(",", 2).last.unpack1("m0")
+      assert Nokogiri::XML(svg, &:strict).at_css("svg")
+      assert_not_includes svg, "@import"
+      assert_includes diagram.at_css("details pre").text, "flowchart"
+    end
+  end
+
   test "code blocks have copy buttons and diagrams keep their text" do
     page = Nokogiri::HTML5(html(Docs.find("how-it-works")))
     assert page.at_css("pre.diagram"), "diagrams render"

@@ -37,4 +37,23 @@ curl --cacert "$(parcela trust --print)" "$(parcela url)"
 
 Discuss system trust with everyone who uses the machine before accepting a password prompt. Keep private keys and state directories in their owner's account.
 
-If both people share domains, choose different [domain ports](/docs/cli#config) too. Coordinate LAN names and Tailscale Serve ports on the host. For a local run, `--no-share` overrides sharing defaults.
+## Route a shared domain
+
+One wildcard pointing at one port serves one account. For example, a front proxy that forwards all of `*.dev.example.com` to `127.0.0.1:1480` can only reach the account listening there. The second person's local HTTPS port has no effect on that route.
+
+To share both accounts, assign distinct names and [domain ports](/docs/cli#config). For example, route `shop.dev.example.com` to the first account and `review.dev.example.com` to the second. The front proxy must preserve the hostname. Configure the second account to use port 1481 for domain sharing. Keep both domain listeners on loopback.
+
+```mermaid
+flowchart TD
+    Client["Authorized device"] -->|"HTTPS 443"| Front["Front proxy"]
+    Front -->|"shop.dev.example.com"| First["HTTP 127.0.0.1:1480"]
+    Front -->|"review.dev.example.com"| Second["HTTP 127.0.0.1:1481"]
+    Local["Local browser"] -->|"HTTPS 1443"| A["First account's Caddy"]
+    Local -->|"HTTPS 2443"| B["Second account's Caddy"]
+    First --> A
+    Second --> B
+    A -->|"HTTP"| Shop["Shop on port 20001"]
+    B -->|"HTTP"| Review["Review on port 30001"]
+```
+
+The backend ports in this example are leases. Use the URLs from `parcela status --current` instead of hardcoding those ports. See [Architecture](/docs/architecture#sharing-for-one-run) for the LAN and Tailscale paths. Use `--no-share` to override sharing defaults for one local run.
