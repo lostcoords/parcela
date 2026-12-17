@@ -17,11 +17,12 @@ struct Suggestion {
     reason: Option<&'static str>,
 }
 
-fn suggest(directory: &Path) -> Suggestion {
+fn suggest(directory: &Path) -> Result<Suggestion> {
     if let Some(script) = fs::read_to_string(directory.join("package.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|package| package["scripts"]["dev"].as_str().map(str::to_owned))
+        .filter(|script| !script.trim().is_empty())
     {
         let run = if directory.join("pnpm-lock.yaml").is_file() {
             "pnpm run dev"
@@ -37,27 +38,26 @@ fn suggest(directory: &Path) -> Suggestion {
         } else {
             "--host"
         };
-        return Suggestion {
+        return Ok(Suggestion {
             command: format!("{run} --port $PORT {host} 127.0.0.1"),
             reason: Some("package.json has a dev script; check that it accepts these flags"),
-        };
+        });
     }
     if directory.join("Gemfile").is_file() && directory.join("bin/rails").is_file() {
-        return Suggestion {
+        return Ok(Suggestion {
             command: "bin/rails server -p $PORT -b 127.0.0.1".into(),
             reason: Some("Rails app detected"),
-        };
+        });
     }
     if directory.join("manage.py").is_file() {
-        return Suggestion {
+        return Ok(Suggestion {
             command: "python3 manage.py runserver 127.0.0.1:$PORT".into(),
             reason: Some("Django manage.py detected"),
-        };
+        });
     }
-    Suggestion {
-        command: "python3 -m http.server $PORT --bind 127.0.0.1".into(),
-        reason: Some("No dev server detected; this serves the directory, replace it with yours"),
-    }
+    bail!(
+        "no dev server detected. Run `parcela init --command '<your dev command>'` with a server that listens on 127.0.0.1:$PORT"
+    )
 }
 
 /// Plain scalars stay readable; anything YAML could misread is single-quoted.
@@ -100,7 +100,7 @@ pub fn run(
             command: command.to_owned(),
             reason: None,
         },
-        None => suggest(&directory),
+        None => suggest(&directory)?,
     };
     let project = match name {
         Some(name) => parcela::project::config::sanitize_label(name)

@@ -29,7 +29,7 @@ parcela --path "$CHECKOUT" status --current
 
 From another directory, target an environment by its ID: `parcela --workspace "$ENVIRONMENT_ID" status`. `--workspace` also takes the environment's URL or hostname, such as `signup-shop`, or its name when only one environment has it; prefer the ID in scripts. `--path` and `--workspace` conflict. Keep any `--state-dir` on every call.
 
-If the checkout has no `parcela.yaml` and the user asks to configure it, `parcela init` writes a minimal one with a guessed command. Review the guess with the user. `init` never overwrites a file.
+If the checkout has no `parcela.yaml` and the user asks to configure it, `parcela init` writes a minimal one with a guessed command. Review the guess with the user. If detection fails, `init` writes nothing. Use `parcela init --command CMD` with the project's dev server listening on `127.0.0.1:$PORT`. Never serve the checkout root as a fallback. `init` never overwrites a file.
 
 ## Names and data
 

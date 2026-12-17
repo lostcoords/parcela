@@ -33,7 +33,9 @@ cd /path/to/your/project
 parcela init
 ```
 
-Review the generated `parcela.yaml` and its data settings. Then run:
+If Parcela cannot detect a dev server, adapt `parcela init --command 'bin/web --host 127.0.0.1 --port $PORT'` to your app.
+
+Review the generated `parcela.yaml` and [configure separate data](https://parcela.run/docs/frameworks#separate-data) before starting your app.
 
 ```sh
 parcela doctor

@@ -53,10 +53,10 @@ fn directory(t: &TempDir, name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn init_writes_a_valid_one_line_manifest_named_after_the_directory() {
+fn init_names_the_project_after_the_directory() {
     let t = TempDir::new().unwrap();
     let path = directory(&t, "Notes App");
-    let output = cli(&path, &["--json", "init"]);
+    let output = cli(&path, &["--json", "init", "--command", "bin/web"]);
     assert!(output.status.success());
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
@@ -65,18 +65,33 @@ fn init_writes_a_valid_one_line_manifest_named_after_the_directory() {
     );
     assert_eq!(result["project"], "notes-app");
     assert_eq!(result["url"], "https://notes-app.localhost:1443");
-    assert_eq!(
-        result["services"]["web"],
-        "python3 -m http.server $PORT --bind 127.0.0.1"
-    );
+    assert_eq!(result["services"]["web"], "bin/web");
     assert_eq!(
         fs::read_to_string(path.join("parcela.yaml")).unwrap(),
-        expected(
-            "notes-app",
-            Some("No dev server detected; this serves the directory, replace it with yours"),
-            "python3 -m http.server $PORT --bind 127.0.0.1"
-        )
+        expected("notes-app", None, "bin/web")
     );
+}
+
+#[test]
+fn init_requires_a_command_instead_of_serving_the_checkout() {
+    let t = TempDir::new().unwrap();
+    let path = directory(&t, "unknown");
+    fs::write(
+        path.join(".env"),
+        "DATABASE_URL=postgres://shared.invalid/shop",
+    )
+    .unwrap();
+    for package in [None, Some(r#"{"scripts":{"dev":"  "}}"#)] {
+        if let Some(package) = package {
+            fs::write(path.join("package.json"), package).unwrap();
+        }
+        let output = cli(&path, &["init"]);
+        assert_eq!(output.status.code(), Some(1));
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("parcela init --command"), "{message}");
+        assert!(message.contains("127.0.0.1:$PORT"), "{message}");
+        assert!(!path.join("parcela.yaml").exists());
+    }
 }
 
 #[test]
@@ -112,7 +127,7 @@ fn init_prints_the_url_on_the_port_from_parcela_https_port() {
         .arg("--state-dir")
         .arg(path.join("unused-state"))
         .env("PARCELA_HTTPS_PORT", "4433")
-        .args(["--json", "init"])
+        .args(["--json", "init", "--command", "bin/web"])
         .output()
         .unwrap();
     assert!(output.status.success());
