@@ -45,7 +45,7 @@ class LocalAPI(BaseHTTPRequestHandler):
         if self.path.startswith('/localapi/v0/status'):
             self.reply({'CurrentTailnet': {'MagicDNSSuffix': 'example.ts.net', 'MagicDNSEnabled': True},
                         'BackendState': 'Running', 'CertDomains': [TAIL],
-                        'Self': {'DNSName': TAIL + '.', 'Capabilities': ['https://tailscale.com/cap/https']}})
+                        'Self': {'ID': 'node-fixture', 'DNSName': TAIL + '.', 'Capabilities': ['https://tailscale.com/cap/https']}})
         elif self.path == '/localapi/v0/serve-config':
             self.reply(self.server.config)
         elif self.path.startswith('/localapi/v0/watch-ipn-bus'):

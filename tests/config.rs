@@ -435,8 +435,8 @@ fn linked_checkouts_suggest_the_main_checkout_project_name() {
 fn sharing_publishers_join_the_graph_and_retry() {
     let manifest = Manifest::parse(SHOP).unwrap();
     let shared = BTreeMap::from([(
-        "parcela-tailscale-web".to_owned(),
-        "tailscale serve --https=443 http://127.0.0.1:21000".to_owned(),
+        "parcela-lan-web".to_owned(),
+        Program::Shell("avahi-publish -a -R shop.local 192.168.1.2".to_owned()),
     )]);
     let graph = plan(
         &manifest,
@@ -450,12 +450,12 @@ fn sharing_publishers_join_the_graph_and_retry() {
     .unwrap();
     let publisher = graph
         .iter()
-        .find(|node| node.name == "parcela-tailscale-web")
+        .find(|node| node.name == "parcela-lan-web")
         .unwrap();
     assert_eq!(publisher.kind, Kind::Publisher);
     assert_eq!(
         publisher.program,
-        Program::Shell("tailscale serve --https=443 http://127.0.0.1:21000".into())
+        Program::Shell("avahi-publish -a -R shop.local 192.168.1.2".into())
     );
     assert_eq!(publisher.max_restarts, 10);
 }

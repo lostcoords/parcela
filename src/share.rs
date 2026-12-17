@@ -1,6 +1,7 @@
 //! Opening a run beyond this machine, only when `up` asks: `.local` names on the LAN through
 //! Caddy, `tailscale serve` on the tailnet, and names under the person's own domain for a front
 //! proxy they run. Publishers are processes of the run's graph, so they stop with it.
+use crate::environment::supervisor::Program;
 use crate::{process::on_path, project::config::Manifest, state::registry::Endpoint};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -439,7 +440,7 @@ impl Share {
         manifest: &Manifest,
         endpoints: &[Endpoint],
         https_port: u16,
-    ) -> Result<BTreeMap<String, String>> {
+    ) -> Result<BTreeMap<String, Program>> {
         let mut processes = BTreeMap::new();
         if self.is_empty() {
             return Ok(processes);
@@ -464,14 +465,17 @@ impl Share {
                 } else {
                     format!("{} -a -R {host} {ip}", quote(mdns))
                 };
-                processes.insert(format!("{PREFIX}lan-{}", endpoint.service), command);
+                processes.insert(
+                    format!("{PREFIX}lan-{}", endpoint.service),
+                    Program::Shell(command),
+                );
             }
             if let Some(tailnet) = &self.tailscale {
                 let name = format!("{PREFIX}tailscale-{}", endpoint.service);
                 let Some(ingress) = tailnet.ingress else {
                     // Keep legacy process names so down can reap them, but
                     // never reconstruct a direct, unleased publisher.
-                    processes.insert(name, "false".into());
+                    processes.insert(name, Program::Shell("false".into()));
                     continue;
                 };
                 let path = crate::state::sockets::serve(state, ingress, &endpoint.service)?;
@@ -482,11 +486,11 @@ impl Share {
                 let port = tailnet.ports[&endpoint.service];
                 processes.insert(
                     name,
-                    format!(
-                        "{} serve --https={port} {}",
-                        tailnet.command_line(),
-                        quote(&target)
-                    ),
+                    Program::Serve {
+                        daemon: Box::new(tailnet.clone()),
+                        port,
+                        target,
+                    },
                 );
             }
         }
@@ -495,32 +499,34 @@ impl Share {
 }
 
 impl Tailnet {
-    fn command_line(&self) -> String {
-        let mut command = quote(&self.binary);
+    /// Every publisher launch, including a retry after a daemon restart,
+    /// rechecks the node before sending Serve any private socket path.
+    pub(crate) fn publisher(&self, port: u16, target: &str) -> Result<Command> {
+        self.check_daemon(self.socket.as_deref())?;
+        let mut command = Command::new(&self.binary);
         if let Some(socket) = &self.socket {
-            command.push_str(" --socket=");
-            command.push_str(&quote(socket));
+            command.arg(format!("--socket={socket}"));
         }
         command
+            .arg("serve")
+            .arg(format!("--https={port}"))
+            .arg(target);
+        Ok(command)
     }
 
-    /// Never resume on a different dedicated daemon, even if its DNS name matches.
     pub fn check_daemon(&self, socket: Option<&str>) -> Result<()> {
         ensure!(
             socket == self.socket.as_deref(),
             "Tailscale socket changed since startup. Run `parcela restart` with the intended sharing options"
         );
-        if let Some(path) = socket {
-            let node = self
-                .node_id
-                .as_deref()
-                .context("missing recorded Tailscale node ID")?;
-            let (_, host, _) = Self::inspect(Path::new(&self.binary), Some(path), Some(node))?;
-            ensure!(
-                self.host == host,
-                "Tailscale DNS name changed. Run `parcela restart`"
-            );
-        }
+        let node = self.node_id.as_deref().context(
+            "missing recorded Tailscale node ID. Stop the legacy run with `parcela down`",
+        )?;
+        let (_, host, _) = Self::inspect(Path::new(&self.binary), socket, Some(node))?;
+        ensure!(
+            self.host == host,
+            "Tailscale DNS name changed. Restart with explicit sharing flags"
+        );
         Ok(())
     }
 
@@ -552,14 +558,14 @@ impl Tailnet {
         );
         let node_id = status["Self"]["ID"].as_str().filter(|id| !id.is_empty());
         ensure!(
-            socket.is_none() || node_id.is_some(),
+            node_id.is_some(),
             "missing Tailscale node ID on the selected daemon"
         );
         ensure!(
             expected.is_none() || expected == node_id,
             "Tailscale node changed. Run `parcela restart` with the intended sharing options"
         );
-        let node_id = socket.and(node_id).map(str::to_owned);
+        let node_id = node_id.map(str::to_owned);
         Ok((status, host, node_id))
     }
 
@@ -987,8 +993,46 @@ mod tests {
             share
                 .processes(Path::new("/"), &manifest, &[web], 1443)
                 .unwrap()["parcela-lan-web"],
-            "'/usr/bin/dns-sd' -P notes _https._tcp local 443 notes.local 192.168.1.20"
+            Program::Shell(
+                "'/usr/bin/dns-sd' -P notes _https._tcp local 443 notes.local 192.168.1.20".into()
+            )
         );
+    }
+
+    #[test]
+    fn system_daemon_cannot_switch_accounts_during_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("system");
+        crate::state::private::directory(&private).unwrap();
+        let fake = private.join("tailscale");
+        crate::state::private::write_executable(&fake, br#"#!/bin/sh
+case "$*" in
+  'status --json') echo '{"BackendState":"Running","Self":{"ID":"first","DNSName":"machine.tail.ts.net.","Capabilities":["https"]}}' ;;
+  'serve status --json') echo '{}' ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        let mut node = Tailnet::plan(
+            &fake,
+            &Request::default(),
+            &[endpoint("web", "shop.localhost", 24001)],
+        )
+        .unwrap();
+        assert_eq!(node.node_id.as_deref(), Some("first"));
+        node.check_daemon(None).unwrap();
+        node.host = "other.tail.ts.net".into();
+        assert!(node.check_daemon(None).is_err());
+        node.host = "machine.tail.ts.net".into();
+        for id in [Some("second".into()), None] {
+            node.node_id = id;
+            assert!(node.publisher(443, "unix:/unused").is_err());
+            let saved = Share {
+                tailscale: Some(node.clone()),
+                ..Default::default()
+            };
+            assert!(saved.restart_request(&Default::default()).is_err());
+            assert!(saved.check_restore(&Default::default()).is_err());
+        }
     }
 
     #[test]
@@ -1042,11 +1086,22 @@ esac
         let manifest = Manifest::parse(
             "version: 1\nproject: notes\nservices: {web: {command: serve, http: {healthcheck: /}}}\n",
         ).unwrap();
-        let publisher =
-            &saved.processes(&private, &manifest, &endpoints, 1443).unwrap()["parcela-tailscale-web"];
+        let publisher = &saved
+            .processes(&private, &manifest, &endpoints, 1443)
+            .unwrap()["parcela-tailscale-web"];
+        let Program::Serve {
+            daemon,
+            port,
+            target,
+        } = publisher
+        else {
+            panic!()
+        };
+        assert!(target.starts_with("unix:"));
         assert!(
-            Command::new("/bin/sh")
-                .args(["-c", publisher])
+            daemon
+                .publisher(*port, target)
+                .unwrap()
                 .status()
                 .unwrap()
                 .success()
@@ -1057,10 +1112,11 @@ esac
         saved.check_restore(&policy).unwrap();
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
-            format!("--socket={path}\n").repeat(4)
+            format!("--socket={path}\n").repeat(5)
         );
 
         fs::write(&id, "different-device\n").unwrap();
+        assert!(daemon.publisher(*port, target).is_err());
         assert!(saved.check_restore(&policy).is_err());
         request.tailscale_node_id = Some("alice".into());
         assert!(Tailnet::plan(&fake, &request, &endpoints).is_err());
@@ -1152,7 +1208,10 @@ esac
                 1443,
             )
             .unwrap();
-        assert_eq!(processes["parcela-tailscale-web"], "false");
+        assert_eq!(
+            processes["parcela-tailscale-web"],
+            Program::Shell("false".into())
+        );
     }
 
     #[test]
@@ -1179,14 +1238,17 @@ esac
             .unwrap();
         assert_eq!(
             processes["parcela-lan-web"],
-            "'/usr/bin/dns-sd' -P notes _https._tcp local 1443 notes.local 192.168.1.20"
+            Program::Shell(
+                "'/usr/bin/dns-sd' -P notes _https._tcp local 1443 notes.local 192.168.1.20".into()
+            )
         );
         assert_eq!(
             processes["parcela-tailscale-web"],
-            format!(
-                "'/usr/local/bin/tailscale' serve --https=443 'unix:{}'",
-                web.display()
-            )
+            Program::Serve {
+                daemon: Box::new(share.tailscale.unwrap()),
+                port: 443,
+                target: format!("unix:{}", web.display())
+            }
         );
     }
 

@@ -294,6 +294,9 @@ pub fn preflight(
     // Checked against the saved front door, so a failing launch never starts the proxy.
     if manifest.services.is_empty() {
         crate::proxy::check_watcher_compatibility(registry.state_path())?;
+    } else if request.tailscale {
+        // Reject an incompatible running proxy before a restart stops the app.
+        crate::proxy::check_session_compatibility(registry.state_path(), "Tailscale leases")?;
     }
     let active_router = if manifest.services.is_empty() {
         None

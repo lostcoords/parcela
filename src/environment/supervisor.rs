@@ -52,6 +52,12 @@ pub enum Program {
     Shell(String),
     /// `parcela run -- argv`, run as is.
     Argv(Vec<String>),
+    /// Only the host can choose the daemon and the private target.
+    Serve {
+        daemon: Box<crate::share::Tailnet>,
+        port: u16,
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +87,7 @@ pub fn plan(
     source: &Path,
     runtime: &Path,
     setup: bool,
-    shared: &BTreeMap<String, String>,
+    shared: &BTreeMap<String, Program>,
 ) -> Result<Vec<Node>> {
     let mut env = env.clone();
     env.remove("PORT");
@@ -178,7 +184,7 @@ pub fn plan(
         nodes.push(Node {
             name: name.clone(),
             kind: Kind::Publisher,
-            program: Program::Shell(command.clone()),
+            program: command.clone(),
             working_dir: source.to_owned(),
             env: env.clone(),
             depends_on: Vec::new(),
@@ -462,6 +468,19 @@ impl Supervisor {
                 command.arg("-c").arg(script);
                 command
             }
+            Program::Serve {
+                daemon,
+                port,
+                target,
+            } => match daemon.publisher(*port, target) {
+                Ok(command) => command,
+                Err(error) if self.slots[index].restarts > 0 => {
+                    crate::paint::Paint::note(&format!("{} withdrawn: {error}", node.name));
+                    self.slots[index].state = State::Exited(Some(1));
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            },
             Program::Argv(argv) => {
                 let mut command = Command::new(
                     argv.first()
@@ -472,7 +491,9 @@ impl Supervisor {
             }
         };
         command.current_dir(&node.working_dir);
-        crate::environment::variables::command_env(&mut command, &node.env);
+        if node.kind != Kind::Publisher {
+            crate::environment::variables::command_env(&mut command, &node.env);
+        }
         let log = crate::environment::logs::open(&self.logs, &node.name)?;
         let child = OwnedChild::spawn_logged(&mut command, log)
             .with_context(|| format!("start {}", node.name))?;
