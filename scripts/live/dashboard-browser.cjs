@@ -60,6 +60,21 @@ const path = require('node:path');
     assert.equal(await rows.count(), 2);
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
     assert.equal(await page.locator('iframe').count(), 0);
+    // Intercept the browser handoff. No network request leaves the fixture.
+    const handoff = await context.newPage();
+    await context.route('https://github.com/**', route => route.fulfill({ body: 'comparison' }));
+    await handoff.goto(origin);
+    const compareButton = handoff.getByRole('button', { name: 'Compare on GitHub' });
+    await compareButton.waitFor();
+    assert.equal(await compareButton.count(), 1);
+    const [navigation] = await Promise.all([
+      handoff.waitForRequest('https://github.com/**'),
+      compareButton.click(),
+    ]);
+    assert.equal(navigation.url(), 'https://github.com/example/parcela-test/compare/feature/account-settings?expand=1');
+    assert.equal(navigation.headers().authorization, undefined);
+    assert.equal(navigation.headers().referer, undefined);
+    await handoff.close();
     await page.getByRole('searchbox').fill('account-settings');
     assert.equal(await rows.count(), 1);
     assert.match(await rows.innerText(), /feature\/account-settings · [0-9a-f]{8}/);
@@ -308,9 +323,13 @@ const path = require('node:path');
     await reviewPlan.click();
     await creation.getByRole('button', { name: 'Create worktree' }).click();
     await creation.getByRole('link', { name: 'View environments' }).click();
-    await creation.locator('#stopped-list [data-slot=list-row]').filter({ hasText: 'feature/confirmed' }).waitFor({ state: 'attached' });
+    const unpublished = creation.locator('#stopped-list [data-slot=list-row]').filter({ hasText: 'feature/confirmed' });
+    await unpublished.waitFor({ state: 'attached' });
+    await creation.getByRole('searchbox').fill('feature/confirmed');
+    await unpublished.getByRole('button', { name: 'Compare on GitHub' }).click();
+    await unpublished.getByText('The local origin tracking ref', { exact: false }).waitFor();
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

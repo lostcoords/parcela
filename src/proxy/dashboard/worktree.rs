@@ -3,7 +3,7 @@
 use super::auth;
 use crate::{
     project::{checkout, config},
-    state::registry::Registry,
+    state::registry::{Registry, Workspace},
 };
 use serde_json::{Value, json};
 use std::{
@@ -36,14 +36,25 @@ impl Jobs {
         session: &str,
         state: &Path,
     ) -> Reply {
-        let pending = |job: &str| {
-            (
-                202,
-                "application/json",
-                json!({"job":job}).to_string().into_bytes(),
-            )
-        };
         let unavailable = (500, "Could not complete the worktree request.");
+        if method == "GET"
+            && let Some((id, branch)) = route.split_once("?compare=")
+        {
+            let Ok(branch) = crate::proxy::opens::decode(branch) else {
+                return reply(Err((400, "Invalid branch encoding.")));
+            };
+            if Uuid::parse_str(id).is_err() || branch.is_empty() || branch.len() > 1024 {
+                return reply(Err((400, "Select a registered Git branch.")));
+            }
+            let state = state.to_owned();
+            let id = id.to_owned();
+            return self.start(move || {
+                let (_, workspace) = registered(&state, &id)?;
+                let repository = crate::project::github::comparison(&workspace.source, &branch)
+                    .map_err(|message| (409, message))?;
+                Ok(json!({"repository": repository}))
+            });
+        }
         let (route, branch) = match route.split_once('?') {
             None => (route, None),
             Some((route, query)) => {
@@ -86,6 +97,21 @@ impl Jobs {
                 "Select a registered environment and use a lowercase name with letters, digits or internal hyphens.",
             )));
         }
+        let state = state.to_owned();
+        let (id, name, session) = (id.to_owned(), name.to_owned(), session.to_owned());
+        self.start(move || {
+            review_or_create(
+                &state,
+                &id,
+                &name,
+                &session,
+                confirmation.as_deref(),
+                branch,
+            )
+        })
+    }
+
+    fn start(&mut self, action: impl FnOnce() -> Outcome + Send + 'static) -> Reply {
         if self
             .0
             .as_ref()
@@ -93,28 +119,40 @@ impl Jobs {
         {
             return reply(Err((409, "Another worktree request is in progress.")));
         }
-        let state = state.to_owned();
-        let (id, name, session) = (id.to_owned(), name.to_owned(), session.to_owned());
         let job = Uuid::new_v4().to_string();
-        let Ok(worker) = Builder::new()
-            .name("parcela-worktree".into())
-            .spawn(move || {
-                review_or_create(
-                    &state,
-                    &id,
-                    &name,
-                    &session,
-                    confirmation.as_deref(),
-                    branch,
-                )
-            })
-        else {
-            return reply(Err(unavailable));
+        let Ok(worker) = Builder::new().name("parcela-worktree".into()).spawn(action) else {
+            return reply(Err((500, "Could not start the worktree request.")));
         };
         let result = pending(&job);
         self.0 = Some((job, worker));
         result
     }
+}
+
+fn pending(job: &str) -> Reply {
+    (
+        202,
+        "application/json",
+        json!({"job":job}).to_string().into_bytes(),
+    )
+}
+
+fn registered(state: &Path, id: &str) -> Result<(Vec<Workspace>, Workspace), (u16, &'static str)> {
+    let missing = (
+        404,
+        "Select a registered environment in a Git or jj repository.",
+    );
+    let registry = Registry::open(state, false).ok().flatten().ok_or(missing)?;
+    let registrations = registry.list(None).map_err(|_| missing)?;
+    let selected = registrations
+        .iter()
+        .find(|w| w.id == id)
+        .cloned()
+        .ok_or(missing)?;
+    registry
+        .check_source(&selected)
+        .map_err(|_| (409, "The original checkout is missing or has moved."))?;
+    Ok((registrations, selected))
 }
 
 fn review_or_create(
@@ -129,12 +167,7 @@ fn review_or_create(
         404,
         "Select a registered environment in a Git or jj repository.",
     );
-    let registry = Registry::open(state, false).ok().flatten().ok_or(missing)?;
-    let registrations = registry.list(None).map_err(|_| missing)?;
-    let selected = registrations.iter().find(|w| w.id == id).ok_or(missing)?;
-    registry
-        .check_source(selected)
-        .map_err(|_| (409, "The original checkout is missing or has moved."))?;
+    let (registrations, selected) = registered(state, id)?;
     if registrations
         .iter()
         .any(|w| w.project_id == selected.project_id && w.label == name)

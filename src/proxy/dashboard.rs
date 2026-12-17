@@ -41,6 +41,8 @@ struct Environment {
     #[serde(skip_serializing_if = "Option::is_none")]
     git: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    compare_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     source_exists: Option<bool>,
     state: String,
     url: Option<String>,
@@ -110,6 +112,10 @@ impl Environment {
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
             git: crate::project::discovery::git_label(row),
+            compare_branch: row["git"]["head"]
+                .as_str()
+                .and_then(|_| row["git"]["branch"].as_str())
+                .map(str::to_owned),
             source_exists: row["source_exists"].as_bool(),
             state: string(&row["state"]),
             url: row["url"].as_str().map(str::to_owned),
@@ -776,6 +782,16 @@ mod tests {
         let state = &root.path().join("state");
         private::directory(state).unwrap();
         let dashboard = "parcela-dashboard.localhost:1443";
+        let compare =
+            format!("GET /_parcela/worktrees/id?compare=main HTTP/1.1\r\nHost: {dashboard}\r\n");
+        assert!(response(&format!("{compare}\r\n")).starts_with("HTTP/1.1 401"));
+        assert!(
+            authorized(
+                state,
+                &format!("{compare}Sec-Fetch-Site: cross-site\r\n\r\n")
+            )
+            .starts_with("HTTP/1.1 403")
+        );
         let target = "/_parcela/worktrees/id/name/confirm";
         let post = |host: &str, origin: &str, extra: &str| {
             format!(

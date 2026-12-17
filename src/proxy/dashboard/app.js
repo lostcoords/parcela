@@ -60,6 +60,40 @@
     refresh();
   };
 
+  // Resolve the registered origin only on a human click. No credentials or
+  // dashboard request headers accompany the browser's navigation.
+  const compareOnGitHub = async (button, environment) => {
+    const { id, compare_branch: branch } = environment;
+    const text = button.closest('[data-environment]').querySelector('[data-slot=list-item-text]');
+    text.querySelector('[data-comparison]')?.remove();
+    button.disabled = true;
+    let route = encodeURIComponent(id) + '?compare=' + encodeURIComponent(branch);
+    try {
+      const signal = AbortSignal.timeout(10000);
+      for (;;) {
+        const response = await request('/_parcela/worktrees/' + route, { cache: 'no-store', signal });
+        if (!response.ok) throw new Error((await response.text()).trim());
+        const { job, repository } = await response.json();
+        if (response.status === 202) {
+          route = encodeURIComponent(job);
+          await new Promise(resolve => setTimeout(resolve, 200));
+          continue;
+        }
+        if (!button.isConnected) return;
+        const ref = branch.split('/').map(encodeURIComponent).join('/');
+        location.assign(`https://github.com/${repository}/compare/${ref}?expand=1`);
+        return;
+      }
+    } catch (error) {
+      const note = clone('note');
+      note.dataset.comparison = '';
+      note.setAttribute('role', 'status');
+      note.textContent = error.message || 'Could not check the GitHub origin.';
+      text.append(note);
+      button.disabled = false;
+    }
+  };
+
   const openers = environment => {
     if (environment.state !== 'ready') return [];
     const several = environment.services.length > 1;
@@ -105,6 +139,11 @@
       const worktree = named(clone('worktree'), 'New worktree', 'worktree');
       worktree.href = '/worktrees/new?environment=' + encodeURIComponent(environment.id) + '&git=1';
       nodes.push(worktree);
+      if (environment.compare_branch) {
+        const link = named(clone('compare'), 'Compare on GitHub', 'compare');
+        link.addEventListener('click', () => compareOnGitHub(link, environment));
+        nodes.push(link);
+      }
     }
     if (logsAt(environment)) {
       const logs = named(clone('logs'), 'Logs', 'logs');

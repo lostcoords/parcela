@@ -68,6 +68,10 @@ parcela status
 
 For Git, look for the branch and short commit in the **Git** column. The local dashboard and approved app menu show the same details. Filter by branch or commit to find an agent's worktree. If the app lives in a subdirectory such as `apps/web`, Parcela looks for the same path in sibling checkouts.
 
+After publishing a branch, choose **Compare on GitHub** on its signed-in dashboard row to review a pull request against the default branch. Parcela checks that the local tracking ref for that branch on `origin` matches the checkout's commit. It accepts one github.com SSH or HTTPS origin without embedded credentials. Detached checkouts and jj workspaces have no comparison action.
+
+This opens GitHub in your browser. Parcela never fetches, pushes or submits a pull request. The tracking ref may be stale, so check the repository, commits and base branch on GitHub before submitting.
+
 ## Clean up
 
 Stop the environment, then check what Parcela would remove.
