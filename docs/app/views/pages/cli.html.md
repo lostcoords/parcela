@@ -156,6 +156,7 @@ For an HTTP environment, the first `up` in a terminal may offer system CA trust.
 ```text
 parcela down [--all | --all-projects]
 parcela stop [--all | --all-projects]
+parcela --workspace ENV down --idle 2h
 ```
 
 Stops the selected environment in reverse dependency order. Once nothing that depends on a service is running, its `stop` command runs, if it has one, then its process group receives SIGTERM, then SIGKILL after 10 seconds if needed. If a `stop` command fails, `down` says so; run it again. Repeated stops are harmless. Source, data, and registered names remain.
@@ -221,6 +222,19 @@ In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL t
 | `unknown` | The supervisor cannot be contacted reliably. |
 
 Process states are `pending`, `running`, `stopping`, `restarting`, `completed`, `exited`, and `skipped`. `completed` means exit code 0. `skipped` means a dependency stopped before the process could start. The JSON response includes a `diagnostic` field for failures.
+
+### Review idle previews
+
+```sh
+parcela status --idle 2h
+parcela -w billing down --idle 2h
+```
+
+Use minutes (`30m`), hours (`2h`) or days (`1d`). The first command lists candidates and skipped runs across this account. It stops nothing. Check with anyone using the preview before choosing one. The second command requires an explicit environment, checks again and stops only the selected run. It keeps names, source and data. Bulk stops cannot use `--idle`.
+
+The age starts when the run becomes ready. Local widget script loads, `open`, `browse` and completed tasks count as activity. Open tabs, API traffic, direct backend access and pages blocking the widget can go unnoticed. Parcela records a timestamp, without recording page URLs or visitor identities for this check.
+
+Only ready, private HTTP previews with the widget enabled qualify. Parcela skips primary and shared runs, missing checkouts, unknown activity, active tasks or restarts, workers, Compose, custom stop commands and `parcela run`. There is no background shutdown timer.
 
 ## wait
 

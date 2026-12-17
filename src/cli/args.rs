@@ -220,6 +220,9 @@ pub enum Command {
     /// Stop the environment
     #[command(visible_alias = "stop")]
     Down {
+        /// Stop one explicitly selected preview only after rechecking recorded inactivity
+        #[arg(long, value_name = "AGE", value_parser = super::idle::interval, conflicts_with_all = ["all", "all_projects"])]
+        idle: Option<u64>,
         /// Stop all of this project's environments
         #[arg(long, conflicts_with = "workspace")]
         all: bool,
@@ -237,6 +240,9 @@ pub enum Command {
     /// Show environments and their URLs
     #[command(alias = "ls")]
     Status {
+        /// Review private previews by time since recorded use (30m, 2h, 1d)
+        #[arg(long, value_name = "AGE", value_parser = super::idle::interval, conflicts_with_all = ["workspace", "current"])]
+        idle: Option<u64>,
         /// Show process details for the current checkout
         #[arg(long, conflicts_with = "workspace")]
         current: bool,

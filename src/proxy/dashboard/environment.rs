@@ -127,7 +127,12 @@ pub(super) fn respond(
     }
     match path {
         "" => page(),
-        "widget.js" => Response::new(200, "text/javascript; charset=utf-8", widget(dashboard)),
+        "widget.js" => {
+            if request.method == "GET" && !request.dashboard() {
+                crate::state::private::mark_activity(&runtime);
+            }
+            Response::new(200, "text/javascript; charset=utf-8", widget(dashboard))
+        }
         "badge.png" => Response::new(200, "image/png", BADGE.to_vec()),
         "unavailable" if !request.dashboard() => Response {
             policy: Some(POLICY),

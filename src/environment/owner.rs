@@ -304,6 +304,11 @@ impl Owner<'_> {
                 })?;
                 published = None;
                 if ready {
+                    // A new ready transition starts a fresh observation period.
+                    private::write_json(
+                        &self.path.join("activity"),
+                        &self.record.session.generation,
+                    )?;
                     private::write_json(
                         &self.path.join("last-successful.json"),
                         &self.record.manifest,

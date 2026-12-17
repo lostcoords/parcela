@@ -1,4 +1,5 @@
 """Owner-authorized dashboard over real Caddy, optional browser checks, and cleanup."""
+import fcntl
 import gzip
 import http.client
 import json
@@ -7,7 +8,7 @@ from pathlib import Path
 import signal
 import subprocess
 
-from live.common import FIXTURES, ROOT, Live, free_port, wait_for
+from live.common import BINARY, FIXTURES, ROOT, Live, free_port, wait_for
 
 HOST = 'parcela-dashboard.localhost'
 
@@ -171,7 +172,31 @@ services:
         assert act('start') == 202
         wait_for(lambda: review()['state'] == 'ready')
         cases.append('failed_start_is_reported_and_can_be_retried')
-        live.cli(preview, 'down')
+        # Backdate only this disposable run's marker. A real widget load must
+        # invalidate a prior review, and a guarded stop never targets a primary.
+        review_id = review()['id']
+        primary_id = main_row()['id']
+        runtime = live.state / 'environments' / review_id
+        def idle_status():
+            return live.json(live.root, 'status', '--idle', '2h')
+        def guarded_stop(key):
+            return subprocess.run([BINARY, '--workspace', key, 'down', '--idle', '2h'],
+                                  capture_output=True, text=True, timeout=30)
+        assert not idle_status()['candidates']
+        os.utime(runtime / 'activity', (1, 1))
+        assert [row['workspace']['id'] for row in idle_status()['candidates']] == [review_id]
+        assert 'primary checkout' in guarded_stop(primary_id).stderr
+        assert live.fetch('review-dashboard-demo.localhost', '/_parcela/widget.js')[0] == 200
+        assert 'recent activity' in guarded_stop(review_id).stderr
+        os.utime(runtime / 'activity', (1, 1))
+        with (runtime / 'task.lock').open('a') as task_lock:
+            fcntl.flock(task_lock, fcntl.LOCK_EX)
+            assert not idle_status()['candidates']
+            assert guarded_stop(review_id).returncode != 0
+        stopped = guarded_stop(review_id)
+        assert stopped.returncode == 0, stopped.stderr
+        assert main_row()['state'] == 'ready'
+        cases.append('idle_review_rechecks_visits_and_tasks')
         wait_for(lambda: review()['state'] == 'stopped')
         cases.append('status_updates_after_down')
         live.cli(live.root, 'proxy', 'stop')

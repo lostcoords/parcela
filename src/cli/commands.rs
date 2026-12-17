@@ -135,7 +135,13 @@ pub fn bare(global: Global) -> Result<i32> {
     let out = Output::detect(global.json);
     if global.workspace.is_some() {
         return run(
-            Cli::new(global, Command::Status { current: false }),
+            Cli::new(
+                global,
+                Command::Status {
+                    current: false,
+                    idle: None,
+                },
+            ),
             &Default::default(),
         );
     }
@@ -147,7 +153,13 @@ pub fn bare(global: Global) -> Result<i32> {
                 .is_some_and(|registry| registry.registered(&source).is_ok());
             if registered {
                 return run(
-                    Cli::new(global, Command::Status { current: true }),
+                    Cli::new(
+                        global,
+                        Command::Status {
+                            current: true,
+                            idle: None,
+                        },
+                    ),
                     &Default::default(),
                 );
             }
@@ -421,8 +433,20 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             super::lifecycle::recover(&state, existing, &workspace, detach, out)
         }
         Command::Down {
+            idle: Some(seconds),
+            ..
+        } => {
+            ensure!(
+                id.is_some(),
+                "select one preview with --workspace ENV after reviewing `parcela status --idle`"
+            );
+            let (registry, workspace) = reader()?;
+            super::idle::stop(&registry, &workspace, seconds, out)
+        }
+        Command::Down {
             all: true,
             all_projects,
+            ..
         }
         | Command::Down {
             all_projects: all_projects @ true,
@@ -444,7 +468,17 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             let (registry, workspace) = reader()?;
             super::wait::run(registry, workspace, timeout, out)
         }
-        Command::Status { current: false } if id.is_none() => {
+        Command::Status {
+            idle: Some(seconds),
+            ..
+        } => {
+            ensure!(
+                id.is_none(),
+                "status --idle reviews previews across this account"
+            );
+            super::idle::review(&state, seconds, out)
+        }
+        Command::Status { current: false, .. } if id.is_none() => {
             super::inventory::list(&state, &cli.path, out)?;
             Ok(0)
         }

@@ -151,6 +151,7 @@ pub(super) fn open(
         .status()
         .with_context(|| format!("run {name}"))?;
     ensure!(opened.success(), "{name} could not open {url}");
+    parcela::state::private::mark_activity(&registry.runtime_path(workspace));
     out.emit(&serde_json::json!({ "url": url }), |style| {
         format!("Opened {}\n", style.url(&url))
     })?;

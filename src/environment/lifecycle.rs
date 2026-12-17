@@ -171,6 +171,15 @@ pub fn down(registry: &Registry, workspace: &Workspace) -> Result<Value> {
             json!({"environment_id": workspace.id, "state": "stopped", "already_stopped": true}),
         );
     };
+    down_run(registry, workspace, session)
+}
+
+/// Use the session that passed the caller's checks, even if another run starts meanwhile.
+pub fn down_run(registry: &Registry, workspace: &Workspace, session: Session) -> Result<Value> {
+    ensure!(
+        session.environment_id == workspace.id,
+        "session belongs to a different environment"
+    );
     if session.status == SessionStatus::Stopped {
         return Ok(
             json!({"environment_id": workspace.id, "state": "stopped", "already_stopped": true}),

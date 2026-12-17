@@ -5,6 +5,7 @@ mod config;
 mod devices;
 mod doctor;
 mod environments;
+mod idle;
 mod init;
 mod inventory;
 mod lifecycle;
@@ -36,7 +37,8 @@ pub fn main() {
     let session = (!matches!(
         args.command,
         Some(
-            args::Command::Context(_)
+            args::Command::Status { idle: Some(_), .. }
+                | args::Command::Context(_)
                 | args::Command::Wait { .. }
                 | args::Command::Sharing(_)
                 | args::Command::Rm { dry_run: true, .. }

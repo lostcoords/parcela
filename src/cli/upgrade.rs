@@ -203,7 +203,7 @@ pub(super) fn prepare(args: &Args) -> Result<()> {
     let foreground = matches!(
         args.command,
         None | Some(
-            CliCommand::Status { .. }
+            CliCommand::Status { idle: None, .. }
                 | CliCommand::Ui
                 | CliCommand::Open { .. }
                 | CliCommand::Url { .. }

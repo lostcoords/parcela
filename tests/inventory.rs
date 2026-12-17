@@ -833,3 +833,45 @@ fn selected_checkout_cannot_redirect_tasks_to_another_registration() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("redirected"));
     assert!(!other.join("marker").exists());
 }
+
+#[test]
+fn idle_review_is_read_only_and_never_permits_bulk_shutdown() {
+    let f = Fixture::new();
+    for (age, seconds) in [("15m", 900), ("2h", 7200), ("1d", 86400)] {
+        let review = json_of(&cli(&f.root, &f.state, &["status", "--idle", age]));
+        assert_eq!(
+            review,
+            json!({"threshold_seconds":seconds,"skipped":[],"candidates":[]})
+        );
+    }
+    assert!(!f.state.exists());
+    for age in [
+        "0m",
+        "90",
+        "0.5h",
+        "-3h",
+        "2w",
+        "3💡",
+        "18446744073709551615d",
+    ] {
+        assert!(
+            !cli(&f.root, &f.state, &["status", "--idle", age])
+                .status
+                .success()
+        );
+    }
+    let (path, id) = f.checkout("notes", "preview", Role::Preview, "test");
+    f.running(&id, 25438);
+    for args in [
+        vec!["down", "--idle", "30m"],
+        vec!["stop", "--idle", "30m", "--all"],
+        vec!["down", "--all-projects", "--idle", "30m"],
+        vec!["status", "--idle", "30m", "--current"],
+    ] {
+        assert!(!cli(&path, &f.state, &args).status.success());
+    }
+    let review = json_of(&cli(&path, &f.state, &["status", "--idle", "1d"]));
+    assert_eq!(review["candidates"], json!([]));
+    assert_eq!(review["skipped"][0]["workspace"]["id"], id);
+    assert!(!f.state.join("environments").exists());
+}

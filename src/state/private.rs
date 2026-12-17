@@ -35,11 +35,21 @@ pub fn existing_directory(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+/// Only update an existing marker created by the owner. Older runs have none.
+pub fn mark_activity(runtime: &Path) {
+    let path = runtime.join("activity");
+    if let Ok(marker) = open_private(&path, false) {
+        let _ = marker.set_modified(std::time::SystemTime::now());
+    }
+}
 fn file(path: &Path) -> Result<File> {
+    open_private(path, true)
+}
+fn open_private(path: &Path, create: bool) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
