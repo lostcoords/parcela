@@ -258,7 +258,8 @@ cookie, device = pair()
 cli(b, 'restart', '--detach')
 assert ' 403 ' in gated_get(cookie=cookie).splitlines()[0]
 cli(b, 'config', 'unset', 'sharing.pair_domains')
-cli(b, 'restart', '--detach')
+assert account(b, 'parcela', '--json', 'restart', '--detach', check=False).returncode
+cli(b, 'restart', '--detach', '--domain', 'bob.dev.test')
 assert 'parcela_device' not in gated_get(cookie=cookie)
 print('PASS  paired domains protect app and widget, strip credentials and expire on restart')
 cli(b,'down')

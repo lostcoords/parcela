@@ -9,10 +9,12 @@ use anyhow::{Context, Result, ensure};
 use parcela::{
     environment::{
         launch::{self, Launch, Plan},
-        lifecycle, variables,
+        lifecycle,
+        record::Record,
+        variables,
     },
     project::{config::Manifest, startup},
-    share::{DOMAIN_PORT, Domain, Request as Share},
+    share::Request as Share,
     state::registry::{Registry, Role, SessionStatus, Workspace},
 };
 use std::path::{Path, PathBuf};
@@ -90,6 +92,8 @@ pub(super) struct Start {
 
 pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) -> Result<i32> {
     let launch = Launch::Up;
+    let keep_sharing =
+        start.restart && !start.no_share && !start.share.any() && start.share.domain_port.is_none();
     let snapshot: Option<lifecycle::LaunchSnapshot> = start
         .launch_file
         .as_ref()
@@ -156,27 +160,6 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
             "up cannot change an existing run's lifetime; use restart --ttl DURATION"
         );
     }
-    if start.no_share && !start.restart && registry.session(&workspace.id)?.is_some() {
-        let status = lifecycle::status(&registry, &workspace)?;
-        let state = status["state"].as_str().unwrap_or("unknown");
-        // A failed domain bind may recover automatically. This generation is still shared.
-        let shared = status["live"]["unavailable_domains"]
-            .as_array()
-            .is_some_and(|domains| !domains.is_empty())
-            || status["live"]["endpoints"]
-                .as_object()
-                .is_some_and(|endpoints| {
-                    endpoints.values().any(|endpoint| {
-                        endpoint["shared"]
-                            .as_array()
-                            .is_some_and(|urls| !urls.is_empty())
-                    })
-                });
-        ensure!(
-            state == "stopped" || (state == "ready" && !shared),
-            "existing run is shared or cannot be verified local-only; run `parcela restart --no-share`"
-        );
-    }
     if let Some(snapshot) = &snapshot {
         ensure!(
             start.launch_file.as_ref()
@@ -195,6 +178,9 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     } else if !start.restart
         && let Some(session) = lifecycle::orphaned(&registry, &workspace)?
     {
+        Record::read(&registry.runtime_path(&workspace), &session)?
+            .share
+            .check_reuse(&start.share)?;
         parcela::paint::Paint::note(&format!(
             "the Parcela process that started {} exited; taking back control of its running services",
             render::name(&serde_json::to_value(&workspace)?)
@@ -223,6 +209,23 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     } else {
         None
     };
+    if keep_sharing
+        && let Some(session) = registry.session(&workspace.id)?
+        && session.status != SessionStatus::Stopped
+    {
+        let record = Record::read(&registry.runtime_path(&workspace), &session)?;
+        start.share = record
+            .share
+            .restart_request(&parcela::state::host::Host::current()?.sharing)?;
+        start.share.validate()?;
+        launch::validate_request(
+            &manifest,
+            launch,
+            start.backend_port,
+            readiness_timeout,
+            &start.share,
+        )?;
+    }
     // A service was added, removed or renamed: its URLs can only be reserved once the old run stops.
     let new_hosts = start.restart
         && snapshot.is_none()
@@ -353,74 +356,21 @@ fn already_running(
     workspace: &Workspace,
     share: &Share,
 ) -> Result<Option<serde_json::Value>> {
-    if registry
+    let Some(session) = registry
         .session(&workspace.id)?
-        .is_none_or(|session| session.status == parcela::state::registry::SessionStatus::Stopped)
-    {
+        .filter(|s| s.status != SessionStatus::Stopped)
+    else {
         return Ok(None);
-    }
+    };
     let status = lifecycle::status(registry, workspace)?;
-    let name = render::name(&serde_json::to_value(workspace)?);
     // Anything but ready goes on to the start path, which takes back or replaces a crashed run.
     let state = status["state"].as_str().unwrap_or("unknown");
     if state != "ready" {
         return Ok(None);
     }
-    let shared: Vec<&str> = status["live"]["endpoints"]
-        .as_object()
-        .into_iter()
-        .flat_map(|endpoints| endpoints.values())
-        .flat_map(|endpoint| endpoint["shared"].as_array().into_iter().flatten())
-        .filter_map(serde_json::Value::as_str)
-        .collect();
-    let host = |url: &str| -> String {
-        let authority = url.split('/').nth(2).unwrap_or_default();
-        authority.split(':').next().unwrap_or_default().to_owned()
-    };
-    let available = |suffix: &str| shared.iter().any(|url| host(url).ends_with(suffix));
-    for (asked, flag, suffix) in [
-        (share.lan || share.lan_ip.is_some(), "--lan", ".local"),
-        (share.tailscale, "--tailscale", ".ts.net"),
-    ] {
-        ensure!(
-            !asked || available(suffix),
-            "{name} is already running without {flag}; run `parcela restart {flag}`"
-        );
-    }
-    for domain in &share.domains {
-        let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-        let route = Domain {
-            name: domain.clone(),
-            port: share.domain_port.unwrap_or(DOMAIN_PORT),
-            prefix: None,
-            paired: share.pair_domains,
-        };
-        let expected = format!("https://{}", route.host(&workspace.hostname));
-        let retrying = status["live"]["unavailable_domains"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|item| {
-                item["name"] == domain
-                    && item["prefix"].is_null()
-                    && item["paired"].as_bool().unwrap_or(false) == share.pair_domains
-            });
-        if !retrying && shared.contains(&expected.as_str()) {
-            let paired = status["live"]["endpoints"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .any(|(_, endpoint)| endpoint["shared_kinds"][&expected] == "paired_domain");
-            ensure!(
-                paired == share.pair_domains,
-                "{name} is already running with different domain access. Run `parcela restart` with your intended sharing options"
-            );
-        }
-        ensure!(
-            retrying || shared.contains(&expected.as_str()),
-            "{name} is already running without --domain {domain}; run `parcela restart --domain {domain}`"
-        );
-    }
+    let record = Record::read(&registry.runtime_path(workspace), &session)?;
+    record.share.check_reuse(share)?;
+    lifecycle::current_session(registry, &session)?;
     Ok(Some(serde_json::json!({
         "already_running": true,
         "workspace": status["workspace"],

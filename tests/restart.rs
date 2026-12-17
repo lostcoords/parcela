@@ -509,3 +509,86 @@ fn timed_preview_loses_its_domain_even_while_the_owner_is_frozen() {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+#[test]
+fn plain_restart_never_adds_or_downgrades_a_share() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let port = available().local_addr().unwrap().port().to_string();
+    let fixture = Fixture::new(
+        WEB,
+        &format!("sharing:\n  domains: [dev.test]\n  domain_port: {port}\n"),
+    );
+    fixture.success(&["up", "--detach", "--no-share"]);
+    let status = fixture.success(&["restart", "--detach"]);
+    assert!(
+        status["live"]["endpoints"]["web"]["shared"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    let url = "https://restart.private.test";
+    fixture.success(&["restart", "--detach", "--domain", "private.test"]);
+    fixture.success(&["config", "set", "sharing.pair_domains", "true"]);
+    let gated = fixture.success(&["restart", "--detach"]);
+    let web = &gated["live"]["endpoints"]["web"];
+    assert_eq!(web["shared"], serde_json::json!([url]));
+    assert_eq!(web["shared_kinds"][url], "paired_domain");
+    fixture.success(&["config", "unset", "sharing.pair_domains"]);
+    assert!(!fixture.run(&["restart", "--detach"]).status.success());
+    let current = fixture.success(&["status", "--current"]);
+    assert_eq!(current["live"]["owner_pid"], gated["live"]["owner_pid"]);
+    fixture.success(&["restart", "--detach", "--no-share"]);
+}
+
+#[test]
+fn reuse_checks_all_domains_and_the_actual_port_before_adopting() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let fixture = Fixture::new(WEB, "");
+    let port = available().local_addr().unwrap().port().to_string();
+    let mut args = [
+        "up",
+        "--detach",
+        "--domain",
+        "one.dev.test",
+        "--domain",
+        "two.dev.test",
+        "--domain-port",
+        &port,
+    ];
+    let ready = fixture.success(&args);
+    let owner = identity(&ready["live"]["owner_pid"]);
+    args.swap(3, 5);
+    assert_eq!(fixture.success(&args)["already_running"], true);
+    let other_port = available().local_addr().unwrap().port().to_string();
+    for orphan in [false, true] {
+        if orphan {
+            interrupt(&owner);
+        }
+        args[7] = &other_port;
+        assert!(!fixture.run(&args).status.success());
+        assert!(
+            !fixture
+                .run(&[
+                    "up",
+                    "--detach",
+                    "--domain",
+                    "one.dev.test",
+                    "--domain-port",
+                    &port
+                ])
+                .status
+                .success()
+        );
+        assert!(
+            !fixture
+                .run(&["up", "--detach", "--no-share"])
+                .status
+                .success()
+        );
+        args[7] = &port;
+    }
+    fixture.success(&args);
+}

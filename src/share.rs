@@ -32,7 +32,7 @@ impl Request {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.domain_port.is_none() || !self.domains.is_empty(),
-            "--domain-port requires --domain or `parcela config add sharing.domains`"
+            "--domain-port requires --domain or a saved domain enabled for this checkout"
         );
         if let Some(ip) = self.lan_ip {
             ensure!(
@@ -174,9 +174,14 @@ impl Share {
     /// access policy. Neither is a CLI flag, and account settings can change
     /// between starting a run and recovering it.
     pub(crate) fn check_restore(&self, sharing: &crate::state::host::Sharing) -> Result<()> {
+        self.check_policy(sharing, false)
+    }
+
+    fn check_policy(&self, sharing: &crate::state::host::Sharing, restarting: bool) -> Result<()> {
+        let paired = sharing.pair_domains.unwrap_or(false);
         ensure!(
             self.domains.iter().all(|domain| domain.prefix.is_none()
-                && domain.paired == sharing.pair_domains.unwrap_or(false)),
+                && (domain.paired == paired || (restarting && paired))),
             "domain naming or pairing changed since this run started. Run `parcela restart` with your intended sharing options"
         );
         Ok(())
@@ -187,6 +192,51 @@ impl Share {
             self.check_restore(&crate::state::host::Host::current()?.sharing)?;
         }
         Ok(())
+    }
+
+    /// Reuse the exact approved transports, including grants that are temporarily
+    /// unavailable. DNS suffixes and the list of currently live URLs cannot prove this.
+    pub fn check_reuse(&self, requested: &Request) -> Result<()> {
+        let names = requested.domain_names()?;
+        let port = requested.domain_port.unwrap_or(DOMAIN_PORT);
+        ensure!(
+            self.lan.is_some() == (requested.lan || requested.lan_ip.is_some())
+                && requested.lan_ip.is_none_or(|ip| self.lan == Some(ip))
+                && self.tailscale.is_some() == requested.tailscale
+                && self.domains.len() == names.len()
+                && self.domains.iter().all(|domain| domain.port == port
+                    && domain.prefix.is_none()
+                    && domain.paired == requested.pair_domains
+                    && names.contains(&domain.name)),
+            "the existing run has different sharing settings. Check `parcela status --current` and use `parcela restart --no-share` or restart with the desired sharing flags"
+        );
+        Ok(())
+    }
+
+    /// Pin active transports and addresses on a plain restart. New account
+    /// defaults must never publish a running private environment. A stricter
+    /// browser gate applies immediately to the new generation.
+    pub fn restart_request(&self, sharing: &crate::state::host::Sharing) -> Result<Request> {
+        let mut request = self.saved_request();
+        request.pair_domains = !request.domains.is_empty() && sharing.pair_domains == Some(true);
+        self.check_policy(sharing, true)?;
+        Ok(request)
+    }
+
+    pub(crate) fn saved_request(&self) -> Request {
+        let domain = self.domains.first();
+        Request {
+            lan: self.lan.is_some(),
+            lan_ip: self.lan,
+            tailscale: self.tailscale.is_some(),
+            domains: self
+                .domains
+                .iter()
+                .map(|domain| domain.name.clone())
+                .collect(),
+            domain_port: domain.map(|domain| domain.port),
+            pair_domains: domain.is_some_and(|domain| domain.paired),
+        }
     }
 
     /// Check the request can be met now and choose addresses and ports for `endpoints`.

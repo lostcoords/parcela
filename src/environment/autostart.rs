@@ -191,19 +191,9 @@ impl Pending {
 /// defaults. Re-detect the LAN address because interfaces can change at boot.
 fn restore(share: &Share, sharing: &Sharing) -> Result<Request> {
     share.check_restore(sharing)?;
-    let domain = share.domains.first();
-    Ok(Request {
-        lan: share.lan.is_some(),
-        lan_ip: share.lan.and(sharing.lan_ip),
-        tailscale: share.tailscale.is_some(),
-        domains: share
-            .domains
-            .iter()
-            .map(|domain| domain.name.clone())
-            .collect(),
-        domain_port: domain.map(|domain| domain.port),
-        pair_domains: domain.is_some_and(|domain| domain.paired),
-    })
+    let mut request = share.saved_request();
+    request.lan_ip = share.lan.and(sharing.lan_ip);
+    Ok(request)
 }
 
 /// The environments to start again: those whose last run was neither stopped with `down` nor is
