@@ -26,7 +26,7 @@ scripts/check-guest-route /path/to/archlinux-bootstrap-x86_64.tar.zst /path/to/p
 
 The probe denies empty tokens and origins. It also denies mismatched reviewers, owners, bearer secrets, origins, repository IDs, revisions, services, run IDs, generations and expiry. Two simultaneous WebSockets echo masked binary frames. Revocation must close the affected stream within a second while the other continues until its own deadline. A fresh controller rejects both an old token paired with the current grant and an old grant paired with the current token. It must close its stream within a second of being killed. A 60-second host deadline bounds the VM exercise.
 
-The check kills the route controller while the test harness remains alive to reap QEMU and remove temporary files. Killing the entire harness with `SIGKILL` bypasses the shell cleanup trap and can leave private staging directories under `$TMPDIR` or `/tmp`. The check does not exercise recovery from a host crash.
+Killing the route controller closes the stream. A [Linux guardian](guardian.md) also tears down the disposable guest processes and staging if the harness itself is killed.
 
 ## Check the text viewer in Chromium
 

@@ -69,7 +69,10 @@ def snapshot(staging, kernel):
     return Plan(
         json.dumps(identity, sort_keys=True).encode(),
         digest(kernel), digest(staging / "root.cpio"),
-        digest(scripts / "check-pr-vm") + digest(scripts / "live/arch-vm.sh"),
+        b"".join(digest(scripts / name) for name in (
+            "check-pr-vm", "live/review_guard.py", "live/pr-check.sh",
+            "live/arch-vm.sh", "live/pr-guest.sh",
+        )) + digest(Path(__file__)) + digest(Path(__file__).with_name("inspect_pr.py")),
         ("web", "no-nic", "no-disk", 1, 3072, 20),
     )
 

@@ -76,7 +76,7 @@ scripts/check-pr-vm /path/to/archlinux-bootstrap-x86_64.tar.zst \
   /path/to/lsof-VERSION-x86_64.pkg.tar.zst
 ```
 
-Use an unprivileged account on x86_64 Linux with KVM, a readable kernel (`KERNEL` overrides the default), QEMU, jj, Python 3.11 or later, Cargo, Caddy, GNU cpio, bsdtar, util-linux, GnuPG and the Arch keyring. The check uses the same signed bootstrap as `scripts/check-relay-vm`. It neither installs packages nor changes host trust. Prepare the Cargo dependencies first for an offline run.
+Use an unprivileged account on x86_64 Linux with KVM, a readable kernel (`KERNEL` overrides the default), QEMU, jj, Python 3.11 or later, Cargo, Caddy, GNU cpio, bsdtar, util-linux, GnuPG and the Arch keyring. See the [Linux guardian requirements and crash checks](guardian.md) for private staging and teardown. The check uses the same signed bootstrap as `scripts/check-relay-vm`. It neither installs packages nor changes host trust. Prepare the Cargo dependencies first for an offline run.
 
 1. The test rejects an outdated head SHA. It dirties the source directory, exports two specific files from the pinned commit with jj and records their digests. The test script chooses the fixture. The metadata comparison never grants execution.
 2. The trusted test driver simulates an explicit confirmation from a different reviewer. It binds the diff, guest image, kernel, launcher and resource policy to a 60-second single-use ticket. It reads the inputs again before redemption. Both a lost controller and a spent ticket require a new confirmation. This assumes private staging stays unchanged between verification and boot. Production needs verified reviewer access, a fresh GitHub response and an immutable launch image.
