@@ -10,8 +10,8 @@ The checks use trusted synthetic inputs. The dashboard can read PR metadata with
 
 | Question | Evidence | Remaining limit |
 | --- | --- | --- |
-| Can a single VM run several worktrees? | [Capacity measurements](capacity.md) compare four worktrees in one guest and two simultaneous guests. | Static app only. |
-| Can two reviewers reach the right VM on identical ports? | [Guest route](route.md) checks separate channels, scoped grants and active stream revocation. | Synthetic identities and fixed text. No browser or public listener. |
+| Can a single VM run several worktrees? | [Capacity measurements](capacity.md) compare a shared guest with separate guests and measure concurrent SQLite writes during JS and CSS rebuilds. | The database uses RAM storage. Test the intended stack before sizing a pool. |
+| Can two reviewers reach the right VM on identical ports? | [Guest route](route.md) checks separate channels, scoped grants and active stream revocation. | Synthetic identities and fixed text. The [offline Chromium check](route.md#check-the-text-viewer-in-chromium) uses simulated responses separately from the VM channel. |
 | Can an agent continue after the VM is gone? | [Cold handoff](handoff.md) restores the working tree, untracked files, test output and data in a fresh guest. | A cooperative controller owns the temporary disks. No hosted agent or durable reaper. |
 
 

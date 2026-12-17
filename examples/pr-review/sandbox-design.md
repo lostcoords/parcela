@@ -100,7 +100,7 @@ Two 4 GiB project VMs, one per account, plus a 4 GiB PR VM cost an estimated 13.
 
 Schedule across accounts with a shared budget and fair queue. Start with two concurrent builds total. Do not evict an active review or silently discard edits. Cap CPU, memory, swap, disk growth, logs, process count, run time and guest lifetime. Tower's user service reports CPU, memory and PID controllers. [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) I/O controls require separate delegation here. Guest processes also need guest-side limits.
 
-In the [small static-site experiment](capacity.md), four worktrees in one 3 GiB VM reached verified HTTPS in 4.32 seconds. Two trees in one guest used about half the host RSS of two guests. The next measurement should include Rails with PostgreSQL and jobs, a JavaScript dev server with HMR and a dependency rebuild. Record cold and warm time to HTTP readiness, peak host memory per VM, peak guest memory per service, swap, CPU pressure, disk growth and p95 HTTP latency. Repeat with two accounts competing. Queue before the host starts thrashing.
+In the [small static-site experiment](capacity.md), four worktrees in one 3 GiB VM reached verified HTTPS in 4.32 seconds. Two trees in one guest used about half the host RSS of two guests. A separate stress test writes to SQLite while rebuilding JS and CSS with esbuild. Measure Rails with PostgreSQL and jobs, a JavaScript dev server with HMR and a dependency rebuild before choosing a production budget. Record cold and warm time to HTTP readiness, peak host memory per VM, peak guest memory per service, swap, CPU pressure, disk growth and p95 HTTP latency. Repeat with two accounts competing. Queue before the host starts thrashing.
 
 ## Compatibility and failure cases
 
