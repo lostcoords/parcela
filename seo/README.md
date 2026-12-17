@@ -1,5 +1,7 @@
 # Parcela search and discovery
 
+See the [worktree keyword research and follow-up experiments](research/2026-12-17-worktrees.md) for the Bing history, evidence behind the homepage wording and unmeasured search terms.
+
 Start with developers running two branches on one Mac or Linux machine. The first English-language experiment is to show two checkouts serving different HTTPS URLs and writing to separate SQLite files. The [example app](../examples/docs-demo) makes both claims testable. A URL alone does not separate data, credentials or users.
 
 ## What to test
