@@ -264,6 +264,9 @@ pub enum Command {
         /// Also delete the runtime data directory; with --orphans, delete the listed directories
         #[arg(long)]
         data: bool,
+        /// Preview cleanup without running hooks, contacting Docker or changing state
+        #[arg(long, conflicts_with = "orphans")]
+        dry_run: bool,
         /// List data directories no registered environment owns
         #[arg(long, conflicts_with_all = ["workspace", "prune"])]
         orphans: bool,

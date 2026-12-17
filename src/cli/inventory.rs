@@ -102,6 +102,7 @@ pub fn remove(
     id: Option<uuid::Uuid>,
     prune: bool,
     data: bool,
+    dry_run: bool,
     out: Output,
 ) -> Result<i32> {
     let existing = Registry::open(state, false)?
@@ -123,20 +124,13 @@ pub fn remove(
     } else {
         (vec![target_workspace(&existing, path, id)?], Vec::new())
     };
+    if dry_run {
+        return preview_removal(&existing, targets, skipped, prune, data, out);
+    }
     let mut released = Vec::new();
     let mut prepared = Vec::new();
     for workspace in targets {
-        // The checkout's current file, or the one its last successful run recorded.
-        let manifest = if workspace.source.is_dir() {
-            Manifest::load(&workspace.source.join("parcela.yaml")).ok()
-        } else {
-            parcela::state::private::read_json(
-                &existing
-                    .runtime_path(&workspace)
-                    .join("last-successful.json"),
-            )
-            .ok()
-        };
+        let manifest = cleanup_manifest(&existing, &workspace);
         let cleaned = match manifest {
             Some(manifest) if !running(&existing, &workspace)? => {
                 parcela::environment::tasks::teardown(&existing, &manifest, &workspace)
@@ -262,6 +256,119 @@ pub fn remove(
         text
     })?;
     Ok(if failed { 1 } else { 0 })
+}
+
+// Both removal and its preview use the checkout's current file, or the last successful
+// run's saved manifest once the checkout has gone.
+fn cleanup_manifest(registry: &Registry, workspace: &Workspace) -> Option<Manifest> {
+    if workspace.source.is_dir() {
+        Manifest::load(&workspace.source.join("parcela.yaml")).ok()
+    } else {
+        parcela::state::private::read_json(
+            &registry
+                .runtime_path(workspace)
+                .join("last-successful.json"),
+        )
+        .ok()
+    }
+}
+
+fn preview_removal(
+    registry: &Registry,
+    targets: Vec<Workspace>,
+    mut skipped: Vec<serde_json::Value>,
+    prune: bool,
+    data: bool,
+    out: Output,
+) -> Result<i32> {
+    let mut planned = Vec::new();
+    for workspace in targets {
+        if running(registry, &workspace)? {
+            skipped.push(json!({"workspace": workspace, "reason": "still running; stop it with `parcela down` before removing it"}));
+            continue;
+        }
+        let runtime = registry.runtime_path(&workspace);
+        let manifest = cleanup_manifest(registry, &workspace);
+        let source_exists = workspace.source.is_dir();
+        let mut kept = json!({"source": workspace.source});
+        if !data {
+            kept["runtime_dir"] = json!(runtime);
+        }
+        planned.push(json!({
+            "workspace": workspace,
+            "source_exists": source_exists,
+            "release_hostnames": registry.hosts(&workspace.id)?.into_values().collect::<Vec<_>>(),
+            "kept": kept,
+            "delete_if_present": data.then_some(&runtime),
+            "manifest": manifest.as_ref().map(|_| if source_exists { "checkout" } else { "last_successful" }),
+            "teardown": manifest.as_ref().is_some_and(|m| m.hooks.teardown.is_some()),
+            "compose_down": manifest.as_ref().is_some_and(|m| m.compose().is_some()),
+        }));
+    }
+
+    let result = json!({"dry_run": true, "planned": planned, "skipped": skipped});
+    out.emit(&result, |style| {
+        let mut text = String::from("Dry run. No changes made.\n");
+        for row in &planned {
+            text.push_str(&format!(
+                "Would forget {}\n",
+                render::name(&row["workspace"])
+            ));
+            if let Some(hosts) = row["release_hostnames"]
+                .as_array()
+                .filter(|hosts| !hosts.is_empty())
+            {
+                let names = hosts.iter().map(cell).collect::<Vec<_>>().join(", ");
+                text.push_str(&format!("  Release {names}\n"));
+            }
+            text.push_str(&format!(
+                "  {} {}\n",
+                if row["source_exists"] == true {
+                    "Keep checkout"
+                } else {
+                    "Missing checkout"
+                },
+                cell(&row["kept"]["source"]),
+            ));
+            if row["manifest"].is_null() {
+                text.push_str("  No readable manifest. Would skip teardown and Compose cleanup.\n");
+            } else if row["manifest"] == "last_successful" {
+                text.push_str("  Using the last successful run's saved manifest.\n");
+            }
+            if row["teardown"] == true {
+                text.push_str(
+                    "  Would run hooks.teardown. This project command can delete external data.\n",
+                );
+            }
+            if row["compose_down"] == true {
+                text.push_str("  Would run docker compose down and keep volumes.\n");
+            }
+            if data {
+                text.push_str(&format!(
+                    "  Request deletion of {} if present after removal.\n",
+                    cell(&row["delete_if_present"])
+                ));
+            } else {
+                text.push_str(&format!(
+                    "  Keep runtime directory {}\n",
+                    cell(&row["kept"]["runtime_dir"])
+                ));
+            }
+        }
+        for row in &skipped {
+            text.push_str(&format!(
+                "{} Would skip {}: {}\n",
+                style.bad(),
+                render::name(&row["workspace"]),
+                cell(&row["reason"])
+            ));
+        }
+        if planned.is_empty() && skipped.is_empty() {
+            text.push_str("Nothing to remove.\n");
+        }
+        text
+    })?;
+    Ok(i32::from(!prune && !skipped.is_empty()))
 }
 
 /// List runtime directories no registered environment owns; delete them only with `delete`.

@@ -31,9 +31,12 @@ pub fn main() {
         );
         std::process::exit(1);
     }
-    // A sharing preview must not create even a first-run telemetry record.
-    let session = (!matches!(args.command, Some(args::Command::Sharing(_))))
-        .then(|| telemetry::begin(args.global.state_dir.clone()));
+    // Previews must not create even a first-run telemetry record.
+    let session = (!matches!(
+        args.command,
+        Some(args::Command::Sharing(_) | args::Command::Rm { dry_run: true, .. })
+    ))
+    .then(|| telemetry::begin(args.global.state_dir.clone()));
     let result = match args.command {
         Some(command) => commands::run(args::Cli::new(args.global, command), &matches),
         None => commands::bare(args.global),

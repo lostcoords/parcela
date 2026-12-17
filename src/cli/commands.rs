@@ -414,9 +414,12 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             data,
             ..
         } => super::inventory::orphans(&state, data, out),
-        Command::Rm { prune, data, .. } => {
-            super::inventory::remove(&state, &cli.path, id, prune, data, out)
-        }
+        Command::Rm {
+            prune,
+            data,
+            dry_run,
+            ..
+        } => super::inventory::remove(&state, &cli.path, id, prune, data, dry_run, out),
         Command::Task { name, args } => super::lifecycle::task(&state, &cli.path, &name, &args),
         Command::Context => super::lifecycle::context(&state, &cli.path, out),
     }

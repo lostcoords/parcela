@@ -330,6 +330,119 @@ fn dashboard_hostname_cannot_be_adopted_by_an_application() {
 }
 
 #[test]
+fn rm_dry_run_reports_releases_cleanup_and_kept_paths_without_executing_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let (review, id) = f.checkout("notes", "notes-review", Role::Preview, "review");
+    let runtime = f.runtime(&id, 1024);
+    let file = review.join("parcela.yaml");
+    let config = fs::read_to_string(&file).unwrap()
+        + "  db: {compose: {file: compose.yml, services: [db]}}\nhooks:\n  teardown: {command: ': > hook-fired'}\n";
+    fs::write(&file, &config).unwrap();
+    let docker = f.root.join("docker");
+    fs::write(&docker, "#!/bin/sh\n: > \"$0-fired\"\nexit 1\n").unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    let preview = |args: &[&str]| {
+        let mut cmd = command(&review, &f.state, args);
+        cmd.env("PATH", &f.root);
+        cmd
+    };
+    let registry = f.state.join("registry.sqlite3");
+    let original = fs::read(&registry).unwrap();
+    let result = json_of(&preview(&["rm", "--dry-run"]).output().unwrap());
+    assert_eq!(result["dry_run"], true);
+    let row = &result["planned"][0];
+    assert_eq!(row["workspace"]["id"], id);
+    assert_eq!(
+        row["release_hostnames"],
+        json!(["api-review-notes.localhost", "review-notes.localhost"])
+    );
+    assert_eq!(row["manifest"], "checkout");
+    assert_eq!(row["teardown"], true);
+    assert_eq!(row["compose_down"], true);
+    assert_eq!(
+        row["kept"],
+        json!({"source": review, "runtime_dir": runtime})
+    );
+    assert!(row["delete_if_present"].is_null());
+    let result = json_of(&preview(&["rm", "--dry-run", "--data"]).output().unwrap());
+    assert_eq!(result["planned"][0]["delete_if_present"], json!(runtime));
+    assert_eq!(result["planned"][0]["kept"], json!({"source": review}));
+    let text = common::on_terminal(preview(&["rm", "--dry-run", "--data"])).1;
+    for phrase in [
+        "Dry run",
+        "hooks.teardown",
+        "docker compose down",
+        runtime.to_str().unwrap(),
+        review.to_str().unwrap(),
+    ] {
+        assert!(text.contains(phrase), "{text}");
+    }
+    assert!(!text.contains("hook-fired"));
+    assert!(!f.root.join("docker-fired").exists());
+    assert!(!review.join("hook-fired").exists());
+    assert_eq!(fs::read_to_string(file).unwrap(), config);
+    assert_eq!(
+        fs::read(runtime.join("data/db.sqlite3")).unwrap(),
+        vec![1; 1024]
+    );
+    assert_eq!(fs::read(registry).unwrap(), original);
+}
+
+#[test]
+fn rm_dry_run_prunes_only_missing_stopped_entries_and_reports_running_refusals() {
+    let f = Fixture::new();
+    let (present, _) = f.checkout("notes", "notes", Role::Primary, "primary");
+    let (gone, id) = f.checkout("notes", "gone", Role::Preview, "gone");
+    let (live, live_id) = f.checkout("notes", "live", Role::Preview, "live");
+    let runtime = f.runtime(&id, 1024);
+    let manifest = Manifest::parse(
+        &(fs::read_to_string(gone.join("parcela.yaml")).unwrap()
+            + "hooks:\n  teardown: {command: ': > hook-fired'}\n"),
+    )
+    .unwrap();
+    parcela::state::private::write_json(&runtime.join("last-successful.json"), &manifest).unwrap();
+    f.running(&live_id, 47005);
+    fs::remove_dir_all(gone).unwrap();
+    fs::remove_dir_all(live).unwrap();
+    let result = json_of(&cli(
+        &present,
+        &f.state,
+        &["rm", "--prune", "--dry-run", "--data"],
+    ));
+    assert_eq!(result["planned"].as_array().unwrap().len(), 1);
+    let row = &result["planned"][0];
+    assert_eq!(row["source_exists"], false);
+    assert_eq!(row["manifest"], "last_successful");
+    assert_eq!(row["teardown"], true);
+    assert_eq!(row["workspace"]["id"], id);
+    assert_eq!(result["skipped"][0]["workspace"]["id"], live_id);
+    assert!(runtime.is_dir());
+    assert!(!runtime.join("hook-fired").exists());
+
+    let refused = Command::new(env!("CARGO_BIN_EXE_parcela"))
+        .arg("--state-dir")
+        .arg(&f.state)
+        .args(["rm", "--dry-run", "--workspace", &live_id])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["planned"], json!([]));
+    assert_eq!(report["skipped"][0]["workspace"]["id"], live_id);
+    assert!(
+        !cli(
+            &present,
+            &f.state,
+            &["rm", "--dry-run", "--orphans", "--data"]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(f.ids().len(), 3);
+}
+
+#[test]
 fn rm_data_deletes_the_runtime_directory_only_once_the_environment_is_forgotten() {
     let f = Fixture::new();
     let (review, review_id) = f.checkout("notes", "notes-review", Role::Preview, "review");
