@@ -120,7 +120,7 @@ pub(super) fn respond(
         return shared(request, path, dashboard, &rows());
     }
     if request.method == "POST" {
-        return act(request, path, state, &rows(), actions);
+        return act(request, path, query, state, &rows(), actions);
     }
     if request.method != "GET" && request.method != "HEAD" {
         return Response::text(405, "Method not allowed");
@@ -179,7 +179,7 @@ pub(super) fn respond(
                 .collect();
             Response::json(200, &json!({"environments": environments}))
         }
-        "logs" => logs(request, state, query, &rows()),
+        "logs" => logs(request, state, query, &rows(), actions),
         _ if request.dashboard() => Response::text(404, "Not found"),
         _ => file(&runtime, path),
     }
@@ -470,7 +470,22 @@ impl Listed {
     }
 }
 
-fn logs(request: &Request, state: &Path, query: &str, rows: &[Value]) -> Response {
+fn restartable(row: &Value, service: &str) -> bool {
+    row["source_exists"] == true
+        && row["processes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|process| process["name"] == service && process["restartable"] == true)
+}
+
+fn logs(
+    request: &Request,
+    state: &Path,
+    query: &str,
+    rows: &[Value],
+    actions: &Actions,
+) -> Response {
     let Some((id, row)) = parameter(query, "environment")
         .and_then(|wanted| find(rows, &wanted).map(|row| (wanted, row)))
     else {
@@ -479,7 +494,7 @@ fn logs(request: &Request, state: &Path, query: &str, rows: &[Value]) -> Respons
     if !request.manages(rows, row) {
         return Response::text(403, "Open the dashboard for another project's logs");
     }
-    let directory = crate::environment::logs::directory(&state.join("environments").join(id));
+    let directory = crate::environment::logs::directory(&state.join("environments").join(&id));
     let names = crate::environment::logs::names(&directory).unwrap_or_default();
     let process = parameter(query, "process")
         .filter(|name| names.contains(name))
@@ -493,9 +508,25 @@ fn logs(request: &Request, state: &Path, query: &str, rows: &[Value]) -> Respons
         .as_ref()
         .map(|name| crate::environment::logs::tail(&directory, name, count).unwrap_or_default())
         .unwrap_or_default();
+    let action = actions.lock().ok().and_then(|a| a.get(&id).cloned());
+    let restartable = process.as_ref().is_some_and(|name| restartable(row, name));
+    let busy = action.as_ref().is_some_and(|a| a.state == "running");
+    let notice = action
+        .filter(|a| {
+            process
+                .as_ref()
+                .is_some_and(|name| a.name == format!("restart {name}"))
+                && (busy
+                    || crate::proxy::opens::now_unix_ms().saturating_sub(a.at_unix_ms) < 10_000)
+        })
+        .map(|a| match a.state {
+            "running" => "Restarting…",
+            "done" => "Service restarted.",
+            _ => "Restart failed. Check the service logs.",
+        });
     Response::json(
         200,
-        &json!({"processes": names, "process": process, "lines": lines}),
+        &json!({"processes": names, "process": process, "lines": lines, "restartable":restartable,"busy":busy,"notice":notice}),
     )
 }
 
@@ -504,7 +535,14 @@ fn logs(request: &Request, state: &Path, query: &str, rows: &[Value]) -> Respons
 /// custom header makes a cross-site request preflight, which this server never approves), and
 /// from an app page only its own project's. Starting a checkout nobody started runs `up` in it,
 /// which registers it.
-fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Actions) -> Response {
+fn act(
+    request: &Request,
+    path: &str,
+    query: &str,
+    state: &Path,
+    rows: &[Value],
+    actions: &Actions,
+) -> Response {
     if !request.acting || !same_origin(request.origin, request.host) {
         return Response::text(403, "Cross-origin action refused");
     }
@@ -513,12 +551,6 @@ fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Ac
         .and_then(|rest| rest.rsplit_once('/'))
     else {
         return Response::text(404, "No such action");
-    };
-    let arguments: &[&str] = match name {
-        "start" => &["up", "--detach"],
-        "stop" => &["down"],
-        "restart" => &["restart", "--detach"],
-        _ => return Response::text(404, "No such action"),
     };
     let Some((key, row)) = crate::proxy::opens::decode(wanted).ok().and_then(|wanted| {
         let row = rows.iter().find(|row| handle(row) == Some(&wanted))?;
@@ -535,6 +567,24 @@ fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Ac
             "Checkout missing. Check whether it was moved or removed.",
         );
     }
+    // Never interpret a malformed service request as a full restart.
+    let service;
+    let arguments: &[&str] = match (name, query) {
+        ("start", "") => &["up", "--detach"],
+        ("stop", "") => &["down"],
+        ("restart", "") => &["restart", "--detach"],
+        ("restart-service", _) => {
+            let Some(target) = parameter(query, "service").filter(|_| !query.contains('&')) else {
+                return Response::text(400, "Choose one service");
+            };
+            if !restartable(row, &target) {
+                return Response::text(409, "This service cannot restart independently right now.");
+            }
+            service = target;
+            &["restart", "--", &service]
+        }
+        _ => return Response::text(404, "No such action"),
+    };
     let Some(parcela) = super::executable() else {
         return Response::text(500, "Parcela executable unavailable");
     };
@@ -563,7 +613,10 @@ fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Ac
         return Response::text(409, "Another action is still running");
     }
     let running = Action {
-        name: name.to_owned(),
+        name: match arguments {
+            ["restart", "--", service] => format!("restart {service}"),
+            _ => name.to_owned(),
+        },
         state: "running",
         message: None,
         at_unix_ms: crate::proxy::opens::now_unix_ms(),
@@ -575,6 +628,7 @@ fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Ac
         .spawn(move || {
             let result = command.output();
             let action = Action {
+                at_unix_ms: crate::proxy::opens::now_unix_ms(),
                 state: match &result {
                     Ok(output) if output.status.success() => "done",
                     _ => "failed",
@@ -834,6 +888,15 @@ mod tests {
             404
         );
         assert_eq!(post("environments/abc/delete", true, "abc", &actions), 404);
+        for (path, status) in [
+            ("environments/abc/restart-service", 400),
+            ("environments/abc/restart-service?service=api", 409),
+            ("environments/abc/restart-service?service=--help", 409),
+            ("environments/abc/restart?service=web", 404),
+            ("environments/xyz/restart-service?service=api", 403),
+        ] {
+            assert_eq!(post(path, true, "abc", &actions), status);
+        }
         assert_eq!(
             post(
                 "environments/new-shop.localhost/start",

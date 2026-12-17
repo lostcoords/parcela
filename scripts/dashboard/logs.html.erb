@@ -3,6 +3,8 @@
     <%= lc_icon_button_link_to "All environments", "/", icon: "arrow-left", size: :sm, shape: :square %>
     <%= lc_heading "Logs", level: 1, id: "title", class: "min-w-0 [overflow-wrap:anywhere]" %>
     <span id="state"></span>
+    <%= lc_button "Restart service", id: "restart", variant: :outline, size: :sm, icon: "arrow-path", hidden: true %>
+    <span role="status" id="notice" class="text-small text-muted-foreground"></span>
   </header>
   <div class="flex flex-wrap items-center gap-2">
     <div id="processes" class="flex min-w-0 flex-1 flex-wrap gap-1"></div>

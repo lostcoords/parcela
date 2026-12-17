@@ -91,6 +91,8 @@ const path = require('node:path');
     await logsPage.goto(new URL(await review.getByRole('link', { name: 'Logs', exact: true }).getAttribute('href'), origin).href);
     await logsPage.getByRole('button', { name: 'web', exact: true }).waitFor();
     assert.ok((await logsPage.locator('h1').textContent()).includes('review'));
+    await logsPage.getByRole('button', { name: 'Restart web', exact: true }).click();
+    await logsPage.getByText('Service restarted.', { exact: true }).waitFor({ timeout: 30000 });
     // Complete a poll out of order, then fail one poll for the new process.
     const selected = logsPage.locator('#processes [aria-pressed=true]');
     const other = logsPage.locator('#processes [aria-pressed=false]').first();
@@ -169,6 +171,11 @@ const path = require('node:path');
     await grantAccess();
     application.on('pageerror', error => errors.push(error.message));
     const panel = application.locator('#parcela-panel');
+    await panel.getByRole('tab', { name: 'Logs' }).click();
+    await panel.getByRole('button', { name: 'blocked', exact: true }).click();
+    await panel.getByRole('button', { name: 'Restart blocked', exact: true }).click();
+    await panel.getByText('Service restarted.', { exact: true }).waitFor({ timeout: 30000 });
+    await panel.getByRole('tab', { name: 'Environments' }).click();
     const filter = panel.getByRole('searchbox', { name: 'Find a worktree' });
     assert.ok((await panel.locator('.environment').first().innerText()).includes('review'));
     const service = panel.getByRole('link', { name: 'Open web in review' });
@@ -330,6 +337,6 @@ const path = require('node:path');
     await unpublished.getByText('The local origin tracking ref', { exact: false }).waitFor();
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

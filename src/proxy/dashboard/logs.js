@@ -16,6 +16,22 @@
   let lines = [];
   let pending = null;
 
+  const restart = $('restart');
+  const notice = $('notice');
+  restart.onclick = async () => {
+    const target = process;
+    restart.disabled = true;
+    notice.textContent = 'Requesting restart…';
+    try {
+      const url = `/_parcela/environments/${encodeURIComponent(environment)}/restart-service?service=${encodeURIComponent(target)}`;
+      const response = await request(url, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
+      if (!response.ok) throw new Error();
+      if (process === target) load();
+    } catch {
+      if (process === target) notice.textContent = 'Restart unavailable. Check the environment.';
+    }
+  };
+
   const severity = line => /\b(ERROR|FATAL|Exception|Traceback|panicked)\b/.test(line) ? 'text-destructive' : /\bWARN(ING)?\b/.test(line) ? 'text-warning' : '';
 
   // Programs color their own output with ANSI escapes. 256-color and truecolor are left out.
@@ -76,6 +92,8 @@
       node.addEventListener('click', () => {
         if (name === process) return;
         pending = null;
+        restart.hidden = true;
+        notice.textContent = '';
         process = name;
         processes(names);
         lines = [];
@@ -96,6 +114,7 @@
       const response = await request(`/_parcela/logs?${query}`, { cache: 'no-store', signal });
       if (pending !== signal) return;
       if (response.status === 401) {
+        restart.hidden = true;
         lines = [];
         return say('Run parcela ui and open its private link to sign in.', 'text-destructive');
       }
@@ -103,6 +122,10 @@
       const result = await response.json();
       if (pending !== signal) return;
       process = result.process;
+      restart.lastChild.textContent = `Restart ${process}`;
+      restart.hidden = !result.restartable;
+      restart.disabled = !!result.busy;
+      notice.textContent = result.notice || '';
       processes(result.processes);
       if (result.lines.length && result.lines.join('\n') === lines.join('\n')) return;
       lines = result.lines;
@@ -110,6 +133,7 @@
     } catch {
       if (pending !== signal) return;
       lines = [];
+      restart.hidden = true;
       say('Could not read logs. Retrying.', 'text-destructive');
     } finally {
       if (pending === signal) pending = null;

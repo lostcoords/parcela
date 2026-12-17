@@ -41,7 +41,10 @@ pub(super) fn restart_service(
 ) -> Result<i32> {
     let result = lifecycle::restart_service(registry, workspace, service);
     let (value, code) = match result {
-        Ok(value) => (value, 0),
+        Ok(value) => {
+            parcela::state::private::mark_activity(&registry.runtime_path(workspace));
+            (value, 0)
+        }
         Err(error) => (
             serde_json::json!({"environment_id":workspace.id,"service":service,"restarted":false,"diagnostic":format!("{error:#}")}),
             1,

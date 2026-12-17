@@ -845,6 +845,26 @@
     const wrap = iconButton('wrap', 'Wrap lines');
     wrap.setAttribute('aria-pressed', 'false');
     const chips = element('div', { className: 'chips' });
+    const notice = element('small', { role: 'status', hidden: true });
+    const feedback = message => {
+      notice.textContent = message || '';
+      notice.hidden = !message;
+    };
+    const restart = iconButton('restart', 'Restart service', async () => {
+      const environment = chosen;
+      const target = process;
+      restart.disabled = true;
+      feedback('Requesting restart…');
+      try {
+        await fetchJson(`/_parcela/environments/${encodeURIComponent(environment)}/restart-service?service=${encodeURIComponent(target)}`,
+          { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
+        if (chosen === environment && process === target) load();
+      } catch {
+        if (chosen === environment && process === target) feedback('Restart unavailable. Check the environment.');
+      }
+    });
+    const resetControl = () => { restart.hidden = true; feedback(''); };
+    resetControl();
     const output = element('pre', { tabIndex: 0 });
     if (matchMedia('(max-width: 640px)').matches) {
       output.classList.add('wrap');
@@ -853,7 +873,7 @@
     const view = {
       element: element('div', { className: 'view', hidden: true },
         element('div', { className: 'toolbar' }, picker), chips,
-        element('div', { className: 'toolbar' }, filter, wrap), output),
+        element('div', { className: 'toolbar' }, filter, restart, wrap), notice, output),
     };
     let chosen = null;
     let process = null;
@@ -863,6 +883,7 @@
     let active = null;
 
     const choose = key => {
+      resetControl();
       chosen = key;
       process = null;
       pending = null;
@@ -878,6 +899,7 @@
       chips.replaceChildren(...names.map(name => {
         const chip = element('button', { textContent: name, onclick: () => {
           if (name === process) return;
+          resetControl();
           process = name;
           processes(names);
           pending = null;
@@ -907,12 +929,18 @@
         const result = await fetchJson(`/_parcela/logs?${query}`, { signal });
         if (pending !== signal) return;
         process = result.process;
+        restart.hidden = !result.restartable;
+        restart.disabled = !!result.busy;
+        restart.title = `Restart ${process}`;
+        restart.setAttribute('aria-label', restart.title);
+        feedback(result.notice);
         processes(result.processes);
         if (result.lines.length && result.lines.join('\n') === lines.join('\n')) return;
         lines = result.lines;
         draw();
       } catch (error) {
         if (pending !== signal) return;
+        resetControl();
         lines = [];
         output.replaceChildren(error.message === 'signed out' ? accessPrompt()
           : element('div', { className: 'e', textContent: 'Could not read logs. Retrying.' }));
@@ -959,6 +987,7 @@
       timer = setInterval(load, 2000);
     };
     view.hidden = () => {
+      resetControl();
       active = null;
       pending = null;
       clearInterval(timer);
