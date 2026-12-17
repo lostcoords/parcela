@@ -1441,3 +1441,71 @@ fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else
     let status = parcela(&["--json", "status"]);
     assert!(String::from_utf8_lossy(&status.stdout).contains("stopped"));
 }
+
+#[test]
+fn doctor_explains_port_precedence_and_leaves_the_other_proxy_alone() {
+    if caddy().is_none() {
+        return;
+    }
+    let first = Proxy::new();
+    let second = Proxy::new();
+    let port = free_port().to_string();
+    let up = cli(&first.state, &["proxy", "start", "--port", &port]);
+    assert!(up.status.success(), "{}", stderr(&up));
+    let config = second._t.path().join("host.yaml");
+    let inspect = |state: &Path, env: &str| {
+        let report = json_of(
+            &Command::new(env!("CARGO_BIN_EXE_parcela"))
+                .arg("--state-dir")
+                .arg(state)
+                .env("PARCELA_CONFIG", &config)
+                .env("PARCELA_HTTPS_PORT", env)
+                .args(["--json", "doctor"])
+                .output()
+                .unwrap(),
+        );
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "proxy")
+            .unwrap()
+            .clone()
+    };
+    let running = inspect(&first.state, "invalid");
+    assert_eq!(running["ok"], true, "{running}");
+    assert!(
+        running["detail"]
+            .as_str()
+            .unwrap()
+            .contains("proxy/frontdoor.json")
+    );
+    let conflict = inspect(&second.state, &port);
+    assert_eq!(conflict["ok"], false);
+    assert!(
+        conflict["detail"]
+            .as_str()
+            .unwrap()
+            .contains("PARCELA_HTTPS_PORT")
+    );
+    assert!(!config.exists() && !second.state.exists());
+    let suggestion = conflict["fix"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("parcela config set proxy.port ")
+        .unwrap();
+    assert_ne!(suggestion, port);
+    fs::write(&config, format!("proxy:\n  port: {suggestion}\n")).unwrap();
+    let configured = inspect(&second.state, "invalid");
+    assert_eq!(configured["ok"], true, "{configured}");
+    assert!(
+        configured["detail"]
+            .as_str()
+            .unwrap()
+            .contains(&format!(":{suggestion} (proxy.port)"))
+    );
+    assert_eq!(
+        json_of(&cli(&first.state, &["--json", "proxy", "status"]))["running"],
+        true
+    );
+}

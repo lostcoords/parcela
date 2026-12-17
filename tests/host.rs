@@ -292,7 +292,26 @@ fn a_busy_configured_proxy_port_points_to_the_setting_that_wins() {
         .find(|check| check["name"] == "proxy")
         .unwrap();
     assert_eq!(proxy["ok"], false);
-    assert_eq!(proxy["fix"], "parcela config set proxy.port N");
+    assert!(
+        proxy["detail"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{port} (proxy.port)"))
+    );
+    let candidate: u16 = proxy["fix"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("parcela config set proxy.port ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(port, candidate);
+    assert!(std::net::TcpListener::bind(("127.0.0.1", candidate)).is_ok());
+    assert!(!temp.path().join("state").exists());
+    assert_eq!(
+        fs::read_to_string(config).unwrap(),
+        format!("proxy:\n  port: {port}\n")
+    );
 }
 
 #[test]

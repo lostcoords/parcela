@@ -17,6 +17,7 @@ fn doctor(path: &Path, state: &Path, port: u16) -> (Option<i32>, Value) {
         .arg(path)
         .arg("--state-dir")
         .arg(state)
+        .env("PARCELA_CONFIG", path.join("account.yaml"))
         .env("PARCELA_HTTPS_PORT", port.to_string())
         .args(["doctor", "--caddy", "/nonexistent/caddy"])
         .output()
@@ -66,7 +67,7 @@ fn doctor_reports_a_stable_checklist_with_fixes_and_changes_nothing() {
     );
     assert_eq!(
         check(&report, "proxy"),
-        &json!({"name": "proxy", "ok": true, "detail": format!("not running; `parcela up` starts it on HTTPS on :{port}"), "fix": null})
+        &json!({"name": "proxy", "ok": true, "detail": format!("not running; `parcela up` starts it on HTTPS on :{port} (PARCELA_HTTPS_PORT)"), "fix": null})
     );
     assert!(!state.exists());
 

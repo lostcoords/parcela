@@ -25,28 +25,51 @@ fn path(state: &Path) -> PathBuf {
 impl FrontDoor {
     /// The host's `proxy.port`, else the saved port, else the default.
     pub fn load(state: &Path) -> Result<Self> {
+        Ok(Self::resolve(state)?.0)
+    }
+
+    /// Return the setting responsible for the port along with the effective profile.
+    /// The saved relay flag is independent of a port override.
+    pub fn resolve(state: &Path) -> Result<(Self, &'static str)> {
         let file = path(state);
-        let saved = if std::fs::symlink_metadata(&file).is_err() {
-            Self::default_port()?
-        } else {
-            private::read_json(&file)
-                .with_context(|| format!("unreadable proxy port file {}", file.display()))?
+        let saved: Option<Self> = match std::fs::symlink_metadata(&file) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(
+                private::read_json(&file)
+                    .with_context(|| format!("unreadable proxy port file {}", file.display()))?,
+            ),
         };
-        Ok(match crate::state::host::Host::current()?.proxy.port {
-            Some(https) => Self { https, ..saved },
-            None => saved,
-        })
+        if let Some(https) = crate::state::host::Host::current()?.proxy.port {
+            return Ok((
+                Self {
+                    https,
+                    relay: saved.is_some_and(|door| door.relay),
+                },
+                "proxy.port",
+            ));
+        }
+        if let Some(saved) = saved {
+            anyhow::ensure!(saved.https != 0, "invalid port 0 in {}", file.display());
+            return Ok((saved, "proxy/frontdoor.json"));
+        }
+        Self::initial()
     }
 
     /// `PARCELA_HTTPS_PORT`, else 1443.
     pub fn default_port() -> Result<Self> {
-        let https = match std::env::var(PORT_ENV) {
-            Ok(value) => value
-                .parse()
-                .with_context(|| format!("{PORT_ENV} must be a port number, got {value:?}"))?,
-            Err(_) => DEFAULT_HTTPS_PORT,
-        };
-        Ok(Self::on(https))
+        Ok(Self::initial()?.0)
+    }
+
+    fn initial() -> Result<(Self, &'static str)> {
+        match std::env::var(PORT_ENV) {
+            Ok(value) => {
+                let https = value
+                    .parse::<std::num::NonZeroU16>()
+                    .with_context(|| format!("{PORT_ENV} must be a port number, got {value:?}"))?;
+                Ok((Self::on(https.get()), PORT_ENV))
+            }
+            Err(_) => Ok((Self::on(DEFAULT_HTTPS_PORT), "default")),
+        }
     }
 
     /// The proxy on `https`, without the 443 relay.

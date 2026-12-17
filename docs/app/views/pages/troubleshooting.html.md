@@ -18,7 +18,7 @@ Your system does not trust Parcela's local certificate authority yet. Run `parce
 parcela: port 1443 is already in use by Python (pid 57668); choose another with `parcela config set proxy.port N`
 ```
 
-Parcela leaves the listener alone. If someone else uses this computer, follow [Shared machines](/docs/shared-machines). Otherwise, choose a free port with `parcela config set proxy.port 4443` and run `parcela doctor` again.
+Run `parcela doctor` to see which setting selected the port. If another process owns it, the suggested `parcela config set proxy.port` command uses a port that was free during the check. Doctor leaves the listener and your settings alone. Apply the command in the account that needs a new port, then run `parcela doctor` again. See [Shared machines](/docs/shared-machines) for two accounts and a shared domain.
 
 ## `up` times out
 

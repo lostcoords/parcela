@@ -147,16 +147,13 @@ fn writable(path: &Path) -> bool {
 }
 
 fn proxy(state: &Path) -> Check {
-    let front_door = match FrontDoor::load(state) {
+    let (front_door, source) = match FrontDoor::resolve(state) {
         Ok(front_door) => front_door,
         Err(error) => {
             return Check::fail(
                 "proxy",
                 format!("{error:#}"),
-                format!(
-                    "fix or remove {}, then run `parcela proxy start`",
-                    state.join("proxy/frontdoor.json").display()
-                ),
+                "check proxy.port, proxy/frontdoor.json and PARCELA_HTTPS_PORT",
             );
         }
     };
@@ -171,32 +168,61 @@ fn proxy(state: &Path) -> Check {
         );
     }
     match parcela::proxy::status(state) {
-        Ok(Status::Running(router)) => Check::pass(
-            "proxy",
-            match parcela::proxy::protocol_warning(&router) {
-                Some(warning) => format!("running, {}; {warning}", router.front_door.describe()),
-                None => format!("running, {}", router.front_door.describe()),
-            },
-        ),
-        Ok(Status::Stopped) => match Some(front_door.https)
-            .filter(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_err())
-        {
-            None => Check::pass(
-                "proxy",
-                format!(
-                    "not running; `parcela up` starts it on {}",
-                    front_door.describe()
+        Ok(Status::Running(router)) => {
+            if router.front_door != front_door {
+                return Check::fail(
+                    "proxy",
+                    format!(
+                        "running with {}, but {source} selects {}",
+                        router.front_door.describe(),
+                        front_door.describe()
+                    ),
+                    format!("parcela config set proxy.port {}", front_door.https),
+                );
+            }
+            let mut detail = format!("running, {} ({source})", front_door.describe());
+            if let Some(warning) = parcela::proxy::protocol_warning(&router) {
+                detail.push_str(&format!("; {warning}"));
+            }
+            Check::pass("proxy", detail)
+        }
+        Ok(Status::Stopped) => {
+            let port = front_door.https;
+            match std::net::TcpListener::bind(("127.0.0.1", port)) {
+                Ok(_) => Check::pass(
+                    "proxy",
+                    format!(
+                        "not running; `parcela up` starts it on {} ({source})",
+                        front_door.describe()
+                    ),
                 ),
-            ),
-            Some(port) => Check::fail(
-                "proxy",
-                format!(
-                    "not running, and port {port} is in use by {}",
-                    parcela::process::port_holder(port)
-                ),
-                "parcela config set proxy.port N",
-            ),
-        },
+                Err(error) => {
+                    let detail = if error.kind() == std::io::ErrorKind::AddrInUse {
+                        format!(
+                            "port {port} ({source}) is in use by {}",
+                            parcela::process::port_holder(port)
+                        )
+                    } else {
+                        format!("cannot bind port {port} ({source}): {error}")
+                    };
+                    let fix = if front_door.relay {
+                        "check the port 443 relay before changing proxy.port".into()
+                    } else {
+                        // Suggest a stable unprivileged port outside the default backend range.
+                        // The proxy checks again when it starts. Doctor reserves nothing.
+                        (1443..20000)
+                            .step_by(1000)
+                            .find(|&candidate| {
+                                candidate != port
+                                    && std::net::TcpListener::bind(("127.0.0.1", candidate)).is_ok()
+                            })
+                            .map(|candidate| format!("parcela config set proxy.port {candidate}"))
+                            .unwrap_or_else(|| "parcela config set proxy.port N".into())
+                    };
+                    Check::fail("proxy", detail, fix)
+                }
+            }
+        }
         Ok(Status::Unhealthy(error)) => Check::fail(
             "proxy",
             format!("running but not answering: {error:#}"),
