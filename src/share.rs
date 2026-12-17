@@ -185,6 +185,27 @@ pub const VARIABLES: [&str; 4] = [
 ];
 
 impl Share {
+    /// Replaying a domain must preserve its account namespace and browser
+    /// access policy. Neither is a CLI flag, and account settings can change
+    /// between starting a run and recovering it.
+    pub(crate) fn check_restore(&self, sharing: &crate::state::host::Sharing) -> Result<()> {
+        ensure!(
+            self.domains
+                .iter()
+                .all(|domain| domain.prefix == sharing.domain_prefix
+                    && domain.paired == sharing.pair_domains.unwrap_or(false)),
+            "domain prefix or pairing changed since this run started. Run `parcela restart` with your intended sharing options"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn check_recovery(&self) -> Result<()> {
+        if !self.domains.is_empty() {
+            self.check_restore(&crate::state::host::Host::current()?.sharing)?;
+        }
+        Ok(())
+    }
+
     /// Check the request can be met now and choose addresses and ports for `endpoints`.
     pub fn plan(
         state: &Path,

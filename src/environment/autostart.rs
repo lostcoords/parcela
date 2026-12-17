@@ -3,7 +3,9 @@
 //! systemd user unit on Linux. It never needs root and starts nothing that `down` stopped.
 use crate::{
     environment::lifecycle,
-    state::registry::{Registry, SessionStatus},
+    share::{Request, Share},
+    state::host::{Host, Sharing},
+    state::registry::{Registry, Session, SessionStatus, Workspace},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -163,34 +165,46 @@ fn run(command: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// An environment to start again, with the sharing flags its last run had.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Pin the run found at login. A newer generation is never a restore target.
 pub struct Pending {
-    pub id: String,
-    pub flags: Vec<String>,
+    pub workspace: Workspace,
+    session: Session,
 }
 
-/// The sharing flags that bring a run back as it was. The LAN address is found again, since it
-/// may have changed across the reboot.
-fn flags(share: &crate::share::Share) -> Vec<String> {
-    let mut flags = Vec::new();
-    if share.lan.is_some() {
-        flags.push("--lan".into());
+impl Pending {
+    pub fn request(&self, registry: &Registry) -> Result<Request> {
+        let session = lifecycle::current_session(registry, &self.session)?;
+        ensure!(
+            matches!(
+                session.status,
+                SessionStatus::Ready | SessionStatus::Starting
+            ),
+            "environment was stopped after login"
+        );
+        let record =
+            super::record::Record::read(&registry.runtime_path(&self.workspace), &session)?;
+        restore(&record.share, &Host::current()?.sharing)
     }
-    if share.tailscale.is_some() {
-        flags.push("--tailscale".into());
-    }
-    for domain in &share.domains {
-        flags.extend(["--domain".into(), domain.name.clone()]);
-    }
-    if let Some(domain) = share.domains.first() {
-        flags.extend(["--domain-port".into(), domain.port.to_string()]);
-    }
-    // A run that shared nothing stays unshared, even if the host has sharing defaults now.
-    if flags.is_empty() {
-        flags.push("--no-share".into());
-    }
-    flags
+}
+
+/// Restore exactly the recorded transports, without adding new account
+/// defaults. Re-detect the LAN address because interfaces can change at boot.
+fn restore(share: &Share, sharing: &Sharing) -> Result<Request> {
+    share.check_restore(sharing)?;
+    let domain = share.domains.first();
+    Ok(Request {
+        lan: share.lan.is_some(),
+        lan_ip: share.lan.and(sharing.lan_ip),
+        tailscale: share.tailscale.is_some(),
+        domains: share
+            .domains
+            .iter()
+            .map(|domain| domain.name.clone())
+            .collect(),
+        domain_port: domain.map(|domain| domain.port),
+        domain_prefix: domain.and_then(|domain| domain.prefix.clone()),
+        pair_domains: domain.is_some_and(|domain| domain.paired),
+    })
 }
 
 /// The environments to start again: those whose last run was neither stopped with `down` nor is
@@ -228,10 +242,9 @@ pub fn pending(registry: &Registry) -> Result<Vec<Pending>> {
         if record.expires_at_unix_ms.is_some() {
             continue;
         }
-        let share = record.share;
         pending.push(Pending {
-            id: workspace.id.clone(),
-            flags: flags(&share),
+            workspace: workspace.clone(),
+            session,
         });
     }
     Ok(pending)
@@ -271,8 +284,14 @@ mod tests {
 
     #[test]
     fn a_run_comes_back_with_the_sharing_it_had() {
-        use crate::share::{Domain, Share};
-        assert_eq!(flags(&Share::default()), ["--no-share"]);
+        use crate::share::Domain;
+        let defaults = Sharing {
+            domains: vec!["new.example.com".into()],
+            lan: Some(true),
+            tailscale: Some(true),
+            ..Default::default()
+        };
+        assert!(!restore(&Share::default(), &defaults).unwrap().any());
         let share = Share {
             lan: Some("192.168.1.20".parse().unwrap()),
             domains: vec![
@@ -291,18 +310,37 @@ mod tests {
             ],
             ..Share::default()
         };
-        assert_eq!(
-            flags(&share),
-            [
-                "--lan",
-                "--domain",
-                "tower.example.com",
-                "--domain",
-                "dev.example.org",
-                "--domain-port",
-                "1480"
-            ]
-        );
+        let request = restore(&share, &defaults).unwrap();
+        assert!(request.lan);
+        assert!(!request.tailscale);
+        assert_eq!(request.domains, ["tower.example.com", "dev.example.org"]);
+        assert_eq!(request.domain_port, Some(1480));
+    }
+
+    #[test]
+    fn autostart_refuses_changes_to_account_namespace_or_pairing() {
+        let mut share = Share {
+            domains: vec![crate::share::Domain {
+                prefix: Some("alice".into()),
+                paired: true,
+                name: "tower.example.com".into(),
+                port: 1480,
+            }],
+            ..Default::default()
+        };
+        let mut defaults = Sharing::default();
+        assert!(restore(&share, &defaults).is_err());
+        defaults.domain_prefix = Some("alice".into());
+        assert!(restore(&share, &defaults).is_err());
+        defaults.pair_domains = Some(true);
+        let request = restore(&share, &defaults).unwrap();
+        assert!(request.pair_domains);
+        assert_eq!(request.domain_prefix.as_deref(), Some("alice"));
+        defaults.domain_prefix = Some("bob".into());
+        assert!(restore(&share, &defaults).is_err());
+        defaults.domain_prefix = Some("alice".into());
+        share.domains[0].paired = false;
+        assert!(restore(&share, &defaults).is_err());
     }
 
     #[test]

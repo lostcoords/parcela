@@ -543,7 +543,12 @@ pub fn orphaned(registry: &Registry, workspace: &Workspace) -> Result<Option<Ses
     else {
         return Ok(None);
     };
-    Ok((!record.owner.alive() && !record.quiescent()).then_some(session))
+    if record.owner.alive() || record.quiescent() {
+        return Ok(None);
+    }
+    // Refuse before starting the proxy. The owner repeats this under lock.
+    record.share.check_recovery()?;
+    Ok(Some(session))
 }
 
 pub fn recover_detached(registry: &Registry, workspace: &Workspace) -> Result<Value> {

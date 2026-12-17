@@ -1,10 +1,14 @@
 //! `parcela autostart`: start environments left running again at login.
 use super::args::AutostartCommand;
 use super::output::Output;
-use anyhow::{Context, Result};
-use parcela::{environment::autostart, state::registry::Registry};
+use anyhow::{Result, ensure};
+use parcela::{
+    environment::{autostart, lifecycle},
+    project::config::Manifest,
+    state::registry::Registry,
+};
 use serde_json::json;
-use std::{path::Path, process::Stdio};
+use std::path::Path;
 
 pub(super) fn run(state: &Path, command: AutostartCommand, out: Output) -> Result<i32> {
     match command {
@@ -46,28 +50,41 @@ fn report(state: &Path, out: Output) -> Result<i32> {
     Ok(0)
 }
 
-/// Start each environment whose run was interrupted, as `parcela up --detach` in its checkout,
-/// with the sharing flags its last run had.
+fn restore(registry: &Registry, pending: &autostart::Pending) -> Result<()> {
+    let workspace = &pending.workspace;
+    let request = pending.request(registry)?;
+    let mut manifest = Manifest::load(&workspace.source.join("parcela.yaml"))?;
+    ensure!(
+        registry.current(&workspace.source, &manifest)?.id == workspace.id,
+        "workspace changed since login"
+    );
+    if lifecycle::orphaned(registry, workspace)?.is_some() {
+        if !manifest.services.is_empty() {
+            parcela::proxy::ensure_running(registry.state_path(), &workspace.hostname)?;
+        }
+        lifecycle::recover_detached(registry, workspace)?;
+    } else {
+        parcela::project::compose::resolve(&mut manifest, &workspace.source)?;
+        super::start::start_pinned(registry, workspace, &manifest, &request, None)?;
+    }
+    Ok(())
+}
+
+/// Use the pinned detached startup path. Passing the old flags to a new
+/// `up` process would merge in defaults again after checking the policy.
 fn start(state: &Path, out: Output) -> Result<i32> {
-    let pending = match Registry::open(state, false)? {
-        Some(registry) => autostart::pending(&registry)?,
-        None => Vec::new(),
-    };
-    let parcela = std::env::current_exe().context("locate parcela")?;
     let mut results = Vec::new();
     let mut failed = false;
-    for autostart::Pending { id, flags } in pending {
-        let status = std::process::Command::new(&parcela)
-            .arg("--state-dir")
-            .arg(state)
-            .args(["--workspace", &id, "up", "--detach"])
-            .args(&flags)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .status()
-            .context("run parcela up")?;
-        failed |= !status.success();
-        results.push(json!({"workspace": id, "started": status.success()}));
+    if let Some(registry) = Registry::open(state, false)? {
+        for pending in autostart::pending(&registry)? {
+            let id = &pending.workspace.id;
+            let result = restore(&registry, &pending);
+            if let Err(error) = &result {
+                eprintln!("parcela: skipping {id}: {error:#}");
+                failed = true;
+            }
+            results.push(json!({"workspace": id, "started": result.is_ok()}));
+        }
     }
     let value = json!({ "environments": results });
     out.emit(&value, |style| {

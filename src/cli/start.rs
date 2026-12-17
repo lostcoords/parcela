@@ -299,6 +299,18 @@ pub(super) fn start_created(
     if !no_share {
         parcela::state::host::Host::current()?.share(&mut share, &manifest);
     }
+    start_pinned(registry, workspace, &manifest, &share, expires_at_unix_ms)
+}
+
+/// Reuse the same detached startup path for a new checkout and login
+/// restoration. A restored request already includes its exact sharing policy.
+pub(super) fn start_pinned(
+    registry: &Registry,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    share: &Share,
+    expires_at_unix_ms: Option<u64>,
+) -> Result<serde_json::Value> {
     share.validate()?;
     let plan = Plan {
         launch: Launch::Up,
@@ -307,11 +319,11 @@ pub(super) fn start_created(
         force_setup: false,
         backend_port: None,
         timeout: manifest.readiness_timeout_seconds,
-        share: &share,
+        share,
         tools: variables::checkout_tools(&workspace.source)?,
     };
-    launch::preflight(registry, &manifest, workspace, &plan, false)?;
-    detached(registry, workspace, &manifest, plan, false)
+    launch::preflight(registry, manifest, workspace, &plan, false)?;
+    detached(registry, workspace, manifest, plan, false)
 }
 
 fn detached(

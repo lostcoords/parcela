@@ -129,20 +129,10 @@ services:
     let manager = dir.join("manager");
     fs::write(&manager, "echo '{\"TOOL\":\"from-start\"}'").unwrap();
     let first = fixture.success(&["up", "--detach"]);
-    let identity = |pid: &Value| {
-        Identity::read(pid.as_u64().unwrap() as u32)
-            .unwrap()
-            .unwrap()
-    };
     let owner = identity(&first["live"]["owner_pid"]);
     let worker = identity(&fixture.success(&["status", "--current"])["processes"][0]["pid"]);
     fs::remove_file(&manager).unwrap();
-    signal_verified(&owner, libc::SIGKILL, false).unwrap();
-    let until = Instant::now() + Duration::from_secs(4);
-    while owner.alive() {
-        assert!(Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    interrupt(&owner);
     let down = fixture.run(&["down"]);
     if !down.status.success() {
         let _ = signal_verified(&worker, libc::SIGKILL, false);
@@ -153,6 +143,87 @@ services:
         fs::read_to_string(dir.join("stopped")).unwrap(),
         "from-start\n"
     );
+}
+
+fn identity(pid: &Value) -> Identity {
+    Identity::read(pid.as_u64().unwrap() as u32)
+        .unwrap()
+        .unwrap()
+}
+
+fn interrupt(process: &Identity) {
+    signal_verified(process, libc::SIGKILL, false).unwrap();
+    let until = Instant::now() + Duration::from_secs(4);
+    while process.alive() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn orphan_domain(paired: bool) -> (Fixture, Identity) {
+    let listener = available();
+    let fixture = Fixture::new(
+        WEB,
+        &format!("sharing:\n  domain_prefix: alice\n  pair_domains: {paired}\n"),
+    );
+    let port = listener.local_addr().unwrap().port().to_string();
+    drop(listener);
+    let started = fixture.success(&[
+        "up",
+        "--detach",
+        "--domain",
+        "dev.test",
+        "--domain-port",
+        &port,
+    ]);
+    let status = fixture.success(&["status", "--current"]);
+    let owner = identity(&started["live"]["owner_pid"]);
+    let web = identity(&process(&status, "web")["pid"]);
+    interrupt(&owner);
+    (fixture, web)
+}
+
+#[test]
+fn domain_autostart_restores_only_the_original_share_after_a_crash() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let (fixture, web) = orphan_domain(true);
+    interrupt(&web);
+    fixture.success(&["config", "unset", "sharing.domain_prefix"]);
+    let skipped = fixture.run(&["autostart", "run"]);
+    assert!(!skipped.status.success());
+    assert!(String::from_utf8_lossy(&skipped.stderr).contains("domain prefix or pairing changed"));
+    fixture.success(&["config", "set", "sharing.domain_prefix", "alice"]);
+    fixture.success(&["config", "add", "sharing.domains", "new.test"]);
+    let result = fixture.success(&["autostart", "run"]);
+    assert_eq!(result["environments"][0]["started"], true);
+    let status = fixture.success(&["status", "--current"]);
+    let web = &status["live"]["endpoints"]["web"];
+    let url = "https://alice--restart.dev.test";
+    assert_eq!(web["shared"], serde_json::json!([url]));
+    assert_eq!(web["shared_kinds"][url], "paired_domain");
+}
+
+#[test]
+fn domain_recovery_refuses_policy_drift_but_can_still_stop() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let (fixture, _) = orphan_domain(false);
+    fixture.success(&["config", "set", "sharing.pair_domains", "true"]);
+    for args in [["up", "--detach"], ["autostart", "run"]] {
+        let attempt = fixture.run(&args);
+        let error = String::from_utf8_lossy(&attempt.stderr);
+        assert!(!attempt.status.success(), "{args:?}");
+        assert!(
+            error.contains("domain prefix or pairing changed"),
+            "{error}"
+        );
+    }
+    let recover = fixture.run(&["recover", "--detach"]);
+    assert!(!recover.status.success());
+    fixture.success(&["down"]);
 }
 
 #[test]

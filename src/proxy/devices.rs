@@ -271,7 +271,12 @@ pub fn answer(state: &Path, ask: &Ask) -> Result<Answer> {
         }
         decision => decision,
     };
-    let machine = machine();
+    // Only LAN visitors need the computer's name to trust its certificate.
+    let machine = if ask.domain_scope.is_some() {
+        "the host computer".to_owned()
+    } else {
+        machine()
+    };
     let (cookie, max_age) = if ask.domain_scope.is_some() {
         (DOMAIN_COOKIE, DOMAIN_MAX_AGE)
     } else {
@@ -571,6 +576,18 @@ mod tests {
         assert_eq!(cookie_token("a=1; parcela_device=abc; b=2"), Some("abc"));
         assert_eq!(cookie_token("parcela_device="), None);
         assert_eq!(cookie_token("xparcela_device=abc"), None);
+    }
+
+    #[test]
+    fn domain_waiting_pages_hide_the_machine_name_and_certificate() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut request = ask("shop.dev.test", None, true);
+        request.domain_scope = Some("shop:1");
+        let answer = answer(directory.path(), &request).unwrap();
+        let body = String::from_utf8(answer.body).unwrap();
+        assert!(body.contains("<title>Pair with the host computer</title>"));
+        assert!(body.contains("Waiting for approval on the host computer."));
+        assert!(!body.contains(CERTIFICATE_PATH));
     }
 
     #[test]

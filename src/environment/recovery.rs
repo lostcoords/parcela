@@ -159,6 +159,13 @@ pub fn recover(
             json!({"environment_id":workspace.id,"generation":session.generation,"state":"stopped","recovered":true}),
         );
     }
+    // A changed account policy must never prevent shutdown.
+    let stopping = stop
+        || session.status == SessionStatus::Stopping
+        || matches!(record.phase, Phase::Stopping | Phase::Interrupted);
+    if !stopping {
+        record.share.check_recovery()?;
+    }
     let mut resolved = workspace.clone();
     resolved.generation = session.generation;
     let timeout = record.manifest.readiness_timeout_seconds;
@@ -172,10 +179,7 @@ pub fn recover(
     let was_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
         record.phase == Phase::Running,
     ));
-    record.phase = if stop
-        || session.status == SessionStatus::Stopping
-        || matches!(record.phase, Phase::Stopping | Phase::Interrupted)
-    {
+    record.phase = if stopping {
         Phase::Stopping
     } else {
         Phase::Starting

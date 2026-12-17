@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     net::Ipv4Addr,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -351,28 +352,48 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
             });
         }
     }
+    withdraw_conflicts(&mut routes);
+    Ok(routes)
+}
+
+fn withdraw_conflicts(routes: &mut [Route]) {
     // A previous run may use an unprefixed project named "alice--shop"
     // while a new one publishes "shop" under "alice". Never let Caddy's
     // route order choose a winner. Withdraw both claims on that domain
     // until one run stops, keeping all other domains and local routes.
-    let mut claims = std::collections::BTreeMap::new();
-    for route in &routes {
+    let mut claims = BTreeSet::new();
+    let mut tenants = BTreeSet::new();
+    let mut conflicts = BTreeSet::new();
+    for route in routes.iter() {
         for domain in &route.domains {
             for (endpoint, _) in &route.dials {
                 let key = (domain.port, domain.host(&endpoint.hostname));
-                *claims.entry(key).or_insert(0usize) += 1;
+                if route.wildcard.contains(&endpoint.service) {
+                    tenants.insert(key.clone());
+                }
+                if !claims.insert(key.clone()) {
+                    conflicts.insert(key);
+                }
             }
         }
     }
-    for route in &mut routes {
+    // An exact name under a nested domain can also match a tenant
+    // wildcard on this listener. Withdraw both, regardless of pairing mode.
+    for (port, host) in claims {
+        if let Some((_, parent)) = host.split_once('.')
+            && let Some(wildcard) = tenants.get(&(port, parent.to_owned()))
+        {
+            conflicts.insert(wildcard.clone());
+            conflicts.insert((port, host));
+        }
+    }
+    for route in routes {
         route.domains.retain(|domain| {
-            route
-                .dials
-                .iter()
-                .all(|(endpoint, _)| claims[&(domain.port, domain.host(&endpoint.hostname))] == 1)
+            route.dials.iter().all(|(endpoint, _)| {
+                !conflicts.contains(&(domain.port, domain.host(&endpoint.hostname)))
+            })
         });
     }
-    Ok(routes)
 }
 /// Drops expired and withdrawn leases, and with `grant` extends those of the active routes.
 fn renew_leases(registry: &Registry, router: &Router, routes: &[Route], grant: bool) -> Result<()> {
@@ -785,9 +806,8 @@ mod tests {
         assert_eq!(pass["routes"], json!([{"handle": [{"handler": "vars"}]}]));
     }
 
-    #[test]
-    fn an_approved_device_reaches_the_app_as_a_loopback_request() {
-        let session = crate::state::registry::Session {
+    fn session() -> super::Session {
+        super::Session {
             environment_id: "abc".into(),
             token: "t".into(),
             router_token: None,
@@ -798,7 +818,55 @@ mod tests {
             public_url: None,
             endpoints: Vec::new(),
             ports: Default::default(),
+        }
+    }
+
+    #[test]
+    fn tenant_conflicts_withdraw_both_domains_only_on_the_same_listener() {
+        let route = |label: &str, name: &str, port: u16, wildcard: bool| super::Route {
+            session: session(),
+            dials: vec![(
+                super::Endpoint {
+                    service: "web".into(),
+                    hostname: format!("{label}.localhost"),
+                    backend_port: 4000,
+                    public_url: format!("https://{label}.localhost"),
+                },
+                "127.0.0.1:4000".parse().unwrap(),
+            )],
+            lan: None,
+            domains: vec![crate::share::Domain {
+                name: name.into(),
+                port,
+                prefix: None,
+                paired: !wildcard,
+            }],
+            wildcard: if wildcard {
+                ["web".into()].into()
+            } else {
+                Default::default()
+            },
         };
+        for reverse in [true, false] {
+            let mut routes = [
+                route("shop", "dev.test", 1480, true),
+                route("alice", "shop.dev.test", 1480, false),
+                route("bob", "shop.dev.test", 1481, false),
+                route("other", "dev.test", 1480, false),
+                route("carol", "other.dev.test", 1480, false),
+            ];
+            if reverse {
+                routes.swap(0, 1);
+            }
+            super::withdraw_conflicts(&mut routes);
+            assert!(routes[..2].iter().all(|r| r.domains.is_empty()));
+            assert!(routes[2..].iter().all(|r| r.domains.len() == 1));
+        }
+    }
+
+    #[test]
+    fn an_approved_device_reaches_the_app_as_a_loopback_request() {
+        let session = session();
         let app = "127.0.0.1:4000".parse().unwrap();
         for handle in [
             super::lan_handle(&app, &session),
