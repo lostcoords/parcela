@@ -72,6 +72,10 @@ After publishing a branch, choose **Compare on GitHub** on its signed-in dashboa
 
 This opens GitHub in your browser. Parcela never fetches, pushes or submits a pull request. The tracking ref may be stale, so check the repository, commits and base branch on GitHub before submitting.
 
+### Reviewing an agent’s pull request
+
+Read the diff on GitHub before running a branch. A linked worktree shares repository state. Startup hooks, dependency installers and services run with your account’s access. Even `--no-share` only changes network publishing. For code you do not trust, use a disposable VM with no personal credentials or host mounts. Parcela does not automatically start pull requests.
+
 ## Clean up
 
 Stop the environment, then check what Parcela would remove.

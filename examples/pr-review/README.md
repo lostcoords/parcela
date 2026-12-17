@@ -1,0 +1,63 @@
+# Reviewing a pull request opened by an agent
+
+An agent opens PR #42. A reviewer wants to try the change without handing the branch a terminal on their laptop. The first step is to identify the exact change. This example does that offline. It never fetches source, creates a checkout, grants approval or starts services.
+
+## Inspect a captured request
+
+From a trusted copy of Parcela, use the included synthetic GitHub response.
+
+```sh
+cd examples/pr-review
+review=$(mktemp)
+python3 -I inspect_pr.py --repo-id 123 --author-id 765 --number 42 --base main \
+  < request.json > "$review"
+cat "$review"
+python3 -I inspect_pr.py --repo-id 123 --author-id 765 --number 42 --base main \
+  --previous "$review" < request.json
+rm "$review"
+```
+
+Try replacing the second input with a copy that changes the head or base commit. The comparison fails. The policy also rejects a fork, missing source repository, unexpected PR number or author, draft or closed request. The output contains only the reviewed identifiers and `execution: disabled`. Comment commands, labels, titles and branch names have no authority.
+
+A real input would be a [GitHub pull request response](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request). Get the expected repository ID, base branch and allowed author IDs independently from the trusted repository owner. Do not copy them out of the request as policy. Anyone can forge a JSON file. This exercise checks consistency only. Its output can never authorize a run.
+
+## Proposed reviewer experience
+
+1. **Inbox.** The signed-in local dashboard lists open requests for explicitly connected repositories. Show the repository, PR number, author, base, short commit IDs and a link to the diff. An agent may request review but cannot approve its own run. Keep the inbox out of injected widgets and shared domains.
+2. **Review.** A designated maintainer selects a commit. Show changes to startup commands, hooks, dependencies and data requirements, alongside the proposed VM image, network rules, resource budget and expiry. Warn on changes to those inputs. Reject forks initially. Treat same-repository code as untrusted too.
+3. **Start isolated preview.** Require a fresh confirmation from the authorized reviewer. Verify access and resolve both commits again before starting. Reject any change and show the new diff. If isolation is unavailable, stop here.
+4. **Open and discard.** Give that reviewer a private URL for this generation. Show the running commit and remaining time. A push marks the old preview stale and revokes its route. Starting a new version requires another review. Close, expiry, revoked access and explicit discard remove the route and destroy the guest, data and credentials.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant G as GitHub
+    participant P as Trusted Parcela process
+    participant R as Reviewer
+    participant V as Disposable VM
+    A->>G: Open PR
+    P->>G: Read metadata for configured repository
+    P->>R: Show change and isolated run plan
+    R->>P: Confirm this commit and policy
+    P->>G: Recheck reviewer access and both commits
+    alt Identity or policy changed
+        P-->>R: Review again
+    else Approved and unchanged
+        P->>V: Supply pinned source and synthetic data
+        V-->>P: Report ready on allowed app port
+        P-->>R: Issue reviewer-only preview URL
+        P->>V: Destroy on close, change or expiry
+    end
+```
+
+## Enforcement before running any PR
+
+**Keep GitHub access on the trusted side.** Start with explicit refresh and a [GitHub App token scoped to one repository](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app). Read pull requests only for discovery. Handle source acquisition separately. If webhooks are added, [validate the raw payload signature](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries), deduplicate delivery IDs and re-read authoritative state. Never start a job from a webhook, label or comment alone. Follow [GitHub's guidance on privileged workflows](https://docs.github.com/en/actions/reference/security/secure-use).
+
+**Keep approval outside the checkout.** Pin the installation, repository and source IDs, PR, author, base ref and SHA, head SHA, reviewer, approved recipe, VM image digest, limits, network policy and expiry in a single-use server record. Require the local dashboard session plus a verified reviewer identity and current repository permission. The author allowlist only filters requests. Never accept policy from the PR. Fail closed on stale, unavailable or conflicting data.
+
+**Put the worktree inside a disposable guest.** [Linked Git worktrees share repository state](https://git-scm.com/docs/git-worktree). A normal Parcela environment also runs commands as its owner and can inherit that owner's environment. Running `parcela create --up` or adding `--no-share` on the host cannot isolate hostile code. Fetch the exact commit through a trusted broker and transfer source without host Git metadata. Materialize files and run all checkout, dependency, hook and build steps in the guest. Do not mount the host home, SSH agent, Docker socket, registry, real database, snapshots, caches or credentials. Use disposable fixtures and an isolated database per preview.
+
+**Constrain both network and browser.** Deny guest egress by default, including the host, LAN, tailnet and metadata services. Only allow dependencies through an explicit proxy when required. Enforce CPU, RAM, disk, process and lifetime limits outside the guest. Bind a reviewer-only gateway to one app port and a unique origin on a separate site from trusted apps. Use an isolated browser profile with restricted network access. Never inject the dashboard widget, forward control credentials or reuse cookies. Do not inherit the user's Tower sharing defaults.
+
+**Prove cleanup.** Test hostile hooks and HTML, denied host and network access, spoofed requests, force pushes during approval, duplicate deliveries, exhausted budgets, expired sessions and controller crashes. Reconcile orphaned guests and routes on startup. Keep a minimal audit of who approved which commit, when it stopped and why. Retain no application secrets or raw GitHub payloads.

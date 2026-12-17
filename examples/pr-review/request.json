@@ -1,0 +1,8 @@
+{
+  "number": 42,
+  "state": "open",
+  "draft": false,
+  "user": {"id": 765},
+  "base": {"repo": {"id": 123}, "ref": "main", "sha": "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee"},
+  "head": {"repo": {"id": 123}, "sha": "1111111122222222333333334444444455555555"}
+}
