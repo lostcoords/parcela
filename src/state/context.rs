@@ -139,7 +139,7 @@ impl<'a> ResolvedContext<'a> {
             named_ports: &manifest.ports,
             active_environments: registry
                 .as_ref()
-                .map(Registry::active_environments)
+                .map(|registry| registry.active_environments(&host))
                 .transpose()?
                 .unwrap_or_default(),
             environment_limit: host.limits.environments,

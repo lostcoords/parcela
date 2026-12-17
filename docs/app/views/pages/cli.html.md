@@ -556,7 +556,7 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 
 Set `parcela config set limits.environments 4` to allow four simultaneous runs across projects. Use `parcela config unset limits.environments` to remove the cap. Each environment counts once, including worker-only runs. The number of processes inside it, CPU and memory use remain unrestricted.
 
-A registration uses no slot until startup. Starting, running, stopping and interrupted environments hold slots until fully stopped. Lowering the limit leaves existing runs alone. If a start is refused, check `parcela status` and use `parcela -w ENV down` on a run you intend to stop. A restart checks capacity before shutting down the old run. Another simultaneous start can claim the freed slot before the replacement starts.
+A registration uses no slot until startup. Starting, running, stopping and interrupted environments hold slots until fully stopped. Lowering the limit leaves existing runs alone. If a start is refused, check `parcela status` and use `parcela -w ENV down` on a run you intend to stop. A restart checks capacity before stopping the old run and holds its slot until the replacement starts or the restart fails.
 
 `sharing` applies to `up`, `restart` and the dashboard's actions, in projects with an HTTP service. Flags and `PARCELA_LAN`, `PARCELA_TAILSCALE`, `PARCELA_DOMAIN` and `PARCELA_DOMAIN_PORT` add to it or override it. `--no-share` turns all of it off for one run. [Share with another device](/docs/worktrees#share-with-another-device) covers each kind.
 

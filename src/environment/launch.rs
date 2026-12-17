@@ -33,6 +33,9 @@ pub enum Launch<'a> {
 /// Port selection and listener ownership are checked again when the owner starts.
 pub struct Plan<'a> {
     pub launch: Launch<'a>,
+    /// Held by the foreground launcher through registration, or by the
+    /// detached launcher until the child confirms the new generation.
+    pub restart_slot: Option<Lock>,
     pub force_setup: bool,
     pub backend_port: Option<u16>,
     pub timeout: u64,
@@ -49,6 +52,7 @@ pub fn run(
     preflight(registry, manifest, workspace, &plan, false)?;
     let Plan {
         launch,
+        restart_slot,
         force_setup,
         backend_port,
         timeout,
@@ -102,6 +106,7 @@ pub fn run(
         (None, None) => registry.begin_processes(workspace, &ports)?,
         _ => anyhow::bail!("HTTP routing configuration is incomplete"),
     };
+    drop(restart_slot);
     // owner.json is saved before any process starts, so recovery always knows what ran.
     let launched = (|| -> Result<_> {
         let mut workspace = registry.current(&workspace.source, manifest)?;
@@ -258,6 +263,7 @@ pub fn preflight(
         timeout,
         share: request,
         ref tools,
+        ..
     } = *plan;
     validate_request(manifest, launch, port, timeout, request)?;
     let path = registry.runtime_path(workspace);

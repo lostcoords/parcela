@@ -530,8 +530,32 @@ impl Registry {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    pub(crate) fn active_environments(&self) -> Result<i64> {
-        active_count(&self.connection, None)
+    pub(crate) fn active_environments(&self, host: &Host) -> Result<i64> {
+        if host.limits.environments.is_none() {
+            // Unlimited runs never reserve slots. Keep the default context
+            // lookup independent of the number of old runtime directories.
+            return Ok(self.connection.query_row(
+                "SELECT count(*) FROM sessions WHERE status != 'stopped'",
+                [],
+                |row| row.get(0),
+            )?);
+        }
+        active_count(&self.connection, &self.state, None)
+    }
+
+    /// Called under restart.lock before asking the owner to stop. A separate
+    /// lock avoids counting offline operations like snapshots as live runs.
+    pub fn restart_slot(&self, workspace: &Workspace) -> Result<Option<Lock>> {
+        if Host::current()?.limits.environments.is_none()
+            || self
+                .session(&workspace.id)?
+                .is_none_or(|s| s.status == SessionStatus::Stopped)
+        {
+            return Ok(None);
+        }
+        Ok(Some(Lock::wait(
+            &self.runtime_path(workspace).join("slot.lock"),
+        )?))
     }
 
     /// Reject a known conflict before restart takes the current run down. A
@@ -539,6 +563,7 @@ impl Registry {
     pub(crate) fn check_capacity(&self, workspace: &Workspace) -> Result<()> {
         check_limit(
             &self.connection,
+            &self.state,
             workspace,
             Host::current()?.limits.environments,
         )
@@ -669,7 +694,7 @@ impl Registry {
         );
         // Count under the same immediate transaction that claims the session
         // and ports. Simultaneous owners cannot consume the last slot twice.
-        check_limit(&transaction, workspace, limit)?;
+        check_limit(&transaction, &self.state, workspace, limit)?;
         transaction.execute(
             "UPDATE workspaces SET generation = generation + 1 WHERE id = ?1",
             [&workspace.id],
@@ -754,18 +779,40 @@ impl Registry {
     }
 }
 
-fn active_count(db: &Connection, except: Option<&str>) -> Result<i64> {
-    Ok(db.query_row(
-        "SELECT count(*) FROM sessions WHERE status != 'stopped'
-         AND (?1 IS NULL OR environment_id != ?1)",
-        [except],
-        |row| row.get(0),
-    )?)
+fn active_count(db: &Connection, state: &Path, except: Option<&str>) -> Result<i64> {
+    // A replacement may be between generations. Inspect the kernel lock only
+    // for stopped rows so a run and its replacement never count twice.
+    let mut query = db.prepare(
+        "SELECT environment_id, status = 'stopped' FROM sessions
+         WHERE ?1 IS NULL OR environment_id != ?1",
+    )?;
+    let mut rows = query.query([except])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, bool>(1)? {
+            let id: String = row.get(0)?;
+            ensure!(
+                id.len() == 36 && Uuid::parse_str(&id).is_ok(),
+                "invalid environment ID"
+            );
+            let slot = state.join("environments").join(id).join("slot.lock");
+            if !slot.try_exists()? || !private::Identity::read(&slot)?.locked(&slot)? {
+                continue;
+            }
+        }
+        count += 1;
+    }
+    Ok(count)
 }
 
-fn check_limit(db: &Connection, workspace: &Workspace, limit: Option<NonZeroU32>) -> Result<()> {
+fn check_limit(
+    db: &Connection,
+    state: &Path,
+    workspace: &Workspace,
+    limit: Option<NonZeroU32>,
+) -> Result<()> {
     if let Some(limit) = limit {
-        let others = active_count(db, Some(&workspace.id))?;
+        let others = active_count(db, state, Some(&workspace.id))?;
         ensure!(
             others < i64::from(limit.get()),
             "Environment limit reached ({others} in use, limits.environments = {limit}). Review `parcela status`, stop an unused environment with `parcela -w ENV down` or adjust `parcela config set limits.environments N`"

@@ -409,7 +409,37 @@ fn environment_limit_is_atomic_across_projects_and_covers_workers() {
     stdout(&start(winner));
     let restarted = runs.json(&["-w", winner, "restart", "--detach", "--no-share"]);
     assert_eq!(restarted["live"]["state"], "ready");
+
+    // Freeze the interval between generations without racing the detached
+    // launcher. Its lock must be free again after the successful restart.
+    let current = runs.json(&["-w", winner, "context"]);
+    let path = Path::new(current["runtime_dir"].as_str().unwrap()).join("slot.lock");
+    assert!(path.is_file());
+    let slot = parcela::state::private::Lock::acquire(&path).unwrap();
+    assert_eq!(
+        runs.json(&["-w", loser, "context"])["active_environments"],
+        1
+    );
     runs.json(&["-w", winner, "down"]);
+    assert_eq!(
+        runs.json(&["-w", loser, "context"])["active_environments"],
+        1
+    );
+    assert!(stderr(&start(loser)).contains(KEY));
+    stdout(&start(winner));
+    assert_eq!(
+        runs.json(&["-w", loser, "context"])["active_environments"],
+        1
+    );
+
+    // If the launcher exits before starting the replacement, an unlocked
+    // marker from a previous restart must not reserve a slot.
+    runs.json(&["-w", winner, "down"]);
+    drop(slot);
+    assert_eq!(
+        runs.json(&["-w", loser, "context"])["active_environments"],
+        0
+    );
     stdout(&start(loser));
 
     runs.json(&["config", "unset", KEY]);

@@ -308,6 +308,7 @@ pub fn detached(
     plan: super::launch::Plan<'_>,
 ) -> Result<Value> {
     let super::launch::Plan {
+        restart_slot: _restart_slot,
         force_setup,
         backend_port: port,
         timeout,

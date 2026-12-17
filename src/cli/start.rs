@@ -35,6 +35,7 @@ pub(super) fn literal(
         &workspace,
         Plan {
             launch: Launch::Command(argv),
+            restart_slot: None,
             force_setup: false,
             backend_port,
             timeout: readiness_timeout,
@@ -199,8 +200,9 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     let new_hosts = start.restart
         && snapshot.is_none()
         && registry.hosts(&workspace.id)? != manifest.service_hosts(&workspace.hostname)?;
-    let plan = Plan {
+    let mut plan = Plan {
         launch,
+        restart_slot: None,
         force_setup: start.setup,
         backend_port: start.backend_port,
         timeout: readiness_timeout,
@@ -220,6 +222,7 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
                 .is_none_or(|session| session.kind == "up"),
             "restart does not replay arbitrary run commands; use down then an explicit run"
         );
+        plan.restart_slot = registry.restart_slot(&workspace)?;
         lifecycle::down(&registry, &workspace)?;
     }
     let workspace = if new_hosts {
@@ -254,6 +257,7 @@ pub(super) fn start_created(
     share.validate()?;
     let plan = Plan {
         launch: Launch::Up,
+        restart_slot: None,
         force_setup: false,
         backend_port: None,
         timeout: manifest.readiness_timeout_seconds,
