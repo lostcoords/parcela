@@ -111,7 +111,9 @@
     .addresses summary:hover,.addresses[open] summary{color:var(--text)}
     .addresses summary:focus-visible{outline:2px solid var(--ready)}
     .addresses li{margin-top:6px;padding:4px 6px;background:var(--well)}
-    .addresses small{font-size:11px;color:var(--muted)}
+    .addresses .who small{font-size:11px;color:var(--muted);white-space:normal}
+    .addresses .copies{display:flex;gap:4px;margin-top:5px}
+    .copies button{background:var(--selected);padding:5px 8px;font-size:11px}
     .addresses code{display:block;white-space:normal;overflow-wrap:anywhere}
     .addresses [role=status]:not(:empty){margin-top:5px;color:var(--ready)}
     .addresses .issue{color:var(--failed);overflow-wrap:anywhere}
@@ -609,21 +611,27 @@
           'Paired LAN': 'Approved browsers on the LAN',
           Tailscale: 'Allowed tailnet users',
         }[label];
-        const copy = page => iconButton('copy', page ? `Copy current page for ${label}` : `Copy ${label} URL (${url})`, async () => {
-          try {
-            const target = new URL(url);
-            if (page && !location.pathname.startsWith('/_parcela/')) target.pathname = location.pathname;
-            await navigator.clipboard.writeText(page ? target.href : url);
-            feedback.textContent = page ? 'Page link copied without query or fragment.' : `${label} URL copied.`;
-          } catch {
-            feedback.textContent = 'Copy blocked. Select the address and copy it manually.';
-          }
+        const copy = page => element('button', {
+          className: 'action',
+          textContent: page ? 'Copy page' : 'Copy URL',
+          ariaLabel: page ? `Copy current page for ${label}` : `Copy ${label} URL (${url})`,
+          title: page ? 'Copy current path without query or fragment' : 'Copy service URL',
+          onclick: async () => {
+            try {
+              const target = new URL(url);
+              if (page && !location.pathname.startsWith('/_parcela/')) target.pathname = location.pathname;
+              await navigator.clipboard.writeText(page ? target.href : url);
+              feedback.textContent = page ? 'Page link copied without query or fragment.' : `${label} URL copied.`;
+            } catch {
+              feedback.textContent = 'Copy blocked. Select the address and copy it manually.';
+            }
+          },
         });
         return element('li', {},
           element('div', { className: 'who' },
             element('small', { textContent: audience ? `${label} · ${audience}` : label }),
-            url ? element('code', { textContent: url }) : element('div', { className: 'issue', textContent: issue })),
-          url ? copy(false) : null, url ? copy(true) : null);
+            url ? element('code', { textContent: url }) : element('div', { className: 'issue', textContent: issue }),
+            url ? element('div', { className: 'copies' }, copy(false), copy(true)) : null));
       });
       const issue = routes.some(entry => entry.issue);
       const scope = issue ? 'Check routes' : routes.length === 1 ? 'Local only' : `${routes.length - 1} shared`;

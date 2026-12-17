@@ -338,8 +338,16 @@ const path = require('node:path');
     await creation.getByRole('searchbox').fill('feature/confirmed');
     await unpublished.getByRole('button', { name: 'Compare on GitHub' }).click();
     await unpublished.getByText('The local origin tracking ref', { exact: false }).waitFor();
+    const pulls = creation.locator('#pulls-list');
+    assert.equal(await pulls.locator('li').count(), 0);
+    await creation.locator('#pulls-refresh').click();
+    await pulls.getByText('#42 Show <script> literally').waitFor();
+    assert.equal(await pulls.locator('script').count(), 0);
+    assert.equal(await pulls.locator('a').getAttribute('href'), 'https://github.com/example/app/pull/42');
+    await pulls.getByText('Fork', { exact: true }).waitFor();
+    await pulls.getByText('Draft', { exact: true }).waitFor();
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

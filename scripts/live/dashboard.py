@@ -31,8 +31,29 @@ def session(live, host=HOST):
     return f'Authorization: Bearer {token}\r\n'
 
 
+def configure_inbox(live):
+    # Intercept gh outside the checkout. No credentials or network required.
+    pull = dict(number=42, title='Show <script> literally', isDraft=True, author={'login': 'author'},
+                baseRefName='main', baseRefOid='a' * 40, headRefOid='b' * 40, headRepository={'databaseId': 456})
+    repo = dict(nameWithOwner='example/app', viewerPermission='ADMIN', databaseId=123,
+                pullRequests={'nodes': [pull]})
+    data = json.dumps({'data': {'repository': repo, 'viewer': {'databaseId': 90}}})
+    mock = live.root / 'mock-gh'
+    mock.write_text(f'''#!/bin/sh
+echo refresh >> "$0.calls"
+echo '{data}'
+''')
+    mock.chmod(0o700)
+    for key, value in [('repository', 'example/app#123'), ('reviewers', '90'), ('cli', str(mock))]:
+        live.cli(live.root, 'config', 'set', 'github.' + key, value)
+    return live.root / 'mock-gh.calls'
+
+
 def run(caddy, **_):
     with Live('dashboard', caddy) as live:
+        module = os.environ.get('PARCELA_PLAYWRIGHT_MODULE')
+        if module:
+            calls = configure_inbox(live)
         origin = f'https://{HOST}:{live.https}'
         manifest = f'''version: 1
 project: dashboard-demo
@@ -132,12 +153,13 @@ services:
         restored = wait_for(lambda: (row := main_row())['state'] == 'ready' and row)
         assert all('failure' not in service for service in restored['services'])
         cases.append('http_failure_and_recovery_private_to_dashboard')
-        module = os.environ.get('PARCELA_PLAYWRIGHT_MODULE')
         if module:
+            assert not calls.exists()
             browser = subprocess.run(['node', str(ROOT / 'scripts/live/dashboard-browser.cjs'), module, origin,
                                       str(live.state / 'proxy/data/pki/authorities/local/root.crt')],
                                      input=live.json(live.root, 'ui')['url'], capture_output=True, text=True, timeout=180)
             assert browser.returncode == 0, browser.stdout + browser.stderr
+            assert calls.read_text().splitlines() == ['refresh']
             cases.append(json.loads(browser.stdout))
         def review():
             return next(env for env in snapshot()['environments'] if env['name'] == 'review')
