@@ -122,11 +122,11 @@ fn ls_lists_every_project_in_one_table() {
         human(&f.root, &f.state, &["ls"]),
         format!(
             "PROJECT  NAME     STATE    URL                                  PATH\n\
-             notes    review   stopped  https://review-notes.localhost:1443  {}\n\
              notes    primary  stopped  https://notes.localhost:1443         {}\n\
+             notes    review   stopped  https://review-notes.localhost:1443  {}\n\
              shop     primary  stopped  https://shop.localhost:1443          {}\n",
-            review.display(),
             notes.display(),
+            review.display(),
             shop.display()
         )
     );
@@ -232,6 +232,7 @@ fn status_overview_works_anywhere_and_explicit_selection_keeps_process_details()
     f.checkout("shop", "shop", Role::Primary, "primary");
     let before = f.ids();
     let overview = json_of(&cli(&review, &f.state, &["status"]));
+    assert_eq!(json_of(&cli(&review, &f.state, &["ls"])), overview);
     let rows = overview["workspaces"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["workspace"]["label"], "review");
@@ -257,6 +258,14 @@ fn status_overview_works_anywhere_and_explicit_selection_keeps_process_details()
         .output()
         .unwrap();
     assert_eq!(json_of(&selected)["workspace"]["id"], id);
+    let bare = Command::new(env!("CARGO_BIN_EXE_parcela"))
+        .current_dir(&f.root)
+        .arg("--state-dir")
+        .arg(&f.state)
+        .args(["-w", &id])
+        .output()
+        .unwrap();
+    assert_eq!(json_of(&bare)["workspace"]["id"], id);
     assert_eq!(f.ids(), before);
 }
 

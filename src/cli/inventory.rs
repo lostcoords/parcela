@@ -13,38 +13,16 @@ use parcela::{
 use serde_json::json;
 use std::path::Path;
 
-pub fn list(state: &Path, path: &Path, out: Output, overview: bool) -> Result<()> {
+pub fn list(state: &Path, path: &Path, out: Output) -> Result<()> {
     let mut inventory = parcela::environment::inventory::collect(state, Some(path))?;
-    if overview {
-        inventory.prioritize(path);
-    }
     if out == Output::Human {
         status_diagnostics(&inventory.workspaces);
+        // The terminal has one table. JSON keeps registered and discovered rows separate.
+        inventory.workspaces.append(&mut inventory.unregistered);
     }
+    inventory.prioritize(path);
     out.emit(&inventory, |style| {
-        let mut rows = inventory.workspaces.clone();
-        rows.extend(inventory.unregistered.clone());
-        if overview {
-            let current_project = rows
-                .iter()
-                .find(|row| row["current"] == true)
-                .map(|row| row["workspace"]["project_id"].clone());
-            rows.sort_by_key(|row| {
-                (
-                    Some(&row["workspace"]["project_id"]) != current_project.as_ref(),
-                    row["workspace"]["project_id"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    row["current"] != true,
-                    row["workspace"]["label"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                )
-            });
-        }
-        status_rows(&rows, style)
+        status_rows(&inventory.workspaces, style)
     })
 }
 

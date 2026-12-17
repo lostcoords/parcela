@@ -1,13 +1,13 @@
 # CLI reference
 
-`parcela [GLOBAL OPTIONS] COMMAND` acts on the current checkout unless another target is selected. With no command, it shows checkout status or the next setup step. `parcela <command> --help` lists its public options.
+`parcela [GLOBAL OPTIONS] COMMAND` acts on the current checkout unless another target is selected. With no command, it shows checkout status or the next setup step. Use `parcela -w ENV` to inspect another checkout from any directory. `parcela <command> --help` lists its public options.
 
 ## Global options
 
 | Option | Meaning |
 | --- | --- |
 | `-C`, `--path DIR` | Checkout directory. Configuration lookup walks from this directory to its parents. Defaults to the current directory. |
-| `-w`, `--workspace ENV` | A registered environment, from any directory: one of its URLs or hostnames, with or without `.localhost` or `.local` and the port, its name when only one environment has it, or its ID from `parcela ls --json`. Conflicts with `--path`. |
+| `-w`, `--workspace ENV` | A registered environment, from any directory: one of its URLs or hostnames, with or without `.localhost` or `.local` and the port, its name when only one environment has it, or its ID from `parcela status --json`. Conflicts with `--path`. |
 | `--state-dir DIR` | State directory. Precedence is this option, `PARCELA_STATE_DIR`, `$XDG_STATE_HOME/parcela`, then `~/.local/state/parcela`. |
 | `--json` | JSON output even in a terminal. |
 | `--help`, `-h` | Help. |
@@ -57,7 +57,7 @@ Parcela removes every `PARCELA_` variable, and `PORT`, from the environment of t
 parcela init [--name NAME] [--command CMD]
 ```
 
-Writes a minimal `parcela.yaml` with one HTTP service, `web`, without replacing an existing file. The command is guessed from a `dev` script in `package.json` (run with pnpm, yarn, bun or npm by lockfile), a Rails app (`Gemfile` and `bin/rails`) or Django (`manage.py`), with a Python file server as fallback. `--command` overrides the guess. The project name defaults to the main checkout's directory name; `--name` sets it, turned into a DNS label.
+Writes a minimal `parcela.yaml` with one HTTP service, `web`, without replacing an existing file. The command is guessed from a `dev` script in `package.json` (run with pnpm, yarn, bun or npm by lockfile), a Rails app (`Gemfile` and `bin/rails`) or Django (`manage.py`). If detection fails, pass `--command` to choose what runs. Review the generated command and [separate the app’s data](/docs/frameworks#separate-data) before starting. The reminder also appears in the JSON `notes` array. The project name defaults to the main checkout's directory name; `--name` sets it, turned into a DNS label.
 
 ## register
 
@@ -172,7 +172,7 @@ With no selection, shows an overview of registered environments across projects,
 
 `--current` shows the current checkout's registered URLs, live HTTP health, process state, and named ports. `--workspace ENV` selects that detailed view from any directory. Bare `parcela` keeps the detailed checkout view.
 
-Overview JSON uses the same envelope as `ls`: `{runtime_verified, workspaces, unregistered}`. Overview rows have a `current` marker and a `urls` map. Registered rows also include `processes`. Scripts that previously read `.state` from plain `status --json` must use `status --current --json` or select `--workspace ENV`.
+`ls` is an alias for `status`. Overview JSON contains `{runtime_verified, workspaces, unregistered}`. Overview rows have a `current` marker and a `urls` map. Registered rows also include `processes`. Scripts that previously read `.state` from plain `status --json` must use `status --current --json` or select `--workspace ENV`.
 
 | Environment state | Meaning |
 | --- | --- |
@@ -185,14 +185,6 @@ Overview JSON uses the same envelope as `ls`: `{runtime_verified, workspaces, un
 | `unknown` | The supervisor cannot be contacted reliably. |
 
 Process states are `pending`, `running`, `stopping`, `restarting`, `completed`, `exited`, and `skipped`. `completed` means exit code 0. `skipped` means a dependency stopped before the process could start. The JSON response includes a `diagnostic` field for failures.
-
-## ls
-
-```text
-parcela ls
-```
-
-Lists registered environments across projects. Inside a project, it also lists unregistered sibling jj workspaces and Git worktrees as `not started`. Listing creates no registrations.
 
 ## ui
 
@@ -387,7 +379,7 @@ Verified live through the [LAN redirect](#relay) on port 443: an iPhone (Brave o
 parcela relay [status | install [--lan [--interface NAME]] | uninstall]
 ```
 
-Serves URLs without a port. The relay is not the proxy: it is a system service that forwards loopback port 443, and port 80 when free, to the proxy's port, as your user. Without a subcommand, shows whether it is installed.
+The optional relay makes local URLs work without a port. Only `parcela relay install` sets it up. The system service forwards loopback port 443, and port 80 when free, to one user’s proxy. That proxy still runs Caddy as the user and handles TLS. Use `parcela relay` to check whether it is installed.
 
 | Subcommand | Effect |
 | --- | --- |
@@ -398,7 +390,7 @@ Serves URLs without a port. The relay is not the proxy: it is a system service t
 
 Restart running environments after either change so their URLs update.
 
-The LAN redirect sends ports 443 and 80 on one interface's address to the proxy's port on that same address. Caddy listens there only while a run is shared with `--lan`, and only for that run's `.local` names, so it never reaches loopback-only environments. It is a pf anchor, `com.apple/parcela`, loaded at boot by a launchd daemon that also turns pf on; `/etc/pf.conf` is not edited. The rules are plain `rdr`, so your own pf filter rules still apply. On this Mac itself the port-less `.local` URL does not connect: pf does not redirect the machine's own connections to its LAN address. Use `<name>.localhost` there, or `<name>.local:<proxy port>`. Linux is not supported: there `install --lan` refuses and `.local` URLs keep the port. pf checks the rules before the password prompt; if a later step fails, the install removes what it put in place and shows pf's error. It refuses when something already answers on port 443 at that address and skips port 80 when something answers there. Shared `.local` URLs drop the port only while the redirect targets this proxy's port on the interface that holds the run's LAN address. Uninstalling flushes the anchor but leaves pf on until the next boot. Verified live from an iPhone and from another host on the LAN, through port 443. `proxy install` and `proxy uninstall` still work as aliases.
+The LAN redirect sends ports 443 and 80 on one interface's address to the proxy's port on that same address. Caddy listens there only while a run is shared with `--lan`, and only for that run's `.local` names, so it never reaches loopback-only environments. It is a pf anchor, `com.apple/parcela`, loaded at boot by a launchd daemon that also turns pf on; `/etc/pf.conf` is not edited. The rules are plain `rdr`, so your own pf filter rules still apply. On this Mac itself the port-less `.local` URL does not connect: pf does not redirect the machine's own connections to its LAN address. Use `<name>.localhost` there, or `<name>.local:<proxy port>`. Linux is not supported: there `install --lan` refuses and `.local` URLs keep the port. pf checks the rules before the password prompt; if a later step fails, the install removes what it put in place and shows pf's error. It refuses when something already answers on port 443 at that address and skips port 80 when something answers there. Shared `.local` URLs drop the port only while the redirect targets this proxy's port on the interface that holds the run's LAN address. Uninstalling flushes the anchor but leaves pf on until the next boot. Verified live from an iPhone and from another host on the LAN, through port 443.
 
 ## autostart
 

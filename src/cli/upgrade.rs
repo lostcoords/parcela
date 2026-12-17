@@ -204,20 +204,22 @@ pub(super) fn prepare(args: &Args) -> Result<()> {
         args.command,
         None | Some(
             CliCommand::Status { .. }
-                | CliCommand::Ls
                 | CliCommand::Ui
                 | CliCommand::Open { .. }
                 | CliCommand::Url { .. }
                 | CliCommand::Logs { .. }
                 | CliCommand::Run { .. }
                 | CliCommand::Up {
-                    launch_file: None,
+                    options: super::args::StartOptions {
+                        launch_file: None,
+                        ..
+                    },
                     ..
                 }
-                | CliCommand::Restart {
+                | CliCommand::Restart(super::args::StartOptions {
                     launch_file: None,
                     ..
-                }
+                })
         )
     );
     if !foreground {

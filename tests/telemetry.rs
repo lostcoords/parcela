@@ -90,7 +90,7 @@ fn debug_prints_the_payload_and_sends_nothing() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     let start = stderr.find('{').expect("payload on stderr");
     let event: Value = serde_json::from_str(&stderr[start..]).unwrap();
-    assert_eq!(event["command"], "ls");
+    assert_eq!(event["command"], "status");
     assert_eq!(
         event["flags"],
         serde_json::json!(["--json", "--path", "--state-dir"])

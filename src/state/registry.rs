@@ -355,7 +355,7 @@ impl Registry {
                 read_workspace,
             )
             .optional()?
-            .context("unknown environment; list environments with parcela ls")?;
+            .context("unknown environment; list environments with parcela status")?;
         let status: Option<String> = transaction
             .query_row(
                 "SELECT status FROM sessions WHERE environment_id=?1",

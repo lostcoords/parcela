@@ -102,10 +102,10 @@ fn select(registry: &Registry, selector: &str) -> Result<Workspace> {
 fn unknown_environment(selector: &str) -> String {
     match uuid::Uuid::parse_str(selector) {
         Ok(_) => UNKNOWN_ID.to_owned(),
-        Err(_) => format!("no environment named {selector}; list environments with parcela ls"),
+        Err(_) => format!("no environment named {selector}; list environments with parcela status"),
     }
 }
-const UNKNOWN_ID: &str = "unknown environment ID; list environments with parcela ls";
+const UNKNOWN_ID: &str = "unknown environment ID; list environments with parcela status";
 fn by_id(registry: &Registry, id: uuid::Uuid) -> Result<Workspace> {
     registry
         .list(None)?
@@ -133,9 +133,16 @@ pub(super) fn startup_registry(
 /// `parcela` alone: status inside a started checkout, otherwise the next command to run.
 pub fn bare(global: Global) -> Result<i32> {
     let out = Output::detect(global.json);
-    let hint = match project(&global.path) {
-        Err(_) => "No parcela.yaml here. Create one with `parcela init`, then run `parcela up`.",
-        Ok((source, _)) => {
+    if global.workspace.is_some() {
+        return run(
+            Cli::new(global, Command::Status { current: false }),
+            &Default::default(),
+        );
+    }
+    let hint = match parcela::project::config::find_manifest_root(&global.path)? {
+        None => "No parcela.yaml here. Create one with `parcela init`, then run `parcela up`.",
+        Some(source) => {
+            Manifest::load(&source.join("parcela.yaml"))?;
             let registered = Registry::open(&state_dir(global.state_dir.clone())?, false)?
                 .is_some_and(|registry| registry.registered(&source).is_ok());
             if registered {
@@ -334,53 +341,12 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
                 .expect("sharing arguments"),
             out,
         ),
-        Command::Up {
-            naming,
-            backend_port,
-            readiness_timeout,
-            detach,
-            setup,
-            sharing,
-            launch_file,
-        } => super::start::start(
-            &state,
-            &cli.path,
-            super::start::Start {
-                request: naming.into(),
-                restart: false,
-                backend_port,
-                readiness_timeout,
-                detach,
-                setup,
-                no_share: sharing.no_share,
-                share: sharing.request()?,
-                launch_file,
-            },
-            out,
-        ),
-        Command::Restart {
-            backend_port,
-            readiness_timeout,
-            detach,
-            setup,
-            sharing,
-            launch_file,
-        } => super::start::start(
-            &state,
-            &cli.path,
-            super::start::Start {
-                request: startup::Request::default(),
-                restart: true,
-                backend_port,
-                readiness_timeout,
-                detach,
-                setup,
-                no_share: sharing.no_share,
-                share: sharing.request()?,
-                launch_file,
-            },
-            out,
-        ),
+        Command::Up { naming, options } => {
+            super::start::start(&state, &cli.path, options.start(Some(naming))?, out)
+        }
+        Command::Restart(options) => {
+            super::start::start(&state, &cli.path, options.start(None)?, out)
+        }
         Command::Recover { detach } => {
             let (existing, workspace) = reader()?;
             super::lifecycle::recover(&state, existing, &workspace, detach, out)
@@ -404,13 +370,9 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             let (registry, workspace) = reader()?;
             super::lifecycle::down(&registry, &workspace, out)
         }
-        Command::Ls => {
-            super::inventory::list(&state, &cli.path, out, false)?;
-            Ok(0)
-        }
         Command::Ui => super::lifecycle::ui(&state, out),
         Command::Status { current: false } if id.is_none() => {
-            super::inventory::list(&state, &cli.path, out, true)?;
+            super::inventory::list(&state, &cli.path, out)?;
             Ok(0)
         }
         Command::Status { .. } => {
@@ -449,5 +411,21 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
         }
         Command::Task { name, args } => super::lifecycle::task(&state, &cli.path, &name, &args),
         Command::Context => super::lifecycle::context(&state, &cli.path, out),
+    }
+}
+
+impl super::args::StartOptions {
+    fn start(self, naming: Option<super::args::Naming>) -> Result<super::start::Start> {
+        Ok(super::start::Start {
+            restart: naming.is_none(),
+            request: naming.map(Into::into).unwrap_or_default(),
+            backend_port: self.backend_port,
+            readiness_timeout: self.readiness_timeout,
+            detach: self.detach,
+            setup: self.setup,
+            no_share: self.sharing.no_share,
+            share: self.sharing.request()?,
+            launch_file: self.launch_file,
+        })
     }
 }

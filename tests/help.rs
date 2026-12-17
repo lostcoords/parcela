@@ -29,6 +29,11 @@ fn every_command_and_flag_is_described_in_plain_words() {
             if !line.starts_with("  ") || entry.is_empty() {
                 continue;
             }
+            if argv.is_empty() && section == "Commands:" {
+                let (_, commands) = entry.split_once("  ").unwrap();
+                pending.extend(commands.split_whitespace().map(|cmd| vec![cmd.into()]));
+                continue;
+            }
             let (name, description) = entry.split_once("  ").unwrap_or((entry, ""));
             assert!(
                 !description.trim().is_empty() && !description.trim().starts_with('['),
@@ -74,6 +79,6 @@ fn bash_completion_completes_commands_and_flags() {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
     assert_eq!(complete("parcela stat"), "status");
-    assert_eq!(complete("parcela proxy ins"), "install");
+    assert_eq!(complete("parcela relay ins"), "install");
     assert_eq!(complete("parcela up --det"), "--detach");
 }

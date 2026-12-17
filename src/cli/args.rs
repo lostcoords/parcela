@@ -2,19 +2,40 @@ use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-/// Help colors: amber headings like the docs site, cyan commands and flags.
+/// Keep the same accent on help headings and commands.
 const STYLES: Styles = Styles::styled()
-    .header(AnsiColor::Yellow.on_default().bold())
-    .usage(AnsiColor::Yellow.on_default().bold())
+    .header(AnsiColor::Cyan.on_default().bold())
+    .usage(AnsiColor::Cyan.on_default().bold())
     .literal(AnsiColor::Cyan.on_default().bold())
     .placeholder(AnsiColor::Cyan.on_default())
     .error(AnsiColor::Red.on_default().bold())
     .valid(AnsiColor::Green.on_default())
     .invalid(AnsiColor::Yellow.on_default());
 
-/// Deployable dev environments for your AI agents
+const HELP: &str = "{about}
+
+{usage-heading} {usage}
+
+  First run     parcela init → review parcela.yaml → parcela up -d
+  Finish        parcela down
+
+Commands:
+  Run           init  up  restart  down  task  run
+  Inspect       status  logs  url  open  ui  doctor
+  Worktrees     create  register  rm  snapshot  restore
+  Share         sharing  devices  browse
+  Local setup   config  proxy  trust  relay  autostart
+  Tools         upgrade  telemetry  completion  skill
+
+Options:
+{options}
+
+Run parcela with no command for this checkout, or parcela help <command> for details.
+";
+
+/// Run local services with a separate HTTPS URL for each worktree
 #[derive(Parser)]
-#[command(version = env!("PARCELA_VERSION"), styles = STYLES)]
+#[command(version = env!("PARCELA_VERSION"), styles = STYLES, help_template = HELP)]
 pub struct Args {
     #[command(flatten)]
     pub global: Global,
@@ -108,23 +129,41 @@ pub struct Sharing {
     pub no_share: bool,
 }
 
+/// Flags on both startup paths, including the private detached launch.
+#[derive(clap::Args)]
+pub struct StartOptions {
+    /// Run in the background
+    #[arg(short, long)]
+    pub detach: bool,
+    /// Run the setup hook again
+    #[arg(long)]
+    pub setup: bool,
+    /// Port for the main service
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
+    pub backend_port: Option<u16>,
+    #[command(flatten)]
+    pub sharing: Sharing,
+    /// Readiness timeout in seconds, instead of readiness_timeout_seconds
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400), hide = true)]
+    pub readiness_timeout: Option<u64>,
+    #[arg(long, hide = true)]
+    pub launch_file: Option<PathBuf>,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Create a parcela.yaml
-    #[command(display_order = 0)]
     Init {
         /// Project name
         #[arg(long)]
         name: Option<String>,
-        /// Web service command
+        /// Web service command (required when detection fails)
         #[arg(long)]
         command: Option<String>,
     },
     /// Reserve names for this checkout without running the project
-    #[command(display_order = 12)]
     Register(Naming),
     /// Create a worktree or jj workspace without starting it
-    #[command(display_order = 12)]
     Create {
         /// Preview environment name
         name: String,
@@ -139,42 +178,24 @@ pub enum Command {
         from: Option<String>,
     },
     /// Save a stopped environment's data
-    #[command(display_order = 14)]
     Snapshot {
         /// New immutable snapshot name
         name: String,
     },
     /// Restore a data snapshot into a new environment
-    #[command(display_order = 15)]
     Restore {
         /// Snapshot to restore
         name: String,
     },
     /// Start the environment
-    #[command(display_order = 1)]
     Up {
         #[command(flatten)]
         naming: Naming,
-        /// Run in the background
-        #[arg(short, long)]
-        detach: bool,
-        /// Run the setup hook again
-        #[arg(long)]
-        setup: bool,
-        /// Port for the main service
-        #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
-        backend_port: Option<u16>,
         #[command(flatten)]
-        sharing: Sharing,
-        /// Readiness timeout in seconds, instead of readiness_timeout_seconds
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400), hide = true)]
-        readiness_timeout: Option<u64>,
-        #[arg(long, hide = true)]
-        launch_file: Option<PathBuf>,
+        options: StartOptions,
     },
     /// Stop the environment
     #[command(visible_alias = "stop")]
-    #[command(display_order = 2)]
     Down {
         /// Stop all of this project's environments
         #[arg(long, conflicts_with = "workspace")]
@@ -184,47 +205,23 @@ pub enum Command {
         all_projects: bool,
     },
     /// Restart the environment
-    #[command(display_order = 3)]
-    Restart {
-        /// Run in the background
-        #[arg(short, long)]
-        detach: bool,
-        /// Run the setup hook again
-        #[arg(long)]
-        setup: bool,
-        /// Port for the main service
-        #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
-        backend_port: Option<u16>,
-        #[command(flatten)]
-        sharing: Sharing,
-        /// Readiness timeout in seconds, instead of readiness_timeout_seconds
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400), hide = true)]
-        readiness_timeout: Option<u64>,
-        #[arg(long, hide = true)]
-        launch_file: Option<PathBuf>,
-    },
+    Restart(StartOptions),
     /// Show environments and their URLs
-    #[command(display_order = 4)]
+    #[command(alias = "ls")]
     Status {
         /// Show process details for the current checkout
         #[arg(long, conflicts_with = "workspace")]
         current: bool,
     },
-    /// Print a private one-use dashboard sign-in URL (valid for 5 minutes)
-    #[command(display_order = 9)]
+    /// Print a private link to the local dashboard (one use, valid for 5 minutes)
     Ui,
     /// Offer URLs or files to the environment's browsers ($BROWSER)
-    #[command(display_order = 16)]
     Browse {
         /// http(s) URLs, file:// URLs or absolute file paths
         #[arg(required = true)]
         targets: Vec<String>,
     },
-    /// List environments
-    #[command(display_order = 5)]
-    Ls,
     /// Show logs
-    #[command(display_order = 6)]
     Logs {
         /// Service name
         service: Option<String>,
@@ -236,19 +233,16 @@ pub enum Command {
         follow: bool,
     },
     /// Print the environment's URL
-    #[command(display_order = 7)]
     Url {
         /// Service name
         service: Option<String>,
     },
     /// Open the environment's URL in the browser
-    #[command(display_order = 8)]
     Open {
         /// Service name
         service: Option<String>,
     },
     /// Remove a stopped environment
-    #[command(display_order = 13)]
     Rm {
         /// Remove environments whose checkout is gone
         #[arg(long, conflicts_with = "workspace")]
@@ -261,41 +255,34 @@ pub enum Command {
         orphans: bool,
     },
     /// Preview sharing for a new run without starting anything
-    #[command(display_order = 16)]
     Sharing(Sharing),
     /// Check the setup
-    #[command(display_order = 17)]
     Doctor {
         /// Caddy binary to probe instead of caddy on PATH.
         #[arg(long, hide = true)]
         caddy: Option<String>,
     },
     /// Manage the HTTPS proxy
-    #[command(display_order = 19)]
     Proxy {
         #[command(subcommand)]
         command: ProxyCommand,
     },
     /// Start environments left running again at login
-    #[command(display_order = 22)]
     Autostart {
         #[command(subcommand)]
         command: Option<AutostartCommand>,
     },
     /// Approve the devices that may open LAN shares
-    #[command(display_order = 20)]
     Devices {
         #[command(subcommand)]
         command: Option<DevicesCommand>,
     },
-    /// Serve URLs without a port (443 and 80)
-    #[command(display_order = 20)]
+    /// Forward local ports 443 and 80 to one user’s proxy
     Relay {
         #[command(subcommand)]
         command: Option<RelayCommand>,
     },
     /// Trust the local certificate authority
-    #[command(display_order = 21)]
     Trust {
         /// Print the CA certificate path
         #[arg(long, conflicts_with_all = ["export", "remove"])]
@@ -314,7 +301,6 @@ pub enum Command {
         caddy: Option<String>,
     },
     /// Run a command as the web service
-    #[command(display_order = 10)]
     Run {
         #[command(flatten)]
         naming: Naming,
@@ -329,7 +315,6 @@ pub enum Command {
         argv: Vec<String>,
     },
     /// Run a task
-    #[command(display_order = 11)]
     Task {
         /// Task name
         name: String,
@@ -338,7 +323,6 @@ pub enum Command {
         args: Vec<String>,
     },
     /// Upgrade Parcela
-    #[command(display_order = 24)]
     Upgrade {
         /// Install the newest build of main
         #[arg(long)]
@@ -356,10 +340,8 @@ pub enum Command {
     Context,
     /// Print the agent skill
     #[command(long_flag = "skill")]
-    #[command(display_order = 25)]
     Skill,
     /// Print shell completions
-    #[command(display_order = 26)]
     Completion {
         /// Shell
         shell: clap_complete::Shell,
@@ -368,13 +350,11 @@ pub enum Command {
     #[command(hide = true)]
     ComposeForward { service: String, port: u16 },
     /// Manage host settings
-    #[command(display_order = 18)]
     Config {
         #[command(subcommand)]
         command: Option<ConfigCommand>,
     },
     /// Manage anonymous usage data
-    #[command(display_order = 23)]
     Telemetry {
         #[command(subcommand)]
         command: Option<TelemetryCommand>,
@@ -450,12 +430,6 @@ pub enum ProxyCommand {
     Refresh,
     /// Show the proxy's status
     Status,
-    /// Same as `parcela relay install`
-    #[command(hide = true)]
-    Install,
-    /// Same as `parcela relay uninstall`
-    #[command(hide = true)]
-    Uninstall,
     /// Run the proxy in the foreground
     #[command(hide = true)]
     Run {
@@ -531,5 +505,34 @@ impl Listen {
         self.caddy
             .clone()
             .unwrap_or_else(parcela::state::host::caddy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn command_index_matches_the_public_parser() {
+        let mut listed = HELP
+            .split_once("Commands:\n")
+            .unwrap()
+            .1
+            .split_once("\n\n")
+            .unwrap()
+            .0
+            .lines()
+            .flat_map(|line| line.trim().split_once("  ").unwrap().1.split_whitespace())
+            .collect::<Vec<_>>();
+        let parser = Args::command();
+        let mut public = parser
+            .get_subcommands()
+            .filter(|c| !c.is_hide_set())
+            .map(|c| c.get_name())
+            .collect::<Vec<_>>();
+        listed.sort_unstable();
+        public.sort_unstable();
+        assert_eq!(listed, public);
     }
 }

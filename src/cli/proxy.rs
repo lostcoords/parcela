@@ -171,15 +171,6 @@ pub fn run(state: &Path, command: ProxyCommand, out: Output) -> Result<i32> {
             let started = proxy::start(state, &listen.caddy(), front_door, true)?;
             report_started(state, &started, out)
         }
-        ProxyCommand::Install => relay(
-            state,
-            RelayCommand::Install {
-                lan: false,
-                interface: None,
-            },
-            out,
-        ),
-        ProxyCommand::Uninstall => relay(state, RelayCommand::Uninstall, out),
         ProxyCommand::Stop => {
             let stopped = proxy::stop(state)?;
             let running = match Registry::open(state, false)? {

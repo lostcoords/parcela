@@ -343,8 +343,8 @@ mod tests {
 
     #[test]
     fn nested_and_global_flags() {
-        let install = invocation(&["--json", "proxy", "install"]);
-        assert_eq!(install.command, "proxy install");
+        let install = invocation(&["--json", "relay", "install"]);
+        assert_eq!(install.command, "relay install");
         assert_eq!(install.flags, ["--json"]);
         assert!(install.json);
         assert_eq!(invocation(&[]).command, "");

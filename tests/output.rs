@@ -82,7 +82,7 @@ fn a_terminal_gets_aligned_text() {
     assert_eq!(
         terminal(&path, &state, &["ls"]),
         format!(
-            "PROJECT  NAME     STATE        URL                          PATH\ndemo     primary  not started  https://demo.localhost:1443  {}\n",
+            "PROJECT  NAME       STATE        URL                          PATH\ndemo     primary *  not started  https://demo.localhost:1443  {}\n",
             path.display()
         )
     );
@@ -95,7 +95,7 @@ fn a_terminal_gets_aligned_text() {
     assert_eq!(
         terminal(&path, &state, &["ls"]),
         format!(
-            "PROJECT  NAME     STATE    URL                          PATH\ndemo     primary  stopped  https://demo.localhost:1443  {}\n",
+            "PROJECT  NAME       STATE    URL                          PATH\ndemo     primary *  stopped  https://demo.localhost:1443  {}\n",
             path.display()
         )
     );

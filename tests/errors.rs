@@ -140,7 +140,7 @@ fn missing_manifest_and_unstarted_checkout_point_to_the_next_command() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&named.stderr),
-        "parcela: no environment named shop; list environments with parcela ls\n"
+        "parcela: no environment named shop; list environments with parcela status\n"
     );
     let id = Command::new(env!("CARGO_BIN_EXE_parcela"))
         .arg("--state-dir")
@@ -150,7 +150,7 @@ fn missing_manifest_and_unstarted_checkout_point_to_the_next_command() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&id.stderr),
-        "parcela: unknown environment ID; list environments with parcela ls\n"
+        "parcela: unknown environment ID; list environments with parcela status\n"
     );
     let mut bare = Command::new(env!("CARGO_BIN_EXE_parcela"));
     bare.arg("--path").arg(&root).arg("--state-dir").arg(&state);
@@ -227,4 +227,16 @@ fn missing_manifest_and_unstarted_checkout_point_to_the_next_command() {
         String::from_utf8_lossy(&forget.stderr)
     );
     register(&app, &state, &[]);
+}
+
+#[test]
+fn bare_command_reports_a_broken_project_or_path_instead_of_suggesting_init() {
+    let t = TempDir::new().unwrap();
+    let path = checkout(t.path(), "broken", "version: [");
+    for dir in [path, t.path().join("missing")] {
+        let output = cli(&dir, &t.path().join("state"), &[]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("parcela init"));
+    }
 }

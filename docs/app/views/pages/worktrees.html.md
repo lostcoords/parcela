@@ -49,10 +49,10 @@ parcela -w migration-trial down
 
 The new checkout gets independent data, processes, ports, and URLs. Snapshotting requires a stopped environment. Restore fills only a new data directory and never overwrites an existing one. It restores data, not source: choose `--revision` when reproducing an exact code revision. Setup still runs on first start, so make its commands safe for restored data.
 
-See everything that runs on the machine:
+See the environments registered to your user and sibling checkouts in this project.
 
 ```sh
-parcela ls
+parcela status
 ```
 
 ```text

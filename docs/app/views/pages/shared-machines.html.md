@@ -1,5 +1,7 @@
 # Shared machines
 
+An account here means a Linux or macOS user. Parcela needs no signup or hosted control server. Each user runs the CLI, Caddy and a local dashboard on this computer. By default, settings live in `~/.config/parcela/config.yaml` and the registry, logs and certificates live under `~/.local/state/parcela/`. [Usage telemetry](/docs/telemetry) is separate and can be disabled.
+
 Two people can run Parcela on one computer if they trust each other and the programs each person runs. Give each account its own proxy port. Keep the default private state directories separate.
 
 ## Decide who can use the dashboard
@@ -26,6 +28,17 @@ parcela url
 For a project named `shop`, the first account gets `https://shop.localhost:1443` and the second gets `https://shop.localhost:2443`. Use different browser profiles if you test both from one account. Cookies for the same hostname can cross ports.
 
 Use `parcela proxy status` in each account to check the listener. Changing `proxy.port` moves a running proxy. Restart affected environments to refresh their URLs. The [relay](/docs/cli#relay) uses machine-wide ports 443 and 80 when available. Leave it off for this setup.
+
+## How the listeners fit together
+
+The relay and a front proxy serve different addresses. A front proxy bound to the machine’s tailnet IP can use port 443 while a local relay listens on loopback 443. A wildcard bind on all addresses can conflict with both. The relay forwards TCP to one account. It cannot select an account by hostname.
+
+| Browser address | First listener | Next hop |
+| --- | --- | --- |
+| `https://shop.localhost:1443` | The first user’s Caddy on loopback | The app |
+| `https://shop.localhost:2443` | The second user’s Caddy on loopback | The other app |
+| `https://shop.localhost` | Optional loopback relay on 443 | One chosen user’s HTTPS port |
+| `https://shop.dev.example.com` | A separate front proxy on the tailnet IP, port 443 | The selected user’s loopback HTTP port |
 
 ## Check the other ports and certificates
 

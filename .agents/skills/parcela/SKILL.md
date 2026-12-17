@@ -16,13 +16,13 @@ Run `parcela --help` or `parcela <command> --help` for syntax. Output is JSON wh
 Set `CHECKOUT` to the absolute path of the checkout the user means. Never infer it from a focused terminal or a branch name.
 
 ```sh
-parcela --json ls
+parcela --json status
 parcela --json --path "$CHECKOUT" doctor
 parcela --path "$CHECKOUT" status --current
 ```
 
-- `ls` returns `.workspaces`, each with `.workspace.id`, `.workspace.source`, `.workspace.role` and live status. Inside a project it also returns `.unregistered`: worktrees never started, with the URL `up` would give them. Listing registers nothing.
-- `status` returns the overview envelope, with `.workspaces` and `.unregistered`. `status --current` or `--workspace ENV status` returns one environment's `.workspace`, `.url`, `.state` and `.processes`.
+- `status` (alias `ls`) returns `.workspaces`, each with `.workspace.id`, `.workspace.source`, `.workspace.role` and live status. Inside a project it also returns `.unregistered`: worktrees never started, with the URL `up` would give them. Listing registers nothing.
+- `status --current` or `--workspace ENV status` returns one environment's `.workspace`, `.url`, `.state` and `.processes`.
 - `ui` prints a private, single-use sign-in link that expires in five minutes. Have the owner run it and open it privately. Never paste the URL into chat or logs. Local app controls require separate approval on the dashboard.
 - Processes get `BROWSER` as `parcela browse`. Top-level page loads get a debug menu, added by the proxy unless `parcela config set badge false`. On `.localhost` names: what the app opened, and that page's own environment with restart, stop and its process logs. On domain names it is read-only: state and links to the project's running environments. On LAN names only approved devices get it, read-only: that environment's name and state and the root certificate to download, nothing else. Projects need no script tag.
 - `doctor` returns `{ready, checks: [{name, ok, detail, fix}], notes, recent_problems}` and exits 1 until ready. `recent_problems` lists the last day's errors from the proxy and owner logs; they do not fail it. Report failed checks and their `fix`. Do not apply a fix that installs tools or changes trust without authorization.
@@ -75,7 +75,7 @@ parcela --path "$CHECKOUT" url api
 ```
 
 - If the environment is already `ready`, reuse it unless the user asks for a restart. `up` on a ready environment prints its URLs and exits 0.
-- For HTTP environments, `up` starts the shared HTTPS proxy when none runs. Watcher-only environments need no proxy or certificate trust. The shared proxy serves HTTP environments on the machine: do not stop or restart it unless asked. `parcela proxy status` reports it.
+- For HTTP environments, `up` starts the shared HTTPS proxy when none runs. Watcher-only environments need no proxy or certificate trust. The shared proxy serves HTTP environments for this OS user. do not stop or restart it unless asked. `parcela proxy status` reports it.
 - Use the URLs Parcela returns; they carry the proxy port (`:1443` by default). Use declared service names, never an assumed port.
 - `state: ready` means hooks completed, services started, and explicit readiness checks passed. Watcher-only environments have no URL; use process status and logs to verify them. For HTTP verification, request the application path over the returned HTTPS URL with `curl --cacert "$(parcela trust --print)"`. Never disable TLS verification.
 - `parcela trust` changes system trust; run it only when the user asks. Without a terminal, `up` never trusts anything itself. `parcela relay install` adds a system service and `parcela autostart enable` a login service; same rule.

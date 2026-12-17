@@ -936,19 +936,26 @@ fn check_environment(environment: &BTreeMap<String, String>) -> Result<()> {
 
 /// Resolve a checkout from the nearest manifest, not from a branch/bookmark.
 pub fn locate(start: &Path) -> Result<PathBuf> {
+    find_manifest_root(start)?.with_context(|| format!(
+        "no parcela.yaml in {} or above; create one with `parcela init`, or pass --path to a configured checkout",
+        start.display()
+    ))
+}
+
+/// An absent manifest is a first-run hint. Invalid paths and unreadable files are errors.
+pub fn find_manifest_root(start: &Path) -> Result<Option<PathBuf>> {
     let start = start
         .canonicalize()
         .with_context(|| format!("resolve {}", start.display()))?;
     ensure!(start.is_dir(), "checkout path must be a directory");
     for directory in start.ancestors() {
-        if directory.join("parcela.yaml").is_file() {
-            return Ok(directory.to_path_buf());
+        let manifest = directory.join("parcela.yaml");
+        if manifest.try_exists()? {
+            ensure!(manifest.is_file(), "{} must be a file", manifest.display());
+            return Ok(Some(directory.to_path_buf()));
         }
     }
-    bail!(
-        "no parcela.yaml in {} or above; create one with `parcela init`, or pass --path to a configured checkout",
-        start.display()
-    )
+    Ok(None)
 }
 
 #[cfg(test)]
