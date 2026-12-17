@@ -31,6 +31,8 @@ impl Sharing {
             lan: self.lan,
             lan_ip: self.lan_ip,
             tailscale: self.tailscale,
+            tailscale_socket: None,
+            tailscale_node_id: None,
             domains: self.domains,
             domain_port,
             pair_domains: false,
@@ -138,6 +140,7 @@ pub(super) fn preview(
         "lan": lan_enabled,
         "lan_ip": request.lan_ip,
         "tailscale": request.tailscale,
+        "tailscale_socket": request.tailscale_socket,
         "sources": {
             "domains": domains_source,
             "domain_port": domain_port.map(|_| &port_source),
@@ -168,7 +171,11 @@ pub(super) fn preview(
                 None => format!("on ({lan_source}), address detected at startup"),
             }
         } else { format!("off ({lan_source})") };
-        let tail = if request.tailscale { "on" } else { "off" };
+        let tail = match &request.tailscale_socket {
+            Some(path) => format!("on via {path}"),
+            None if request.tailscale => "on via system daemon".into(),
+            None => "off".into(),
+        };
         format!("{} ({})\n  Domains    {domain}\n  LAN        {lan}\n  Tailnet    {tail} ({tailscale_source})\n\n--no-share disables all three for one run. Existing runs are unchanged.\n",style.bold(heading), identity.role.as_str())
     })?;
     Ok(0)

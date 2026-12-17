@@ -115,6 +115,7 @@ fn default(key: &str) -> String {
             "false"
         }
         "sharing.lan_ip" => "detected",
+        "sharing.tailscale_socket" => "system daemon",
         "telemetry" | "updates" | "trust" | "badge" => "true",
         "worktrees.directory" => "beside the repository",
         "limits.environments" => "unlimited",

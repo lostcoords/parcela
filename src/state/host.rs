@@ -13,7 +13,7 @@ use std::{
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 21] = [
     "sharing.domains",
     "sharing.previews",
     "sharing.domain_port",
@@ -21,6 +21,7 @@ pub const KEYS: [&str; 20] = [
     "sharing.lan",
     "sharing.lan_ip",
     "sharing.tailscale",
+    "sharing.tailscale_socket",
     "telemetry",
     "updates",
     "worktrees.directory",
@@ -126,6 +127,8 @@ pub struct Sharing {
     pub lan_ip: Option<Ipv4Addr>,
     /// Also serve on the tailnet with `tailscale serve`.
     pub tailscale: Option<bool>,
+    /// Select an existing personal tailscaled daemon. Does not enable sharing.
+    pub tailscale_socket: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -151,6 +154,9 @@ pub struct Ports {
 
 impl Sharing {
     pub fn validate(&self) -> Result<()> {
+        if let Some(socket) = &self.tailscale_socket {
+            crate::share::validate_socket_path(socket)?;
+        }
         for domain in &self.domains {
             crate::share::domain_name(domain)?;
         }
@@ -292,6 +298,7 @@ impl Host {
             "sharing.lan" => json!(sharing.lan),
             "sharing.lan_ip" => json!(sharing.lan_ip),
             "sharing.tailscale" => json!(sharing.tailscale),
+            "sharing.tailscale_socket" => json!(sharing.tailscale_socket),
             "telemetry" => json!(self.telemetry),
             "updates" => json!(self.updates),
             "worktrees.directory" => json!(self.worktrees.directory),
@@ -342,6 +349,10 @@ impl Host {
                 );
             }
             "sharing.tailscale" => sharing.tailscale = Some(boolean(key, value)?),
+            "sharing.tailscale_socket" => {
+                crate::share::validate_socket_path(value)?;
+                sharing.tailscale_socket = Some(value.into());
+            }
             "telemetry" => self.telemetry = Some(boolean(key, value)?),
             "updates" => self.updates = Some(boolean(key, value)?),
             "worktrees.directory" => {
@@ -441,6 +452,7 @@ impl Host {
             "sharing.lan" => sharing.lan = None,
             "sharing.lan_ip" => sharing.lan_ip = None,
             "sharing.tailscale" => sharing.tailscale = None,
+            "sharing.tailscale_socket" => sharing.tailscale_socket = None,
             "telemetry" => self.telemetry = None,
             "updates" => self.updates = None,
             "worktrees.directory" => self.worktrees.directory = None,
@@ -483,6 +495,11 @@ impl Host {
         if !request.domains.is_empty() {
             request.domain_port = request.domain_port.or(sharing.domain_port);
             request.pair_domains = sharing.pair_domains == Some(true);
+        }
+        if request.tailscale {
+            request
+                .tailscale_socket
+                .clone_from(&sharing.tailscale_socket);
         }
         if request.lan || request.lan_ip.is_some() {
             request.lan_ip = request.lan_ip.or(sharing.lan_ip);
@@ -598,6 +615,10 @@ mod tests {
             ("sharing.lan", "yes"),
             ("sharing.lan_ip", "192.168.1.20"),
             ("sharing.tailscale", "false"),
+            (
+                "sharing.tailscale_socket",
+                "/home/alice/private dir/tailscaled.sock",
+            ),
             ("telemetry", "off"),
             ("updates", "true"),
             ("worktrees.directory", "/srv/my worktrees: #1/"),
@@ -630,6 +651,10 @@ mod tests {
                 ["sharing.lan", true],
                 ["sharing.lan_ip", "192.168.1.20"],
                 ["sharing.tailscale", false],
+                [
+                    "sharing.tailscale_socket",
+                    "/home/alice/private dir/tailscaled.sock"
+                ],
                 ["telemetry", false],
                 ["updates", true],
                 ["worktrees.directory", "/srv/my worktrees: #1"],

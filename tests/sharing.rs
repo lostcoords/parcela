@@ -282,3 +282,26 @@ fn selecting_one_transport_never_enables_another_saved_transport() {
         assert_eq!(tailnet["lan"], false);
     }
 }
+
+#[test]
+fn dedicated_socket_alone_stays_local_and_preview_is_offline() {
+    let cli = Preview::new(
+        WEB,
+        "sharing: {tailscale_socket: /private/not-running.sock}",
+    );
+    let local = cli.run(&[], &[]).unwrap();
+    assert_eq!(local["tailscale"], false);
+    assert!(local["tailscale_socket"].is_null());
+    let selected = cli.run(&["--tailscale"], &[]).unwrap();
+    assert_eq!(selected["tailscale_socket"], "/private/not-running.sock");
+    let disabled = cli
+        .run(&["--no-share"], &[("PARCELA_TAILSCALE", "1")])
+        .unwrap();
+    assert!(!disabled["tailscale"].as_bool().unwrap());
+    assert!(disabled["tailscale_socket"].is_null());
+    assert!(
+        Preview::new(WEB, "sharing: {tailscale_socket: relative}")
+            .run(&["--tailscale"], &[])
+            .is_err()
+    );
+}

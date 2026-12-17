@@ -21,6 +21,11 @@ pub struct Request {
     /// The address for `--lan` instead of the detected one.
     pub lan_ip: Option<Ipv4Addr>,
     pub tailscale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_socket: Option<String>,
+    /// A login restore must find the same Tailscale device at the recorded socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_node_id: Option<String>,
     pub domains: Vec<String>,
     /// The loopback port for `--domain` instead of [`DOMAIN_PORT`].
     pub domain_port: Option<u16>,
@@ -73,7 +78,7 @@ pub struct Share {
     /// The mDNS publisher, `dns-sd` or `avahi-publish`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mdns: Option<String>,
-    /// The tailscale binary and this machine's tailnet name.
+    /// The tailscale binary, selected daemon and published endpoint identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale: Option<Tailnet>,
     /// Runs saved by 0.7 record one `domain`.
@@ -141,6 +146,10 @@ impl Domain {
 #[serde(deny_unknown_fields)]
 pub struct Tailnet {
     pub binary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     pub host: String,
     /// The tailnet HTTPS port of each service.
     pub ports: BTreeMap<String, u16>,
@@ -179,6 +188,9 @@ impl Share {
 
     fn check_policy(&self, sharing: &crate::state::host::Sharing, restarting: bool) -> Result<()> {
         let paired = sharing.pair_domains.unwrap_or(false);
+        if let Some(tailnet) = &self.tailscale {
+            tailnet.check_daemon(sharing.tailscale_socket.as_deref())?;
+        }
         ensure!(
             self.domains.iter().all(|domain| domain.prefix.is_none()
                 && (domain.paired == paired || (restarting && paired))),
@@ -188,7 +200,7 @@ impl Share {
     }
 
     pub(crate) fn check_recovery(&self) -> Result<()> {
-        if !self.domains.is_empty() {
+        if !self.domains.is_empty() || self.tailscale.is_some() {
             self.check_restore(&crate::state::host::Host::current()?.sharing)?;
         }
         Ok(())
@@ -198,6 +210,9 @@ impl Share {
     /// unavailable. DNS suffixes and the list of currently live URLs cannot prove this.
     pub fn check_reuse(&self, requested: &Request) -> Result<()> {
         let names = requested.domain_names()?;
+        if let Some(tailnet) = &self.tailscale {
+            tailnet.check_daemon(requested.tailscale_socket.as_deref())?;
+        }
         let port = requested.domain_port.unwrap_or(DOMAIN_PORT);
         ensure!(
             self.lan.is_some() == (requested.lan || requested.lan_ip.is_some())
@@ -229,6 +244,8 @@ impl Share {
             lan: self.lan.is_some(),
             lan_ip: self.lan,
             tailscale: self.tailscale.is_some(),
+            tailscale_socket: self.tailscale.as_ref().and_then(|t| t.socket.clone()),
+            tailscale_node_id: self.tailscale.as_ref().and_then(|t| t.node_id.clone()),
             domains: self
                 .domains
                 .iter()
@@ -275,7 +292,10 @@ impl Share {
             share.mdns = Some(mdns.to_str().context("non-UTF-8 mDNS path")?.into());
         }
         if request.tailscale {
-            share.tailscale = Some(Tailnet::plan(endpoints)?);
+            let binary = on_path("tailscale").context(
+                "--tailscale needs the tailscale CLI on PATH: https://tailscale.com/download",
+            )?;
+            share.tailscale = Some(Tailnet::plan(&binary, request, endpoints)?);
         }
         if !request.domains.is_empty() {
             let port = request.domain_port.unwrap_or(DOMAIN_PORT);
@@ -436,7 +456,7 @@ impl Share {
                     format!("{PREFIX}tailscale-{}", endpoint.service),
                     format!(
                         "{} serve --https={port} http://127.0.0.1:{}",
-                        quote(&tailnet.binary),
+                        tailnet.command_line(),
                         endpoint.backend_port
                     ),
                 );
@@ -447,14 +467,47 @@ impl Share {
 }
 
 impl Tailnet {
-    fn plan(endpoints: &[Endpoint]) -> Result<Self> {
-        let binary = on_path("tailscale").context(
-            "--tailscale needs the tailscale CLI on PATH: https://tailscale.com/download",
-        )?;
-        let status = tailscale_json(&binary, &["status", "--json"])?;
+    fn command_line(&self) -> String {
+        let mut command = quote(&self.binary);
+        if let Some(socket) = &self.socket {
+            command.push_str(" --socket=");
+            command.push_str(&quote(socket));
+        }
+        command
+    }
+
+    /// Never resume on a different dedicated daemon, even if its DNS name matches.
+    pub fn check_daemon(&self, socket: Option<&str>) -> Result<()> {
+        ensure!(
+            socket == self.socket.as_deref(),
+            "Tailscale socket changed since startup. Run `parcela restart` with the intended sharing options"
+        );
+        if let Some(path) = socket {
+            let node = self
+                .node_id
+                .as_deref()
+                .context("missing recorded Tailscale node ID")?;
+            let (_, host, _) = Self::inspect(Path::new(&self.binary), Some(path), Some(node))?;
+            ensure!(
+                self.host == host,
+                "Tailscale DNS name changed. Run `parcela restart`"
+            );
+        }
+        Ok(())
+    }
+
+    fn inspect(
+        binary: &Path,
+        socket: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<(Value, String, Option<String>)> {
+        if let Some(path) = socket {
+            check_socket(path)?;
+        }
+        let status = tailscale_json(binary, socket, &["status", "--json"])?;
         ensure!(
             status["BackendState"] == "Running",
-            "tailscale is not connected; run `tailscale up`"
+            "the selected Tailscale daemon is not connected"
         );
         let host = status["Self"]["DNSName"]
             .as_str()
@@ -469,15 +522,35 @@ impl Tailnet {
             has_capability(&status["Self"], "https"),
             "tailscale HTTPS certificates are off; turn on HTTPS at https://login.tailscale.com/admin/dns"
         );
+        let node_id = status["Self"]["ID"].as_str().filter(|id| !id.is_empty());
+        ensure!(
+            socket.is_none() || node_id.is_some(),
+            "missing Tailscale node ID on the selected daemon"
+        );
+        ensure!(
+            expected.is_none() || expected == node_id,
+            "Tailscale node changed. Run `parcela restart` with the intended sharing options"
+        );
+        let node_id = socket.and(node_id).map(str::to_owned);
+        Ok((status, host, node_id))
+    }
+
+    fn plan(binary: &Path, request: &Request, endpoints: &[Endpoint]) -> Result<Self> {
+        let socket = request.tailscale_socket.as_deref();
+        let (status, host, node_id) =
+            Self::inspect(binary, socket, request.tailscale_node_id.as_deref())?;
         let mut used = BTreeSet::new();
         used_ports(
-            &tailscale_json(&binary, &["serve", "status", "--json"])?,
+            &tailscale_json(binary, socket, &["serve", "status", "--json"])?,
             &mut used,
         );
         // A process outside `tailscale serve`, such as a host-network proxy, can listen on the
         // tailnet address itself. Serve would then retry its bind forever and answer TLS errors.
+        // A private userspace daemon has no host network interface. Probing
+        // its IP through the host could reach an unrelated tailnet instead.
         let addresses: Vec<IpAddr> = status["Self"]["TailscaleIPs"]
             .as_array()
+            .filter(|_| socket.is_none())
             .into_iter()
             .flatten()
             .filter_map(|ip| ip.as_str()?.parse().ok())
@@ -495,6 +568,8 @@ impl Tailnet {
             .collect::<Result<_>>()?;
         Ok(Self {
             binary: binary.to_str().context("non-UTF-8 tailscale path")?.into(),
+            socket: request.tailscale_socket.clone(),
+            node_id,
             host,
             ports,
         })
@@ -617,15 +692,49 @@ pub fn interfaces() -> Vec<(String, Ipv4Addr)> {
     found
 }
 
-fn tailscale_json(binary: &Path, args: &[&str]) -> Result<Value> {
+/// Offline validation for `config` and `sharing` when the daemon may be stopped.
+pub(crate) fn validate_socket_path(socket: &str) -> Result<()> {
+    let path = Path::new(socket);
+    ensure!(
+        path.is_absolute()
+            && path.file_name().is_some()
+            && !socket.chars().any(char::is_control)
+            && !path
+                .components()
+                .any(|component| component == std::path::Component::ParentDir),
+        "sharing.tailscale_socket requires an absolute Unix socket path"
+    );
+    Ok(())
+}
+
+fn check_socket(socket: &str) -> Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    validate_socket_path(socket)?;
+    let path = Path::new(socket);
+    crate::state::private::existing_directory(path.parent().context("missing socket parent")?)
+        .context("sharing.tailscale_socket needs a private parent directory (700)")?;
+    let info =
+        std::fs::symlink_metadata(path).context("cannot inspect sharing.tailscale_socket")?;
+    // SAFETY: getuid has no arguments and cannot fail.
+    ensure!(
+        info.file_type().is_socket() && info.uid() == unsafe { libc::getuid() },
+        "sharing.tailscale_socket must be a Unix socket owned by this account"
+    );
+    Ok(())
+}
+
+fn tailscale_json(binary: &Path, socket: Option<&str>, args: &[&str]) -> Result<Value> {
     let mut command = Command::new(binary);
+    if let Some(path) = socket {
+        command.arg(format!("--socket={path}"));
+    }
     command.args(args);
     let output = crate::process::capture(&mut command, Duration::from_secs(10), 4 << 20)?;
     ensure!(
         output.status.success(),
-        "tailscale {} failed: {}",
+        "tailscale {} failed on the selected daemon ({})",
         args.join(" "),
-        String::from_utf8_lossy(&output.stderr).trim()
+        output.status
     );
     serde_json::from_slice(&output.stdout)
         .with_context(|| format!("unreadable output from tailscale {}", args.join(" ")))
@@ -708,6 +817,8 @@ mod tests {
             mdns: Some("/usr/bin/dns-sd".into()),
             tailscale: Some(Tailnet {
                 binary: "/usr/local/bin/tailscale".into(),
+                socket: None,
+                node_id: None,
                 host: "mb.tail1.ts.net".into(),
                 ports: BTreeMap::from([("web".into(), 443), ("api".into(), 8443)]),
             }),
@@ -846,6 +957,126 @@ mod tests {
             share.processes(&manifest, &[web], 1443).unwrap()["parcela-lan-web"],
             "'/usr/bin/dns-sd' -P notes _https._tcp local 443 notes.local 192.168.1.20"
         );
+    }
+
+    #[test]
+    fn dedicated_daemon_is_used_for_status_ports_publish_and_recovery() {
+        use std::{fs, os::unix::net::UnixListener};
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("alice's node");
+        crate::state::private::directory(&private).unwrap();
+        let socket = private.join("tailscaled.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let path = socket.to_str().unwrap();
+        let fake = private.join("fake");
+        let id = private.join("id");
+        let log = private.join("calls");
+        fs::write(&id, "alice\n").unwrap();
+        crate::state::private::write_executable(
+            &fake,
+            br#"#!/bin/sh
+set -eu
+dir=${0%/*}
+echo "$1" >> "$dir/calls"
+[ "$1" = "--socket=$dir/tailscaled.sock" ] || exit 31
+shift
+case "$*" in
+  'status --json')
+    read -r id < "$dir/id"
+    printf '{"BackendState":"Running","Self":{"ID":"%s","DNSName":"alice.tail.ts.net.","Capabilities":["https"]}}' "$id" ;;
+  'serve status --json') echo '{"TCP":{"443":{}}}' ;;
+  'serve --https=8443 '*) exit 0 ;;
+  *) exit 32 ;;
+esac
+"#,
+        )
+        .unwrap();
+
+        let mut request = Request {
+            tailscale: true,
+            tailscale_socket: Some(path.into()),
+            ..Default::default()
+        };
+        let web = endpoint("web", "notes.localhost", 24001);
+        let endpoints = [web];
+        let plan = Tailnet::plan(&fake, &request, &endpoints).unwrap();
+        assert_eq!(plan.ports["web"], 8443);
+        assert_eq!(plan.node_id.as_deref(), Some("alice"));
+        let share = Share {
+            tailscale: Some(plan),
+            ..Default::default()
+        };
+        let saved: Share = serde_json::from_value(serde_json::to_value(&share).unwrap()).unwrap();
+        let manifest = Manifest::parse(
+            "version: 1\nproject: notes\nservices: {web: {command: serve, http: {healthcheck: /}}}\n",
+        ).unwrap();
+        let publisher =
+            &saved.processes(&manifest, &endpoints, 1443).unwrap()["parcela-tailscale-web"];
+        assert!(
+            Command::new("/bin/sh")
+                .args(["-c", publisher])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut policy = crate::state::host::Sharing::default();
+        assert!(saved.check_restore(&policy).is_err());
+        policy.tailscale_socket = Some(path.into());
+        saved.check_restore(&policy).unwrap();
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            format!("--socket={path}\n").repeat(4)
+        );
+
+        fs::write(&id, "different-device\n").unwrap();
+        assert!(saved.check_restore(&policy).is_err());
+        request.tailscale_node_id = Some("alice".into());
+        assert!(Tailnet::plan(&fake, &request, &endpoints).is_err());
+        fs::write(&id, "\n").unwrap();
+        assert!(saved.check_restore(&policy).is_err());
+        fs::remove_file(&id).unwrap();
+        // An unavailable daemon must never cause a retry without --socket.
+        let before = fs::read_to_string(&log).unwrap();
+        assert!(Tailnet::plan(&fake, &request, &endpoints).is_err());
+        let after = fs::read_to_string(&log).unwrap();
+        assert_eq!(after, format!("{before}--socket={path}\n"));
+        fs::remove_file(&socket).unwrap();
+        assert!(Tailnet::plan(&fake, &request, &endpoints).is_err());
+        assert_eq!(fs::read_to_string(&log).unwrap(), after);
+    }
+
+    #[test]
+    fn dedicated_daemon_needs_a_private_unix_socket() {
+        use std::{
+            fs,
+            os::unix::{
+                fs::{PermissionsExt, symlink},
+                net::UnixListener,
+            },
+        };
+        for path in [
+            "relative.sock",
+            "~/tailscaled.sock",
+            "/",
+            "/tmp/../outside",
+            "/tmp/path\n",
+        ] {
+            assert!(validate_socket_path(path).is_err(), "{path:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("node");
+        crate::state::private::directory(&private).unwrap();
+        let path = private.join("daemon.sock");
+        let linked = private.join("linked");
+        let socket = path.to_str().unwrap();
+        fs::write(&path, "").unwrap();
+        assert!(check_socket(socket).is_err());
+        fs::remove_file(&path).unwrap();
+        let _listener = UnixListener::bind(&path).unwrap();
+        symlink(&path, &linked).unwrap();
+        assert!(check_socket(linked.to_str().unwrap()).is_err());
+        fs::set_permissions(private, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(check_socket(socket).is_err());
     }
 
     #[test]
