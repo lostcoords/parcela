@@ -92,7 +92,7 @@ class SiteTest < ActiveSupport::TestCase
 
   test "the tutorial contains the tested example app" do
     tutorial = Rails.root.join("app/views/pages/tutorial.html.md").read
-    %w[index.html db.py api.py worker.py parcela.yaml].each do |name|
+    %w[index.html db.py server.py worker.py parcela.yaml].each do |name|
       example = REPOSITORY.join("examples/docs-demo", name).read.rstrip
       assert_includes tutorial, "\n#{example}\n```", "the tutorial contains #{name}"
     end

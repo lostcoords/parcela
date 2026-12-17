@@ -1,14 +1,16 @@
 """The Getting started app from examples/docs-demo in a main checkout and a Git worktree, then cleanup."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 from live.common import ROOT, Live, wait_for
 
 SOURCE = ROOT / 'examples/docs-demo'
-INPUTS = ['parcela.yaml', 'index.html', 'api.py', 'db.py', 'worker.py']
+INPUTS = ['parcela.yaml', 'index.html', 'server.py', 'db.py', 'worker.py']
 
 
 def digests():
@@ -18,11 +20,14 @@ def digests():
 def run(caddy, **_):
     before = digests()
     with Live('docs', caddy) as live:
-        primary, signup = live.checkout('hello'), live.root / 'signup'
-        live.sources.append(signup)
+        # Mirror a fresh clone, including the example's location below the repository root.
+        os.environ['HOME'] = str(live.root)
+        (live.root / 'config.yaml').write_text(json.dumps({'proxy': {'port': live.https, 'caddy': caddy}}))
+        repository, worktree = live.root / 'hello', live.root / 'signup'
+        primary, signup = live.checkout('hello/examples/docs-demo'), worktree / 'examples/docs-demo'
 
         def git(*argv):
-            subprocess.run(['git', '-C', str(primary), '-c', 'user.name=docs', '-c', 'user.email=docs@example.invalid', *argv],
+            subprocess.run(['git', '-C', str(repository), '-c', 'user.name=docs', '-c', 'user.email=docs@example.invalid', *argv],
                            check=True, capture_output=True, timeout=30)
 
         def remember(result):
@@ -36,40 +41,66 @@ def run(caddy, **_):
         git('init', '-q')
         git('add', '.')
         git('commit', '-qm', 'hello app')
-        git('worktree', 'add', '-q', str(signup))
+        started = time.monotonic()
         proxy = live.start_proxy()
         sessions = []
         for path, base, name in [(primary, 'hello.localhost', 'primary'), (signup, 'signup-hello.localhost', 'signup')]:
-            sessions.append(remember(live.json(path, 'up', '--detach')))
+            if path == signup:
+                created = live.json(primary, 'create', 'signup', '--directory', str(worktree))
+                assert Path(created['workspace']['source']) == signup
+                live.sources.append(signup)
+            else:
+                assert live.json(primary, 'doctor')['ready']
+            sessions.append(remember(live.json(path, 'up', '--detach', '--no-share')))
             status = live.json(path, 'status', '--current')
             assert status['state'] == 'ready' and status['live_health_verified']
-            assert all(endpoint['listener_owned'] and endpoint['http_ready'] for endpoint in status['live']['endpoints'].values())
+            for endpoint in status['live']['endpoints'].values():
+                assert endpoint['listener_owned'] and endpoint['http_ready']
+                assert not endpoint.get('shared')
             assert live.cli(path, 'url').stdout.strip() == f'https://{base}:{live.https}'
             assert live.cli(path, 'url', 'api').stdout.strip() == f'https://api-{base}:{live.https}'
             assert b'Hello from Parcela' in live.request(base, path='/')
+            live.request(base, 404, path='/parcela.yaml')
+            if path == primary:
+                first_url_seconds = round(time.monotonic() - started, 2)
             assert json.loads(live.request(f'api-{base}', path='/')) == {'message': f'hello from {name}', 'url': f'https://api-{base}:{live.https}'}
             assert {entry['name']: entry['state'] for entry in status['processes']} == {'web': 'running', 'api': 'running', 'ticker': 'running', 'setup': 'completed'}
             wait_for(lambda: 'tick 1' in live.cli(path, 'logs', 'ticker', '--tail', '10').stdout, [proxy])
             assert live.cli(path, 'task', 'messages').stdout == f'hello from {name}\n'
             assert 'setup  | database ready' in live.cli(path, 'logs', '--tail', '5').stdout
-        listed = live.json(primary, 'ls')['workspaces']
-        assert {Path(entry['workspace']['source']).resolve() for entry in listed} >= {primary, signup}
-        restarted = remember(live.json(primary, 'restart', '--detach'))
+        listed = live.json(primary, 'status')['workspaces']
+        assert {Path(entry['workspace']['source']): entry['state'] for entry in listed} == {
+            primary: 'ready', signup: 'ready'}
+        assert live.cli(primary, 'task', 'messages').stdout == 'hello from primary\n'
+        restarted = remember(live.json(primary, 'restart', '--detach', '--no-share'))
         assert restarted['generation'] == sessions[0]['generation'] + 1 and restarted['token'] != sessions[0]['token']
-        assert live.cli(primary, 'task', 'messages').stdout == 'hello from primary\n', 'restart keeps the database and skips setup'
+        assert 'setup' not in {p['name'] for p in live.json(primary, 'status', '--current')['processes']}
+        assert live.cli(primary, 'task', 'messages').stdout == 'hello from primary\n'
+        remember(live.json(primary, 'restart', '--detach', '--no-share', '--setup'))
+        assert 'setup  | database ready' in live.cli(primary, 'logs', '--tail', '5').stdout
+        assert live.cli(primary, 'task', 'messages').stdout == 'hello from primary\n', 'rerunning setup must not duplicate the seed'
         live.cli(primary, 'down')
         assert live.json(primary, 'status', '--current')['state'] == 'stopped'
         live.request('hello.localhost', 503, path='/')
         assert b'Hello from Parcela' in live.request('signup-hello.localhost', path='/')
-        live.cli(primary, 'down', '--all')
-        git('worktree', 'remove', str(signup))
+        live.cli(signup, 'down')
+        for path in (signup, primary):
+            [row] = live.json(path, 'rm', '--data')['forgotten']
+            assert not Path(row['deleted']['runtime_dir']).exists()
+            assert Path(row['kept']['source']) == path
+            assert (path / 'parcela.yaml').is_file()
+        git('worktree', 'remove', str(worktree))
+        assert not worktree.exists()
         live.sources.remove(signup)
-        live.cli(primary, 'rm', '--prune')
-        remaining = {Path(entry['workspace']['source']).resolve() for entry in live.json(primary, 'ls')['workspaces']}
-        assert signup not in remaining and primary in remaining, remaining
+        assert not live.json(primary, 'status')['workspaces']
         assert {name: hashlib.sha256((primary / name).read_bytes()).hexdigest() for name in INPUTS} == before
     assert digests() == before, 'examples/docs-demo is unchanged'
-    return {'verified': ['primary and Git worktree environments', 'named HTTPS web and API per checkout',
-                         'per-service URL variables', 'worker logs', 'a SQLite database per checkout from hooks.setup',
-                         'restart keeps the data and skips setup', 'independent stop and route withdrawal',
-                         'down --all, worktree removal and rm --prune', 'source retention']}
+    return {
+        'first_url_seconds': first_url_seconds,
+        'verified': [
+            'primary and Git worktree environments', 'named HTTPS web and API per checkout',
+            'per-service URL variables', 'worker logs', 'a SQLite database per checkout from hooks.setup',
+            'restart keeps the data and skips setup', 'independent stop and route withdrawal',
+            'repeatable setup', 'down, rm --data and worktree removal', 'source retention',
+        ],
+    }

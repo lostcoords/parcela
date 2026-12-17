@@ -32,7 +32,7 @@ module Docs
       Page.new("telemetry", "Telemetry", "What Parcela's anonymous usage data contains, where it goes, and how to see or turn it off.")
     ]),
     Group.new("More", [
-      Page.new("tutorial", "Example app", "Build a page, a SQLite-backed API, and a worker. Then run a second copy in a worktree with its own database."),
+      Page.new("tutorial", "Example app", "Run the example app in two worktrees, check each HTTPS URL and SQLite database, then remove both environments."),
       Page.new("contributing", "Contribute to Parcela", "Parcela's Rust CLI supervises local development processes. Caddy handles HTTPS and routing. Read Architecture before changing lifecycle, routing, state, or process ownership.", REPOSITORY.join("CONTRIBUTING.md"))
     ])
   ].freeze

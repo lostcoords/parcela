@@ -7,11 +7,11 @@ env:
 
 services:
   web:
-    command: python3 -m http.server $PORT --bind 127.0.0.1
+    command: python3 server.py web
     http:
       healthcheck: /
   api:
-    command: python3 api.py
+    command: python3 server.py api
     http:
       subdomain: api
       healthcheck: /

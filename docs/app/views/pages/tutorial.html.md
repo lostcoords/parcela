@@ -1,81 +1,101 @@
 # Example app
 
-Build a page, a SQLite-backed API, and a worker. Then run a second copy in a worktree with its own database.
+Run the example app in two worktrees, check each HTTPS URL and SQLite database, then remove both environments.
 
-You need macOS or Linux, Python, Git, and [Parcela with Caddy installed](/docs/getting-started#install-it-by-hand). This tutorial uses a new directory. The finished app is in [examples/docs-demo](https://github.com/lostcoords/parcela/tree/main/examples/docs-demo).
+Allow five minutes once you have [Parcela and Caddy](/docs/getting-started#install-it-by-hand), Git, Python 3 and curl on macOS or Linux. Use the same terminal throughout. The trial keeps both apps on this machine and leaves system certificate trust alone.
 
-## Create the app
+## Start the first environment
 
-Create an empty directory and enter it:
+Clone the [sample project](https://github.com/lostcoords/parcela/tree/main/examples/docs-demo) into a temporary directory. Review the commands in `parcela.yaml` before running them.
 
 ```sh
-mkdir hello
-cd hello
+trial=$(mktemp -d)
+git clone --depth 1 https://github.com/lostcoords/parcela.git "$trial/hello"
+cd "$trial/hello/examples/docs-demo"
+cat parcela.yaml
+parcela doctor
 ```
 
-Create `index.html`:
+If a check fails, [fix it](/docs/troubleshooting) before continuing. The app starts a page, an API and a worker. Setup writes a greeting to SQLite.
 
-```html
-<h1>Hello from Parcela</h1>
+```sh
+PARCELA_NO_TRUST=1 parcela up --detach --no-share
+parcela url
+curl -fsS --cacert "$(parcela trust --print)" "$(parcela url)"
 ```
 
-Create `db.py`. Setup writes one greeting to this environment's database. The `list` command reads it.
+Expect `https://hello.localhost:1443` with the default proxy port and a page that says **Hello from Parcela**. The curl command trusts the local certificate only for this request. Use the printed URL in a browser if you already [trust the local CA](/docs/cli#trust).
 
-```python
-import os
-import sqlite3
-import sys
+Check the API, the database and the worker.
 
-database = sqlite3.connect(os.environ["DATABASE_PATH"])
-
-if sys.argv[1] == "setup":
-    database.execute("CREATE TABLE IF NOT EXISTS messages (text TEXT)")
-    database.execute("INSERT INTO messages VALUES (?)", (f"hello from {os.environ['PARCELA_ENVIRONMENT_NAME']}",))
-    database.commit()
-    print("database ready")
-else:
-    for (text,) in database.execute("SELECT text FROM messages"):
-        print(text)
+```sh
+curl -fsS --cacert "$(parcela trust --print)" "$(parcela url api)"
+parcela task messages
+parcela logs ticker --tail 2
 ```
 
-Create `api.py`. It returns the greeting and the API's public URL.
+Both the API and the task report `hello from primary`. The worker logs a tick every five seconds.
 
-```python
-import json
-import os
-import sqlite3
-from http.server import BaseHTTPRequestHandler, HTTPServer
+## Start a second checkout
 
+Create a Git worktree named `signup`. The `-C` option runs a command in that checkout while your shell stays in the first one.
 
-class Hello(BaseHTTPRequestHandler):
-    def do_GET(self):
-        database = sqlite3.connect(os.environ["DATABASE_PATH"])
-        (message,) = database.execute("SELECT text FROM messages LIMIT 1").fetchone()
-        body = {"message": message, "url": os.environ["PARCELA_SERVICE_API_URL"]}
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps(body).encode() + b"\n")
-
-
-HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Hello).serve_forever()
+```sh
+parcela create signup --directory "$trial/signup"
+second="$trial/signup/examples/docs-demo"
+PARCELA_NO_TRUST=1 parcela -C "$second" up --detach --no-share
+parcela status
 ```
 
-Create `worker.py`. It prints a tick every five seconds.
+Look for two ready environments. Read from both while they run.
 
-```python
-import time
-
-tick = 0
-while True:
-    tick += 1
-    print(f"tick {tick}", flush=True)
-    time.sleep(5)
+```sh
+parcela task messages
+parcela -C "$second" task messages
 ```
 
-## Describe the processes
+| Checkout | Web URL with the default port | Expected row |
+| --- | --- | --- |
+| Primary | `https://hello.localhost:1443` | `hello from primary` |
+| Signup | `https://signup-hello.localhost:1443` | `hello from signup` |
 
-Create `parcela.yaml`:
+Each checkout gets its own SQLite file because the sample sets `DATABASE_PATH` under `PARCELA_DATA_DIR`. If both used a fixed database path, both would read the same greeting.
+
+## Stop and clean up
+
+Stop the first environment and verify that the second still serves its page.
+
+```sh
+parcela down
+parcela status
+curl -fsS --cacert "$(parcela trust --print)" "$(parcela -C "$second" url)"
+parcela -C "$second" down
+```
+
+Stop here to keep the data. To **delete the sample databases, logs and caches**, check that the paths below point to the two trial directories. Then remove each registration and its runtime data.
+
+```sh
+parcela -C "${second:?}" rm --data
+parcela -C "${trial:?}/hello/examples/docs-demo" rm --data
+```
+
+Both source directories remain. If you have no edits to keep, remove the worktree and print the trial directory.
+
+```sh
+git worktree remove "$trial/signup"
+cd "$trial"
+pwd
+```
+
+Move the printed directory to the trash to remove the temporary clone. The proxy stays available for other apps.
+
+## How the app works
+
+Use [Configure your app](/docs/frameworks#services-and-setup) to adapt the sample to your project. The files below are the ones you just ran.
+
+### parcela.yaml
+
+The web and API services each get a port and a health check. The worker runs without a URL.
 
 ```yaml
 # yaml-language-server: $schema=https://parcela.run/schema/v1.json
@@ -87,11 +107,11 @@ env:
 
 services:
   web:
-    command: python3 -m http.server $PORT --bind 127.0.0.1
+    command: python3 server.py web
     http:
       healthcheck: /
   api:
-    command: python3 api.py
+    command: python3 server.py api
     http:
       subdomain: api
       healthcheck: /
@@ -107,93 +127,90 @@ tasks:
     command: python3 db.py list
 ```
 
-The `web` and `api` services get ports and HTTPS URLs. `ticker` has no HTTP endpoint. The setup hook creates a SQLite database under `PARCELA_DATA_DIR` on the environment's first start. The `messages` task reads it.
+### db.py
 
-## Start the first environment
+Setup writes the first row only if the table is empty. A normal restart skips completed setup. If setup runs again after an interruption, the seed is safe to repeat.
 
-Check the tools and configuration:
+```python
+import os
+import sqlite3
+import sys
 
-```sh
-parcela doctor
+database = sqlite3.connect(os.environ["DATABASE_PATH"])
+
+if sys.argv[1] == "setup":
+    database.execute("CREATE TABLE IF NOT EXISTS messages (text TEXT)")
+    database.execute(
+        "INSERT INTO messages SELECT ? WHERE NOT EXISTS (SELECT 1 FROM messages)",
+        (f"hello from {os.environ['PARCELA_ENVIRONMENT_NAME']}",),
+    )
+    database.commit()
+    print("database ready")
+else:
+    for (text,) in database.execute("SELECT text FROM messages"):
+        print(text)
 ```
 
-Fix any failed checks, then start the app:
+### index.html
 
-```sh
-parcela up --detach
+The web service returns this page.
+
+```html
+<h1>Hello from Parcela</h1>
 ```
 
-With the default proxy port, the page is at `https://hello.localhost:1443` and the API at `https://api-hello.localhost:1443`. If your proxy uses another port, use the URLs Parcela prints.
+### server.py
 
-Open the page. You see "Hello from Parcela". A terminal's first `up` offers system CA trust behind a password prompt. The following command verifies HTTPS with the certificate directly and needs no system trust change:
+The same script runs twice. The web process serves the page and the API reads the greeting and returns its public URL.
 
-```sh
-curl --cacert "$(parcela trust --print)" "$(parcela url api)"
+```python
+import json
+import os
+import sqlite3
+import sys
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from socketserver import TCPServer
+
+
+class Hello(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/":
+            self.send_error(404)
+            return
+        if sys.argv[1] == "web":
+            content_type = "text/html"
+            body = Path("index.html").read_bytes()
+        else:
+            with closing(sqlite3.connect(os.environ["DATABASE_PATH"])) as db:
+                (message,) = db.execute("SELECT text FROM messages LIMIT 1").fetchone()
+            data = {"message": message, "url": os.environ["PARCELA_SERVICE_API_URL"]}
+            content_type = "application/json"
+            body = json.dumps(data).encode() + b"\n"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class LocalServer(TCPServer):
+    allow_reuse_address = True
+
+
+LocalServer(("127.0.0.1", int(os.environ["PORT"])), Hello).serve_forever()
 ```
 
-The JSON has `message: "hello from primary"` and the API's URL. Read the worker's output and query the database:
+### worker.py
 
-```sh
-parcela logs ticker --tail 2
-parcela task messages
+The worker writes to its process log.
+
+```python
+import time
+
+tick = 0
+while True:
+    tick += 1
+    print(f"tick {tick}", flush=True)
+    time.sleep(5)
 ```
-
-The log contains `tick 1` or a later tick. The task prints `hello from primary`.
-
-## Start a second checkout
-
-Commit the files in this new tutorial repository and create a worktree:
-
-```sh
-git init -q
-git add .
-git commit -qm "hello app"
-git worktree add ../signup
-cd ../signup
-parcela up --detach
-```
-
-The page is now at `https://signup-hello.localhost:1443`, and the API has the prefix `api-signup-hello`. The primary environment keeps running.
-
-Request this checkout's API:
-
-```sh
-curl --cacert "$(parcela trust --print)" "$(parcela url api)"
-parcela task messages
-```
-
-Both report `hello from signup`. The new checkout has its own database because setup ran with a different `PARCELA_DATA_DIR`.
-
-List both environments:
-
-```sh
-parcela ls
-```
-
-The table includes `primary` and `signup`, both ready.
-
-## Restart without resetting data
-
-```sh
-parcela restart --detach
-parcela task messages
-```
-
-The task still prints `hello from signup`. Setup already succeeded, so a normal restart keeps the database and skips setup.
-
-## Stop and clean up
-
-Stop both environments of the tutorial project:
-
-```sh
-parcela down --all
-cd ../hello
-git worktree remove ../signup
-parcela rm --prune
-```
-
-`rm --prune` forgets the removed checkout and releases its names. It retains the runtime directory and reports where the data remains; add `--data` to delete it too. Source files in `hello` remain either way.
-
-The shared proxy stays running. To stop it, run `parcela proxy stop` when no other environment needs its URLs.
-
-For your own app, continue with [Configure your app](/docs/frameworks#services-and-setup). To use jj workspaces or coding agents, see [Worktrees and agents](/docs/worktrees).

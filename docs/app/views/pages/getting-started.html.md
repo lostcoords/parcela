@@ -7,7 +7,7 @@ Start with a project you can already run locally on macOS or Linux. Use the agen
 
 On a [shared computer](/docs/shared-machines), choose a separate proxy port per account. Run `parcela sharing` before starting the app to see which networks will have access.
 
-To try Parcela with a small sample project, follow the [example app](/docs/tutorial).
+No project handy? [Try the example app in five minutes](/docs/tutorial). Run two checkouts on local HTTPS, read a different SQLite greeting in each, then remove both.
 
 ## Install it with your agent
 
@@ -62,7 +62,7 @@ The prompt asks before choosing how to share data. Review the resulting configur
    parcela init
    ```
 
-   Review the generated `parcela.yaml`. Parcela guesses a command for Node, Rails, or Django projects and uses a Python file server otherwise. Replace the guess if needed. Each HTTP service must listen on `127.0.0.1:$PORT` and answer its `http.healthcheck` path with a 2xx response.
+   Review the generated `parcela.yaml`. Parcela can suggest commands for Node, Rails, and Django. If it cannot detect a command, supply one with `parcela init --command 'your command here'`. Each HTTP service must listen on `127.0.0.1:$PORT` and answer its `http.healthcheck` path with a 2xx response.
 
 3. Check the configuration and tools.
 
@@ -93,11 +93,11 @@ The prompt asks before choosing how to share data. Review the resulting configur
 
 | Goal | Command |
 | --- | --- |
-| Check health | `parcela status` |
+| Check this environment | `parcela status --current` |
 | Read one service's output | `parcela logs web --tail 50` |
 | Apply configuration changes | `parcela restart --detach` |
 | Run a configured task | `parcela task test` |
 | Print an API URL | `parcela url api` |
-| List checkouts | `parcela ls` |
+| List checkouts | `parcela status` |
 
 [Configure your app](/docs/frameworks) to add services and data. [Worktrees and agents](/docs/worktrees) covers parallel copies. For a complete example, follow the [tutorial](/docs/tutorial). Upgrades and removal are in the [FAQ](/docs/faq#upgrade-parcela).
