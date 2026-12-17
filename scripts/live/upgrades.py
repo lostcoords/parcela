@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import tarfile
 import time
@@ -75,9 +76,14 @@ def download(tag, directory):
 def run(caddy, **_):
     report = {}
     current_version = version(subprocess.run([str(BINARY), '--version'], capture_output=True, text=True, check=True).stdout)
-    for tag in previous_releases():
+    local = os.environ.get('PARCELA_UPGRADE_BINARY')
+    for tag in (['local'] if local else previous_releases()):
         with Live(f'upgrade-{tag}', caddy) as live:
-            old = download(tag, live.root / 'old')
+            if local:
+                old = Path(shutil.copy(local, live.root / 'previous-parcela'))
+            else:
+                old = download(tag, live.root / 'old')
+            previous = subprocess.check_output([str(old), '--version'], text=True).strip()
 
             # The kept app is shared on the LAN, with a stand-in for dns-sd so no name is published.
             ip = lan_address()
@@ -108,6 +114,8 @@ def run(caddy, **_):
                 apps[name] = {'source': source, 'host': host, 'pid': live.request(host)['pid'],
                               'generation': started['session']['generation']}
 
+            ca = live.state / 'proxy/data/pki/authorities/local/root.crt'
+            original_root = ca.read_bytes()
             # This build reads the old state, talks to the old owners, and replaces the old proxy.
             began = time.monotonic()
             first = {row['workspace']['label']: row['state'] for row in live.json(live.root, 'ls')['workspaces']}
@@ -175,7 +183,8 @@ def run(caddy, **_):
             assert all((runtime / 'data/setup-runs').read_text() == 'setup\n' for runtime in data.iterdir()
                        if (runtime / 'data/setup-runs').exists()), 'setup never ran again'
             live.cli(live.root, 'proxy', 'stop')
-            report[tag] = {'old_owners_answered': 2, 'proxy_replaced': True, 'apps_kept_running': True,
+            assert ca.read_bytes() == original_root, 'the upgrade replaced the private CA'
+            report[tag] = {'previous': previous, 'ca_preserved': True, 'old_owners_answered': 2, 'proxy_replaced': True, 'apps_kept_running': True,
                            'down_restart_up': True, 'lan_gated_in': ip and round(served['gated'] - served['lan'], 2)}
     assert report, 'no earlier release to upgrade from'
     return report
