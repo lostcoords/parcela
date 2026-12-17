@@ -68,6 +68,30 @@ const path = require('node:path');
     await logsPage.goto(new URL(await review.getByRole('link', { name: 'Logs', exact: true }).getAttribute('href'), origin).href);
     await logsPage.getByRole('button', { name: 'web', exact: true }).waitFor();
     assert.ok((await logsPage.locator('h1').textContent()).includes('review'));
+    // Complete a poll out of order, then fail one poll for the new process.
+    const selected = logsPage.locator('#processes [aria-pressed=true]');
+    const other = logsPage.locator('#processes [aria-pressed=false]').first();
+    const next = await other.textContent();
+    const queries = [];
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const logResponse = (process, text) => ({ json: { process, processes: ['web', 'blocked'], lines: [text] } });
+    await logsPage.route('**/_parcela/logs?*', route => {
+      const process = new URL(route.request().url()).searchParams.get('process');
+      queries.push(process);
+      if (queries.length === 1) return release(route);
+      if (queries.length === 3) return route.fulfill({ status: 503, body: 'Unavailable' });
+      return route.fulfill(logResponse(process, 'current log'));
+    });
+    const previous = await held;
+    await other.click();
+    await logsPage.getByText('current log', { exact: true }).waitFor();
+    await previous.fulfill(logResponse(queries[0], 'stale log'));
+    await logsPage.getByText('Could not read logs. Retrying.', { exact: true }).waitFor();
+    await logsPage.getByText('current log', { exact: true }).waitFor();
+    assert.equal(await selected.textContent(), next);
+    assert.notEqual(queries[0], next);
+    assert.deepEqual(queries.slice(1, 4), [next, next, next]);
     await logsPage.close();
     // Stop moves a row under the stopped summary, and Start brings it back.
     await review.getByRole('button', { name: 'Stop', exact: true }).click();
@@ -125,6 +149,6 @@ const path = require('node:path');
     await page.goto(`${webUrl}/strict`);
     assert.equal(await page.locator('#parcela-switcher').count(), 0);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

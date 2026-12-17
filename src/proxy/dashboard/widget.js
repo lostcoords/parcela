@@ -703,6 +703,32 @@
     let process = null;
     let timer = null;
     let lines = [];
+    let pending = null;
+    let active = null;
+
+    const choose = key => {
+      chosen = key;
+      process = null;
+      pending = null;
+      lines = [];
+      chips.replaceChildren();
+      output.replaceChildren();
+    };
+    const processes = names => {
+      chips.replaceChildren(...names.map(name => {
+        const chip = element('button', { textContent: name, onclick: () => {
+          if (name === process) return;
+          process = name;
+          processes(names);
+          pending = null;
+          lines = [];
+          output.replaceChildren();
+          load();
+        } });
+        chip.setAttribute('aria-pressed', String(name === process));
+        return chip;
+      }));
+    };
 
     const draw = () => {
       const following = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
@@ -712,22 +738,25 @@
       if (following) output.scrollTop = output.scrollHeight;
     };
     const load = async () => {
-      if (!chosen) return;
+      if (!chosen || pending) return;
+      const signal = AbortSignal.timeout(5000);
+      pending = signal;
       const query = new URLSearchParams({ environment: chosen, lines: '600' });
       if (process) query.set('process', process);
       try {
-        const result = await fetchJson(`/_parcela/logs?${query}`);
+        const result = await fetchJson(`/_parcela/logs?${query}`, { signal });
+        if (pending !== signal) return;
         process = result.process;
-        chips.replaceChildren(...result.processes.map(name => {
-          const chip = element('button', { textContent: name, onclick: () => { process = name; load(); } });
-          chip.setAttribute('aria-pressed', String(name === process));
-          return chip;
-        }));
-        if (result.lines.join('\n') === lines.join('\n')) return;
+        processes(result.processes);
+        if (result.lines.length && result.lines.join('\n') === lines.join('\n')) return;
         lines = result.lines;
         draw();
       } catch {
+        if (pending !== signal) return;
+        lines = [];
         output.replaceChildren(element('div', { className: 'e', textContent: 'Could not read logs.' }));
+      } finally {
+        if (pending === signal) pending = null;
       }
     };
     filter.addEventListener('input', draw);
@@ -735,26 +764,36 @@
       output.classList.toggle('wrap');
       wrap.setAttribute('aria-pressed', String(output.classList.contains('wrap')));
     });
-    picker.addEventListener('change', () => { chosen = picker.value; process = null; lines = []; output.replaceChildren(); load(); });
-    view.choose = key => { chosen = key; process = null; lines = []; };
+    picker.addEventListener('change', () => { choose(picker.value); load(); });
+    view.choose = choose;
     view.chosen = () => chosen;
     view.shown = async () => {
+      clearInterval(timer);
+      const signal = AbortSignal.timeout(5000);
+      active = signal;
       try {
-        const { environments } = await fetchJson('/_parcela/environments');
+        const { environments } = await fetchJson('/_parcela/environments', { signal });
+        if (active !== signal) return;
         const runnable = environments.filter(environment => environment.key);
-        chosen ??= runnable.find(environment => environment.current)?.key ?? runnable[0]?.key ?? null;
+        if (!runnable.some(environment => environment.key === chosen)) {
+          choose(runnable.find(environment => environment.current)?.key ?? runnable[0]?.key ?? null);
+        }
         picker.replaceChildren(...runnable.map(environment => element('option', {
           value: environment.key,
           textContent: `${environment.project} · ${environment.name}`,
           selected: environment.key === chosen,
         })));
       } catch {}
+      if (active !== signal) return;
       output.scrollTop = output.scrollHeight;
       load();
-      clearInterval(timer);
       timer = setInterval(load, 2000);
     };
-    view.hidden = () => clearInterval(timer);
+    view.hidden = () => {
+      active = null;
+      pending = null;
+      clearInterval(timer);
+    };
     return view;
   };
 

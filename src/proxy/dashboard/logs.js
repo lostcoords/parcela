@@ -13,6 +13,7 @@
   const environment = new URLSearchParams(location.search).get('environment');
   let process = null;
   let lines = [];
+  let pending = null;
 
   const severity = line => /\b(ERROR|FATAL|Exception|Traceback|panicked)\b/.test(line) ? 'text-destructive' : /\bWARN(ING)?\b/.test(line) ? 'text-warning' : '';
 
@@ -71,30 +72,46 @@
       const node = $('process').content.firstElementChild.cloneNode(true);
       node.textContent = name;
       node.setAttribute('aria-pressed', String(name === process));
-      node.addEventListener('click', () => { process = name; load(); });
+      node.addEventListener('click', () => {
+        if (name === process) return;
+        pending = null;
+        process = name;
+        processes(names);
+        lines = [];
+        say('Loading logs…');
+        load();
+      });
       return node;
     }));
   };
 
   const load = async () => {
+    if (pending) return;
+    const signal = AbortSignal.timeout(5000);
+    pending = signal;
     const query = new URLSearchParams({ environment, lines: '1000' });
     if (process) query.set('process', process);
     try {
-      const response = await request(`/_parcela/logs?${query}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      const response = await request(`/_parcela/logs?${query}`, { cache: 'no-store', signal });
+      if (pending !== signal) return;
       if (response.status === 401) {
         lines = [];
         return say('Run parcela ui and open its private link to sign in.', 'text-destructive');
       }
       if (!response.ok) throw new Error(await response.text());
       const result = await response.json();
+      if (pending !== signal) return;
       process = result.process;
       processes(result.processes);
       if (result.lines.length && result.lines.join('\n') === lines.join('\n')) return;
       lines = result.lines;
       draw();
     } catch {
+      if (pending !== signal) return;
       lines = [];
       say('Could not read logs. Retrying.', 'text-destructive');
+    } finally {
+      if (pending === signal) pending = null;
     }
   };
 
