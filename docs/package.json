@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "cards": "node cards.mjs",
-    "test": "node --test test/worker.test.mjs"
+    "test": "node --test test/worker.test.mjs",
+    "test:browser": "node --test test/browser.test.mjs"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -12,5 +13,8 @@
   "dependencies": {
     "@resvg/resvg-js": "2.6.2",
     "beautiful-mermaid": "1.1.3"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
   }
 }

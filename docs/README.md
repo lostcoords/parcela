@@ -41,17 +41,23 @@ Without Parcela, run `bin/rails tailwindcss:build` and then `bin/rails server -p
 
 A ```` ```mermaid ```` fence renders as an SVG with expandable source in development and in the static build. Use a short flowchart under a descriptive heading. Check the labels at phone width.
 
-A ```` ```diagram ```` fence keeps its columns and gets no copy button. Tool names in prose, such as Rails or Claude Code, gain their mark from `config/brands.json`; code, headings and link text stay as written.
+To share a diagram across pages, save the Mermaid source in `app/views/diagrams/` as a `.mmd` file. Use a standalone Markdown image such as `![Caddy forwards requests to the app](../diagrams/request.mmd)`. Write alt text that explains the diagram for that page.
+
+Tool names in prose, such as Rails or Claude Code, gain their mark from `config/brands.json`; code, headings and link text stay as written.
 
 The root route `/` is the landing page. `/docs` is the documentation index. Other pages use `/docs/<slug>`.
 
 ## Check the site
+
+After upgrading lostcoords-ui, run `bin/rails g lostcoords_ui:agents` and include the updated `AGENTS.md` with the lockfile. The Rails suite checks its version. The browser test opens built files in Chromium with the clipboard mocked. Set `PARCELA_CHROMIUM_EXECUTABLE` to use an installed Chromium instead of downloading one.
 
 ```sh
 bin/rails test
 npm test
 RAILS_ENV=production bin/rails kiln:build
 npm run cards
+npx playwright install chromium
+npm run test:browser
 ```
 
 `bin/rails test` builds the site into a temporary directory and checks source coverage, headings, metadata, the sitemap, downloads, search, tutorial snippets, code blocks and the rendered Claude skill install block. The build fails on any broken internal link, anchor or importmap module. `npm test` checks the telemetry endpoint's validation and the card size.

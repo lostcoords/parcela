@@ -3,6 +3,7 @@
 Workspace/environment organization and named HTTPS for arbitrary local services.
 Use jj for version control; preserve unrelated work and never use mutating Git commands.
 
+- Follow docs/AGENTS.md for the site. After a UI kit upgrade, refresh it with `cd docs && bin/rails g lostcoords_ui:agents`.
 - Read docs/app/views/pages/architecture.html.md before architecture changes.
 - Keep Caddy as the maintained routing/TLS backend. Parcela's own supervisor runs each environment's processes.
 - Defaults: HTTPS on the no-sudo port 1443, loopback only, flat names, tenants off.

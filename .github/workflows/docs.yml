@@ -64,6 +64,8 @@ jobs:
         env:
           RAILS_ENV: production
       - run: npm run cards
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
       - name: Deploy to Cloudflare
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
