@@ -2,6 +2,18 @@
 
 Put the commands your app already uses in `parcela.yaml`. Configure data once so every checkout can start with `parcela up`.
 
+## Start with your own command
+
+Any HTTP server that can listen on the assigned port can run under Parcela. For example, if your server accepts a bind address and port, run this once and review the file it writes.
+
+```sh
+parcela init --command 'bin/web --bind 127.0.0.1 --port $PORT'
+```
+
+The single quotes keep `$PORT` intact until Parcela starts the service. Commit the reviewed `parcela.yaml` so the next worktree uses the same commands. Use a project script for more involved setup.
+
+`parcela init` can also suggest a starting command for Rails, Django, a direct Vite script or `next dev`. It reads project files without running the scripts. The result is ordinary YAML. There is no framework plugin to install or keep in sync. Use the recipes below for settings only your app can choose, including data paths and trusted hosts.
+
 ## Services and setup
 
 ```yaml
@@ -64,7 +76,42 @@ DATABASES = {
 
 ### PostgreSQL
 
-Choose a server per environment, a container per environment, or one database per environment on a shared server.
+For most local projects, run **one development server with a database per worktree**. Three worktrees of an app that uses one database need three databases on one server. The web process, worker and migrations within a checkout all use its database. If your app already separates primary, jobs and analytics databases, give each environment its own set.
+
+```mermaid
+flowchart LR
+  A["Main web + worker"] --> D["shop_A"]
+  B["Signup web + worker"] --> E["shop_B"]
+  subgraph PG["Local PostgreSQL server"]
+    D
+    E
+  end
+```
+
+Here A and B stand for registration IDs. Use a short application prefix and `PARCELA_ENVIRONMENT_ID` to avoid collisions between users, projects and reused branch names. The ID stays stable across restarts. Removing a registration and creating it again gives it a new ID.
+
+| Arrangement | When to use it | What to check |
+| --- | --- | --- |
+| One server, separate databases | Most worktrees using the same PostgreSQL version | Connection limits, provisioning permissions and each process's target database |
+| One database, separate schemas | Your app already supports schema tenancy | Every connection pool, migration, job and test must select the correct schema. Check explicit references to `public` and the search path. |
+| Separate servers or containers | Different versions, incompatible extensions or server settings | Each instance needs storage, a port and memory. |
+
+Avoid sharing the same writable tables between branches. A migration in one checkout could break the other. PostgreSQL [shares roles across a cluster](https://www.postgresql.org/docs/current/ddl-schemas.html). Separate databases help prevent accidental writes, but an app role with access to both can still connect to either. Use separate credentials and grants when access control matters.
+
+**Use an existing local server.** For a libpq client that reads `PGDATABASE`, set the following in `parcela.yaml` after verifying the target host and port.
+
+```yaml
+env:
+  PGHOST: 127.0.0.1
+  PGPORT: "5432"
+  PGDATABASE: shop_${PARCELA_ENVIRONMENT_ID}
+```
+
+For an app that reads `DATABASE_URL` instead, use `postgres://127.0.0.1:5432/shop_${PARCELA_ENVIRONMENT_ID}` with your local authentication settings. Check for other settings that can override the target. Configure a project script to provision a missing database and apply migrations safely. PostgreSQL requires [permission to create databases](https://www.postgresql.org/docs/current/sql-createdatabase.html). Keep provisioning privileges out of the normal web and worker roles.
+
+Try the [shared PostgreSQL example](https://github.com/lostcoords/parcela/tree/main/examples/shared-postgres) with a disposable server. In your own project, verify `SELECT current_database()` through each app connection, then write a disposable row through one checkout and check that the other cannot see it. Repeat for background jobs and tests. Budget connections across all pools in all worktrees.
+
+`parcela down` stops the environment. A database on an external server outlives the checkout. Keep deletion separate from automatic teardown. Record the database name before forgetting the environment and explicitly review any later cleanup. Parcela file snapshots do not back up a PostgreSQL server.
 
 **A server per environment.** Run `postgres` as a service on a named port, as in [the Rails and PostgreSQL example](https://github.com/lostcoords/parcela/blob/main/examples/rails-postgres/parcela.yaml). Its files live in `PARCELA_DATA_DIR` and `down` stops it.
 
@@ -107,36 +154,6 @@ hooks:
 ```
 
 Each environment gets its own container and volume, `shop-signup-postgres-1` and `shop-signup_db`, on its own loopback port. `docker compose exec postgres psql -U postgres` in a task reaches the environment's own server. [Docker Compose](#docker-compose) has the details.
-
-**One shared server, one database per environment.** Name the database after the environment. libpq tools such as `psql`, `createdb` and `dropdb` read `PGHOST`:
-
-```yaml
-env:
-  PGHOST: 127.0.0.1
-  DATABASE_URL: postgres://127.0.0.1/shop_${PARCELA_ENVIRONMENT_NAME}
-hooks:
-  setup:
-    command: bin/rails db:prepare
-  prestart:
-    command: bin/rails db:migrate
-  teardown:
-    command: dropdb --if-exists "shop_$PARCELA_ENVIRONMENT_NAME"
-```
-
-`bin/rails db:prepare` creates the database. Django does not create databases, so do it in `setup` before migrating:
-
-```yaml
-hooks:
-  setup:
-    command: >-
-      psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'shop_$PARCELA_ENVIRONMENT_NAME'" | grep -q 1
-      || createdb "shop_$PARCELA_ENVIRONMENT_NAME";
-      python manage.py migrate
-```
-
-- `teardown` runs on `parcela rm` of any environment, the main checkout included, where it drops `shop_primary`. Leave it out if that is not what you want.
-- Environment names can contain hyphens. `createdb`, `dropdb` and Rails quote the name. Quote it yourself in raw SQL.
-- To start a worktree from a copy of the main checkout's data, run `createdb -T shop_primary "shop_$PARCELA_ENVIRONMENT_NAME"` in `setup` instead. PostgreSQL refuses while anything is connected to `shop_primary`, so stop the main checkout first.
 
 ### Docker Compose
 

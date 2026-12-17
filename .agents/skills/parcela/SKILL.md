@@ -29,6 +29,8 @@ parcela --path "$CHECKOUT" status --current
 
 From another directory, target an environment by its ID: `parcela --workspace "$ENVIRONMENT_ID" status`. `--workspace` also takes the environment's URL or hostname, such as `signup-shop`, or its name when only one environment has it; prefer the ID in scripts. `--path` and `--workspace` conflict. Keep any `--state-dir` on every call.
 
+For a new integration, `parcela init --prompt` prints the setup checklist. Inspect the repository's actual process and dependency configuration. Propose what is shared and what is private before changing it. With PostgreSQL, prefer one verified local server with a database per environment when compatible. Use a short prefix and `PARCELA_ENVIRONMENT_ID`, and verify the effective database in the web, worker, migration and test processes. Separate schemas require explicit app support. Do not add automatic database deletion or grant privileges implicitly.
+
 If the checkout has no `parcela.yaml` and the user asks to configure it, `parcela init` writes a minimal one with a guessed command. Review the guess with the user. If detection fails, `init` writes nothing. Use `parcela init --command CMD` with the project's dev server listening on `127.0.0.1:$PORT`. Never serve the checkout root as a fallback. `init` never overwrites a file.
 
 ## Names and data
@@ -47,7 +49,7 @@ Only when checkout creation is authorized:
 parcela --json --path "$CHECKOUT" create trial
 ```
 
-Keep `.workspace.id`, `.workspace.source`, and `.checkout.revision` from the response. `create` registers a preview but starts nothing. It uses jj when present, never falls back to Git after a jj failure, and otherwise creates a detached Git worktree. Git defaults to `HEAD`; jj defaults to `@` and snapshots according to its normal rules. Use `--revision REV` or `--directory DIR` only for the requested source and destination. Existing destinations and names are refused. Do not copy ignored secrets yourself as a workaround.
+Keep `.workspace.id`, `.workspace.source`, and `.checkout.revision` from the response. Plain `create` registers a stopped preview. If authorized to start the selected revision and its setup commands, add `--up` to wait for a detached run. Use `--no-share` for a local-only start. Inspect `.live.state` and `.session` in the same response. It uses jj when present, never falls back to Git after a jj failure, and otherwise creates a detached Git worktree by default. Use `--new-branch NAME` for a requested new Git branch, optionally with `--revision REV` as its base. Use `--branch NAME` only for an existing local branch. Never discard another worktree to free a branch. Git defaults to `HEAD`; jj defaults to `@` and snapshots according to its normal rules. Use `--revision REV` or `--directory DIR` only for the requested source and destination. Existing destinations and names are refused. Do not copy ignored secrets yourself as a workaround.
 
 Use `--workspace "$ENVIRONMENT_ID"` for every subsequent operation. `doctor` accepts that selector too. A failed creation may retain a checkout; report its path instead of deleting or silently reusing it.
 
@@ -106,6 +108,8 @@ parcela --workspace "$ENVIRONMENT_ID" logs api --tail 100
 `logs` without a name prints every process, each line prefixed with `name |`. `logs --follow` streams until interrupted, so do not use it in a command that must return.
 
 If `status` says `interrupted` or `unknown`, and starting is authorized, run `up --detach`: it takes back services that are still running instead of starting a second copy, and says so on stderr. If it says the run was being stopped, run `parcela down` first. When Parcela refuses, report its message. Never kill processes by PID, use broad `pkill`, delete sockets or locks, or edit the state directory.
+
+Before removing a registration, inspect `parcela --json --workspace "$ENVIRONMENT_ID" rm --dry-run` with the intended flags. Check planned hooks, Compose cleanup and runtime data. The preview cannot authorize removal, detect unpushed commits or guarantee that cleanup will succeed.
 
 ## Restart, stop and tasks
 

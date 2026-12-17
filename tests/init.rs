@@ -234,3 +234,35 @@ fn ambiguous_package_scripts_need_an_explicit_command() {
     assert!(!path.join("private").exists());
     assert!(init(&path, &["--command", "bin/web"]).contains("command: bin/web"));
 }
+
+#[test]
+fn setup_prompt_is_the_published_text_with_no_project_or_state_effects() {
+    let t = TempDir::new().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_parcela"))
+            .current_dir(t.path())
+            .env_clear()
+            .env("HOME", t.path())
+            .args(["init", "--prompt"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let result = run(&[]);
+    assert!(result.status.success() && result.stderr.is_empty());
+    let text = String::from_utf8(result.stdout).unwrap();
+    let guide = include_str!("../docs/app/views/pages/getting-started.html.md");
+    assert!(guide.contains(&format!("```text\n{text}```")));
+    for part in [
+        "PostgreSQL",
+        "PARCELA_ENVIRONMENT_ID",
+        "parcela sharing",
+        "--no-share",
+        "docs/configuration.md",
+    ] {
+        assert!(text.contains(part));
+    }
+    assert!(!run(&["--command", "bin/web"]).status.success());
+    assert!(!run(&["--name", "shop"]).status.success());
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 0);
+}

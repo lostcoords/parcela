@@ -162,11 +162,14 @@ pub fn bare(global: Global) -> Result<i32> {
 
 pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
     let out = Output::detect(cli.json);
-    if matches!(cli.command, Command::Skill) {
+    let instructions = match cli.command {
+        Command::Skill => Some(include_str!("../../.agents/skills/parcela/SKILL.md")),
+        Command::Init { prompt: true, .. } => Some(super::init::agent_prompt()?),
+        _ => None,
+    };
+    if let Some(text) = instructions {
         use std::io::Write;
-        std::io::stdout()
-            .lock()
-            .write_all(include_bytes!("../../.agents/skills/parcela/SKILL.md"))?;
+        std::io::stdout().lock().write_all(text.as_bytes())?;
         return Ok(0);
     }
     if let Command::Completion { shell } = cli.command {
@@ -268,7 +271,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             let (_, manifest) = project(&workspace.source)?;
             super::environments::restore(&registry, &manifest, &workspace, &name, out)
         }
-        Command::Init { name, command } => {
+        Command::Init { name, command, .. } => {
             let front_door = FrontDoor::load(&state)?;
             super::init::run(
                 &cli.path,

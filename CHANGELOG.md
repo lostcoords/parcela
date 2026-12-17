@@ -4,6 +4,7 @@
 
 ### Breaking changes
 
+- For custom JavaScript dev scripts, pass `parcela init --command CMD`. Parcela only appends server flags to recognized Vite and Next.js scripts.
 - `parcela task NAME -- ARGS` requires a command list such as `command: [bin/rails, test]`. Arguments pass directly to the executable. Shell commands still work without extra arguments.
 - `parcela init` requires `--command` if it cannot detect a development server. It no longer serves the whole checkout as a fallback.
 - `parcela ls` is now an alias for `parcela status`. Both show the current project first. Use `parcela relay install` and `parcela relay uninstall` for the optional system relay. The hidden `proxy install` and `proxy uninstall` aliases have been removed.
@@ -12,6 +13,10 @@
 
 ### Added
 
+- `parcela init --prompt` prints the same setup instructions as the homepage copy button. The project guide includes a shared PostgreSQL server with a database per worktree.
+- `parcela create signup --new-branch feature/signup --up` starts a Git worktree and waits for readiness. Use `--branch` for an existing local branch. Plain `create` still leaves the environment stopped.
+- Local status, the dashboard and the approved widget show Git branches and commits. Nested apps resolve inside sibling worktrees.
+- `parcela rm --dry-run` previews released names, retained paths, teardown and Compose cleanup. A replacement project's commands are skipped.
 - The local app menu lists each service's addresses and lets you compare the same path in another worktree without forwarding the query or fragment.
 - The local app menu can filter worktrees, open individual services and hand off a new worktree to the dashboard for confirmation. The new checkout starts stopped.
 - The dashboard explains failed health checks and links to the affected service’s logs. It shows the last successful check when known for this run.
@@ -21,6 +26,8 @@
 
 ### Fixed
 
+- A worker that fails immediately can no longer report ready on the same supervisor tick that launched it.
+- Kiln picks up the generated CSS on a fresh production build.
 - Recovery remembers a successful setup hook even if the owner crashes before recording completion. Setup with an unknown outcome still retries, so keep seeds safe to repeat.
 - `parcela -w ENV` now works outside a project. Bare `parcela` reports an invalid manifest instead of suggesting initialization.
 

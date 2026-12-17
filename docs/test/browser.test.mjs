@@ -121,9 +121,18 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await page.waitForURL('**/docs/how-it-works#names');
 
   await page.goto('https://parcela.run/');
-  await page.locator('.agent-install button').click();
+  const setup = page.getByRole('button', { name: 'Copy setup prompt for your agent' });
+  await setup.click();
+  await page.waitForFunction(() => window.copied?.includes('PARCELA_ENVIRONMENT_ID'));
+  const copied = await page.evaluate(() => window.copied);
+  assert.match(copied, /https:\/\/parcela\.run\/docs\/frameworks\.md/);
+  assert.match(copied, /--no-share/);
+  assert.equal(page.url(), 'https://parcela.run/');
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('disabled'); }; });
+  await setup.click();
   await page.waitForURL('**/docs/getting-started#install-it-with-your-agent');
   assert.ok(await page.locator('#install-it-with-your-agent').isVisible());
+  assert.equal((await page.locator('pre').first().textContent()).trim(), copied.trim());
   assert.deepEqual(errors, []);
 
   const plain = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 320, height: 720 } });

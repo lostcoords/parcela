@@ -90,7 +90,7 @@ module Docs
         ## CLI
 
         Install with `brew install lostcoords/tap/parcela`. Check the [setup guide](#{Kiln.config.url}/docs/getting-started.md) for prerequisites.
-        Read `parcela --skill` for the installed version. Inspect `parcela --json status`, `parcela doctor` and `parcela sharing` first.
+        For a new project integration, print `parcela init --prompt`. Read `parcela --skill` for the installed version. Inspect `parcela --json status`, `parcela doctor` and `parcela sharing` first.
         Review parcela.yaml and the project's data policy. With permission to run its commands, use `parcela up --detach --no-share` for local access only.
         Get the URL from `parcela url`. Run `parcela down` to stop the checkout.
 

@@ -11,41 +11,45 @@ No project handy? [Try the example app in five minutes](/docs/tutorial). Run two
 
 ## Install it with your agent
 
-From the root of your project, paste this prompt into your coding agent:
+Open your project in your coding agent. Copy the prompt below and paste it into a new session. If you already have Parcela, `parcela init --prompt` prints the same instructions for your installed version. It reads no project files and writes nothing.
 
 ```text
-Set up Parcela for this project, so that `parcela up` alone runs
-the whole app in any checkout or worktree, each at its own HTTPS URL.
+Set up Parcela for this repository so I can run two worktrees side by side.
 
-1. If `parcela --version` fails, install it:
-   curl -fsSL https://parcela.run/install.sh | sh
-   Then run `parcela doctor` and tell me what it says is missing.
-2. Read `parcela --skill` and https://parcela.run/docs/configuration.
-   Save the skill where you load skills (for Claude Code,
-   .claude/skills/parcela/SKILL.md) unless one is there.
-3. Find how the project runs today: Procfile, bin/dev,
-   docker-compose.yml, package.json scripts, Makefile, README.
-   Don't read .env files or secrets.
-4. Write parcela.yaml with the project's real commands:
-   - one service per process; HTTP services listen on
-     127.0.0.1:$PORT and have an http.healthcheck;
-   - data that belongs to each environment: SQLite under
-     $PARCELA_DATA_DIR, or one database per environment;
-   - databases and other containers already in docker-compose.yml
-     as one service with `compose: {file, services}`, the apps
-     native, as in
-     https://parcela.run/docs/frameworks#docker-compose;
-   - hooks.setup for project dependencies. Follow this repository's
-     instructions for secrets. Do not copy .env by default.
-   Ask me before sharing databases, uploads or queues. Confirm the
-   target and permissions before running migrations or seed tasks.
-5. Check `parcela doctor`, `parcela sharing` and the configured hooks.
-   Start with `parcela up --detach --no-share` unless I asked to share.
-   Check the local URLs and service status. Redact secrets from logs.
-6. Show me parcela.yaml and what you verified. Leave the app running.
+Read the repository instructions and how the app starts today. Check the
+README, dev scripts, process files, Compose and example configuration.
+Don't read secrets, print credentials or copy .env files.
+
+Read https://parcela.run/docs/getting-started.md and
+https://parcela.run/docs/frameworks.md and consult
+https://parcela.run/docs/configuration.md for the YAML format.
+If Parcela is installed, check its version and read parcela --skill.
+Otherwise confirm the installation method with me first.
+
+Before changing anything, show me a short plan. For each service and
+dependency, say what can be shared, what needs a separate instance or
+namespace, how each checkout reaches it, and what cleanup would remove.
+Check PostgreSQL, Redis, queues, uploads, local ports and external APIs.
+Prefer one local PostgreSQL server with a database per environment when
+compatible. Check the actual connection target before any data changes.
+
+Reuse the project's commands. Create or update parcela.yaml and any
+small project scripts needed. Bind HTTP services to 127.0.0.1:$PORT.
+Separate runtime files with PARCELA_DATA_DIR. Use PARCELA_ENVIRONMENT_ID
+for unique external resource names. Keep setup repeatable. Never drop
+data on teardown by default.
+
+Ask before creating worktrees, provisioning or migrating databases,
+seeding, starting workers with external effects or changing trust or
+sharing. Never use production data. Run parcela doctor and parcela sharing.
+With approval, start locally using parcela up --detach --no-share.
+Verify two checkouts have different URLs and independent data using
+a disposable test record. Stop one and check the other still works.
+Show the files changed, what you verified, what remains running and
+how to stop and clean up safely. Report any steps you couldn't verify.
 ```
 
-The prompt asks before choosing how to share data. Review the resulting configuration and verification report. [Install the operating skill](/docs/worktrees#set-up-a-coding-agent) to give later agents the same instructions.
+For example, a web process and its worker often need the **same database within one checkout**. A second checkout needs its own database so a migration on one branch cannot change the other branch's tables. Review [how to separate PostgreSQL data](/docs/frameworks#postgresql) before approving the plan.
 
 ## Install it by hand
 
@@ -63,7 +67,7 @@ The prompt asks before choosing how to share data. Review the resulting configur
    parcela init
    ```
 
-   Review the generated `parcela.yaml`. Parcela can suggest commands for Node, Rails, and Django. If it cannot detect a command, supply one with `parcela init --command 'your command here'`. Each HTTP service must listen on `127.0.0.1:$PORT` and answer its `http.healthcheck` path with a 2xx response.
+   Review the generated `parcela.yaml`. Parcela can suggest commands for Vite, Next.js, Rails and Django. If it cannot detect a command, supply one with `parcela init --command 'your command here'`. Each HTTP service must listen on `127.0.0.1:$PORT` and answer its `http.healthcheck` path with a 2xx response.
 
 3. Check the configuration and tools.
 

@@ -180,6 +180,9 @@ pub struct Create {
 pub enum Command {
     /// Create a parcela.yaml
     Init {
+        /// Print the setup prompt for a coding agent without inspecting the project
+        #[arg(long, conflicts_with_all = ["command", "name"])]
+        prompt: bool,
         /// Project name
         #[arg(long)]
         name: Option<String>,

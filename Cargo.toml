@@ -9,7 +9,7 @@ repository = "https://github.com/lostcoords/parcela"
 homepage = "https://github.com/lostcoords/parcela"
 publish = false
 readme = "README.md"
-include = ["build.rs", "src/**", ".agents/skills/parcela/SKILL.md", "Cargo.lock", "LICENSE", "COPYRIGHT", "/README.md"]
+include = ["build.rs", "src/**", ".agents/skills/parcela/SKILL.md", "/docs/app/views/pages/getting-started.html.md", "Cargo.lock", "LICENSE", "COPYRIGHT", "/README.md"]
 
 [package.metadata.dist]
 dist = true

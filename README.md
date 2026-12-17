@@ -27,6 +27,10 @@ Parcela is experimental and supports macOS and Linux. It supervises native proce
 
 ## Start an existing app
 
+**Using a coding agent?** [Copy the setup prompt](https://parcela.run/docs/getting-started#install-it-with-your-agent) and paste it into your agent in the project root. If Parcela is already installed, run `parcela init --prompt`. The agent inspects the app and proposes how to separate your databases, jobs and uploads. For PostgreSQL, try [one development server with a database per worktree](examples/shared-postgres).
+
+To configure the app by hand, run the following commands.
+
 ```sh
 curl -fsSL https://parcela.run/install.sh | sh
 cd /path/to/your/project
@@ -76,12 +80,14 @@ The primary checkout uses `https://shop.localhost:1443`. A `signup` checkout use
 From the configured project, create and start a named checkout:
 
 ```sh
-parcela create experiment
-parcela -w experiment up --detach
+parcela create experiment --up --no-share
+parcela -w experiment status
 parcela -w experiment down
 ```
 
-Parcela creates a jj workspace or detached Git worktree and registers its preview name. Creation starts nothing. With [declared data](https://parcela.run/docs/configuration#data), `snapshot` and `create --from` reproduce a stopped environment's dataset from explicitly declared files, with consistent SQLite backups. See [worktrees and agents](https://parcela.run/docs/worktrees#reproduce-a-test-dataset).
+In Git, add `--new-branch feature/experiment` to work on a new branch or `--branch feature/experiment` for an existing local branch. Otherwise Parcela creates a detached Git worktree. In a jj repository, it creates a jj workspace. Omit `--up` and the sharing flags to leave it stopped. Try the [two-worktree example](https://parcela.run/docs/tutorial) to see each checkout use a different SQLite file.
+
+With [declared data](https://parcela.run/docs/configuration#data), `snapshot` and `create --from` reproduce a stopped environment's dataset from explicitly declared files, with consistent SQLite backups. See [worktrees and agents](https://parcela.run/docs/worktrees#reproduce-a-test-dataset).
 
 Parcela sends anonymous command telemetry unless disabled. Run `parcela telemetry disable` to turn it off. [Telemetry](https://parcela.run/docs/telemetry) lists the fields and controls.
 

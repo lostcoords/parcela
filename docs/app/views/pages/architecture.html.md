@@ -21,7 +21,7 @@ The owner sends route updates over HTTP on Caddy's private Unix socket. Stopping
 
 ## Checkout and data ownership
 
-`create` delegates checkout creation to the repository's VCS, then registers its preview identity. It never starts the process graph. `discovery` remains read-only. Source creation and data restoration are separate operations; failures retain any created checkout with an explicit error rather than deleting source.
+`create` delegates checkout creation to the repository's VCS, then registers its preview identity. By default the environment stays stopped. With `--up`, the CLI finishes registration and optional snapshot restoration before handing the created manifest and workspace to the detached startup path. It uses the same readiness checks and sharing policy as `up` and never prompts to trust a CA during creation. `discovery` remains read-only. Source creation and data restoration are separate operations; failures retain any created checkout with an explicit error rather than deleting source.
 
 Snapshot policy is parsed from `data` in `parcela.yaml`. It is not serialized into the supervised graph: the proxy and environment owners need process configuration, not permission to copy data. Snapshot metadata stores the data policy separately. `snapshot` and `restore` take the environment's restart, owner, and task locks and require a stopped session. Data is staged in a private directory and published with an atomic no-replacement rename. SQLite uses its backup API, never a live main-file/WAL copy.
 
@@ -41,7 +41,7 @@ The CLI accepts only standard input, output, and error as inherited descriptors.
 
 The owner holds `owner.lock`, serves its control socket, and saves `owner.json` before any process starts. Each command in the graph runs under `bash -c`, or `sh -c` without bash, in a separate process group. Each process writes its own log. Tasks and `hooks.teardown` run outside the graph with the latest run's variables, or those of no run yet. Task command lists launch the program directly. Task strings and teardown hooks run under `/bin/sh -c`.
 
-A dependency is ready after its readiness check passes, after it starts if it has no check, or after it exits 0 if it is a hook. Setup enters the graph only until it has succeeded. Ordinary services do not restart automatically. Sharing publishers can restart up to 10 times after failure.
+A worker without a probe must still be running on the next supervisor check or have completed successfully before the environment reports ready. A dependency is ready after its readiness check passes, after it starts if it has no check, or after it exits 0 if it is a hook. Setup enters the graph only until it has succeeded. Ordinary services do not restart automatically. Sharing publishers can restart up to 10 times after failure.
 
 The setup wrapper writes its exit code to `hooks/setup.exit` inside the environment’s runtime directory. The owner records the exit in `owner.json` and writes `setup-complete` on success. If the owner dies first, recovery checks the recorded exit, falling back to the hook’s exit file. This works even when no processes survive. The next owner clears the old hook files only after recovery. A missing result leaves setup due on the next fresh start, so [seeds must be safe to repeat](/docs/configuration#hooks).
 

@@ -38,12 +38,11 @@ Both the API and the task report `hello from primary`. The worker logs a tick ev
 
 ## Start a second checkout
 
-Create a Git worktree named `signup`. The `-C` option runs a command in that checkout while your shell stays in the first one.
+Create the Git branch `feature/signup` in a new worktree and start the `signup` environment. The `-C` option runs a command in that checkout while your shell stays in the first one.
 
 ```sh
-parcela create signup --directory "$trial/signup"
+parcela create signup --new-branch feature/signup --directory "$trial/signup" --up --no-share
 second="$trial/signup/examples/docs-demo"
-PARCELA_NO_TRUST=1 parcela -C "$second" up --detach --no-share
 parcela status
 ```
 

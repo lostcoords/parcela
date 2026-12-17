@@ -55,9 +55,12 @@ Parcela removes every `PARCELA_` variable, and `PORT`, from the environment of t
 
 ```text
 parcela init [--name NAME] [--command CMD]
+parcela init --prompt
 ```
 
-Writes a minimal `parcela.yaml` with one HTTP service, `web`, without replacing an existing file. The command is guessed from a `dev` script in `package.json` (run with pnpm, yarn, bun or npm by lockfile), a Rails app (`Gemfile` and `bin/rails`) or Django (`manage.py`). If detection fails, pass `--command` to choose what runs. Review the generated command and [separate the app’s data](/docs/frameworks#separate-data) before starting. The reminder also appears in the JSON `notes` array. The project name defaults to the main checkout's directory name; `--name` sets it, turned into a DNS label.
+`--prompt` prints the [setup prompt](/docs/getting-started#install-it-with-your-agent) as plain text, even when piped. Paste it into your coding agent from the project root. This option needs no configuration, writes no files and runs no services.
+
+Writes a minimal `parcela.yaml` with one HTTP service, `web`, without replacing an existing file. Parcela recognizes direct Vite and Next.js dev scripts in `package.json`, Rails (`Gemfile` and `bin/rails`) and Django (`manage.py`). It chooses pnpm, yarn, bun or npm by lockfile. Custom scripts and commands with their own port flags need `--command`. If detection fails, pass `--command` to choose what runs. Review the generated command and [separate the app’s data](/docs/frameworks#separate-data) before starting. The reminder also appears in the JSON `notes` array. The project name defaults to the main checkout's directory name; `--name` sets it, turned into a DNS label.
 
 ## register
 
@@ -70,14 +73,19 @@ Reserve the names for an existing checkout without starting the proxy, running s
 ## create
 
 ```text
-parcela create NAME [--directory DIR] [--revision REV] [--from SNAPSHOT]
+parcela create NAME [--directory DIR] [--from SNAPSHOT] [--up [SHARING FLAGS]]
+                    [--branch BRANCH | [--new-branch BRANCH] [--revision REV]]
 ```
 
-Creates and registers a preview without starting services or running setup. Git repositories get a detached worktree at `HEAD` by default. jj repositories get a named workspace based on `@`, including the changes jj snapshots from the source checkout. `--revision` chooses another revision. jj takes precedence in colocated repositories; a jj failure never falls back to Git. Other VCS backends are unsupported.
+Creates and registers a stopped preview. Add `--up` to run the new checkout's setup and services in the background and wait for readiness. Check the selected revision's commands first. This uses the same [sharing settings](#sharing) as `up`. Add `--no-share` for a local run. Sharing flags require `--up`. If the local CA needs trust, run `parcela trust` separately.
+
+Use `--new-branch feature/login` to create a Git branch at `HEAD` or the chosen `--revision`. Use `--branch feature/login` for a local branch that is free to check out. Parcela never resets an existing branch. The two branch options are Git-only.
+
+Git repositories get a detached worktree at `HEAD` by default. jj repositories get a named workspace based on `@`, including the changes jj snapshots from the source checkout. `--revision` chooses another revision. jj takes precedence in colocated repositories; a jj failure never falls back to Git. Other VCS backends are unsupported.
 
 The default directory is a sibling named `<repository>-<NAME>`, or `<repository>-<NAME>` in [`worktrees.directory`](#config), which is created if missing. `--directory` chooses a new directory whose parent already exists. Existing directories, workspace names, and registered environment names are refused. Git checkout hooks are disabled. Ignored files are not copied; files already committed to Git or tracked by jj follow that VCS's rules.
 
-`--from` restores a data snapshot before the first start. It does not restore source history, secrets, setup markers, or running processes. JSON includes `checkout` with the path, VCS and source revision, `workspace` with the environment ID, and `state: stopped`. A creation failure retains any checkout already created and names it in the error.
+`--from` restores a data snapshot before the first start. It does not restore source history, secrets, setup markers, or running processes. JSON includes `checkout` with the path, VCS, revision and optional Git branch, `workspace` with the environment ID, and `state`. Without `--up` the state is `stopped`. With `--up`, one response includes `session`, `live` and the ready state. A failed start leaves the checkout registered for inspection. A creation failure retains any checkout already created and names it in the error.
 
 ## snapshot
 
@@ -173,6 +181,8 @@ With no selection, shows an overview of registered environments across projects,
 `--current` shows the current checkout's registered URLs, live HTTP health, process state, and named ports. `--workspace ENV` selects that detailed view from any directory. Bare `parcela` keeps the detailed checkout view.
 
 `ls` is an alias for `status`. Overview JSON contains `{runtime_verified, workspaces, unregistered}`. Overview rows have a `current` marker and a `urls` map. Registered rows also include `processes`. Scripts that previously read `.state` from plain `status --json` must use `status --current --json` or select `--workspace ENV`.
+
+For Git worktrees the CLI shows the branch and short commit. The optional `git` object in both detailed and overview JSON has `branch` and `head`. A detached worktree has a null branch. A branch with no commits has a null head. Git details also appear on the authenticated local dashboard and approved local apps. Shared previews omit them.
 
 In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL to `domain`, `lan` or `tailscale`. For a LAN run, `live.lan_published` reports whether the proxy owns the route and listens at the LAN address. Older running environments may lack these fields until restarted.
 
@@ -292,11 +302,13 @@ JSON has the shape `{ready, checks: [{name, ok, detail, fix}], notes, orphaned_d
 ## rm
 
 ```text
-parcela rm [--prune] [--data]
+parcela rm [--dry-run] [--prune] [--data]
 parcela rm --orphans [--data]
 ```
 
-Forgets a stopped environment and releases names and ports. Refuses a running environment. A configured `hooks.teardown` runs first. Then, for a `compose` service, Parcela removes the environment's containers and network and lists the volumes it keeps. If either fails, registration remains. Parcela itself retains source and, without `--data`, the runtime directory.
+Use `parcela rm --dry-run` to inspect the names, retained source, runtime directory and any teardown or Compose cleanup before making changes. Combine with `--data` to preview which directory would be deleted or with `--prune` to inspect missing checkouts. JSON separates `planned` and `skipped`. A running selection gives exit code 1. The preview runs no project commands and cannot predict hook effects or later lock conflicts. It excludes `--orphans`.
+
+Forgets a stopped environment and releases names and ports. Refuses a running environment. A configured `hooks.teardown` runs first. If a different project replaced the checkout, Parcela skips its teardown and Compose commands. Then, for a `compose` service, Parcela removes the environment's containers and network and lists the volumes it keeps. If either fails, registration remains. Parcela itself retains source and, without `--data`, the runtime directory.
 
 `--prune` applies to stopped environments whose checkout directory no longer exists. It conflicts with `--workspace`.
 

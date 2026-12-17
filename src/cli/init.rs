@@ -11,6 +11,16 @@ const DATA_NOTE: &str = concat!(
 );
 const SCHEMA: &str = "https://parcela.run/schema/v1.json";
 
+/// Embed the same fenced prompt the documentation and homepage copy.
+pub(super) fn agent_prompt() -> Result<&'static str> {
+    include_str!("../../docs/app/views/pages/getting-started.html.md")
+        .split_once("## Install it with your agent\n")
+        .and_then(|(_, section)| section.split_once("\n```text\n"))
+        .and_then(|(_, block)| block.split_once("```\n"))
+        .map(|(prompt, _)| prompt)
+        .context("missing setup prompt in the bundled guide")
+}
+
 /// A guessed dev server command and the evidence it came from.
 struct Suggestion {
     command: String,
@@ -49,7 +59,7 @@ fn suggest(directory: &Path) -> Result<Suggestion> {
                 "Next.js dev server detected",
             ),
             _ => bail!(
-                "custom dev script detected. Run `parcela init --command '<your dev command>'` with a server that listens on 127.0.0.1:$PORT"
+                "custom dev script detected. For agent setup, copy the output of `parcela init --prompt`. Otherwise run `parcela init --command '<your dev command>'` with a server that listens on 127.0.0.1:$PORT"
             ),
         };
         return Ok(Suggestion {
@@ -70,7 +80,7 @@ fn suggest(directory: &Path) -> Result<Suggestion> {
         });
     }
     bail!(
-        "no dev server detected. Run `parcela init --command '<your dev command>'` with a server that listens on 127.0.0.1:$PORT"
+        "no dev server detected. For agent setup, copy the output of `parcela init --prompt`. Otherwise run `parcela init --command '<your dev command>'` with a server that listens on 127.0.0.1:$PORT"
     )
 }
 

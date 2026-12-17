@@ -16,18 +16,26 @@ Each environment has its own processes, ports, logs, and runtime directory. Proc
 
 ## Run several agents at once
 
-Create the checkouts through Parcela, then start them independently:
+For a Git project, give each agent a branch and a short environment name. Review the setup hooks and data configuration on the selected revision first.
 
 ```sh
-parcela create signup
-parcela create billing
-parcela -w signup up --detach
-parcela -w billing up --detach
+parcela create signup --new-branch feature/signup --up --no-share
+parcela create billing --new-branch feature/billing --up --no-share
+parcela status
 ```
 
-Parcela chooses jj for a jj repository, including a colocated repository, or Git otherwise. `create` registers the name but starts nothing. With Git it creates a detached worktree at `HEAD`; with jj it creates a workspace on `@`. `--revision REV` chooses another source revision and `--directory DIR` chooses a new location. Git's uncommitted changes are not copied. jj follows its normal working-copy snapshot rules.
+`signup` determines the preview URL. The branch can have a longer name, including slashes. Each command starts the services in the background and waits for readiness. Leave off `--up --no-share` to review the checkout before running anything. To share a run under your configured domain, check `parcela sharing` and leave off `--no-share`.
 
-To create a worktree from an app, run `parcela ui` and open its private dashboard link. In the app’s local debug menu, approve access for a trusted project and choose **New worktree**. On the dashboard, enter a name and select **Review**. Check the source, destination and revision before choosing **Create worktree**. Only the dashboard can confirm creation. The new environment stays stopped until you start it. Use the CLI for a custom directory, revision or snapshot.
+| Goal | Command |
+| --- | --- |
+| Attach a free local branch | `parcela create review --branch feature/review` |
+| Branch from a particular commit | `parcela create fix --new-branch fix/login --revision main` |
+| Try a revision with detached HEAD | `parcela create demo --revision HEAD~1` |
+| Create a jj workspace at `@` | `parcela create demo` in a jj repository |
+
+Git starts from the committed revision. Uncommitted edits stay in the source checkout. Parcela chooses jj when present, including colocated repositories. jj follows its usual snapshot rules. Choose a different location with `--directory DIR`.
+
+To create a worktree from an app, run `parcela ui` and open its private dashboard link. In the app’s local debug menu, approve access for a trusted project and choose **New worktree**. On the dashboard, enter a name and select **Review**. Check the source, destination and revision before choosing **Create worktree**. Only the dashboard can confirm creation. The new environment stays stopped until you start it. Use the CLI to select a branch, directory, revision or snapshot.
 
 Use `--json` and keep the returned `.workspace.id` and `.workspace.source` for each agent. From any directory, use `parcela --workspace "$ENVIRONMENT_ID" status`, `logs`, `task`, `restart`, or `down`. Names and URLs also work as selectors when unambiguous.
 
@@ -43,8 +51,7 @@ parcela -w baseline up --detach
 parcela -w baseline task seed
 parcela -w baseline down
 parcela -w baseline snapshot migration-fixture
-parcela create migration-trial --from migration-fixture
-parcela -w migration-trial up --detach
+parcela create migration-trial --from migration-fixture --up --no-share
 parcela -w migration-trial task test
 parcela -w migration-trial down
 ```
@@ -57,22 +64,20 @@ See the environments registered to your user and sibling checkouts in this proje
 parcela status
 ```
 
-```text
-PROJECT  NAME     STATE    URL                                  PATH
-shop     billing  ready    https://billing-shop.localhost:1443  ~/code/shop-billing
-shop     signup   ready    https://signup-shop.localhost:1443   ~/code/shop-signup
-shop     primary  stopped  https://shop.localhost:1443          ~/code/shop
-```
+For Git, look for the branch and short commit in the **Git** column. The local dashboard and approved app menu show the same details. Filter by branch or commit to find an agent's worktree. If the app lives in a subdirectory such as `apps/web`, Parcela looks for the same path in sibling checkouts.
 
 ## Clean up
 
+Stop the environment, then check what Parcela would remove.
+
 ```sh
 parcela -w billing down
-git worktree remove ../shop-billing
-parcela rm --prune
+parcela -w billing rm --dry-run
 ```
 
-This stops and removes only `billing`, then forgets missing stopped checkouts. With jj, use `jj workspace forget billing` before removing its directory yourself.
+Review the retained paths, teardown hook and Compose cleanup. If the plan looks right, run `parcela -w billing rm`. That releases the environment's name. The Git worktree and branch remain. Inspect your Git changes before removing the checkout. For the default path in the example, use `git worktree remove ../shop-billing` from the repository root. With jj, use `jj workspace forget billing` before removing its directory yourself.
+
+If you already removed or moved the checkout, the old registration can appear as missing. Inspect `parcela rm --prune --dry-run` before using `parcela rm --prune`. Pruning applies to **all** missing stopped checkouts in this account. Moving a directory does not automatically transfer its runtime data to the new path.
 
 To stop all environments of this project, use `parcela down --all`. To stop all projects, use `parcela down --all-projects`.
 
@@ -122,7 +127,7 @@ Then ask Claude Code something bounded:
 
 ### Configure a project with an agent
 
-[Get started](/docs/getting-started#install-it-with-your-agent) has a prompt that installs Parcela and writes `parcela.yaml` for an existing project.
+Run `parcela init --prompt` or [copy the setup prompt](/docs/getting-started#install-it-with-your-agent). Paste it into your agent in the project root. Review the dependency plan before starting a second checkout.
 
 ## Share with another device
 

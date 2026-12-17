@@ -18,8 +18,8 @@
     <%= install_command "hero-command" %>
     <% guide = "/docs/getting-started#install-it-with-your-agent" %>
     <div class="agent-install" data-controller="home-agent-install" data-home-agent-install-guide-value="<%= guide %>"
-         data-action="lc-copy:copied->home-agent-install#open lc-copy:error->home-agent-install#open">
-      <%= lc_copy_button "Or install it with your AI agent", value: agent_prompt, variant: :ghost, size: :sm,
+         data-action="lc-copy:error->home-agent-install#open">
+      <%= lc_copy_button "Copy setup prompt for your agent", value: agent_prompt, copied_label: "Paste into your coding agent", variant: :ghost, size: :sm,
           data: { umami_event: "agent-install", umami_event_place: "hero" } %>
       <noscript><%= link_to "Install with your agent", guide %></noscript>
     </div>

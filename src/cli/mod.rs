@@ -34,7 +34,11 @@ pub fn main() {
     // Previews must not create even a first-run telemetry record.
     let session = (!matches!(
         args.command,
-        Some(args::Command::Sharing(_) | args::Command::Rm { dry_run: true, .. })
+        Some(
+            args::Command::Sharing(_)
+                | args::Command::Rm { dry_run: true, .. }
+                | args::Command::Init { prompt: true, .. }
+        )
     ))
     .then(|| telemetry::begin(args.global.state_dir.clone()));
     let result = match args.command {
