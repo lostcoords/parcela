@@ -43,8 +43,8 @@ Use one host gateway and one authenticated guest channel per VM. Leave public DN
 ```mermaid
 flowchart LR
   Dev["Developer browser"] -->|"HTTPS 443"| Edge["Tower Caddy"]
-  Edge -->|"Account prefix"| Alice["Alice's proxy on 127.0.0.1 port 1480"]
-  Edge -->|"Account prefix"| Bob["Bob's proxy on 127.0.0.1 port 1481"]
+  Edge -->|"*.alice.example.com"| Alice["Alice's proxy on 127.0.0.1 port 1480"]
+  Edge -->|"*.bob.example.com"| Bob["Bob's proxy on 127.0.0.1 port 1481"]
   Alice -->|"Private channel A"| A
   Bob -->|"Private channel B"| B
   subgraph VM1["Alice's shop VM"]
@@ -61,16 +61,16 @@ flowchart LR
   Gate -->|"Private channel C"| PR["PR 42 VM, one allowed web service"]
 ```
 
-All ports and names in this diagram are illustrative. Tower currently sends its wildcard to one loopback listener. A coordinated infrastructure change is required before the second prefix works. The examples below use reserved domains.
+All ports and names in this diagram are illustrative. Tower currently sends its wildcard to one loopback listener. A coordinated infrastructure change is required to add another wildcard, its certificate and a second destination. The examples below use reserved domains.
 
 | Browser host | Controller-owned lookup | Guest destination |
 | --- | --- | --- |
-| `alice--gallery-shop.tower.example.com` | Alice, gallery worktree, current run, web | Channel A, port 21001 |
-| `alice--checkout-shop.tower.example.com` | Alice, checkout worktree, current run, web | Channel A, port 21002 |
-| `bob--gallery-shop.tower.example.com` | Bob, gallery worktree, current run, web | Channel B, port 21001 |
+| `gallery-shop.alice.example.com` | Alice, gallery worktree, current run, web | Channel A, port 21001 |
+| `checkout-shop.alice.example.com` | Alice, checkout worktree, current run, web | Channel A, port 21002 |
+| `gallery-shop.bob.example.com` | Bob, gallery worktree, current run, web | Channel B, port 21001 |
 | `r7k2.preview.example.net` | Authenticated reviewer, approved PR, exact generation, web | Channel C, approved port only |
 
-A prefix selects an account. It confers no access. Use private account-owned sockets or verify the account listener's ownership before dispatch. A free TCP port on a shared host can be claimed by another user. Never use one account as fallback for an unknown name. Reserve all service names together, reject explicit collisions, and apply Parcela's suffix policy to inferred names. Preserve the task's ordinary URL when its VM changes. Give each new PR generation a fresh origin.
+The zone selects an account. It confers no access. Use private account-owned sockets or verify the account listener's ownership before dispatch. A free TCP port on a shared host can be claimed by another user. Never use one account as fallback for an unknown name. Reserve all service names together, reject explicit collisions, and apply Parcela's suffix policy to inferred names. Preserve the task's ordinary URL when its VM changes. Give each new PR generation a fresh origin.
 
 Begin with no guest network adapter and a host-initiated channel to a fixed guest service. Use a private QEMU virtio-serial socket or [Firecracker vsock](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md) with a minimal HTTP bridge. The controller authorizes destinations and verifies readiness. Guests cannot claim another guest's routes or request arbitrary host connections. Handle WebSocket upgrades, streaming responses, backpressure and request limits. Reject unknown hosts, expire leases on lost heartbeats and actively close open streams when access expires.
 
@@ -126,3 +126,13 @@ Measure one, two and four active worktrees in one VM, then the same workloads in
 | [Daytona](https://www.daytona.io/docs/en/persistence/) and [E2B](https://e2b.dev/docs/sandbox/persistence) | Compare disk retention with pausing a live process. Define what survives and when it is removed before enabling handoff. |
 
 These comparisons use vendor documentation. No third-party sandbox product was installed or benchmarked for this review.
+
+## Choosing a network identity
+
+Use the existing wildcard for regular trusted work. A worktree changes the leftmost label. Moving a project between a host and VM changes the upstream address only. Keep credentials and routes outside guests. The front proxy should authenticate reviewers for untrusted previews on a separate site and route only to an approved live generation.
+
+[Rex remote access](https://www.superlogical.com/rex/docs/linux/remote-access) offers a separate Tailscale device and application-level owner checks. Its [login server](https://www.superlogical.com/rex/docs/linux/login-server) is an OS-level gateway. These solve different problems. Parcela can select an existing per-user Tailscale daemon without adding a privileged login service. It has no automatic enrollment or owner check. [Serve identity headers](https://tailscale.com/docs/features/tailscale-serve) can be absent for tagged devices. Never trust identity headers on a general loopback listener.
+
+One personal node can be reused for trusted services. [MagicDNS](https://tailscale.com/docs/reference/dns-in-tailscale) does not mint a hostname per worktree on that node. Different ports on one hostname [share cookies](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5), and path prefixes can break redirects, assets and hot reload. Keep distinct wildcard names for everyday development. Avoid naming ephemeral nodes after sensitive PRs because [certificate names are public](https://tailscale.com/docs/how-to/set-up-https-certificates).
+
+A future optional [tsnet](https://tailscale.com/docs/features/tsnet) helper could own the per-account node when the user explicitly requests enrollment, with private persistent state, clear revocation and a verified owner policy. [Tailscale Services](https://tailscale.com/docs/features/tailscale-services) require managed host tags and approval. Reserve them for stable shared endpoints. Neither option isolates a guest or replaces reviewer authentication.

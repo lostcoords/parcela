@@ -10,9 +10,13 @@
 
 - Relay installation and removal check the original account and proxy port. Linux now stops an HTTPS-only relay when another service occupies port 80.
 
-- On shared machines, `sharing.domain_prefix` gives each account its own names under a wildcard certificate. Shared widgets only list siblings that publish the same service under the same domain and prefix.
+- Shared widgets list siblings that publish the same service under the same domain. `sharing.tailscale_socket` selects an existing personal Tailscale daemon.
 
 ### Breaking changes
+
+- Saved sharing defaults apply only to primary checkouts unless `sharing.previews` is enabled. Explicit transports replace the saved set. A plain restart keeps the running environment's sharing settings.
+- On shared hosts, give each account its own wildcard domain and loopback port. If you tried the unreleased `sharing.domain_prefix` setting, stop those runs before upgrading and remove that key from your account YAML. Parcela rejects the old setting to prevent accidental publication at a shorter name.
+- Stop existing Tailscale runs before upgrading. Direct Serve requires Unix socket targets and a refreshed proxy to enforce readiness and expiry.
 
 - The previously hidden `context` command now reports a startup plan. Unregistered checkouts have no environment ID or runtime directory.
 

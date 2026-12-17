@@ -56,7 +56,7 @@ Sharing is off by default. Choose a flag for the run or set a default with `parc
 
 - **`--lan`** publishes `shop.local` over mDNS with `dns-sd` or Avahi. Approve a device before it can reach the app. The default URL uses port 1443. The optional `parcela relay install --lan` redirects port 443 on the LAN address.
 - **`--domain dev.example.com`** gives your own front proxy a plain HTTP listener on `127.0.0.1:1480` by default. Your proxy handles TLS and decides who can reach `shop.dev.example.com`. Parcela keeps the listener on loopback. Enable [browser approval](/docs/shared-machines#choose-who-can-open-the-app) for an extra check before forwarding.
-- **`--tailscale`** runs Tailscale Serve for each HTTP service. Tailnet devices use the returned `.ts.net` URLs. Traffic goes directly to the app, bypassing Caddy and the badge. Parcela never uses Funnel.
+- **`--tailscale`** runs Tailscale Serve for each HTTP service. Tailnet devices use the returned `.ts.net` URLs. Caddy checks the requested host and the current run’s lease on a private socket before forwarding traffic. Tailnet policy controls access. Parcela never uses Funnel.
 
 ## Lifecycle
 

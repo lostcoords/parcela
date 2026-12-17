@@ -112,16 +112,16 @@ Restore does not start services or mark setup complete. The next `up` runs the n
 ## sharing
 
 ```text
-parcela sharing [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ...] [--domain-port N] [--no-share]
+parcela sharing [--name NAME | --primary] [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ...] [--domain-port N] [--no-share]
 ```
 
-Preview the sharing choices for a **new** [up](#up) or [restart](#restart) in this checkout. Pass the sharing flags you intend to use. The preview reads the manifest and account settings. It runs no project commands, starts no proxy, writes no state and sends no telemetry. It checks the requested settings without testing network interfaces, publisher availability, DNS or connectivity. Use [status](#status) for a live run.
+Preview the sharing choices for a **new** [up](#up) in this checkout. Pass the sharing flags you intend to use. The preview reads the manifest and account settings. It runs no project commands, starts no proxy, writes no state and sends no telemetry. It checks the requested settings without testing network interfaces, publisher availability, DNS or connectivity. Use [status](#status) for a live run.
 
-JSON includes `http` (whether the project has HTTP services), `no_share`, `domains`, `domain_port`, `lan`, `lan_ip`, `tailscale` and `sources`. Each entry in `sources` names the flag, environment variable, account setting or default behind that choice. The domain port and LAN address are null when unused. With LAN enabled, a null address means detection happens at startup.
+JSON includes `role` (primary or preview), `pair_domains`, `tailscale_socket`, `http` (whether the project has HTTP services), `no_share`, `domains`, `domain_port`, `lan`, `lan_ip`, `tailscale` and `sources`. Each entry in `sources` names the flag, environment variable, account setting or default behind that choice. The domain port and LAN address are null when unused. With LAN enabled, a null address means detection happens at startup.
 
-Use lowercase letters, digits and internal hyphens for `sharing.domain_prefix`. The separator `--` and the prefix `xn` are reserved. The prefix, separator and service name together must fit in 63 characters. Shorten the prefix or preview name if startup refuses an overlong URL.
+Use `parcela sharing --name review` to check preview defaults before registration. A registered checkout uses its saved role. A plain [restart](#restart) of a live environment preserves its existing sharing choices. Check `parcela status --current` for those URLs.
 
-A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. The port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. LAN and Tailscale flags and environment variables add to the account defaults. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
+A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. The port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. Positive flags and environment variables together select the complete set of transports. For example, `--lan` alone skips a saved domain. A port alone does not enable a domain. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
 
 Use `--no-share` to disable all three for one run. A worker-only project ignores account sharing defaults and rejects explicit requests to share. See the [preview examples](/docs/worktrees#preview-sharing).
 
@@ -188,7 +188,7 @@ In the signed-in dashboard or an approved local app's widget, open **Logs** and 
 
 A targeted restart takes no startup or sharing flags. It uses the saved configuration, skips setup and prestart and appends to the existing logs. After selection, success returns `restarted: true`, the service name, replacement PID, environment ID and generation. On failure the command exits 1 and returns `restarted: false` with a diagnostic. A timeout can leave the replacement running. Check status and logs before retrying. If every process exits, start the environment again with `up`.
 
-Without a service name, Parcela checks the replacement configuration, tool environment and port availability before stopping the old run. A failed `env.command` leaves the old run in place. New URL reservations, hooks and the actual service start happen after shutdown and can still fail. Options match `up`. Pass sharing flags again for the new run or use [host settings](#config). `restart` refuses environments started with `run`.
+Without a service name, Parcela checks the replacement configuration, tool environment and port availability before stopping the old run. A failed `env.command` leaves the old run in place. New URL reservations, hooks and the actual service start happen after shutdown and can still fail. Options match `up`. A plain restart of an active run preserves its sharing choices, including a local-only run. A stricter domain approval setting takes effect on restart. To remove the approval requirement, explicitly select the domain after changing that setting. Pass sharing flags or environment variables to select a new set, or use `--no-share` to withdraw access. `restart` refuses environments started with `run`.
 
 ## context
 
@@ -507,7 +507,7 @@ Starts again, at login, the environments that were running when the machine went
 | `enable` | Installs a per-user service that runs once at login: a LaunchAgent on macOS, a systemd user unit on Linux. No password prompt. It keeps the current `PATH` and `PARCELA_CONFIG`; set [`env.command`](#tool-versions) so a project's tool versions come from its checkout instead. |
 | `disable` | Removes the service. |
 
-Login restores each eligible environment with its previous sharing settings. It redetects the LAN address and ignores newly added sharing defaults. Timed previews stay stopped. If the saved domain prefix or pairing setting differs from the current policy, login skips that environment. Recovery also refuses to restore those routes. Restart explicitly with the desired sharing settings. Output goes to `autostart.log` in the state directory. On a Linux machine nobody logs in to, run `loginctl enable-linger` so user services start at boot.
+Login restores each eligible environment with its previous sharing settings. It redetects the LAN address and ignores newly added sharing defaults. Timed previews stay stopped. Login skips shared previews unless `sharing.previews` is on. A changed pairing policy or personal Tailscale node also blocks restoration. Recovery also refuses to restore those routes. Restart explicitly with the desired sharing settings. Output goes to `autostart.log` in the state directory. On a Linux machine nobody logs in to, run `loginctl enable-linger` so user services start at boot.
 
 ## trust
 
@@ -550,13 +550,14 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 
 | Key | Value |
 | --- | --- |
-| `sharing.domains` | Shares every run under each domain in the list, like `--domain`. `--domain` replaces the list for a run. Removing the last one also unsets `sharing.domain_port`. |
-| `sharing.domain_prefix` | Account prefix for [shared machines](/docs/shared-machines#route-a-shared-domain). `alice` turns `shop.dev.example.com` into `alice--shop.dev.example.com`. Applies to all domain shares, including explicit flags. Leaves local, LAN and Tailscale names unchanged. Setting it alone keeps sharing off. |
+| `sharing.domains` | Shares primary checkouts under each domain in the list, like `--domain`. `--domain` replaces the list for a run. Removing the last one also unsets `sharing.domain_port`. |
+| `sharing.previews` | Apply saved sharing defaults to preview checkouts too. Defaults to `false`. Explicit flags and environment requests still work on previews. |
+| `sharing.tailscale_socket` | Absolute Unix socket path of an existing [personal daemon](/docs/shared-machines#use-a-dedicated-tailscale-node). Selecting a daemon leaves sharing off. |
 | `sharing.pair_domains` | Require [browser approval](/docs/shared-machines#choose-who-can-open-the-app) for every domain share, including explicit domains. Defaults to `false`. Restart affected runs after changes. |
 | `sharing.domain_port` | The loopback port for `sharing.domains`, 1480 by default, minimum 1024. Requires `sharing.domains`. |
-| `sharing.lan` | `true` shares every run at `.local` names, like `--lan`. |
+| `sharing.lan` | `true` shares primary checkouts at `.local` names, like `--lan`. |
 | `sharing.lan_ip` | The LAN address when LAN sharing is on, like `--lan-ip`. It does not turn LAN sharing on. |
-| `sharing.tailscale` | `true` shares every run through `tailscale serve`, like `--tailscale`. Never uses Funnel. |
+| `sharing.tailscale` | `true` shares primary checkouts through `tailscale serve`, like `--tailscale`. Never uses Funnel. |
 | `telemetry` | `false` turns off anonymous usage data, like `parcela telemetry disable`. |
 | `updates` | `false` turns off release checks, like `PARCELA_NO_UPDATE=1`. |
 | `github.repository` | Pin one [dashboard inbox](/docs/worktrees#reviewing-an-agents-pull-request) to `OWNER/REPO#NUMERIC_ID`. Unset to disable it. |
@@ -575,7 +576,7 @@ Set `parcela config set limits.environments 4` to allow four simultaneous runs a
 
 A registration uses no slot until startup. Starting, running, stopping and interrupted environments hold slots until fully stopped. Lowering the limit leaves existing runs alone. If a start is refused, check `parcela status` and use `parcela -w ENV down` on a run you intend to stop. A restart checks capacity before stopping the old run and holds its slot until the replacement starts or the restart fails.
 
-`sharing` applies to `up`, `restart` and the dashboard's actions, in projects with an HTTP service. Flags and `PARCELA_LAN`, `PARCELA_TAILSCALE`, `PARCELA_DOMAIN` and `PARCELA_DOMAIN_PORT` add to it or override it. `--no-share` turns all of it off for one run. [Share with another device](/docs/worktrees#share-with-another-device) covers each kind.
+`sharing` applies to `up`, `restart` and the dashboard's actions, in projects with an HTTP service. Flags and `PARCELA_LAN`, `PARCELA_TAILSCALE`, `PARCELA_DOMAIN` and `PARCELA_DOMAIN_PORT` select transports or override their options. `--no-share` turns all of it off for one run. [Share with another device](/docs/worktrees#share-with-another-device) covers each kind.
 
 The file is `$XDG_CONFIG_HOME/parcela/config.yaml`, or `~/.config/parcela/config.yaml`. `PARCELA_CONFIG` names another file. It is YAML, and `set` rewrites it without comments:
 

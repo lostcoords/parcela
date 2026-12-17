@@ -5,7 +5,8 @@ flowchart TD
         Route -->|"Default"| App
         Route -->|"Pairing enabled"| Gate["Browser approval per host and run"]
         Gate -->|"Approved, HTTP"| App
-        Serve["Tailscale Serve"] -->|"HTTP"| App
+        Serve["Tailscale Serve"] -->|"Private Unix socket"| Check["Caddy checks host and live lease"]
+        Check -->|"HTTP"| App
     end
     LAN["LAN device"] -->|"HTTPS :1443"| Local
     Domain["Domain visitor"] -->|"HTTPS"| Front

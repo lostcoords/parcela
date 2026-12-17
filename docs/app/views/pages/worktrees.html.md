@@ -170,7 +170,7 @@ Run `parcela init --prompt` or [copy the setup prompt](/docs/getting-started#ins
 
 ## Share with another device
 
-Sharing is off by default and lasts for one run. Pass the flag again after a restart, or set a [host default](/docs/cli#config) to share every run on this machine.
+Sharing is off by default and lasts for one run. A plain restart keeps the live sharing choices. [Host defaults](/docs/cli#config) apply to new primary runs. To include previews too, run `parcela config set sharing.previews true`. Explicit flags or sharing environment variables also work for a single preview.
 
 ### Preview sharing
 
@@ -182,7 +182,7 @@ PARCELA_DOMAIN=team.example.com parcela sharing --domain preview.example.com
 parcela sharing --no-share
 ```
 
-The second command selects only `preview.example.com` for domain sharing. It keeps any configured LAN or Tailscale sharing. The third shows a local-only run. To start it that way, use `parcela up --detach --no-share`. For an already shared environment, use `parcela restart --detach --no-share`.
+The second command selects only `preview.example.com` for domain sharing. It skips saved LAN and Tailscale defaults. The third shows a local-only run. To start it that way, use `parcela up --detach --no-share`. For an already shared environment, use `parcela restart --detach --no-share`.
 
 ### Share on the same network
 
@@ -196,7 +196,7 @@ $ parcela up --detach --lan
 
 Each service also answers at a `.local` name, which the device on your network resolves over mDNS. Parcela publishes the names with `dns-sd` on macOS or `avahi-publish` on Linux, and Caddy listens on this machine's LAN address with the same port. Devices on the network reach only the environments started with `--lan`, and only once you approve them. The first time a phone opens a `.local` name it shows a page that waits for approval; approve it on the dashboard at `parcela-dashboard.localhost` or with `parcela devices approve ID`, and the page opens the app. See [`devices`](/docs/cli#devices).
 
-The device does not trust Parcela's certificate authority, so it warns first. To install the certificate, tap "Download the certificate" on the waiting page and follow "How to install it", or open `/_parcela/certificate` on any `.local` name. Whether that stops the warning on a phone is not verified yet: on an iPhone with the root installed, Brave still showed the page as not trusted. Compare the fingerprint it shows with `parcela trust --fingerprint` before you trust it, and read [what that allows](/docs/faq#what-does-trusting-the-certificate-authority-allow). If the network changes, run `parcela restart --lan`. `--lan-ip IP` picks the address when the detected one is wrong, for example behind a VPN, and turns on `--lan` by itself. `--lan` needs `dns-sd` or `avahi-publish` on `PATH` and refuses a public address, so a machine with one, such as a cloud VM, cannot serve its app to the internet this way. To drop the `:1443` from `.local` URLs, run `parcela relay install --lan` once, then restart the environment; see [`relay`](/docs/cli#relay). `PARCELA_LAN=1` in the environment works like `--lan`, and `PARCELA_TAILSCALE=1` like `--tailscale`. To share every run on this machine, for example a remote dev box you reach over the tailnet, run `parcela config set sharing.tailscale true` or `sharing.lan true`.
+The device does not trust Parcela's certificate authority, so it warns first. To install the certificate, tap "Download the certificate" on the waiting page and follow "How to install it", or open `/_parcela/certificate` on any `.local` name. Whether that stops the warning on a phone is not verified yet: on an iPhone with the root installed, Brave still showed the page as not trusted. Compare the fingerprint it shows with `parcela trust --fingerprint` before you trust it, and read [what that allows](/docs/faq#what-does-trusting-the-certificate-authority-allow). If the network changes, run `parcela restart --lan`. `--lan-ip IP` picks the address when the detected one is wrong, for example behind a VPN, and turns on `--lan` by itself. `--lan` needs `dns-sd` or `avahi-publish` on `PATH` and refuses a public address, so a machine with one, such as a cloud VM, cannot serve its app to the internet this way. To drop the `:1443` from `.local` URLs, run `parcela relay install --lan` once, then restart the environment; see [`relay`](/docs/cli#relay). `PARCELA_LAN=1` in the environment works like `--lan`, and `PARCELA_TAILSCALE=1` like `--tailscale`. To share every primary checkout in your account, for example a remote dev box you reach over the tailnet, run `parcela config set sharing.tailscale true` or `sharing.lan true`.
 
 ### Share on your tailnet
 
@@ -208,7 +208,7 @@ $ parcela up --detach --tailscale
             https://mb.tail1234.ts.net:8443
 ```
 
-Each service gets its own HTTPS port on this machine's tailnet name, through `tailscale serve`. Tailscale's certificate is trusted everywhere, so there is no warning. Only devices on your tailnet can open it. It never uses Funnel. It needs the Tailscale CLI, a connected machine, MagicDNS and HTTPS certificates turned on for the tailnet. Parcela picks ports that `tailscale serve status` shows free, and leaves the rest of your serve configuration alone.
+Each service gets its own HTTPS port on the selected node through `tailscale serve`. Use a client that supports Unix socket targets. Check your tailnet policy to see who can reach that node. You can [choose a dedicated daemon](/docs/shared-machines#use-a-dedicated-tailscale-node). It never uses Funnel. It needs the Tailscale CLI, a connected machine, MagicDNS and HTTPS certificates turned on for the tailnet. Parcela picks ports that `tailscale serve status` shows free, and leaves the rest of your serve configuration alone.
 
 ### Share under your own domain
 
@@ -220,7 +220,7 @@ $ parcela up --detach --domain dev.example.com
             https://api-hello.dev.example.com
 ```
 
-If two accounts use the same machine, [assign each a prefix and domain port](/docs/shared-machines#route-a-shared-domain). For example, Alice's preview API could be `alice--api-review-hello.dev.example.com`.
+If two accounts use the same machine, [assign each a wildcard domain and port](/docs/shared-machines#route-a-shared-domain). For example, Alice's preview API could be `api-review-hello.alice.example.com`.
 
 Every environment's name becomes one label under your domain, so one wildcard certificate covers all of them. Parcela answers these names in plain HTTP on `127.0.0.1:1480` only (`--domain-port N` changes the port). Parcela never opens the port to other machines and never holds the certificate or DNS credentials. Your own HTTPS proxy does that, so it decides who can reach the names. For example, with a Caddy that has a DNS provider module, listening on this machine's tailnet address:
 
@@ -234,7 +234,7 @@ Every environment's name becomes one label under your domain, so one wildcard ce
 }
 ```
 
-Point a wildcard DNS record, `*.dev.example.com`, at the address the proxy listens on. A tailnet address in public DNS is still reachable only from your tailnet. Configure the proxy once: new environments need no change there. Parcela trusts `X-Forwarded-Proto` and `X-Forwarded-Host` from loopback, so the app sees `https` and the name the browser asked for. `PARCELA_DOMAIN=dev.example.com` in the environment works like `--domain`. Repeat `--domain`, or separate names with commas, for a machine behind more than one front proxy; every domain uses the same loopback port. To share every environment on this machine under a domain, run [`parcela config add sharing.domains dev.example.com`](/docs/cli#config). The domain belongs to the machine, not the project, so `parcela.yaml` never names one. Use `--no-share` for a local-only run.
+Point a wildcard DNS record, `*.dev.example.com`, at the address the proxy listens on. A tailnet address in public DNS is still reachable only from your tailnet. Configure the proxy once: new environments need no change there. Parcela trusts `X-Forwarded-Proto` and `X-Forwarded-Host` from loopback, so the app sees `https` and the name the browser asked for. `PARCELA_DOMAIN=dev.example.com` in the environment works like `--domain`. Repeat `--domain`, or separate names with commas, for a machine behind more than one front proxy; every domain uses the same loopback port. To share the primary checkout of each project in your account under a domain, run [`parcela config add sharing.domains dev.example.com`](/docs/cli#config). The domain belongs to the machine, not the project, so `parcela.yaml` never names one. Use `--no-share` for a local-only run.
 
 ### Let the dev server accept the names
 

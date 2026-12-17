@@ -38,7 +38,7 @@ The relay and a front proxy serve different addresses. A front proxy bound to th
 | `https://shop.localhost:1443` | The first user’s Caddy on loopback | The app |
 | `https://shop.localhost:2443` | The second user’s Caddy on loopback | The other app |
 | `https://shop.localhost` | Optional loopback relay on 443 | One chosen user’s HTTPS port |
-| `https://alice--shop.dev.example.com` | A separate front proxy on the tailnet IP, port 443 | The selected user’s loopback HTTP port |
+| `https://shop.alice.example.com` | A separate front proxy on the tailnet IP, port 443 | The selected user’s loopback HTTP port |
 
 ## Check the other ports and certificates
 
@@ -56,7 +56,7 @@ Discuss system trust with everyone who uses the machine before accepting a passw
 
 The front proxy decides who can reach a domain. Once through, visitors can use the app, including any writes the app permits. The shared widget has read-only controls. A visitor gets no dashboard session.
 
-To require your approval for each browser on each domain host, run these commands in the account that owns the environment. Repeat any one-off sharing flags when restarting.
+To require your approval for each browser on each domain host, run these commands in the account that owns the environment. A plain restart keeps the active domains and applies the stricter gate.
 
 ```sh
 parcela config set sharing.pair_domains true
@@ -70,71 +70,62 @@ Pairing applies to domain routes only. A LAN share has its own approval. Direct 
 
 ## Route a shared domain
 
-One wildcard pointing at one port serves one account. For example, a front proxy that forwards all of `*.dev.example.com` to `127.0.0.1:1480` can only reach the account listening there. The second person's local HTTPS port has no effect on that route.
+Give the front proxy one destination for each wildcard. If only Alice publishes under `*.dev.example.com`, keep `shop.dev.example.com`. Bob can still work locally. For both accounts to publish a project named `shop`, give Bob a separate wildcard or assign one zone to each person.
 
-If each person already has a wildcard such as `*.alice.example.com` and `*.bob.example.com`, forward each zone to its own loopback port and leave prefixes unset. For a single wildcard, give each account its own prefix and loopback port. Alice and Bob can both run a project called `shop` and a preview called `review`. The prefix goes before the full service name, so one wildcard certificate still covers every route.
+| Account | Primary | Review worktree | Domain listener |
+| --- | --- | --- | --- |
+| Alice | `shop.alice.example.com` | `review-shop.alice.example.com` | `127.0.0.1:1480` |
+| Bob | `shop.bob.example.com` | `review-shop.bob.example.com` | `127.0.0.1:1481` |
 
-| Service | Alice | Bob |
-| --- | --- | --- |
-| Primary | `alice--shop.dev.example.com` | `bob--shop.dev.example.com` |
-| Preview | `alice--review-shop.dev.example.com` | `bob--review-shop.dev.example.com` |
-| Preview API | `alice--api-review-shop.dev.example.com` | `bob--api-review-shop.dev.example.com` |
+A browser request has one hostname. Both accounts cannot own the same hostname on the same listener. A certificate for `*.example.com` also won't cover a second label such as `shop.alice.example.com`. Configure DNS and TLS for each wildcard before enabling a route.
 
-The administrator configures the [wildcard Caddy site](/docs/worktrees#share-under-your-own-domain). Keep its private bind address and TLS settings. Put access checks and forwarding in the same [Caddy route block](https://caddyserver.com/docs/caddyfile/directives/route) so they run in that order. Adapt the example’s allowed addresses to your network and retain any additional authentication checks before the first proxy directive.
+```mermaid
+flowchart LR
+    Phone["Authorized browser"] -->|"HTTPS 443"| Front["Operator's Caddy on tailnet IP"]
+    Front -->|"*.alice.example.com"| First["HTTP 127.0.0.1:1480"]
+    Front -->|"*.bob.example.com"| Second["HTTP 127.0.0.1:1481"]
+    First -->|"shop"| A["Alice's web on 20001"]
+    First -->|"review-shop"| R["Alice's preview on 20002"]
+    Second -->|"shop"| B["Bob's web on 30001"]
+```
 
-```text
-@outside not remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
-@alice expression `{http.request.host}.matches("(?i)^alice--")`
-@bob expression `{http.request.host}.matches("(?i)^bob--")`
-route {
-    respond @outside "Tailnet access required" 403
-    reverse_proxy @alice 127.0.0.1:1480
-    reverse_proxy @bob 127.0.0.1:1481
-    respond "unknown account" 404
+In the front proxy's existing private HTTPS site, dispatch by host **after** the network access check. Preserve the original Host header. These Caddy directives assume the operator has already restricted the listener and configured certificates for both wildcards.
+
+```caddyfile
+@alice host *.alice.example.com
+@bob host *.bob.example.com
+handle @alice {
+    reverse_proxy 127.0.0.1:1480
+}
+handle @bob {
+    reverse_proxy 127.0.0.1:1481
+}
+handle {
+    respond 404
 }
 ```
 
-Set each person's prefix in their own shell. A prefix alone leaves sharing off. For a single run, Alice uses the following commands.
+Each account chooses its own zone. Alice can use `parcela up --detach --domain alice.example.com`. Bob runs the following in his own checkout.
 
 ```sh
-parcela config set sharing.domain_prefix alice
-parcela up --detach --domain dev.example.com --domain-port 1480
+parcela sharing --domain bob.example.com --domain-port 1481
+parcela up --detach --domain bob.example.com --domain-port 1481
 ```
 
-Bob uses a different local HTTPS port and domain port.
+For regular use, Bob can save the domain with `parcela config add sharing.domains bob.example.com` and then `parcela config set sharing.domain_port 1481`. This applies to **all primary projects** in his account. Previews still need a sharing flag unless he enables `sharing.previews`. For a private run, use `--no-share`.
+
+The front proxy selects a destination. It does not sign in the visitor. A free loopback port can also be claimed by another local user. Use this arrangement only with trusted accounts. For untrusted code, isolate the process, its network and its data.
+
+## Use a dedicated Tailscale node
+
+For occasional device testing, use `--tailscale` without configuring a domain. It uses the system daemon by default. If you already operate a Tailscale daemon for your account, point Parcela to its Unix socket. The socket's immediate directory must belong to you and be private (mode 0700). Use the actual absolute path.
 
 ```sh
-parcela config set proxy.port 2443
-parcela config set sharing.domain_prefix bob
-parcela up --detach --domain dev.example.com --domain-port 1481
+parcela config set sharing.tailscale_socket "$HOME/.local/state/my-tailnet/tailscaled.sock"
+parcela sharing --tailscale
+parcela up --detach --tailscale
 ```
 
-To opt in to sharing future HTTP projects, Bob can save the domain and port. Alice uses the same domain with port 1480.
+Selecting a socket leaves sharing off until you request it. Parcela checks the daemon and records its node identity and DNS name. It refuses to restore a route through a different personal node. To switch back, stop the run and use `parcela config unset sharing.tailscale_socket`. Parcela does not create, authenticate or remove devices.
 
-```sh
-parcela config add sharing.domains dev.example.com
-parcela config set sharing.domain_port 1481
-parcela sharing
-```
-
-Restart existing runs to pick up a new prefix. Pass the domain and port again for one-off runs. `--no-share` keeps a run local. To stop sharing by default, unset `sharing.domains`. The prefix stays available for explicit shares until you unset `sharing.domain_prefix`.
-
-```mermaid
-flowchart TD
-    Client["Authorized device"] -->|"HTTPS 443"| Front["Machine Caddy · wildcard TLS"]
-    Front -->|"alice--shop.dev.example.com"| First["HTTP 127.0.0.1:1480"]
-    Front -->|"bob--shop.dev.example.com"| Second["HTTP 127.0.0.1:1481"]
-    Front -->|"Unknown prefix"| Deny["404"]
-    Local["Local browser"] -->|"HTTPS 1443"| A["Alice's Parcela Caddy"]
-    Local -->|"HTTPS 2443"| B["Bob's Parcela Caddy"]
-    First --> A
-    Second --> B
-    A -->|"HTTP"| Shop["Alice's shop on 20001"]
-    B -->|"HTTP"| Review["Bob's shop on 30001"]
-```
-
-During a migration, an older project called `alice--shop` could claim the same URL as Alice’s prefixed `shop`. For two claims in the same proxy on the same port, Parcela withdraws that domain for both environments. Local URLs and other domains keep working. Stop the conflicting run or restart it with a distinct prefix. The remaining route returns automatically.
-
-The front proxy preserves the hostname. Each account's Caddy accepts only names that its running environments have published. The backend ports shown here are leases. Check `parcela status --current` for actual URLs.
-
-These prefixes route requests. Anyone with access to the front proxy can try either prefix, and other local users can bind a free loopback port. Restrict access at the front proxy. Use separate machines or VMs for mutually untrusted users.
+A separate node gives you a separate network identity. Check your tailnet grants for who can reach it. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) uses one hostname across ports. Browser cookies can cross those ports. Use distinct domains for apps that need independent hostnames, and separate browser profiles or sites for different trust levels. [Tailscale HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) can disclose the node name in public certificate logs.

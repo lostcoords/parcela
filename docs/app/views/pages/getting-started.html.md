@@ -44,8 +44,8 @@ data on teardown by default.
 Ask before creating worktrees, provisioning or migrating databases,
 seeding, starting workers with external effects or changing trust or
 sharing. Never use production data. Preview the plan with parcela context.
-Run parcela doctor and parcela sharing. A domain prefix changes routing
-only. Check who can reach a shared URL before enabling it.
+Run parcela doctor and parcela sharing. Check who can reach a shared URL
+before enabling it. Inspect preview defaults with parcela sharing --name review.
 With approval, start locally using parcela up --detach --no-share.
 Verify two checkouts have different URLs and independent data using
 a disposable test record. Stop one and check the other still works.
