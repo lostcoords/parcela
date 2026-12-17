@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- Run `parcela ui` to sign in to the local dashboard. Each private link works once and expires in five minutes. Sign in again after a proxy restart or 12 hours. Approve app controls separately and only for trusted apps. Scripts on an approved page can read project logs and control its environments. Local app ports remain reachable by other accounts on the computer.
+
+### Added
+
+- `parcela sharing` previews the effective sharing settings and where they came from. `parcela doctor` explains the proxy port selection and suggests a free port on conflict.
+- `parcela register` reserves a checkout's name without starting any processes or running project hooks.
+
+### Fixed
+
+- A failed domain listener no longer takes other routes down. Status withholds unavailable URLs while the proxy retries.
+- Restart checks the tool environment before stopping a working app. Recovery can use saved tool variables and reclaim owned ports in a full range. An interrupted shutdown blocks snapshots until `down` completes.
+- Readiness checks refresh listener ownership after reloads. Named ports skip sockets still in TIME_WAIT.
+- Switching processes or environments in a log viewer ignores late replies from the previous selection.
+
 ## 0.11.0 - 2026-12-05
 
 ### Added
