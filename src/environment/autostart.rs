@@ -202,7 +202,6 @@ fn restore(share: &Share, sharing: &Sharing) -> Result<Request> {
             .map(|domain| domain.name.clone())
             .collect(),
         domain_port: domain.map(|domain| domain.port),
-        domain_prefix: domain.and_then(|domain| domain.prefix.clone()),
         pair_domains: domain.is_some_and(|domain| domain.paired),
     })
 }
@@ -318,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn autostart_refuses_changes_to_account_namespace_or_pairing() {
+    fn autostart_rejects_legacy_prefixes_and_pairing_changes() {
         let mut share = Share {
             domains: vec![crate::share::Domain {
                 prefix: Some("alice".into()),
@@ -330,15 +329,14 @@ mod tests {
         };
         let mut defaults = Sharing::default();
         assert!(restore(&share, &defaults).is_err());
-        defaults.domain_prefix = Some("alice".into());
+        share.domains[0].prefix = None;
         assert!(restore(&share, &defaults).is_err());
         defaults.pair_domains = Some(true);
         let request = restore(&share, &defaults).unwrap();
         assert!(request.pair_domains);
-        assert_eq!(request.domain_prefix.as_deref(), Some("alice"));
-        defaults.domain_prefix = Some("bob".into());
+        share.domains[0].prefix = Some("legacy".into());
         assert!(restore(&share, &defaults).is_err());
-        defaults.domain_prefix = Some("alice".into());
+        share.domains[0].prefix = None;
         share.domains[0].paired = false;
         assert!(restore(&share, &defaults).is_err());
     }

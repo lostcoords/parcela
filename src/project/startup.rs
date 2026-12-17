@@ -115,7 +115,7 @@ impl Request {
             match identity.role {
                 Role::Preview => {
                     let label =
-                        crate::project::config::fit_label(&identity.label, label_budget(manifest));
+                        crate::project::config::fit_label(&identity.label, manifest.label_budget());
                     let label = match registry {
                         Some(registry) if plan => registry.preview_label(manifest, &label)?,
                         _ => label,
@@ -128,18 +128,6 @@ impl Request {
         manifest.hostname(identity.role == Role::Primary, &identity.label)?;
         Ok((identity, None))
     }
-}
-
-/// Leave room for the account's domain prefix when a preview may be shared.
-/// A prefix that leaves no usable space is rejected by the sharing preflight.
-pub(crate) fn label_budget(manifest: &Manifest) -> usize {
-    let budget = manifest.label_budget();
-    crate::state::host::Host::current()
-        .ok()
-        .and_then(|host| host.sharing.domain_prefix)
-        .and_then(|prefix| budget.checked_sub(prefix.len() + 2))
-        .filter(|remaining| *remaining >= 4)
-        .unwrap_or(budget)
 }
 
 fn main_identity() -> Identity {

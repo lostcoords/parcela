@@ -392,7 +392,7 @@ fn already_running(
         let route = Domain {
             name: domain.clone(),
             port: share.domain_port.unwrap_or(DOMAIN_PORT),
-            prefix: share.domain_prefix.clone(),
+            prefix: None,
             paired: share.pair_domains,
         };
         let expected = format!("https://{}", route.host(&workspace.hostname));
@@ -402,7 +402,7 @@ fn already_running(
             .flatten()
             .any(|item| {
                 item["name"] == domain
-                    && item["prefix"].as_str() == share.domain_prefix.as_deref()
+                    && item["prefix"].is_null()
                     && item["paired"].as_bool().unwrap_or(false) == share.pair_domains
             });
         if !retrying && shared.contains(&expected.as_str()) {

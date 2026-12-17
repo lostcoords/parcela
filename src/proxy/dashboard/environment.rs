@@ -462,7 +462,6 @@ impl Listed {
 /// namespace. A local name alone says nothing about its sharing policy.
 struct SharedRoute<'a> {
     service: &'a str,
-    prefix: &'a str,
     domain: &'a str,
 }
 
@@ -475,18 +474,14 @@ impl<'a> SharedRoute<'a> {
             .iter()
             .find(|(_, endpoint)| endpoint["shared_kinds"][&url] == "domain")?;
         let local = endpoint["hostname"].as_str()?.strip_suffix(".localhost")?;
-        let prefix = label.strip_suffix(local)?;
-        Some(Self {
-            service,
-            prefix,
-            domain,
-        })
+        (label == local).then_some(())?;
+        Some(Self { service, domain })
     }
 
     fn sibling(&self, row: &Value) -> Option<String> {
         let endpoint = &row["live"]["endpoints"][self.service];
         let label = endpoint["hostname"].as_str()?.strip_suffix(".localhost")?;
-        let url = format!("https://{}{label}.{}", self.prefix, self.domain);
+        let url = format!("https://{label}.{}", self.domain);
         (origin(&url) && endpoint["shared_kinds"][&url] == "domain").then_some(url)
     }
 }
@@ -1133,8 +1128,8 @@ mod tests {
                     "hostname": format!("{label}.localhost"),
                     "shared_kinds": (match id {
                         "private" => json!({}),
-                        "wrong" => json!({"https://bob--other-shop.tower.example.com": "domain"}),
-                        _ => json!({format!("https://alice--{label}.tower.example.com"): "domain"}),
+                        "wrong" => json!({"https://other-shop.bob.example.com": "domain"}),
+                        _ => json!({format!("https://{label}.alice.example.com"): "domain"}),
                     })
                 }}},
                 "processes": [{"name": "web", "state": "running", "pid": 7}],
@@ -1155,7 +1150,7 @@ mod tests {
         let shared = |method, path: &str| {
             let mut request = request(method, path, false, "abc");
             request.shared = true;
-            request.hostname = "alice--shop.tower.example.com";
+            request.hostname = "shop.alice.example.com";
             respond(&request, Path::new("/nonexistent"), "", &snapshot, &actions)
         };
         for (method, path) in [
@@ -1190,7 +1185,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["shop", "auth-shop"], "this project's running ones");
         assert!(rows[0]["url"].is_null() && rows[0]["current"] == true);
-        assert_eq!(rows[1]["url"], "https://alice--auth-shop.tower.example.com");
+        assert_eq!(rows[1]["url"], "https://auth-shop.alice.example.com");
     }
 
     #[test]

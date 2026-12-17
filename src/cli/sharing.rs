@@ -32,7 +32,6 @@ impl Sharing {
             tailscale: self.tailscale,
             domains: self.domains,
             domain_port,
-            domain_prefix: None,
             pair_domains: false,
         })
     }
@@ -125,7 +124,6 @@ pub(super) fn preview(
         "no_share": no_share,
         "domains": domains,
         "domain_port": domain_port,
-        "domain_prefix": request.domain_prefix,
         "pair_domains": request.pair_domains,
         "lan": lan_enabled,
         "lan_ip": request.lan_ip,
@@ -149,10 +147,6 @@ pub(super) fn preview(
         let domain = match domain_port {
             Some(port) => format!("{} ({domains_source}) via 127.0.0.1:{port} ({port_source})", domains.join(", ")),
             None => format!("off ({domains_source})"),
-        };
-        let domain = match &request.domain_prefix {
-            Some(prefix) => format!("{domain}\n  Prefix     {prefix}-- (sharing.domain_prefix)"),
-            None => domain,
         };
         let domain = if domain_port.is_some() {
             let access = if request.pair_domains { "Approve each browser with parcela devices" } else { "Anyone allowed by the front proxy can reach the app" };

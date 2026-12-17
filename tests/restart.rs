@@ -162,10 +162,7 @@ fn interrupt(process: &Identity) {
 
 fn orphan_domain(paired: bool) -> (Fixture, Identity) {
     let listener = available();
-    let fixture = Fixture::new(
-        WEB,
-        &format!("sharing:\n  domain_prefix: alice\n  pair_domains: {paired}\n"),
-    );
+    let fixture = Fixture::new(WEB, &format!("sharing:\n  pair_domains: {paired}\n"));
     let port = listener.local_addr().unwrap().port().to_string();
     drop(listener);
     let started = fixture.success(&[
@@ -190,17 +187,17 @@ fn domain_autostart_restores_only_the_original_share_after_a_crash() {
     }
     let (fixture, web) = orphan_domain(true);
     interrupt(&web);
-    fixture.success(&["config", "unset", "sharing.domain_prefix"]);
+    fixture.success(&["config", "unset", "sharing.pair_domains"]);
     let skipped = fixture.run(&["autostart", "run"]);
     assert!(!skipped.status.success());
-    assert!(String::from_utf8_lossy(&skipped.stderr).contains("domain prefix or pairing changed"));
-    fixture.success(&["config", "set", "sharing.domain_prefix", "alice"]);
+    assert!(String::from_utf8_lossy(&skipped.stderr).contains("domain naming or pairing changed"));
+    fixture.success(&["config", "set", "sharing.pair_domains", "true"]);
     fixture.success(&["config", "add", "sharing.domains", "new.test"]);
     let result = fixture.success(&["autostart", "run"]);
     assert_eq!(result["environments"][0]["started"], true);
     let status = fixture.success(&["status", "--current"]);
     let web = &status["live"]["endpoints"]["web"];
-    let url = "https://alice--restart.dev.test";
+    let url = "https://restart.dev.test";
     assert_eq!(web["shared"], serde_json::json!([url]));
     assert_eq!(web["shared_kinds"][url], "paired_domain");
 }
@@ -217,7 +214,7 @@ fn domain_recovery_refuses_policy_drift_but_can_still_stop() {
         let error = String::from_utf8_lossy(&attempt.stderr);
         assert!(!attempt.status.success(), "{args:?}");
         assert!(
-            error.contains("domain prefix or pairing changed"),
+            error.contains("domain naming or pairing changed"),
             "{error}"
         );
     }

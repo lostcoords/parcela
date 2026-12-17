@@ -357,10 +357,8 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
 }
 
 fn withdraw_conflicts(routes: &mut [Route]) {
-    // A previous run may use an unprefixed project named "alice--shop"
-    // while a new one publishes "shop" under "alice". Never let Caddy's
-    // route order choose a winner. Withdraw both claims on that domain
-    // until one run stops, keeping all other domains and local routes.
+    // Withdraw both claims instead of using route order to decide access.
+    // Keep the environments' other domains and local routes.
     let mut claims = BTreeSet::new();
     let mut tenants = BTreeSet::new();
     let mut conflicts = BTreeSet::new();

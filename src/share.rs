@@ -24,7 +24,6 @@ pub struct Request {
     pub domains: Vec<String>,
     /// The loopback port for `--domain` instead of [`DOMAIN_PORT`].
     pub domain_port: Option<u16>,
-    pub domain_prefix: Option<String>,
     pub pair_domains: bool,
 }
 
@@ -35,9 +34,6 @@ impl Request {
             self.domain_port.is_none() || !self.domains.is_empty(),
             "--domain-port requires --domain or `parcela config add sharing.domains`"
         );
-        if let Some(prefix) = &self.domain_prefix {
-            domain_prefix(prefix)?;
-        }
         if let Some(ip) = self.lan_ip {
             ensure!(
                 private_network(ip),
@@ -113,18 +109,10 @@ pub struct Domain {
     pub name: String,
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Read old owner records so down can clean up. Never issue or recover these names.
     pub prefix: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paired: bool,
-}
-
-pub(crate) fn domain_prefix(prefix: &str) -> Result<()> {
-    crate::project::config::dns_label(prefix).context("sharing.domain_prefix")?;
-    ensure!(
-        prefix.len() <= 60 && !prefix.contains("--") && prefix != "xn",
-        "sharing.domain_prefix must leave space for -- and a name, cannot contain -- and cannot be xn"
-    );
-    Ok(())
 }
 
 impl Domain {
@@ -138,14 +126,11 @@ impl Domain {
     }
 
     fn check_hosts(&self, endpoints: &[Endpoint]) -> Result<()> {
-        if let Some(prefix) = &self.prefix {
-            domain_prefix(prefix)?;
-        }
         for endpoint in endpoints {
             let host = self.host(&endpoint.hostname);
             ensure!(
                 host.len() <= 253 && host.split('.').next().unwrap_or_default().len() <= 63,
-                "shared hostname {host} exceeds DNS limits. Use a shorter --name, sharing.domain_prefix or domain"
+                "shared hostname {host} exceeds DNS limits. Use a shorter --name or domain"
             );
         }
         Ok(())
@@ -190,11 +175,9 @@ impl Share {
     /// between starting a run and recovering it.
     pub(crate) fn check_restore(&self, sharing: &crate::state::host::Sharing) -> Result<()> {
         ensure!(
-            self.domains
-                .iter()
-                .all(|domain| domain.prefix == sharing.domain_prefix
-                    && domain.paired == sharing.pair_domains.unwrap_or(false)),
-            "domain prefix or pairing changed since this run started. Run `parcela restart` with your intended sharing options"
+            self.domains.iter().all(|domain| domain.prefix.is_none()
+                && domain.paired == sharing.pair_domains.unwrap_or(false)),
+            "domain naming or pairing changed since this run started. Run `parcela restart` with your intended sharing options"
         );
         Ok(())
     }
@@ -258,7 +241,7 @@ impl Share {
                     let domain = Domain {
                         name,
                         port,
-                        prefix: request.domain_prefix.clone(),
+                        prefix: None,
                         paired: request.pair_domains,
                     };
                     domain.check_hosts(endpoints)?;
@@ -696,15 +679,12 @@ mod tests {
     }
 
     #[test]
-    fn prefix_keeps_service_names_in_one_dns_label_and_survives_recovery() {
-        let mut plan = shared();
-        plan.domains[0].prefix = Some("alice".into());
-        let saved = serde_json::to_string(&plan).unwrap();
-        let restored: Share = serde_json::from_str(&saved).unwrap();
-        let domain = &restored.domains[0];
+    fn zone_keeps_service_names_in_one_dns_label() {
+        let plan = shared();
+        let domain = &plan.domains[0];
         assert_eq!(
             domain.host("api-pr42-shop.localhost"),
-            "alice--api-pr42-shop.dev.example.com"
+            "api-pr42-shop.dev.example.com"
         );
         let validate = |n| {
             domain.check_hosts(&[endpoint(
@@ -713,8 +693,8 @@ mod tests {
                 3000,
             )])
         };
-        assert!(validate(56).is_ok());
-        assert!(validate(57).is_err());
+        assert!(validate(63).is_ok());
+        assert!(validate(64).is_err());
     }
 
     #[test]

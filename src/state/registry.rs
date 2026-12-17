@@ -859,7 +859,7 @@ fn check_limit(
 /// Plan and registration use the same labels, including hostnames claimed
 /// by non-default services. No port or checkout is ever reassigned.
 fn preview_label(db: &Connection, manifest: &Manifest, base: &str) -> Result<String> {
-    let budget = crate::project::startup::label_budget(manifest);
+    let budget = manifest.label_budget();
     let mut labels = db.prepare("SELECT 1 FROM workspaces WHERE project_id=?1 AND label=?2")?;
     let mut hosts = db.prepare("SELECT 1 FROM workspaces WHERE hostname=?1 UNION ALL SELECT 1 FROM workspace_hosts WHERE hostname=?1")?;
     'candidate: for ordinal in 1..=10_000 {
