@@ -64,18 +64,16 @@ Give each account its own prefix and loopback port. Alice and Bob can both run a
 | Preview | `alice--review-shop.dev.example.com` | `bob--review-shop.dev.example.com` |
 | Preview API | `alice--api-review-shop.dev.example.com` | `bob--api-review-shop.dev.example.com` |
 
-The front proxy belongs to the machine administrator. Inside the existing [wildcard Caddy site](/docs/worktrees#share-under-your-own-domain), replace its single `reverse_proxy` line with these handlers. Keep the bind address, certificate and access controls. The last handler refuses names without an assigned prefix.
+The administrator configures the [wildcard Caddy site](/docs/worktrees#share-under-your-own-domain). Keep its private bind address and TLS settings. Put access checks and forwarding in the same [Caddy route block](https://caddyserver.com/docs/caddyfile/directives/route) so they run in that order. Adapt the example’s allowed addresses to your network and retain any additional authentication checks before the first proxy directive.
 
 ```text
+@outside not remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
 @alice expression `{http.request.host}.matches("(?i)^alice--")`
 @bob expression `{http.request.host}.matches("(?i)^bob--")`
-handle @alice {
-    reverse_proxy 127.0.0.1:1480
-}
-handle @bob {
-    reverse_proxy 127.0.0.1:1481
-}
-handle {
+route {
+    respond @outside "Tailnet access required" 403
+    reverse_proxy @alice 127.0.0.1:1480
+    reverse_proxy @bob 127.0.0.1:1481
     respond "unknown account" 404
 }
 ```

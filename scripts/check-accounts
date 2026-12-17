@@ -51,9 +51,9 @@ def dashboard(uid, port, path, ticket=None, session=None):
     return int(code), body
 
 
-def visit(label, path='/'):
+def visit(label, path='/', source='127.0.0.1'):
     host = f'{label}.dev.test:32400'
-    return subprocess.check_output(['curl', '-sS', '--max-time', '4', '--cacert', 'front.crt',
+    return subprocess.check_output(['curl', '-sS', '--max-time', '4', '--cacert', 'front.crt', '--interface', source,
                                     '--resolve', f'{host}:127.0.0.1', '-H', f'Host: {host}',
                                     '-w', '|%{http_code}', f'https://{host}{path}'], text=True)
 
@@ -105,15 +105,13 @@ Path('Caddyfile').write_text('''{
 https://*.dev.test:32400 {
     bind 127.0.0.1
     tls front.crt front.key
+    @outside not remote_ip 127.0.0.1
     @alice expression `{http.request.host}.matches("(?i)^alice--")`
     @bob expression `{http.request.host}.matches("(?i)^bob--")`
-    handle @alice {
-        reverse_proxy 127.0.0.1:32480
-    }
-    handle @bob {
-        reverse_proxy 127.0.0.1:32481
-    }
-    handle {
+    route {
+        respond @outside "outside" 403
+        reverse_proxy @alice 127.0.0.1:32480
+        reverse_proxy @bob 127.0.0.1:32481
         respond "unknown account" 404
     }
 }
@@ -127,6 +125,9 @@ for _ in range(100):
         if probe.connect_ex(('127.0.0.1', 32400)) == 0:
             break
     time.sleep(.05)
+for label in ("alice--shop", "bob--shop", "guest--shop"):
+    assert visit(label, source="127.0.0.2") == "outside|403"
+print('PASS  front access gate runs before account matching and fallback')
 for prefix, uid in [('alice', a), ('bob', b)]:
     endpoints = cli(uid, 'status', '--current')['live']['endpoints']
     assert endpoints['web']['shared'] == [f'https://{prefix}--shop.dev.test']
