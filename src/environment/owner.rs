@@ -109,6 +109,22 @@ impl Owner<'_> {
         result
     }
 
+    // A later prestart or service failure must not repeat a successful seed.
+    fn remember_setup(&mut self) -> Result<()> {
+        if self.setup
+            && self
+                .record
+                .children
+                .get("setup")
+                .and_then(|child| child.exit)
+                == Some(0)
+        {
+            private::write_bytes(&self.path.join(SETUP_DONE), b"")?;
+            self.setup = false;
+        }
+        Ok(())
+    }
+
     fn enter(&mut self, phase: Phase) -> Result<()> {
         self.record.phase = phase;
         self.record.save(self.path)?;
@@ -137,18 +153,7 @@ impl Owner<'_> {
                 return Ok(0);
             }
             self.advance()?;
-            // A later prestart or service failure must not repeat a successful seed.
-            if self.setup
-                && self
-                    .record
-                    .children
-                    .get("setup")
-                    .and_then(|child| child.exit)
-                    == Some(0)
-            {
-                private::write_bytes(&self.path.join(SETUP_DONE), b"")?;
-                self.setup = false;
-            }
+            self.remember_setup()?;
             if let Some(failure) = self.supervisor.failure(!became_ready) {
                 anyhow::bail!(failure);
             }
@@ -488,6 +493,8 @@ impl Owner<'_> {
                 self.record.manifest.shutdown_timeout_seconds
             );
         }
+        // A stop can adopt an already completed hook or reap one during shutdown.
+        self.remember_setup()?;
         // Its processes are gone, but what the stop command manages may still run.
         if let Some(failure) = self.supervisor.stop_failure() {
             self.record.diagnostic = Some(failure.clone());

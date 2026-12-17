@@ -1,5 +1,10 @@
 //! Taking over a run whose owner died, or marking it stopped once nothing of it is left.
-use super::{echo::Echo, health::Health, launch::setup_pending, owner::Owner};
+use super::{
+    echo::Echo,
+    health::Health,
+    launch::{SETUP_DONE, setup_pending},
+    owner::Owner,
+};
 use crate::{
     environment::control::{self, Action},
     environment::lifecycle::current_session,
@@ -175,10 +180,12 @@ pub fn recover(
     } else {
         Phase::Starting
     };
+    let supervisor = Supervisor::adopt(nodes, &path, &record.children);
+    // Adoption can already have learned a hook's exit from its receipt.
+    record.children = supervisor.children();
     record.refresh(&path)?;
     record.save(&path)?;
     registry.session_status(&session, record.phase.status())?;
-    let supervisor = Supervisor::adopt(nodes, &path, &record.children);
     let setup = record.session.kind == "up" && setup_pending(&record.manifest, &path);
     // A stop prints nothing, so `down` stays one JSON document.
     let echo = (!stop).then(|| {
@@ -234,6 +241,19 @@ fn converge_crashed(
     };
     if !record.abandoned(lock)? || !record.quiescent() {
         return Ok(false);
+    }
+    // A quiescent graph skips adoption. Keep a successful setup before a
+    // fresh generation clears the hook receipts. A recorded exit wins.
+    if record.session.kind == "up"
+        && setup_pending(&record.manifest, path)
+        && let Some(setup) = record.children.get_mut("setup")
+    {
+        setup.exit = setup
+            .exit
+            .or_else(|| supervisor::read_hook_exit(path, "setup"));
+        if setup.exit == Some(0) {
+            private::write_bytes(&path.join(SETUP_DONE), b"")?;
+        }
     }
     finish_stop_commands(registry, workspace, &mut record, path)?;
     record.phase = Phase::Stopped;

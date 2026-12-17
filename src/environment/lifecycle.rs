@@ -266,6 +266,7 @@ pub fn detached(
     plan: super::launch::Plan<'_>,
 ) -> Result<Value> {
     let super::launch::Plan {
+        force_setup,
         backend_port: port,
         timeout,
         share,
@@ -295,6 +296,9 @@ pub fn detached(
         .arg("--state-dir")
         .arg(registry.state_path())
         .args(["up", "--readiness-timeout", &timeout.to_string()]);
+    if force_setup {
+        command.arg("--setup");
+    }
     if let Some(port) = port {
         command.args(["--backend-port", &port.to_string()]);
     }

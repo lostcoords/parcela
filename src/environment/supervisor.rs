@@ -219,7 +219,11 @@ fn hook_code(runtime: &Path, node: &Node) -> Option<i32> {
     if node.kind != Kind::Hook {
         return None;
     }
-    std::fs::read_to_string(hook_exit(runtime, &node.name))
+    read_hook_exit(runtime, &node.name)
+}
+
+pub(super) fn read_hook_exit(runtime: &Path, name: &str) -> Option<i32> {
+    std::fs::read_to_string(hook_exit(runtime, name))
         .ok()?
         .parse()
         .ok()

@@ -33,6 +33,7 @@ pub enum Launch<'a> {
 /// Port selection and listener ownership are checked again when the owner starts.
 pub struct Plan<'a> {
     pub launch: Launch<'a>,
+    pub force_setup: bool,
     pub backend_port: Option<u16>,
     pub timeout: u64,
     pub share: &'a share::Request,
@@ -48,6 +49,7 @@ pub fn run(
     preflight(registry, manifest, workspace, &plan, false)?;
     let Plan {
         launch,
+        force_setup,
         backend_port,
         timeout,
         share: request,
@@ -124,6 +126,16 @@ pub fn run(
                 )]
             }
             Launch::Up => {
+                // Recovery can restore a lost marker. Only the owner of the new
+                // generation can clear it for an explicit --setup.
+                if force_setup {
+                    match std::fs::remove_file(path.join(SETUP_DONE)) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(error).context("forget the finished setup");
+                        }
+                        _ => {}
+                    }
+                }
                 let hooks = path.join(HOOKS_DIR);
                 if hooks.exists() {
                     std::fs::remove_dir_all(&hooks)?;
@@ -204,8 +216,8 @@ pub(super) fn setup_pending(manifest: &Manifest, runtime: &std::path::Path) -> b
     manifest.hooks.setup.is_some() && !runtime.join(SETUP_DONE).exists()
 }
 
-/// Written once `hooks.setup` has run and every service answered. `up --setup` removes it.
-pub const SETUP_DONE: &str = "setup-complete";
+/// Written once `hooks.setup` has succeeded. `up --setup` removes it.
+pub(super) const SETUP_DONE: &str = "setup-complete";
 /// Each hook writes `<name>.exit` here when it finishes.
 const HOOKS_DIR: &str = "hooks";
 
@@ -240,6 +252,7 @@ pub fn preflight(
 ) -> Result<()> {
     let Plan {
         launch,
+        force_setup,
         backend_port: port,
         timeout,
         share: request,
@@ -305,7 +318,7 @@ pub fn preflight(
             &env,
             &workspace.source,
             &path,
-            setup_pending(manifest, &path),
+            force_setup || setup_pending(manifest, &path),
             &share.processes(manifest, &endpoints, https_port(active_router.as_ref()))?,
         )?;
     }

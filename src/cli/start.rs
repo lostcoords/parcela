@@ -35,6 +35,7 @@ pub(super) fn literal(
         &workspace,
         Plan {
             launch: Launch::Command(argv),
+            force_setup: false,
             backend_port,
             timeout: readiness_timeout,
             share: &Default::default(),
@@ -200,6 +201,7 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         && registry.hosts(&workspace.id)? != manifest.service_hosts(&workspace.hostname)?;
     let plan = Plan {
         launch,
+        force_setup: start.setup,
         backend_port: start.backend_port,
         timeout: readiness_timeout,
         share: &start.share,
@@ -227,15 +229,6 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     } else {
         workspace
     };
-    if start.setup {
-        let marker = registry.runtime_path(&workspace).join(launch::SETUP_DONE);
-        match std::fs::remove_file(&marker) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(error).context("forget the finished setup");
-            }
-            _ => {}
-        }
-    }
     if !start.detach {
         drop(restart_lock);
         return launch::run(&mut registry, &manifest, &workspace, plan);

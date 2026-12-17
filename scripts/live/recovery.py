@@ -455,6 +455,66 @@ def recover_before_readiness(f):
     return {'pre_readiness_controller_recovered': True, 'unready_route': 503, 'service_pid_preserved': True}
 
 
+def setup_owner_interruption(f):
+    f.start_proxy()
+    outcomes = {}
+    for case in ('success', 'failure', 'unknown', 'forced', 'stop'):
+        app = f.app(case)
+        runtime = app['runtime']
+        hook = '''printf x >> setup-runs
+while [ ! -f release ]; do sleep 0.05; done
+if [ -f interrupt ]; then kill -KILL $$; fi
+if [ -f fail ]; then exit 9; fi'''
+        app['manifest']['hooks'] = {'setup': {'command': hook}}
+        if case == 'stop':
+            # A surviving dependency forces adoption during down.
+            app['manifest']['services']['worker'] = {'command': 'sleep 120'}
+            app['manifest']['hooks']['setup']['depends_on'] = ['worker']
+        (app['path'] / 'parcela.yaml').write_text(json.dumps(app['manifest']))
+        runs = app['path'] / 'setup-runs'
+        marker = runtime / 'setup-complete'
+        receipt = runtime / 'hooks/setup.exit'
+        if case == 'unknown':
+            (app['path'] / 'interrupt').touch()
+        if case == 'failure':
+            (app['path'] / 'fail').touch()
+        owner = f.spawn(app['path'], 'up', '--backend-port', str(app['port']))
+        def setup_pid():
+            return runs.exists() and json.loads((runtime / 'owner.json').read_text())['children']['setup']['identity']['pid']
+        pid = wait_for(setup_pid, [owner])
+        # Freeze the owner while the hook is gated, so it cannot reap the exit
+        # or write setup-complete. Kill it only after the wrapper has exited.
+        owner.send_signal(signal.SIGSTOP)
+        try:
+            wait_for(lambda: os.WIFSTOPPED(os.waitpid(owner.pid, os.WUNTRACED | os.WNOHANG)[1]))
+            (app['path'] / 'release').touch()
+            def exited():
+                state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True)
+                return state.stdout.strip().startswith('Z')
+            wait_for(exited)
+            assert not marker.exists()
+            if case == 'unknown':
+                assert not receipt.exists()
+                (app['path'] / 'interrupt').unlink()
+            elif case == 'failure':
+                assert receipt.read_text() == '9'
+                (app['path'] / 'fail').unlink()
+            else:
+                assert receipt.read_text() == '0'
+        finally:
+            owner.kill()
+            owner.wait(timeout=5)
+        if case == 'stop':
+            f.cli(app['path'], 'down', check=True)
+        options = ['--setup'] if case == 'forced' else []
+        f.cli(app['path'], 'up', '--detach', '--backend-port', str(app['port']), *options, check=True)
+        assert marker.exists()
+        outcomes[case] = len(runs.read_text())
+        f.cli(app['path'], 'down', check=True)
+    assert outcomes == {'success': 1, 'failure': 2, 'unknown': 2, 'forced': 2, 'stop': 1}, outcomes
+    return outcomes
+
+
 def stop_before_readiness(f):
     app = f.app('pending-stop')
     f.start_proxy()
@@ -1138,7 +1198,7 @@ def _dead(pid):
 CASES = [owner_crash, graceful_stop, duplicate_stop, restart_preflight, proxy_outage, lost_stop_reply,
          recover_surviving_graph, up_recovers_surviving_graph, up_foreground_recovers_surviving_graph, guardian_death, interrupted_stop, completed_stop_receipt,
          replaced_process_birth, long_stream_lease, ongoing_stop_retry, concurrent_crash_stop,
-         recover_before_readiness, stop_before_readiness, allocation_without_launch_evidence, recover_racing_stop,
+         recover_before_readiness, setup_owner_interruption, stop_before_readiness, allocation_without_launch_evidence, recover_racing_stop,
          occupied_replacement_port, invalid_replacement_port, restart_owned_port, leased_replacement_port, detached_recover_running,
          detached_recover_stopping, detached_recover_quiescent, recovered_owner_initialization,
          crashed_tree_down, crashed_tree_up, rebooted_device_down, stop_command_after_crash,

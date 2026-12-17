@@ -209,7 +209,9 @@ hooks:
 
 `setup` and `prestart` take a `command` and an optional `depends_on`. On `up`, Parcela starts the hooks' `depends_on` services, waits until they are ready, runs `setup` if it is due, then `prestart`, then starts every other service. A hook that exits nonzero stops `up` with its exit code and output, and no other service starts. `parcela logs setup` shows a hook's output again, until the next run.
 
-A failed setup is retried on the next start. Once setup exits successfully, the next start skips it even if prestart or a service failed. Use `--setup` to run it again.
+Parcela skips a successful setup on the next start, even if prestart or a service failed. If the owner crashes after setup exits, Parcela checks the saved exit code during recovery. A failed setup or one with no recorded outcome runs again on the next fresh start. Use `--setup` to repeat a successful setup.
+
+Make seeds safe to repeat. A database write can succeed just before a crash prevents Parcela from recording the exit code. Give each seed a stable key and insert it only if that key is missing. The [tutorial](/docs/tutorial) shows how to do this with SQLite.
 
 ## ports
 
