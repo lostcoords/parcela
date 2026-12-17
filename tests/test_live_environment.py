@@ -2,13 +2,22 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from live.common import Live
 
 
 class LiveEnvironmentTest(unittest.TestCase):
+    def test_cleanup_stops_a_detached_replacement_proxy(self):
+        fixture = Live("replacement", "unused")
+        fixture.proxy = Mock()
+        fixture.proxy.poll.return_value = 0
+        with patch("live.common.listening", side_effect=[True, False]), patch.object(fixture, "cli") as cli:
+            with fixture:
+                pass
+        cli.assert_called_once_with(fixture.root, "proxy", "stop", check=False)
+
     def test_the_host_settings_are_isolated_even_during_cleanup(self):
         settings = {
             "PARCELA_CONFIG": "/outside/config.yaml", "PARCELA_STATE_DIR": "/outside",

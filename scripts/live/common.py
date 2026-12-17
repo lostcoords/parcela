@@ -188,6 +188,13 @@ class Live:
                 self.cli(path, 'down', check=False)
             except (subprocess.TimeoutExpired, OSError):
                 pass
+        # A recovered or upgraded proxy is no longer one of our child processes.
+        # Ask only this fixture's private state to stop its replacement.
+        if self.proxy and self.proxy.poll() is not None and listening(self.https):
+            try:
+                self.cli(self.root, 'proxy', 'stop', check=False)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
         for child in reversed(self.children):
             if child.poll() is None:
                 child.send_signal(signal.SIGTERM)

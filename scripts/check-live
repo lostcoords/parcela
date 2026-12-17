@@ -29,6 +29,7 @@ def main():
     parser.add_argument('--case', action='append', help='run only this recovery case; repeatable')
     parser.add_argument('--jobs', '-j', type=int, default=1, help='suites to run at once (default: 1)')
     parser.add_argument('--no-build', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--binary', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--report', help=argparse.SUPPRESS)
     args = parser.parse_args()
     unknown = set(args.suites) - set(SUITES)
@@ -40,6 +41,21 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     if not args.no_build:
         subprocess.run(['cargo', 'build', '--locked'], cwd=ROOT, check=True)
+    # Every child, including the CLI a dashboard action launches, must see
+    # the same version. A concurrent cargo test can replace target/debug/parcela
+    # and trigger proxy refresh, which invalidates live dashboard sessions.
+    from live import common
+    if args.binary:
+        common.BINARY = args.binary
+        return run(args, output)
+    binary = common.BINARY.resolve()
+    with tempfile.TemporaryDirectory(prefix='live-', dir=binary.parent) as directory:
+        args.binary = Path(shutil.copy2(binary, directory))
+        common.BINARY = args.binary
+        return run(args, output)
+
+
+def run(args, output):
     suites = list(dict.fromkeys(args.suites or SUITES))
     if args.jobs > 1 and len(suites) > 1:
         sys.exit(parallel(args, suites, output))
@@ -89,7 +105,8 @@ def parallel(args, suites, output):
         while pending and len(running) < args.jobs:
             index, (name, suite, cases) = pending.pop(0)
             env = dict(os.environ, PARCELA_LIVE_PORTS=f'{first + index * width}-{first + (index + 1) * width - 1}')
-            command = [sys.executable, __file__, '--no-build', '--caddy', args.caddy, '--output', str(output), '--report', name, suite]
+            command = [sys.executable, __file__, '--no-build', '--binary', str(args.binary),
+                       '--caddy', args.caddy, '--output', str(output), '--report', name, suite]
             for case in cases:
                 command += ['--case', case]
             log = (output / f'{name}.log').open('w')
