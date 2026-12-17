@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
@@ -407,7 +407,7 @@ fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Ac
     if !request.manages(rows, row) {
         return Response::text(403, "Manage other projects from the dashboard");
     }
-    let Some(parcela) = executable() else {
+    let Some(parcela) = super::executable() else {
         return Response::text(500, "Parcela executable unavailable");
     };
     let mut command = Command::new(parcela);
@@ -521,17 +521,6 @@ pub(super) fn devices(
         }
         _ => Response::text(405, "Method not allowed"),
     }
-}
-
-/// This binary, or the one installed in its place: Linux reports a replaced executable as
-/// `PATH (deleted)`, and an upgrade puts the new release at `PATH`.
-fn executable() -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?;
-    if current.exists() {
-        return Some(current);
-    }
-    let replaced = current.to_str()?.strip_suffix(" (deleted)")?;
-    Some(PathBuf::from(replaced)).filter(|path| path.is_file())
 }
 
 fn file(runtime: &Path, path: &str) -> Response {

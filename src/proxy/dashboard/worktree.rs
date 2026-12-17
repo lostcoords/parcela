@@ -152,7 +152,7 @@ fn review_or_create(
         500,
         "Creation failed. Check the destination for a partial checkout before retrying.",
     );
-    let result = Command::new(std::env::current_exe().map_err(|_| failed)?)
+    let result = Command::new(super::executable().ok_or(failed)?)
         .arg("--state-dir")
         .arg(state)
         .args([
