@@ -3,7 +3,7 @@
     <div class="pitch">
       <%= image_tag "logo.png", alt: "", width: 120, height: 120, class: "mascot" %>
       <div>
-        <%= section_heading("install") { "Install Parcela" } %>
+        <%= section_heading "install" do %>Install <%= pen_mark "Parcela" %><% end %>
         <p class="cta-lead">Install the CLI with the script or <%= lc_link "Homebrew", "/docs/getting-started#install-it-by-hand" %>, then run <code class="inline-code">parcela init</code> in your project.</p>
         <p class="project-note">Experimental · macOS &amp; Linux · AGPL-3.0-only</p>
       </div>

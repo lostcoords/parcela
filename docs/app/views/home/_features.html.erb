@@ -1,17 +1,72 @@
 <section class="home-section capabilities" aria-labelledby="features">
-  <div class="section-head">
-    <%= section_heading("features") { "What Parcela sets up for each environment" } %>
-    <div class="section-actions"><%= lc_button_link_to "Read the configuration reference", "/docs/configuration", icon: "arrow-right", icon_position: :end %></div>
+  <div class="section-head center">
+    <%= section_heading "features" do %>What Parcela sets up for <%= pen_mark "each environment" %><% end %>
   </div>
-  <ul class="capability-grid">
-    <% HomeHelper::FEATURES.each do |item| %>
-      <li class="capability">
-        <a href="<%= item[:href] %>">
-          <%= lucide(item[:icon], stroke_width: 1.8) %>
-          <h3><%= item[:title] %></h3>
-          <p><%= code_text(item[:text]) %></p>
-        </a>
-      </li>
+  <div class="bento">
+    <%= lc_card as: :article, padding: :lg, class: "tile wide" do %>
+      <%= lc_stack gap: :tight do %>
+        <%= lc_heading "Compare the same page", level: 3 %>
+        <%= lc_text "Switch worktrees from the in-app menu. Try the print shop’s gallery branch.", tone: :muted %>
+      <% end %>
+      <%= lc_tabs id: "print-preview", label: "Example worktree" do |tabs| %>
+        <% [["main", "shop"], ["gallery", "gallery-shop"]].each do |branch, host| %>
+          <% tabs.panel branch do %>
+            <div class="branch-preview">
+              <code><%= lucide("lock") %><%= host %>.localhost:1443/prints</code>
+              <%= render "home/shop", gallery: branch == "gallery" %>
+              <span class="sr-only"><%= branch == "gallery" ? "Prints in a three-column gallery." : "Prints in a single list." %></span>
+            </div>
+          <% end %>
+        <% end %>
+      <% end %>
+      <%= lc_link "Compare worktrees", "/docs/worktrees#run-several-agents-at-once", class: "mt-auto" %>
     <% end %>
-  </ul>
+
+    <%= lc_card as: :article, padding: :lg, class: "tile" do %>
+      <%= lc_stack gap: :tight do %>
+        <%= lc_heading "Find a failing service", level: 3 %>
+        <%= lc_text "Check what’s running and read the logs for just this worktree.", tone: :muted %>
+      <% end %>
+      <%= lc_tabs id: "process-preview", label: "Example environment" do |tabs| %>
+        <% tabs.panel "Status" do %>
+          <dl class="service-sample">
+            <% [["web", "Ready"], ["api", "Ready"], ["worker", "Failed"]].each do |name, status| %>
+              <div><dt><code><%= name %></code></dt><dd><%= lucide(status == "Failed" ? "x" : "check") %><%= status %></dd></div>
+            <% end %>
+          </dl>
+        <% end %>
+        <% tabs.panel "Logs" do %>
+          <div class="service-sample sample-logs">
+            <div><b>web</b> GET /prints 200</div>
+            <div><b>api</b> GET /catalog 200</div>
+            <div><b>worker</b> Redis connection refused</div>
+          </div>
+        <% end %>
+      <% end %>
+      <%= lc_link "Inspect a running app", "/docs/cli#ui", class: "mt-auto" %>
+    <% end %>
+
+    <%= lc_card as: :article, padding: :lg, class: "tile" do %>
+      <%= lc_stack gap: :tight do %>
+        <%= lc_heading "Start with the same data", level: 3 %>
+        <%= lc_text "Snapshot a stopped environment’s data directory. Restore a copy in a new worktree to reproduce a bug.", tone: :muted %>
+      <% end %>
+      <div class="snapshot-sample" aria-hidden="true">
+        <code>shop</code><%= lucide("arrow-right") %><code>snapshot</code><%= lucide("arrow-right") %><code>fix</code>
+      </div>
+      <%= lc_link "Copy a test dataset", "/docs/worktrees#reproduce-a-test-dataset", class: "mt-auto" %>
+    <% end %>
+
+    <%= lc_card as: :article, padding: :lg, class: "tile wide" do %>
+      <%= lc_stack gap: :tight do %>
+        <%= lc_heading "Put a timer on a preview", level: 3 %>
+        <%= lc_text "Start a local review worktree. After an hour, Parcela stops its services and keeps your code and data.", tone: :muted %>
+      <% end %>
+      <div class="timed-command">
+        <code id="review-example">parcela create review --up --no-share --ttl 1h</code>
+        <%= lc_copy_button "Copy timed preview command", source: "review-example", icon_only: true, size: :sm %>
+      </div>
+      <%= lc_link "Set a time limit", "/docs/cli#time-limits-for-previews", class: "mt-auto" %>
+    <% end %>
+  </div>
 </section>

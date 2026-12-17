@@ -43,6 +43,10 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
         assert.ok(lines < 2.1, `Hero wraps at ${width}px`);
         const commands = await page.locator('.install-command').all();
         assert.equal(commands.length, 2);
+        for (const sample of await page.locator('.bento article, .service-sample:visible, .snapshot-sample, .branch-preview:visible, .timed-command').all()) {
+          assert.ok(await sample.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+            `Example clipped at ${width}px in ${await sample.getAttribute('class')}`);
+        }
         for (const command of commands) {
           assert.ok(await command.evaluate(el => {
             const text = el.querySelector('code');
@@ -90,6 +94,16 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await page.waitForFunction(() => window.copied && window.copied === window.copyEvent);
   assert.equal(await page.evaluate(() => window.copied), 'curl -fsSL https://parcela.run/install.sh | sh');
   assert.equal(await page.evaluate(() => window.copied), await command.locator('code').textContent());
+  const worktree = page.getByRole('tablist', { name: 'Example worktree' });
+  await worktree.getByRole('tab', { name: 'main' }).press('ArrowRight');
+  await page.getByText('gallery-shop.localhost:1443/prints', { exact: true }).waitFor();
+  await page.getByRole('tab', { name: 'Logs', exact: true }).click();
+  await page.getByText('Redis connection refused', { exact: false }).waitFor();
+  await checkWidths();
+  await page.getByRole('tab', { name: 'Status', exact: true }).click();
+  await page.getByText('Failed', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Copy timed preview command' }).click();
+  await page.waitForFunction(() => window.copied === 'parcela create review --up --no-share --ttl 1h');
   const question = page.locator('.questions details').filter({ hasText: 'Does it work with my project?' });
   await question.locator('summary').press('Enter');
   assert.ok(await question.locator('p').isVisible());

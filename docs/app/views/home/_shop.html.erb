@@ -1,0 +1,11 @@
+<div class="print-shop <%= gallery ? "gallery" : "catalog" %>" aria-hidden="true">
+  <div class="shop-mast"><strong>Field Press</strong><span>Prints &nbsp; / &nbsp; Bag (0)</span></div>
+  <div class="shop-prints">
+    <% { "Cove" => "$24", "Ridge" => "$32", "Dune" => "$28" }.each do |print, price| %>
+      <div class="shop-print">
+        <svg viewBox="0 0 160 192" aria-hidden="true" focusable="false"><use href="#print-<%= print.downcase %>" /></svg>
+        <span><%= print %></span><span><%= price %></span>
+      </div>
+    <% end %>
+  </div>
+</div>
