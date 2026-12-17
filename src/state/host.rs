@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 use std::{
     fs,
     net::Ipv4Addr,
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroU64},
     ops::RangeInclusive,
     path::{Path, PathBuf},
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 17] = [
+pub const KEYS: [&str; 20] = [
     "sharing.domains",
     "sharing.domain_port",
     "sharing.domain_prefix",
@@ -31,6 +31,9 @@ pub const KEYS: [&str; 17] = [
     "trust",
     "badge",
     "env.command",
+    "github.repository",
+    "github.reviewers",
+    "github.cli",
 ];
 
 /// Where backend ports come from unless `ports.backend` says otherwise. Below every OS
@@ -56,6 +59,37 @@ pub struct Host {
     /// `false`: the proxy stops adding the Parcela badge to app pages.
     pub badge: Option<bool>,
     pub env: Env,
+    pub github: Github,
+}
+
+/// Account policy for the dashboard inbox. Neither repositories nor reviewers
+/// can be supplied by the checkout, a pull request or a browser request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Github {
+    pub repository: Option<String>,
+    pub reviewers: Vec<NonZeroU64>,
+    pub cli: Option<PathBuf>,
+}
+
+impl Github {
+    pub(crate) fn pin(&self) -> Option<(&str, u64)> {
+        let (slug, id) = self.repository.as_deref()?.split_once('#')?;
+        let id = id.parse::<NonZeroU64>().ok()?;
+        crate::project::github::valid_slug(slug).then_some((slug, id.get()))
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.repository.is_none() || self.pin().is_some(),
+            "github.repository requires 'owner/repo#123' with the numeric repository ID"
+        );
+        ensure!(
+            self.cli.as_ref().is_none_or(|path| path.is_absolute()),
+            "github.cli requires an absolute path to the trusted gh executable"
+        );
+        Ok(())
+    }
 }
 
 /// What every process an environment starts sees, beyond what Parcela sets.
@@ -186,6 +220,7 @@ impl Host {
 
     fn validate(&self) -> Result<()> {
         self.sharing.validate()?;
+        self.github.validate()?;
         if let Some(directory) = &self.worktrees.directory {
             directory_path(directory)?;
         }
@@ -270,6 +305,9 @@ impl Host {
             "trust" => json!(self.trust),
             "badge" => json!(self.badge),
             "env.command" => json!(self.env.command),
+            "github.repository" => json!(self.github.repository),
+            "github.reviewers" => json!(self.github.reviewers),
+            "github.cli" => json!(self.github.cli),
             _ => bail!(unknown(key)),
         })
     }
@@ -342,6 +380,21 @@ impl Host {
             }
             "trust" => self.trust = Some(boolean(key, value)?),
             "badge" => self.badge = Some(boolean(key, value)?),
+            "github.repository" => {
+                self.github.repository = Some(value.to_owned());
+                self.github.validate()?;
+            }
+            "github.reviewers" => {
+                self.github.reviewers = value
+                    .split(',')
+                    .map(|id| id.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .context("github.reviewers requires comma-separated numeric GitHub user IDs")?;
+            }
+            "github.cli" => {
+                self.github.cli = Some(value.into());
+                self.github.validate()?;
+            }
             "env.command" => {
                 ensure!(!value.trim().is_empty(), "{key} must not be empty");
                 self.env.command = Some(value.to_owned());
@@ -404,6 +457,9 @@ impl Host {
             "trust" => self.trust = None,
             "badge" => self.badge = None,
             "env.command" => self.env.command = None,
+            "github.repository" => self.github.repository = None,
+            "github.reviewers" => self.github.reviewers.clear(),
+            "github.cli" => self.github.cli = None,
             _ => bail!(unknown(key)),
         }
         Ok(())
@@ -556,6 +612,9 @@ mod tests {
             ("trust", "false"),
             ("badge", "off"),
             ("env.command", "mise env --json"),
+            ("github.repository", "org/demo#123"),
+            ("github.reviewers", "12, 34"),
+            ("github.cli", "/opt/bin/gh"),
         ] {
             host.set(key, value).unwrap();
         }
@@ -585,6 +644,9 @@ mod tests {
                 ["trust", false],
                 ["badge", false],
                 ["env.command", "mise env --json"],
+                ["github.repository", "org/demo#123"],
+                ["github.reviewers", [12, 34]],
+                ["github.cli", "/opt/bin/gh"],
             ])
         );
         assert_eq!(parsed.backend_ports(), 30000..=30999);

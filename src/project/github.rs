@@ -61,7 +61,13 @@ fn repository(origin: &str) -> Option<&str> {
     .find_map(|prefix| origin.strip_prefix(prefix))?
     .trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    let (owner, repo) = path.split_once('/')?;
+    valid_slug(path).then_some(path)
+}
+
+pub(crate) fn valid_slug(path: &str) -> bool {
+    let Some((owner, repo)) = path.split_once('/') else {
+        return false;
+    };
     let valid = |part: &str| {
         !part.is_empty()
             && !matches!(part, "." | "..")
@@ -69,7 +75,7 @@ fn repository(origin: &str) -> Option<&str> {
                 .bytes()
                 .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'-'))
     };
-    (valid(owner) && valid(repo)).then_some(path)
+    valid(owner) && valid(repo)
 }
 
 #[cfg(test)]

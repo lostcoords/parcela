@@ -20,6 +20,7 @@ use std::{
 
 mod auth;
 mod environment;
+mod pulls;
 mod worktree;
 pub use auth::login_url;
 
@@ -145,6 +146,12 @@ impl Environment {
     }
 }
 
+#[derive(Default)]
+struct Jobs {
+    worktrees: worktree::Jobs,
+    inbox: pulls::Inbox,
+}
+
 pub(crate) struct Server {
     stopped: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -214,7 +221,7 @@ impl Server {
             })?;
         let serving = Arc::clone(&stopped);
         let actions = environment::Actions::default();
-        let mut worktrees = worktree::Jobs::default();
+        let mut jobs = Jobs::default();
         let worker = thread::Builder::new()
             .name("parcela-dashboard".into())
             .spawn(move || {
@@ -231,7 +238,7 @@ impl Server {
                                 &snapshot,
                                 &actions,
                                 &mut sessions,
-                                &mut worktrees,
+                                &mut jobs,
                             );
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -294,7 +301,7 @@ fn serve(
     snapshot: &Mutex<Snapshot>,
     actions: &environment::Actions,
     sessions: &mut auth::Sessions,
-    worktrees: &mut worktree::Jobs,
+    jobs: &mut Jobs,
 ) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_millis(250)))?;
     let deadline = Instant::now() + Duration::from_millis(250);
@@ -451,7 +458,7 @@ fn serve(
         }
     } else if local && private_path && !public && files.is_none() {
         denied
-    } else if let Some(route) = target.strip_prefix("/_parcela/worktrees/") {
+    } else if path == "/_parcela/pulls" || target.starts_with("/_parcela/worktrees/") {
         if !dashboard
             || foreign
             || fetch_site == Some("cross-site")
@@ -459,7 +466,11 @@ fn serve(
         {
             (403, "text/plain", b"Dashboard access required".to_vec())
         } else if let Some(session) = files {
-            worktrees.respond(method, route, session, state)
+            if let Some(route) = target.strip_prefix("/_parcela/worktrees/") {
+                jobs.worktrees.respond(method, route, session, state)
+            } else {
+                jobs.inbox.respond(method, &target[path.len()..], session)
+            }
         } else {
             denied
         }
@@ -761,7 +772,7 @@ mod tests {
                 &Mutex::new(Snapshot::default()),
                 &environment::Actions::default(),
                 &mut sessions,
-                &mut worktree::Jobs::default(),
+                &mut Jobs::default(),
             )
         });
         client.write_all(request.as_bytes()).unwrap();
@@ -837,6 +848,48 @@ mod tests {
         assert!(
             with_sessions(state, &post(app, app, &headers), sessions).starts_with("HTTP/1.1 403")
         );
+    }
+
+    #[test]
+    fn github_inbox_requires_dashboard_session_and_explicit_same_origin_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let state = &root.path().join("state");
+        private::directory(state).unwrap();
+        let dashboard = "parcela-dashboard.localhost:1443";
+        let get = format!("GET /_parcela/pulls HTTP/1.1\r\nHost: {dashboard}\r\n");
+        assert!(response(&format!("{get}\r\n")).starts_with("HTTP/1.1 401"));
+        assert!(authorized(state, &format!("{get}\r\n")).starts_with("HTTP/1.1 200"));
+        assert!(
+            authorized(state, &format!("{get}Sec-Fetch-Site: cross-site\r\n\r\n"))
+                .starts_with("HTTP/1.1 403")
+        );
+        let post = get.replace("GET", "POST");
+        let denied = |headers| {
+            authorized(state, &format!("{post}{headers}\r\n\r\n")).starts_with("HTTP/1.1 403")
+        };
+        assert!(denied("Origin: https://parcela-dashboard.localhost:1443"));
+        assert!(denied("X-Parcela-Action: 1"));
+        assert!(denied("Origin: https://example.com\r\nX-Parcela-Action: 1"));
+        for access in ["shared", "lan"] {
+            assert!(
+                response(&format!(
+                    "{get}X-Parcela-Access: {access}\r\nX-Parcela-Environment: id\r\n\r\n"
+                ))
+                .starts_with("HTTP/1.1 403")
+            );
+        }
+        let mut sessions = auth::Sessions::new("test".into());
+        let app = "app.localhost:1443";
+        let url = sessions
+            .allow("app.localhost", FrontDoor::on(1443))
+            .unwrap();
+        let token = sessions
+            .exchange(state, app, Some("id"), url.split_once('#').unwrap().1)
+            .unwrap();
+        let app_request = format!(
+            "GET /_parcela/pulls HTTP/1.1\r\nHost: {app}\r\nAuthorization: Bearer {token}\r\nX-Parcela-Access: local\r\nX-Parcela-Environment: id\r\nX-Parcela-Hostname: app.localhost\r\n\r\n"
+        );
+        assert!(with_sessions(state, &app_request, sessions).starts_with("HTTP/1.1 403"));
     }
 
     #[test]

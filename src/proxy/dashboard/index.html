@@ -26,6 +26,14 @@
       </summary>
       <div id="stopped-list" class="mt-6 grid gap-section"></div>
     </details>
+    <section id="pulls" hidden aria-labelledby="pulls-heading">
+      <div class="lc-stack lc-stack--related">
+        <div class="lc-inline flex-wrap items-center justify-between gap-2">
+          <h2 class="lc-heading min-w-0 [overflow-wrap:anywhere]" id="pulls-heading">Pull requests</h2>
+          <button class="lc-button lc-button--outline lc-button--sm" data-slot="button" type="button" id="pulls-refresh"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" data-icon="inline-start" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>Refresh from GitHub</button>
+</div>        <p class="lc-text lc-text--small lc-text--muted" id="pulls-status" role="status" aria-live="polite"></p>
+        <div id="pulls-list" class="[overflow-wrap:anywhere]" hidden><ul class="lc-list-group" role="list" data-slot="list-group"></ul></div>
+</div>    </section>
     <div id="devices" class="grid gap-section" hidden></div>
 </div></div>
 <template id="project"><section class="lc-list-section" data-slot="list-section"><h2 data-slot="list-section-heading">Project</h2><ul class="lc-list-group" role="list" data-slot="list-group"></ul></section></template>

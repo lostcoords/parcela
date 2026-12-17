@@ -288,6 +288,84 @@
   };
   let drawnDevices = null;
 
+  // Local policy checks never contact GitHub. Only a deliberate refresh
+  // starts a remote read. Keep results in this tab for five minutes at most.
+  let inbox = null;
+  let expireInbox;
+  const pullList = $('pulls-list');
+  const pullNote = $('pulls-status');
+  const pullButton = $('pulls-refresh');
+  const clearPulls = message => {
+    clearTimeout(expireInbox);
+    pullList.querySelector('ul').replaceChildren();
+    pullList.hidden = true;
+    pullNote.textContent = message;
+  };
+  const showInbox = policy => {
+    const session = localStorage.getItem('parcela:session');
+    const repository = policy?.repository;
+    if (inbox && inbox.session === session && inbox.repository === repository && inbox.revision === policy?.revision) return;
+    inbox = repository && session ? { session, repository, revision: policy.revision } : null;
+    $('pulls').hidden = !inbox;
+    $('pulls-heading').textContent = inbox ? 'Pull requests · ' + repository : 'Pull requests';
+    pullButton.disabled = false;
+    clearPulls(inbox ? 'Refresh to see up to 20 recently updated open pull requests.' : '');
+  };
+  const pullRow = pr => {
+    const node = clone('row-linked');
+    const link = node.querySelector('[data-slot=list-item-link]');
+    link.textContent = '#' + pr.number + ' ' + pr.title;
+    link.href = 'https://github.com/' + inbox.repository + '/pull/' + pr.number;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    const subtitle = node.querySelector('[data-slot=list-item-subtitle]');
+    subtitle.textContent = [pr.author ? '@' + pr.author : 'Unknown author',
+      pr.base + ' ' + pr.base_sha.slice(0, 8) + ' ← ' + pr.head_sha.slice(0, 8)].join(' · ');
+    const controls = node.querySelector('[data-slot=controls]');
+    if (pr.source !== 'same') controls.append(badge(pr.source === 'fork' ? 'Fork' : 'Source unavailable', 'warning'));
+    controls.append(badge(pr.draft ? 'Draft' : 'Open', 'default'));
+    return node;
+  };
+  pullButton.addEventListener('click', async () => {
+    const active = inbox;
+    if (!active || pullButton.disabled) return;
+    pullButton.disabled = true;
+    clearPulls('Checking GitHub…');
+    try {
+      const signal = AbortSignal.timeout(18000);
+      let job;
+      while (active === inbox && active.session === localStorage.getItem('parcela:session')) {
+        const path = '/_parcela/pulls' + (job ? '?job=' + encodeURIComponent(job) : '');
+        const options = job ? {} : { method: 'POST', headers: { 'X-Parcela-Action': '1' } };
+        const response = await request(path, { ...options, signal, cache: 'no-store' });
+        if (response.status === 401) return showInbox(null);
+        const data = await response.json();
+        if (active !== inbox || active.session !== localStorage.getItem('parcela:session')) return;
+        if (!response.ok) return clearPulls(data.error || 'Refresh failed. Try again.');
+        if (response.status === 202) {
+          job = data.job;
+          await new Promise(resolve => setTimeout(resolve, 300));
+          continue;
+        }
+        if (data.repository !== active.repository) return showInbox(null);
+        pullList.querySelector('ul').replaceChildren(...data.pulls.map(pullRow));
+        pullList.hidden = !data.pulls.length;
+        const count = data.pulls.length;
+        pullNote.textContent = (count ? 'Showing ' + count + (count === 1 ? ' request.' : ' requests by latest activity.') : 'No open pull requests.')
+          + ' Checked at ' + new Date().toLocaleTimeString() + '.';
+        expireInbox = setTimeout(() => clearPulls('Results expired. Refresh to check GitHub again.'), 300000);
+        return;
+      }
+    } catch {
+      if (active === inbox) clearPulls('Could not refresh pull requests. Try again.');
+    } finally {
+      if (active === inbox) pullButton.disabled = false;
+    }
+  });
+  window.addEventListener('storage', event => {
+    if (event.key === 'parcela:session' || !event.key) showInbox(null);
+  });
+
   const health = () => {
     const stale = checked && Date.now() - checked > STALE_MS;
     $('health').textContent = problem || (stale ? 'Status may be out of date.' : '');
@@ -296,9 +374,10 @@
 
   const refresh = async () => {
     try {
-      const [status, listed, paired] = await Promise.all(['/api/status', '/_parcela/environments', '/_parcela/devices'].map(async path => {
+      const [status, listed, paired, policy] = await Promise.all(['/api/status', '/_parcela/environments', '/_parcela/devices', '/_parcela/pulls'].map(async path => {
         const response = await request(path, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
         if (response.status === 401) throw new Error('signed out');
+        if (!response.ok && path === '/_parcela/pulls') return null;
         if (!response.ok) throw new Error(path);
         return response.json();
       }));
@@ -307,10 +386,12 @@
         const { action = null, manageable = false } = rows.get(environment.id) || {};
         return { ...environment, action, manageable };
       });
+      showInbox(policy);
       devices = paired.devices;
       problem = status.error ? 'Could not read the environments.' : null;
       if (status.checked_at_unix_ms) checked = status.checked_at_unix_ms;
     } catch (error) {
+      showInbox(null);
       if (error.message === 'signed out') {
         environments = [];
         devices = [];

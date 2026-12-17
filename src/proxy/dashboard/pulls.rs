@@ -1,0 +1,423 @@
+//! Explicit, read-only GitHub inbox. A single query binds the authenticated
+//! viewer, repository, permissions and pull requests to the same response.
+use crate::{
+    process,
+    state::host::{Github, Host},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    process::Command,
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+const QUERY: &str = r#"query($owner: String!, $repo: String!) {
+    viewer { databaseId }
+    repository(owner: $owner, name: $repo) {
+        databaseId nameWithOwner viewerPermission
+        pullRequests(first: 20, states: [OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) {
+            nodes {
+                number title author { login } isDraft baseRefName baseRefOid headRefOid
+                headRepository { databaseId }
+            }
+        }
+    }
+}"#;
+
+type Result<T> = std::result::Result<T, &'static str>;
+type Reply = (u16, &'static str, Vec<u8>);
+const INVALID: &str = "GitHub returned incomplete data. Check access and refresh.";
+const FAILED: &str = "Could not read GitHub. Check your gh login and network, then refresh.";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Identity {
+    database_id: u64,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    login: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pull {
+    number: u64,
+    title: String,
+    author: Option<Author>,
+    is_draft: bool,
+    base_ref_name: String,
+    base_ref_oid: String,
+    head_ref_oid: String,
+    head_repository: Option<Identity>,
+}
+
+fn inspect(config: &Github, response: &[u8]) -> Result<Value> {
+    let (slug, id) = config.pin().ok_or(INVALID)?;
+    let response: Value = serde_json::from_slice(response).map_err(|_| INVALID)?;
+    if response.get("errors").is_some() {
+        return Err(INVALID);
+    }
+    let data = &response["data"];
+    let repo = &data["repository"];
+    if repo["databaseId"] != id
+        || !repo["nameWithOwner"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(slug))
+    {
+        return Err("Check the pinned repository name, ID and access.");
+    }
+    if !config
+        .reviewers
+        .iter()
+        .any(|viewer| data["viewer"]["databaseId"] == viewer.get())
+        || !matches!(
+            repo["viewerPermission"].as_str(),
+            Some("MAINTAIN" | "ADMIN")
+        )
+    {
+        return Err("Use an allowed gh account with Maintain or Admin access.");
+    }
+    let pulls: Vec<Pull> =
+        serde_json::from_value(repo["pullRequests"]["nodes"].clone()).map_err(|_| INVALID)?;
+    let sha = |s: &str| {
+        s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) && s.bytes().any(|b| b != b'0')
+    };
+    if pulls.len() > 20
+        || pulls
+            .iter()
+            .any(|pr| pr.number == 0 || !sha(&pr.base_ref_oid) || !sha(&pr.head_ref_oid))
+    {
+        return Err(INVALID);
+    }
+    let rows = pulls
+        .into_iter()
+        .map(|pr| {
+            json!({
+                "number": pr.number,
+                "title": pr.title,
+                "author": pr.author.map(|user|user.login),
+                "draft": pr.is_draft,
+                "source": match pr.head_repository {
+                    Some(source) if source.database_id == id => "same",
+                    Some(_) => "fork",
+                    None => "missing",
+                },
+                "base": pr.base_ref_name,
+                "base_sha": pr.base_ref_oid,
+                "head_sha": pr.head_ref_oid,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"repository":slug,"pulls":rows}))
+}
+
+fn fetch(config: &Github) -> Result<Value> {
+    let (slug, _) = config.pin().ok_or(INVALID)?;
+    let (owner, repo) = slug.split_once('/').ok_or(INVALID)?;
+    let program = config
+        .cli
+        .as_deref()
+        .or_else(|| {
+            ["/usr/bin/gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+                .into_iter()
+                .map(Path::new)
+                .find(|path| path.is_file())
+        })
+        .ok_or("Install GitHub CLI or set github.cli to its absolute path.")?;
+    // No project cwd, PATH, GH_TOKEN, API override, pager, proxy or VCS config.
+    let mut command = Command::new(program);
+    command
+        .current_dir("/")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
+    for key in ["HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+        .args(["api", "--hostname", "github.com", "graphql"])
+        .args([
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("repo={repo}"),
+            "-f",
+            &format!("query={QUERY}"),
+        ]);
+    let output =
+        process::capture(&mut command, Duration::from_secs(12), 256 * 1024).map_err(|_| FAILED)?;
+    if !output.status.success() {
+        return Err(FAILED);
+    }
+    inspect(config, &output.stdout)
+}
+
+struct Pending {
+    id: Uuid,
+    session: String,
+    started: Instant,
+    worker: JoinHandle<Result<Value>>,
+}
+
+#[derive(Default)]
+pub(super) struct Inbox {
+    policy: Github,
+    revision: Uuid,
+    pending: Option<Pending>,
+}
+
+fn reply(code: u16, value: Value) -> Reply {
+    (code, "application/json", value.to_string().into_bytes())
+}
+
+impl Inbox {
+    pub(super) fn respond(&mut self, method: &str, route: &str, session: &str) -> Reply {
+        let Ok(host) = Host::current() else {
+            *self = Self::default();
+            return reply(500, json!({"error":"Check your Parcela configuration."}));
+        };
+        self.handle(method, route, session, host.github)
+    }
+
+    fn handle(&mut self, method: &str, route: &str, session: &str, policy: Github) -> Reply {
+        if self.policy != policy {
+            self.policy = policy;
+            self.revision = Uuid::new_v4();
+            self.pending = None;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.started.elapsed() > Duration::from_secs(30))
+        {
+            self.pending = None;
+        }
+        let policy = &self.policy;
+        let pin = policy.pin().filter(|_| !policy.reviewers.is_empty());
+        if method == "GET" && route.is_empty() {
+            return reply(
+                200,
+                json!({"repository":pin.map(|(slug,_)|slug),"revision":self.revision}),
+            );
+        }
+        if pin.is_none() {
+            return reply(
+                403,
+                json!({"error":"Configure github.repository and github.reviewers first."}),
+            );
+        }
+        if method == "POST" && route.is_empty() {
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|p| !p.worker.is_finished())
+            {
+                return reply(
+                    409,
+                    json!({"error":"GitHub refresh in progress. Try again shortly."}),
+                );
+            }
+            let config = policy.clone();
+            let Ok(worker) = std::thread::Builder::new()
+                .name("parcela-inbox".into())
+                .spawn(move || fetch(&config))
+            else {
+                return reply(500, json!({"error":FAILED}));
+            };
+            let id = Uuid::new_v4();
+            self.pending = Some(Pending {
+                id,
+                session: session.to_owned(),
+                started: Instant::now(),
+                worker,
+            });
+            return reply(202, json!({"job":id}));
+        }
+        if method == "GET"
+            && let Some(job) = self.pending.as_ref()
+            && job.session == session
+            && route.strip_prefix("?job=") == Some(job.id.to_string().as_str())
+        {
+            if !job.worker.is_finished() {
+                return reply(202, json!({"job":job.id}));
+            }
+            let job = self.pending.take().unwrap();
+            return match job.worker.join().unwrap_or(Err(FAILED)) {
+                Ok(data) => reply(200, data),
+                Err(message) => reply(409, json!({"error":message})),
+            };
+        }
+        reply(404, json!({"error":"Refresh expired. Try again."}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> Github {
+        Host::parse("github: {repository: 'acme/shop#123', reviewers: [45]}")
+            .unwrap()
+            .github
+    }
+
+    fn fixture() -> Value {
+        json!({"data":{
+            "viewer":{"databaseId":45},
+            "repository":{"databaseId":123,"nameWithOwner":"Acme/shop","viewerPermission":"MAINTAIN",
+                "pullRequests":{"nodes":[{
+                    "number":9,"title":"Test <script>", "author":{"login":"dev"}, "isDraft":false,
+                    "baseRefName":"main","baseRefOid":"a".repeat(40), "headRefOid":"b".repeat(40),
+                    "headRepository":{"databaseId":123}, "body":"secret"
+                }]}
+            }
+        }})
+    }
+
+    #[test]
+    fn configuration_requires_pinned_repository_and_absolute_cli() {
+        for invalid in [
+            "acme/shop",
+            "acme/shop#0",
+            "acme/../shop#1",
+            "https://user:pwd@github.com/acme/shop#12",
+            "acme/shop#1?extra",
+        ] {
+            assert!(Host::default().set("github.repository", invalid).is_err());
+        }
+        assert!(Host::default().set("github.reviewers", "0").is_err());
+        assert!(Host::parse("github: {cli: ./gh}").is_err());
+        assert!(Host::parse("github: {reviewers: [0]}").is_err());
+        let mut inbox = Inbox::default();
+        for disabled in [
+            Github::default(),
+            Github {
+                reviewers: vec![],
+                ..policy()
+            },
+        ] {
+            assert_eq!(inbox.handle("POST", "", "session", disabled).0, 403);
+        }
+    }
+
+    #[test]
+    fn viewer_permission_repository_and_response_must_all_match() {
+        for (pointer, value) in [
+            ("/data/viewer/databaseId", json!(99)),
+            ("/data/repository/viewerPermission", json!("WRITE")),
+            ("/data/repository/databaseId", json!(999)),
+            ("/data/repository/nameWithOwner", json!("other/repo")),
+            (
+                "/data/repository/pullRequests/nodes/0/baseRefOid",
+                json!("main"),
+            ),
+            (
+                "/data/repository/pullRequests/nodes/0/headRefOid",
+                json!("0".repeat(40)),
+            ),
+        ] {
+            let mut reply = fixture();
+            *reply.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                inspect(&policy(), &serde_json::to_vec(&reply).unwrap()).is_err(),
+                "{pointer}"
+            );
+        }
+        let mut broken = fixture();
+        broken["errors"] = json!(["secret"]);
+        assert_eq!(
+            inspect(&policy(), &serde_json::to_vec(&broken).unwrap()).unwrap_err(),
+            INVALID
+        );
+    }
+
+    #[test]
+    fn draft_fork_and_missing_source_are_labelled_and_no_body_is_returned() {
+        for (source, label) in [
+            (json!({"databaseId":123}), "same"),
+            (json!({"databaseId":99}), "fork"),
+            (Value::Null, "missing"),
+        ] {
+            let mut reply = fixture();
+            let pr = &mut reply["data"]["repository"]["pullRequests"]["nodes"][0];
+            pr["isDraft"] = json!(true);
+            pr["headRepository"] = source;
+            let result = inspect(&policy(), &serde_json::to_vec(&reply).unwrap()).unwrap();
+            assert_eq!(result["pulls"][0]["source"], label);
+            assert_eq!(result["pulls"][0]["draft"], true);
+            assert!(!result.to_string().contains("secret"));
+        }
+    }
+
+    #[test]
+    fn only_explicit_refresh_can_launch_the_cli_and_results_are_single_use() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        crate::state::private::directory(&bin).unwrap();
+        let cli = bin.join("gh");
+        let marker = bin.join("called");
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+test "$PWD" = /
+test "$1 $2 $3 $4" = 'api --hostname github.com graphql'
+test "$6" = owner=acme
+test "$8" = repo=shop
+test -z "${{GH_TOKEN-}}${{GITHUB_TOKEN-}}${{PARCELA_CONFIG-}}"
+touch "${{0%/*}}/called"
+echo 'secret' >&2
+echo '{}'
+"#,
+            fixture()
+        );
+        crate::state::private::write_executable(&cli, script.as_bytes()).unwrap();
+        let policy = Github {
+            cli: Some(cli),
+            ..policy()
+        };
+        let mut inbox = Inbox::default();
+        let get = |inbox: &mut Inbox, sess, route| inbox.handle("GET", route, sess, policy.clone());
+        assert_eq!(get(&mut inbox, "owner", "").0, 200);
+        assert!(!marker.exists());
+        let (code, _, body) = inbox.handle("POST", "", "owner", policy.clone());
+        assert_eq!(code, 202);
+        let job: Value = serde_json::from_slice(&body).unwrap();
+        let route = format!("?job={}", job["job"].as_str().unwrap());
+        assert_eq!(get(&mut inbox, "other", &route).0, 404);
+        let start = Instant::now();
+        loop {
+            let (code, _, body) = get(&mut inbox, "owner", &route);
+            if code != 202 {
+                assert_eq!(code, 200);
+                assert!(!String::from_utf8_lossy(&body).contains("secret"));
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(marker.exists());
+        assert_eq!(get(&mut inbox, "owner", &route).0, 404);
+        let (_, _, body) = inbox.handle("POST", "", "owner", policy.clone());
+        let job: Value = serde_json::from_slice(&body).unwrap();
+        let route = format!("?job={}", job["job"].as_str().unwrap());
+        let start = Instant::now();
+        while !inbox.pending.as_ref().unwrap().worker.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let changed = Github {
+            reviewers: vec![99.try_into().unwrap()],
+            ..policy
+        };
+        assert_eq!(inbox.handle("GET", &route, "owner", changed).0, 404);
+    }
+}

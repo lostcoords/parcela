@@ -17,6 +17,16 @@
       </summary>
       <div id="stopped-list" class="mt-6 grid gap-section"></div>
     </details>
+    <section id="pulls" hidden aria-labelledby="pulls-heading">
+      <%= lc_stack(gap: :related) do %>
+        <%= lc_inline(class: "flex-wrap items-center justify-between gap-2") do %>
+          <%= lc_heading "Pull requests", level: 2, id: "pulls-heading", class: "min-w-0 [overflow-wrap:anywhere]" %>
+          <%= lc_button "Refresh from GitHub", id: "pulls-refresh", icon: "arrow-path", size: :sm, variant: :outline %>
+        <% end %>
+        <%= lc_text "", id: "pulls-status", role: "status", "aria-live": "polite", size: :small, tone: :muted %>
+        <div id="pulls-list" class="[overflow-wrap:anywhere]" hidden><%= lc_list_group %></div>
+      <% end %>
+    </section>
     <div id="devices" class="grid gap-section" hidden></div>
   <% end %>
 <% end %>

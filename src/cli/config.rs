@@ -125,7 +125,8 @@ fn default(key: &str) -> String {
         }
         "proxy.port" => "1443",
         "proxy.caddy" => "caddy",
-        "env.command" => "none",
+        "env.command" | "github.repository" | "github.reviewers" => "none",
+        "github.cli" => "system gh",
         _ => "-",
     }
     .into()
