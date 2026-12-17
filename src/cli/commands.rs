@@ -236,7 +236,28 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             })?;
             Ok(0)
         }
-        Command::Create(options) => super::environments::create(&state, &cli.path, options, out),
+        Command::Create(options) => {
+            // Ambient sharing settings do not turn a stopped preview into a run.
+            if !options.up {
+                let args = matches
+                    .subcommand_matches("create")
+                    .expect("create arguments");
+                for flag in [
+                    "lan",
+                    "lan_ip",
+                    "tailscale",
+                    "domains",
+                    "domain_port",
+                    "no_share",
+                ] {
+                    ensure!(
+                        args.value_source(flag) != Some(clap::parser::ValueSource::CommandLine),
+                        "sharing flags on create require --up"
+                    );
+                }
+            }
+            super::environments::create(&state, &cli.path, options, out)
+        }
         Command::Snapshot { name } => {
             let (registry, workspace) = reader()?;
             let (_, manifest) = project(&workspace.source)?;

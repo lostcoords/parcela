@@ -11,6 +11,8 @@ use serde_json::json;
 use std::path::Path;
 
 pub fn create(state: &Path, path: &Path, options: Create, out: Output) -> Result<i32> {
+    let no_share = options.sharing.no_share;
+    let sharing = options.up.then(|| options.sharing.request()).transpose()?;
     let name = options.name.as_str();
     let from = options.from.as_deref();
     let revision = options.revision.as_deref();
@@ -70,6 +72,26 @@ pub fn create(state: &Path, path: &Path, options: Create, out: Output) -> Result
                     checkout.root.display()
                 )
             })?;
+    }
+    if let Some(sharing) = sharing {
+        let mut result = super::start::start_created(
+            &registry, &workspace, created_manifest, sharing, no_share,
+        ).with_context(|| format!(
+            "startup failed; checkout retained at {}. Inspect with parcela --workspace {} status",
+            checkout.root.display(), workspace.id
+        ))?;
+        result["state"] = result["live"]["state"].clone();
+        result["checkout"] = json!(checkout);
+        result["restored_from"] = json!(from);
+        out.emit(&result, |style| {
+            format!(
+                "Created {name} at {} ({})\n{}",
+                checkout.source.display(),
+                checkout.vcs,
+                super::render::started(&result, style)
+            )
+        })?;
+        return Ok(0);
     }
     out.emit(&json!({"checkout": checkout, "workspace": workspace, "restored_from": from, "state": "stopped"}), |_| {
         format!("Created {name} at {} ({})\nNext step: parcela --workspace {} up --detach\n", checkout.source.display(), checkout.vcs, workspace.id)

@@ -157,6 +157,57 @@ fn create_makes_registered_git_and_jj_checkouts_without_starting_them() {
 }
 
 #[test]
+fn create_up_returns_one_ready_result_for_a_branch_or_jj_workspace() {
+    for jj in [false, true] {
+        let f = Fixture::new(jj);
+        let mut args = vec!["create", "trial", "--up", "--no-share"];
+        if !jj {
+            args.extend(["--new-branch", "feature/trial"]);
+        }
+        let made = f.value(&args);
+        let id = made["workspace"]["id"].as_str().unwrap();
+        assert_eq!(made["checkout"]["source"], made["workspace"]["source"]);
+        assert_eq!(made["workspace"]["label"], "trial");
+        if !jj {
+            assert_eq!(made["checkout"]["branch"], "feature/trial");
+        }
+        assert_eq!(made["detached"], true);
+        assert_eq!(made["state"], "ready");
+        assert_eq!(made["live"]["state"], "ready");
+        assert_eq!(value(f.target(id, &["status"]))["state"], "ready");
+        value(f.target(id, &["down"]));
+    }
+}
+
+#[test]
+fn create_requires_up_for_sharing_flags_and_keeps_checkout_on_failed_start() {
+    let f = Fixture::new(true);
+    for flag in ["--no-share", "--lan", "--tailscale"] {
+        let output = f.run(&["create", "trial", flag]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("require --up"));
+        assert!(!f.source.with_file_name("source-trial").exists());
+    }
+    let config = format!("{CONFIG}hooks:\n  prestart: {{command: 'exit 3'}}\n");
+    fs::write(f.source.join("parcela.yaml"), &config).unwrap();
+    let failure = f.run(&["create", "trial", "--up", "--no-share"]);
+    assert!(!failure.status.success());
+    let message = String::from_utf8_lossy(&failure.stderr);
+    assert!(
+        message.contains("checkout retained at") && message.contains("--workspace"),
+        "{message}"
+    );
+    let path = f.source.with_file_name("source-trial");
+    assert_eq!(
+        fs::read_to_string(path.join("parcela.yaml")).unwrap(),
+        config
+    );
+    let status = value(f.at(&path, &["status", "--current"]));
+    assert_eq!(status["workspace"]["label"], "trial");
+    assert_ne!(status["state"], "ready");
+}
+
+#[test]
 fn snapshots_clone_declared_data_and_sqlite_wal_without_copying_secrets_or_overwriting() {
     let f = Fixture::new(true);
     let first = f.value(&["create", "first"]);

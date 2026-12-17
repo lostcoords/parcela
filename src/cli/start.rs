@@ -11,7 +11,7 @@ use parcela::{
         launch::{self, Launch, Plan},
         lifecycle, variables,
     },
-    project::startup,
+    project::{config::Manifest, startup},
     share::Request as Share,
     state::registry::{Registry, Workspace},
 };
@@ -233,17 +233,55 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         drop(restart_lock);
         return launch::run(&mut registry, &manifest, &workspace, plan);
     }
+    let result = detached(&registry, &workspace, &manifest, plan, true)?;
+    out.emit(&result, |style| render::started(&result, style))?;
+    Ok(0)
+}
+
+/// Start the exact registration and manifest that create just prepared. No new
+/// lookup by path, implicit trust prompt, or second command result on stdout.
+pub(super) fn start_created(
+    registry: &Registry,
+    workspace: &Workspace,
+    mut manifest: Manifest,
+    mut share: Share,
+    no_share: bool,
+) -> Result<serde_json::Value> {
+    parcela::project::compose::resolve(&mut manifest, &workspace.source)?;
+    if !no_share {
+        parcela::state::host::Host::current()?.share(&mut share, &manifest);
+    }
+    share.validate()?;
+    let plan = Plan {
+        launch: Launch::Up,
+        force_setup: false,
+        backend_port: None,
+        timeout: manifest.readiness_timeout_seconds,
+        share: &share,
+        tools: variables::checkout_tools(&workspace.source)?,
+    };
+    launch::preflight(registry, &manifest, workspace, &plan, false)?;
+    detached(registry, workspace, &manifest, plan, false)
+}
+
+fn detached(
+    registry: &Registry,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    plan: Plan<'_>,
+    offer_trust: bool,
+) -> Result<serde_json::Value> {
     // Started here so its notice reaches this terminal, not the detached owner's log.
     if !manifest.services.is_empty() {
         parcela::proxy::ensure_running(registry.state_path(), &workspace.hostname)?;
-        parcela::proxy::offer_trust(registry.state_path());
+        if offer_trust {
+            parcela::proxy::offer_trust(registry.state_path());
+        }
     }
-    let log = registry.runtime_path(&workspace).join("log/owner.log");
+    let log = registry.runtime_path(workspace).join("log/owner.log");
     let offset = std::fs::metadata(&log).map_or(0, |metadata| metadata.len());
-    let result = lifecycle::detached(&registry, &workspace, &manifest, plan)
-        .inspect_err(|_| print_new_log_lines(&log, offset, 20))?;
-    out.emit(&result, |style| render::started(&result, style))?;
-    Ok(0)
+    lifecycle::detached(registry, workspace, manifest, plan)
+        .inspect_err(|_| print_new_log_lines(&log, offset, 20))
 }
 
 /// `up` on a ready environment reports it like a fresh start, as `docker compose up -d` does.

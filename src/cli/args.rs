@@ -169,6 +169,11 @@ pub struct Create {
     /// Restore a named data snapshot before the first start
     #[arg(long)]
     pub from: Option<String>,
+    /// Start the new environment in the background and wait for readiness
+    #[arg(long)]
+    pub up: bool,
+    #[command(flatten, next_help_heading = "Sharing with --up")]
+    pub sharing: Sharing,
 }
 
 #[derive(Subcommand)]
@@ -184,7 +189,7 @@ pub enum Command {
     },
     /// Reserve names for this checkout without running the project
     Register(Naming),
-    /// Create a worktree or jj workspace without starting it
+    /// Create a Git worktree or jj workspace and optionally start it
     Create(Create),
     /// Save a stopped environment's data
     Snapshot {

@@ -46,12 +46,17 @@ def run(caddy, **_):
         sessions = []
         for path, base, name in [(primary, 'hello.localhost', 'primary'), (signup, 'signup-hello.localhost', 'signup')]:
             if path == signup:
-                created = live.json(primary, 'create', 'signup', '--directory', str(worktree))
+                creating = time.monotonic()
+                created = live.json(primary, 'create', 'signup', '--directory', str(worktree),
+                                    '--new-branch', 'feature/signup', '--up', '--no-share')
+                preview_seconds = round(time.monotonic() - creating, 2)
+                assert created['state'] == 'ready' and created['checkout']['branch'] == 'feature/signup'
+                sessions.append(remember(created))
                 assert Path(created['workspace']['source']) == signup
                 live.sources.append(signup)
             else:
                 assert live.json(primary, 'doctor')['ready']
-            sessions.append(remember(live.json(path, 'up', '--detach', '--no-share')))
+                sessions.append(remember(live.json(path, 'up', '--detach', '--no-share')))
             status = live.json(path, 'status', '--current')
             assert status['state'] == 'ready' and status['live_health_verified']
             for endpoint in status['live']['endpoints'].values():
@@ -97,6 +102,7 @@ def run(caddy, **_):
     assert digests() == before, 'examples/docs-demo is unchanged'
     return {
         'first_url_seconds': first_url_seconds,
+        'preview_ready_seconds': preview_seconds,
         'verified': [
             'primary and Git worktree environments', 'named HTTPS web and API per checkout',
             'per-service URL variables', 'worker logs', 'a SQLite database per checkout from hooks.setup',
