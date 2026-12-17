@@ -1509,3 +1509,132 @@ fn doctor_explains_port_precedence_and_leaves_the_other_proxy_alone() {
         true
     );
 }
+
+#[test]
+fn domain_ports_are_isolated_and_a_late_conflict_recovers_without_restart() {
+    if !["caddy", "curl", "python3"]
+        .iter()
+        .all(|tool| on_path(tool))
+    {
+        return;
+    }
+    let proxy = Proxy::new();
+    let root = proxy._t.path().canonicalize().unwrap();
+    let first = root.join("first");
+    let second = root.join("second");
+    let _runs = Environments {
+        state: &proxy.state,
+        paths: vec![first.clone(), second.clone()],
+    };
+    let https = free_port();
+    let run = |path: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_parcela"))
+            .arg("--path")
+            .arg(path)
+            .arg("--state-dir")
+            .arg(&proxy.state)
+            .env("PARCELA_HTTPS_PORT", https.to_string())
+            .env("PARCELA_NO_TRUST", "1")
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let start = |path: &Path, name: &str, port: u16| {
+        fs::create_dir(path).unwrap();
+        fs::write(path.join("parcela.yaml"),format!(
+            "version: 1\nproject: {name}\nservices: {{web: {{command: python3 app.py, http: {{healthcheck: /}}}}}}\n"
+        )).unwrap();
+        fs::write(path.join("index.html"), name).unwrap();
+        // The second app takes its domain listener after preflight but before
+        // route publication. Release it on request, without restarting the app.
+        fs::write(path.join("app.py"), format!(r#"import http.server, os, pathlib, socket
+server = http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])),http.server.SimpleHTTPRequestHandler)
+server.timeout = 0.1
+busy = socket.socket()
+if '{name}' == 'second':
+    busy.bind(('127.0.0.1',{port}))
+    busy.listen()
+while True:
+    server.handle_request()
+    if pathlib.Path('release').exists():
+        busy.close()
+"#)).unwrap();
+        let up = run(
+            path,
+            &[
+                "up",
+                "--detach",
+                "--domain",
+                "dev.example.com",
+                "--domain-port",
+                &port.to_string(),
+                "--backend-port",
+                &free_port().to_string(),
+            ],
+        );
+        assert!(up.status.success(), "{}", stderr(&up));
+        json_of(&up)
+    };
+    let request = |port: u16, host: &str| {
+        let response = Command::new("curl")
+            .args([
+                "--noproxy",
+                "*",
+                "--silent",
+                "--insecure",
+                "--max-time",
+                "2",
+                "--write-out",
+                "|%{http_code}",
+            ])
+            .args(["--resolve", &format!("{host}:{port}:127.0.0.1")])
+            .arg(format!(
+                "{}://{host}:{port}/",
+                if port == https { "https" } else { "http" }
+            ))
+            .output()
+            .unwrap();
+        String::from_utf8(response.stdout).unwrap()
+    };
+    let a = free_port();
+    start(&first, "first", a);
+    let b = free_port();
+    let result = start(&second, "second", b);
+    let missing = json!([{"name":"dev.example.com","port":b}]);
+    assert_eq!(result["live"]["unavailable_domains"], missing, "{result}");
+    assert!(result["live"]["endpoints"]["web"]["shared"].is_null());
+    assert_eq!(request(https, "second.localhost"), "second|200");
+    assert_eq!(request(a, "first.dev.example.com"), "first|200");
+    let doctor = json_of(&run(&second, &["doctor"]));
+    assert!(
+        doctor["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["name"] == "domain" && check["ok"] == false),
+        "{doctor}"
+    );
+    let local = run(&second, &["up", "--detach", "--no-share"]);
+    assert!(
+        !local.status.success(),
+        "A failed listener still has permission to retry"
+    );
+    fs::write(second.join("release"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let status = json_of(&run(&second, &["status", "--current"]));
+        if status["live"]["unavailable_domains"].is_null() {
+            assert_eq!(
+                status["live"]["endpoints"]["web"]["shared"],
+                json!(["https://second.dev.example.com"])
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(request(b, "second.dev.example.com"), "second|200");
+    assert!(request(a, "second.dev.example.com").ends_with("|404"));
+    assert!(request(b, "first.dev.example.com").ends_with("|404"));
+}

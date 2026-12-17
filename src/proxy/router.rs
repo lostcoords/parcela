@@ -103,32 +103,23 @@ pub fn sync(registry: &Registry, router: &Router) -> Result<()> {
     // Withdrawn routes lose their leases before Caddy changes, and new ones gain theirs only once
     // Caddy serves them, so a published route always answers.
     renew_leases(registry, router, &routes, false)?;
-    let mut config = render(registry, router, &routes, true)?;
-    // A LAN or domain listener Caddy could not open never takes the loopback routes down with it.
-    if FAILED_SHARE
-        .lock()
-        .is_ok_and(|failed| failed.as_ref() == Some(&config))
+    let mut config = render(registry, router, &routes)?;
+    let cached: Option<Value> = private::read_json(&proxy_dir(state).join("loaded.json")).ok();
+    // A failed optional listener must not withdraw unrelated routes. Back off briefly
+    // before retrying an identical rejection. Owners and the proxy serialize on updates.lock.
+    if let Ok(failed) = FAILED_SHARE.lock()
+        && let Some((at, desired, fallback)) = failed.as_ref()
+        && at.elapsed() < Duration::from_secs(5)
+        && desired == &config
+        && cached.as_ref() == Some(fallback)
     {
-        config = render(registry, router, &routes, false)?;
+        return renew_leases(registry, router, &routes, true);
     }
-    let cached: Result<Value> = private::read_json(&proxy_dir(state).join("loaded.json"));
-    if cached.is_ok_and(|cached| cached == config) {
+    if cached.as_ref() == Some(&config) {
         return renew_leases(registry, router, &routes, true);
     }
     if let Err(error) = load(state, &config) {
-        let servers = &config["apps"]["http"]["servers"];
-        ensure!(
-            servers.get("lan").is_some() || servers.get("domain").is_some(),
-            error
-        );
-        crate::paint::Paint::note(&format!(
-            "LAN and domain sharing are off; Caddy could not listen there: {error:#}"
-        ));
-        if let Ok(mut failed) = FAILED_SHARE.lock() {
-            *failed = Some(config);
-        }
-        config = render(registry, router, &routes, false)?;
-        load(state, &config)?;
+        config = load_available(state, config, cached.as_ref(), error)?;
     }
     private::write_json(&proxy_dir(state).join("loaded.json"), &config)?;
     renew_leases(registry, router, &routes, true)?;
@@ -144,12 +135,62 @@ pub fn sync(registry: &Registry, router: &Router) -> Result<()> {
     }
     Ok(())
 }
+/// Caddy rejects the whole update if one new socket cannot bind. Reapply it
+/// without new listeners, then recover those that can be opened independently.
+fn load_available(
+    state: &Path,
+    mut config: Value,
+    cached: Option<&Value>,
+    error: anyhow::Error,
+) -> Result<Value> {
+    let desired = config.clone();
+    let servers = config["apps"]["http"]["servers"].as_object_mut().unwrap();
+    ensure!(servers.len() > 1, error);
+    // Keep every existing listener, updating its routes even during a failure.
+    // Probe newly requested listeners individually if more than one was added.
+    let mut additions = Vec::new();
+    servers.retain(|name, server| {
+        if name == "https"
+            || cached.is_some_and(|old| {
+                old["apps"]["http"]["servers"][name]["listen"] == server["listen"]
+            })
+        {
+            return true;
+        }
+        additions.push((name.to_owned(), server.take()));
+        false
+    });
+    ensure!(!additions.is_empty(), error);
+    if cached != Some(&config) {
+        load(state, &config)?;
+    }
+    if additions.len() > 1 {
+        for (name, server) in additions {
+            config["apps"]["http"]["servers"][&name] = server;
+            if load(state, &config).is_err() {
+                config["apps"]["http"]["servers"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(&name);
+            }
+        }
+    }
+    crate::paint::Paint::note(&format!(
+        "could not load all sharing listeners; retrying: {error:#}"
+    ));
+    if let Ok(mut failed) = FAILED_SHARE.lock() {
+        *failed = Some((Instant::now(), desired, config.clone()));
+    }
+    Ok(config)
+}
+
 /// Loads the registry's routes into the running proxy, if one answers. Whether it did.
 pub fn resync(registry: &Registry) -> bool {
     current(registry.state_path()).is_ok_and(|router| sync(registry, &router).is_ok())
 }
 /// The last configuration whose LAN or domain listener Caddy refused.
-static FAILED_SHARE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+static FAILED_SHARE: std::sync::Mutex<Option<(Instant, Value, Value)>> =
+    std::sync::Mutex::new(None);
 
 /// How long one `lsof` answer stands for the same ports. Owners re-check their own listeners
 /// every 2s and withdraw a run whose listener changed, so this is a second line of defense.
@@ -193,9 +234,18 @@ fn load(state: &Path, config: &Value) -> Result<()> {
 /// Whether the loaded proxy configuration's `server` already listens on `address`.
 pub fn listening(state: &Path, server: &str, address: &str) -> bool {
     private::read_json::<Value>(&proxy_dir(state).join("loaded.json")).is_ok_and(|config| {
-        config["apps"]["http"]["servers"][server]["listen"]
-            .as_array()
-            .is_some_and(|listen| listen.iter().any(|listened| listened == address))
+        let servers = &config["apps"]["http"]["servers"];
+        let contains = |key: &str| {
+            servers[key]["listen"]
+                .as_array()
+                .is_some_and(|listen| listen.iter().any(|listened| listened == address))
+        };
+        // Older proxies used a single domain server.
+        contains(server)
+            || (server == "domain"
+                && address
+                    .strip_prefix("127.0.0.1:")
+                    .is_some_and(|port| contains(&format!("domain-{port}"))))
     })
 }
 fn lease_directory(state: &Path, router: &Router, session: &Session) -> PathBuf {
@@ -423,14 +473,20 @@ fn lan_page_load(injector: &str, address: &std::net::SocketAddr, session: &Sessi
     })
 }
 
-pub fn configuration(registry: &Registry, router: &Router) -> Result<Value> {
-    render(registry, router, &routes(registry, router)?, true)
+/// Bring up local HTTPS first. Optional listeners are added by the first sync,
+/// which can fall back and retry if a sharing port is taken.
+pub(super) fn initial_configuration(registry: &Registry, router: &Router) -> Result<Value> {
+    render(registry, router, &[])
 }
-/// The whole Caddy configuration. With `shared`, runs started with `--lan` also answer on their
+
+pub fn configuration(registry: &Registry, router: &Router) -> Result<Value> {
+    render(registry, router, &routes(registry, router)?)
+}
+/// The whole Caddy configuration. Runs started with `--lan` also answer on their
 /// LAN address under `.local` names, on a server of their own so LAN clients reach nothing else,
 /// and runs started with `--domain` answer their names in plain HTTP on a loopback server, for
 /// the person's own front proxy to terminate TLS in front of it.
-fn render(registry: &Registry, router: &Router, ready: &[Route], shared: bool) -> Result<Value> {
+fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value> {
     let state = registry.state_path();
     let dashboard = format!(
         "unix/{}",
@@ -467,8 +523,8 @@ fn render(registry: &Registry, router: &Router, ready: &[Route], shared: bool) -
     let mut lan_listen = std::collections::BTreeSet::new();
     let mut lan_hosts = Vec::new();
     let mut wildcards = Vec::new();
-    let mut domain_routes = Vec::new();
-    let mut domain_listen = std::collections::BTreeSet::new();
+    // Separate servers prevent a front proxy on one port from reaching another port's names.
+    let mut domains_by_port = std::collections::BTreeMap::<u16, Vec<Value>>::new();
     for Route {
         session,
         dials,
@@ -530,8 +586,8 @@ fn render(registry: &Registry, router: &Router, ready: &[Route], shared: bool) -
             }
             routes.push(json!({"@id": format!("run-{}-{}", session.token, endpoint.service), "match":[{"host":matched, "file":leased}], "handle":handle, "terminal": true}));
             // A proxy without the device gate serves no LAN name rather than serve it ungated.
-            if let Some(ip) = lan_address
-                .filter(|ip| shared && router.protocol >= 10 && crate::share::present(*ip))
+            if let Some(ip) =
+                lan_address.filter(|ip| router.protocol >= 10 && crate::share::present(*ip))
             {
                 let host = crate::share::local_host(&endpoint.hostname);
                 lan_listen.insert(format!("{ip}:{}", router.front_door.https));
@@ -546,13 +602,13 @@ fn render(registry: &Registry, router: &Router, ready: &[Route], shared: bool) -
                     "handle":[paired(&dashboard, &host), lan_handle(address, session)], "terminal": true}));
                 lan_hosts.push(host);
             }
-            for domain in domains.iter().filter(|_| shared) {
+            for domain in domains {
                 let host = domain.host(&endpoint.hostname);
                 let mut matched = vec![host.clone()];
                 if wildcard.contains(&endpoint.service) {
                     matched.push(format!("*.{host}"));
                 }
-                domain_listen.insert(format!("127.0.0.1:{}", domain.port));
+                let domain_routes = domains_by_port.entry(domain.port).or_default();
                 if badge {
                     domain_routes.push(json!({"match":[{"host":matched, "path":[ENVIRONMENT_PATHS], "file":leased}],
                         "handle":[{"handler":"reverse_proxy", "upstreams":[{"dial":dashboard}],
@@ -600,11 +656,11 @@ fn render(registry: &Registry, router: &Router, ready: &[Route], shared: bool) -
         servers["lan"] = json!({"listen":lan_listen, "protocols":["h1","h2"],
             "listener_wrappers":wrappers, "tls_connection_policies":[{}], "automatic_https":{"disable_redirects":true}, "routes":lan_routes});
     }
-    if !domain_routes.is_empty() {
+    for (port, mut domain_routes) in domains_by_port {
         domain_routes.push(json!({"handle":[{"handler":"static_response", "status_code":404, "body":"No shared Parcela route\n"}], "terminal":true}));
         // The front proxy is the client here, so its X-Forwarded-Proto and -Host reach the app,
         // which then builds https:// links to the name the browser asked for.
-        servers["domain"] = json!({"listen":domain_listen, "protocols":["h1"],
+        servers[format!("domain-{port}")] = json!({"listen":[format!("127.0.0.1:{port}")], "protocols":["h1"],
             "trusted_proxies":{"source":"static", "ranges":["127.0.0.1/32", "::1/128"]},
             "automatic_https":{"disable":true}, "routes":domain_routes});
     }

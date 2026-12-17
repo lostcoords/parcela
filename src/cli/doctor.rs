@@ -232,19 +232,15 @@ fn proxy(state: &Path) -> Check {
     }
 }
 
-/// Whether this checkout's environment already runs, so the next step is to open it.
-fn running(path: &Path, state: &Path) -> bool {
-    (|| -> Result<bool> {
-        let source = locate(path)?;
-        let manifest = Manifest::load(&source.join("parcela.yaml"))?;
-        let Some(registry) = parcela::state::registry::Registry::open(state, false)? else {
-            return Ok(false);
-        };
-        let workspace = registry.current(&source, &manifest)?;
-        let status = parcela::environment::lifecycle::status(&registry, &workspace)?;
-        Ok(status["state"] == "ready")
-    })()
-    .unwrap_or(false)
+/// Ask the current owner once for both the next action and missing listeners.
+fn current_status(path: &Path, state: &Path) -> Result<serde_json::Value> {
+    let source = locate(path)?;
+    let manifest = Manifest::load(&source.join("parcela.yaml"))?;
+    let Some(registry) = parcela::state::registry::Registry::open(state, false)? else {
+        return Ok(serde_json::Value::Null);
+    };
+    let workspace = registry.current(&source, &manifest)?;
+    parcela::environment::lifecycle::status(&registry, &workspace)
 }
 
 /// Something that went wrong in the last day, from the proxy's or an environment's log. Reported,
@@ -379,6 +375,11 @@ pub fn run(probes: Probes<'_>, out: Output) -> Result<bool> {
     } else {
         proxy(probes.state)
     });
+    let status = current_status(probes.path, probes.state).unwrap_or_default();
+    let missing = super::render::unavailable_domains(&status);
+    if !missing.is_empty() {
+        checks.push(Check::fail("domain", missing.trim(), "check the domain port or restart with a different --domain-port and update your front proxy"));
+    }
     let ready = checks.iter().all(|check| check.ok);
     let problems = recent_problems(probes.state);
     let mut notes = if headless {
@@ -414,7 +415,7 @@ pub fn run(probes: Probes<'_>, out: Output) -> Result<bool> {
         .iter()
         .find_map(|check| check.fix.clone())
         .unwrap_or_else(|| {
-            if running(probes.path, probes.state) {
+            if status["state"] == "ready" {
                 "parcela open".into()
             } else {
                 "parcela up".into()

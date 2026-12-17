@@ -48,6 +48,9 @@ pub struct LiveStatus {
     pub listener_owned: bool,
     pub router_owned: bool,
     pub route_published: bool,
+    /// Requested by this generation but currently missing their loopback listener.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_domains: Vec<crate::share::Domain>,
     pub owner_pid: u32,
     pub listener_pids: Vec<u32>,
     pub endpoints: std::collections::BTreeMap<String, EndpointHealth>,

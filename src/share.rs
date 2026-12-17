@@ -175,6 +175,25 @@ impl Share {
         self.lan.is_none() && self.tailscale.is_none() && self.domains.is_empty()
     }
 
+    /// The owner keeps the requested domains so the proxy can retry. Advertise only
+    /// the routes that made it into Caddy's active configuration.
+    pub(crate) fn published(&self, state: &Path, leased: bool) -> (Self, Vec<Domain>) {
+        let mut active = self.clone();
+        let mut missing = Vec::new();
+        // All domains of a run share one port. Read the loaded configuration once.
+        if let Some(first) = self.domains.first()
+            && (!leased
+                || !crate::proxy::router::listening(
+                    state,
+                    "domain",
+                    &format!("127.0.0.1:{}", first.port),
+                ))
+        {
+            missing = std::mem::take(&mut active.domains);
+        }
+        (active, missing)
+    }
+
     /// The URLs other devices use for `endpoint`.
     pub fn urls(&self, endpoint: &Endpoint) -> Vec<String> {
         let mut urls = Vec::new();

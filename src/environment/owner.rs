@@ -260,6 +260,7 @@ impl Owner<'_> {
                 .collect::<Vec<_>>();
             let healthy = waiting.is_empty();
             listener = observed;
+            let announce = healthy && !ready;
             if healthy != ready {
                 ready = healthy;
                 became_ready |= ready;
@@ -273,16 +274,6 @@ impl Owner<'_> {
                 })?;
                 published = None;
                 if ready {
-                    eprint!(
-                        "{}",
-                        ready_notice(
-                            self.workspace,
-                            &self.record.session,
-                            &endpoints,
-                            &self.record.manifest,
-                            &self.record.share,
-                        )
-                    );
                     private::write_json(
                         &self.path.join("last-successful.json"),
                         &self.record.manifest,
@@ -334,6 +325,28 @@ impl Owner<'_> {
                     crate::paint::Paint::note(
                         "router URL changed; application stays alive but unrouted until explicit restart",
                     );
+                }
+            }
+            if announce {
+                let (active, missing) = self
+                    .record
+                    .share
+                    .published(self.registry.state_path(), published.is_some());
+                eprint!(
+                    "{}",
+                    ready_notice(
+                        self.workspace,
+                        &self.record.session,
+                        &endpoints,
+                        &self.record.manifest,
+                        &active
+                    )
+                );
+                for domain in missing {
+                    crate::paint::Paint::note(&format!(
+                        "{} unavailable on 127.0.0.1:{}; proxy will retry",
+                        domain.name, domain.port
+                    ));
                 }
             }
             // A hook can take longer than the readiness timeout, which counts from its end.
@@ -500,6 +513,19 @@ fn live_status(
     health: &Health,
 ) -> Result<serde_json::Value> {
     let current = current_session(registry, session)?;
+    let current_router = if manifest.services.is_empty() {
+        None
+    } else {
+        router::current(registry.state_path()).ok()
+    };
+    let router_owned = current_router
+        .as_ref()
+        .is_some_and(|router| Some(&router.token) == current.router_token.as_ref());
+    let route_published = current_router
+        .as_ref()
+        .is_some_and(|router| router::route_published(registry, router, &current));
+    let (share, unavailable_domains) =
+        share.published(registry.state_path(), router_owned && route_published);
     let mut endpoints = BTreeMap::new();
     let mut listeners = Vec::new();
     let all = session.endpoints(manifest.default_service.as_deref());
@@ -539,17 +565,6 @@ fn live_status(
         !endpoints.is_empty() && endpoints.values().all(|endpoint| endpoint.http_ready);
     let listener_owned =
         !endpoints.is_empty() && endpoints.values().all(|endpoint| endpoint.listener_owned);
-    let current_router = if manifest.services.is_empty() {
-        None
-    } else {
-        router::current(registry.state_path()).ok()
-    };
-    let router_owned = current_router
-        .as_ref()
-        .is_some_and(|router| Some(&router.token) == current.router_token.as_ref());
-    let route_published = current_router
-        .as_ref()
-        .is_some_and(|router| router::route_published(registry, router, &current));
     let state = if current.status == SessionStatus::Stopping {
         LiveState::Stopping
     } else if current.status == SessionStatus::Ready
@@ -567,6 +582,7 @@ fn live_status(
         listener_owned,
         router_owned,
         route_published,
+        unavailable_domains,
         owner_pid: std::process::id(),
         listener_pids: listeners,
         endpoints,

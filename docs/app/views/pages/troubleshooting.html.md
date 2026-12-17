@@ -20,6 +20,12 @@ parcela: port 1443 is already in use by Python (pid 57668); choose another with 
 
 Run `parcela doctor` to see which setting selected the port. If another process owns it, the suggested `parcela config set proxy.port` command uses a port that was free during the check. Doctor leaves the listener and your settings alone. Apply the command in the account that needs a new port, then run `parcela doctor` again. See [Shared machines](/docs/shared-machines) for two accounts and a shared domain.
 
+## Local HTTPS works but the shared domain is unavailable
+
+Run `parcela status --current` and `parcela doctor`. If another listener took the domain port during startup, Parcela keeps local HTTPS working and retries the domain automatically. The JSON field `live.unavailable_domains` lists each affected domain and its port. A run waiting for that port can start sharing again. Use `parcela restart --detach --no-share` to keep it local.
+
+If the port belongs to someone else, choose a distinct one and update the [front proxy](/docs/shared-machines#route-a-shared-domain). If the URL appears in `shared` and still fails, check the front proxy's hostname and upstream port, DNS and certificate separately.
+
 ## `up` times out
 
 ```text

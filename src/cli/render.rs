@@ -2,6 +2,21 @@
 use super::output::{Style, cell, table, url_of};
 use serde_json::Value;
 
+pub fn unavailable_domains(row: &Value) -> String {
+    row["live"]["unavailable_domains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|domain| {
+            format!(
+                "  {} unavailable on 127.0.0.1:{}; proxy will retry\n",
+                cell(&domain["name"]),
+                cell(&domain["port"])
+            )
+        })
+        .collect()
+}
+
 pub fn status(row: &Value, style: &Style) -> String {
     let workspace = &row["workspace"];
     let mut text = format!(
@@ -51,6 +66,7 @@ pub fn status(row: &Value, style: &Style) -> String {
             text.push_str(&format!("  {}\n", style.url(&url)));
         }
     }
+    text.push_str(&unavailable_domains(row));
     let processes: Vec<Vec<String>> = row["processes"]
         .as_array()
         .into_iter()
@@ -170,6 +186,7 @@ pub fn started(value: &Value, style: &Style) -> String {
             style.url(&url)
         )
     };
+    text.push_str(&unavailable_domains(value));
     let live = &value["live"]["endpoints"];
     let (main, others): (Vec<&Value>, Vec<&Value>) = value["session"]["endpoints"]
         .as_array()

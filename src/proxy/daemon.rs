@@ -1,7 +1,8 @@
 //! `parcela proxy run`: the background process that owns Caddy, the dashboard and the badge
 //! injector, and renews route leases every second until a signal arrives.
 use super::router::{
-    PROTOCOL, RENEW, Router, VERSION, configuration, current, proxy_dir, socket, sync, verify,
+    PROTOCOL, RENEW, Router, VERSION, current, initial_configuration, proxy_dir, socket, sync,
+    verify,
 };
 use crate::{
     http,
@@ -65,7 +66,7 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
         version: VERSION.into(),
         protocol: PROTOCOL,
     };
-    let config = configuration(registry, &router)?;
+    let config = initial_configuration(registry, &router)?;
     let _dashboard = crate::proxy::dashboard::Server::start(state, front_door)?;
     let _injector = crate::proxy::inject::Server::start(state)?;
     let config_path = directory.join("caddy.json");

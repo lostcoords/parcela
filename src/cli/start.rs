@@ -129,15 +129,19 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     if start.no_share && !start.restart && registry.session(&workspace.id)?.is_some() {
         let status = lifecycle::status(&registry, &workspace)?;
         let state = status["state"].as_str().unwrap_or("unknown");
-        let shared = status["live"]["endpoints"]
-            .as_object()
-            .is_some_and(|endpoints| {
-                endpoints.values().any(|endpoint| {
-                    endpoint["shared"]
-                        .as_array()
-                        .is_some_and(|urls| !urls.is_empty())
-                })
-            });
+        // A failed domain bind may recover automatically. This generation is still shared.
+        let shared = status["live"]["unavailable_domains"]
+            .as_array()
+            .is_some_and(|domains| !domains.is_empty())
+            || status["live"]["endpoints"]
+                .as_object()
+                .is_some_and(|endpoints| {
+                    endpoints.values().any(|endpoint| {
+                        endpoint["shared"]
+                            .as_array()
+                            .is_some_and(|urls| !urls.is_empty())
+                    })
+                });
         ensure!(
             state == "stopped" || (state == "ready" && !shared),
             "existing run is shared or cannot be verified local-only; run `parcela restart --no-share`"
@@ -304,32 +308,26 @@ fn already_running(
         let authority = url.split('/').nth(2).unwrap_or_default();
         authority.split(':').next().unwrap_or_default().to_owned()
     };
-    let domains: Vec<(String, String)> = share
-        .domains
-        .iter()
-        .map(|domain| {
-            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-            (format!("--domain {domain}"), format!(".{domain}"))
-        })
-        .collect();
-    let asked = [
-        (
-            share.lan || share.lan_ip.is_some(),
-            "--lan".into(),
-            ".local".into(),
-        ),
-        (share.tailscale, "--tailscale".into(), ".ts.net".into()),
-    ]
-    .into_iter()
-    .chain(
-        domains
-            .into_iter()
-            .map(|(flag, suffix)| (true, flag, suffix)),
-    );
-    for (asked, flag, suffix) in asked {
+    let available = |suffix: &str| shared.iter().any(|url| host(url).ends_with(suffix));
+    for (asked, flag, suffix) in [
+        (share.lan || share.lan_ip.is_some(), "--lan", ".local"),
+        (share.tailscale, "--tailscale", ".ts.net"),
+    ] {
         ensure!(
-            !asked || shared.iter().any(|url| host(url).ends_with(&suffix)),
+            !asked || available(suffix),
             "{name} is already running without {flag}; run `parcela restart {flag}`"
+        );
+    }
+    for domain in &share.domains {
+        let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+        let retrying = status["live"]["unavailable_domains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| item["name"] == domain);
+        ensure!(
+            retrying || available(&format!(".{domain}")),
+            "{name} is already running without --domain {domain}; run `parcela restart --domain {domain}`"
         );
     }
     Ok(Some(serde_json::json!({
