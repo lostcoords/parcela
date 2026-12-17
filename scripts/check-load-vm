@@ -1,0 +1,20 @@
+#!/bin/bash
+# Local synthetic database and asset builds. No external app or checkout.
+set -euo pipefail
+[[ $# -ge 6 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP LSOF GIT JUJUTSU PYTHON ESBUILD [DEPENDENCY ...]" >&2
+    exit 2
+}
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/load-guest.sh"
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+install -m644 "$base/scripts/live/worktree_load.py" "$root/load.py"
+pack_guest
+for count in 1 2 4; do
+    if ! run_guest 60 2 "$tmp" "$count" || [[ -e $tmp/qemu.pid ]] ||
+        ! grep "^PASS loaded_trees=$count " "$tmp/log"; then
+        tail -30 "$tmp/log" >&2
+        exit 1
+    fi
+done

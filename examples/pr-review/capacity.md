@@ -61,3 +61,52 @@ to `https://w1-review.localhost:32443/` and its siblings use the guest CA
 directly. The test checks the next sibling while stopping each tree and replaces
 the seed before restarting. Every URL must still serve its original data.
 All guest state disappears on poweroff.
+
+## SQLite writes during JS and CSS rebuilds
+
+Use the same prerequisites plus signed Python, esbuild and any required
+compatibility libraries. The tested Arch bootstrap already contains SQLite.
+
+```sh
+CARGO_NET_OFFLINE=true scripts/check-load-vm \
+  /path/to/archlinux-bootstrap-x86_64.tar.zst \
+  /path/to/lsof-VERSION-x86_64.pkg.tar.zst \
+  /path/to/git-VERSION-x86_64.pkg.tar.zst \
+  /path/to/jujutsu-VERSION-x86_64.pkg.tar.zst \
+  /path/to/python-VERSION-x86_64.pkg.tar.zst \
+  /path/to/esbuild-VERSION-x86_64.pkg.tar.zst \
+  /path/to/zlib-ng-VERSION-x86_64.pkg.tar.zst \
+  /path/to/openssl-3-VERSION-x86_64.pkg.tar.zst
+```
+
+Each case boots a fresh 3 GiB, two-vCPU guest. Each linked worktree runs a
+Python HTTP service behind Parcela. In each of 64 synchronized rounds, one
+client issues eight sequential HTTPS POSTs, each committing 4 KiB to that
+tree's SQLite file. Another worker changes the entry point and invokes a
+fresh esbuild process to bundle and minify 64 JS modules and their CSS.
+The test checks row IDs, tree identities and the generated assets over HTTPS.
+
+One run with Python 3.14.10 and esbuild 0.28.2 on the same host completed
+all rounds under heavy CPU contention. Other builds were linking on the host
+throughout the run. Guest service CPU averaged roughly one core out of two.
+Treat the latency numbers as a busy-host example. They cannot predict quiet
+host performance or isolate the effect of adding another tree.
+
+| Trees | Writes / builds | All 64 rounds | POST p95 | Build p95 | Avg. CPU cores | Sampled peak increase |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 512 / 64 | 6.29 s | 25.9 ms | 112 ms | 1.01 | 53 MiB |
+| 2 | 1,024 / 128 | 17.54 s | 85.8 ms | 345 ms | 0.93 | 89 MiB |
+| 4 | 2,048 / 256 | 27.49 s | 135.6 ms | 782 ms | 1.07 | 156 MiB |
+
+Each request opens a fresh TLS connection. The POST measurement includes
+the handshake, proxy, application and commit. Build time includes process
+startup and excludes the asset checks. Both p95 columns use nearest ranks
+across all worktrees. CPU is average cores used by the guest test service
+and its descendants during the rounds. Memory is the largest observed
+`memory.current` increase above the pre-start baseline, sampled about every
+10 ms. This includes the load driver and file cache and can miss brief peaks.
+
+SQLite runs on a RAM filesystem here. These numbers omit physical disk
+latency, network round trips, PostgreSQL, a browser, a development server
+watcher and model inference. Measure your actual stack before assigning
+a VM budget or choosing a concurrency limit.
