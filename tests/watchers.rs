@@ -249,6 +249,17 @@ fn watcher_owner_recovery_adopts_the_same_process_without_a_proxy() {
 }
 
 #[test]
+fn a_failed_worker_cannot_report_ready_on_the_tick_that_spawned_it() {
+    let env =
+        Environment::new("version: 1\nproject: exit\nservices:\n  worker: {command: 'exit 7'}\n");
+    let output = env.run(&["up", "--detach"]);
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("worker exited with code 7"), "{message}");
+    assert!(!env.path().join("state/proxy").exists());
+}
+
+#[test]
 fn foreground_watcher_exit_propagates_without_starting_the_proxy() {
     let env =
         Environment::new("version: 1\nproject: exit\nservices:\n  build: {command: 'exit 7'}\n");

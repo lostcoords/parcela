@@ -495,9 +495,15 @@ impl Supervisor {
                     (!slot.identity.as_ref().is_some_and(Identity::alive))
                         .then(|| hook_code(&self.runtime, node))
                 }
-                _ => None,
+                _ => continue,
             };
             let Some(code) = exit else {
+                // An unprobed worker is ready only after we have observed it
+                // running on a subsequent tick. Spawning the shell can succeed
+                // even when its command immediately fails.
+                if node.kind == Kind::Service && node.probe.is_none() {
+                    slot.healthy = true;
+                }
                 continue;
             };
             changed = true;
@@ -599,9 +605,7 @@ impl Supervisor {
             .filter_map(|(node, slot)| {
                 let ready = match &slot.state {
                     State::Exited(Some(0)) => node.probe.is_none() || slot.healthy,
-                    State::Running(_) => {
-                        node.kind != Kind::Hook && (node.probe.is_none() || slot.healthy)
-                    }
+                    State::Running(_) => node.kind == Kind::Publisher || slot.healthy,
                     _ => false,
                 };
                 (!ready).then(|| format!("{}: waiting for startup or healthcheck", node.name))
