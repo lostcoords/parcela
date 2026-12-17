@@ -1,6 +1,0 @@
-:root { color-scheme: dark; }
-body { background: #0c1219; color: #edf5fa; font: 1rem/1.5 system-ui, sans-serif; }
-main { max-width: 26rem; margin: 16vh auto; padding: 1.5rem; overflow-wrap: anywhere; }
-h1 { font-size: 1.5rem; }
-p { color: #c2ccd2; }
-button { background: #64e7c1; color: #0c1219; border: 0; border-radius: .5rem; padding: .5rem 1rem; font: inherit; font-weight: 600; cursor: pointer; }

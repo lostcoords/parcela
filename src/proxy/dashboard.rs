@@ -361,7 +361,7 @@ fn serve(
         (
             200,
             "text/css; charset=utf-8",
-            include_bytes!("dashboard/login.css").to_vec(),
+            include_bytes!("dashboard/ui.css").to_vec(),
         )
     } else if login || allow {
         if !same_origin || method != "POST" || !acting {

@@ -1,0 +1,8 @@
+<main class="mx-auto mt-24 max-w-md px-6 [overflow-wrap:anywhere]">
+  <%= lc_stack gap: :group do %>
+    <img src="/_parcela/badge.png" alt="" width="32" height="32">
+    <%= lc_heading "Sign in to Parcela", level: 1 %>
+    <%= lc_text "Checking access…", tone: :muted, role: "status" %>
+    <%= lc_button "Allow access", hidden: true, class: "self-start" %>
+  <% end %>
+</main>

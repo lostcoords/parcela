@@ -6,6 +6,7 @@
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "../../src/proxy/dashboard/index.html";
 @source "../../src/proxy/dashboard/logs.html";
+@source "../../src/proxy/dashboard/login.html";
 @source "../../src/proxy/dashboard/logs.js";
 @import "../../target/dashboard/app/assets/builds/tailwind/lostcoords_ui_components.css";
 
