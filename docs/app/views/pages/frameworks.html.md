@@ -189,7 +189,7 @@ services:
 
 ### Redis, Sidekiq and queues
 
-Run a Redis per environment on a named port. Its dump goes to `PARCELA_DATA_DIR`:
+Run one Redis process per environment on a named port. Its dump goes to `PARCELA_DATA_DIR`.
 
 ```yaml
 ports: [redis]
@@ -213,7 +213,9 @@ services:
 
 Pass `REDIS_URL` to each component that uses Redis, including Rails' cache store and Action Cable's Redis adapter. Sidekiq reads it when no other URL is configured. Rails' generated development Cable configuration uses the `async` adapter until changed.
 
-Keep job queues separate. Workers sharing the same queue can consume each other's jobs. Sidekiq 7 does not support namespaces. On a shared Redis server, assign a distinct database index to each environment. For caches that accept namespaces, use a prefix such as `shop:${PARCELA_ENVIRONMENT_NAME}:`.
+Keep job queues separate. Workers sharing the same queue can consume each other's jobs. Sidekiq 7 does not support namespaces. If you share a Redis server, first check that every producer and worker can select a separate database index for each environment. For caches that accept namespaces, use a prefix such as `shop:${PARCELA_ENVIRONMENT_ID}:`.
+
+The [Redis worker example](https://github.com/lostcoords/parcela/tree/main/examples/redis-worker) runs two Git worktrees with private Unix sockets and no TCP listeners. It verifies that two jobs writing the same filename produce independent uploads and SQLite rows. It also measures [snapshot and restore](/docs/cli#snapshot) and shows how to reuse a cache of synthetic assets across checkouts.
 
 Queues that live in the database, such as Solid Queue, GoodJob or Oban, are separate once the database is.
 
