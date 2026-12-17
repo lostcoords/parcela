@@ -150,6 +150,10 @@ pub struct Tailnet {
     pub socket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
+    /// Private Serve targets belong to one generation. Pre-lease runs
+    /// omitted this field and cannot safely be adopted for publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress: Option<uuid::Uuid>,
     pub host: String,
     /// The tailnet HTTPS port of each service.
     pub ports: BTreeMap<String, u16>,
@@ -200,6 +204,12 @@ impl Share {
     }
 
     pub(crate) fn check_recovery(&self) -> Result<()> {
+        ensure!(
+            self.tailscale
+                .as_ref()
+                .is_none_or(|tailnet| tailnet.ingress.is_some()),
+            "previous Tailscale run used a direct backend. Run `parcela down`, then start again to enable route leases"
+        );
         if !self.domains.is_empty() || self.tailscale.is_some() {
             self.check_restore(&crate::state::host::Host::current()?.sharing)?;
         }
@@ -336,6 +346,11 @@ impl Share {
         endpoints: &[Endpoint],
     ) -> (Self, Vec<Domain>) {
         let mut active = self.clone();
+        if let Some(tailnet) = &self.tailscale
+            && !(leased && crate::proxy::router::serve_published(state, tailnet))
+        {
+            active.tailscale = None;
+        }
         let Some(first) = self.domains.first() else {
             return (active, Vec::new());
         };
@@ -420,6 +435,7 @@ impl Share {
     /// The publisher processes to add to the graph, by name.
     pub fn processes(
         &self,
+        state: &Path,
         manifest: &Manifest,
         endpoints: &[Endpoint],
         https_port: u16,
@@ -451,13 +467,25 @@ impl Share {
                 processes.insert(format!("{PREFIX}lan-{}", endpoint.service), command);
             }
             if let Some(tailnet) = &self.tailscale {
+                let name = format!("{PREFIX}tailscale-{}", endpoint.service);
+                let Some(ingress) = tailnet.ingress else {
+                    // Keep legacy process names so down can reap them, but
+                    // never reconstruct a direct, unleased publisher.
+                    processes.insert(name, "false".into());
+                    continue;
+                };
+                let path = crate::state::sockets::serve(state, ingress, &endpoint.service)?;
+                let target = format!(
+                    "unix:{}",
+                    path.to_str().context("non-UTF-8 Tailscale socket path")?
+                );
                 let port = tailnet.ports[&endpoint.service];
                 processes.insert(
-                    format!("{PREFIX}tailscale-{}", endpoint.service),
+                    name,
                     format!(
-                        "{} serve --https={port} http://127.0.0.1:{}",
+                        "{} serve --https={port} {}",
                         tailnet.command_line(),
-                        endpoint.backend_port
+                        quote(&target)
                     ),
                 );
             }
@@ -570,6 +598,7 @@ impl Tailnet {
             binary: binary.to_str().context("non-UTF-8 tailscale path")?.into(),
             socket: request.tailscale_socket.clone(),
             node_id,
+            ingress: Some(uuid::Uuid::new_v4()),
             host,
             ports,
         })
@@ -819,6 +848,7 @@ mod tests {
                 binary: "/usr/local/bin/tailscale".into(),
                 socket: None,
                 node_id: None,
+                ingress: Some(uuid::Uuid::new_v4()),
                 host: "mb.tail1.ts.net".into(),
                 ports: BTreeMap::from([("web".into(), 443), ("api".into(), 8443)]),
             }),
@@ -954,7 +984,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            share.processes(&manifest, &[web], 1443).unwrap()["parcela-lan-web"],
+            share
+                .processes(Path::new("/"), &manifest, &[web], 1443)
+                .unwrap()["parcela-lan-web"],
             "'/usr/bin/dns-sd' -P notes _https._tcp local 443 notes.local 192.168.1.20"
         );
     }
@@ -1011,7 +1043,7 @@ esac
             "version: 1\nproject: notes\nservices: {web: {command: serve, http: {healthcheck: /}}}\n",
         ).unwrap();
         let publisher =
-            &saved.processes(&manifest, &endpoints, 1443).unwrap()["parcela-tailscale-web"];
+            &saved.processes(&private, &manifest, &endpoints, 1443).unwrap()["parcela-tailscale-web"];
         assert!(
             Command::new("/bin/sh")
                 .args(["-c", publisher])
@@ -1084,9 +1116,10 @@ esac
         let old: Share =
             serde_json::from_str(r#"{"domain":{"name":"dev.example.com","port":1480}}"#).unwrap();
         assert_eq!(old.domains.len(), 1);
-        let saved = serde_json::to_value(shared()).unwrap();
+        let share = shared();
+        let saved = serde_json::to_value(&share).unwrap();
         assert_eq!(saved["domains"].as_array().unwrap().len(), 2);
-        assert_eq!(serde_json::from_value::<Share>(saved).unwrap(), shared());
+        assert_eq!(serde_json::from_value::<Share>(saved).unwrap(), share);
         assert!(
             serde_json::to_value(Share::default())
                 .unwrap()
@@ -1096,13 +1129,49 @@ esac
     }
 
     #[test]
+    fn old_serve_runs_can_be_stopped_but_never_republished_directly() {
+        let share: Share = serde_json::from_value(json!({
+            "tailscale": {"binary": "tailscale", "host": "node.ts.net", "ports": {"web": 443}}
+        }))
+        .unwrap();
+        assert!(
+            share
+                .check_recovery()
+                .unwrap_err()
+                .to_string()
+                .contains("parcela down")
+        );
+        let manifest = Manifest::parse(
+            "version: 1\nproject: notes\nservices:\n  web:\n    command: serve\n    http: {healthcheck: /}\n",
+        ).unwrap();
+        let processes = share
+            .processes(
+                Path::new("/"),
+                &manifest,
+                &[endpoint("web", "notes.localhost", 24001)],
+                1443,
+            )
+            .unwrap();
+        assert_eq!(processes["parcela-tailscale-web"], "false");
+    }
+
+    #[test]
     fn publishers_run_per_service() {
         let manifest = Manifest::parse(
             "version: 1\nproject: notes\nservices:\n  web:\n    command: serve\n    http: {healthcheck: /}\n",
         )
         .unwrap();
-        let processes = shared()
+        let share = shared();
+        let state = tempfile::tempdir().unwrap();
+        let ingress = share.tailscale.as_ref().unwrap().ingress.unwrap();
+        let socket = |id, service| crate::state::sockets::serve(state.path(), id, service).unwrap();
+        let web = socket(ingress, "web");
+        assert_ne!(web, socket(ingress, "api"));
+        assert_ne!(web, socket(uuid::Uuid::new_v4(), "web"));
+        assert!(web.as_os_str().len() < 104);
+        let processes = share
             .processes(
+                state.path(),
                 &manifest,
                 &[endpoint("web", "notes.localhost", 24001)],
                 1443,
@@ -1114,7 +1183,10 @@ esac
         );
         assert_eq!(
             processes["parcela-tailscale-web"],
-            "'/usr/local/bin/tailscale' serve --https=443 http://127.0.0.1:24001"
+            format!(
+                "'/usr/local/bin/tailscale' serve --https=443 'unix:{}'",
+                web.display()
+            )
         );
     }
 
@@ -1125,7 +1197,7 @@ esac
         )
         .unwrap();
         let error = shared()
-            .processes(&manifest, &[], 1443)
+            .processes(Path::new("/"), &manifest, &[], 1443)
             .unwrap_err()
             .to_string();
         assert!(
@@ -1134,7 +1206,7 @@ esac
         );
         assert!(
             Share::default()
-                .processes(&manifest, &[], 1443)
+                .processes(Path::new("/"), &manifest, &[], 1443)
                 .unwrap()
                 .is_empty()
         );

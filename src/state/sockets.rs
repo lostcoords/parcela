@@ -11,6 +11,27 @@ pub struct Environment {
     pub control: PathBuf,
 }
 
+/// One private socket per Tailscale service and generation. Its name is
+/// independent of the checkout and remains stable across owner recovery.
+/// 24 hex digits fit even at the maximum supported macOS base length.
+pub fn serve(state: &Path, ingress: uuid::Uuid, service: &str) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(ingress.as_bytes())
+        .chain_update(service.as_bytes())
+        .finalize();
+    let name: String = digest[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let path = directory(state)?.join(name);
+    ensure!(
+        path.as_os_str().len() < 104,
+        "Tailscale socket path too long"
+    );
+    Ok(path)
+}
+
 pub fn dashboard(state: &Path) -> Result<PathBuf> {
     Ok(directory(state)?.join("dashboard.sock"))
 }
@@ -82,7 +103,7 @@ fn directory(state: &Path) -> Result<PathBuf> {
 pub fn base() -> PathBuf {
     user_directory()
         .filter(|path| {
-            // The longest socket adds /parcela/<hash>/<12 characters>-ctl.sock.
+            // The Serve filename adds 3 bytes to this limit, still below 104.
             path.is_absolute()
                 && path.as_os_str().len() + "/parcela/12345678/123456789012-ctl.sock".len() < 100
                 && private::existing_directory(path).is_ok()

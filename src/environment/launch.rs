@@ -65,6 +65,10 @@ pub fn run(
         None
     } else {
         let router = crate::proxy::ensure_running(registry.state_path(), &workspace.hostname)?;
+        ensure!(
+            !request.tailscale || router.protocol == router::PROTOCOL,
+            "Tailscale sharing requires the current proxy. Run `parcela proxy restart`"
+        );
         crate::proxy::offer_trust(registry.state_path());
         Some(router)
     };
@@ -159,7 +163,12 @@ pub fn run(
                     &workspace.source,
                     &path,
                     setup_pending(manifest, &path),
-                    &share.processes(manifest, &endpoints, https_port(router.as_ref()))?,
+                    &share.processes(
+                        registry.state_path(),
+                        manifest,
+                        &endpoints,
+                        https_port(router.as_ref()),
+                    )?,
                 )?
             }
         };
@@ -340,7 +349,12 @@ pub fn preflight(
             &workspace.source,
             &path,
             force_setup || setup_pending(manifest, &path),
-            &share.processes(manifest, &endpoints, https_port(active_router.as_ref()))?,
+            &share.processes(
+                registry.state_path(),
+                manifest,
+                &endpoints,
+                https_port(active_router.as_ref()),
+            )?,
         )?;
     }
     Ok(())

@@ -389,6 +389,9 @@ impl Owner<'_> {
                         .div_ceil(1000);
                     eprintln!("  Preview expires in {remaining}s");
                 }
+                if self.record.share.tailscale.is_some() && active.tailscale.is_none() {
+                    crate::paint::Paint::note("Tailscale routes unavailable. Check the proxy log");
+                }
                 for domain in missing {
                     crate::paint::Paint::note(&format!(
                         "{} unavailable on 127.0.0.1:{}; proxy will retry",
@@ -595,6 +598,7 @@ fn live_status(
         .as_ref()
         .is_some_and(|router| router::route_published(registry, router, &current));
     let all = session.endpoints(manifest.default_service.as_deref());
+    let requested_tailscale = share.tailscale.is_some();
     let (share, unavailable_domains) = share.published(
         registry.state_path(),
         router_owned && route_published,
@@ -678,6 +682,7 @@ fn live_status(
         router_owned,
         route_published,
         lan_published,
+        tailscale_published: requested_tailscale.then_some(share.tailscale.is_some()),
         unavailable_domains,
         owner_pid: std::process::id(),
         listener_pids: listeners,

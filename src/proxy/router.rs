@@ -1,5 +1,6 @@
 //! The proxy's routes: the Caddy configuration for running environments, its private admin
 //! socket, and the per-second route leases that expire routes when nobody renews them.
+pub(crate) mod serve;
 use crate::{
     http,
     proxy::devices::COOKIE,
@@ -26,7 +27,7 @@ pub const VERSION: &str = env!("PARCELA_VERSION");
 /// What a proxy and the commands that load routes into it must agree on: the proxy's own behavior
 /// and the shape of its Caddy configuration. Releases share a running proxy while this matches.
 /// Bump it only when that changes.
-pub const PROTOCOL: u32 = 12;
+pub const PROTOCOL: u32 = 13;
 /// Paths on app hosts that Parcela answers for that environment instead of the app.
 pub const ENVIRONMENT_PATHS: &str = "/_parcela/*";
 
@@ -132,6 +133,7 @@ pub fn sync(registry: &Registry, router: &Router) -> Result<()> {
             "proxy recovery evidence changed"
         );
         evidence.socket = private::Identity::read(&socket(state)?)?;
+        evidence.serve = serve::capture(state, &routes, &config)?;
         private::write_json(&proxy_dir(state).join("owner.json"), &evidence)?;
     }
     Ok(())
@@ -225,6 +227,19 @@ pub fn listening(state: &Path, server: &str, address: &str) -> bool {
                     .is_some_and(|port| contains(&format!("domain-{port}"))))
     })
 }
+
+/// Only announce URLs for this run's live, loaded sockets.
+pub(crate) fn serve_published(state: &Path, tailnet: &crate::share::Tailnet) -> bool {
+    let Some(ingress) = tailnet.ingress else {
+        return false;
+    };
+    let listeners = serve::current(state);
+    tailnet.ports.keys().all(|service| {
+        crate::state::sockets::serve(state, ingress, service)
+            .is_ok_and(|path| listeners.contains_key(&path) && serve::available(&listeners, &path))
+    })
+}
+
 /// A listening port may belong to other runs. Only advertise the exact
 /// hosts whose Caddy routes use this generation's private lease directory.
 pub(crate) fn domain_hosts(
@@ -282,6 +297,7 @@ struct Route {
     dials: Vec<(Endpoint, std::net::SocketAddr)>,
     /// The LAN address of a run started with `--lan`.
     lan: Option<Ipv4Addr>,
+    tailnet: Option<crate::share::Tailnet>,
     /// The front proxy's domains of a run started with `--domain`.
     domains: Vec<crate::share::Domain>,
     /// Services that also take every subdomain of their host.
@@ -318,6 +334,7 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
                 record.roots(),
                 endpoints,
                 record.share.lan,
+                record.share.tailscale.clone(),
                 record.share.domains.clone(),
                 wildcard,
             ));
@@ -326,10 +343,10 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
     // Inspect all ports once per renewal. The same port and supervisor can have a
     // different listener after an app reload, even between two consecutive renewals.
     let listeners = crate::process::Listeners::inspect(candidates.iter().flat_map(
-        |(_, _, endpoints, _, _, _)| endpoints.iter().map(|endpoint| endpoint.backend_port),
+        |(_, _, endpoints, _, _, _, _)| endpoints.iter().map(|endpoint| endpoint.backend_port),
     ))?;
     let mut routes = Vec::new();
-    for (session, roots, endpoints, lan, domains, wildcard) in candidates {
+    for (session, roots, endpoints, lan, tailnet, domains, wildcard) in candidates {
         let owned = endpoints.iter().all(|endpoint| {
             listeners
                 .owned(endpoint.backend_port, &roots)
@@ -347,6 +364,7 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
                 session,
                 dials,
                 lan,
+                tailnet,
                 domains,
                 wildcard,
             });
@@ -588,6 +606,8 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                 .context("invalid owned hostname")?,
         )?;
     }
+    let mut tailnet_servers = std::collections::BTreeMap::new();
+    let bound = std::cell::LazyCell::new(|| serve::current(state));
     let mut lan_routes = Vec::new();
     let mut lan_listen = std::collections::BTreeSet::new();
     let mut lan_hosts = Vec::new();
@@ -598,6 +618,7 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
         session,
         dials,
         lan: lan_address,
+        tailnet,
         domains,
         wildcard,
     } in ready
@@ -671,6 +692,45 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                     "handle":[paired(&dashboard, &host), lan_handle(address, session)], "terminal": true}));
                 lan_hosts.push(host);
             }
+            // Serve targets this private socket, never the backend directly.
+            // An unready run has no socket. If Caddy outlives its owner,
+            // the same expiring lease used on loopback still guards the app.
+            if router.protocol >= 13
+                && let Some(tailnet) = tailnet
+                && let Some(ingress) = tailnet.ingress
+                && let Some(port) = tailnet.ports.get(&endpoint.service)
+                && let Ok(path) = crate::state::sockets::serve(state, ingress, &endpoint.service)
+                && serve::available(&bound, &path)
+            {
+                let name = serve::name(session, &endpoint.service);
+                // tailscaled uses Host: localhost for unix: targets, passing
+                // the browser authority in X-Forwarded-Host. Match it against
+                // this service's assigned port and restore the canonical Host.
+                let authority = format!("{}:{port}", tailnet.host);
+                let hosts = if *port == 443 {
+                    vec![tailnet.host.clone(), authority]
+                } else {
+                    vec![authority]
+                };
+                let mut backend = handle.clone();
+                backend[0]["headers"]["request"]["set"]["Host"] = json!([hosts[0]]);
+                backend[0]["headers"]["request"]["set"]["X-Forwarded-Host"] = json!([hosts[0]]);
+                backend[0]["headers"]["request"]["replace"] = json!({"Cookie":[
+                    without_pairing_cookie(),
+                    {"search_regexp":format!("(^|;\\s*){}=[^;]*", super::devices::DOMAIN_COOKIE), "replace":""}
+                ]});
+                tailnet_servers.insert(name, json!({
+                    "listen":[serve::address(&path)],
+                    "protocols":["h1"], "trusted_proxies_unix":true,
+                    "automatic_https":{"disable":true},
+                    "routes":[
+                        {"match":[{"host":["localhost"], "header":{
+                            "X-Forwarded-Host":hosts, "X-Forwarded-Proto":["https"]
+                        }, "file":leased}], "handle":backend, "terminal":true},
+                        {"handle":[{"handler":"static_response", "status_code":503}], "terminal":true}
+                    ]
+                }));
+            }
             for domain in domains {
                 if domain.paired && router.protocol < 12 {
                     continue;
@@ -735,6 +795,9 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
         "https":{"listen":[format!("127.0.0.1:{https_port}")], "protocols":["h1","h2"],
             "listener_wrappers":wrappers, "tls_connection_policies":[{}], "automatic_https":{"disable_redirects":true}, "routes":routes}
     });
+    for (name, server) in tailnet_servers {
+        servers[name] = server;
+    }
     if !lan_routes.is_empty() {
         lan_routes.insert(0, certificate(&dashboard, &lan_hosts));
         lan_routes.push(json!({"handle":[{"handler":"static_response", "status_code":404, "body":"No shared Parcela route\n"}], "terminal":true}));
@@ -833,6 +896,7 @@ mod tests {
                 "127.0.0.1:4000".parse().unwrap(),
             )],
             lan: None,
+            tailnet: None,
             domains: vec![crate::share::Domain {
                 name: name.into(),
                 port,

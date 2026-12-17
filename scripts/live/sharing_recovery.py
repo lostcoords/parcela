@@ -1,6 +1,9 @@
 """Isolated Caddy, Avahi and tailscale CLI integration. Run with scripts/check-sharing."""
 from http.server import BaseHTTPRequestHandler
+import http.client
 import json
+from pathlib import Path
+import socket
 import os
 import shutil
 import signal
@@ -9,7 +12,7 @@ import subprocess
 import threading
 import uuid
 
-from live.common import Live, SERVICE, wait_for
+from live.common import Live, SERVICE, listening, wait_for
 from live.sharing import lan_fetch
 
 IP = '192.168.5.10'
@@ -80,6 +83,42 @@ def mappings():
     return list(foreground.values())
 
 
+def target():
+    entries = mappings()
+    if not entries:
+        return None
+    entry, = entries
+    path = entry['Web'][f'{TAIL}:8443']['Handlers']['/']['Proxy']
+    assert path.startswith('unix:/'), entry
+    return Path(path.removeprefix('unix:'))
+
+
+def serve(path, route='/', host=TAIL, port=8443):
+    """Replay tailscaled's upstream hop into the real Caddy socket."""
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(3)
+        stream.connect(str(path))
+        # tailscale v1.104.2 ipn/ipnlocal/serve.go uses localhost for
+        # Unix sockets, and sends the original authority in X-Forwarded-Host.
+        headers = (f'Host: localhost\r\nX-Forwarded-Host: {host}:{port}\r\nX-Forwarded-Proto: https\r\n'
+                   'X-Forwarded-For: 100.100.1.2\r\n'
+                   'Cookie: theme=blue; __Host-parcela_device=private; parcela_device=secret; app=kept\r\n')
+        if route == '/ws':
+            headers += ('Connection: Upgrade\r\nUpgrade: websocket\r\n'
+                        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n')
+        stream.sendall(f'GET {route} HTTP/1.1\r\n{headers}\r\n'.encode())
+        with http.client.HTTPResponse(stream) as response:
+            response.begin()
+            return response.status, response.read()
+
+
+def withdrawn(socket_path):
+    try:
+        return serve(socket_path)[0] == 503
+    except (FileNotFoundError, ConnectionRefusedError):
+        return True
+
+
 def resolve(name):
     result = subprocess.run(['avahi-resolve', '-4', '-n', name], capture_output=True, text=True, timeout=8)
     if not result.stdout:
@@ -100,9 +139,22 @@ def check(live, source, mode, revoked):
     endpoint = status['recorded_session']['endpoints'][0]
     port = endpoint['backend_port']
     live.ports.append(port)
-    expected = [{'TCP': {'8443': {'HTTPS': True}}, 'Web': {
-        f'{TAIL}:8443': {'Handlers': {'/': {'Proxy': f'http://127.0.0.1:{port}'}}}}}]
-    wait_for(lambda: mappings() == expected, [live.proxy, owner])
+    path = wait_for(target, [live.proxy, owner])
+    expected = mappings()
+    wait_for(lambda: serve(path)[0] == 200, [live.proxy, owner])
+    assert status['live']['tailscale_published']
+    assert path.is_socket() and path.stat().st_mode & 0o077 == 0
+    assert path.parent.stat().st_mode & 0o077 == 0
+    assert serve(path, host='parcela-dashboard.localhost')[0] == 503
+    assert serve(path, port=443)[0] == 503
+    assert serve(path, '/ws')[0] == 101
+    # Management endpoints on this host must reach the app, never Parcela.
+    assert json.loads(serve(path, '/_parcela/status')[1])['pid'] == json.loads(serve(path)[1])['pid']
+    headers = json.loads(serve(path)[1])['headers']
+    assert headers['Host'] == f'{TAIL}:8443' and headers['X-Forwarded-Proto'] == 'https', headers
+    assert headers['X-Forwarded-Host'] == headers['Host'], headers
+    assert '100.100.1.2' in headers['X-Forwarded-For'], headers
+    assert headers['Cookie'] == 'theme=blue; app=kept', headers
     wait_for(lambda: resolve('shop.local'), [live.proxy, owner])
 
     def visit(cookie=''):
@@ -112,6 +164,8 @@ def check(live, source, mode, revoked):
         owner.kill()
         owner.wait(timeout=5)
         assert live.json(source, 'status', '--current')['state'] == 'interrupted'
+        wait_for(lambda: withdrawn(path), [live.proxy])
+        assert mappings() == expected
 
     if revoked:
         assert visit(revoked)[0] == 403
@@ -129,6 +183,7 @@ def check(live, source, mode, revoked):
         assert recovered['recovered'] and recovered['live']['state'] == 'ready', recovered
         wait_for(lambda: visit(paired)[0] == 200, [live.proxy])
         assert mappings() == expected and resolve('shop.local')
+        wait_for(lambda: serve(path)[0] == 200, [live.proxy])
 
         # The adopted publishers are no longer children of this owner. Confirm
         # both are replaced after a crash without duplicating the app.
@@ -159,10 +214,60 @@ def check(live, source, mode, revoked):
     live.cli(source, 'down')
     assert live.json(source, 'status', '--current')['state'] == 'stopped'
     wait_for(lambda: not mappings(), [live.proxy])
+    wait_for(lambda: withdrawn(path), [live.proxy])
+    wait_for(lambda: not path.exists(), [live.proxy])
     wait_for(lambda: not resolve('shop.local'), [live.proxy])
     assert resolve('other.local')
     print('PASS', mode, 'revocation, mDNS and Serve cleanup, unrelated entries intact')
     return paired
+
+
+def check_expiry(live):
+    # Start a real backend early and hold back its readiness until the
+    # foreground publisher exists. The target must not reach the app yet.
+    source = live.checkout('timed', MANIFEST.replace('command: python3',
+        'command: touch "$PARCELA_RUNTIME_DIR/unhealthy" && exec python3'))
+    owner = live.spawn(source, 'up', '--name', 'timed', '--tailscale', '--ttl', '10s')
+    path = wait_for(target, [live.proxy, owner])
+    status = wait_for(lambda: (row := live.json(source, 'status', '--current'))
+                      and row.get('live') and row, [live.proxy, owner])
+    endpoint = status['recorded_session']['endpoints'][0]
+    port = endpoint['backend_port']
+    live.ports.append(port)
+    wait_for(lambda: listening(port), [live.proxy, owner])
+    assert not status['live']['tailscale_published'] and withdrawn(path)
+    assert not status['live']['endpoints']['web'].get('shared')
+    runtime = live.state / 'environments' / status['workspace']['id']
+    (runtime / 'unhealthy').unlink()
+    wait_for(lambda: serve(path)[0] == 200, [live.proxy, owner])
+    owner.send_signal(signal.SIGSTOP)
+    try:
+        wait_for(lambda: withdrawn(path), [live.proxy, owner])
+        assert listening(port) and target() == path
+    finally:
+        owner.send_signal(signal.SIGCONT)
+    assert owner.wait(timeout=12) == 0
+    wait_for(lambda: not mappings() and not path.exists(), [live.proxy])
+    print('PASS Serve waits for readiness and expires independently of a frozen owner')
+
+
+def check_caddy_recovery(live):
+    source = live.checkout('restart', MANIFEST)
+    owner = live.spawn(source, 'up', '--name', 'restart', '--tailscale')
+    path = wait_for(target, [live.proxy, owner])
+    wait_for(lambda: serve(path)[0] == 200, [live.proxy, owner])
+    app = json.loads(serve(path)[1])['pid']
+    live.ports.append(live.json(source, 'status', '--current')['recorded_session']['endpoints'][0]['backend_port'])
+    evidence = live.state / 'proxy/owner.json'
+    caddy = json.loads(evidence.read_text())['child']['pid']
+    os.kill(caddy, signal.SIGKILL)
+    wait_for(lambda: withdrawn(path), [owner])
+    wait_for(lambda: json.loads(evidence.read_text())['child']['pid'] != caddy, [owner], timeout=30)
+    wait_for(lambda: serve(path)[0] == 200, [owner])
+    assert target() == path and json.loads(serve(path)[1])['pid'] == app
+    live.cli(source, 'down')
+    wait_for(lambda: not mappings() and not path.exists())
+    print('PASS Serve reclaims its private socket after Caddy SIGKILL, app PID unchanged')
 
 
 def main():
@@ -180,6 +285,8 @@ def main():
             revoked = None
             for mode in ('normal', 'recovered', 'interrupted'):
                 revoked = check(live, source, mode, revoked)
+            check_expiry(live)
+            check_caddy_recovery(live)
         unrelated.terminate()
         unrelated.wait(timeout=5)
 

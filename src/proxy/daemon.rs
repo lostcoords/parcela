@@ -54,6 +54,7 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
                 std::os::unix::net::UnixStream::connect(&admin_socket).is_err(),
                 "unknown live admin socket preserved"
             );
+            super::router::serve::clean(&evidence.serve, &admin_socket)?;
             evidence.socket.remove_socket(&admin_socket)?;
         }
     }
@@ -142,6 +143,7 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
                 .context("proxy birth identity unavailable")?,
             child: identity.clone(),
             socket: private::Identity::read(&admin_socket)?,
+            serve: Default::default(),
             router: router.clone(),
         },
     )?;
@@ -202,6 +204,8 @@ pub(crate) struct ProxyEvidence {
     pub daemon: crate::process::Identity,
     pub child: crate::process::Identity,
     pub socket: private::Identity,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub serve: super::router::serve::Listeners,
     pub router: Router,
 }
 

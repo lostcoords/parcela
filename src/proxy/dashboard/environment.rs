@@ -359,7 +359,7 @@ fn addresses(row: &Value, hostname: &str) -> Vec<Address> {
             ),
             Some("tailscale") => (
                 "Tailscale",
-                service_issue.or_else(|| publisher_issue("tailscale")),
+                proxy_issue.or_else(|| publisher_issue("tailscale")),
             ),
             Some("domain") => ("Domain", proxy_issue),
             Some("paired_domain") => ("Paired domain", proxy_issue),
@@ -367,6 +367,13 @@ fn addresses(row: &Value, hostname: &str) -> Vec<Address> {
             _ => ("Shared", Some("Restart to verify sharing")),
         };
         addresses.push(Address::new(label, url, issue));
+    }
+    if live["tailscale_published"] == false {
+        addresses.push(Address::new(
+            "Tailscale",
+            "",
+            Some("Tailscale route unavailable"),
+        ));
     }
     for domain in live["unavailable_domains"].as_array().into_iter().flatten() {
         if let Some(name) = domain["name"].as_str() {

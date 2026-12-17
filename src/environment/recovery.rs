@@ -94,7 +94,7 @@ fn recorded_graph(
         record.children.contains_key("setup") || setup_pending(&record.manifest, path),
         &record
             .share
-            .processes(&record.manifest, &endpoints, https)?,
+            .processes(registry.state_path(), &record.manifest, &endpoints, https)?,
     )
 }
 

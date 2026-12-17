@@ -17,6 +17,14 @@ pub fn unavailable_domains(row: &Value) -> String {
         .collect()
 }
 
+fn unavailable_shares(row: &Value) -> String {
+    let mut notice = unavailable_domains(row);
+    if row["live"]["tailscale_published"] == false {
+        notice.push_str("  Tailscale routes unavailable. Check the proxy log\n");
+    }
+    notice
+}
+
 fn expiry(row: &Value) -> String {
     let live = &row["live"];
     let Some(end) = live["expires_at_unix_ms"].as_u64() else {
@@ -78,7 +86,7 @@ pub fn status(row: &Value, style: &Style) -> String {
         }
     }
     text.push_str(&expiry(row));
-    text.push_str(&unavailable_domains(row));
+    text.push_str(&unavailable_shares(row));
     let processes: Vec<Vec<String>> = row["processes"]
         .as_array()
         .into_iter()
@@ -256,7 +264,7 @@ pub fn started(value: &Value, style: &Style) -> String {
         )
     };
     text.push_str(&expiry(value));
-    text.push_str(&unavailable_domains(value));
+    text.push_str(&unavailable_shares(value));
     let live = &value["live"]["endpoints"];
     let (main, others): (Vec<&Value>, Vec<&Value>) = value["session"]["endpoints"]
         .as_array()

@@ -59,6 +59,9 @@ pub struct LiveStatus {
     /// Present only on LAN runs. Caddy can lose the interface while mDNS is still running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_published: Option<bool>,
+    /// Only on Serve runs. The proxy owns each private Serve socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_published: Option<bool>,
     /// Requested by this generation but currently missing their loopback listener.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unavailable_domains: Vec<crate::share::Domain>,
