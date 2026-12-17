@@ -208,7 +208,10 @@ async function checkReviewPreview(page) {
         const proxy = https.request(request.url(), {
           method: request.method(), ca,
           lookup: (_hostname, options, callback) => options.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4),
-          headers: request.headers(),
+          headers: {
+            ...request.headers(),
+            ...(request.isNavigationRequest() ? { 'Sec-Fetch-Dest': 'document' } : {}),
+          },
         }, response => {
           const chunks = [];
           response.on('data', chunk => chunks.push(chunk));
@@ -295,12 +298,35 @@ async function checkReviewPreview(page) {
     assert.notEqual(queries[0], next);
     assert.deepEqual(queries.slice(1, 4), [next, next, next]);
     await logsPage.close();
-    // Stop moves a row under the stopped summary, and Start brings it back.
+    // Start from a stopped service's deep link, without granting the app dashboard access.
+    const serviceUrl = await review.getByRole('link', { name: 'Open blocked', exact: true }).getAttribute('href');
+    const deep = new URL('/second?example=keep#section', serviceUrl);
     await review.getByRole('button', { name: 'Stop', exact: true }).click();
     await page.locator('#stopped-list [data-control=start]').waitFor({ state: 'attached', timeout: 30000 });
     assert.equal(await page.locator('#stopped').evaluate(element => element.open), false);
-    await page.locator('#stopped summary').click();
-    await page.locator('#stopped-list [data-control=start]').click();
+    const idle = await context.newPage();
+    idle.on('pageerror', error => errors.push(error.message));
+    const probes = [];
+    idle.on('request', request => { if (request.method() === 'HEAD') probes.push(request.url()); });
+    assert.equal((await idle.goto(deep.href)).status(), 503);
+    const link = idle.getByRole('link', { name: 'Open in dashboard' });
+    await link.waitFor();
+    if (artifacts) await idle.screenshot({ path: path.join(artifacts, 'stopped.png') });
+    const [focused] = await Promise.all([context.waitForEvent('page'), link.click()]);
+    focused.on('pageerror', error => errors.push(error.message));
+    const start = focused.getByRole('button', { name: 'Start', exact: true });
+    await start.waitFor();
+    assert.equal(focused.url(), origin + '/#worktree=' + deep.hostname);
+    assert.equal(await focused.locator('#filter').inputValue(), deep.hostname);
+    assert.equal(await focused.locator('[data-slot=list-row]').count(), 1);
+    if (artifacts) await focused.screenshot({ path: path.join(artifacts, 'start-worktree.png') });
+    await start.click();
+    await idle.getByRole('heading', { name: 'Local application' }).waitFor({ timeout: 30000 });
+    assert.equal(idle.url(), deep.href);
+    assert.equal(await idle.evaluate(() => localStorage.getItem('parcela:session')), null);
+    assert.ok(probes.length && probes.every(url => url === deep.origin + '/_parcela/unavailable'));
+    await idle.close();
+    await focused.close();
     await page.locator('#environments [data-control=stop]').nth(1).waitFor({ timeout: 30000 });
     await review.getByRole('link', { name: 'Open web', exact: true }).waitFor({ timeout: 30000 });
     // What a failure and a lost supervisor look like. Both are real in dashboard.py.

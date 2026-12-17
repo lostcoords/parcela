@@ -10,16 +10,16 @@
 body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;background:#0c1219;color:#edf5fa;font:14px/1.45 system-ui,-apple-system,sans-serif}
 main{width:min(380px,100%);padding:24px;border-radius:16px;background:color-mix(in oklab,#122635 24%,oklch(21% 0 0));box-shadow:0 0 0 1px #ffffff1a}
 img{display:block;width:32px;height:auto;margin-bottom:16px}
-small{display:block;color:#9a9ca3;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 h1{margin:2px 0 10px;font-size:20px;font-weight:650;overflow-wrap:anywhere}
 p{display:flex;align-items:center;gap:8px;margin:0 0 20px;color:#9a9ca3;overflow-wrap:anywhere}
 i{flex:none;width:8px;height:8px;border-radius:50%;background:#5c5e64}
 i.busy{background:#dda35a}
 i.failed{background:#ef7f68}
 nav{display:flex;align-items:center;flex-wrap:wrap;gap:14px}
-button{padding:7px 14px;border:0;border-radius:8px;background:#64e7c1;color:color-mix(in oklab,#122635 24%,oklch(21% 0 0));font:inherit;font-weight:600;cursor:pointer}
-button:hover{background:#fff}
+button,#dashboard{padding:7px 14px;border:0;border-radius:8px;background:#64e7c1;color:color-mix(in oklab,#122635 24%,oklch(21% 0 0));font:inherit;font-weight:600;cursor:pointer}
+button:hover,#dashboard:hover{background:#fff}
 button:disabled{opacity:.5;cursor:default}
+#dashboard{text-decoration:none}
 a{color:#9a9ca3;font-size:13px}
 a:hover{color:#edf5fa}
 :focus-visible{outline:2px solid #64e7c1;outline-offset:2px}
@@ -28,15 +28,14 @@ a:hover{color:#edf5fa}
 </head>
 <body>
 <main>
-<img src="/_parcela/badge.png" alt="">
-<small id="project" hidden></small>
+<img src="/_parcela/badge.png" width="32" height="29" alt="">
 <h1 id="name">Environment unavailable</h1>
 <p role="status"><i id="dot"></i><span id="status">Checking…</span></p>
 <nav>
 <button id="action" type="button" hidden></button>
-<a id="allow" target="_blank" rel="noopener" hidden>Allow access</a>
+<a id="dashboard" target="_blank" rel="noopener noreferrer" hidden>Open in dashboard</a>
 <a id="logs" href="/_parcela/#logs" hidden>Logs</a>
-<a id="all" href="#">All environments</a>
+<a id="all" target="_blank" rel="noopener noreferrer" href="#" hidden>All environments</a>
 </nav>
 </main>
 <script src="/_parcela/unavailable.js"></script>

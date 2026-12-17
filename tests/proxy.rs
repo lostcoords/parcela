@@ -1501,9 +1501,6 @@ fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else
     };
     let up = parcela(&["--json", "up", "--detach"]);
     assert!(up.status.success(), "{}", stderr(&up));
-    let down = parcela(&["down"]);
-    assert!(down.status.success(), "{}", stderr(&down));
-    let (_, auth) = dashboard_access(&proxy.state, https, "idle.localhost");
     let fetch = |path: &str, extra: &[&str], headers: &[&str]| {
         private_curl(
             Command::new("curl")
@@ -1517,6 +1514,11 @@ fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else
     let curl = |path: &str, extra: &[&str]| fetch(path, extra, &[]);
     let document = ["-H", "Sec-Fetch-Dest: document"];
 
+    assert!(curl("/_parcela/unavailable", &["-I"]).ends_with("\n204"));
+    let down = parcela(&["down"]);
+    assert!(down.status.success(), "{}", stderr(&down));
+    let (_, auth) = dashboard_access(&proxy.state, https, "idle.localhost");
+    assert!(curl("/_parcela/unavailable", &["-I"]).ends_with("\n503"));
     let page = curl("/deep/path?x=1", &document);
     assert!(page.ends_with("\n503"), "{page}");
     assert!(page.contains("/_parcela/unavailable.js"), "{page}");

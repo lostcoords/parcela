@@ -27,7 +27,7 @@ pub const VERSION: &str = env!("PARCELA_VERSION");
 /// What a proxy and the commands that load routes into it must agree on: the proxy's own behavior
 /// and the shape of its Caddy configuration. Releases share a running proxy while this matches.
 /// Bump it only when that changes.
-pub const PROTOCOL: u32 = 13;
+pub const PROTOCOL: u32 = 14;
 /// Paths on app hosts that Parcela answers for that environment instead of the app.
 pub const ENVIRONMENT_PATHS: &str = "/_parcela/*";
 
@@ -656,6 +656,16 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                 let tenants = format!("*.{}", endpoint.hostname);
                 matched.push(tenants.clone());
                 wildcards.push(tenants);
+            }
+            // A stopped tab waits for this exact loopback service lease. Never
+            // poll the app with the user's path, cookies or query string.
+            if router.protocol >= 14 {
+                routes.push(json!({
+                    "match":[{"host":matched, "path":["/_parcela/unavailable"], "method":["HEAD"], "file":leased}],
+                    "handle":[{"handler":"static_response","status_code":204,
+                        "headers":{"Cache-Control":["no-store"]}}],
+                    "terminal":true
+                }));
             }
             if let Some(environment) = environment {
                 routes.push(json!({"match":[{"host":matched, "path":[ENVIRONMENT_PATHS], "file":leased}], "handle":environment, "terminal": true}));

@@ -179,6 +179,8 @@
     const message = failure(environment);
     const note = acting(environment) ? null
       : environment.source_exists === false ? 'Checkout missing. Check whether it was moved or removed.'
+      : requestedHost && environment.manageable && resting(environment)
+        ? 'Start this checkout to open ' + requestedHost + ' in the original tab.'
       : NOTES[environment.state];
     if (message || note) {
       const text = clone(message ? 'problem' : 'note');
@@ -210,9 +212,16 @@
     });
   };
 
+  // A stopped app can ask us to show a hostname, never to start it.
+  // Resolve against registered service URLs, including secondary services.
+  let requestedHost = /^#worktree=([a-z0-9.-]+\.localhost)$/.exec(location.hash)?.[1];
+  if (requestedHost) $('filter').value = requestedHost;
   const draw = () => {
     const term = $('filter').value.trim().toLowerCase();
-    const rows = environments.filter(environment => `${environment.project} ${environment.name} ${environment.state} ${environment.git || ''}`.toLowerCase().includes(term));
+    const rows = requestedHost ? environments.filter(environment =>
+      environment.id && environment.state !== 'not started'
+      && environment.services.some(service => new URL(service.url).hostname === requestedHost))
+      : environments.filter(environment => `${environment.project} ${environment.name} ${environment.state} ${environment.git || ''}`.toLowerCase().includes(term));
     const signature = JSON.stringify([term, rows, refused]);
     if (signature === drawn) return;
     drawn = signature;
@@ -656,7 +665,13 @@
     health();
   };
 
-  $('filter').addEventListener('input', draw);
+  $('filter').addEventListener('input', () => {
+    if (requestedHost) {
+      requestedHost = null;
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+    draw();
+  });
   $('stopped').querySelector('summary').addEventListener('click', () => {
     showStopped = !$('stopped').open;
     try { localStorage.setItem('parcela:stopped', showStopped ? 'open' : 'closed'); } catch { /* A convenience only. */ }
