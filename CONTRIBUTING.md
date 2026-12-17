@@ -35,7 +35,11 @@ On Linux, `scripts/check-accounts` runs two disposable accounts with separate st
 
 Set `PARCELA_UPGRADE_BINARY` to test a local copy of an older CLI with `scripts/check-live upgrades`. By default the `upgrades` suite downloads the two latest releases older than the build (or the tags in `PARCELA_UPGRADE_FROM`), starts environments and the proxy with each, then checks that the build answers their old owners, replaces the old proxy without restarting apps, and stops, restarts and starts them. It needs network access to GitHub.
 
-The `sharing` suite serves a run at `<name>.<domain>` on a loopback port and checks that `down` and `--no-share` leave no listener. LAN and Tailscale sharing publish to other devices, so no suite runs them.
+The `sharing` suite serves a run at `<name>.<domain>` on a loopback port and checks that `down` and `--no-share` leave no listener. On machines with a private IPv4 address, it also checks LAN pairing with a stand-in mDNS publisher. It does not use Tailscale.
+
+On Linux, `scripts/check-sharing` tests device revocation and cleanup after a normal stop, owner recovery and a stop while interrupted. It runs Avahi, D-Bus and Caddy inside private network, mount, user and PID namespaces. The real Tailscale CLI talks to a local test server that removes each foreground Serve mapping when its client disconnects. This checks client lifetimes and preserves unrelated mappings. Actual tailnet access and daemon cleanup still need an authorized test tailnet.
+
+Install Caddy, `lsof`, `ip`, `dbus-daemon`, `avahi-daemon`, `avahi-publish`, `avahi-resolve` and the `tailscale` CLI. The script requires unprivileged user namespaces with subordinate UID and GID ranges. It needs no running host daemons or sudo.
 
 The `compose` suite needs Docker. It also checks that a Compose older than 2.24.4 is refused.
 
