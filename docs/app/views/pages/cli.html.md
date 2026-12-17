@@ -507,7 +507,7 @@ Starts again, at login, the environments that were running when the machine went
 | `enable` | Installs a per-user service that runs once at login: a LaunchAgent on macOS, a systemd user unit on Linux. No password prompt. It keeps the current `PATH` and `PARCELA_CONFIG`; set [`env.command`](#tool-versions) so a project's tool versions come from its checkout instead. |
 | `disable` | Removes the service. |
 
-Each environment starts with `parcela up --detach` in its checkout, shared as its last run was: the same domains, Tailscale, and LAN on whatever address the machine has now. A run that shared nothing starts with `--no-share`. Output goes to `autostart.log` in the state directory. On a Linux machine nobody logs in to, run `loginctl enable-linger` so user services start at boot.
+Login restores each eligible environment with its previous sharing settings. It redetects the LAN address and ignores newly added sharing defaults. Timed previews stay stopped. If the saved domain prefix or pairing setting differs from the current policy, login skips that environment. Recovery also refuses to restore those routes. Restart explicitly with the desired sharing settings. Output goes to `autostart.log` in the state directory. On a Linux machine nobody logs in to, run `loginctl enable-linger` so user services start at boot.
 
 ## trust
 

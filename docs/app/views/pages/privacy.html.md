@@ -6,6 +6,10 @@ Parcela keeps its registry, logs, certificates and runtime data on the machine w
 
 Run `parcela sharing` to check your defaults. Start with `parcela up --no-share` to keep a new run local. For a running environment, use `parcela restart --no-share`.
 
+Visitors who can open a domain can use the app with whatever access the app grants. Enable [browser approval](/docs/shared-machines#choose-who-can-open-the-app) to limit domain access. The local dashboard has its own sign-in.
+
+The optional [pull request inbox](/docs/worktrees#reviewing-an-agents-pull-request) uses your signed-in GitHub CLI identity. A dashboard refresh sends the configured repository name to GitHub and displays PR titles, authors, branch and commit details. Results clear after five minutes.
+
 ## CLI telemetry
 
 After the first run, the CLI can send a command event to parcela.run. The site checks the fields and forwards valid events to PostHog in the US. A random install ID groups events from one installation. Events include the command name, flag names, duration range and exit code. They exclude paths, flag values and logs.

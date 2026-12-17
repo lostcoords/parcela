@@ -182,7 +182,7 @@
       if (!token) throw new Error('signed out');
       headers.Authorization = 'Bearer ' + token;
     }
-    const response = await fetch(own(path), { cache: 'no-store', credentials: lan ? 'same-origin' : 'omit', ...options, headers, redirect: 'error' });
+    const response = await fetch(own(path), { cache: 'no-store', credentials: shared ? 'same-origin' : 'omit', ...options, headers, redirect: 'error' });
     if (!shared && response.status === 401) throw new Error('signed out');
     if (!response.ok) throw new Error(await response.text());
     return response.json();
@@ -592,7 +592,7 @@
     create.className = 'action';
     const toolbar = element('div', { className: 'toolbar', hidden: true }, filter, create);
     const view = {
-      element: element('div', { className: 'view', hidden: true }, tray?.element, toolbar, list),
+      element: element('div', { className: 'view', hidden: true }, tray?.element, shared ? null : toolbar, list),
       onLogs: null,
     };
     let timer = null;

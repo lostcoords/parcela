@@ -268,7 +268,7 @@ const path = require('node:path');
       const url = new URL(route.request().url());
       assert.equal(url.hostname, 'paired.local');
       if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<script src="/_parcela/widget.js"></script>' });
-      if (url.pathname === '/_parcela/widget.js') return route.fulfill({ contentType: 'text/javascript', body: script });
+      if (url.pathname === '/_parcela/widget.js') return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: script });
       if (url.pathname === '/_parcela/lan') return route.fulfill({ json: { name: 'review', state: 'ready' } });
       return route.fulfill({ status: 404 });
     });
@@ -278,6 +278,27 @@ const path = require('node:path');
     await paired.getByRole('link', { name: 'Download the certificate' }).waitFor();
     assert.equal(await paired.locator('.addresses, .compare, [href*=".localhost"]').count(), 0);
     await paired.close();
+
+    // An approved browser needs its host-only cookie for the widget's own fetches too.
+    const domainPage = await context.newPage();
+    const url = 'https://preview.example.test';
+    await context.addCookies([{ url, name: '__Host-parcela_device', value: 'fixture', secure: true, httpOnly: true }]);
+    await domainPage.route('**/*', async route => {
+      const request = route.request();
+      const target = new URL(request.url());
+      assert.equal(target.origin, url);
+      if (target.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<script src="/_parcela/widget.js"></script>' });
+      if (target.pathname === '/_parcela/widget.js') return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: script });
+      if (target.pathname !== '/_parcela/environments') return route.fulfill({ status: 404 });
+      const headers = await request.allHeaders();
+      if (headers.authorization || headers.cookie !== '__Host-parcela_device=fixture') return route.fulfill({ status: 403 });
+      return route.fulfill({ json: { environments: [{ current: true, state: 'ready', name: 'review', project: 'shop', url }] } });
+    });
+    await domainPage.goto(url);
+    await domainPage.locator('button.badge').click();
+    await domainPage.getByText('Shared preview · read-only controls').waitFor();
+    assert.equal(await domainPage.locator('.addresses, .compare, [href*=".localhost"]').count(), 0);
+    await domainPage.close();
     if (artifacts) await page.screenshot({ path: path.join(artifacts, 'dashboard.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -348,6 +369,6 @@ const path = require('node:path');
     await pulls.getByText('Draft', { exact: true }).waitFor();
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
