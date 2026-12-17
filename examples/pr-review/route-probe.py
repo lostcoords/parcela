@@ -75,6 +75,10 @@ def guest(root, kernel, label):
             child.wait(timeout=4)
 
 
+class RejectedPage(ValueError):
+    """A guest response cannot enter the text-only viewer."""
+
+
 def exchange(channel, route):
     # Reconstruct a fixed request. No credentials, client headers, user URLs,
     # paths to the dashboard or arbitrary guest destinations are forwarded.
@@ -89,11 +93,13 @@ def exchange(channel, route):
     with http.client.HTTPResponse(channel) as response:
         response.begin()
         if route == '/':
-            assert response.status == 200 and not response.chunked and response.length == 9
+            if response.status != 200 or response.chunked or response.length != 9:
+                raise RejectedPage
             # Only this synthetic text can leave the gateway. No active content,
             # cookies, redirects or other guest-controlled response headers.
             body = response.read()
-            assert body in (b'fixture a', b'fixture b', b'fixture c')
+            if body not in (b'fixture a', b'fixture b', b'fixture c'):
+                raise RejectedPage
             return body
         expected = hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()
         assert response.status == 101 and response.getheader('Upgrade') == 'websocket'
@@ -128,7 +134,11 @@ def controller(grant, secret, control, channel, client):
                         or origin != grant.origin or route not in ('/', '/ws')):
                     control.send(b'denied')
                     continue
-                result = exchange(channel, route)
+                try:
+                    result = exchange(channel, route)
+                except RejectedPage:
+                    control.send(b'denied')
+                    return  # Discard the channel, including any unread body.
                 if time.monotonic() >= grant.expires:
                     return
                 upgraded = route == '/ws'

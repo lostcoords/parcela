@@ -28,8 +28,18 @@ The probe denies empty tokens and origins. It also denies mismatched reviewers, 
 
 The check kills the route controller while the test harness remains alive to reap QEMU and remove temporary files. Killing the entire harness with `SIGKILL` bypasses the shell cleanup trap and can leave private staging directories under `$TMPDIR` or `/tmp`. The check does not exercise recovery from a host crash.
 
+## Check the text viewer in Chromium
+
+Run `scripts/check-review-browser` separately. It uses the existing Playwright installation in `docs/node_modules` or a supplied path to that directory. It requires Linux user namespaces with subordinate UID and GID mappings, Python 3.12 or newer, Node and `/usr/bin/chromium`. There is no KVM dependency.
+
+The test starts sandboxed headless Chromium under an unprivileged user with private temporary storage, a private process tree and all network interfaces down. Playwright intercepts navigations. A trusted driver connects each browser context to its own reviewer controller. Private socket pairs supply synthetic HTTP responses in place of VMs. No request reaches DNS, a host listener or a live account.
+
+Two reviewers see their own text, get denied when opening each other's addresses and keep separate cookie jars. The controller drops guest cookies, redirects and headers. A third fixture returns a script and the controller closes that channel without delivering the script. The driver explicitly closes the revoked browser context, verifies a fresh one cannot reopen its address and checks the other reviewer still has access.
+
+This exercises a fixed text viewer and the controller policy. It does not test a browser connected to a VM, a real HTTP gateway, TLS, or the safety of rendering arbitrary HTML. Revocation cannot erase content a reviewer has already saved.
+
 ## What remains before exposing reviews
 
 - The harness issues random, in-memory credentials for synthetic principals. Its private control pipe assumes a trusted test driver. Never expose this Python IPC protocol to clients. Real reviews need authenticated identities, durable human approval, a trusted binding between image and revision, and checks for changed permissions and commits.
-- Only a fixed text response leaves the controller. It drops guest cookies and other headers and accepts no active content. No real browser runs. Arbitrary HTML needs a separately isolated browser with restricted networking, a separate site and an authenticated HTTP gateway.
+- Only a fixed text response leaves the controller. It drops guest cookies and other headers and accepts no active content. Arbitrary HTML needs a separately isolated browser with restricted networking, a separate site and an authenticated HTTP gateway.
 - The channel supports one connection and a small WebSocket exchange. Production needs bounded multiplexing, flow control, independent heartbeat expiry, hostile-input handling and crash-safe cleanup. The check trusts the guest fixture. It never runs PR code.

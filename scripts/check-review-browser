@@ -1,0 +1,25 @@
+#!/bin/bash
+# Offline synthetic text viewer. Keep even loopback down in the new namespace.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+modules=${1:-docs/node_modules}
+[[ $EUID != 0 && $# -le 1 && -d $modules/playwright && -d $modules/playwright-core ]] || {
+    echo "Usage (non-root): $0 [docs/node_modules]" >&2
+    exit 2
+}
+# shellcheck disable=SC2016
+exec env -i PATH=/usr/bin:/bin timeout -k 3 30 \
+    unshare --user --map-auto --map-root-user --mount --net --pid --fork --kill-child --mount-proc \
+    bash -euc '
+        mount -t tmpfs tmpfs /run
+        mount -t tmpfs -o mode=1777 tmpfs /tmp
+        mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+        [[ -z $(ip -o link show up) ]]
+        umask 022
+        mkdir -p /tmp/test/node_modules
+        cp -rL "$1"/{playwright,playwright-core} /tmp/test/node_modules/
+        cp examples/pr-review/{route-probe.py,route-browser.py,route-browser.cjs} /tmp/test/
+        cd /tmp/test
+        exec setpriv --reuid=nobody --regid=nobody --clear-groups --no-new-privs \
+            env -i HOME=/tmp PATH=/usr/bin:/bin python3 -IB route-browser.py
+    ' check "$modules"
