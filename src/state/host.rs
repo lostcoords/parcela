@@ -1,6 +1,6 @@
 //! Settings that belong to this machine rather than a project, in
 //! `$XDG_CONFIG_HOME/parcela/config.yaml` or `$PARCELA_CONFIG`. `parcela config` edits them.
-use crate::{project::config::Manifest, share::Request};
+use crate::{project::config::Manifest, share::Request, state::registry::Role};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,8 +13,9 @@ use std::{
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 19] = [
+pub const KEYS: [&str; 20] = [
     "sharing.domains",
+    "sharing.previews",
     "sharing.domain_port",
     "sharing.pair_domains",
     "sharing.lan",
@@ -109,12 +110,14 @@ pub struct Proxy {
     pub caddy: Option<String>,
 }
 
-/// How `up` and `restart` share every run on this machine unless `--no-share` says otherwise.
+/// Defaults for primary runs, and for previews only when explicitly enabled.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sharing {
     /// Serve `<name>.<domain>` under each, for front proxies on this machine.
     pub domains: Vec<String>,
+    /// Extend saved sharing defaults to preview worktrees.
+    pub previews: Option<bool>,
     pub domain_port: Option<u16>,
     pub pair_domains: Option<bool>,
     /// Also serve `.local` names on the LAN.
@@ -282,6 +285,7 @@ impl Host {
     pub fn get(&self, key: &str) -> Result<Value> {
         let sharing = &self.sharing;
         Ok(match key {
+            "sharing.previews" => json!(sharing.previews),
             "sharing.domains" => json!(sharing.domains),
             "sharing.domain_port" => json!(sharing.domain_port),
             "sharing.pair_domains" => json!(sharing.pair_domains),
@@ -328,6 +332,7 @@ impl Host {
                 sharing.domain_port = Some(port);
             }
             "sharing.lan" => sharing.lan = Some(boolean(key, value)?),
+            "sharing.previews" => sharing.previews = Some(boolean(key, value)?),
             "sharing.pair_domains" => sharing.pair_domains = Some(boolean(key, value)?),
             "sharing.lan_ip" => {
                 sharing.lan_ip = Some(
@@ -431,6 +436,7 @@ impl Host {
         match key {
             "sharing.domains" => (sharing.domains, sharing.domain_port) = (Vec::new(), None),
             "sharing.domain_port" => sharing.domain_port = None,
+            "sharing.previews" => sharing.previews = None,
             "sharing.pair_domains" => sharing.pair_domains = None,
             "sharing.lan" => sharing.lan = None,
             "sharing.lan_ip" => sharing.lan_ip = None,
@@ -460,25 +466,28 @@ impl Host {
             .collect()
     }
 
-    /// Add this machine's sharing defaults to a run of `manifest`. A project without an HTTP
-    /// service has nothing to share, so it gets none.
-    pub fn share(&self, request: &mut Request, manifest: &Manifest) {
+    /// A positive request selects the entire transport set. A host's port,
+    /// access policy and interface still apply to the selected transports.
+    /// Returns whether the host chose the set, for `parcela sharing`.
+    pub fn share(&self, request: &mut Request, manifest: &Manifest, role: Role) -> bool {
         if manifest.services.is_empty() {
-            return;
+            return false;
         }
         let sharing = &self.sharing;
-        if request.domains.is_empty() {
-            request.domains = sharing.domains.clone();
+        let defaults = !request.any() && (role == Role::Primary || sharing.previews == Some(true));
+        if defaults {
+            request.domains.clone_from(&sharing.domains);
+            request.lan = sharing.lan == Some(true);
+            request.tailscale = sharing.tailscale == Some(true);
         }
-        request.domain_port = request.domain_port.or(sharing.domain_port);
         if !request.domains.is_empty() {
+            request.domain_port = request.domain_port.or(sharing.domain_port);
             request.pair_domains = sharing.pair_domains == Some(true);
         }
-        request.lan |= sharing.lan == Some(true);
-        request.tailscale |= sharing.tailscale == Some(true);
         if request.lan || request.lan_ip.is_some() {
             request.lan_ip = request.lan_ip.or(sharing.lan_ip);
         }
+        defaults
     }
 
     /// The directory `parcela create` puts new checkouts in, when set.
@@ -583,6 +592,7 @@ mod tests {
         let mut host = Host::default();
         for (key, value) in [
             ("sharing.domains", "Tower.Example.com.,mb.example.org"),
+            ("sharing.previews", "true"),
             ("sharing.domain_port", "1481"),
             ("sharing.pair_domains", "true"),
             ("sharing.lan", "yes"),
@@ -614,6 +624,7 @@ mod tests {
             serde_json::to_value(parsed.entries()).unwrap(),
             json!([
                 ["sharing.domains", ["tower.example.com", "mb.example.org"]],
+                ["sharing.previews", true],
                 ["sharing.domain_port", 1481],
                 ["sharing.pair_domains", true],
                 ["sharing.lan", true],
@@ -676,35 +687,57 @@ mod tests {
     }
 
     #[test]
-    fn sharing_defaults_add_to_the_request() {
-        let host = Host::parse(
-            "sharing:\n  domains: [tower.example.com, mb.example.org]\n  lan: true\n  lan_ip: 10.0.0.2\n  tailscale: true\n",
+    fn publisher_defaults_are_scoped_and_never_widen_an_explicit_request() {
+        let mut host = Host::parse(
+            "sharing: {domains: [tower.example.com], domain_port: 1481, pair_domains: true, lan: true, lan_ip: 10.0.0.2, tailscale: true}",
         )
         .unwrap();
         let web = manifest("{web: {command: serve, http: {healthcheck: /}}}");
         let mut request = Request::default();
-        host.share(&mut request, &web);
-        assert_eq!(request.domains, ["tower.example.com", "mb.example.org"]);
-        let mut request = Request {
-            domains: vec!["other.example.com".into()],
-            ..Request::default()
-        };
-        host.share(&mut request, &web);
-        assert_eq!(
-            request.domains,
-            ["other.example.com"],
-            "flags replace the list"
-        );
+        assert!(!host.share(&mut request, &web, Role::Preview));
+        assert!(!request.any());
+        assert_eq!(request.domain_port, None);
+        assert!(!request.pair_domains);
+        assert!(host.share(&mut request, &web, Role::Primary));
+        assert_eq!(request.domains, ["tower.example.com"]);
         assert!(request.lan && request.tailscale);
         assert_eq!(request.lan_ip, Some(Ipv4Addr::new(10, 0, 0, 2)));
 
+        host.sharing.previews = Some(true);
+        let mut preview = Request::default();
+        assert!(host.share(&mut preview, &web, Role::Preview));
+        assert!(preview.lan && preview.tailscale && preview.pair_domains);
+        assert_eq!(preview.domain_port, Some(1481));
+
+        for role in [Role::Primary, Role::Preview] {
+            let mut explicit = Request {
+                domains: vec!["other.example.com".into()],
+                ..Request::default()
+            };
+            assert!(!host.share(&mut explicit, &web, role));
+            assert_eq!(explicit.domains, ["other.example.com"]);
+            assert_eq!(explicit.domain_port, Some(1481));
+            assert!(explicit.pair_domains && !explicit.lan && !explicit.tailscale);
+            let mut local_network = Request {
+                lan: true,
+                ..Request::default()
+            };
+            assert!(!host.share(&mut local_network, &web, role));
+            assert_eq!(local_network.lan_ip, request.lan_ip);
+            assert!(local_network.domains.is_empty() && !local_network.tailscale);
+        }
+
         let mut request = Request::default();
-        host.share(&mut request, &manifest("{worker: {command: work}}"));
+        host.share(
+            &mut request,
+            &manifest("{worker: {command: work}}"),
+            Role::Primary,
+        );
         assert!(!request.any(), "a project without a URL is never shared");
 
         let address_only = Host::parse("sharing:\n  lan_ip: 10.0.0.2\n").unwrap();
         let mut request = Request::default();
-        address_only.share(&mut request, &web);
+        address_only.share(&mut request, &web, Role::Primary);
         assert!(
             !request.any(),
             "an address alone never turns LAN sharing on"

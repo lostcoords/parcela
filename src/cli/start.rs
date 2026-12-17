@@ -1,7 +1,7 @@
 //! `parcela up`, `restart` and `run`: pin or find the checkout, apply sharing defaults, take back
 //! an orphaned run or report a ready one, then start in the foreground or detached.
 use super::{
-    commands::{project, startup_registry, writable},
+    commands::{project, writable},
     output::Output,
     render,
 };
@@ -30,7 +30,7 @@ pub(super) fn literal(
 ) -> Result<i32> {
     let (source, manifest) =
         project(path).context("`parcela run` needs a project's parcela.yaml")?;
-    let (mut registry, workspace) = startup_registry(state, &source, &manifest, request, false)?;
+    let (mut registry, workspace) = request.register(state, &manifest, &source, |_| Ok(()))?;
     launch::run(
         &mut registry,
         &manifest,
@@ -116,8 +116,6 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
             "unexpected sharing override for pinned startup"
         );
         start.share.clone_from(&snapshot.sharing);
-    } else if !start.no_share {
-        parcela::state::host::Host::current()?.share(&mut start.share, &manifest);
     }
     let readiness_timeout = start
         .readiness_timeout
@@ -129,7 +127,16 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         readiness_timeout,
         &start.share,
     )?;
-    start.share.validate()?;
+    let mut validate = |role| {
+        ensure!(
+            start.expires_at_unix_ms.is_none() || role == Role::Preview,
+            "--ttl only applies to preview environments"
+        );
+        if snapshot.is_none() && !start.no_share {
+            parcela::state::host::Host::current()?.share(&mut start.share, &manifest, role);
+        }
+        start.share.validate()
+    };
     let (mut registry, workspace) = if start.restart || snapshot.is_some() {
         ensure!(
             start.request.name.is_none() && !start.request.primary,
@@ -137,21 +144,14 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         );
         let registry = writable(state)?;
         let workspace = registry.current(&source, &manifest)?;
+        validate(workspace.role)?;
         (registry, workspace)
     } else {
-        startup_registry(
-            state,
-            &source,
-            &manifest,
-            &start.request,
-            start.expires_at_unix_ms.is_some(),
-        )?
+        start
+            .request
+            .register(state, &manifest, &source, validate)?
     };
     if start.expires_at_unix_ms.is_some() {
-        ensure!(
-            workspace.role == Role::Preview,
-            "--ttl only applies to preview environments"
-        );
         ensure!(
             start.restart
                 || registry
@@ -300,7 +300,7 @@ pub(super) fn start_created(
 ) -> Result<serde_json::Value> {
     parcela::project::compose::resolve(&mut manifest, &workspace.source)?;
     if !no_share {
-        parcela::state::host::Host::current()?.share(&mut share, &manifest);
+        parcela::state::host::Host::current()?.share(&mut share, &manifest, workspace.role);
     }
     start_pinned(registry, workspace, &manifest, &share, expires_at_unix_ms)
 }

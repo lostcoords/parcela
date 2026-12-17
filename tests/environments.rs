@@ -767,3 +767,57 @@ fn recovery_preserves_a_timed_preview_and_login_never_restarts_it() {
         launch["live"]["expires_at_unix_ms"]
     );
 }
+
+#[test]
+fn create_up_reuses_the_preview_policy_for_new_and_registered_worktrees() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let f = Fixture::new(true);
+    fs::write(
+        f.source.join("parcela.yaml"),
+        "version: 1\nproject: shop\nservices:\n  web:\n    command: exec python3 -m http.server $PORT --bind 127.0.0.1\n    http: {healthcheck: /}\n",
+    ).unwrap();
+    let config = f.state.with_file_name("config.yaml");
+    let port = || std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let (https, domain) = (port(), port());
+    fs::write(
+        &config,
+        format!("proxy: {{port: {}}}\nsharing: {{domains: [dev.test], domain_port: {}, pair_domains: true}}\n",
+            https.local_addr().unwrap().port(), domain.local_addr().unwrap().port()),
+    ).unwrap();
+    drop((https, domain));
+    let run = |args: &[&str]| {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_parcela"));
+        for name in parcela::share::VARIABLES {
+            cli.env_remove(name);
+        }
+        value(
+            cli.current_dir(&f.source)
+                .arg("--state-dir")
+                .arg(&f.state)
+                .arg("--json")
+                .env("PARCELA_NO_TRUST", "1")
+                .env("DO_NOT_TRACK", "1")
+                .env_remove("PARCELA_HTTPS_PORT")
+                .env("PARCELA_CONFIG", &config)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    assert_eq!(run(&["sharing"])["role"], "primary");
+    let local = run(&["create", "local", "--up"]);
+    assert!(local["live"]["endpoints"]["web"]["shared"].is_null());
+    let plan = run(&["--workspace", "local", "sharing"]);
+    assert_eq!(plan["role"], "preview");
+    assert_eq!(plan["domains"], serde_json::json!([]));
+    run(&["config", "set", "sharing.previews", "true"]);
+    let shared = run(&["create", "demo", "--up"]);
+    assert_eq!(
+        shared["live"]["endpoints"]["web"]["shared_kinds"]["https://demo-shop.dev.test"],
+        "paired_domain"
+    );
+    run(&["down", "--all-projects"]);
+    run(&["proxy", "stop"]);
+}

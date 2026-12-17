@@ -117,15 +117,6 @@ fn by_id(registry: &Registry, id: uuid::Uuid) -> Result<Workspace> {
 pub(super) fn writable(state: &Path) -> Result<Registry> {
     Registry::open(state, true)?.context(NOT_STARTED)
 }
-pub(super) fn startup_registry(
-    state: &Path,
-    source: &Path,
-    manifest: &Manifest,
-    request: &startup::Request,
-    timed_preview: bool,
-) -> Result<(Registry, Workspace)> {
-    request.register(state, manifest, source, timed_preview)
-}
 /// `parcela` alone: status inside a started checkout, otherwise the next command to run.
 pub fn bare(global: Global) -> Result<i32> {
     let out = Output::detect(global.json);
@@ -220,6 +211,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
         if matches!(
             cli.command,
             Command::Run { .. }
+                | Command::Sharing { .. }
                 | Command::Up { .. }
                 | Command::Restart { service: None, .. }
                 | Command::Task { .. }
@@ -262,7 +254,9 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
                 let workspace = select(&existing, &selector)?;
                 writable(&state)?.reconnect(workspace, &source, &manifest)?
             } else {
-                startup_registry(&state, &source, &manifest, &naming.into(), false)?.1
+                startup::Request::from(naming)
+                    .register(&state, &manifest, &source, |_| Ok(()))?
+                    .1
             };
             out.emit(&workspace, |style| {
                 format!(
@@ -388,9 +382,10 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             readiness_timeout,
             &argv,
         ),
-        Command::Sharing(sharing) => super::sharing::preview(
+        Command::Sharing { naming, sharing } => super::sharing::preview(
             &state,
             &cli.path,
+            naming.into(),
             sharing,
             matches
                 .subcommand_matches("sharing")

@@ -4,9 +4,10 @@ use anyhow::{Context, Result, anyhow, ensure};
 use clap::{ArgMatches, parser::ValueSource};
 use parcela::{
     environment::launch::{Launch, validate_request},
+    project::startup,
     proxy::frontdoor::FrontDoor,
     share::{DOMAIN_PORT, Request},
-    state::host::Host,
+    state::{host::Host, registry::Registry},
 };
 use serde_json::json;
 use std::path::Path;
@@ -40,11 +41,12 @@ impl Sharing {
 pub(super) fn preview(
     state: &Path,
     path: &Path,
+    naming: startup::Request,
     sharing: Sharing,
     matches: &ArgMatches,
     out: Output,
 ) -> Result<i32> {
-    let (_, manifest) = project(path).map_err(|_| {
+    let (source_path, manifest) = project(path).map_err(|_| {
         anyhow!("cannot read a valid parcela.yaml here. Run `parcela doctor` in the project")
     })?;
     let no_share = sharing.no_share;
@@ -57,7 +59,9 @@ pub(super) fn preview(
         Host::current()
             .map_err(|_| anyhow!("cannot read valid host settings. Check `parcela config`"))?
     };
-    host.share(&mut request, &manifest);
+    let registry = Registry::open(state, false)?;
+    let identity = naming.resolve(registry.as_ref(), &manifest, &source_path)?;
+    let defaults = !no_share && host.share(&mut request, &manifest, identity.role);
     validate_request(
         &manifest,
         Launch::Up,
@@ -81,8 +85,8 @@ pub(super) fn preview(
         if no_share {
             return "--no-share".to_owned();
         }
-        // Boolean environment values add to saved defaults. A false value never
-        // turns off an enabled host setting. --lan-ip implies LAN on its own.
+        // A positive flag or environment request selects the publisher set.
+        // A false boolean alone leaves host defaults eligible.
         let requested = !matches!(key, "lan" | "tailscale") || matches.get_flag(key);
         match matches.value_source(key) {
             Some(ValueSource::CommandLine) => flag,
@@ -93,18 +97,23 @@ pub(super) fn preview(
         }
         .to_owned()
     };
-    let lan_source = source("lan", "--lan", "PARCELA_LAN", host.sharing.lan.is_some());
+    let lan_source = source(
+        "lan",
+        "--lan",
+        "PARCELA_LAN",
+        defaults && host.sharing.lan.is_some(),
+    );
     let tailscale_source = source(
         "tailscale",
         "--tailscale",
         "PARCELA_TAILSCALE",
-        host.sharing.tailscale.is_some(),
+        defaults && host.sharing.tailscale.is_some(),
     );
     let domains_source = source(
         "domains",
         "--domain",
         "PARCELA_DOMAIN",
-        !host.sharing.domains.is_empty(),
+        defaults && !host.sharing.domains.is_empty(),
     );
     let port_source = source(
         "domain_port",
@@ -120,6 +129,7 @@ pub(super) fn preview(
         "detected at startup"
     };
     let report = json!({
+        "role": identity.role,
         "http": http,
         "no_share": no_share,
         "domains": domains,
@@ -159,7 +169,7 @@ pub(super) fn preview(
             }
         } else { format!("off ({lan_source})") };
         let tail = if request.tailscale { "on" } else { "off" };
-        format!("{}\n  Domains    {domain}\n  LAN        {lan}\n  Tailnet    {tail} ({tailscale_source})\n\n--no-share disables all three for one run. Existing runs are unchanged.\n",style.bold(heading))
+        format!("{} ({})\n  Domains    {domain}\n  LAN        {lan}\n  Tailnet    {tail} ({tailscale_source})\n\n--no-share disables all three for one run. Existing runs are unchanged.\n",style.bold(heading), identity.role.as_str())
     })?;
     Ok(0)
 }

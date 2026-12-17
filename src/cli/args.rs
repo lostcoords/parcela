@@ -102,6 +102,7 @@ impl From<Naming> for parcela::project::startup::Request {
 
 /// The same flags and environment variables apply to up, restart and their preview.
 #[derive(clap::Args)]
+#[group(skip)]
 pub struct Sharing {
     /// Also serve at .local names on the LAN
     #[arg(long, hide_env_values = true, env = "PARCELA_LAN", value_parser = clap::builder::FalseyValueParser::new())]
@@ -307,7 +308,12 @@ pub enum Command {
         orphans: bool,
     },
     /// Preview sharing for a new run without starting anything
-    Sharing(Sharing),
+    Sharing {
+        #[command(flatten)]
+        naming: Naming,
+        #[command(flatten)]
+        sharing: Sharing,
+    },
     /// Check the setup
     Doctor {
         /// Caddy binary to probe instead of caddy on PATH.

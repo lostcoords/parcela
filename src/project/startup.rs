@@ -30,20 +30,18 @@ impl Request {
         Ok(self.resolve_with_workspace(registry, manifest, source)?.0)
     }
 
+    /// Check role-dependent options before creating a registry or reserving a name.
     /// Registration chooses the suffix under the registry's writer lock.
     pub fn register(
         &self,
         state: &Path,
         manifest: &Manifest,
         source: &Path,
-        timed_preview: bool,
+        validate_role: impl FnOnce(Role) -> Result<()>,
     ) -> Result<(Registry, Workspace)> {
         let reader = Registry::open(state, false)?;
         let (identity, existing) = self.choose(reader.as_ref(), manifest, source, false)?;
-        ensure!(
-            !timed_preview || identity.role == Role::Preview,
-            "--ttl only applies to preview environments"
-        );
+        validate_role(identity.role)?;
         drop(reader);
         let mut registry = Registry::open(state, true)?.context("registry unavailable")?;
         let workspace =

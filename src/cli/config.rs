@@ -111,7 +111,9 @@ fn default(key: &str) -> String {
     match key {
         "sharing.domains" => "none",
         "sharing.domain_port" => "1480",
-        "sharing.lan" | "sharing.tailscale" | "sharing.pair_domains" => "false",
+        "sharing.lan" | "sharing.tailscale" | "sharing.pair_domains" | "sharing.previews" => {
+            "false"
+        }
         "sharing.lan_ip" => "detected",
         "telemetry" | "updates" | "trust" | "badge" => "true",
         "worktrees.directory" => "beside the repository",

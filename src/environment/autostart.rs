@@ -5,7 +5,7 @@ use crate::{
     environment::lifecycle,
     share::{Request, Share},
     state::host::{Host, Sharing},
-    state::registry::{Registry, Session, SessionStatus, Workspace},
+    state::registry::{Registry, Role, Session, SessionStatus, Workspace},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -183,13 +183,25 @@ impl Pending {
         );
         let record =
             super::record::Record::read(&registry.runtime_path(&self.workspace), &session)?;
-        restore(&record.share, &Host::current()?.sharing)
+        restore(
+            &record.share,
+            &Host::current()?.sharing,
+            self.workspace.role,
+        )
     }
 }
 
 /// Restore exactly the recorded transports, without adding new account
 /// defaults. Re-detect the LAN address because interfaces can change at boot.
-fn restore(share: &Share, sharing: &Sharing) -> Result<Request> {
+fn restore(share: &Share, sharing: &Sharing, role: Role) -> Result<Request> {
+    // Login has no fresh opt-in. Previously shared previews, including those
+    // started with one-off flags, must wait for an explicit restart.
+    ensure!(
+        role == Role::Primary
+            || sharing.previews == Some(true)
+            || (share.lan.is_none() && share.tailscale.is_none() && share.domains.is_empty()),
+        "preview was shared but sharing.previews is off. Run `parcela restart` with your intended sharing options"
+    );
     share.check_restore(sharing)?;
     let mut request = share.saved_request();
     request.lan_ip = share.lan.and(sharing.lan_ip);
@@ -280,7 +292,11 @@ mod tests {
             tailscale: Some(true),
             ..Default::default()
         };
-        assert!(!restore(&Share::default(), &defaults).unwrap().any());
+        assert!(
+            !restore(&Share::default(), &defaults, Role::Preview)
+                .unwrap()
+                .any()
+        );
         let share = Share {
             lan: Some("192.168.1.20".parse().unwrap()),
             domains: vec![
@@ -299,7 +315,13 @@ mod tests {
             ],
             ..Share::default()
         };
-        let request = restore(&share, &defaults).unwrap();
+        let request = restore(&share, &defaults, Role::Primary).unwrap();
+        assert!(restore(&share, &defaults, Role::Preview).is_err());
+        let opted_in = Sharing {
+            previews: Some(true),
+            ..defaults
+        };
+        assert!(restore(&share, &opted_in, Role::Preview).unwrap().lan);
         assert!(request.lan);
         assert!(!request.tailscale);
         assert_eq!(request.domains, ["tower.example.com", "dev.example.org"]);
@@ -318,17 +340,17 @@ mod tests {
             ..Default::default()
         };
         let mut defaults = Sharing::default();
-        assert!(restore(&share, &defaults).is_err());
+        assert!(restore(&share, &defaults, Role::Primary).is_err());
         share.domains[0].prefix = None;
-        assert!(restore(&share, &defaults).is_err());
+        assert!(restore(&share, &defaults, Role::Primary).is_err());
         defaults.pair_domains = Some(true);
-        let request = restore(&share, &defaults).unwrap();
+        let request = restore(&share, &defaults, Role::Primary).unwrap();
         assert!(request.pair_domains);
         share.domains[0].prefix = Some("legacy".into());
-        assert!(restore(&share, &defaults).is_err());
+        assert!(restore(&share, &defaults, Role::Primary).is_err());
         share.domains[0].prefix = None;
         share.domains[0].paired = false;
-        assert!(restore(&share, &defaults).is_err());
+        assert!(restore(&share, &defaults, Role::Primary).is_err());
     }
 
     #[test]

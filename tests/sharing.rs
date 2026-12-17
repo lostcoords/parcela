@@ -80,10 +80,10 @@ fn explains_the_winner_for_each_setting_without_starting_services() {
     );
     assert_eq!(inherited["domain_port"], 32481);
     assert_eq!(inherited["tailscale"], true);
-    assert_eq!(inherited["lan"], true);
+    assert_eq!(inherited["lan"], false);
     assert_eq!(inherited["sources"]["domains"], "PARCELA_DOMAIN");
     assert_eq!(inherited["sources"]["domain_port"], "PARCELA_DOMAIN_PORT");
-    assert_eq!(inherited["sources"]["lan"], "sharing.lan");
+    assert_eq!(inherited["sources"]["lan"], "PARCELA_LAN");
     assert_eq!(inherited["sources"]["tailscale"], "PARCELA_TAILSCALE");
 
     let flags = [
@@ -217,4 +217,68 @@ fn a_retired_prefix_never_silently_publishes_an_unprefixed_domain() {
         "sharing: {domains: [dev.example.org], domain_prefix: alice}",
     );
     assert!(cli.run(&[], &[]).is_err());
+}
+
+#[test]
+fn preview_inherits_only_policy_and_transport_options_without_opt_in() {
+    let cli = Preview::new(
+        WEB,
+        "sharing: {domains: [tower.example.org], domain_port: 32480, pair_domains: true, lan: true, lan_ip: 10.0.0.3, tailscale: true}",
+    );
+    let local = cli.run(&["--name", "review"], &[]).unwrap();
+    assert_eq!(local["role"], "preview");
+    assert_eq!(local["domains"], json!([]));
+    assert_eq!(local["lan"], false);
+    assert_eq!(local["tailscale"], false);
+    assert_eq!(local["sources"]["domains"], "default");
+    assert_eq!(local["sources"]["lan"], "default");
+    assert!(local["domain_port"].is_null());
+    assert!(local["lan_ip"].is_null());
+
+    let named = cli
+        .run(
+            &["--name", "review"],
+            &[("PARCELA_DOMAIN", "review.example.org")],
+        )
+        .unwrap();
+    assert_eq!(named["domains"], json!(["review.example.org"]));
+    assert_eq!(named["pair_domains"], true);
+    assert_eq!(named["domain_port"], 32480);
+    assert_eq!(named["sources"]["domain_port"], "sharing.domain_port");
+    assert_eq!(named["lan"], false);
+    assert_eq!(named["tailscale"], false);
+
+    let opted = Preview::new(
+        WEB,
+        "sharing: {previews: true, domains: [tower.example.org], lan: true}",
+    );
+    let inherited = opted.run(&["--name", "review"], &[]).unwrap();
+    assert_eq!(inherited["domains"], json!(["tower.example.org"]));
+    assert_eq!(inherited["sources"]["domains"], "sharing.domains");
+    assert_eq!(inherited["lan"], true);
+    assert_eq!(
+        opted.run(&["--name", "review", "--no-share"], &[]).unwrap()["domains"],
+        json!([])
+    );
+}
+
+#[test]
+fn selecting_one_transport_never_enables_another_saved_transport() {
+    let cli = Preview::new(
+        WEB,
+        "sharing: {domains: [tower.example.org], domain_port: 32480, lan: true, lan_ip: 10.0.0.3, tailscale: true, previews: true}",
+    );
+    for naming in [&["--primary"][..], &["--name", "trial"][..]] {
+        let mut flags = naming.to_vec();
+        flags.push("--lan");
+        let lan = cli.run(&flags, &[]).unwrap();
+        assert_eq!(lan["domains"], json!([]));
+        assert_eq!(lan["tailscale"], false);
+        assert_eq!(lan["lan_ip"], "10.0.0.3");
+        assert_eq!(lan["sources"]["lan_ip"], "sharing.lan_ip");
+        let tailnet = cli.run(naming, &[("PARCELA_TAILSCALE", "1")]).unwrap();
+        assert_eq!(tailnet["tailscale"], true);
+        assert_eq!(tailnet["domains"], json!([]));
+        assert_eq!(tailnet["lan"], false);
+    }
 }

@@ -592,3 +592,45 @@ fn reuse_checks_all_domains_and_the_actual_port_before_adopting() {
     }
     fixture.success(&args);
 }
+
+#[test]
+fn preview_role_persists_across_detach_restart_and_login() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let domain_port = available();
+    let port = domain_port.local_addr().unwrap().port();
+    let fixture = Fixture::new(
+        WEB,
+        &format!("sharing:\n  domains: [dev.test]\n  domain_port: {port}\n  pair_domains: true\n"),
+    );
+    drop(domain_port);
+    let local = fixture.success(&["up", "--detach", "--name", "review"]);
+    assert!(local["live"]["endpoints"]["web"]["shared"].is_null());
+    let sharing = fixture.success(&["sharing"]);
+    assert_eq!(sharing["role"], "preview");
+    assert_eq!(sharing["domains"], serde_json::json!([]));
+    let restarted = fixture.success(&["restart", "--detach"]);
+    assert!(restarted["live"]["endpoints"]["web"]["shared"].is_null());
+
+    let shared = fixture.success(&["restart", "--detach", "--domain", "dev.test"]);
+    assert_eq!(
+        shared["live"]["endpoints"]["web"]["shared_kinds"]["https://review-restart.dev.test"],
+        "paired_domain"
+    );
+    let status = fixture.success(&["status", "--current"]);
+    let web = identity(&process(&status, "web")["pid"]);
+    interrupt(&identity(&shared["live"]["owner_pid"]));
+    interrupt(&web);
+    let login = fixture.run(&["autostart", "run"]);
+    assert!(!login.status.success());
+    assert!(String::from_utf8_lossy(&login.stderr).contains("sharing.previews is off"));
+    fixture.success(&["config", "set", "sharing.previews", "true"]);
+    let login = fixture.success(&["autostart", "run"]);
+    assert_eq!(login["environments"][0]["started"], true);
+    let status = fixture.success(&["status", "--current"]);
+    assert_eq!(
+        status["live"]["endpoints"]["web"]["shared"],
+        serde_json::json!(["https://review-restart.dev.test"])
+    );
+}
