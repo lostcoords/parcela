@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared bootstrap for the two Linux-only VM checks. Only signed packages
+# Shared bootstrap for Linux-only VM checks. Only signed packages
 # and trusted fixture files are staged. The caller can add a fixture to
 # $root before running the machine. Never run a check script as host root.
 set -euo pipefail
@@ -56,12 +56,12 @@ pack_guest() (
 )
 
 run_guest() {
-    local seconds=$1 cpus=$2
+    local seconds=$1 cpus=$2 output=${3:-$tmp}
     env -i PATH="$PATH" HOME="$tmp" timeout -k 3 "$seconds" \
         setpriv --pdeathsig KILL prlimit --fsize=1048576:1048576 -- \
         qemu-system-x86_64 -nodefaults -nic none -display none -serial stdio \
-        -no-reboot -pidfile "$tmp/qemu.pid" -machine accel=kvm -cpu host -m 3072 -smp "$cpus" \
+        -no-reboot -pidfile "$output/qemu.pid" -machine accel=kvm -cpu host -m 3072 -smp "$cpus" \
         -kernel "$kernel" -initrd "$tmp/root.cpio" \
-        -append 'console=ttyS0 quiet panic=1 parcelavm systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no' \
-        </dev/null >"$tmp/log" 2>&1
+        -append "console=ttyS0${4:+ parcelacount=$4} quiet panic=1 parcelavm systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no" \
+        </dev/null >"$output/log" 2>&1
 }

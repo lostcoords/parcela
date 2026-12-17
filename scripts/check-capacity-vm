@@ -1,0 +1,64 @@
+#!/bin/bash
+# Compare multiple trusted Git worktrees per VM with separate VM boundaries.
+set -euo pipefail
+[[ $# -ge 4 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP LSOF_PACKAGE GIT_PACKAGE JUJUTSU_PACKAGE [DEPENDENCY ...]" >&2
+    exit 2
+}
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/capacity-guest.sh"
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+pack_guest
+# Even if one VM fails, let the other finish under its existing timeout
+# before the shared staging directory is removed.
+trap 'wait; discard_guest' EXIT
+
+measure() {
+    local guests=$1 trees=$2 start=$EPOCHREALTIME i dir ready rss=0 kib
+    local -a jobs=() dirs=()
+    for ((i=0; i<guests; i++)); do
+        dir=$tmp/$guests-$trees-$i
+        mkdir "$dir"
+        dirs+=("$dir")
+        run_guest 60 "$((2/guests))" "$dir" "$trees" &
+        jobs+=("$!")
+    done
+    while true; do
+        ready=0
+        for i in "${!jobs[@]}"; do
+            dir=${dirs[i]}
+            if ! kill -0 "${jobs[i]}" 2>/dev/null; then
+                tail -30 "$dir/log" >&2
+                return 1
+            fi
+            if [[ -f $dir/log ]] && grep -q "^MEASURE trees=$trees " "$dir/log"; then
+                ((++ready))
+            fi
+        done
+        if ((ready==guests)); then break; fi
+        sleep .05
+    done
+    awk -v start="$start" -v end="$EPOCHREALTIME" -v guests="$guests" -v trees="$trees" \
+        'BEGIN {printf "guests=%d trees_each=%d all_ready_s=%.3f\n", guests, trees, end-start}'
+    for dir in "${dirs[@]}"; do
+        kib=$(awk '/^VmRSS:/{print $2}' "/proc/$(<"$dir/qemu.pid")/status")
+        if [[ -z $kib ]] || grep -q '^END_READY' "$dir/log"; then
+            echo "Missed the window when all guests were ready together" >&2
+            return 1
+        fi
+        rss=$((rss+kib))
+        grep '^MEASURE ' "$dir/log"
+    done
+    echo "total_qemu_rss_kib=$rss"
+    for i in "${!jobs[@]}"; do
+        dir=${dirs[i]}
+        if ! wait "${jobs[i]}" || ! grep "^PASS trees=$trees " "$dir/log" || [[ -f $dir/qemu.pid ]]; then
+            tail -30 "$dir/log" >&2
+            return 1
+        fi
+    done
+}
+
+for n in 1 2 4; do measure 1 "$n"; done
+measure 2 1
