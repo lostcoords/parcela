@@ -384,6 +384,8 @@ struct Listed {
     #[serde(skip_serializing_if = "Option::is_none")]
     git: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at_unix_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     source_exists: Option<bool>,
     role: String,
     state: String,
@@ -412,6 +414,7 @@ impl Listed {
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
             git: crate::project::discovery::git_label(row),
+            expires_at_unix_ms: row["live"]["expires_at_unix_ms"].as_u64(),
             source_exists: row["source_exists"].as_bool(),
             role: string(&row["workspace"]["role"]),
             state: string(&row["state"]),
@@ -495,6 +498,7 @@ impl Listed {
         Self {
             key: None,
             git: None,
+            expires_at_unix_ms: None,
             source_exists: None,
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
@@ -1176,6 +1180,7 @@ mod tests {
             assert!(row.get("services").is_none(), "{row}");
             assert!(row.get("addresses").is_none(), "{row}");
             assert!(row.get("git").is_none(), "{row}");
+            assert!(row.get("expires_at_unix_ms").is_none());
             assert!(row.get("source_exists").is_none(), "{row}");
             assert_eq!(row["processes"], json!([]), "{row}");
         }

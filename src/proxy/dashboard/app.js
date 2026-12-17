@@ -241,7 +241,7 @@
     $('summary').replaceChildren(...(checked ? [badge(`${ready} ready`, ready ? 'success' : 'default')] : []));
   };
 
-  // Devices that asked to open LAN shares: approving one lets it in, from here or `parcela devices`.
+  // Devices that asked to open paired shares: approving one lets it in, from here or `parcela devices`.
   let devices = [];
   let deviceProblem = null;
   const STANDING = { pending: ['waiting', 'warning'], approved: ['paired', 'success'] };
@@ -275,7 +275,7 @@
       return node;
     });
     const section = clone('project');
-    section.querySelector('h2').textContent = 'Devices on the LAN';
+    section.querySelector('h2').textContent = 'Browser approvals';
     section.querySelector('ul').append(...rows);
     const nodes = [section];
     if (deviceProblem) {

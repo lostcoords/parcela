@@ -1,4 +1,4 @@
-//! `parcela devices`: the devices that asked to open this machine's LAN shares.
+//! `parcela devices`: browser approvals for LAN and paired domain shares.
 use super::args::DevicesCommand;
 use super::output::{Output, cell, table};
 use anyhow::Result;

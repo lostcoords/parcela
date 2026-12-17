@@ -315,7 +315,7 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<AutostartCommand>,
     },
-    /// Approve the devices that may open LAN shares
+    /// Manage browser access to LAN and paired domain shares
     Devices {
         #[command(subcommand)]
         command: Option<DevicesCommand>,
@@ -497,7 +497,7 @@ pub enum AutostartCommand {
 pub enum DevicesCommand {
     /// List pending and paired devices
     List,
-    /// Let a device open this machine's LAN shares
+    /// Allow a browser to open the requested share
     Approve {
         /// Device id, from `parcela devices`
         id: String,

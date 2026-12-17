@@ -602,19 +602,28 @@
     const addresses = routes => {
       const feedback = element('div', { role: 'status' });
       const items = routes.map(({ label, url, issue }) => {
-        const copy = url && iconButton('copy', `Copy ${label} URL (${url})`, async () => {
+        const audience = {
+          Local: 'On this computer',
+          Domain: 'Anyone allowed by the ingress',
+          'Paired domain': 'Approved browsers only',
+          'Paired LAN': 'Approved browsers on the LAN',
+          Tailscale: 'Allowed tailnet users',
+        }[label];
+        const copy = page => iconButton('copy', page ? `Copy current page for ${label}` : `Copy ${label} URL (${url})`, async () => {
           try {
-            await navigator.clipboard.writeText(url);
-            feedback.textContent = `${label} URL copied.`;
+            const target = new URL(url);
+            if (page && !location.pathname.startsWith('/_parcela/')) target.pathname = location.pathname;
+            await navigator.clipboard.writeText(page ? target.href : url);
+            feedback.textContent = page ? 'Page link copied without query or fragment.' : `${label} URL copied.`;
           } catch {
             feedback.textContent = 'Copy blocked. Select the address and copy it manually.';
           }
         });
         return element('li', {},
           element('div', { className: 'who' },
-            element('small', { textContent: label }),
+            element('small', { textContent: audience ? `${label} · ${audience}` : label }),
             url ? element('code', { textContent: url }) : element('div', { className: 'issue', textContent: issue })),
-          copy);
+          url ? copy(false) : null, url ? copy(true) : null);
       });
       const issue = routes.some(entry => entry.issue);
       const scope = issue ? 'Check routes' : routes.length === 1 ? 'Local only' : `${routes.length - 1} shared`;
@@ -688,6 +697,11 @@
       const checkout = environment.source_exists === false ? 'Checkout missing' : environment.git;
       if (checkout) item.append(element('small', { className: 'checkout', textContent: checkout }));
       item.dataset.key = environment.key || '';
+      if (shared && environment.current) item.append(element('small', { className: 'checkout', textContent: 'Shared preview · read-only controls' }));
+      if (environment.expires_at_unix_ms) {
+        const deadline = new Date(environment.expires_at_unix_ms);
+        item.append(element('small', { className: 'checkout', textContent: `Stops ${deadline.toLocaleString()}` }));
+      }
       const matching = switchable && sameService(environment);
       const services = Object.entries(environment.services || {});
       if (ready && (services.length > 1 || matching)) {

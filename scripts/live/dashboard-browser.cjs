@@ -252,6 +252,9 @@ const path = require('node:path');
     await domain.click();
     await panel.getByText('Domain URL copied.', { exact: true }).waitFor();
     assert.equal(await application.evaluate(() => window.copied), 'https://dashboard-demo.dashboard.example.test');
+    await panel.getByText('Domain · Anyone allowed by the ingress').waitFor();
+    await panel.getByRole('button', { name: 'Copy current page for Domain', exact: true }).click();
+    assert.equal(await application.evaluate(() => window.copied), 'https://dashboard-demo.dashboard.example.test/second');
     if (artifacts) await panel.screenshot({ path: path.join(artifacts, 'widget-shared-urls.png') });
     await application.evaluate(() => { window.blockCopy = true; });
     await domain.click();
@@ -337,6 +340,6 @@ const path = require('node:path');
     await unpublished.getByText('The local origin tracking ref', { exact: false }).waitFor();
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
