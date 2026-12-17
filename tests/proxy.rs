@@ -1658,17 +1658,19 @@ fn domain_ports_are_isolated_and_a_late_conflict_recovers_without_restart() {
         fs::write(path.join("index.html"), name).unwrap();
         // The second app takes its domain listener after preflight but before
         // route publication. Release it on request, without restarting the app.
-        fs::write(path.join("app.py"), format!(r#"import http.server, os, pathlib, socket
-server = http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])),http.server.SimpleHTTPRequestHandler)
-server.timeout = 0.1
-busy = socket.socket()
+        fs::write(path.join("app.py"), format!(r#"import http.server, os, pathlib, socket, threading, time
+server = http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ['PORT'])),http.server.SimpleHTTPRequestHandler)
 if '{name}' == 'second':
+    busy = socket.socket()
     busy.bind(('127.0.0.1',{port}))
     busy.listen()
-while True:
-    server.handle_request()
-    if pathlib.Path('release').exists():
+    def release():
+        while not pathlib.Path('release').exists():
+            time.sleep(0.02)
         busy.close()
+        pathlib.Path('released').touch()
+    threading.Thread(target=release, daemon=True).start()
+server.serve_forever()
 "#)).unwrap();
         let up = run(
             path,
@@ -1731,6 +1733,15 @@ while True:
         "A failed listener still has permission to retry"
     );
     fs::write(second.join("release"), "").unwrap();
+    // Start measuring retry time only once the fixture has closed the port.
+    let releasing = Instant::now();
+    while !second.join("released").exists() {
+        assert!(
+            releasing.elapsed() < Duration::from_secs(5),
+            "fixture held the port"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let status = json_of(&run(&second, &["status", "--current"]));
