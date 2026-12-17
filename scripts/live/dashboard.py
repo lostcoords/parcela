@@ -38,13 +38,22 @@ def configure_inbox(live):
     repo = dict(nameWithOwner='example/app', viewerPermission='ADMIN', databaseId=123,
                 pullRequests={'nodes': [pull]})
     data = json.dumps({'data': {'repository': repo, 'viewer': {'databaseId': 90}}})
+    inbox = live.root / 'inbox'
+    inbox.mkdir(mode=0o700)
+    token = inbox / 'token'
+    token.write_text('github_pat_dashboard_fixture\n')
+    token.chmod(0o600)
     mock = live.root / 'mock-gh'
     mock.write_text(f'''#!/bin/sh
+test "$GH_TOKEN" = github_pat_dashboard_fixture || exit 1
+test "$GH_CONFIG_DIR" = "$HOME" || exit 2
+test ! -e "$HOME/hosts.yml" || exit 3
 echo refresh >> "$0.calls"
 echo '{data}'
 ''')
     mock.chmod(0o700)
-    for key, value in [('repository', 'example/app#123'), ('reviewers', '90'), ('cli', str(mock))]:
+    for key, value in [('repository', 'example/app#123'), ('reviewers', '90'),
+                       ('cli', str(mock)), ('token_file', str(token))]:
         live.cli(live.root, 'config', 'set', 'github.' + key, value)
     return live.root / 'mock-gh.calls'
 
