@@ -7,7 +7,10 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use parcela::{
-    environment::lifecycle,
+    environment::{
+        launch::{self, Launch, Plan},
+        lifecycle, variables,
+    },
     project::startup,
     share::Request as Share,
     state::registry::{Registry, Workspace},
@@ -26,14 +29,17 @@ pub(super) fn literal(
     let (source, manifest) =
         project(path).context("`parcela run` needs a project's parcela.yaml")?;
     let (mut registry, workspace) = startup_registry(state, &source, &manifest, request)?;
-    parcela::environment::launch::run(
+    launch::run(
         &mut registry,
         &manifest,
         &workspace,
-        parcela::environment::launch::Launch::Command(argv),
-        backend_port,
-        readiness_timeout,
-        &Default::default(),
+        Plan {
+            launch: Launch::Command(argv),
+            backend_port,
+            timeout: readiness_timeout,
+            share: &Default::default(),
+            tools: variables::checkout_tools(&workspace.source)?,
+        },
     )
 }
 
@@ -79,7 +85,7 @@ pub(super) struct Start {
 }
 
 pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) -> Result<i32> {
-    let launch = parcela::environment::launch::Launch::Up;
+    let launch = Launch::Up;
     let snapshot: Option<lifecycle::LaunchSnapshot> = start
         .launch_file
         .as_ref()
@@ -108,7 +114,7 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     let readiness_timeout = start
         .readiness_timeout
         .unwrap_or(manifest.readiness_timeout_seconds);
-    parcela::environment::launch::validate_request(
+    launch::validate_request(
         &manifest,
         launch,
         start.backend_port,
@@ -197,16 +203,18 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     let new_hosts = start.restart
         && snapshot.is_none()
         && registry.hosts(&workspace.id)? != manifest.service_hosts(&workspace.hostname)?;
+    let plan = Plan {
+        launch,
+        backend_port: start.backend_port,
+        timeout: readiness_timeout,
+        share: &start.share,
+        tools: match snapshot {
+            Some(snapshot) => snapshot.tools,
+            None => variables::checkout_tools(&workspace.source)?,
+        },
+    };
     if start.restart || start.detach {
-        parcela::environment::launch::preflight(
-            &registry,
-            &manifest,
-            &workspace,
-            launch,
-            start.backend_port,
-            readiness_timeout,
-            &start.share,
-        )?;
+        launch::preflight(&registry, &manifest, &workspace, &plan, start.restart)?;
     }
     if start.restart {
         ensure!(
@@ -218,26 +226,14 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         lifecycle::down(&registry, &workspace)?;
     }
     let workspace = if new_hosts {
-        let workspace = registry
+        registry
             .adopt(&manifest, &source, workspace.role, &workspace.label)
-            .context("the environment stopped, but the new service URLs could not be reserved")?;
-        parcela::environment::launch::preflight(
-            &registry,
-            &manifest,
-            &workspace,
-            launch,
-            start.backend_port,
-            readiness_timeout,
-            &start.share,
-        )?;
-        workspace
+            .context("the environment stopped, but the new service URLs could not be reserved")?
     } else {
         workspace
     };
     if start.setup {
-        let marker = registry
-            .runtime_path(&workspace)
-            .join(parcela::environment::launch::SETUP_DONE);
+        let marker = registry.runtime_path(&workspace).join(launch::SETUP_DONE);
         match std::fs::remove_file(&marker) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(error).context("forget the finished setup");
@@ -247,15 +243,7 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     }
     if !start.detach {
         drop(restart_lock);
-        return parcela::environment::launch::run(
-            &mut registry,
-            &manifest,
-            &workspace,
-            launch,
-            start.backend_port,
-            readiness_timeout,
-            &start.share,
-        );
+        return launch::run(&mut registry, &manifest, &workspace, plan);
     }
     // Started here so its notice reaches this terminal, not the detached owner's log.
     if !manifest.services.is_empty() {
@@ -264,15 +252,8 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     }
     let log = registry.runtime_path(&workspace).join("log/owner.log");
     let offset = std::fs::metadata(&log).map_or(0, |metadata| metadata.len());
-    let result = lifecycle::detached(
-        &registry,
-        &workspace,
-        start.backend_port,
-        readiness_timeout,
-        &start.share,
-        &manifest,
-    )
-    .inspect_err(|_| print_new_log_lines(&log, offset, 20))?;
+    let result = lifecycle::detached(&registry, &workspace, &manifest, plan)
+        .inspect_err(|_| print_new_log_lines(&log, offset, 20))?;
     out.emit(&result, |style| render::started(&result, style))?;
     Ok(0)
 }

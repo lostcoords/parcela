@@ -19,7 +19,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub enum Launch<'a> {
@@ -28,24 +28,31 @@ pub enum Launch<'a> {
     /// `parcela up`: the graph from `parcela.yaml`.
     Up,
 }
+
+/// Inputs pinned by the CLI before replacing a generation or handing off to a detached owner.
+/// Port selection and listener ownership are checked again when the owner starts.
+pub struct Plan<'a> {
+    pub launch: Launch<'a>,
+    pub backend_port: Option<u16>,
+    pub timeout: u64,
+    pub share: &'a share::Request,
+    pub tools: BTreeMap<String, String>,
+}
+
 pub fn run(
     registry: &mut Registry,
     manifest: &Manifest,
     workspace: &Workspace,
-    launch: Launch<'_>,
-    backend_port: Option<u16>,
-    timeout: u64,
-    request: &share::Request,
+    plan: Plan<'_>,
 ) -> Result<i32> {
-    preflight(
-        registry,
-        manifest,
-        workspace,
+    preflight(registry, manifest, workspace, &plan, false)?;
+    let Plan {
         launch,
         backend_port,
         timeout,
-        request,
-    )?;
+        share: request,
+        tools,
+    } = plan;
     let router = if manifest.services.is_empty() {
         None
     } else {
@@ -62,6 +69,7 @@ pub fn run(
         workspace,
         router.as_ref(),
         backend_port,
+        Default::default(),
     )?;
     let default = endpoints
         .iter()
@@ -96,7 +104,7 @@ pub fn run(
     let launched = (|| -> Result<_> {
         let mut workspace = registry.current(&workspace.source, manifest)?;
         workspace.generation = session.generation;
-        let env = for_session(manifest, &workspace, &path, &session, &share)?;
+        let env = for_session(manifest, &workspace, &path, &session, &share, tools)?;
         let sockets = crate::state::sockets::environment(&path)?;
         private::write_json(
             &path.join("context.json"),
@@ -227,11 +235,16 @@ pub fn preflight(
     registry: &Registry,
     manifest: &Manifest,
     workspace: &Workspace,
-    launch: Launch<'_>,
-    port: Option<u16>,
-    timeout: u64,
-    request: &share::Request,
+    plan: &Plan<'_>,
+    replacing: bool,
 ) -> Result<()> {
+    let Plan {
+        launch,
+        backend_port: port,
+        timeout,
+        share: request,
+        ref tools,
+    } = *plan;
     validate_request(manifest, launch, port, timeout, request)?;
     let path = registry.runtime_path(workspace);
     let mut resolved = workspace.clone();
@@ -251,58 +264,19 @@ pub fn preflight(
         })
     };
     registry.check_hosts(manifest, workspace)?;
-    let mut reusable = false;
-    if let Some(port) = port {
-        ensure!(
-            port >= 1024
-                && active_router
-                    .as_ref()
-                    .is_none_or(|router| !router.listens_on(port)),
-            "--backend-port {port} is the proxy's port or below 1024; pick another"
-        );
-        ensure!(
-            !registry
-                .sessions()?
-                .iter()
-                .any(|session| session.leased_ports().contains(&port)
-                    && session.environment_id != workspace.id
-                    && session.status != SessionStatus::Stopped),
-            "--backend-port {port} is leased by another environment; pick another"
-        );
-        if crate::state::ports::claim(port).is_none() {
-            let busy = || {
-                format!(
-                    "--backend-port {port} is already in use by {}; pick another",
-                    crate::process::port_holder(port)
-                )
-            };
-            let session = registry.session(&workspace.id)?.with_context(busy)?;
-            ensure!(
-                session.backend_port == Some(port) && session.status != SessionStatus::Stopped,
-                busy()
-            );
-            let record = Record::read(&path, &session)?;
-            ensure!(
-                record.routable(&path),
-                "backend endpoint is not owned by the current routable generation"
-            );
-            reusable = true;
-        }
-    }
-    let (mut endpoints, ports, _probes) = crate::state::ports::allocate(
+    let reusable = if replacing {
+        replacing_ports(registry, workspace)?
+    } else {
+        BTreeSet::new()
+    };
+    let (endpoints, ports, _probes) = crate::state::ports::allocate(
         registry,
         manifest,
         workspace,
         active_router.as_ref(),
-        if reusable { None } else { port },
+        port,
+        reusable,
     )?;
-    if reusable {
-        endpoints
-            .iter_mut()
-            .find(|endpoint| Some(endpoint.service.as_str()) == manifest.default_service.as_deref())
-            .context("default endpoint missing")?
-            .backend_port = port.context("reuse port missing")?;
-    }
     let default = endpoints
         .iter()
         .find(|endpoint| Some(endpoint.service.as_str()) == manifest.default_service.as_deref());
@@ -316,7 +290,8 @@ pub fn preflight(
         &endpoints,
         https_port(active_router.as_ref()),
     )?;
-    let env = build(
+    let mut env = tools.clone();
+    env.extend(build(
         manifest,
         &resolved,
         &path,
@@ -325,7 +300,7 @@ pub fn preflight(
         &endpoints,
         &ports,
         &share,
-    )?;
+    )?);
     if matches!(launch, Launch::Up) {
         // Builds the graph only to check it, such as each service's `env`.
         supervisor::plan(
@@ -339,6 +314,45 @@ pub fn preflight(
         )?;
     }
     Ok(())
+}
+
+/// Only restart preflight may count slots that shutdown will free. A lease alone
+/// cannot prove that its current listener will go away with this generation.
+fn replacing_ports(registry: &Registry, workspace: &Workspace) -> Result<BTreeSet<u16>> {
+    let mut reusable = BTreeSet::new();
+    let Some(session) = registry
+        .session(&workspace.id)?
+        .filter(|s| s.status == SessionStatus::Ready)
+    else {
+        return Ok(reusable);
+    };
+    let ports = session.leased_ports();
+    if ports.is_empty() {
+        return Ok(reusable);
+    }
+    let path = registry.runtime_path(workspace);
+    let record = Record::read(&path, &session)?;
+    if record.owner_holds(&path) {
+        let mut busy = Vec::new();
+        for port in ports {
+            if crate::state::ports::claim(port).is_some() {
+                reusable.insert(port);
+            } else {
+                busy.push(port);
+            }
+        }
+        let roots = record.roots();
+        let listeners = crate::process::Listeners::inspect(busy.iter().copied())?;
+        for port in busy {
+            if listeners
+                .owned(port, &roots)
+                .is_ok_and(|pids| !pids.is_empty())
+            {
+                reusable.insert(port);
+            }
+        }
+    }
+    Ok(reusable)
 }
 
 /// The front door's HTTPS port, or the default one for a run that needs no proxy.

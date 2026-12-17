@@ -25,32 +25,64 @@ pub(crate) fn allocate(
     workspace: &Workspace,
     router: Option<&Router>,
     port: Option<u16>,
+    mut reusable: BTreeSet<u16>,
 ) -> Result<Allocation> {
     // The host's `ports.backend`, read where the run starts.
     let range = crate::state::host::Host::current()?.backend_ports();
-    let unavailable: BTreeSet<_> = registry
-        .sessions()?
+    let sessions = registry.sessions()?;
+    let mut unavailable: BTreeSet<_> = sessions
         .iter()
         .filter(|session| session.status != SessionStatus::Stopped)
         .flat_map(Session::leased_ports)
-        // An earlier service in name order must not take the default's explicit port.
-        .chain(port)
-        .chain(router.map(|router| router.front_door.https))
         .collect();
-    let mut endpoints = Vec::new();
     let mut probes = Vec::new();
+    if let Some(requested) = port {
+        ensure!(
+            requested >= 1024 && router.is_none_or(|r| !r.listens_on(requested)),
+            "--backend-port {requested} is the proxy's port or below 1024; pick another"
+        );
+        if !reusable.remove(&requested) {
+            ensure!(
+                !unavailable.contains(&requested),
+                "--backend-port {requested} is leased by another environment; pick another"
+            );
+            probes.push(claim(requested).with_context(|| {
+                format!(
+                    "--backend-port {requested} is already in use by {}; pick another",
+                    crate::process::port_holder(requested)
+                )
+            })?);
+        }
+        // An earlier service in name order must not take the default's explicit port.
+        unavailable.insert(requested);
+    }
+    if let Some(router) = router {
+        unavailable.insert(router.front_door.https);
+    }
+    reusable.retain(|p| range.contains(p) && router.is_none_or(|r| !r.listens_on(*p)));
+    let mut automatic = |preferred: Option<u16>| -> Result<u16> {
+        // These ports are already in unavailable, so a slot can only be counted once.
+        if let Some(port) = reusable.pop_first() {
+            return Ok(port);
+        }
+        let reused = preferred
+            .filter(|p| range.contains(p) && !unavailable.contains(p))
+            .and_then(claim);
+        let probe = match reused {
+            Some(probe) => probe,
+            None => free_port(&range, &unavailable)?,
+        };
+        let port = probe.local_addr()?.port();
+        probes.push(probe);
+        Ok(port)
+    };
+    let mut endpoints = Vec::new();
     for (service, hostname) in manifest.service_hosts(&workspace.hostname)? {
-        let probe =
+        let backend_port =
             match port.filter(|_| Some(service.as_str()) == manifest.default_service.as_deref()) {
-                Some(requested) => claim(requested).with_context(|| {
-                    format!(
-                        "--backend-port {requested} is already in use by {}; pick another",
-                        crate::process::port_holder(requested)
-                    )
-                })?,
-                None => free_port(&range, &unavailable)?,
+                Some(port) => port,
+                None => automatic(None)?,
             };
-        let backend_port = probe.local_addr()?.port();
         ensure!(
             backend_port >= 1024 && router.is_none_or(|router| !router.listens_on(backend_port)),
             "backend endpoint conflicts with privileged/router ports"
@@ -63,24 +95,12 @@ pub(crate) fn allocate(
             hostname,
             backend_port,
         });
-        probes.push(probe);
     }
-    let previous = registry
-        .session(&workspace.id)?
-        .map(|session| session.ports)
-        .unwrap_or_default();
+    let previous = sessions.iter().find(|s| s.environment_id == workspace.id);
     let mut ports = BTreeMap::new();
     for name in &manifest.ports {
-        let reused = previous
-            .get(name)
-            .filter(|port| range.contains(port) && !unavailable.contains(port))
-            .and_then(|port| claim(*port));
-        let probe = match reused {
-            Some(probe) => probe,
-            None => free_port(&range, &unavailable)?,
-        };
-        ports.insert(name.clone(), probe.local_addr()?.port());
-        probes.push(probe);
+        let preferred = previous.and_then(|s| s.ports.get(name)).copied();
+        ports.insert(name.clone(), automatic(preferred)?);
     }
     Ok((endpoints, ports, probes))
 }

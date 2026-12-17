@@ -1,7 +1,5 @@
 //! Taking over a run whose owner died, or marking it stopped once nothing of it is left.
-use super::{
-    echo::Echo, health::Health, launch::setup_pending, owner::Owner, variables::for_session,
-};
+use super::{echo::Echo, health::Health, launch::setup_pending, owner::Owner};
 use crate::{
     environment::control::{self, Action},
     environment::lifecycle::current_session,
@@ -27,13 +25,40 @@ fn recorded_graph(
     workspace: &Workspace,
     path: &std::path::Path,
 ) -> Result<Vec<supervisor::Node>> {
-    let env = for_session(
-        &record.manifest,
-        workspace,
-        path,
-        &record.session,
-        &record.share,
-    )?;
+    // Reuse the original tool paths and variables, even if the checkout or its version
+    // manager has since changed. Never run stop commands with a different run's secrets.
+    #[derive(serde::Deserialize)]
+    struct Context {
+        session: Session,
+        environment: std::collections::BTreeMap<String, String>,
+    }
+    let env = match private::read_json::<Context>(&path.join("context.json")) {
+        Ok(saved) => {
+            ensure!(
+                saved.session.environment_id == record.session.environment_id
+                    && saved.session.generation == record.session.generation
+                    && saved.session.token == record.session.token,
+                "runtime context belongs to a different generation"
+            );
+            saved.environment
+        }
+        // Runs without a context file still have enough evidence to stop safely.
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            super::variables::for_session(
+                &record.manifest,
+                workspace,
+                path,
+                &record.session,
+                &record.share,
+                Default::default(),
+            )?
+        }
+        Err(error) => return Err(error.context("read recorded tool environment")),
+    };
     if record.session.kind == "run" {
         // Its one process always started, so its command is never needed again.
         return Ok(vec![supervisor::literal(
@@ -129,6 +154,10 @@ pub fn recover(
             json!({"environment_id":workspace.id,"generation":session.generation,"state":"stopped","recovered":true}),
         );
     }
+    let mut resolved = workspace.clone();
+    resolved.generation = session.generation;
+    let timeout = record.manifest.readiness_timeout_seconds;
+    let nodes = recorded_graph(registry, &record, &resolved, &path)?;
     record.control.remove_socket(&sockets.control)?;
     let control = control::Server::bind(&path)?;
     record.owner = crate::process::Identity::read(std::process::id())?
@@ -149,10 +178,6 @@ pub fn recover(
     record.refresh(&path)?;
     record.save(&path)?;
     registry.session_status(&session, record.phase.status())?;
-    let mut resolved = workspace.clone();
-    resolved.generation = session.generation;
-    let timeout = record.manifest.readiness_timeout_seconds;
-    let nodes = recorded_graph(registry, &record, &resolved, &path)?;
     let supervisor = Supervisor::adopt(nodes, &path, &record.children);
     let setup = record.session.kind == "up" && setup_pending(&record.manifest, &path);
     // A stop prints nothing, so `down` stays one JSON document.

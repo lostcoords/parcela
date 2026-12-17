@@ -262,11 +262,16 @@ fn owner_log(runtime: &std::path::Path) -> Result<(std::path::PathBuf, std::fs::
 pub fn detached(
     registry: &Registry,
     workspace: &Workspace,
-    port: Option<u16>,
-    timeout: u64,
-    share: &crate::share::Request,
     manifest: &crate::project::config::Manifest,
+    plan: super::launch::Plan<'_>,
 ) -> Result<Value> {
+    let super::launch::Plan {
+        backend_port: port,
+        timeout,
+        share,
+        tools,
+        ..
+    } = plan;
     let path = registry.runtime_path(workspace);
     private::directory(&path)?;
     let _launch = private::Lock::acquire(&path.join("launch.lock"))?;
@@ -311,15 +316,26 @@ pub fn detached(
     if let Some(port) = share.domain_port {
         command.args(["--domain-port", &port.to_string()]);
     }
+    // The snapshot contains checkout-specific tool variables. Keep it private and
+    // remove it before releasing launch.lock, including on spawn or readiness failure.
+    struct SnapshotFile(std::path::PathBuf);
+    impl Drop for SnapshotFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let launch_file = path.join("launch.json");
     private::write_json(
-        &path.join("launch.json"),
+        &launch_file,
         &LaunchSnapshot {
             source: workspace.source.clone(),
             manifest: manifest.clone(),
             predecessor: previous.clone(),
+            tools,
         },
     )?;
-    command.arg("--launch-file").arg(path.join("launch.json"));
+    let launch_file = SnapshotFile(launch_file);
+    command.arg("--launch-file").arg(&launch_file.0);
     let signals = Signals::new()?;
     let mut owner = OwnedChild::spawn_logged(&mut command, log)?;
     let mut spinner = crate::paint::Spinner::new();
@@ -468,6 +484,7 @@ pub struct LaunchSnapshot {
     pub source: std::path::PathBuf,
     pub manifest: crate::project::config::Manifest,
     pub predecessor: Option<Session>,
+    pub tools: std::collections::BTreeMap<String, String>,
 }
 
 /// A running `up` session whose owner died while recorded processes survive, by

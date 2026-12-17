@@ -13,73 +13,66 @@ use std::{
     time::Duration,
 };
 
-pub fn for_session(
+pub(super) fn for_session(
     manifest: &Manifest,
     workspace: &Workspace,
-    runtime: &std::path::Path,
+    runtime: &Path,
     session: &Session,
     share: &Share,
+    mut tools: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
-    with_tools(
-        &workspace.source,
-        build(
-            manifest,
-            workspace,
-            runtime,
-            session.public_url.as_deref().unwrap_or_default(),
-            session.backend_port,
-            &session.endpoints(manifest.default_service.as_deref()),
-            &session.ports,
-            share,
-        )?,
-    )
+    tools.extend(build(
+        manifest,
+        workspace,
+        runtime,
+        session.public_url.as_deref().unwrap_or_default(),
+        session.backend_port,
+        &session.endpoints(manifest.default_service.as_deref()),
+        &session.ports,
+        share,
+    )?);
+    Ok(tools)
 }
-/// The variables of a one-off command, such as a task or `hooks.teardown`: those of the latest
-/// run, or of none yet. A command shares nothing.
+
+/// A task or teardown resolves tools afresh and uses the last run's ports, without sharing.
 pub(super) fn for_command(
     registry: &Registry,
     manifest: &Manifest,
     workspace: &Workspace,
-    runtime: &std::path::Path,
+    runtime: &Path,
 ) -> Result<BTreeMap<String, String>> {
+    let mut tools = checkout_tools(&workspace.source)?;
     if let Some(session) = registry.session(&workspace.id)? {
-        return for_session(manifest, workspace, runtime, &session, &Share::default());
-    }
-    let url = crate::environment::lifecycle::optional_url(registry, workspace)?;
-    with_tools(
-        &workspace.source,
-        build(
+        return for_session(
             manifest,
             workspace,
             runtime,
-            url.as_deref().unwrap_or_default(),
-            None,
-            &[],
-            &BTreeMap::new(),
+            &session,
             &Share::default(),
-        )?,
-    )
+            tools,
+        );
+    }
+    let url = crate::environment::lifecycle::optional_url(registry, workspace)?;
+    tools.extend(build(
+        manifest,
+        workspace,
+        runtime,
+        url.as_deref().unwrap_or_default(),
+        None,
+        &[],
+        &BTreeMap::new(),
+        &Share::default(),
+    )?);
+    Ok(tools)
 }
 
-/// `context` over the variables the host's `env.command` prints for `checkout`. A process
-/// inherits the environment of whatever started its owner: a shell, the proxy behind the
-/// dashboard, or the login service. Its `PATH` can name tool versions the checkout no longer
-/// pins, so a version manager asked from the checkout itself decides them instead.
-fn with_tools(
-    checkout: &Path,
-    context: BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>> {
-    let host = crate::state::host::Host::current()?;
-    let Some(command) = host.env.command.as_deref() else {
-        return Ok(context);
-    };
-    // A checkout that is gone, as for `hooks.teardown` after `rm`, pins nothing.
-    if !checkout.is_dir() {
-        return Ok(context);
+/// Resolve tool versions once, before a restart stops anything. A checkout that is gone,
+/// as for `hooks.teardown` after `rm`, pins nothing.
+pub fn checkout_tools(checkout: &Path) -> Result<BTreeMap<String, String>> {
+    match crate::state::host::Host::current()?.env.command {
+        Some(command) if checkout.is_dir() => tools(&command, checkout),
+        _ => Ok(BTreeMap::new()),
     }
-    let mut variables = tools(command, checkout)?;
-    variables.extend(context);
-    Ok(variables)
 }
 
 /// The variables `command` prints as a JSON object when run in `directory`. A `null` value, as
@@ -100,10 +93,18 @@ pub(crate) fn tools(command: &str, directory: &Path) -> Result<BTreeMap<String, 
     );
     let printed: BTreeMap<String, Option<String>> = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("{} must print a JSON object of strings", failed()))?;
-    Ok(printed
+    let variables: BTreeMap<_, _> = printed
         .into_iter()
         .filter_map(|(key, value)| Some((key, value?)))
-        .collect())
+        .collect();
+    ensure!(
+        variables.iter().all(|(key, value)| !key.is_empty()
+            && !key.contains(['=', '\0'])
+            && !value.contains('\0')),
+        "{} printed an invalid environment variable",
+        failed()
+    );
+    Ok(variables)
 }
 /// A version manager may resolve plugins or read many files, but never prompt: stdin is closed.
 const TOOLS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -327,6 +328,10 @@ mod tests {
         for printed in ["echo '[]'", "echo '{\"PATH\": 1}'", "echo nope"] {
             let message = format!("{:#}", tools(printed, directory.path()).unwrap_err());
             assert!(message.contains("JSON object of strings"), "{message}");
+        }
+        for invalid in [r#"{"a=b":"secret"}"#, r#"{"a":"secret\u0000"}"#] {
+            let error = tools(&format!("printf '%s' '{invalid}'"), directory.path()).unwrap_err();
+            assert!(error.to_string().contains("invalid environment variable"));
         }
     }
 
