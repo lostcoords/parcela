@@ -119,6 +119,13 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await page.setViewportSize({ width: 1360, height: 850 });
   await page.locator('[data-slot=docs-shell-contents] a[href="#names"]').click();
   await page.waitForURL('**/docs/how-it-works#names');
+  await page.locator('#the-pieces a.heading-link').click();
+  await page.waitForURL('**/docs/how-it-works#the-pieces');
+  await page.reload();
+  await page.waitForFunction(() => {
+    const top = document.querySelector('#the-pieces').getBoundingClientRect().top;
+    return top >= document.querySelector('.site-header').getBoundingClientRect().bottom && top < innerHeight;
+  });
 
   await page.goto('https://parcela.run/');
   const setup = page.getByRole('button', { name: 'Copy setup prompt for your agent' });

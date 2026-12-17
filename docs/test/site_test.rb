@@ -61,6 +61,19 @@ class SiteTest < ActiveSupport::TestCase
     end
   end
 
+  test "documentation headings link to their own Kiln anchors" do
+    Docs.docs.each do |page|
+      article = Nokogiri::HTML5(html(page)).at_css(".docs-article")
+      headings = article.css("h1, h2, h3, h4, h5, h6")
+      assert_not_empty headings, page.slug
+      headings.each do |heading|
+        link = heading.at_css("a.heading-link")
+        assert_equal "##{heading['id']}", link&.[]("href"), "#{page.slug} / #{heading.text}"
+        assert_equal heading.text, link.text
+      end
+    end
+  end
+
   test "each page has its own description, a canonical URL, a card and a sitemap entry" do
     sitemap = output.join("sitemap.xml").read
     descriptions = Docs::PAGES.map do |page|

@@ -44,6 +44,14 @@ module ApplicationHelper
   def page_html(html)
     fragment = Brands.mark!(Nokogiri::HTML5.fragment(html))
     render_diagrams(fragment)
+    # Use Kiln's IDs so permalinks, the page outline and search stay in sync.
+    fragment.css("h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]").each do |heading|
+      next if heading.at_css("a") || heading["id"].blank?
+
+      link = fragment.document.create_element("a", href: "##{heading['id']}", class: "heading-link")
+      link.add_child(heading.children)
+      heading.add_child(link)
+    end
     fragment.css(%(a[href^="#{Kiln.config.url}/"])).each { it["href"] = it["href"].delete_prefix(Kiln.config.url) }
     fragment.css("pre.highlight").each_with_index do |pre, index|
       code = pre.at_css("code")
