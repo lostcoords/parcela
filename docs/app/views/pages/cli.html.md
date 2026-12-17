@@ -174,6 +174,8 @@ With a service name, `parcela restart web` asks the live owner to replace that p
 
 Use this for an ordinary service in a run started with `up`, after initial readiness. Check `processes[].restartable` in `status --current --json`. Services with live dependents, a custom stop command or Compose configuration require a whole-environment restart. Hooks and sharing publishers are excluded. An active task or restart can also block replacement.
 
+In the signed-in dashboard or an approved local app's widget, open **Logs** and select a service. The restart control appears for services that the current owner can replace. Older owners need a full environment restart after upgrading to support that control.
+
 A targeted restart takes no startup or sharing flags. It uses the saved configuration, skips setup and prestart and appends to the existing logs. After selection, success returns `restarted: true`, the service name, replacement PID, environment ID and generation. On failure the command exits 1 and returns `restarted: false` with a diagnostic. A timeout can leave the replacement running. Check status and logs before retrying. If every process exits, start the environment again with `up`.
 
 Without a service name, Parcela checks the replacement configuration, tool environment and port availability before stopping the old run. A failed `env.command` leaves the old run in place. New URL reservations, hooks and the actual service start happen after shutdown and can still fail. Options match `up`. Pass sharing flags again for the new run or use [host settings](#config). `restart` refuses environments started with `run`.
@@ -232,7 +234,7 @@ parcela -w billing down --idle 2h
 
 Use minutes (`30m`), hours (`2h`) or days (`1d`). The first command lists candidates and skipped runs across this account. It stops nothing. Check with anyone using the preview before choosing one. The second command requires an explicit environment, checks again and stops only the selected run. It keeps names, source and data. Bulk stops cannot use `--idle`.
 
-The age starts when the run becomes ready. Local widget script loads, `open`, `browse` and completed tasks count as activity. Open tabs, API traffic, direct backend access and pages blocking the widget can go unnoticed. Parcela records a timestamp, without recording page URLs or visitor identities for this check.
+The age starts when the run becomes ready. Local widget script loads, `open`, `browse`, service replacements and completed tasks count as activity. Open tabs, API traffic, direct backend access and pages blocking the widget can go unnoticed. Parcela records a timestamp, without recording page URLs or visitor identities for this check.
 
 Only ready, private HTTP previews with the widget enabled qualify. Parcela skips primary and shared runs, missing checkouts, unknown activity, active tasks or restarts, workers, Compose, custom stop commands and `parcela run`. There is no background shutdown timer.
 

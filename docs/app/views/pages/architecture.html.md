@@ -47,6 +47,10 @@ A worker without a probe must still be running on the next supervisor check or h
 
 The setup wrapper writes its exit code to `hooks/setup.exit` inside the environment’s runtime directory. The owner records the exit in `owner.json` and writes `setup-complete` on success. If the owner dies first, recovery checks the recorded exit, falling back to the hook’s exit file. This works even when no processes survive. The next owner clears the old hook files only after recovery. A missing result leaves setup due on the next fresh start, so [seeds must be safe to repeat](/docs/configuration#hooks).
 
+## Idle review
+
+The owner records the generation in a private `activity` file when the environment becomes ready. The local widget script handler and `parcela open` refresh its modification time. The CLI also checks the last completed task and `browse` record. The [idle review](/docs/cli#review-idle-previews) ignores dashboard polling and health checks. When asked to stop a specific preview, Parcela takes the restart and task locks, rechecks eligibility and addresses only the verified generation.
+
 ## Shutdown and recovery
 
 `down` asks the owner to withdraw routes and stop the graph. Once nothing that depends on a service is running or stopping, the owner runs the service's `stop` command, if it has one, then sends SIGTERM to its process group. After 10 seconds, remaining groups receive SIGKILL. A `stop` command runs even when its service already exited, because it manages what lives outside the process tree, like containers. Each success is saved in `owner.json`, so an owner that adopts a half-stopped run runs only the commands still owed. The run is stopped only when no recorded process is alive and every `stop` command succeeded. A failed one leaves the run interrupted until `down` runs it again.

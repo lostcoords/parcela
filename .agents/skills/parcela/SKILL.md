@@ -33,7 +33,7 @@ For a new integration, `parcela init --prompt` prints the setup checklist. Inspe
 
 If the checkout has no `parcela.yaml` and the user asks to configure it, `parcela init` writes a minimal one with a guessed command. Review the guess with the user. If detection fails, `init` writes nothing. Use `parcela init --command CMD` with the project's dev server listening on `127.0.0.1:$PORT`. Never serve the checkout root as a fallback. `init` never overwrites a file.
 
-Use `parcela --json --path "$CHECKOUT" context` to see dependencies, hooks, readiness checks, planned URLs and minimum port demand before registration. Inspect sharing separately. Neither preview starts services or reserves resources.
+Use `parcela --json --path "$CHECKOUT" context` to see dependencies, hooks, readiness checks, planned URLs and minimum port demand before registration. Inspect sharing separately. Neither preview starts services or reserves resources. Compare `active_environments` and `environment_limit` before planning parallel starts. Do not change an account limit without permission.
 
 ## Names and data
 
@@ -125,7 +125,8 @@ parcela --workspace "$ENVIRONMENT_ID" restart --detach
 parcela --workspace "$ENVIRONMENT_ID" down
 ```
 
-- `restart` checks the replacement configuration, tool environment and ports before stopping the current run. Hooks and service starts can still fail after shutdown. It cannot restart one service alone.
+- `restart` checks the replacement configuration, tool environment and ports before stopping the current run. Hooks and service starts can still fail after shutdown. For a requested single service, check `processes[].restartable` in status. Run `parcela --workspace "$ENVIRONMENT_ID" restart SERVICE` with no flags. It reuses the run settings and skips hooks. Replacing an HTTP service briefly withdraws all HTTP routes of that environment. Check the result and logs before retrying. Never expand a failed service restart to a whole-run restart without permission.
+- Use `parcela status --idle 2h` to review private HTTP previews. Open tabs and API use can go undetected. Only with explicit authorization for a selected preview, run `parcela --workspace "$ENVIRONMENT_ID" down --idle 2h` to recheck it before stopping.
 - `down` stops the services and keeps source and data. Do not stop other environments as cleanup. A refused stop is not a successful one.
 - `down --all` stops the project's environments and `--all-projects` every one; use them only when asked.
 - `rm` forgets a stopped environment and frees its URLs; `rm --prune` does so for every one whose checkout is gone. Both keep the runtime directory unless given `--data`, but `hooks.teardown`, if declared, runs first and may delete data; read it before `rm`. `rm --orphans` lists runtime directories no environment owns, and `rm --orphans --data` deletes them. Use them, and `--data` above all, only on an explicit cleanup request.
@@ -139,6 +140,6 @@ Interactive commands offer stable-release updates at most once a day. Piped comm
 
 ## Limits
 
-Parcela is a local development runner, not a sandbox. It does not restart individual services, snapshot undeclared or external data, transfer secrets, or prove browser trust. This skill and `--help` are not runtime proof.
+Parcela is a local development runner, not a sandbox. It does not snapshot undeclared or external data, transfer secrets, or prove browser trust. This skill and `--help` are not runtime proof.
 
 Parcela sends anonymous usage data unless it is turned off (https://parcela.run/docs/telemetry). Leave `parcela telemetry` and `DO_NOT_TRACK` as the user set them unless they ask.

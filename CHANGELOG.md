@@ -15,6 +15,11 @@
 
 ### Added
 
+- `parcela restart SERVICE` replaces one eligible service using the live run's settings. The dashboard and approved local widget offer the same action in Logs.
+- `parcela status --idle 2h` reviews private previews. `parcela -w ENV down --idle 2h` checks again before stopping the selected run.
+- The optional `limits.environments` setting caps simultaneous runs per state directory. The default remains unlimited.
+- The signed-in dashboard can open a GitHub comparison for a branch matching its local origin tracking ref.
+
 - Click a documentation heading to open or share its section URL.
 - The local dashboard can review and create a new branch or attach a free local branch.
 - `parcela register --reconnect ENV` preserves names and data after a verified directory move. Cleanup previews include Git change counts and commits ahead of the local upstream ref.
