@@ -4,6 +4,8 @@ mod admission;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod admission_tests;
 mod guest;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod interactive;
 mod source;
 use crate::{
     process,
@@ -235,6 +237,8 @@ pub(super) struct Inbox {
     revision: Uuid,
     pending: Option<Pending>,
     ticket: Option<Ticket>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    live: Option<interactive::Live>,
 }
 
 fn reply(code: u16, value: Value) -> Reply {
@@ -248,7 +252,28 @@ fn expired() -> Reply {
 impl Inbox {
     // Never detach a running guest to make room for a new request, even
     // when configuration changes or the dashboard tab goes away.
-    pub(super) fn expire(&mut self) {
+    pub(super) fn maintain(&mut self, sessions: &super::auth::Sessions) {
+        if self
+            .ticket
+            .as_ref()
+            .is_some_and(|t| !sessions.dashboard_active(&t.session))
+        {
+            self.ticket = None;
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(live) = self.live.as_mut()
+            && !sessions.dashboard_active(live.owner())
+        {
+            live.cancel();
+        }
+        self.expire();
+    }
+
+    fn expire(&mut self) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if self.live.as_mut().is_some_and(interactive::Live::finished) {
+            self.live = None;
+        }
         let ttl = Duration::from_secs(60);
         if self.ticket.as_ref().is_some_and(|t| {
             t.issued.elapsed() >= ttl || !t.wall.elapsed().is_ok_and(|elapsed| elapsed < ttl)
@@ -264,20 +289,42 @@ impl Inbox {
     }
 
     fn reset(&mut self, policy: Github) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(live) = self.live.as_mut() {
+            live.cancel();
+        }
         self.policy = policy;
         self.revision = Uuid::new_v4();
         self.ticket = None;
     }
 
-    pub(super) fn respond(&mut self, method: &str, route: &str, session: &str) -> Reply {
+    pub(super) fn respond(
+        &mut self,
+        method: &str,
+        route: &str,
+        session: &str,
+        input: Option<&str>,
+    ) -> Reply {
         let Ok(host) = Host::current() else {
             self.reset(Github::default());
             return reply(500, json!({"error":"Check your Parcela configuration."}));
         };
-        self.handle(method, route, session, host.github)
+        self.request(method, route, session, host.github, input)
     }
 
+    #[cfg(test)]
     fn handle(&mut self, method: &str, route: &str, session: &str, policy: Github) -> Reply {
+        self.request(method, route, session, policy, None)
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        route: &str,
+        session: &str,
+        policy: Github,
+        _input: Option<&str>,
+    ) -> Reply {
         if self.policy != policy {
             self.reset(policy);
         }
@@ -301,6 +348,10 @@ impl Inbox {
                 403,
                 json!({"error":"Configure github.repository, github.reviewers and github.token_file first."}),
             );
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(live) = self.live.as_mut() {
+            return live.handle(method, route, session, _input);
         }
         if method == "GET" {
             return self.poll(route, session);
@@ -345,6 +396,18 @@ impl Inbox {
             if route == format!("?cancel={}", ticket.id) {
                 self.ticket = None;
                 return reply(200, json!({}));
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if route == format!("?interact={}", ticket.id) {
+                let plan = self.ticket.take().unwrap().plan;
+                return match interactive::Live::start(session, *plan, config) {
+                    Ok(live) => {
+                        let response = live.accepted();
+                        self.live = Some(live);
+                        response
+                    }
+                    Err(error) => reply(409, json!({"error":error})),
+                };
             }
             if route == format!("?capture={}", ticket.id) {
                 let plan = self.ticket.take().unwrap().plan;
@@ -394,6 +457,7 @@ impl Inbox {
                 let id = Uuid::new_v4();
                 let mut data = plan.summary();
                 data["ticket"] = json!(id);
+                data["interactive"] = json!(true);
                 data["repository"] = json!(self.policy.pin().map(|(slug, _)| slug));
                 self.ticket = Some(Ticket {
                     id,

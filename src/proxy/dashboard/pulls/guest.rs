@@ -102,6 +102,25 @@ pub(super) fn capture(
     bundle: &[u8],
     authorize: impl FnOnce() -> Result<()>,
 ) -> Result<Vec<u8>> {
+    launch(config, expected, bundle, authorize, false, |cmd| {
+        let result = crate::process::capture(cmd, std::time::Duration::from_secs(75), FRAME)
+            .map_err(|_| RUN)?;
+        if !result.status.success() || result.stdout.len() != FRAME {
+            return Err(RUN);
+        }
+        Ok(result.stdout)
+    })
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn launch<T>(
+    config: &Github,
+    expected: &Image,
+    bundle: &[u8],
+    authorize: impl FnOnce() -> Result<()>,
+    interactive: bool,
+    run: impl FnOnce(&mut std::process::Command) -> Result<T>,
+) -> Result<T> {
     use std::{
         fs::File,
         io::Seek,
@@ -110,7 +129,6 @@ pub(super) fn capture(
             unix::process::CommandExt,
         },
         process::Command,
-        time::Duration,
     };
     fn memory() -> Result<File> {
         // SAFETY: static C string, return value is checked before taking ownership.
@@ -201,14 +219,26 @@ pub(super) fn capture(
             }
         }
     }
+    authorize()?;
+    #[cfg(test)]
+    if std::env::var_os("PARCELA_TEST_REVIEW_IMAGE")
+        .map(std::path::PathBuf::from)
+        .as_ref()
+        != config.review_image.as_ref()
+    {
+        return Err(RUN);
+    }
+    let seconds = if interactive { 300 } else { 65 };
+    let deadline = super::interactive::boottime()? + std::time::Duration::from_secs(seconds);
     cmd.args([
         "--remount-ro",
         "/",
         "--",
-        "/usr/bin/timeout",
-        "-k",
-        "1",
-        "65",
+        "/usr/bin/python3",
+        "-ISB",
+        "-c",
+        include_str!("watch.py"),
+        &deadline.as_secs_f64().to_string(),
     ]);
     if tools.is_some() {
         cmd.args([
@@ -221,12 +251,52 @@ pub(super) fn capture(
     } else {
         cmd.arg("/usr/bin/qemu-system-x86_64");
     }
-    cmd.args(["-nodefaults","-no-user-config","-no-reboot","-display","none","-monitor","none","-serial","null",
-        "-nic","none","-machine","accel=kvm","-cpu","host","-m","4096","-smp","2",
-        "-sandbox","on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
-        "-device","virtio-serial-pci","-chardev","file,path=/dev/stdout,id=shot",
-        "-device","virtserialport,chardev=shot,name=review","-kernel","/kernel","-initrd","/initrd",
-        "-append","console=ttyS0 quiet panic=1 parcelareview systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no"]);
+    let channel = if interactive {
+        "socket,id=shot,fd=0"
+    } else {
+        "file,path=/dev/stdout,id=shot"
+    };
+    let mut boot = String::from(
+        "console=ttyS0 quiet panic=1 parcelareview systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no",
+    );
+    if interactive {
+        boot.push_str(" parcelainteractive");
+    }
+    cmd.args([
+        "-nodefaults",
+        "-no-user-config",
+        "-no-reboot",
+        "-display",
+        "none",
+        "-monitor",
+        "none",
+        "-serial",
+        "null",
+        "-nic",
+        "none",
+        "-machine",
+        "accel=kvm",
+        "-cpu",
+        "host",
+        "-m",
+        "4096",
+        "-smp",
+        "2",
+        "-sandbox",
+        "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+        "-device",
+        "virtio-serial-pci",
+        "-chardev",
+        channel,
+        "-device",
+        "virtserialport,chardev=shot,name=review",
+        "-kernel",
+        "/kernel",
+        "-initrd",
+        "/initrd",
+        "-append",
+        &boot,
+    ]);
     let parent = std::process::id();
     // SAFETY: only Linux syscalls in the forked child. Keep these
     // descriptors close-on-exec for every other process of the shared proxy.
@@ -259,21 +329,7 @@ pub(super) fn capture(
             Ok(())
         });
     }
-    authorize()?;
-    #[cfg(test)]
-    if std::env::var_os("PARCELA_TEST_REVIEW_IMAGE")
-        .map(std::path::PathBuf::from)
-        .as_ref()
-        != config.review_image.as_ref()
-    {
-        return Err(RUN);
-    }
-    let result =
-        crate::process::capture(&mut cmd, Duration::from_secs(75), FRAME).map_err(|_| RUN)?;
-    if !result.status.success() || result.stdout.len() != FRAME {
-        return Err(RUN);
-    }
-    Ok(result.stdout)
+    run(&mut cmd)
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

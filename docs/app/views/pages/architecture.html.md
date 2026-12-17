@@ -127,13 +127,17 @@ flowchart TD
     V --> B["Chromium · user 1502"]
     B -->|HTTP 127.0.0.1 port 32500| A
   end
+  D -->|Session and numbered input| P
+  P -->|Five-byte command over virtio| B
   B -->|RGBA over virtio| P
-  P -->|One 960 × 600 frame| D
+  P -->|960 × 600 pixels| D
 ```
 
 GitHub authenticates the reviewer and maps the commit to a root tree. Parcela recomputes the Git IDs of each tree and file, then hashes a canonical file bundle with SHA-256. It rejects symlinks, submodules, truncated trees, more than 512 files, files over 2 MiB or source over 16 MiB. A ticket binds that bundle, the base and head, review ID, kernel and initrd digests to one dashboard session. The proxy checks the review again after transfer, before launch and before returning pixels.
 
-The Linux launcher seals the boot inputs in memory and starts QEMU under Bubblewrap with isolated namespaces, a private temporary directory and KVM access. The guest has two virtual CPUs and 4 GiB of RAM. QEMU also needs host memory for boot image copies and overhead. Only one job runs per proxy. A 65-second timeout limits QEMU runtime. A parent-death signal and private PID namespace tear down the guest on proxy failure. A reboot loses the RAM filesystems, jobs and tickets. There is no persistent guest disk to reconnect.
+The Linux launcher seals the boot inputs in memory and starts QEMU under Bubblewrap with isolated namespaces, a private temporary directory and KVM access. The guest has two virtual CPUs and 4 GiB of RAM. QEMU also needs host memory for boot image copies and overhead. Only one job runs per proxy. The one-shot capture limit is 65 seconds. Interactive sessions have a five-minute limit and stop after 60 seconds idle. A separate process watches QEMU using the Linux boot clock, which counts time spent suspended. A parent-death signal and private PID namespace tear down the guest on proxy failure. A reboot loses the RAM filesystems, jobs and tickets. There is no persistent guest disk to reconnect.
+
+In interactive mode the host passes QEMU one end of a private socket pair. Each numbered input requires the original dashboard session, a same-origin action request and the next sequence number. Only one frame may be outstanding. The guest accepts clicks, scrolling, a limited set of keys and frame or page refresh. Its Chromium control pipe stays inside the VM. GitHub approval is checked before each new frame leaves the proxy. A dismissal between actions is detected at the next check. Previously delivered pixels cannot be recalled.
 
 The guest drops privileges before interpreting project paths. Chromium visits the app on guest loopback and sends fixed-size pixels. The host never decodes guest image formats or serves guest scripts on the dashboard origin. The screenshot can still misrepresent what ran. Always inspect the diff.
 

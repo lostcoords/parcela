@@ -97,9 +97,9 @@ For a trusted preview, [set a time limit](/docs/cli#time-limits-for-previews) wi
 
 ### Capture an offline PR preview
 
-The experimental screenshot option starts **one disposable VM** after two actions. First approve the exact commit on GitHub. Then inspect and confirm it in the private dashboard. Anyone who controls a signed-in local dashboard session can use the configured reviewer's existing approvals. Keep that session private.
+Both experimental preview modes start **one disposable VM** after two actions. First approve the exact commit on GitHub. Then inspect and confirm it in the private dashboard. Anyone who controls a signed-in local dashboard session can use the configured reviewer's existing approvals. Keep that session private.
 
-This currently targets Arch Linux x86-64 with KVM, Bubblewrap and QEMU. Use the [trusted image build and smoke test](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/README.md#build-a-private-review-image) before enabling it. Allow **Contents** read access on the repository token so the proxy can verify the source. Get the author's numeric ID with `gh api users/LOGIN --jq .id`.
+This currently targets Arch Linux x86-64 with KVM, Bubblewrap, Python 3.11+ and QEMU. Use the [trusted image build and smoke test](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/README.md#build-a-private-review-image) before enabling it. Allow **Contents** read access on the repository token so the proxy can verify the source. Get the author's numeric ID with `gh api users/LOGIN --jq .id`.
 
 ```sh
 parcela config set github.preview_authors 765
@@ -107,10 +107,14 @@ parcela config set github.review_image "$HOME/.local/share/parcela/review-v1"
 ```
 
 1. Open **Pull requests** and refresh. Choose **Inspect preview** for a non-draft PR in the pinned repository targeting its default branch. Forks, self-approvals and PRs with 100 or more reviews are ineligible.
-2. Compare the commit, base, reviewer and image hashes with what you reviewed. Choose **Capture in VM** within 60 seconds. Cancel or wait to discard the ticket. A push, base change or dismissed approval invalidates it.
-3. Inspect the untrusted screenshot. The VM has already stopped. To run again, inspect again. To disable capture, run `parcela config unset github.review_image`.
+2. Compare the commit, base, reviewer and image hashes with what you reviewed. Choose a mode within 60 seconds. A push, base change or dismissed approval invalidates the ticket.
+3. Choose **Capture in VM** for a screenshot. The VM stops before the image appears. Choose **Start interactive VM** to keep the browser running inside the guest while you test a change.
 
-The app needs a root `parcela.yaml` that starts an HTTP service offline on the assigned port. Dependencies must already be in the image or source. There is no package download, host checkout, Docker socket, secret injection, interactive session or share URL. See [how capture works](/docs/architecture#offline-pull-request-capture).
+In an interactive preview, click the image to focus the guest. Scroll, type printable ASCII or use Tab, Enter and Backspace. Escape releases focus. **Refresh frame** shows the latest pixels. **Reload page** reloads the app. The dashboard waits for the guest and checks GitHub before showing each new frame, so input may feel slower than a local browser.
+
+**Never type secrets.** The PR controls every pixel inside the image. Use **Stop VM** when you're done. The VM stops after 60 seconds without input or five minutes total. A closed tab also attempts to stop the session. To run again, inspect again. To disable both modes, run `parcela config unset github.review_image`.
+
+The app needs a root `parcela.yaml` that starts an HTTP service offline on the assigned port. Dependencies must already be in the image or source. There is no package download, host checkout, Docker socket, secret injection, host clipboard access or share URL. See [how capture works](/docs/architecture#offline-pull-request-capture).
 
 ## Clean up
 

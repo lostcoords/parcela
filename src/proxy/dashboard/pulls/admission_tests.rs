@@ -7,11 +7,10 @@ use std::{fs, os::unix::fs::PermissionsExt};
 const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 // The guest smoke test's files, with Git object IDs computed independently.
-const INDEX: &str =
-    "<body><script>document.body.style.background='rgb(20,100,150)'</script></body>";
+const INDEX: &str = "<body><input style=\"opacity:0\"><script>document.body.style.background='rgb(20,100,150)';document.onclick=()=>{document.querySelector('input').focus();document.body.style.background='red'};document.oninput=()=>document.body.style.background='blue'</script></body>";
 const MANIFEST: &str = "version: 1\nproject: review\nservices:\n  web:\n    http: {healthcheck: /}\n    command: caddy file-server --root . --listen 127.0.0.1:$PORT\n";
-const TREE: &str = "324e1566bcdc6d008fe56af77523336cc98fda24";
-const INDEX_ID: &str = "ea30e6a56d7d2115bf7abb11b0415d6e9431dfd9";
+const TREE: &str = "73edd7e8e7edb34d36c8b076756cc241a661faee";
+const INDEX_ID: &str = "01bf610198bf61e2e15fc7c7e1f4c9c64b1c6815";
 const MANIFEST_ID: &str = "6c5b7185ad8a9c5aa957ec92de661dcb53d3c974";
 const OWNER: &str = "synthetic-dashboard-session";
 
@@ -52,13 +51,13 @@ case "$4" in
     test "$5 $6 $7 $8 $9" = '-f owner=acme -f repo=shop -f'
     case "${10}" in
       *ReviewCommit*bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb*) kind=commit ;;
-      *ReviewBlobs*ea30e6a56d7d2115bf7abb11b0415d6e9431dfd9*6c5b7185ad8a9c5aa957ec92de661dcb53d3c974*) kind=blobs ;;
+      *ReviewBlobs*01bf610198bf61e2e15fc7c7e1f4c9c64b1c6815*6c5b7185ad8a9c5aa957ec92de661dcb53d3c974*) kind=blobs ;;
       *viewer*pullRequests*) kind=metadata ;;
       *) exit 66 ;;
     esac ;;
   repos/acme/shop/pulls/9) kind=pull ;;
   repos/acme/shop/pulls/9/reviews\?per_page=100) kind=reviews ;;
-  repos/acme/shop/git/trees/324e1566bcdc6d008fe56af77523336cc98fda24\?recursive=1) kind=tree ;;
+  repos/acme/shop/git/trees/73edd7e8e7edb34d36c8b076756cc241a661faee\?recursive=1) kind=tree ;;
   *) exit 66 ;;
 esac
 dir=${0%/*}
@@ -141,7 +140,7 @@ cat "$dir/$kind.json"
 
     fn exchange(&mut self, method: &str, route: &str, session: &str) -> Reply {
         if self.on_disk {
-            self.inbox.respond(method, route, session)
+            self.inbox.respond(method, route, session, None)
         } else {
             self.inbox
                 .handle(method, route, session, self.config.clone())
@@ -327,6 +326,60 @@ fn approved_guest_screenshot() {
             .chunks_exact(4)
             .all(|pixel| pixel == [20, 100, 150, 255])
     );
+    let launch = f.inspect().replace("capture=", "interact=");
+    let (status, data) = f.request("POST", &launch, OWNER);
+    assert_eq!(status, 202);
+    let id = data["job"].as_str().unwrap();
+    assert_eq!(f.request("POST", &format!("?stop={id}"), "other").0, 404);
+    let mut job = id.to_owned();
+    for (step, pixel) in [[20, 100, 150, 255], [255, 0, 0, 255], [0, 0, 255, 255]]
+        .into_iter()
+        .enumerate()
+    {
+        let uri = format!("?job={job}");
+        assert_eq!(f.request("GET", &uri, "other").0, 404);
+        let start = Instant::now();
+        loop {
+            let (status, _, bytes) = f.exchange("GET", &uri, OWNER);
+            if status != 202 {
+                assert_eq!(
+                    status,
+                    200,
+                    "{}",
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(200)])
+                );
+                assert_eq!(bytes.len(), guest::FRAME);
+                assert_eq!(&bytes[1000000..1000004], pixel.as_slice());
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(100));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(f.request("GET", &uri, OWNER).0, 404);
+        if step == 2 {
+            f.review("DISMISSED");
+        }
+        let action = format!("?input={id}&seq={}", step + 1);
+        let input = Some(["1,500,320", "4,65,0", "0,0,0"][step]);
+        assert_eq!(f.inbox.respond("POST", &action, "other", input).0, 404);
+        let (status, _, data) = f.inbox.respond("POST", &action, OWNER, input);
+        assert_eq!(status, 202);
+        job = serde_json::from_slice::<Value>(&data).unwrap()["job"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(f.inbox.respond("POST", &action, OWNER, input).0, 409);
+    }
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (code, _, _) = f.exchange("GET", &format!("?job={job}"), OWNER);
+        if code != 202 {
+            assert_eq!(code, 409);
+            break;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 #[test]

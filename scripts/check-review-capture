@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IB
-"""Check the actual screenshot launcher and kill its owner mid-boot."""
+"""Check screenshot and interactive review, and kill a launcher mid-boot."""
 import json
 import os
 from pathlib import Path

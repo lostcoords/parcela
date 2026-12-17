@@ -117,6 +117,12 @@ impl Sessions {
         }
     }
 
+    pub(super) fn dashboard_active(&self, key: &str) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.environment.is_none() && s.files == key && s.grant.expires > Instant::now())
+    }
+
     pub(super) fn allow(&mut self, host: &str, front: super::FrontDoor) -> Option<String> {
         let labels = host.strip_suffix(".localhost")?;
         if host == HOST

@@ -10,7 +10,7 @@ Visitors who can open a domain can use the app with whatever access the app gran
 
 The optional [pull request inbox](/docs/worktrees#reviewing-an-agents-pull-request) uses an explicit fine-grained token from a private file. Parcela passes it to the GitHub CLI for explicit inbox requests and the associated verification steps. A dashboard refresh sends the configured repository name to GitHub and displays PR titles, authors, branch and commit details. Results clear after five minutes.
 
-If you enable [offline capture](/docs/worktrees#capture-an-offline-pr-preview), inspection requests review history and source objects from GitHub. The proxy keeps the verified bundle in memory for confirmation. Only project files enter the guest. The private dashboard receives a single screenshot, which may contain anything the app chooses to display. Treat it as sensitive. Dismissing it cannot erase copies you or a browser extension saved. Host swap and crash reporting follow your OS settings.
+If you enable [offline capture](/docs/worktrees#capture-an-offline-pr-preview), inspection requests review history and source objects from GitHub. The proxy keeps the verified bundle in memory for confirmation. Only project files enter the guest. The private dashboard receives a screenshot or a sequence of frames. The guest app sees the clicks and keys you send to an interactive preview. Never enter passwords or real customer data. Parcela sends GitHub review checks during interaction. The app can display anything in its frame. Treat it as sensitive. Dismissing it cannot erase copies you or a browser extension saved. Host swap and crash reporting follow your OS settings.
 
 ## CLI telemetry
 

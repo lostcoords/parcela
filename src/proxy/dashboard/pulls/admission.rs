@@ -123,16 +123,40 @@ impl Plan {
         Ok(())
     }
 
+    fn current(&self, config: &Github) -> Result<()> {
+        self.recheck(config)?;
+        if &Host::current().map_err(|_| CHANGED)?.github != config {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+
     pub(super) fn capture(self, config: &Github) -> Result<Vec<u8>> {
-        let check = || {
-            self.recheck(config)?;
-            if &Host::current().map_err(|_| CHANGED)?.github != config {
-                return Err(CHANGED);
-            }
-            Ok(())
-        };
-        let frame = guest::capture(config, &self.image, &self.source.bytes, check)?;
-        check()?;
+        let frame = guest::capture(config, &self.image, &self.source.bytes, || {
+            self.current(config)
+        })?;
+        self.current(config)?;
         Ok(frame)
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(super) fn interact(
+        self,
+        config: &Github,
+        controller: &super::interactive::Controller,
+    ) -> Result<()> {
+        let check = || {
+            controller.active()?;
+            self.current(config)?;
+            controller.active()
+        };
+        guest::launch(
+            config,
+            &self.image,
+            &self.source.bytes,
+            check,
+            true,
+            |command| controller.run(command, check),
+        )
     }
 }

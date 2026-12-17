@@ -227,7 +227,7 @@ impl Server {
             .name("parcela-dashboard".into())
             .spawn(move || {
                 while !serving.load(Ordering::Relaxed) {
-                    jobs.inbox.expire();
+                    jobs.inbox.maintain(&sessions);
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             // BSD sockets inherit the listener's non-blocking mode, which would
@@ -332,6 +332,7 @@ fn serve(
     let mut environment = None;
     let mut hostname = None;
     let mut acting = false;
+    let mut review_input = None;
     let mut access = None;
     let mut cookie = None;
     let mut domain_cookie = None;
@@ -358,6 +359,10 @@ fn serve(
             "x-parcela-environment" => environment = Some(value.trim()),
             "x-parcela-hostname" => hostname = Some(value.trim()),
             "x-parcela-action" => acting = true,
+            "x-parcela-input" => {
+                ensure!(review_input.is_none(), "duplicate preview input");
+                review_input = Some(value.trim());
+            }
             // HTTP/2 may split cookies across several header lines.
             "cookie" => {
                 cookie = cookie.or(crate::proxy::devices::cookie_token(value));
@@ -471,7 +476,8 @@ fn serve(
             if let Some(route) = target.strip_prefix("/_parcela/worktrees/") {
                 jobs.worktrees.respond(method, route, session, state)
             } else {
-                jobs.inbox.respond(method, &target[path.len()..], session)
+                jobs.inbox
+                    .respond(method, &target[path.len()..], session, review_input)
             }
         } else {
             denied
