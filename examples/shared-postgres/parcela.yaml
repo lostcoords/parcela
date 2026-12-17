@@ -3,6 +3,7 @@ version: 1
 project: shop
 env:
   PGDATABASE: shop_${PARCELA_ENVIRONMENT_ID}
+  PGUSER: shop_${PARCELA_ENVIRONMENT_ID}
 
 hooks:
   prestart:
@@ -15,6 +16,8 @@ services:
       healthcheck: /
 
 tasks:
+  seed:
+    command: [python3, app.py, seed]
   add:
     command: [python3, app.py, add]
   show:

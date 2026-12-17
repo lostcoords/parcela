@@ -1,20 +1,30 @@
 # Two Git worktrees on one PostgreSQL server
 
-Run this from the Parcela repository root as an ordinary user. Put the current Parcela build, Caddy, Git, curl, Python 3.10+ and the PostgreSQL tools (`initdb`, `pg_ctl`, `postgres`, `psql`) on your PATH.
+Each checkout gets one database and one login. The application and its tasks use the same login within that checkout. Restarting either app keeps its data and leaves the other checkout running.
+
+## Run the example
+
+From the Parcela repository root, use an ordinary account with Caddy, Git, curl, Python 3.10+ and PostgreSQL 15+ tools (`initdb`, `pg_ctl`, `postgres`, `psql`) on your PATH.
 
 ```sh
 cargo build --locked
 PATH="$PWD/target/debug:$PATH" python3 examples/shared-postgres/verify.py
 ```
 
-The script creates a temporary Git repository and a private PostgreSQL cluster. PostgreSQL listens only on a Unix socket in the temporary directory. The script starts the primary checkout, then runs `parcela create review --new-branch feature/review --up --no-share` with an explicit destination. It writes a different message through `parcela task add` in each checkout and restarts the primary app. Both HTTPS responses must agree with `parcela task show` and contain only that checkout's message.
+[The verifier](verify.py) makes a temporary Git repository and a private PostgreSQL cluster. The server listens only on a Unix socket. The verifier registers the main checkout and creates a stopped review worktree. It provisions both databases before starting either application with `--no-share`. No credentials come from your existing PostgreSQL setup. The temporary proxy’s CA is used only by curl.
 
-The script then stops the primary checkout and verifies another write and HTTPS read in the review checkout. You'll see two local URLs, database names and messages. The script checks TLS with the temporary proxy's CA, stops the services and removes its temporary files on success. It prints the temporary directory on failure. It does not install certificates or use your existing PostgreSQL credentials.
+The run checks that each login can read and write its own database, cannot connect to the other database with its own valid password and cannot create more databases. It also tests using one login’s password with the other login. The HTTPS response and `parcela task show` must agree on the database, login and ordered messages.
 
-## Use the pattern in your project
+An explicit `parcela task seed` adds a reproducible sample order to an empty table. Repeating it after a write preserves existing rows. The verifier restarts the main checkout, checks both datasets again and stops the main checkout before writing another order through the review checkout.
 
-- In [parcela.yaml](parcela.yaml), `PGDATABASE` uses the stable environment ID. Changing branches or restarting keeps the same database. Removing a registration and registering again gives the checkout a new ID.
-- In [app.py](app.py), the prestart hook creates a missing database and table. The provisioner can create databases. The application role has neither superuser nor database creation privileges. A real project can use its own provisioning and migration commands.
-- Keep the server outside the worktrees' service graphs. Stopping one checkout leaves the server available to the others. There is no teardown hook or automatic database drop. Before removing a registration, record the database name if you need its data later.
+The script stops the processes and removes the disposable cluster and worktrees on success. A failure leaves the private test directory for diagnosis. It contains generated credentials. Do not share it.
 
-The demo uses socket trust in a private directory and the same app role for both databases. This keeps ordinary writes separate. Code running as your operating system user can still connect to either database. Use separate credentials and PostgreSQL access controls for untrusted workloads.
+## Adapt the pattern
+
+1. Use `parcela register` for an existing checkout or `parcela create review` for a new one. Keep the registration ID. It stays stable across branch changes and restarts.
+2. Provision the database outside the checkout using a trusted service or administrator. Start it closed, revoke PostgreSQL’s [default database privileges](https://www.postgresql.org/docs/current/ddl-priv.html) from `PUBLIC`, then grant the application login access only to its own database. Audit other databases on a shared server too. The verifier changes grants on its own disposable cluster only.
+3. Bind `PGDATABASE` and `PGUSER` to the ID as in [parcela.yaml](parcela.yaml). Use [SCRAM authentication](https://www.postgresql.org/docs/current/auth-password.html) and a [private password file](https://www.postgresql.org/docs/current/libpq-pgpass.html) outside source control. Budget connections across all web, job and test workers. The example caps each login at five connections.
+4. Run migrations and explicit seed tasks with scoped credentials. [app.py](app.py) creates its table in prestart. Real projects may use a separate migration role.
+5. Record the database name before removing a registration. `down` leaves external databases intact. A new registration gets a new ID. Plan backups and cleanup separately.
+
+This protects against a misdirected database connection. Processes running under the same operating system account can read each other’s password files. Use an isolated guest for untrusted code.

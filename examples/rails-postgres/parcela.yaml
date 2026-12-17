@@ -4,18 +4,24 @@ version: 1
 project: shop
 
 env:
-  DATABASE_URL: postgres://postgres@127.0.0.1:${PARCELA_PORT_DB}/shop_development
-  PGHOST: 127.0.0.1
+  DATABASE_URL: postgresql:///shop_development?host=${PARCELA_RUNTIME_DIR}&port=${PARCELA_PORT_DB}
+  PGHOST: ${PARCELA_RUNTIME_DIR}
+  PGHOSTADDR: ""
   PGPORT: ${PARCELA_PORT_DB}
 
 ports: [db]
 
 services:
   db:
-    command: >-
-      test -d "$PARCELA_DATA_DIR/postgres" || initdb -D "$PARCELA_DATA_DIR/postgres" -U postgres --auth=trust;
-      exec postgres -D "$PARCELA_DATA_DIR/postgres" -p "$PARCELA_PORT_DB" -c listen_addresses=127.0.0.1 -k ''
-    healthcheck: pg_isready -h 127.0.0.1 -p "$PARCELA_PORT_DB"
+    # Only this account can reach the socket. PostgreSQL checks the OS user.
+    command: |
+      set -eu
+      dir="$PARCELA_DATA_DIR/postgres"
+      if ! test -f "$dir/PG_VERSION"; then
+        initdb -D "$dir" --auth-local=peer --auth-host=reject
+      fi
+      exec postgres -D "$dir" -p "$PGPORT" -c listen_addresses= -k "$PGHOST"
+    healthcheck: pg_isready -h "$PGHOST" -p "$PGPORT" -d postgres
   web:
     command: bin/rails server -p $PORT -b 127.0.0.1
     http:
@@ -27,10 +33,7 @@ services:
 
 hooks:
   setup:
-    command: >-
-      cp -n "$PARCELA_PRIMARY_DIR/.env" .env 2>/dev/null;
-      bundle install &&
-      bin/rails db:prepare
+    command: bundle install && bin/rails db:prepare
     depends_on: [db]
   prestart:
     command: bin/rails db:migrate
@@ -40,4 +43,12 @@ tasks:
   console:
     command: [bin/rails, console]
   test:
-    command: [bin/rails, test]
+    # Keep test schema preparation away from the development database.
+    command:
+      - sh
+      - -ec
+      - |
+        export RAILS_ENV=test DATABASE_URL="postgresql:///shop_test?host=$PGHOST&port=$PGPORT"
+        bin/rails db:prepare
+        exec bin/rails test "$@"
+      - test

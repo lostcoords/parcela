@@ -61,7 +61,13 @@ fn up_and_doctor_report_the_same_configuration_error() {
 #[test]
 fn every_bundled_example_passes_the_doctor_config_check() {
     // The repository's own parcela.yaml runs the docs site.
-    for example in ["examples/docs-demo", "examples/rails-postgres", "."] {
+    for example in [
+        "examples/docs-demo",
+        "examples/rails-postgres",
+        "examples/shared-postgres",
+        "examples/redis-worker",
+        ".",
+    ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(example);
         let report: Value = serde_json::from_slice(
             &Command::new(env!("CARGO_BIN_EXE_parcela"))
