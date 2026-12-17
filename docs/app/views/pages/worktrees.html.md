@@ -43,6 +43,18 @@ Use `--json` and keep the returned `.workspace.id` and `.workspace.source` for e
 
 If you already use `git worktree add` or `jj workspace add`, keep that workflow. Run `parcela up --detach` inside each existing checkout. Parcela assigns a free backend port to each service, so both copies can run at once.
 
+### Start a worktree from a bookmark
+
+You can stop a local worktree overnight and open the same page tomorrow. `parcela down` stops its processes and keeps its registered name. Leave the account proxy running. If you stopped the proxy too, run `parcela proxy start` first.
+
+1. Open the saved local URL, such as `https://signup-shop.localhost:1443/orders/42`. The proxy shows a waiting page. Visiting the link runs no project commands.
+2. Choose **Open in dashboard**. If you need to sign in, run `parcela ui` and open its private link in the same browser profile. Return to the waiting page and open the dashboard again.
+3. Check the worktree and click **Start**. The original tab reloads the saved URL when the service is ready. If startup fails, check **Logs**.
+
+An app that already has permission to manage its project can also show **Start** directly. Starting from the dashboard keeps those permissions with the dashboard. In either case, starting a worktree runs its configured commands as your OS user and applies your [account sharing defaults](#preview-sharing).
+
+This works on the machine running the proxy. A shared domain, LAN address or tailnet URL stops working when you stop the environment. A visitor cannot use that address to run your code. To release a local name permanently, [remove its registration](#clean-up).
+
 ### Reproduce a test dataset
 
 First bind the app's databases and uploads to `PARCELA_DATA_DIR` and declare [snapshot data](/docs/configuration#data). Configure a `tasks.seed` command if the project needs synthetic fixtures. Review its effects before running it.

@@ -279,7 +279,7 @@ A session lasts up to 12 hours and ends when the proxy restarts. Local apps need
 
 The dashboard groups registered environments by project and discovers unregistered worktrees of known projects. Running environments come first, with those that need attention on top and stopped ones collapsed. Each row shows its URL, state and process count, with Open, Logs, Start, Restart and Stop where they apply; an environment with several services opens each by name. The filter narrows the list and opens the stopped ones. Logs open at `/logs`. Status refreshes in the background; a failed connection or an old timestamp shows a warning. Apps open at their own URLs, never in a frame.
 
-When a registered `.localhost` app is stopped, a browser page load offers access to its controls. After authorization, choose Start or Restart. The page reloads into the app once it is ready. Other requests to the name get `503`.
+When a registered `.localhost` app is stopped, open a [saved URL](/docs/worktrees#start-a-worktree-from-a-bookmark) and choose **Open in dashboard** to start it. If the app already has permission, you can also start it directly. The original tab reloads when the app is ready. Visiting a URL alone never starts the worktree.
 
 Pages on `.localhost`, domain and LAN names get Parcela's debug menu without any change to the app: the proxy adds its script to each top-level page load. `parcela config set badge false` turns that off. Everything else, including assets, API calls, frames and `curl`, reaches the app unchanged. See [The badge on app pages](/docs/architecture) for what a tagged response changes.
 

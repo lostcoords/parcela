@@ -111,7 +111,9 @@ The proxy holds session hashes in memory. Sessions expire after 12 hours or on p
 
 These checks protect the dashboard and local debug endpoints. Ordinary app and backend requests still reach their services from other accounts on the computer. An approved local app's own scripts have its project permissions.
 
-While nothing serves a loopback name, page loads get a `503` page from the same socket. Authorized users can see the environment's state, start or restart it, and open its logs. The page reloads once the app answers. Other requests get a plain `503`.
+A registered loopback name keeps its fallback route while the proxy runs. If no active route serves the name, a browser navigation gets a `503` waiting page. Other app requests get a plain `503`. The [waiting page](/docs/worktrees#start-a-worktree-from-a-bookmark) links to the dashboard using only the local hostname. The original path, query and fragment stay in the app tab.
+
+The browser checks the route with `HEAD /_parcela/unavailable`. Caddy answers that probe itself when the route has a live lease. The probe never calls the bookmarked app endpoint. The original tab reloads once the route is ready. Starting an environment requires a separate authenticated action. Shared addresses have no start route.
 
 ## Offline pull request capture
 
