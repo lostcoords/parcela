@@ -48,6 +48,11 @@ services:
 '''
         primary = live.checkout('primary', manifest)
         preview = live.checkout('preview', manifest)
+        # The local app menu can create a new checkout from this preview.
+        for args in [('git', 'init', '--colocate'), ('commit', '-m', 'test: add preview fixture')]:
+            subprocess.run(['jj', '--config', "signing.behavior='drop'", '--config', "user.name='fixture'",
+                            '--config', "user.email='fixture@example.invalid'", *args],
+                           cwd=preview, check=True, capture_output=True, text=True)
         live.start_proxy()
         domain_port = free_port()
         live.ports.append(domain_port)
@@ -92,6 +97,30 @@ services:
         assert domain.getresponse().status == 404
         domain.close()
         cases = ['control_origin_absent_on_shared_domain', 'inventory_and_processes', 'host_origin_and_read_only_api', 'dashboard_and_widget_assets', 'compressed_html_and_csp_preserved']
+        # The process remains alive while its configured HTTP check fails.
+        def main_row():
+            return next(env for env in snapshot()['environments'] if env['name'] == 'primary')
+
+        marker = primary / 'fail-readiness'
+        marker.touch()
+        unhealthy = wait_for(lambda: (row := main_row())['state'] == 'unhealthy' and row)
+        assert all(process['pid'] for process in unhealthy['processes']), unhealthy
+        services = {service['name']: service for service in unhealthy['services']}
+        failure = services['blocked']['failure']
+        assert failure['kind'] == 'http' and failure['status'] == 503, failure
+        assert 0 < failure['last_success_unix_ms'] <= snapshot()['checked_at_unix_ms']
+        assert 'failure' not in services['web'] and 'private backend details' not in json.dumps(unhealthy)
+        domain.request('GET', '/_parcela/environments', headers={'Host': 'dashboard-demo.dashboard.example.test'})
+        response = domain.getresponse()
+        assert response.status == 200
+        shared = json.loads(response.read())
+        domain.close()
+        assert any(row['state'] == 'unhealthy' for row in shared['environments']), shared
+        assert all(field not in json.dumps(shared) for field in ('failure', 'last_success_unix_ms', 'failed_http_status'))
+        marker.unlink()
+        restored = wait_for(lambda: (row := main_row())['state'] == 'ready' and row)
+        assert all('failure' not in service for service in restored['services'])
+        cases.append('http_failure_and_recovery_private_to_dashboard')
         module = os.environ.get('PARCELA_PLAYWRIGHT_MODULE')
         if module:
             browser = subprocess.run(['node', str(ROOT / 'scripts/live/dashboard-browser.cjs'), module, origin,

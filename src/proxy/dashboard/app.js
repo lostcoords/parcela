@@ -72,9 +72,25 @@
     });
   };
 
-  const logsAt = environment => environment.id && environment.manageable && environment.state !== 'not started' && (environment.processes.length || failure(environment))
-    ? `/logs?environment=${encodeURIComponent(environment.id)}`
-    : null;
+  const logsAt = environment => {
+    if (!environment.id || !environment.manageable || environment.state === 'not started') return null;
+    const failed = environment.services.find(service => service.failure);
+    if (!environment.processes.length && !failure(environment) && !failed) return null;
+    const query = new URLSearchParams({ environment: environment.id });
+    if (failed) query.set('process', failed.name);
+    return `/logs?${query}`;
+  };
+
+  const explain = ({ name, failure }) => {
+    const { kind, status, last_success_unix_ms: last } = failure;
+    const check = {
+      listener: 'is no longer listening on its assigned port',
+      http: status ? `health check returned HTTP ${status}` : 'health check got no HTTP response',
+      proxy: 'has lost its connection to the Parcela proxy',
+      route: 'has no active proxy route',
+    }[kind];
+    return `${name} ${check}.` + (last ? ` Last success ${new Date(last).toLocaleString()}.` : '');
+  };
 
   const controls = environment => {
     const nodes = openers(environment);
@@ -120,6 +136,13 @@
       const text = clone(message ? 'problem' : 'note');
       text.textContent = message || note;
       node.querySelector('[data-slot=list-item-text]').append(text);
+    }
+    if (!acting(environment)) {
+      for (const service of environment.services.filter(service => service.failure)) {
+        const text = clone('problem');
+        text.textContent = explain(service);
+        node.querySelector('[data-slot=list-item-text]').append(text);
+      }
     }
     node.querySelector('[data-slot=controls]').append(status(environment), ...controls(environment));
     return node;

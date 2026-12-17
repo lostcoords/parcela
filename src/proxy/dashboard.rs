@@ -46,6 +46,50 @@ struct Environment {
 struct Service {
     name: String,
     url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<CheckFailure>,
+}
+/// Only check categories, numeric status codes and times belong in the browser.
+/// Health paths, error messages and response bodies may contain credentials.
+#[derive(Serialize)]
+struct CheckFailure {
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_success_unix_ms: Option<u64>,
+}
+impl CheckFailure {
+    fn for_service(row: &Value, name: &str) -> Option<Self> {
+        let live = &row["live"];
+        let endpoint = &live["endpoints"][name];
+        let last_success_unix_ms = endpoint["last_success_unix_ms"].as_u64();
+        // An owner withdraws its routes and returns to starting if a listener disappears.
+        let retrying = row["state"] == "starting" && last_success_unix_ms.is_some();
+        if row["state"] != "unhealthy" && !retrying {
+            return None;
+        }
+        let kind = if endpoint["listener_owned"] == false {
+            "listener"
+        } else if endpoint["http_ready"] == false {
+            "http"
+        } else if retrying {
+            return None;
+        } else if live["router_owned"] == false {
+            "proxy"
+        } else if live["route_published"] == false {
+            "route"
+        } else {
+            return None;
+        };
+        Some(Self {
+            kind,
+            status: endpoint["failed_http_status"]
+                .as_u64()
+                .and_then(|status| status.try_into().ok()),
+            last_success_unix_ms,
+        })
+    }
 }
 #[derive(Serialize)]
 struct Process {
@@ -70,6 +114,7 @@ impl Environment {
                     Some(Service {
                         name: name.clone(),
                         url: url.as_str()?.to_owned(),
+                        failure: CheckFailure::for_service(row, name),
                     })
                 })
                 .collect(),
@@ -577,6 +622,39 @@ mod tests {
             public,
             json!({"id":"id", "project":"demo", "name":"auth", "state":"ready", "url":"https://auth-demo.localhost:1443", "services":[{"name":"web", "url":"https://auth-demo.localhost:1443"}], "processes":[{"name":"web", "state":"running", "pid":42}]})
         );
+    }
+
+    #[test]
+    fn health_failures_distinguish_startup_lost_listeners_and_proxy_checks() {
+        let mut row = json!({
+            "state":"starting",
+            "urls":{"web":"https://app.localhost:1443"},
+            "live":{"endpoints":{"web":{
+                "listener_owned":false, "http_ready":false, "healthcheck":"/private?token=secret"
+            }}}
+        });
+        let failure = |row: &Value| {
+            serde_json::to_value(Environment::from_row(row)).unwrap()["services"][0]["failure"]
+                .clone()
+        };
+        assert!(failure(&row).is_null());
+        row["live"]["endpoints"]["web"]["last_success_unix_ms"] = json!(123);
+        assert_eq!(
+            failure(&row),
+            json!({"kind":"listener", "last_success_unix_ms":123})
+        );
+        row["state"] = json!("unhealthy");
+        row["live"]["endpoints"]["web"]["listener_owned"] = json!(true);
+        assert_eq!(
+            failure(&row),
+            json!({"kind":"http", "last_success_unix_ms":123})
+        );
+        row["live"]["endpoints"]["web"]["http_ready"] = json!(true);
+        row["live"]["router_owned"] = json!(false);
+        assert_eq!(failure(&row)["kind"], "proxy");
+        row["live"]["router_owned"] = json!(true);
+        row["live"]["route_published"] = json!(false);
+        assert_eq!(failure(&row)["kind"], "route");
     }
 
     fn response(request: &str) -> String {

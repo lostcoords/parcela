@@ -37,6 +37,10 @@ pub struct EndpointHealth {
     pub listener_owned: bool,
     pub listener_pids: Vec<u32>,
     pub http_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_unix_ms: Option<u64>,
     /// Where other devices reach it, when the run is shared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,

@@ -249,7 +249,10 @@ impl Owner<'_> {
                             .address(port)
                             .and_then(|address| http::status(address, &endpoint.hostname, path))
                         {
-                            Ok(code) if (200..300).contains(&code) => return None,
+                            Ok(code) if (200..300).contains(&code) => {
+                                self.health.success(port);
+                                return None;
+                            }
                             Ok(code) => format!("GET {path} returned {code}"),
                             Err(error) => format!("GET {path} failed: {error:#}"),
                         }
@@ -532,19 +535,25 @@ fn live_status(
     let snapshot = Listeners::inspect(all.iter().map(|endpoint| endpoint.backend_port))?;
     for endpoint in all {
         let pids = snapshot.owned(endpoint.backend_port, roots)?;
-        let http_ready = !pids.is_empty()
-            && (health.recently_ready(endpoint.backend_port) || {
-                snapshot
-                    .address(endpoint.backend_port)
-                    .and_then(|address| {
-                        http::readiness(
-                            address,
-                            &endpoint.hostname,
-                            &manifest.services[&endpoint.service].readiness_path,
-                        )
-                    })
-                    .unwrap_or(false)
-            });
+        let port = endpoint.backend_port;
+        let (http_ready, failed_http_status) = if pids.is_empty() {
+            (false, None)
+        } else if health.recently_ready(port) {
+            (true, None)
+        } else {
+            let path = &manifest.services[&endpoint.service].readiness_path;
+            match snapshot
+                .address(port)
+                .and_then(|address| http::status(address, &endpoint.hostname, path))
+            {
+                Ok(200..300) => {
+                    health.success(port);
+                    (true, None)
+                }
+                Ok(code) => (false, Some(code)),
+                Err(_) => (false, None),
+            }
+        };
         listeners.extend(&pids);
         endpoints.insert(
             endpoint.service.clone(),
@@ -556,6 +565,8 @@ fn live_status(
                 listener_owned: !pids.is_empty(),
                 listener_pids: pids,
                 http_ready,
+                failed_http_status,
+                last_success_unix_ms: health.last_success(port),
             },
         );
     }

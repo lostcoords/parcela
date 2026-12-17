@@ -3,7 +3,7 @@ use crate::{environment::record::Record, http, process::Listeners};
 use std::{
     collections::BTreeMap,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// While someone keeps asking for this run's status, how often the owner asks each service its
@@ -17,7 +17,16 @@ const HEALTH_WANTED: Duration = Duration::from_secs(10);
 #[derive(Default)]
 struct Checks {
     results: BTreeMap<u16, (bool, Instant)>,
+    last_success: BTreeMap<u16, u64>,
     wanted: Option<Instant>,
+}
+
+impl Checks {
+    fn success(&mut self, port: u16) {
+        if let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) {
+            self.last_success.insert(port, elapsed.as_millis() as u64);
+        }
+    }
 }
 
 /// Each endpoint's latest health check, made on its own thread while status requests keep coming.
@@ -67,6 +76,9 @@ impl Health {
                                 .and_then(|address| http::readiness(address, host, path))
                                 .unwrap_or(false);
                         if let Ok(mut checks) = checks.lock() {
+                            if ready {
+                                checks.success(*port);
+                            }
                             checks.results.insert(*port, (ready, Instant::now()));
                         }
                     }
@@ -90,6 +102,17 @@ impl Health {
             crate::paint::Paint::note(&format!("health checks run inline: {error}"));
         }
         health
+    }
+
+    // Startup and inline probes also count, but a cached reply must never advance this clock.
+    pub(super) fn success(&self, port: u16) {
+        if let Ok(mut checks) = self.checks.lock() {
+            checks.success(port);
+        }
+    }
+
+    pub(super) fn last_success(&self, port: u16) -> Option<u64> {
+        self.checks.lock().ok()?.last_success.get(&port).copied()
     }
 
     /// Whether `port` answered its health URL recently, and keeps the checks going for a while.

@@ -7,6 +7,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/ready':
+            if os.environ.get('BLOCK_FRAME') == '1' and os.path.exists('fail-readiness'):
+                self.send_error(503, 'private backend details')
+                return
             body, content_type = b'ready', 'text/plain'
         elif self.path == '/asset.js':
             body, content_type = b'document.body.dataset.appReady = "yes";', 'text/javascript'
