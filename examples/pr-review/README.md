@@ -2,6 +2,8 @@
 
 An agent opens PR #42. A reviewer wants to try the change without handing the branch a terminal on their laptop. The first step is to identify the exact change. This example does that offline. It never fetches source, creates a checkout, grants approval or starts services.
 
+See the [sandbox design and compatibility review](sandbox-design.md) for worktree placement, agent handoff, URL routing and Tower capacity estimates.
+
 ## Inspect a captured request
 
 From a trusted copy of Parcela, use the included synthetic GitHub response.
