@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     io::Read,
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     thread::JoinHandle,
@@ -158,7 +159,10 @@ fn fetch(config: &Github) -> Result<Value> {
     // Only an explicit refresh opens the credential. No inherited gh login,
     // keyring, checkout settings, pager, proxy or VCS configuration.
     let credential = token(config.token_file.as_deref().ok_or(TOKEN_ERROR)?)?;
-    let home = tempfile::tempdir().map_err(|_| FAILED)?;
+    let home = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|_| FAILED)?;
     let mut command = Command::new(program);
     command
         .current_dir("/")
@@ -391,7 +395,7 @@ mod tests {
 
     #[test]
     fn credential_is_bounded_private_and_cannot_be_a_classic_token() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("private");
         crate::state::private::directory(&dir).unwrap();
@@ -435,6 +439,7 @@ test "$8" = repo=shop
 test -z "${{GITHUB_TOKEN-}}${{PARCELA_CONFIG-}}${{DBUS_SESSION_BUS_ADDRESS-}}"
 test "$GH_TOKEN" = github_pat_fixture
 test "$HOME" = "$GH_CONFIG_DIR"
+case "$(LC_ALL=C ls -ld "$GH_CONFIG_DIR")" in drwx------*) ;; *) exit 6 ;; esac
 test ! -e "$HOME/hosts.yml"
 case "$*" in *github_pat_*) exit 5 ;; esac
 touch "${{0%/*}}/called"
