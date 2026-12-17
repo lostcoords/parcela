@@ -1,0 +1,21 @@
+# One existing PostgreSQL server. The example's verify.py starts a private one.
+version: 1
+project: shop
+env:
+  PGDATABASE: shop_${PARCELA_ENVIRONMENT_ID}
+
+hooks:
+  prestart:
+    command: python3 app.py prepare
+
+services:
+  web:
+    command: python3 app.py serve
+    http:
+      healthcheck: /
+
+tasks:
+  add:
+    command: [python3, app.py, add]
+  show:
+    command: python3 app.py show
