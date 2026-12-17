@@ -32,6 +32,11 @@ pub(super) fn recordable(db: &Connection, path: &Path) -> Result<String> {
         identity TEXT NOT NULL UNIQUE)",
     )?;
     let identity = identity(path)?;
+    check_move(db, path, &identity)?;
+    Ok(identity)
+}
+
+fn check_move(db: &Connection, path: &Path, identity: &str) -> Result<()> {
     let existing: Option<(String, String)> = db
         .query_row(
             "SELECT source, id FROM workspaces JOIN checkout_identities
@@ -46,7 +51,7 @@ pub(super) fn recordable(db: &Connection, path: &Path) -> Result<String> {
             "checkout moved from {source}; stop it and run `parcela register --reconnect {id}` here to keep its data and names"
         );
     }
-    Ok(identity)
+    Ok(())
 }
 
 pub(super) fn record(db: &Connection, workspace: &Workspace, identity: String) -> Result<()> {
@@ -57,13 +62,16 @@ pub(super) fn record(db: &Connection, workspace: &Workspace, identity: String) -
     check(db, workspace)
 }
 
-fn saved(db: &Connection, workspace: &Workspace) -> Result<Option<String>> {
-    let tracking: bool = db.query_row(
+fn tracking(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='checkout_identities')",
         [],
         |row| row.get(0),
-    )?;
-    if !tracking {
+    )?)
+}
+
+fn saved(db: &Connection, workspace: &Workspace) -> Result<Option<String>> {
+    if !tracking(db)? {
         return Ok(None);
     }
     db.query_row(
@@ -85,6 +93,19 @@ pub(super) fn check(db: &Connection, workspace: &Workspace) -> Result<()> {
 }
 
 impl Registry {
+    /// Make a plan from a moved checkout fail with the same remedy as registration.
+    pub(crate) fn check_move(&self, path: &Path) -> Result<()> {
+        if tracking(&self.connection)? {
+            check_move(&self.connection, path, &identity(path)?)?;
+        }
+        Ok(())
+    }
+
+    /// Serialize path changes with removal, including its external teardown commands.
+    pub fn registration_lock(&self) -> Result<super::private::Lock> {
+        super::private::Lock::acquire(&self.state.join("registrations.lock"))
+    }
+
     /// Verify the registration still points to the checkout before using its commands or data.
     pub fn check_source(&self, workspace: &Workspace) -> Result<()> {
         check(&self.connection, workspace)
@@ -101,6 +122,7 @@ impl Registry {
             workspace.source != source,
             "this path is already registered; use `parcela register`"
         );
+        let _registration = self.registration_lock()?;
         let _locks = self.lock_stopped(&workspace)?;
         let transaction = self
             .connection

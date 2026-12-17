@@ -107,6 +107,9 @@ pub fn remove(
 ) -> Result<i32> {
     let existing = Registry::open(state, false)?
         .context("no environments are registered; nothing to remove")?;
+    let _registration = (!dry_run)
+        .then(|| existing.registration_lock())
+        .transpose()?;
     let (targets, mut skipped) = if prune {
         let mut targets = Vec::new();
         let mut skipped = Vec::new();

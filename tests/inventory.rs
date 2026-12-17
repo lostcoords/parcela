@@ -726,6 +726,9 @@ fn reconnect_keeps_the_moved_directory_and_rejects_same_project_path_reuse() {
 
     // Ordinary startup/registration must not create a second environment, even
     // if this checkout now has a different name.
+    let plan = cli(&moved, &f.state, &["context"]);
+    assert!(!plan.status.success());
+    assert!(String::from_utf8_lossy(&plan.stderr).contains("--reconnect"));
     let duplicate = cli(&moved, &f.state, &["register", "--name", "other"]);
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr).contains("--reconnect"));

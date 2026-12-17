@@ -61,6 +61,11 @@ impl<'a> ResolvedContext<'a> {
         let registry = Registry::open(state, false)?;
         let (identity, registered) =
             request.resolve_with_workspace(registry.as_ref(), manifest, source)?;
+        if let Some(registry) = &registry
+            && registered.is_none()
+        {
+            registry.check_move(source)?;
+        }
         let hostname = manifest.hostname(identity.role == Role::Primary, &identity.label)?;
         let (runtime_dir, ports) =
             if let (Some(registry), Some(workspace)) = (&registry, &registered) {
