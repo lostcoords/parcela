@@ -129,13 +129,12 @@ fn review_or_create(
         404,
         "Select a registered environment in a Git or jj repository.",
     );
-    let registrations = Registry::open(state, false)
-        .ok()
-        .flatten()
-        .ok_or(missing)?
-        .list(None)
-        .map_err(|_| missing)?;
+    let registry = Registry::open(state, false).ok().flatten().ok_or(missing)?;
+    let registrations = registry.list(None).map_err(|_| missing)?;
     let selected = registrations.iter().find(|w| w.id == id).ok_or(missing)?;
+    registry
+        .check_source(selected)
+        .map_err(|_| (409, "The original checkout is missing or has moved."))?;
     if registrations
         .iter()
         .any(|w| w.project_id == selected.project_id && w.label == name)
@@ -348,5 +347,10 @@ mod tests {
         assert!(!destination.exists());
         fs::create_dir(destination).unwrap();
         assert_eq!(review("signup").unwrap_err().0, 409);
+        let moved = root.path().join("moved");
+        fs::rename(&source, &moved).unwrap();
+        fs::create_dir_all(source.join(".git")).unwrap();
+        fs::copy(moved.join("parcela.yaml"), source.join("parcela.yaml")).unwrap();
+        assert_eq!(review("trial").unwrap_err().0, 409);
     }
 }
