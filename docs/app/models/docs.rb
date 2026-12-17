@@ -1,11 +1,11 @@
-# The pages of parcela.run. Most are Kiln Markdown views in app/views/pages; a few are Markdown
-# files that live elsewhere in the repository (CONTRIBUTING.md, the operating skill, this site's
-# README) and render as Kiln content entries (see PagesController#show).
+# Documentation pages are Kiln content entries. A page can point at an existing Markdown file
+# such as CONTRIBUTING.md instead of keeping a second copy in app/views/pages.
 module Docs
   REPOSITORY = Pathname(__dir__).join("../../..").expand_path
 
   Page = Data.define(:slug, :title, :description, :file) do
     def initialize(slug:, title:, description:, file: nil) = super
+    def entry = Kiln::Content.file(file || Rails.root.join("app/views/pages/#{slug}.html.md"))
     def path = Docs.route(slug)
     def card = "/og/#{slug}.png"
     def meta = { title:, description: }
@@ -60,11 +60,6 @@ module Docs
       when "docs" then routes.docs_index_path
       else routes.page_path(slug)
       end
-    end
-
-    # Headings for "On this page": [level, id, text] for each h2 and h3.
-    def outline(html)
-      Nokogiri::HTML5.fragment(html).css("h2[id], h3[id]").map { [ it.name[1].to_i, it["id"], it.text.squish ] }
     end
   end
 end

@@ -1,0 +1,10 @@
+flowchart TD
+    subgraph Host["Host"]
+        Local["Caddy on LAN IP"] -->|"Approved device, HTTP"| App["App on loopback"]
+        Front["Your front proxy"] -->|"HTTP :1480"| Route["Caddy domain route"]
+        Route -->|"HTTP"| App
+        Serve["Tailscale Serve"] -->|"HTTP"| App
+    end
+    LAN["LAN device"] -->|"HTTPS :1443"| Local
+    Domain["Domain visitor"] -->|"HTTPS"| Front
+    Peer["Tailnet device"] -->|"HTTPS"| Serve

@@ -1,32 +1,32 @@
 import { Controller } from "@hotwired/stimulus"
+import { prefersReducedMotion } from "lostcoords/ui/helpers/viewport"
 
-// Fades and lifts each landing page block once it scrolls into view. Blocks are marked only
-// here and only when motion is allowed, so without either they are simply shown.
-const BLOCKS = [
-  ".section-head > *",
-  ".bento > .tile",
-].join(", ")
+const BLOCKS = ".section-head > *, .bento > .tile"
 
 export default class extends Controller {
   connect() {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return
-    this.observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue
-        entry.target.classList.add("revealed")
-        this.observer.unobserve(entry.target)
-      }
-    }, { rootMargin: "0px 0px -8% 0px" })
+    if (prefersReducedMotion()) return
+    this.element.addEventListener("lc-in-view:enter", this.reveal)
     for (const element of this.element.querySelectorAll(BLOCKS)) {
-      // Siblings that enter together arrive one after another.
+      if (element.hasAttribute("data-lc-in-view")) continue
+      // Stagger siblings that enter together.
       const index = [...element.parentElement.children].filter((child) => child.matches(BLOCKS)).indexOf(element)
       element.style.setProperty("--reveal-delay", `${Math.min(index, 3) * 60}ms`)
       element.classList.add("reveal")
-      this.observer.observe(element)
+      Object.assign(element.dataset, {
+        lcInViewMargin: "0px 0px -8% 0px",
+        lcInViewOnce: "",
+        lcInViewWatch: "",
+      })
     }
   }
 
+  reveal({ target }) {
+    if (target.matches(BLOCKS)) target.classList.add("revealed")
+  }
+
   disconnect() {
-    this.observer?.disconnect()
+    this.element.removeEventListener("lc-in-view:enter", this.reveal)
+    for (const element of this.element.querySelectorAll(BLOCKS)) delete element.dataset.lcInViewWatch
   }
 }

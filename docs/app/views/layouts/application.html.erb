@@ -9,7 +9,7 @@
     <% if @page %><%= page_meta(@page) %><% else %><meta name="robots" content="noindex"><% end %>
     <link rel="icon" type="image/png" href="<%= asset_path("logo.png") %>">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-    <%= stylesheet_link_tag "tailwind", "site", "highlight", "header", "docs_shell", *yield(:stylesheets).split, data: { turbo_track: "reload" } %>
+    <%= stylesheet_link_tag "tailwind", "site", "highlight", "docs_shell", *yield(:stylesheets).split, data: { turbo_track: "reload" } %>
     <%= javascript_importmap_tags %>
     <%= render "shared/analytics" %>
   </head>

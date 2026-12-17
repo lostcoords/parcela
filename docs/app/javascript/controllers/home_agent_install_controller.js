@@ -1,16 +1,10 @@
 import { Controller } from "@hotwired/stimulus"
 
-// A page cannot start a terminal agent, so the link copies the Get started prompt, which
-// installs Parcela, saves its skill and configures the project, then opens it in the guide.
-// Without clipboard access it still opens the prompt.
+// Open the guide even if clipboard access failed. It includes the same prompt.
 export default class extends Controller {
-  static values = { prompt: String }
+  static values = { guide: String }
 
-  async open(event) {
-    event.preventDefault()
-    try {
-      await navigator.clipboard.writeText(this.promptValue)
-    } catch {}
-    window.location.href = this.element.href
+  open() {
+    window.location.assign(this.guideValue)
   }
 }

@@ -1,24 +1,31 @@
 import { Controller } from "@hotwired/stimulus"
+import { prefersReducedMotion } from "lostcoords/ui/helpers/viewport"
 
-// A one-time entrance: "armed" while motion is allowed, "playing" once the element scrolls into
-// view. Without JavaScript or with reduced motion it is never armed, so everything is shown.
-// By default it plays when the top passes 80% of the viewport: a share of the element's own
-// height can exceed a short screen and never be reached.
+// Arm only when motion is allowed. Without JavaScript everything stays visible.
 export default class extends Controller {
   static values = { threshold: { type: Number, default: 0 }, margin: { type: String, default: "0px 0px -20% 0px" } }
 
   connect() {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return
+    if (prefersReducedMotion() || this.element.hasAttribute("data-lc-in-view")) return
     this.element.classList.add("armed")
-    this.observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return
-      this.element.classList.add("playing")
-      this.observer.disconnect()
-    }, { threshold: this.thresholdValue, rootMargin: this.marginValue })
-    this.observer.observe(this.element)
+    this.element.addEventListener("lc-in-view:enter", this.play)
+    Object.assign(this.element.dataset, {
+      lcInViewThreshold: this.thresholdValue,
+      lcInViewMargin: this.marginValue,
+      lcInViewOnce: "",
+      lcInViewWatch: "",
+    })
+  }
+
+  play = ({ target }) => {
+    // The pen mark inside a comparison has its own entrance, whose event bubbles.
+    if (target !== this.element) return
+    if (prefersReducedMotion()) target.classList.remove("armed")
+    else target.classList.add("playing")
   }
 
   disconnect() {
-    this.observer?.disconnect()
+    this.element.removeEventListener("lc-in-view:enter", this.play)
+    delete this.element.dataset.lcInViewWatch
   }
 }

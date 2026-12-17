@@ -1,7 +1,8 @@
-<%= render layout: "shared/docs_shell", locals: { navigation: render("shared/navigation"), contents: render("shared/outline"), menu_label: "Pages", width: "max-w-3xl" } do %>
-  <article>
-    <%= lc_prose class: "max-w-none" do %>
-      <%= page_html(@html) %>
+<%= lc_docs_shell navigation: render("shared/navigation"), contents: render("shared/outline"),
+                  menu_label: "Pages", main_attributes: { class: "max-w-3xl" }, class: "docs-shell" do %>
+  <article class="docs-article">
+    <%= lc_prose tone: :default do %>
+      <%= page_html(@entry.html) %>
     <% end %>
   </article>
   <%= render "shared/pager" %>

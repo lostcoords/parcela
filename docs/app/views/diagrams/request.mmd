@@ -1,0 +1,6 @@
+flowchart TD
+    Browser["Local browser"] -->|"HTTPS"| Caddy["Caddy on 127.0.0.1:1443"]
+    Caddy -->|"Dashboard and menu"| Dashboard["Dashboard socket"]
+    Caddy -->|"Top-level page GET"| Injector["Badge injector socket"]
+    Caddy -->|"Assets, API, WebSockets"| App["App on a loopback port"]
+    Injector -->|"HTTP"| App

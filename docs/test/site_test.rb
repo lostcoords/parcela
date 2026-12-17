@@ -71,12 +71,12 @@ class SiteTest < ActiveSupport::TestCase
     assert_equal Rails.root.join("schema/v1.json").read, output.join("schema/v1.json").read
   end
 
-  test "the homepage shows a URL for each example checkout on the default port" do
+  test "the homepage names the agents, retains the video and shows working defaults" do
     page = Nokogiri::HTML5(html(Docs::HOME))
-    assert_equal %w[shop signup-shop cart-shop].map { |host| "https://#{host}.localhost:1443" },
-      page.css(".route-address").map(&:text)
-    assert_equal 1, page.css(".route-demo input[checked]").size
-    assert page.at_css('a[href$="/releases/latest"]')
+    assert_equal HomeHelper::AGENT_NAMES, page.css(".hero .agent").map { it.text.squish }
+    assert_equal 1, page.css('.hero .agent[data-state="current"]').size
+    assert page.at_css(".hero .video-placeholder")
+    assert_includes page.at_css(".terminal-surface").text, "https://myapp.localhost:1443"
     example = YAML.safe_load(page.at_css(".editor pre").text)
     assert_equal 1, example.fetch("version")
     assert_equal "myapp", example.fetch("project")
@@ -105,24 +105,46 @@ class SiteTest < ActiveSupport::TestCase
     assert_includes blocks, install
   end
 
-  test "architecture renders self-contained diagrams and keeps their source" do
-    diagrams = Nokogiri::HTML5(html(Docs.find("architecture"))).css("figure.mermaid")
-    assert_operator diagrams.size, :>=, 3
-    diagrams.each do |diagram|
-      image = diagram.at_css("img")
-      assert image["alt"].present?
-      assert image["src"].start_with?("data:image/svg+xml;base64,")
-      svg = image["src"].split(",", 2).last.unpack1("m0")
-      assert Nokogiri::XML(svg, &:strict).at_css("svg")
-      assert_not_includes svg, "@import"
-      assert_includes diagram.at_css("details pre").text, "flowchart"
+  test "shared and inline diagrams render as self-contained images with expandable source" do
+    sources = %w[architecture how-it-works shared-machines].to_h do |slug|
+      page = Nokogiri::HTML5(html(Docs.find(slug)))
+      diagrams = page.css("figure.mermaid")
+      assert_not_empty diagrams, slug
+      assert_not page.at_css('img[src$=".mmd"], .lc-code-block figure.mermaid'), slug
+      code = diagrams.map do |diagram|
+        image = diagram.at_css("img")
+        assert image["alt"].present?
+        assert image["src"].start_with?("data:image/svg+xml;base64,")
+        svg = image["src"].split(",", 2).last.unpack1("m0")
+        assert Nokogiri::XML(svg, &:strict).at_css("svg")
+        assert_not_includes svg, "@import"
+        diagram.at_css("details pre").text.strip
+      end
+      [ slug, code ]
+    end
+    %w[ownership request sharing].each do |name|
+      source = Rails.root.join("app/views/diagrams/#{name}.mmd").read.strip
+      assert_includes sources["architecture"], source
+      assert_includes sources["how-it-works"], source
+    end
+    assert_includes sources["shared-machines"].first, "flowchart"
+  end
+
+  test "diagram references must name a file directly in the diagrams folder" do
+    %w[../diagrams/../other.mmd ../diagrams/subfolder/example.mmd /tmp/example.mmd].each do |path|
+      error = assert_raises(RuntimeError) { ApplicationController.helpers.page_html(%(<p><img alt="Example" src="#{path}"></p>)) }
+      assert_includes error.message, "../diagrams/request.mmd"
     end
   end
 
-  test "code blocks have copy buttons and diagrams keep their text" do
+  test "how it works keeps its section links and lists hostnames in a table" do
     page = Nokogiri::HTML5(html(Docs.find("how-it-works")))
-    assert page.at_css("pre.diagram"), "diagrams render"
-    assert_not page.at_css(".lc-code-block pre.diagram"), "diagrams have no copy button"
+    %w[the-pieces names a-request sharing lifecycle].each { |id| assert page.at_css("h2##{id}"), id }
+    assert_includes page.css("table td").map(&:text), "api-signup-shop.localhost"
+    assert_not page.at_css("pre.diagram")
+  end
+
+  test "code blocks have copy buttons" do
     assert Nokogiri::HTML5(html(Docs.find("configuration"))).at_css(".lc-code-block [data-slot='copy'][data-lc-copy-source]")
   end
 end

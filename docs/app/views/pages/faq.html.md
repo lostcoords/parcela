@@ -22,13 +22,7 @@ Use `parcela trust` to add trust and `parcela trust --remove` to undo it, before
 
 ## Why port 1443?
 
-A normal user can bind port 1443 without `sudo`. Parcela refuses occupied ports rather than taking them over. Binding loopback port 443 needs root on macOS and Linux; macOS lets a normal user bind 443 only on every interface, which would expose the apps to the network.
-
-`parcela relay install` installs a password-protected system relay on loopback port 443 that forwards, as your user, to the proxy: launchd with `nc` on macOS, systemd socket units with `systemd-socket-proxyd` on Linux. It also relays port 80 when free. Restart environments to update their URLs. `parcela relay uninstall` removes it.
-
-The relay serves loopback only. `parcela relay install --lan` adds a packet-filter redirect so shared `.local` URLs drop the port too. See [`relay`](/docs/cli#relay).
-
-On Linux you can instead allow unprivileged port 443 with `sudo sysctl net.ipv4.ip_unprivileged_port_start=443`, then run `parcela proxy start --port 443`. This system setting affects all local processes.
+You can use port 1443 without `sudo` on macOS and Linux. If it's busy, [choose a free port](/docs/troubleshooting#the-proxy-port-is-busy). To drop the port from URLs, the optional [relay](/docs/cli#relay) forwards port 443 to your proxy. Installing it requires a system password. On a [shared machine](/docs/shared-machines), each account should use its own port.
 
 ## Why use .localhost names?
 
@@ -122,13 +116,7 @@ Read the [changelog](https://github.com/lostcoords/parcela/blob/main/CHANGELOG.m
 | Homebrew | `brew upgrade parcela` |
 | Cargo | `cargo install --git https://github.com/lostcoords/parcela --locked --force` |
 
-`parcela upgrade` installs the latest release. Use `--nightly` for the newest build of `main`. For Homebrew and Cargo installations, it exits with the appropriate command instead of replacing the binary.
-
-The installer refreshes an older running proxy automatically. If you update through Homebrew or Cargo, the next regular Parcela command does that refresh. Application processes keep running; their URLs briefly disconnect. Stopped proxies stay stopped.
-
-Interactive commands such as `up`, `status` and `ls` check for a stable release at most once a day and offer an update for shell-installer installations. [upgrade](/docs/cli#upgrade) lists them. Accepting resumes your original command with the new CLI. Piped commands and `--json` never prompt. Set `PARCELA_NO_UPDATE=1` or run `parcela config set updates false` to disable release checks.
-
-A CLI installed before automatic update checks needs one explicit `parcela upgrade` to acquire this behavior.
+An update can briefly interrupt URLs while the proxy refreshes. Your app processes keep running. See [upgrade](/docs/cli#upgrade) for nightly builds, update prompts and how to disable them.
 
 ## Remove Parcela
 

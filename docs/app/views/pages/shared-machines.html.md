@@ -43,6 +43,27 @@ One wildcard pointing at one port serves one account. For example, a front proxy
 
 To share both accounts, assign distinct names and [domain ports](/docs/cli#config). For example, route `shop.dev.example.com` to the first account and `review.dev.example.com` to the second. The front proxy must preserve the hostname. Configure the second account to use port 1481 for domain sharing. Keep both domain listeners on loopback.
 
+For a one-off test, run the first command in the first account's `shop` project and the second command in the second account's `review` project. Set the second account's HTTPS port first, as above. Start with stopped projects.
+
+```sh
+parcela up --detach --domain dev.example.com --domain-port 1480
+parcela up --detach --domain dev.example.com --domain-port 1481
+```
+
+Inside the existing [wildcard Caddy site](/docs/worktrees#share-under-your-own-domain), replace its single `reverse_proxy` line with these handlers. Keep the existing bind address, TLS configuration and access controls.
+
+```text
+@review host review.dev.example.com
+handle @review {
+    reverse_proxy 127.0.0.1:1481
+}
+handle {
+    reverse_proxy 127.0.0.1:1480
+}
+```
+
+Caddy forwards the request internally. The browser keeps its HTTPS URL. Add the second account's other hostnames to the matcher, including any API and preview names. All unmatched names go to the first account. If both accounts need the same project name, give one a different environment name or a separate wildcard domain with its own DNS and certificate.
+
 ```mermaid
 flowchart TD
     Client["Authorized device"] -->|"HTTPS 443"| Front["Front proxy"]

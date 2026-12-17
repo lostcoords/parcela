@@ -45,103 +45,6 @@ html {
   fill: currentColor;
 }
 
-/* ```diagram blocks keep their columns and scroll sideways on narrow screens. */
-.lc-prose pre.diagram {
-  margin: 1.5em 0;
-  padding: 1rem 1.25rem;
-  overflow-x: auto;
-  border-radius: 1rem;
-  background: var(--muted);
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-  font-size: 0.8125rem;
-  line-height: 1.3;
-  white-space: pre;
-}
-
-.lc-prose .lc-code-block {
-  margin: 1.5em 0;
-}
-
-.lc-prose .lc-code-block pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.lc-prose .highlight,
-.lc-prose .highlight .w {
-  background: transparent;
-}
-
-.lc-prose h1,
-.lc-prose h2,
-.lc-prose h3 {
-  font-weight: 800;
-  letter-spacing: -0.01em;
-}
-
-.lc-prose h2 {
-  margin-top: 2.5em;
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--border);
-}
-
-.lc-prose table {
-  display: block;
-  overflow-x: auto;
-}
-
-.lc-prose a {
-  text-underline-offset: 3px;
-}
-
-.page-outline a[aria-current="true"] {
-  color: var(--foreground);
-}
-
-.lc-prose {
-  --lc-reading-measure: 100%;
-  --lc-reading-flow: 1.1em;
-  --lc-reading-marker: var(--parcela-brand);
-  color: color-mix(in oklab, var(--foreground) 88%, var(--background));
-  font-weight: 450;
-}
-
-.lc-prose :where(a):not(:where([class*="no-underline"])) {
-  color: var(--parcela-brand);
-  text-decoration-color: color-mix(in oklab, var(--parcela-brand) 45%, transparent);
-  text-underline-offset: 0.2em;
-  transition: text-decoration-color 0.15s ease;
-}
-
-.lc-prose :where(a):not(:where([class*="no-underline"])):hover {
-  text-decoration-color: var(--parcela-brand);
-}
-
-.lc-prose :where(code):not(:where(pre code)) {
-  color: color-mix(in oklab, var(--parcela-brand) 60%, var(--foreground));
-}
-
-.lc-prose h1 {
-  letter-spacing: -0.04em;
-  text-wrap: balance;
-}
-
-/* The current page, in the sidebar and the header. */
-[data-slot="nav-list-link"][aria-current="page"],
-header [data-slot="button"][aria-current="page"] {
-  background: color-mix(in oklab, var(--parcela-brand) 14%, var(--background)) !important;
-  color: color-mix(in oklab, var(--parcela-brand), white 18%) !important;
-}
-
-[data-slot="nav-list-group-title"] {
-  color: color-mix(in oklab, var(--parcela-brand) 70%, var(--foreground));
-}
-
-.page-outline a:hover {
-  color: var(--parcela-brand);
-}
-
 .mermaid .diagram-scroll {
   overflow: auto;
   background: #101923;
@@ -149,7 +52,7 @@ header [data-slot="button"][aria-current="page"] {
   border-radius: 14px;
 }
 
-.lc-prose .mermaid img {
+.mermaid img {
   margin: 0 auto;
   max-width: none;
 }

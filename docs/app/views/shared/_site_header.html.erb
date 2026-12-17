@@ -1,15 +1,21 @@
-<% brand = capture do %>
-  <%= image_tag "logo.png", alt: "", class: "size-7", width: 28, height: 28 %>
-  <span class="text-base font-extrabold">Parcela</span>
-<% end %>
-<% section = Docs::GROUPS.find { |group| group.pages.include?(@page) }&.label %>
-<% links = [
-  ["Docs", "/docs", @page&.slug == "docs"],
-  ["Get started", "/docs/getting-started", @page&.slug == "getting-started"],
-  ["Guides", Docs::GROUPS[1].pages.first.path, section == "Guides"],
-  ["Reference", Docs::GROUPS[2].pages.first.path, section == "Reference"]
-] %>
-<%= render layout: "shared/header", locals: { brand:, home_label: "Parcela home", links:, width: "max-w-360", navigation_class: "lg:flex" } do %>
-  <%= render "shared/search" %>
-  <%= lc_button_link_to ApplicationHelper::REPOSITORY, variant: :ghost, size: :sm, aria: { label: "Parcela on GitHub" }, data: { umami_event: "github", umami_event_place: "header" } do %><%= render "shared/github_icon" %><% end %>
+<% section = Docs::GROUPS.find { |group| group.pages.include?(@page) } %>
+<%= lc_app_header class: "site-header" do |header| %>
+  <%= header.start do %>
+    <a href="/" aria-label="Parcela home">
+      <%= image_tag "logo.png", alt: "", class: "size-7", width: 28, height: 28 %>
+      <span class="text-base font-extrabold">Parcela</span>
+    </a>
+  <% end %>
+  <%= header.nav label: "Main", class: "max-lg:hidden" do |nav| %>
+    <%= nav.link "Docs", "/docs", current: (:page if @page&.slug == "docs") %>
+    <%= nav.link "Get started", "/docs/getting-started", current: (:page if @page&.slug == "getting-started") %>
+    <% Docs::GROUPS.slice(1, 2).each do |group| %>
+      <%= nav.link group.label, group.pages.first.path, current: (:page if group == section) %>
+    <% end %>
+  <% end %>
+  <%= header.actions do %>
+    <%= lc_button_link_to "Docs", "/docs", variant: :ghost, size: :sm, class: "lg:hidden" %>
+    <%= render "shared/search" %>
+    <%= lc_button_link_to ApplicationHelper::REPOSITORY, variant: :ghost, size: :sm, aria: { label: "Parcela on GitHub" }, data: { umami_event: "github", umami_event_place: "header" } do %><%= render "shared/github_icon" %><% end %>
+  <% end %>
 <% end %>

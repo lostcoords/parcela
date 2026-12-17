@@ -1,6 +1,6 @@
 url,lang,keyword,role,must_appear
-/,en,local HTTPS worktree,primary,h1
-/,en,coding agents,secondary,page
+/,en,local HTTPS worktree,primary,title
+/,en,coding agents,secondary,h1
 /docs/getting-started,en,install Parcela,primary,page
 /docs/worktrees,en,Git worktrees,primary,page
 /docs/worktrees,en,parallel coding agents,secondary,page

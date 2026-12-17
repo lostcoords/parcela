@@ -1,0 +1,9 @@
+flowchart TD
+    Start["parcela up --detach"] -->|"starts"| Owner["Environment owner"]
+    CLI["parcela status or down"] -->|"Unix control socket"| Owner
+    Start -->|"reuses or starts"| Proxy["Parcela proxy"]
+    Owner -->|"leases ports"| Registry["SQLite registry"]
+    Owner -->|"runs"| Services["Hooks and services"]
+    Services -->|"project writes"| Data["PARCELA_DATA_DIR"]
+    Owner -->|"routes via admin socket"| Caddy["Caddy"]
+    Proxy -->|"supervises"| Caddy

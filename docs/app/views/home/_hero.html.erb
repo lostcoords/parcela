@@ -1,43 +1,32 @@
 <div class="hero">
   <div class="hero-intro">
-    <a class="release-link" data-umami-event="github" data-umami-event-place="release-pill" href="<%= ApplicationHelper::REPOSITORY %>/releases/latest">
-      <%= lucide("tag") %> Latest release <%= lucide("arrow-up-right") %>
-    </a>
-    <h1>Local HTTPS for <span>every worktree</span></h1>
-    <p class="hero-summary">Run your app in several Git worktrees or jj workspaces at once. Parcela picks free ports and gives each checkout its own URL, so you and your coding agents can test changes side by side.</p>
+    <h1 class="hero-heading">
+      <span class="line">Isolated <span class="marked">dev environments<svg class="pen-underline" viewBox="0 0 500 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path pathLength="1" d="M4 8 C126 5 326 8 495 6 C380 10 231 12 141 15 C212 16 291 18 350 21"/></svg></span></span>
+      <span class="line">for your <span class="sr-only">coding agents</span><span class="rotator" aria-hidden="true" data-controller="home-rotator">
+        <% HomeHelper::AGENT_NAMES.each_with_index do |name, index| %>
+          <span class="agent" data-home-rotator-target="item" data-state="<%= "current" if index.zero? %>" style="color: <%= HomeHelper::AGENT_COLORS.fetch(name, "var(--foreground)") %>">
+            <%= brand_mark(brand(name).fetch(:path)) %><%= name %>
+          </span>
+        <% end %>
+      </span></span>
+    </h1>
     <nav class="hero-actions" aria-label="Get Parcela">
       <%= home_button "Get started", "/docs/getting-started", start: true, data: { umami_event: "get-started", umami_event_place: "hero" } %>
       <%= lc_button_link_to ApplicationHelper::REPOSITORY, variant: :ghost, size: :lg, class: "hero-github", data: { umami_event: "github", umami_event_place: "hero" } do %><%= brand_mark(HomeHelper::GITHUB) %>GitHub<% end %>
     </nav>
     <%= install_command class: "hero-install" %>
-    <p class="agent-install">
-      <a class="agent-install-link" data-umami-event="agent-install" data-umami-event-place="hero" href="/docs/getting-started#install-it-with-your-agent" data-controller="home-agent-install" data-home-agent-install-prompt-value="<%= agent_prompt %>" data-action="home-agent-install#open">
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8Z"/></svg>
-        Or install it with your AI agent
-      </a>
-    </p>
+    <% guide = "/docs/getting-started#install-it-with-your-agent" %>
+    <div class="agent-install" data-controller="home-agent-install" data-home-agent-install-guide-value="<%= guide %>"
+         data-action="lc-copy:copied->home-agent-install#open lc-copy:error->home-agent-install#open">
+      <%= lc_copy_button "Or install it with your AI agent", value: agent_prompt, variant: :ghost, size: :sm,
+          data: { umami_event: "agent-install", umami_event_place: "hero" } %>
+      <noscript><%= link_to "Install with your agent", guide %></noscript>
+    </div>
   </div>
-  <fieldset class="route-demo">
-    <legend class="sr-only">Choose an example checkout</legend>
-    <div class="route-caption"><%= lucide("layout-dashboard") %> shop <span>3 checkouts</span></div>
-    <% [ "main", "signup", "cart" ].each_with_index do |name, index| %>
-      <% host = index.zero? ? "shop" : "#{name}-shop" %>
-      <label>
-        <input class="sr-only" type="radio" name="checkout" <%= "checked" if index.zero? %>>
-        <span><%= name %></span>
-      </label>
-      <div class="route-output">
-        <code><b>~/shop/<%= name %></b> $ parcela up --detach</code>
-        <code>$ parcela url</code>
-        <code class="route-address"><%= lucide("lock") %>https://<%= host %>.localhost:1443</code>
-      </div>
-    <% end %>
-    <p>Select a checkout to see its HTTPS address.</p>
-  </fieldset>
+  <section class="demo" aria-label="Parcela video demo">
+    <div class="video-placeholder">
+      <%= lucide("film") %>
+      <p>Video demo coming soon</p>
+    </div>
+  </section>
 </div>
-<section class="demo" aria-label="Parcela video demo">
-  <div class="video-placeholder">
-    <%= lucide("film") %>
-    <p>Video demo coming soon</p>
-  </div>
-</section>

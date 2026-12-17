@@ -1,8 +1,38 @@
-/* The sidebar scrolls on its own without a visible scrollbar. */
-.docs-shell__sidebar {
-  scrollbar-width: none;
+.site-header {
+  --lc-app-header-bar-width: 85rem;
 }
 
-.docs-shell__sidebar::-webkit-scrollbar {
-  display: none;
+.site-header,
+.docs-shell {
+  --lc-nav-indicator: color-mix(in oklab, var(--parcela-brand) 14%, var(--background));
+}
+
+.docs-shell {
+  --lc-docs-shell-sidebar-width: 14rem;
+  --lc-docs-shell-contents-width: 12rem;
+  --primary: var(--parcela-brand);
+}
+
+.docs-article {
+  --lc-reading-measure: 100%;
+  --lc-reading-flow: 1.1em;
+  --lc-reading-marker: var(--parcela-brand);
+  overflow-wrap: anywhere;
+}
+
+.docs-article h1 {
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+
+.docs-article h2 {
+  margin-top: 2.5em;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+}
+
+/* Keep wide Markdown tables inside the reading column on phones. */
+.docs-article table {
+  display: block;
+  overflow-x: auto;
 }

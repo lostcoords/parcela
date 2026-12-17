@@ -4,7 +4,7 @@
 module Docs
   module Search
     GROUPS = { "Pages" => "document-text", "Sections" => "hashtag" }.freeze
-    SKIPPED = "pre, svg, script, template, .lc-code-block".freeze
+    SKIPPED = "pre, svg, script, template".freeze
 
     Document = Data.define(:group, :title, :detail, :url, :text, :featured)
 
@@ -17,15 +17,15 @@ module Docs
       pages.map { page_document(*it) } + pages.flat_map { section_documents(*it) }
     end
 
-    # The page's article as the build writes it, without code, icons and scripts.
+    # Index the Markdown before the page helpers add code controls and render diagrams.
+    # Inline code stays searchable so command names and flags are easy to find.
     def self.article(page)
-      Nokogiri::HTML5(Kiln.render(page.path)).at_css("article .lc-prose").tap { it.css(SKIPPED).each(&:remove) }
+      Nokogiri::HTML5.fragment(page.entry.html).tap { it.css(SKIPPED).remove }
     end
 
     def self.page_document(page, body)
-      meta = page.meta
       featured = Docs::GROUPS.first(2).flat_map(&:pages).include?(page)
-      Document.new(group: "Pages", title: meta[:title], detail: meta[:description], url: page.path, text: body.css("p, li").map(&:text).join(" ").squish, featured:)
+      Document.new(group: "Pages", title: page.title, detail: page.description, url: page.path, text: body.css("p, li").map(&:text).join(" ").squish, featured:)
     end
 
     def self.section_documents(page, body)
@@ -37,7 +37,7 @@ module Docs
           sections.last[:text] << " " << node.text
         end
       end
-      sections.map { Document.new(group: "Sections", title: it[:title], detail: page.meta[:title], url: it[:url], text: it[:text].squish, featured: false) }
+      sections.map { Document.new(group: "Sections", title: it[:title], detail: page.title, url: it[:url], text: it[:text].squish, featured: false) }
     end
   end
 end

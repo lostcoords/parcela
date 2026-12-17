@@ -3,8 +3,8 @@ module HomeHelper
   INSTALL = "curl -fsSL https://parcela.run/install.sh | sh".freeze
   INSTALL_PARTS = [ [ "#B392F0", "curl" ], [ "#79B8FF", " -fsSL" ], [ "#9ECBFF", " https://parcela.run/install.sh" ], [ "#F97583", " |" ], [ "#B392F0", " sh" ] ].freeze
 
-  AGENT_COLORS = { "Claude Code" => "#d97757", "Codex" => "#10a37f", "Copilot" => "#8957e5", "Gemini CLI" => "#4796e3" }.freeze
-  AGENT_NAMES = [ "Claude Code", "Codex", "Cursor", "Copilot", "Gemini CLI", "OpenCode" ].freeze
+  AGENT_COLORS = { "Claude Code" => "#d97757", "Codex" => "#39c99e", "Copilot" => "#b58cff", "Gemini CLI" => "#4796e3" }.freeze
+  AGENT_NAMES = [ "Codex", "Claude Code", "Cursor", "Copilot", "Gemini CLI", "OpenCode" ].freeze
   FRAMEWORK_NAMES = %w[Rails Django Next.js Vite Phoenix Laravel].freeze
 
   GITHUB = "M12 .297c-6.63 0-12 5.373-12 12c0 5.303 3.438 9.8 8.205 11.385c.6.113.82-.258.82-.577c0-.285-.01-1.04-.015-2.04c-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729c1.205.084 1.838 1.236 1.838 1.236c1.07 1.835 2.809 1.305 3.495.998c.108-.776.417-1.305.76-1.605c-2.665-.3-5.466-1.332-5.466-5.93c0-1.31.465-2.38 1.235-3.22c-.135-.303-.54-1.523.105-3.176c0 0 1.005-.322 3.3 1.23c.96-.267 1.98-.399 3-.405c1.02.006 2.04.138 3 .405c2.28-1.552 3.285-1.23 3.285-1.23c.645 1.653.24 2.873.12 3.176c.765.84 1.23 1.91 1.23 3.22c0 4.61-2.805 5.625-5.475 5.92c.42.36.81 1.096.81 2.22c0 1.606-.015 2.896-.015 3.286c0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12".freeze
@@ -12,8 +12,6 @@ module HomeHelper
   # Lucide icons (ISC), as the inner markup of a 24px stroked SVG.
   LUCIDE = {
     "arrow-right" => '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
-    "arrow-up-right" => '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
-    "tag" => '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
     "check" => '<path d="M20 6 9 17l-5-5"/>',
     "x" => '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     "lock" => '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
@@ -48,7 +46,7 @@ module HomeHelper
 
   WORKTREES = [ [ "receipts", "Claude Code" ], [ "settle-up", "Codex" ], [ "group-stats", "Cursor" ] ].freeze
 
-  # The Get started prompt that installs Parcela with a coding agent, copied by the hero's link.
+  # The Get started prompt that installs Parcela with a coding agent, copied by the hero button.
   def agent_prompt
     guide = Rails.root.join("app/views/pages/getting-started.html.md").read
     guide[/## Install it with your agent\n.*?```text\n(.*?)\n```/m, 1] or raise "getting-started.md has no agent prompt"
@@ -85,13 +83,8 @@ module HomeHelper
   def home_button(text, url, variant: :primary, start: false, arrow: true, data: {})
     classes = [ "home-button", ("home-start" if start), ("home-secondary" if variant == :secondary) ].compact.join(" ")
     lc_button_link_to(url, variant: start ? :primary : variant, size: start ? :lg : :md, class: classes, data:) do
-      safe_join([ (start_glint if start), text, (lucide("arrow-right", class: "home-arrow") if arrow) ].compact)
+      safe_join([ text, (lucide("arrow-right", class: "home-arrow") if arrow) ].compact)
     end
-  end
-
-  # Two lights that sweep the start button's border, as superx.so's button glow.
-  def start_glint
-    tag.span(class: "start-glint", aria: { hidden: true }) { safe_join([ tag.i(class: "across"), tag.i(class: "down") ]) }
   end
 
   # The install command with a copy button, as a pill.
@@ -114,7 +107,7 @@ module HomeHelper
           tag.div(class: "device-glass") do
             safe_join([
               tag.div(class: "device-bar", aria: { label: url }) { tag.span(class: "device-field") { safe_join([ lucide("lock"), tag.span(host, class: "device-host") ]) } },
-              tag.div(class: "device-page") { image_tag(image, alt:, decoding: "async", loading: "lazy") }
+              tag.div(class: "device-page") { image_tag(image, alt:, size: (kind == :phone ? "600x1132" : "1600x1000"), decoding: "async", loading: "lazy") }
             ])
           end
         end,

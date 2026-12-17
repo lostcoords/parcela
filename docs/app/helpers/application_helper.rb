@@ -39,16 +39,11 @@ module ApplicationHelper
   end
 
   # The page's HTML with each code block in lc_code_block, for its copy button, and tool names
-  # marked. A ```diagram block stays plain text that keeps its columns (.diagram in site.css).
+  # marked.
   # Links to parcela.run in files read on GitHub (CONTRIBUTING.md) stay on the site being viewed.
   def page_html(html)
     fragment = Brands.mark!(Nokogiri::HTML5.fragment(html))
     render_diagrams(fragment)
-    fragment.css('pre[data-language="diagram"]').each do |pre|
-      pre.inner_html = ERB::Util.html_escape(pre.text)
-      pre["class"] = "diagram"
-      pre.remove_attribute("data-language")
-    end
     fragment.css(%(a[href^="#{Kiln.config.url}/"])).each { it["href"] = it["href"].delete_prefix(Kiln.config.url) }
     fragment.css("pre.highlight").each_with_index do |pre, index|
       code = pre.at_css("code")
@@ -61,18 +56,30 @@ module ApplicationHelper
   private
 
   def render_diagrams(fragment)
-    blocks = fragment.css('pre[data-language="mermaid"]')
+    # A standalone Markdown image can refer to a shared diagram. Limit reads to
+    # simple filenames in this directory, including when rendering external Markdown.
+    blocks = fragment.css('pre[data-language="mermaid"], img[src$=".mmd"]').map do |node|
+      if node.name == "img"
+        file = node["src"][/\A\.\.\/diagrams\/([a-z0-9-]+\.mmd)\z/, 1]
+        parent = node.parent
+        unless file && parent.name == "p" && parent.children.size == 1 && node["alt"].present?
+          raise "Use a standalone image with alt text and a path like ../diagrams/request.mmd"
+        end
+        [ parent, node["alt"], Rails.root.join("app/views/diagrams", file).read ]
+      else
+        [ node, node.at_xpath("preceding::h2[1]")&.text || "Diagram", node.text ]
+      end
+    end
     return if blocks.empty?
 
     output, error, status = Open3.capture3("node", Rails.root.join("mermaid.mjs").to_s,
-      stdin_data: JSON.generate(blocks.map(&:text)))
+      stdin_data: JSON.generate(blocks.map(&:last)))
     raise "Mermaid rendering failed: #{error}" unless status.success?
 
     images = JSON.parse(output)
-    blocks.each_with_index do |block, index|
-      title = block.at_xpath("preceding::h2[1]")&.text || "Diagram"
+    blocks.each_with_index do |(block, title, code), index|
       image = tag.img(src: images.fetch(index), alt: title, loading: "lazy")
-      source = tag.details { safe_join([ tag.summary("Mermaid source"), tag.pre(block.text) ]) }
+      source = lc_collapsible(title: "Mermaid source", variant: :plain) { tag.pre(code) }
       block.replace(tag.figure(safe_join([ tag.div(image, class: "diagram-scroll", tabindex: 0), source ]), class: "mermaid").to_s)
     end
   end

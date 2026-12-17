@@ -6,17 +6,7 @@ Parcela turns one checkout's configuration into a supervised environment. It own
 
 Each running environment has its own owner. HTTP environments using the same state directory share a proxy and a Caddy process. Here is a detached run with one HTTP service.
 
-```mermaid
-flowchart TD
-    Start["parcela up --detach"] -->|"starts"| Owner["Environment owner"]
-    CLI["parcela status or down"] -->|"Unix control socket"| Owner
-    Start -->|"reuses or starts"| Proxy["Parcela proxy"]
-    Owner -->|"leases ports"| Registry["SQLite registry"]
-    Owner -->|"runs"| Services["Hooks and services"]
-    Services -->|"project writes"| Data["PARCELA_DATA_DIR"]
-    Owner -->|"routes via admin socket"| Caddy["Caddy"]
-    Proxy -->|"supervises"| Caddy
-```
+![The environment owner runs the services and updates routes. The shared proxy supervises Caddy.](../diagrams/ownership.mmd)
 
 The owner sends route updates over HTTP on Caddy's private Unix socket. Stopping a checkout leaves the shared proxy running. The project chooses which files and databases to keep under `PARCELA_DATA_DIR`.
 
@@ -65,14 +55,7 @@ If the owner dies, services may survive. The next lifecycle operation acquires t
 
 On the development machine, a browser opens a name such as `https://shop.localhost:1443`. Caddy terminates TLS and picks a route by hostname and request type. The arrows follow requests to a ready service with the badge enabled. Responses travel back along the same path.
 
-```mermaid
-flowchart TD
-    Browser["Local browser"] -->|"HTTPS"| Caddy["Caddy on 127.0.0.1:1443"]
-    Caddy -->|"Dashboard and menu"| Dashboard["Dashboard socket"]
-    Caddy -->|"Top-level page GET"| Injector["Badge injector socket"]
-    Caddy -->|"Assets, API, WebSockets"| App["App on a loopback port"]
-    Injector -->|"HTTP"| App
-```
+![Caddy routes requests to the dashboard, the badge injector or the app on its leased port.](../diagrams/request.mmd)
 
 The dashboard and injector run inside the proxy process and use private Unix sockets. Ordinary app requests go over HTTP to the service's leased port. The HTTPS listener is reachable by other accounts on the same machine. Separate state directories and ports avoid collisions but do not restrict who can connect.
 
@@ -126,18 +109,7 @@ A domain name can be reachable by other people, so its `/_parcela/*` carries `X-
 
 Sharing is off by default. Each column shows one optional path from another device to the same service. The diagram uses the default LAN and domain ports and omits badge injection.
 
-```mermaid
-flowchart TD
-    subgraph Host["Host"]
-        Local["Caddy on LAN IP"] -->|"Approved device, HTTP"| App["App on loopback"]
-        Front["Your front proxy"] -->|"HTTP :1480"| Route["Caddy domain route"]
-        Route -->|"HTTP"| App
-        Serve["Tailscale Serve"] -->|"HTTP"| App
-    end
-    LAN["LAN device"] -->|"HTTPS :1443"| Local
-    Domain["Domain visitor"] -->|"HTTPS"| Front
-    Peer["Tailnet device"] -->|"HTTPS"| Serve
-```
+![LAN clients need device approval. Domain traffic passes through your front proxy. Tailscale Serve forwards directly to the app.](../diagrams/sharing.mmd)
 
 Only the LAN path asks Parcela for device approval. For a domain, the front proxy must reach the machine's loopback listener. Tailscale Serve forwards directly to the app. Parcela picks a free HTTPS port for each service, trying 443 first, then 8443 and higher.
 
