@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run two unprivileged UIDs, their Parcela proxies, and one wildcard front proxy.
-# Requires Linux user namespaces and a subordinate UID/GID range. No sudo.
+# Requires Linux user namespaces, a subordinate UID/GID range and OpenSSL. No sudo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --locked
@@ -49,62 +49,94 @@ def dashboard(uid, port, path, ticket=None, session=None):
     return int(code), body
 
 
-def visit(host):
-    return subprocess.check_output(['curl', '-sS', '--max-time', '4', '-H', f'Host: {host}.dev.test',
-                                    '-w', '|%{http_code}', 'http://127.0.0.1:32400/'], text=True)
+def visit(label, path='/'):
+    host = f'{label}.dev.test:32400'
+    return subprocess.check_output(['curl', '-sS', '--max-time', '4', '--cacert', 'front.crt',
+                                    '--resolve', f'{host}:127.0.0.1', '-H', f'Host: {host}',
+                                    '-w', '|%{http_code}', f'https://{host}{path}'], text=True)
 
 
 # The enclosing PID namespace removes all descendants at exit, including on assertion failure.
 a, b = 21001, 21002
-for uid in (a, b):
+for uid, prefix, port in ((a, 'alice', 32480), (b, 'bob', 32481)):
     home = Path(f'/tmp/home-{uid}')
     home.mkdir(mode=0o700)
     (home/'public').mkdir()
     (home/'public'/'index.html').write_text(str(uid))
+    (home/'api').mkdir()
+    (home/'api'/'index.html').write_text(f'api-{uid}')
     (home/'parcela.yaml').write_text('''version: 1
 project: shop
 services:
   web:
     command: python3 -m http.server $PORT --bind 127.0.0.1 --directory public
     http: {healthcheck: /}
+  api:
+    command: python3 -m http.server $PORT --bind 127.0.0.1 --directory api
+    http: {healthcheck: /, subdomain: api}
 ''')
     os.chown(home, uid, uid)
     cli(uid, 'config', 'set', 'proxy.port', '32443')
+    cli(uid, 'config', 'set', 'ports.backend', '32500-32509' if uid == a else '32510-32519')
+    cli(uid, 'config', 'add', 'sharing.domains', 'dev.test')
+    cli(uid, 'config', 'set', 'sharing.domain_port', str(port))
+    cli(uid, 'config', 'set', 'sharing.domain_prefix', prefix)
 
-cli(a, 'up', '--detach', '--primary', '--domain', 'dev.test', '--domain-port', '32480', '--backend-port', '32500')
+cli(a, 'up', '--detach', '--primary')
 conflict = account(b, 'parcela', '--json', 'doctor', check=False)
 assert conflict.returncode == 1
 check = next(c for c in json.loads(conflict.stdout)['checks'] if c['name'] == 'proxy')
 assert not check['ok'] and '32443' in check['detail'] and 'proxy.port' in check['detail']
 cli(b, 'config', 'set', 'proxy.port', '32444')
-cli(b, 'up', '--detach', '--name', 'review', '--domain', 'dev.test', '--domain-port', '32481', '--backend-port', '32501')
+cli(b, 'up', '--detach', '--primary')
 
+# Trust this disposable wildcard only for the curl calls above. Caddy never
+# obtains a certificate or changes the machine's trust stores.
+subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                '-subj', '/CN=*.dev.test', '-addext', 'subjectAltName=DNS:*.dev.test',
+                '-keyout', 'front.key', '-out', 'front.crt'], check=True, stderr=subprocess.DEVNULL)
 Path('Caddyfile').write_text('''{
     admin off
     auto_https off
     persist_config off
 }
-http://*.dev.test:32400 {
+https://*.dev.test:32400 {
     bind 127.0.0.1
-    @review host review-shop.dev.test
-    handle @review {
+    tls front.crt front.key
+    @alice expression `{http.request.host}.matches("(?i)^alice--")`
+    @bob expression `{http.request.host}.matches("(?i)^bob--")`
+    handle @alice {
+        reverse_proxy 127.0.0.1:32480
+    }
+    handle @bob {
         reverse_proxy 127.0.0.1:32481
     }
     handle {
-        reverse_proxy 127.0.0.1:32480
+        respond "unknown account" 404
     }
 }
 ''')
-front = subprocess.Popen(['caddy', 'run', '--config', 'Caddyfile'], stderr=subprocess.DEVNULL)
+with Path('front.log').open('w') as log:
+    front = subprocess.Popen(['caddy', 'run', '--config', 'Caddyfile'], stderr=log)
 for _ in range(100):
+    if front.poll() is not None:
+        raise RuntimeError(Path('front.log').read_text())
     with socket.socket() as probe:
-        if probe.connect_ex(('127.0.0.1',32400)) == 0:
+        if probe.connect_ex(('127.0.0.1', 32400)) == 0:
             break
     time.sleep(.05)
-assert visit('shop') == f'{a}|200'
-assert visit('review-shop') == f'{b}|200'
-assert visit('unknown').endswith('|404')
-print('PASS  port conflict, same project, per-account routes and unknown hostname')
+for prefix, uid in [('alice', a), ('bob', b)]:
+    endpoints = cli(uid, 'status', '--current')['live']['endpoints']
+    assert endpoints['web']['shared'] == [f'https://{prefix}--shop.dev.test']
+    assert endpoints['api']['shared'] == [f'https://{prefix}--api-shop.dev.test']
+    assert visit(f'{prefix}--shop') == f'{uid}|200'
+    assert visit(f'{prefix}--shop', '/_parcela/logs').endswith('|403')
+    assert visit(f'{prefix.upper()}--api-shop') == f'api-{uid}|200'
+    missing = visit(f'{prefix}--unknown')
+    assert missing.endswith('|404') and missing != 'unknown account|404', missing
+for unknown in ('shop', 'guest--shop', 'alice-shop', 'notalice--shop'):
+    assert visit(unknown) == 'unknown account|404'
+print('PASS  port conflict, identical projects and API routes under one TLS wildcard, unknown names denied')
 for owner, peer, port, other in [(a,b,32443,32444), (b,a,32444,32443)]:
     ticket = cli(owner,'ui')['url'].split('#')[1]
     private = f'/tmp/home-{owner}/.local/state/parcela/proxy/dashboard-login.json'
@@ -121,8 +153,9 @@ for owner, peer, port, other in [(a,b,32443,32444), (b,a,32444,32443)]:
 print('PASS  private login records, single redemption and separate dashboard sessions')
 cli(b,'down')
 cli(b,'proxy','stop')
-assert visit('shop') == f'{a}|200'
-assert visit('review-shop').endswith('|502')
+assert visit('alice--shop') == f'{a}|200'
+assert visit('bob--shop').endswith('|502')
+assert visit('guest--shop') == 'unknown account|404'
 cli(a,'down')
 cli(a,'proxy','stop')
 front.terminate()
