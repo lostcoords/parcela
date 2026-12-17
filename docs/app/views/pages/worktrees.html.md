@@ -27,6 +27,8 @@ parcela -w billing up --detach
 
 Parcela chooses jj for a jj repository, including a colocated repository, or Git otherwise. `create` registers the name but starts nothing. With Git it creates a detached worktree at `HEAD`; with jj it creates a workspace on `@`. `--revision REV` chooses another source revision and `--directory DIR` chooses a new location. Git's uncommitted changes are not copied. jj follows its normal working-copy snapshot rules.
 
+You can also create a worktree from a registered environment in the local dashboard. Run `parcela ui` to sign in. Choose **New worktree**, enter a name and select **Review**. Check the source, destination and revision before choosing **Create worktree**. Only the dashboard can confirm creation. The new environment stays stopped until you start it. Use the CLI for a custom directory, revision or snapshot.
+
 Use `--json` and keep the returned `.workspace.id` and `.workspace.source` for each agent. From any directory, use `parcela --workspace "$ENVIRONMENT_ID" status`, `logs`, `task`, `restart`, or `down`. Names and URLs also work as selectors when unambiguous.
 
 You can still create checkouts with Git or jj yourself, then run `parcela up --detach` in each one.

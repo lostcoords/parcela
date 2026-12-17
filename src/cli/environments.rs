@@ -32,22 +32,11 @@ pub fn create(
     let snapshot = from
         .map(|name| Snapshot::open(state, &manifest, name))
         .transpose()?;
-    let main = parcela::project::config::main_checkout(&source)
-        .context("checkout creation needs Git or jj")?;
-    let leaf = format!(
-        "{}-{name}",
-        main.file_name()
-            .context("repository needs a name")?
-            .to_string_lossy()
-    );
-    let default = match parcela::state::host::Host::current()?.worktrees_directory()? {
-        Some(directory) => {
-            std::fs::create_dir_all(&directory)
-                .with_context(|| format!("create {}", directory.display()))?;
-            directory.join(leaf)
-        }
-        None => main.with_file_name(leaf),
-    };
+    let default = parcela::project::checkout::default_destination(&source, name)?;
+    let parent = default
+        .parent()
+        .context("checkout needs a parent directory")?;
+    std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     let checkout =
         parcela::project::checkout::create(&source, directory.unwrap_or(&default), name, revision)?;
     let (workspace, registry, created_manifest) = (|| -> Result<_> {

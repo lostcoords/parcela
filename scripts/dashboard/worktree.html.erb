@@ -1,0 +1,24 @@
+<main class="mx-auto mt-24 max-w-md px-6 [overflow-wrap:anywhere]">
+  <%= lc_stack gap: :group do %>
+    <%= lc_icon_button_link_to "All environments", "/", icon: "arrow-left", size: :sm, shape: :square, class: "self-start" %>
+    <%= lc_heading "New worktree", level: 1 %>
+    <%= lc_text "Create a checkout and register it with Parcela. Services stay stopped.", tone: :muted %>
+    <label for="name">Worktree name</label>
+    <%= lc_input type: :text, id: "name", placeholder: "signup", maxlength: 63, autocomplete: "off", spellcheck: false %>
+    <div id="details" hidden>
+      <%= lc_stack gap: :related do %>
+        <% %w[source name destination revision].each do |field| %>
+          <%= lc_text field.capitalize, tone: :muted %>
+          <code id="review-<%= field %>"></code>
+        <% end %>
+        <%= lc_text "", tone: :muted, id: "revision-note" %>
+      <% end %>
+    </div>
+    <%= lc_text "", tone: :muted, role: "status" %>
+    <div>
+      <%= lc_button "Review", id: "review" %>
+      <%= lc_button "Create worktree", id: "create", hidden: true %>
+      <%= lc_button_link_to "View environments", "/", id: "done", hidden: true %>
+    </div>
+  <% end %>
+</main>

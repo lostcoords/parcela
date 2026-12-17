@@ -16,6 +16,43 @@ pub struct CreatedCheckout {
     pub revision: String,
 }
 
+/// The shared CLI and dashboard default. Reviewing it must not create any directories.
+pub fn default_destination(source: &Path, name: &str) -> Result<PathBuf> {
+    let main = config::main_checkout(source).context("checkout creation needs Git or jj")?;
+    let leaf = format!(
+        "{}-{name}",
+        main.file_name()
+            .context("repository needs a name")?
+            .to_string_lossy()
+    );
+    Ok(
+        match crate::state::host::Host::current()?.worktrees_directory()? {
+            Some(directory) => directory.join(leaf),
+            None => main.with_file_name(leaf),
+        },
+    )
+}
+
+fn repository(source: &Path) -> Result<&Path> {
+    source
+        .ancestors()
+        .find(|path| {
+            path.join(".jj").symlink_metadata().is_ok()
+                || path.join(".git").symlink_metadata().is_ok()
+        })
+        .context("checkout creation needs a Git repository or jj workspace")
+}
+
+pub(crate) fn default_revision(source: &Path) -> Result<&'static str> {
+    Ok(
+        if repository(source)?.join(".jj").symlink_metadata().is_ok() {
+            "@"
+        } else {
+            "HEAD"
+        },
+    )
+}
+
 /// Create a new checkout without moving branches, starting services, or copying ignored files.
 pub fn create(
     source: &Path,
@@ -25,13 +62,7 @@ pub fn create(
 ) -> Result<CreatedCheckout> {
     config::dns_label(name)?;
     let source = source.canonicalize()?;
-    let repository = source
-        .ancestors()
-        .find(|path| {
-            path.join(".jj").symlink_metadata().is_ok()
-                || path.join(".git").symlink_metadata().is_ok()
-        })
-        .context("checkout creation needs a Git repository or jj workspace")?;
+    let repository = repository(&source)?;
     let jj = repository.join(".jj").symlink_metadata().is_ok();
     if jj {
         ensure!(

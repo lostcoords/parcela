@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parcela</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/ui.css">
+<script src="/worktree.js" defer></script>
+</head>
+<body class="bg-background text-foreground">
+<main class="mx-auto mt-24 max-w-md px-6 [overflow-wrap:anywhere]">
+  <div class="lc-stack lc-stack--group">
+    <a class="lc-icon-button lc-icon-button--ghost lc-icon-button--sm lc-icon-button--square self-start" data-slot="icon-button" aria-label="All environments" href="/"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18"/></svg></a>
+    <h1 class="lc-heading">New worktree</h1>
+    <p class="lc-text lc-text--muted">Create a checkout and register it with Parcela. Services stay stopped.</p>
+    <label for="name">Worktree name</label>
+    <input class="lc-input lc-input--outline lc-input--md" type="text" data-slot="input" id="name" placeholder="signup" maxlength="63" autocomplete="off" spellcheck="false">
+    <div id="details" hidden>
+      <div class="lc-stack lc-stack--related">
+          <p class="lc-text lc-text--muted">Source</p>
+          <code id="review-source"></code>
+          <p class="lc-text lc-text--muted">Name</p>
+          <code id="review-name"></code>
+          <p class="lc-text lc-text--muted">Destination</p>
+          <code id="review-destination"></code>
+          <p class="lc-text lc-text--muted">Revision</p>
+          <code id="review-revision"></code>
+        <p class="lc-text lc-text--muted" id="revision-note"></p>
+</div>    </div>
+    <p class="lc-text lc-text--muted" role="status"></p>
+    <div>
+      <button class="lc-button lc-button--primary lc-button--md" data-slot="button" type="button" id="review">Review</button>
+      <button class="lc-button lc-button--primary lc-button--md" data-slot="button" type="button" id="create" hidden="hidden">Create worktree</button>
+      <a class="lc-button lc-button--primary lc-button--md" data-slot="button" id="done" hidden="hidden" href="/">View environments</a>
+    </div>
+</div></main>
+</body>
+</html>

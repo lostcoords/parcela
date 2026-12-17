@@ -5,6 +5,7 @@ output = ENV.fetch("DASHBOARD_OUT", "#{root}/src/proxy/dashboard")
 {
   "page" => [ "index.html", "app.js" ],
   "logs" => [ "logs.html", "logs.js" ],
+  "worktree" => [ "worktree.html", "worktree.js" ],
   "login" => [ "login.html", "_parcela/login.js" ]
 }.each do |source, (file, script)|
   # The sign-in page is served at both dashboard and app origins.
