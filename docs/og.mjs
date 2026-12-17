@@ -66,18 +66,18 @@ export function renderCard({ title, description }) {
     .map((line, i) => `<text x="${x}" y="${y + i * step}" font-size="${size}" ${family(weight)} fill="${fill}">${escape(line)}</text>`)
     .join('');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-  <rect width="${width}" height="${height}" fill="#11171b"/>
+  <rect width="${width}" height="${height}" fill="#0c1219"/>
   ${grid()}
   <rect x="40" y="40" width="720" height="550" rx="40" fill="#181f25" fill-opacity="0.92"/>
   <rect x="810" y="140" width="300" height="320" rx="44" fill="#1f272e"/>
   ${mascot(842, 178, 236)}
-  <rect x="80" y="84" width="20" height="20" rx="6" fill="#bb7125"/>
+  <rect x="80" y="84" width="20" height="20" rx="6" fill="#64e7c1"/>
   <rect x="106" y="84" width="20" height="20" rx="6" fill="#ff5a5f"/>
   <rect x="132" y="84" width="20" height="20" rx="6" fill="#3cc46a"/>
-  <text x="168" y="102" font-size="28" ${family(800)} fill="#e6dedc">Parcela</text>
-  ${text(titleLines, 80, titleTop, titleStep, titleSize, 800, '#e6dedc')}
-  ${text(descriptionLines, 80, descriptionTop, 40, 28, 500, '#ada9a8')}
-  <text x="80" y="550" font-size="26" ${family(800)} fill="#bb7125">parcela.run</text>
+  <text x="168" y="102" font-size="28" ${family(800)} fill="#edf5fa">Parcela</text>
+  ${text(titleLines, 80, titleTop, titleStep, titleSize, 800, '#edf5fa')}
+  ${text(descriptionLines, 80, descriptionTop, 40, 28, 500, '#b5c4cb')}
+  <text x="80" y="550" font-size="26" ${family(800)} fill="#64e7c1">parcela.run</text>
 </svg>`;
   return new Resvg(svg, { font, fitTo: { mode: 'width', value: width } }).render().asPng();
 }

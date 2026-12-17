@@ -90,6 +90,7 @@ Start with the [documentation index](https://parcela.run/docs).
 - [Get started](https://parcela.run/docs/getting-started) with your app, or [build the tutorial app](https://parcela.run/docs/tutorial).
 - [Configure a project](https://parcela.run/docs/frameworks#services-and-setup) and [run parallel worktrees](https://parcela.run/docs/worktrees).
 - Look up [CLI commands](https://parcela.run/docs/cli) and [configuration fields](https://parcela.run/docs/configuration).
+- On a [shared computer](docs/app/views/pages/shared-machines.html.md), other users can reach the local dashboard and control environments.
 - Read [environment boundaries](https://parcela.run/docs/worktrees#names-and-isolation) and the [FAQ](https://parcela.run/docs/faq).
 - [Contribute](CONTRIBUTING.md), inspect the [architecture](https://parcela.run/docs/architecture), or read the [changelog](CHANGELOG.md).
 

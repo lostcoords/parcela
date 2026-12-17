@@ -1,7 +1,6 @@
 #!/bin/sh
-# Rebuilds the dashboard page and its CSS, which are committed and compiled into the binary.
+# Rebuilds the dashboard pages and CSS, which are committed and compiled into the binary.
 set -eu
 cd "$(dirname "$0")/../docs"
 RAILS_ENV=test bin/rails runner ../scripts/dashboard/render.rb
-bin/rails tailwindcss:engines
-bundle exec tailwindcss -i ../scripts/dashboard/ui.input.css -o ../src/proxy/dashboard/ui.css --minify
+bundle exec tailwindcss -i ../scripts/dashboard/ui.input.css -o "${DASHBOARD_OUT:-../src/proxy/dashboard}/ui.css" --minify

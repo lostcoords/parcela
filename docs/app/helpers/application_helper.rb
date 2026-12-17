@@ -1,5 +1,4 @@
 module ApplicationHelper
-  RELEASE = "v0.8.0".freeze
   REPOSITORY = "https://github.com/lostcoords/parcela".freeze
 
   # The page's <head> metadata: description, canonical URL and the social card.

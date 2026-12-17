@@ -21,6 +21,7 @@ module Docs
     Group.new("Guides", [
       Page.new("frameworks", "Configure your app", "Put the commands your app already uses in parcela.yaml. Configure data once so every checkout can start with parcela up."),
       Page.new("worktrees", "Worktrees and agents", "Start with a configured project. Give each agent its own checkout, then run the same parcela.yaml in each one."),
+      Page.new("shared-machines", "Shared machines", "Run two local proxies under separate user accounts. Choose HTTPS ports and check who can read logs and start your apps."),
       Page.new("troubleshooting", "Troubleshooting", "What to check when an environment does not start, a URL does not load or the browser does not trust the certificate, starting with parcela doctor and parcela status --current.")
     ]),
     Group.new("Reference", [
@@ -36,7 +37,7 @@ module Docs
     ])
   ].freeze
 
-  HOME = Page.new("index", "Isolated dev environments for your AI agents", "Run your app in every worktree, with separate processes, free ports, and named HTTPS URLs. Local development for parallel coding agents on macOS and Linux.")
+  HOME = Page.new("index", "Local HTTPS for every worktree", "Run your app in every worktree, with separate processes, free ports, and named HTTPS URLs. Local development for parallel coding agents on macOS and Linux.")
 
   # Every page: the landing page, the sidebar, and pages linked from the docs but not listed.
   PAGES = [
@@ -51,7 +52,7 @@ module Docs
     def find(slug) = PAGES.find { it.slug == slug }
     def docs = PAGES.reject { it == HOME }
 
-    # Route helpers add the trailing slash in Kiln's directory mode: /docs/cli/.
+    # Match the slashless canonical URLs served by the static host.
     def route(slug)
       routes = Rails.application.routes.url_helpers
       case slug

@@ -1,14 +1,10 @@
-<div class="hero" data-controller="home-field">
-  <div class="hero-field" data-home-field-target="field" aria-hidden="true"><canvas data-home-field-target="mesh"></canvas></div>
+<div class="hero">
   <div class="hero-intro">
-    <a class="release-pill" data-umami-event="github" data-umami-event-place="release-pill" href="<%= ApplicationHelper::REPOSITORY %>/releases/tag/<%= ApplicationHelper::RELEASE %>">
-      <%= lucide("tag") %>
-      Parcela <%= ApplicationHelper::RELEASE %> is out <%= lucide("arrow-up-right") %>
+    <a class="release-link" data-umami-event="github" data-umami-event-place="release-pill" href="<%= ApplicationHelper::REPOSITORY %>/releases/latest">
+      <%= lucide("tag") %> Latest release <%= lucide("arrow-up-right") %>
     </a>
-    <h1 class="hero-heading">
-      <span class="line">Isolated <span class="marked">dev environments<svg class="pen-underline" viewBox="0 0 500 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path pathLength="1" d="M4 8 C126 5 326 8 495 6 C380 10 231 12 141 15 C212 16 291 18 350 21"/></svg></span></span>
-      <span class="line">for your <span class="sr-only">coding agents</span><span class="rotator" aria-hidden="true" data-controller="home-rotator"><% home_agents.each_with_index do |agent, index| %><span class="agent<%= " on" if index.zero? %>" data-home-rotator-target="item" style="<%= "color: #{agent[:color]}" if agent[:color] %>"><%= brand_mark(agent[:path]) %><span class="name<%= " blend" if agent[:gradient] %>" style="<%= "background-image: #{agent[:gradient]}" if agent[:gradient] %>"><%= agent[:name] %></span></span><% end %></span></span>
-    </h1>
+    <h1>Local HTTPS for <span>every worktree</span></h1>
+    <p class="hero-summary">Run your app in several Git worktrees or jj workspaces at once. Parcela picks free ports and gives each checkout its own URL, so you and your coding agents can test changes side by side.</p>
     <nav class="hero-actions" aria-label="Get Parcela">
       <%= home_button "Get started", "/docs/getting-started", start: true, data: { umami_event: "get-started", umami_event_place: "hero" } %>
       <%= lc_button_link_to ApplicationHelper::REPOSITORY, variant: :ghost, size: :lg, class: "hero-github", data: { umami_event: "github", umami_event_place: "hero" } do %><%= brand_mark(HomeHelper::GITHUB) %>GitHub<% end %>
@@ -21,10 +17,27 @@
       </a>
     </p>
   </div>
-  <section class="demo" aria-label="Parcela video demo">
-    <div class="video-placeholder">
-      <%= lucide("film") %>
-      <p>Video demo coming soon</p>
-    </div>
-  </section>
+  <fieldset class="route-demo">
+    <legend class="sr-only">Choose an example checkout</legend>
+    <div class="route-caption"><%= lucide("layout-dashboard") %> shop <span>3 checkouts</span></div>
+    <% [ "main", "signup", "cart" ].each_with_index do |name, index| %>
+      <% host = index.zero? ? "shop" : "#{name}-shop" %>
+      <label>
+        <input class="sr-only" type="radio" name="checkout" <%= "checked" if index.zero? %>>
+        <span><%= name %></span>
+      </label>
+      <div class="route-output">
+        <code><b>~/shop/<%= name %></b> $ parcela up --detach</code>
+        <code>$ parcela url</code>
+        <code class="route-address"><%= lucide("lock") %>https://<%= host %>.localhost:1443</code>
+      </div>
+    <% end %>
+    <p>Select a checkout to see its HTTPS address.</p>
+  </fieldset>
 </div>
+<section class="demo" aria-label="Parcela video demo">
+  <div class="video-placeholder">
+    <%= lucide("film") %>
+    <p>Video demo coming soon</p>
+  </div>
+</section>

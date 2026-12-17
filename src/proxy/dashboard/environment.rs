@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Parcela</title></head><body style=\"margin:0;background:color-mix(in oklab,#12354e 24%,oklch(21% 0 0))\"><script src=\"/_parcela/widget.js\" data-page></script></body></html>";
+const PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Parcela</title></head><body style=\"margin:0;background:color-mix(in oklab,#122635 24%,oklch(21% 0 0))\"><script src=\"/_parcela/widget.js\" data-page></script></body></html>";
 
 /// Where a row in another worktree's menu lands: the script carries the menu over and moves on.
 const GO: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Parcela</title></head><body><script src=\"/_parcela/widget.js\" data-go></script></body></html>";

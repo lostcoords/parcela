@@ -23,7 +23,9 @@ bundle install
 npm ci
 ```
 
-Run `parcela up --detach` from the repository root and open the URL it prints. Its prestart hook builds the CSS and a second service rebuilds it on change. Pages re-render when their Markdown changes.
+Run `parcela up --detach --no-share` from the repository root and open the URL it prints. Its prestart hook builds the CSS and a second service rebuilds it on change. Pages re-render when their Markdown changes.
+
+Keep the development server on a trusted machine. For previews on other devices, serve only the static build in `target/docs`.
 
 In development, [Tensaku](https://tensaku.lostcoords.com) runs on the pages. Alt-click text to edit it in its Markdown or ERB source, or press Alt+Shift+T to leave a note. Notes are files in `docs/tmp/tensaku/notes/`, and `.claude/skills/tensaku` tells a coding agent how to work through them.
 
@@ -39,7 +41,7 @@ Without Parcela, run `bin/rails tailwindcss:build` and then `bin/rails server -p
 
 A ```` ```diagram ```` fence keeps its columns and gets no copy button. Tool names in prose, such as Rails or Claude Code, gain their mark from `config/brands.json`; code, headings and link text stay as written.
 
-The root route `/` is the landing page. `/docs/` is the documentation index. Other pages use `/docs/<slug>/`.
+The root route `/` is the landing page. `/docs` is the documentation index. Other pages use `/docs/<slug>`.
 
 ## Check the site
 
@@ -71,6 +73,8 @@ The Python tests execute the Claude install block in a sandbox. The live suite r
 | `app/assets/stylesheets/site.css` | Font faces, tool names, diagrams and documentation prose. |
 | `app/assets/stylesheets/highlight.css` | Rouge's GitHub dark theme for code. |
 | `app/views/shared/` | Header, search, sidebar, page outline, pager and footer. |
+
+The site loads `lostcoords/ui/helpers/core` for copy buttons and lazy controllers. The full Rails entry point also imports Turbo, which this static site does not use. Check the search dialog in a browser after a UI upgrade.
 
 The site is dark only: `<html data-theme="dark">`, with no theme switch, and a `darkreader-lock` meta tag so Dark Reader leaves it alone. Code blocks use `lc_code_block` for the copy button. Search uses `lc_search` with MiniSearch over `/search.json`: one entry per page and one per h2 or h3 section. The header, favicon, social cards and Apple touch icon (`public/apple-touch-icon.png`, the mascot on `#171717` at 180 px) use Fence Buddy from `assets/brand/logo.png`.
 

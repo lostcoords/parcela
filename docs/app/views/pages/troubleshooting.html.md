@@ -15,10 +15,10 @@ Your system does not trust Parcela's local certificate authority yet. Run `parce
 ## The proxy port is busy
 
 ```text
-parcela: port 1443 is already in use by Python (pid 57668); choose another port with `parcela proxy start --port <n>`
+parcela: port 1443 is already in use by Python (pid 57668); choose another with `parcela config set proxy.port N`
 ```
 
-Another program listens on the port. Parcela never stops it. Stop it yourself, or pick another port with `parcela proxy start --port 4443`. Parcela saves the port for later starts.
+Parcela leaves the listener alone. If someone else uses this computer, follow [Shared machines](/docs/shared-machines). Otherwise, choose a free port with `parcela config set proxy.port 4443` and run `parcela doctor` again.
 
 ## `up` times out
 

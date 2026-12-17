@@ -7,6 +7,7 @@ Kiln.configure do |config|
 end
 
 Kiln.pages do
+  skip :lostcoords_ui_emoji_catalog, reason: "The static site has no emoji picker."
   params :download, -> { Downloads::FILES.keys.map { { name: it } } }
   params :page, -> { Docs.docs.reject { it.slug == "docs" }.map { { slug: it.slug } } }
 end

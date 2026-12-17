@@ -1,7 +1,7 @@
 <div class="mx-auto flex h-dvh max-w-6xl flex-col gap-4 px-4 py-6">
   <header class="flex flex-wrap items-center gap-3">
     <%= lc_icon_button_link_to "All environments", "/", icon: "arrow-left", size: :sm, shape: :square %>
-    <%= lc_heading "Logs", level: 1, trim: true, id: "title", class: "min-w-0 [overflow-wrap:anywhere]" %>
+    <%= lc_heading "Logs", level: 1, id: "title", class: "min-w-0 [overflow-wrap:anywhere]" %>
     <span id="state"></span>
   </header>
   <div class="flex flex-wrap items-center gap-2">
@@ -13,6 +13,6 @@
 </div>
 
 <template id="process"><%= lc_button "process", variant: :ghost, size: :sm, class: "aria-pressed:bg-accent aria-pressed:text-foreground" %></template>
-<% %w[neutral success warning destructive].each do |tone| %>
+<% %w[default success warning destructive].each do |tone| %>
   <template id="badge-<%= tone %>"><%= lc_badge "state", tone: tone.to_sym %></template>
 <% end %>

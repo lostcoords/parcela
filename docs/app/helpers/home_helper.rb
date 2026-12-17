@@ -3,10 +3,7 @@ module HomeHelper
   INSTALL = "curl -fsSL https://parcela.run/install.sh | sh".freeze
   INSTALL_PARTS = [ [ "#B392F0", "curl" ], [ "#79B8FF", " -fsSL" ], [ "#9ECBFF", " https://parcela.run/install.sh" ], [ "#F97583", " |" ], [ "#B392F0", " sh" ] ].freeze
 
-  # Brand marks come from Simple Icons (CC0) through config/brands.json. The hero shows agents
-  # in their own colors; nil keeps the text color.
   AGENT_COLORS = { "Claude Code" => "#d97757", "Codex" => "#10a37f", "Copilot" => "#8957e5", "Gemini CLI" => "#4796e3" }.freeze
-  AGENT_GRADIENTS = { "Gemini CLI" => "linear-gradient(90deg, #4796e3, #9177c7, #ca6673)" }.freeze
   AGENT_NAMES = [ "Claude Code", "Codex", "Cursor", "Copilot", "Gemini CLI", "OpenCode" ].freeze
   FRAMEWORK_NAMES = %w[Rails Django Next.js Vite Phoenix Laravel].freeze
 
@@ -34,7 +31,7 @@ module HomeHelper
   FEATURES = [
     { icon: "lock", title: "Named HTTPS", text: "Caddy serves each environment at a `.localhost` name with a local certificate, on a port that needs no sudo.", href: "/docs/faq" },
     { icon: "plug", title: "Free ports", text: "Each HTTP service gets its own `$PORT`. Databases and other tools can ask for named ports. Running environments never share a port.", href: "/docs/configuration#ports" },
-    { icon: "activity", title: "Readiness checks", text: "`parcela up` waits until every healthcheck returns 2xx before it routes the URLs.", href: "/docs/configuration#http-services" },
+    { icon: "activity", title: "Readiness checks", text: "`parcela up` waits until the HTTP healthchecks pass before it routes the URLs.", href: "/docs/configuration#http-services" },
     { icon: "scroll-text", title: "Logs per process", text: "`parcela logs -f` follows every service, worker, and hook, with the process name on each line.", href: "/docs/cli#logs" },
     { icon: "database-backup", title: "Data snapshots", text: "Snapshot the data of a stopped environment, then restore it into a new worktree to reproduce a test case.", href: "/docs/worktrees#reproduce-a-test-dataset" },
     { icon: "layout-dashboard", title: "Dashboard", text: "`parcela ui` prints the address of a page that lists every environment, with start, stop, restart, and logs.", href: "/docs/cli#ui" },
@@ -58,11 +55,6 @@ module HomeHelper
   end
 
   def brand(name) = Brands.find(name)
-
-  # The agents in the hero, in their own colors.
-  def home_agents
-    AGENT_NAMES.map { |name| { name:, path: brand(name)[:path], color: AGENT_COLORS[name], gradient: AGENT_GRADIENTS[name] } }
-  end
 
   def lucide(name, **attributes)
     tag.svg(LUCIDE.fetch(name).html_safe, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": attributes.delete(:stroke_width) || 2,
@@ -107,7 +99,7 @@ module HomeHelper
     tag.div(class: [ "install-command", attributes.delete(:class) ].compact.join(" "), **attributes) do
       safe_join([
         tag.code(safe_join(INSTALL_PARTS.map { |color, text| tag.span(text, style: "color: #{color}") }), class: "install-text"),
-        lc_copy_button(value: INSTALL, icon_only: true, variant: :ghost, size: :sm, label: "Copy install command", class: "install-copy")
+        lc_copy_button(value: INSTALL, icon_only: true, variant: :ghost, size: :sm, aria: { label: "Copy install command" }, class: "install-copy")
       ])
     end
   end

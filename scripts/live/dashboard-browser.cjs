@@ -95,7 +95,7 @@ const path = require('node:path');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     // On a phone each row's name and URL take the full width, with its controls on a line below.
     const layout = await page.evaluate(() => [...document.querySelectorAll('[data-slot=list-row]')].map(row => {
-      const text = row.querySelector('[data-slot=list-text]').getBoundingClientRect();
+      const text = row.querySelector('[data-slot=list-item-text]').getBoundingClientRect();
       const controls = row.querySelector('[data-slot=controls]').getBoundingClientRect();
       return { textWidth: text.width, rowWidth: row.getBoundingClientRect().width, gap: controls.top - text.bottom };
     }));

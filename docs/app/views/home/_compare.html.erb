@@ -2,7 +2,7 @@
   { key: "without", title: "Without Parcela", text: "The first `bin/dev` takes port 3000. The others fail until it stops.", command: "bin/dev",
     results: HomeHelper::WORKTREES.each_index.map { |i| i.zero? ? [true, "Listening on localhost:3000"] : [false, "Port 3000 is already in use"] } },
   { key: "with", title: "With Parcela", text: "`parcela up` picks free ports for each worktree and gives it an HTTPS name.", command: "parcela up",
-    results: HomeHelper::WORKTREES.map { |name, _| [true, "https://#{name}-myapp.localhost"] } }
+    results: HomeHelper::WORKTREES.map { |name, _| [true, "https://#{name}-myapp.localhost:1443"] } }
 ] %>
 <section class="home-section compare" aria-labelledby="worktrees" data-controller="home-entrance">
   <div class="section-head center">

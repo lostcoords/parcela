@@ -9,7 +9,7 @@
   ["Guides", Docs::GROUPS[1].pages.first.path, section == "Guides"],
   ["Reference", Docs::GROUPS[2].pages.first.path, section == "Reference"]
 ] %>
-<%= render layout: "shared/header", locals: { brand:, home_label: "Parcela home", links:, width: "max-w-360", navigation_class: "md:flex" } do %>
+<%= render layout: "shared/header", locals: { brand:, home_label: "Parcela home", links:, width: "max-w-360", navigation_class: "lg:flex" } do %>
   <%= render "shared/search" %>
   <%= lc_button_link_to ApplicationHelper::REPOSITORY, variant: :ghost, size: :sm, aria: { label: "Parcela on GitHub" }, data: { umami_event: "github", umami_event_place: "header" } do %><%= render "shared/github_icon" %><% end %>
 <% end %>

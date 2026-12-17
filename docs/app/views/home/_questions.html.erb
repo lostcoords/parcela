@@ -5,7 +5,7 @@
   </div>
   <div class="question-list">
     <% HomeHelper::QUESTIONS.each do |question, answer| %>
-      <%= lc_collapsible card: false, indicator: :none, class: "question" do |item| %>
+      <%= lc_collapsible variant: :plain, indicator: :none, class: "question" do |item| %>
         <% item.summary(class: "question-summary") do %><%= question %><%= lucide("plus") %><% end %>
         <p><%= answer %></p>
       <% end %>

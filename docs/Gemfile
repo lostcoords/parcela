@@ -10,12 +10,12 @@ gem "stimulus-rails"
 gem "tailwindcss-rails", "~> 4.4"
 gem "puma"
 
-gem "lostcoords-ui", "~> 0.10.0"
+gem "lostcoords-ui", "~> 0.27.2"
 
-gem "kiln", "~> 0.2.0"
+gem "kiln", "~> 0.5.0"
 gem "commonmarker", "~> 2.9"
 gem "rouge"
 
 group :development do
-  gem "tensaku", "~> 0.1.0"
+  gem "tensaku", "~> 0.3.5"
 end

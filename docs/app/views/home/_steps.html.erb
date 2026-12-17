@@ -21,7 +21,8 @@
       </div>
       <div class="visual editor">
         <span class="file">parcela.yaml</span>
-        <pre class="code"><span class="k">project</span>: myapp
+        <pre class="code"><span class="k">version</span>: 1
+<span class="k">project</span>: myapp
 <span class="k">services</span>:
   <span class="k">web</span>:
     <span class="k">command</span>: bin/rails server -p <span class="v">$PORT</span>
@@ -44,7 +45,7 @@
       <div class="visual terminal-surface">
         <span class="file">~/myapp</span>
         <pre class="code wrap"><span class="p">$</span> parcela up --detach
-<span class="ok">✓</span> myapp is running at <span class="v">https://myapp.localhost</span>
+<span class="ok">✓</span> myapp is running at <span class="v">https://myapp.localhost:1443</span>
 
 <span class="o">  parcela logs    show service output
   parcela status  check health
@@ -59,15 +60,15 @@
           <h3>Open its URL</h3>
           <p>
             The project name becomes the URL. Other worktrees get their own, like
-            <code class="inline-code">receipts-myapp.localhost</code>. With
+            <code class="inline-code">receipts-myapp.localhost:1443</code>. With
             <code class="inline-code">--lan</code>, your phone opens it at
-            <code class="inline-code">myapp.local</code>.
+            <code class="inline-code">myapp.local:1443</code>.
           </p>
         </div>
       </div>
       <div class="pair">
-        <%= device_frame image: "app-desktop.jpg", url: "https://myapp.localhost", alt: "The app's homepage at its local HTTPS address, on a laptop", class: "pair-laptop" %>
-        <%= device_frame image: "app-phone.jpg", url: "https://myapp.local", kind: :phone, alt: "The same page on a phone", class: "pair-phone" %>
+        <%= device_frame image: "app-desktop.jpg", url: "https://myapp.localhost:1443", alt: "The app's homepage at its local HTTPS address, on a laptop", class: "pair-laptop" %>
+        <%= device_frame image: "app-phone.jpg", url: "https://myapp.local:1443", kind: :phone, alt: "The same page on a phone", class: "pair-phone" %>
       </div>
     </li>
   </ol>

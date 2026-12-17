@@ -1,6 +1,6 @@
 # Worktrees and agents
 
-Start with a configured project. Give each agent its own checkout, then run the same `parcela.yaml` in each one.
+To run coding agents in parallel, give each one a checkout. Run the same `parcela.yaml` in each one.
 
 ## Names and isolation
 

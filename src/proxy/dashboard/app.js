@@ -2,7 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const STALE_MS = 15000;
-  const TONES = { ready: 'success', stopped: 'neutral', 'not started': 'neutral', failed: 'destructive', unhealthy: 'destructive' };
+  const TONES = { ready: 'success', stopped: 'default', 'not started': 'default', failed: 'destructive', unhealthy: 'destructive' };
   const NOTES = {
     interrupted: 'Parcela lost track of this run. Start takes it back.',
     unknown: 'Parcela can’t reach this run. Start takes it back.',
@@ -23,17 +23,10 @@
   };
   const named = (node, label, action) => {
     node.setAttribute('aria-label', label);
+    node.title = label;
     node.dataset.control = action;
     return node;
   };
-  // An icon button comes inside its tooltip; this finds the control in it.
-  const control = (id, label, action) => {
-    const tooltip = clone(id);
-    named(tooltip.querySelector('a, button'), label, action);
-    return tooltip;
-  };
-  const inner = node => node.matches('a, button') ? node : node.querySelector('a, button');
-
   const acting = environment => environment.action?.state === 'running';
   const resting = environment => environment.state === 'stopped' || environment.state === 'not started';
   // The reason, without the path to a log the Logs button already opens.
@@ -68,8 +61,8 @@
     const several = environment.services.length > 1;
     return environment.services.map(service => {
       const label = several ? `Open ${service.name}` : 'Open';
-      const node = several ? named(clone('open-service'), label, `open:${service.name}`) : control('open', label, `open:${service.name}`);
-      inner(node).href = service.url;
+      const node = named(clone(several ? 'open-service' : 'open'), label, `open:${service.name}`);
+      node.href = service.url;
       if (several) node.querySelector('[data-slot=service]').textContent = service.name;
       return node;
     });
@@ -83,14 +76,14 @@
     const nodes = openers(environment);
     if (!environment.id || !environment.manageable) return nodes;
     const button = (name, label) => {
-      const node = control(name, label, name);
-      inner(node).disabled = acting(environment);
-      inner(node).addEventListener('click', () => act(environment, name));
+      const node = named(clone(name), label, name);
+      node.disabled = acting(environment);
+      node.addEventListener('click', () => act(environment, name));
       return node;
     };
     if (logsAt(environment)) {
-      const logs = control('logs', 'Logs', 'logs');
-      inner(logs).href = logsAt(environment);
+      const logs = named(clone('logs'), 'Logs', 'logs');
+      logs.href = logsAt(environment);
       nodes.push(logs);
     }
     if (resting(environment)) nodes.push(button('start', 'Start'));
@@ -109,12 +102,12 @@
     const href = logsAt(environment);
     const node = clone(href ? 'row-linked' : 'row');
     node.dataset.environment = environment.id || `${environment.project}/${environment.name}`;
-    const title = node.querySelector('[data-slot=list-link]') || node.querySelector('[data-slot=list-title]');
+    const title = node.querySelector('[data-slot=list-item-link]') || node.querySelector('[data-slot=list-item-title]');
     title.textContent = environment.name;
     if (href) title.href = href;
     const processes = environment.processes.length;
     const subtitle = [environment.url?.replace(/^https:\/\//, ''), processes ? `${processes} process${processes === 1 ? '' : 'es'}` : null, environment.state === 'not started' ? 'run parcela up there to register it' : null].filter(Boolean).join(' · ');
-    const line = node.querySelector('[data-slot=list-subtitle]');
+    const line = node.querySelector('[data-slot=list-item-subtitle]');
     if (subtitle) line.textContent = subtitle;
     else line.remove();
     const message = failure(environment);
@@ -122,7 +115,7 @@
     if (message || note) {
       const text = clone(message ? 'problem' : 'note');
       text.textContent = message || note;
-      node.querySelector('[data-slot=list-text]').append(text);
+      node.querySelector('[data-slot=list-item-text]').append(text);
     }
     node.querySelector('[data-slot=controls]').append(status(environment), ...controls(environment));
     return node;
@@ -148,7 +141,7 @@
     const signature = JSON.stringify([term, rows, refused]);
     if (signature === drawn) return;
     drawn = signature;
-    const focused = document.activeElement?.closest?.('[data-slot=list-row]')?.dataset.environment;
+    const focused = document.activeElement?.closest?.('[data-environment]')?.dataset.environment;
     const control = document.activeElement?.dataset?.control;
     const active = rows.filter(environment => !quiet(environment));
     const stopped = rows.filter(quiet);
@@ -165,12 +158,12 @@
     $('stopped-list').replaceChildren(...projects(stopped));
     $('stopped').open = Boolean(term) || !active.length || showStopped;
     if (focused && control) {
-      for (const node of document.querySelectorAll('[data-slot=list-row]')) {
+      for (const node of document.querySelectorAll('[data-environment]')) {
         if (node.dataset.environment === focused) node.querySelector(`[data-control="${CSS.escape(control)}"]`)?.focus();
       }
     }
     const ready = environments.filter(environment => environment.state === 'ready').length;
-    $('summary').replaceChildren(...(checked ? [badge(`${ready} ready`, ready ? 'success' : 'neutral')] : []));
+    $('summary').replaceChildren(...(checked ? [badge(`${ready} ready`, ready ? 'success' : 'default')] : []));
   };
 
   // Devices that asked to open LAN shares: approving one lets it in, from here or `parcela devices`.
@@ -195,9 +188,9 @@
     const rows = [...devices].sort((a, b) => order[a.standing] - order[b.standing] || b.requested_at_unix_ms - a.requested_at_unix_ms).map(device => {
       const node = clone('row');
       node.dataset.device = device.id;
-      node.querySelector('[data-slot=list-title]').textContent = device.user_agent || 'Unknown device';
-      node.querySelector('[data-slot=list-subtitle]').textContent = [device.host, device.address, device.id].filter(Boolean).join(' · ');
-      const [label, tone] = STANDING[device.standing] || [device.standing, 'neutral'];
+      node.querySelector('[data-slot=list-item-title]').textContent = device.user_agent || 'Unknown device';
+      node.querySelector('[data-slot=list-item-subtitle]').textContent = [device.host, device.address, device.id].filter(Boolean).join(' · ');
+      const [label, tone] = STANDING[device.standing] || [device.standing, 'default'];
       const buttons = (device.standing === 'pending' ? ['approve'] : ['revoke']).map(decision => {
         const button = clone(decision);
         button.addEventListener('click', () => decide(device, decision));

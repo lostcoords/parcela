@@ -1,14 +1,13 @@
 <% devices = [
-  { key: "local", title: "Your machine", url: "https://myapp.localhost", image: "app-desktop.jpg", text: "`parcela up` runs the environment here." },
-  { key: "phone", title: "Your phone", url: "https://myapp.local", image: "app-phone.jpg", flag: "parcela up --lan", text: "A `.local` name on the same network." },
+  { key: "local", title: "Your machine", url: "https://myapp.localhost:1443", image: "app-desktop.jpg", text: "`parcela up` runs the environment here." },
+  { key: "phone", title: "Your phone", url: "https://myapp.local:1443", image: "app-phone.jpg", flag: "parcela up --lan", text: "A `.local` name on the same network." },
   { key: "tailnet", title: "Another computer", url: "https://mb.tail1234.ts.net", image: "app-desktop.jpg", flag: "parcela up --tailscale", text: "Served with `tailscale serve` to your tailnet." }
 ] %>
 <section class="home-section share" aria-labelledby="sharing" data-controller="home-entrance">
   <div class="section-head center">
     <%= section_heading("sharing") { "Share with other devices" } %>
     <p class="section-lead">
-      Each run stays on this machine unless you pass <code>--lan</code> or <code>--tailscale</code>,
-      or set the matching environment variable.
+      Sharing is off by default. Choose a sharing option when you start the app, or set a default on your machine. Use <code>--no-share</code> to keep a run local.
     </p>
     <div class="section-actions"><%= home_button "Share an environment", "/docs/worktrees#share-with-another-device" %></div>
   </div>

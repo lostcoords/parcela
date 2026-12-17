@@ -7,6 +7,7 @@ Run each checkout at its own HTTPS URL. Start with the task you need.
 | [Get started](/docs/getting-started) | Install Parcela and run your existing app. |
 | [Configure your app](/docs/frameworks) | Declare services, separate data, and connect your framework. |
 | [Worktrees and agents](/docs/worktrees) | Run parallel checkouts and share one with another device. |
+| [Shared machines](/docs/shared-machines) | Give two accounts separate ports and check who can use the dashboard. |
 | [Troubleshooting](/docs/troubleshooting) | Diagnose startup, routing, and certificate problems. |
 
 ## Reference

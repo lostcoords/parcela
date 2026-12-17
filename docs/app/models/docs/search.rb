@@ -19,7 +19,7 @@ module Docs
 
     # The page's article as the build writes it, without code, icons and scripts.
     def self.article(page)
-      Nokogiri::HTML5(Kiln.render(page.path)).at_css("article").tap { it.css(SKIPPED).each(&:remove) }
+      Nokogiri::HTML5(Kiln.render(page.path)).at_css("article .lc-prose").tap { it.css(SKIPPED).each(&:remove) }
     end
 
     def self.page_document(page, body)

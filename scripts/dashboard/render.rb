@@ -21,3 +21,8 @@ output = ENV.fetch("DASHBOARD_OUT", "#{root}/src/proxy/dashboard")
     </html>
   HTML
 end
+
+# Keep the binary small. Build the kit's component subset separately from the docs site.
+require "lostcoords/ui/stylesheets"
+helpers = Dir.glob("#{__dir__}/*.html.erb").flat_map { |path| File.read(path).scan(/\blc_\w+/) }
+Lostcoords::Ui::Stylesheets.write("#{root}/target/dashboard", helpers.uniq)

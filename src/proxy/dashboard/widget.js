@@ -48,7 +48,7 @@
   const CORNER_PULL = 24;
 
   const STYLE = `
-    :host{all:initial;color-scheme:dark;--surface:color-mix(in oklab,#12354e 24%,oklch(21% 0 0));--raised:color-mix(in oklab,#12354e 28%,oklch(25% 0 0));--hover:color-mix(in oklab,#12354e 30%,oklch(29% 0 0));--selected:color-mix(in oklab,#12354e 32%,oklch(33% 0 0));--well:color-mix(in oklab,#12354e 20%,oklch(17% 0 0));--line:#ffffff1a;--text:color-mix(in oklab,#bb7125 10%,oklch(92% 0 0));--muted:#9a9ca3;--ready:#58b878;--busy:#dda35a;--failed:#ef7f68;font:13px/1.4 system-ui,-apple-system,sans-serif;color:var(--text)}
+    :host{all:initial;color-scheme:dark;--surface:color-mix(in oklab,#122635 24%,oklch(21% 0 0));--raised:color-mix(in oklab,#122635 28%,oklch(25% 0 0));--hover:color-mix(in oklab,#122635 30%,oklch(29% 0 0));--selected:color-mix(in oklab,#122635 32%,oklch(33% 0 0));--well:#0c1219;--line:#ffffff1a;--text:#edf5fa;--muted:#9a9ca3;--ready:#64e7c1;--busy:#dda35a;--failed:#ef7f68;font:13px/1.4 system-ui,-apple-system,sans-serif;color:var(--text)}
     *{box-sizing:border-box}
     button,select{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
     button:focus-visible,a:focus-visible,select:focus-visible,section:focus-visible{outline:2px solid var(--text);outline-offset:2px}

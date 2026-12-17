@@ -3,7 +3,7 @@
     <%= lc_inline(as: :header, class: "flex-wrap items-center justify-between gap-4") do %>
       <%= lc_inline(class: "items-center gap-3") do %>
         <img src="/_parcela/badge.png" alt="" width="30" height="27">
-        <%= lc_heading "Environments", level: 1, trim: true %>
+        <%= lc_heading "Environments", level: 1 %>
         <span id="summary"></span>
       <% end %>
       <div class="w-full sm:w-72"><%= lc_input type: :search, id: "filter", placeholder: "Filter", autocomplete: "off", "aria-label": "Filter environments" %></div>
@@ -12,7 +12,7 @@
     <div id="environments" class="grid gap-section"></div>
     <details id="stopped" class="group" hidden>
       <summary class="flex cursor-pointer list-none items-center gap-2 rounded text-small font-semibold text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-        <span class="transition-transform group-open:rotate-90"><%= lc_icon "chevron-right", options: { class: "size-4" } %></span>
+        <span class="transition-transform group-open:rotate-90"><%= lc_icon "chevron-right", class: "size-4" %></span>
         <span id="stopped-count"></span>
       </summary>
       <div id="stopped-list" class="mt-6 grid gap-section"></div>
@@ -21,25 +21,25 @@
   <% end %>
 <% end %>
 
-<template id="project"><%= lc_list_section("Project") { lc_list_group(tag: :ul) } %></template>
+<template id="project"><%= lc_list_section("Project") { lc_list_group } %></template>
 <% [ [ "row", nil ], [ "row-linked", "#" ] ].each do |id, href| %>
-  <template id="<%= id %>">
-    <%= lc_list_row "Name", subtitle: "URL", href: href, tag: :li, class: "max-sm:flex-wrap max-sm:*:data-[slot=list-text]:basis-full" do %>
-      <div class="flex shrink-0 flex-wrap items-center justify-end gap-1 max-sm:justify-start" data-slot="controls"></div>
+  <template id="<%= id %>"><li>
+    <%= lc_list_row "Name", subtitle: "URL", href: href, class: "max-sm:flex-wrap max-sm:*:data-[slot=list-item-text]:basis-full" do %>
+      <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 max-sm:justify-start" data-slot="controls"></div>
     <% end %>
-  </template>
+  </li></template>
 <% end %>
 <template id="problem"><span class="text-small text-destructive [overflow-wrap:anywhere]"></span></template>
 <template id="note"><span class="text-small text-warning"></span></template>
 <template id="empty"><%= lc_text "", tone: :muted %></template>
-<% %w[neutral success warning destructive].each do |tone| %>
+<% %w[default success warning destructive].each do |tone| %>
   <template id="badge-<%= tone %>"><%= lc_badge "state", tone: tone.to_sym %></template>
 <% end %>
-<template id="open"><%= lc_icon_button_link_to "Open", "#", icon: "arrow-top-right-on-square", size: :sm, shape: :square, target: "_blank", rel: "noopener", tooltip: true %></template>
+<template id="open"><%= lc_icon_button_link_to "Open", "#", icon: "arrow-top-right-on-square", size: :sm, shape: :square, target: "_blank", rel: "noopener" %></template>
 <template id="open-service"><%= lc_button_link_to("#", variant: :outline, size: :sm, target: "_blank", rel: "noopener", class: "text-small") { tag.span("service", data: { slot: "service" }) } %></template>
-<template id="logs"><%= lc_icon_button_link_to "Logs", "#", icon: "command-line", size: :sm, shape: :square, tooltip: true %></template>
-<template id="start"><%= lc_icon_button "Start", icon: "play", size: :sm, shape: :square, class: "text-(--parcela-brand)", tooltip: true %></template>
-<template id="restart"><%= lc_icon_button "Restart", icon: "arrow-path", size: :sm, shape: :square, tooltip: true %></template>
-<template id="stop"><%= lc_icon_button "Stop", icon: "stop", size: :sm, shape: :square, tooltip: true %></template>
+<template id="logs"><%= lc_icon_button_link_to "Logs", "#", icon: "command-line", size: :sm, shape: :square %></template>
+<template id="start"><%= lc_icon_button "Start", icon: "play", size: :sm, shape: :square, class: "text-(--parcela-brand)" %></template>
+<template id="restart"><%= lc_icon_button "Restart", icon: "arrow-path", size: :sm, shape: :square %></template>
+<template id="stop"><%= lc_icon_button "Stop", icon: "stop", size: :sm, shape: :square %></template>
 <template id="approve"><%= lc_button "Approve", size: :sm %></template>
 <template id="revoke"><%= lc_button "Revoke", variant: :outline, tone: :destructive, size: :sm %></template>
