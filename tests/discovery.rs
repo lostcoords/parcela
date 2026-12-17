@@ -218,14 +218,16 @@ fn ls_names_an_unregistered_git_worktree_after_its_directory() {
     );
     let head = git(&source, &["rev-parse", "HEAD"]);
     let state = root.join("state");
-    let rows = unregistered(&ls(&sibling, &state));
+    let listing = ls(&sibling, &state);
+    assert_eq!(listing["unregistered"][0]["current"], true);
+    let rows = unregistered(&listing);
     assert_eq!(
         rows.iter()
             .map(|row| (row.0.as_str(), row.2.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("primary", "https://app.localhost:47443"),
-            ("detached", "https://detached-app.localhost:47443")
+            ("detached", "https://detached-app.localhost:47443"),
+            ("primary", "https://app.localhost:47443")
         ]
     );
     assert_eq!(head, git(&source, &["rev-parse", "HEAD"]));
