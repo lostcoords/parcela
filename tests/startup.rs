@@ -491,3 +491,53 @@ fn discovery_finds_a_nested_app_in_its_sibling_without_following_symlinks() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("checkout retained at"));
     assert_eq!(registered(&state).len(), 1);
 }
+
+#[test]
+fn automatic_preview_labels_avoid_colliding_services_even_when_two_register_together() {
+    let t = TempDir::new().unwrap();
+    let main = t.path().join("main");
+    source(&main);
+    jj(&main, &["git", "init"]);
+    let state = t.path().join("state");
+    // The api of the first candidate would collide with the default host
+    // of a different, explicitly named checkout.
+    let blocker = t.path().join("blocker");
+    source(&blocker);
+    register(&blocker, &state, &["--name", "api-review-test"]);
+    let preview = |name: &str| {
+        let path = t.path().join(name);
+        jj(
+            &main,
+            &[
+                "workspace",
+                "add",
+                "--name",
+                name,
+                "-r",
+                "@",
+                path.to_str().unwrap(),
+            ],
+        );
+        fs::write(path.join("parcela.yaml"), "version: 1\nproject: demo\nservices:\n  web: {command: echo web, http: {healthcheck: /}}\n  api: {command: echo api, http: {subdomain: api, healthcheck: /}}\n").unwrap();
+        path
+    };
+    let a = preview("review-test");
+    let b = preview("Review_Test");
+    let context = cli(&a, &state, &["context"]);
+    let plan: serde_json::Value = serde_json::from_slice(&context.stdout).unwrap();
+    assert_eq!(plan["workspace"]["label"], "review-test-2");
+    assert_eq!(registered(&state).len(), 1);
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| register(&a, &state, &[]));
+        let second = register(&b, &state, &[]);
+        (first.join().unwrap(), second)
+    });
+    let mut labels = [
+        first["label"].as_str().unwrap(),
+        second["label"].as_str().unwrap(),
+    ];
+    labels.sort();
+    assert_eq!(labels, ["review-test-2", "review-test-3"]);
+    assert_eq!(register(&a, &state, &[])["id"], first["id"]);
+    assert_eq!(register(&b, &state, &[])["id"], second["id"]);
+}

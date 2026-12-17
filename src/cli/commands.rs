@@ -123,12 +123,7 @@ pub(super) fn startup_registry(
     manifest: &Manifest,
     request: &startup::Request,
 ) -> Result<(Registry, Workspace)> {
-    let existing = Registry::open(state, false)?;
-    let identity = request.resolve(existing.as_ref(), manifest, source)?;
-    drop(existing);
-    let mut registry = writable(state)?;
-    let workspace = registry.adopt(manifest, source, identity.role, &identity.label)?;
-    Ok((registry, workspace))
+    request.register(state, manifest, source)
 }
 /// `parcela` alone: status inside a started checkout, otherwise the next command to run.
 pub fn bare(global: Global) -> Result<i32> {

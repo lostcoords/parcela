@@ -30,11 +30,41 @@ impl Request {
         Ok(self.resolve_with_workspace(registry, manifest, source)?.0)
     }
 
+    /// Registration chooses the suffix under the registry's writer lock.
+    pub fn register(
+        &self,
+        state: &Path,
+        manifest: &Manifest,
+        source: &Path,
+    ) -> Result<(Registry, Workspace)> {
+        let reader = Registry::open(state, false)?;
+        let (identity, existing) = self.choose(reader.as_ref(), manifest, source, false)?;
+        drop(reader);
+        let mut registry = Registry::open(state, true)?.context("registry unavailable")?;
+        let workspace =
+            if existing.is_none() && self.name.is_none() && identity.role == Role::Preview {
+                registry.adopt_inferred_preview(manifest, source, &identity.label)?
+            } else {
+                registry.adopt(manifest, source, identity.role, &identity.label)?
+            };
+        Ok((registry, workspace))
+    }
+
     pub(crate) fn resolve_with_workspace(
         &self,
         registry: Option<&Registry>,
         manifest: &Manifest,
         source: &Path,
+    ) -> Result<(Identity, Option<Workspace>)> {
+        self.choose(registry, manifest, source, true)
+    }
+
+    fn choose(
+        &self,
+        registry: Option<&Registry>,
+        manifest: &Manifest,
+        source: &Path,
+        plan: bool,
     ) -> Result<(Identity, Option<Workspace>)> {
         ensure!(
             !(self.primary && self.name.is_some()),
@@ -78,19 +108,33 @@ impl Request {
         } else {
             let identity = infer(&source).context("cannot infer checkout identity; choose --name NAME for a preview or --primary explicitly")?;
             match identity.role {
-                Role::Preview => Identity {
-                    label: crate::project::config::fit_label(
-                        &identity.label,
-                        manifest.label_budget(),
-                    ),
-                    ..identity
-                },
+                Role::Preview => {
+                    let label =
+                        crate::project::config::fit_label(&identity.label, label_budget(manifest));
+                    let label = match registry {
+                        Some(registry) if plan => registry.preview_label(manifest, &label)?,
+                        _ => label,
+                    };
+                    Identity { label, ..identity }
+                }
                 Role::Primary => identity,
             }
         };
         manifest.hostname(identity.role == Role::Primary, &identity.label)?;
         Ok((identity, None))
     }
+}
+
+/// Leave room for the account's domain prefix when a preview may be shared.
+/// A prefix that leaves no usable space is rejected by the sharing preflight.
+pub(crate) fn label_budget(manifest: &Manifest) -> usize {
+    let budget = manifest.label_budget();
+    crate::state::host::Host::current()
+        .ok()
+        .and_then(|host| host.sharing.domain_prefix)
+        .and_then(|prefix| budget.checked_sub(prefix.len() + 2))
+        .filter(|remaining| *remaining >= 4)
+        .unwrap_or(budget)
 }
 
 fn main_identity() -> Identity {

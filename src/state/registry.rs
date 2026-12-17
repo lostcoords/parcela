@@ -244,6 +244,31 @@ impl Registry {
         role: Role,
         label: &str,
     ) -> Result<Workspace> {
+        self.adopt_as(manifest, source, role, label, false)
+    }
+
+    /// Only automatically inferred preview names may be disambiguated.
+    pub(crate) fn adopt_inferred_preview(
+        &mut self,
+        manifest: &Manifest,
+        source: &Path,
+        label: &str,
+    ) -> Result<Workspace> {
+        self.adopt_as(manifest, source, Role::Preview, label, true)
+    }
+
+    pub(crate) fn preview_label(&self, manifest: &Manifest, label: &str) -> Result<String> {
+        preview_label(&self.connection, manifest, label)
+    }
+
+    fn adopt_as(
+        &mut self,
+        manifest: &Manifest,
+        source: &Path,
+        role: Role,
+        label: &str,
+        inferred: bool,
+    ) -> Result<Workspace> {
         manifest.validate()?;
         let hostname = manifest.hostname(role == Role::Primary, label)?;
         let source = source.canonicalize()?;
@@ -291,8 +316,9 @@ impl Registry {
             ensure!(
                 workspace.project_id == manifest.project.id
                     && workspace.role == role
-                    && workspace.label == label
-                    && workspace.hostname == hostname,
+                    && (inferred || workspace.label == label)
+                    && workspace.hostname
+                        == manifest.hostname(role == Role::Primary, &workspace.label)?,
                 "this checkout is already registered as {} {:?}; omit the naming flags to reuse it",
                 workspace.role.as_str(),
                 workspace.label
@@ -307,19 +333,28 @@ impl Registry {
             } else {
                 "plain"
             };
+            // Reserve inside the same IMMEDIATE transaction as the availability
+            // check. Another concurrent registration may have taken the plan.
+            let (label, hostname) = if inferred {
+                let label = preview_label(&transaction, manifest, label)?;
+                let hostname = manifest.hostname(false, &label)?;
+                (label, hostname)
+            } else {
+                (label.to_owned(), hostname)
+            };
             let workspace = Workspace {
                 id: Uuid::new_v4().to_string(),
                 project_id: manifest.project.id.clone(),
                 source: source.clone(),
                 role,
-                label: label.to_owned(),
+                label,
                 hostname,
                 generation: 1,
                 vcs: vcs.to_owned(),
             };
             explain_conflict(&transaction, &workspace)?;
             transaction.execute("INSERT INTO workspaces (id, project_id, source, role, label, hostname, generation, vcs) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![workspace.id, workspace.project_id, source_text, role.as_str(), label, workspace.hostname, workspace.generation, vcs])
+                params![workspace.id, workspace.project_id, source_text, role.as_str(), workspace.label, workspace.hostname, workspace.generation, vcs])
                 .context("this checkout conflicts with another registered environment; choose another preview name with --name <name>")?;
             workspace
         };
@@ -819,6 +854,40 @@ fn check_limit(
         );
     }
     Ok(())
+}
+
+/// Plan and registration use the same labels, including hostnames claimed
+/// by non-default services. No port or checkout is ever reassigned.
+fn preview_label(db: &Connection, manifest: &Manifest, base: &str) -> Result<String> {
+    let budget = crate::project::startup::label_budget(manifest);
+    let mut labels = db.prepare("SELECT 1 FROM workspaces WHERE project_id=?1 AND label=?2")?;
+    let mut hosts = db.prepare("SELECT 1 FROM workspaces WHERE hostname=?1 UNION ALL SELECT 1 FROM workspace_hosts WHERE hostname=?1")?;
+    'candidate: for ordinal in 1..=10_000 {
+        let label = if ordinal == 1 {
+            base.to_owned()
+        } else {
+            let suffix = format!("-{ordinal}");
+            if budget <= suffix.len() {
+                break;
+            }
+            let stem = &base[..base.len().min(budget - suffix.len())];
+            format!("{}{suffix}", stem.trim_end_matches('-'))
+        };
+        if labels.exists(params![manifest.project.id, label])? {
+            continue;
+        }
+        let hostname = manifest.hostname(false, &label)?;
+        if hosts.exists([&hostname])? {
+            continue;
+        }
+        for host in manifest.service_hosts(&hostname)?.values() {
+            if hosts.exists([host])? {
+                continue 'candidate;
+            }
+        }
+        return Ok(label);
+    }
+    bail!("no available preview name for {base}; choose an unused --name")
 }
 
 /// The checkout that already holds a hostname, other than `environment` itself.

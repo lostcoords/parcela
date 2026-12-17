@@ -421,7 +421,14 @@ impl Listed {
             } else {
                 Vec::new()
             },
-            manageable: key.is_some() && request.manages(rows, row),
+            manageable: key.is_some()
+                && request.manages(rows, row)
+                && (self::key(row).is_some()
+                    || rows
+                        .iter()
+                        .filter(|other| handle(other) == key.as_deref())
+                        .count()
+                        == 1),
             url: row["url"].as_str().map(str::to_owned),
             services: row["urls"]
                 .as_object()
@@ -587,8 +594,11 @@ fn act(
         return Response::text(404, "No such action");
     };
     let Some((key, row)) = crate::proxy::opens::decode(wanted).ok().and_then(|wanted| {
-        let row = rows.iter().find(|row| handle(row) == Some(&wanted))?;
-        Some((wanted, row))
+        let mut candidates = rows.iter().filter(|row| handle(row) == Some(&wanted));
+        let row = candidates.next()?;
+        // Unregistered siblings can have the same proposed hostname. Never
+        // start whichever checkout happened to appear first in the inventory.
+        candidates.next().is_none().then_some((wanted, row))
     }) else {
         return Response::text(404, "No such environment");
     };
