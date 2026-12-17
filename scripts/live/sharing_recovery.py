@@ -215,6 +215,23 @@ def check(live, source, mode, revoked, daemon):
         wait_for(replaced, [live.proxy])
         wait_for(lambda: mappings() == expected and resolve('shop.local'), [live.proxy])
         print('PASS adopted publishers restarted after SIGKILL, app PID unchanged')
+        daemon.node = 'new-owner'
+        pid = pids(ready())['parcela-tailscale-web']
+        assert pid > 1 and os.getpgid(pid) == pid
+        os.killpg(pid, signal.SIGKILL)
+
+        def denied_retry():
+            current = ready()
+            if current and any(p['name'] == 'parcela-tailscale-web' and p['state'] == 'exited'
+                               for p in current['processes']):
+                return current
+
+        current = wait_for(denied_retry, [live.proxy])
+        assert not current['live']['tailscale_published']
+        assert not any(TAIL in url for url in current['live']['endpoints']['web']['shared'])
+        assert not mappings() and pids(current)['web'] == before['web']
+        daemon.node = 'node-fixture'
+        print('PASS changed node prevents retry and withdraws the URL without stopping the app')
     live.cli(source, 'devices', 'revoke', device['id'])
     assert visit(paired)[0] == 403
     if mode == 'interrupted':

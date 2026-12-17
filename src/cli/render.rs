@@ -20,7 +20,8 @@ pub fn unavailable_domains(row: &Value) -> String {
 fn unavailable_shares(row: &Value) -> String {
     let mut notice = unavailable_domains(row);
     if row["live"]["tailscale_published"] == false {
-        notice.push_str("  Tailscale routes unavailable. Check the proxy log\n");
+        notice
+            .push_str("  Tailscale routes unavailable. Check publisher status and the proxy log\n");
     }
     notice
 }

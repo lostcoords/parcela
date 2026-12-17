@@ -387,6 +387,21 @@ impl Supervisor {
             .collect()
     }
 
+    /// The route alone is insufficient while a foreground publisher is
+    /// backing off, or after a daemon identity change prevented respawn.
+    pub(super) fn serve_running(&self, count: usize) -> bool {
+        self.nodes
+            .iter()
+            .zip(&self.slots)
+            .filter(|(node, slot)| {
+                matches!(node.program, Program::Serve { .. })
+                    && matches!(slot.state, State::Running(_))
+                    && slot.terminated.is_none()
+            })
+            .count()
+            == count
+    }
+
     /// Advances the graph once: reaps exits, restarts publishers, checks readiness, starts what
     /// is unblocked and skips what never can start. Calls `started` right after each spawn, so the
     /// owner records a process before the next one starts. Returns whether the record changed.

@@ -464,7 +464,7 @@ impl Owner<'_> {
         let mut live = live_status(
             self.registry,
             &self.record.session,
-            &self.supervisor.roots(),
+            &self.supervisor,
             &self.record.manifest,
             &self.record.share,
             &self.health,
@@ -579,7 +579,7 @@ fn stop_accepted(session: &Session) -> serde_json::Value {
 fn live_status(
     registry: &Registry,
     session: &Session,
-    roots: &[u32],
+    supervisor: &Supervisor,
     manifest: &Manifest,
     share: &Share,
     health: &Health,
@@ -599,12 +599,16 @@ fn live_status(
         .is_some_and(|router| router::route_published(registry, router, &current));
     let all = session.endpoints(manifest.default_service.as_deref());
     let requested_tailscale = share.tailscale.is_some();
-    let (share, unavailable_domains) = share.published(
+    let (mut share, unavailable_domains) = share.published(
         registry.state_path(),
         router_owned && route_published,
         session,
         &all,
     );
+    let roots = supervisor.roots();
+    if requested_tailscale && !supervisor.serve_running(all.len()) {
+        share.tailscale = None;
+    }
     let lan_published = share.lan.map(|ip| {
         router_owned
             && route_published
@@ -620,7 +624,7 @@ fn live_status(
     let mut listeners = Vec::new();
     let snapshot = Listeners::inspect(all.iter().map(|endpoint| endpoint.backend_port))?;
     for endpoint in all {
-        let pids = snapshot.owned(endpoint.backend_port, roots)?;
+        let pids = snapshot.owned(endpoint.backend_port, &roots)?;
         let port = endpoint.backend_port;
         let (http_ready, failed_http_status) = if pids.is_empty() {
             (false, None)
