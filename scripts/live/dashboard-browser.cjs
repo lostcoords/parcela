@@ -14,7 +14,12 @@ async function checkReviewPreview(page) {
   const inspect = '?inspect=9&head=' + pr.head_sha;
   const capture = '?capture=' + ticket;
   const cancel = '?cancel=' + ticket;
+  const session = '6065241d-bf19-4cab-9eb7-c5e78863d660';
+  const interact = '?interact=' + ticket;
+  const input = '?input=' + session + '&seq=';
+  const stop = '?stop=' + session;
   const posts = [];
+  const inputs = [];
   let previews = false;
   let authorized = true;
   let denied = false;
@@ -30,7 +35,12 @@ async function checkReviewPreview(page) {
       if (!search) return route.fulfill({ json: { repository, pulls: [
         pr, { ...pr, number: 10, source: 'fork' }, { ...pr, number: 11, draft: true },
       ] } });
-      if (search === cancel) return route.fulfill({ json: {} });
+      if (search === cancel || search === stop) return route.fulfill({ json: {} });
+      if (search === interact || search.startsWith(input)) {
+        pending = true;
+        if (search !== interact) inputs.push(request.headers()['x-parcela-input']);
+        return route.fulfill({ status: 202, json: { job: search === interact ? session : 'update' } });
+      }
       if (search === capture || search === inspect) {
         pending = true;
         return route.fulfill({ status: 202, json: { job: search === capture ? 'render' : 'check' } });
@@ -43,6 +53,8 @@ async function checkReviewPreview(page) {
     } else if (search === '?job=check') {
       if (denied) return route.fulfill({ status: 409, json: { error: 'Stale <script> approval' } });
       return route.fulfill({ json: receipt });
+    } else if (search === '?job=' + session || search === '?job=update') {
+      return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.alloc(size, inputs.length) });
     } else if (search === '?job=render') {
       return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.alloc(size, 255) });
     }
@@ -66,6 +78,9 @@ async function checkReviewPreview(page) {
   assert.deepEqual(posts, ['', '']);
   await inspectButton.click();
   await captureButton.waitFor();
+  const startButton = button('Start interactive VM');
+  assert.equal(await startButton.count(), 0);
+  receipt.interactive = true;
   await list.getByText('Commit ' + pr.head_sha, { exact: true }).waitFor();
   await list.getByText('Base main · ' + pr.base_sha, { exact: true }).waitFor();
   await list.getByText('Reviewer ID 51 · Author ID 15').waitFor();
@@ -96,9 +111,73 @@ async function checkReviewPreview(page) {
   assert.deepEqual(await canvas.evaluate(node => [node.width, node.height,
     ...node.getContext('2d').getImageData(959, 599, 1, 1).data]), [960, 600, 255, 255, 255, 255]);
   assert.deepEqual(posts.slice(7), [inspect, capture, inspect, capture]);
-  assert.ok(authorized);
   await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'parcela:session' })));
   assert.equal(await canvas.count(), 0);
+
+  // Exercise CSS-scaled input and narrow-screen focus changes.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await refresh.click();
+  await inspectButton.waitFor();
+  const launchAt = posts.length;
+  await inspectButton.click();
+  await startButton.waitFor();
+  await list.getByText('Interactive VMs stop after 5 minutes or 60 seconds idle.', { exact: false }).waitFor();
+  assert.equal(posts.at(-1), inspect);
+  await startButton.click();
+  await canvas.waitFor();
+  assert.deepEqual(posts.slice(launchAt), [inspect, interact]);
+  await page.keyboard.press('a');
+  assert.equal(inputs.length, 0);
+  await canvas.scrollIntoViewIfNeeded();
+  const box = await canvas.boundingBox();
+  assert.ok(Math.abs(box.width / box.height - 960 / 600) < 0.01);
+  const x = Math.floor(box.x + box.width / 2);
+  const y = Math.floor(box.y + box.height / 2);
+  await page.mouse.click(x, y);
+  await page.keyboard.type('aB');
+  await page.waitForFunction(() => document.querySelector('#pulls canvas')
+    ?.getContext('2d').getImageData(0, 0, 1, 1).data[3] === 3);
+  assert.deepEqual(inputs, [
+    [1, Math.floor((x - box.x) * 960 / box.width), Math.floor((y - box.y) * 600 / box.height)].join(','),
+    '4,97,0', '4,66,0',
+  ]);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('b');
+  const closed = page.waitForResponse(r => new URL(r.url()).search === stop);
+  await button('Stop VM').click();
+  await closed;
+  assert.equal(await canvas.count(), 0);
+  assert.deepEqual(posts.slice(launchAt), [inspect, interact, input + 1, input + 2, input + 3, stop]);
+
+  await inspectButton.click();
+  await startButton.click();
+  await canvas.waitFor();
+  const stopped = page.waitForResponse(r => new URL(r.url()).search === stop);
+  await page.clock.fastForward(61000);
+  await stopped;
+  await page.getByText('VM session expired.', { exact: false }).waitFor();
+  assert.equal(await canvas.count(), 0);
+
+  await inspectButton.click();
+  await startButton.click();
+  await canvas.waitFor();
+  size = 1;
+  const malformed = page.waitForResponse(r => new URL(r.url()).search === stop);
+  await button('Refresh frame').click();
+  await malformed;
+  assert.equal(inputs.at(-1), '0,0,0');
+  assert.deepEqual(posts.slice(-2), [input + 1, stop]);
+  assert.equal(await canvas.count(), 0);
+  size = 960 * 600 * 4;
+
+  await inspectButton.click();
+  await startButton.click();
+  await canvas.waitFor();
+  const leaving = page.waitForResponse(r => new URL(r.url()).search === stop);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await leaving;
+  assert.equal(await canvas.count(), 0);
+  assert.ok(authorized);
 }
 
 (async () => {
@@ -468,6 +547,6 @@ async function checkReviewPreview(page) {
     await checkReviewPreview(creation);
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'interactive_vm_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

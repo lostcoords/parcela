@@ -316,13 +316,24 @@
     clearPulls(inbox ? 'Refresh to see up to 20 recently updated open pull requests.' : '');
   };
   const currentInbox = active => active === inbox && active.session === localStorage.getItem('parcela:session');
-  const postPull = (query, signal) => request('/_parcela/pulls' + query, {
-    method: 'POST', headers: { 'X-Parcela-Action': '1' }, cache: 'no-store', signal,
-  });
+  const postPull = (query, signal, { input, keepalive = false } = {}) => {
+    const headers = { 'X-Parcela-Action': '1' };
+    if (input) headers['X-Parcela-Input'] = input;
+    return request('/_parcela/pulls' + query, { method: 'POST', headers, cache: 'no-store', signal, keepalive });
+  };
   // A job is submitted exactly once. A pending poll must never repeat a POST.
-  const pullJob = async (query, current, timeout) => {
+  const pullJob = async (query, current, timeout, { input, accepted } = {}) => {
     const signal = AbortSignal.timeout(timeout);
-    let response = await postPull(query, signal);
+    let response = await postPull(query, signal, { input });
+    // Remember the first job even if the user closed the panel during startup.
+    // Later frame jobs have their own IDs and never identify the session.
+    if (accepted && response.status === 202) {
+      const { job } = await response.json();
+      if (typeof job !== 'string' || !job) throw new Error('Missing job ID.');
+      accepted(job);
+      if (!current()) return;
+      response = await request('/_parcela/pulls?job=' + encodeURIComponent(job), { signal, cache: 'no-store' });
+    } else if (accepted && response.ok) throw new Error('Missing session ID.');
     while (current()) {
       if (response.status === 401) return showInbox(null);
       if (response.status === 200) return response;
@@ -345,9 +356,18 @@
     button.addEventListener('click', action);
     return button;
   };
+  const releasePreview = ({ active, session, ticket }) => {
+    // Never reuse a new login to stop a previous session. Server expiry
+    // covers tab crashes and lost connections, including a lost launch ack.
+    if (active.session !== localStorage.getItem('parcela:session')) return;
+    if (!session && !ticket) return;
+    const query = session ? '?stop=' + encodeURIComponent(session) : '?cancel=' + encodeURIComponent(ticket);
+    postPull(query, AbortSignal.timeout(5000), { keepalive: true }).catch(() => {});
+  };
   const closePreview = message => {
     if (!preview) return;
-    const { active, panel, ticket, timer } = preview;
+    const { panel, timer } = preview;
+    releasePreview(preview);
     preview = null;
     clearTimeout(timer);
     const canvas = panel.querySelector('canvas');
@@ -356,10 +376,98 @@
     pullButton.disabled = false;
     for (const button of pullList.querySelectorAll('button')) button.disabled = false;
     if (message) pullNote.textContent = message;
-    // The server also expires unconsumed tickets. Never reuse a new login to cancel.
-    if (ticket && currentInbox(active)) {
-      postPull('?cancel=' + encodeURIComponent(ticket), AbortSignal.timeout(5000)).catch(() => {});
-    }
+  };
+  const drawFrame = async (canvas, response, current) => {
+    if (!current()) return;
+    if (response.headers.get('Content-Type') !== 'application/octet-stream') throw new Error('Unexpected preview format.');
+    const bytes = await response.arrayBuffer();
+    if (!current()) return;
+    if (bytes.byteLength !== 960 * 600 * 4) throw new Error('Unexpected preview size.');
+    canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), 960, 600), 0, 0);
+  };
+  const interactiveControls = (review, canvas, current, fail) => {
+    let sequence = 1;
+    let busy = false;
+    const keys = [];
+    const controls = document.createElement('div');
+    controls.className = 'lc-inline flex-wrap gap-2';
+    const status = previewLine('');
+    const ready = () => {
+      status.textContent = document.activeElement === canvas
+        ? 'Keyboard active · Escape releases focus.'
+        : 'Focus the preview to click, scroll or type. Never enter secrets.';
+    };
+    const expired = () => Date.now() >= Math.min(review.deadline, review.idle);
+    const expire = () => { if (current()) closePreview('VM session expired. Inspect again.'); };
+    const resetIdle = () => {
+      review.idle = Date.now() + 60000;
+      clearTimeout(review.timer);
+      review.timer = setTimeout(expire, Math.min(60000, review.deadline - Date.now()));
+    };
+    // A frame acknowledges one action. Never retry a lost input or apply
+    // a second pointer action to pixels the user has not seen yet.
+    const send = async (op, x = 0, y = 0) => {
+      if (!current() || busy) return;
+      if (expired()) return expire();
+      busy = true;
+      status.textContent = 'Updating preview…';
+      for (const button of controls.children) button.disabled = true;
+      try {
+        const query = '?input=' + encodeURIComponent(review.session) + '&seq=' + sequence;
+        const response = await pullJob(query, current, 60000, { input: [op, x, y].join(',') });
+        if (!current()) return;
+        if (expired()) return expire();
+        await drawFrame(canvas, response, current);
+        if (!current()) return;
+        if (expired()) return expire();
+        sequence++;
+        resetIdle();
+        busy = false;
+        for (const button of controls.children) button.disabled = false;
+        ready();
+        if (keys.length) send(...keys.shift());
+      } catch (error) { fail(error); }
+    };
+    canvas.tabIndex = 0;
+    canvas.classList.add('cursor-pointer');
+    const point = (op, event) => {
+      const box = canvas.getBoundingClientRect();
+      const x = Math.floor((event.clientX - box.left) * canvas.width / box.width);
+      const y = Math.floor((event.clientY - box.top) * canvas.height / box.height);
+      if (x >= 0 && x < canvas.width && y >= 0 && y < canvas.height) send(op, x, y);
+    };
+    canvas.addEventListener('click', event => point(1, event));
+    canvas.addEventListener('wheel', event => {
+      if (document.activeElement !== canvas || !event.deltaY || event.ctrlKey) return;
+      event.preventDefault();
+      point(event.deltaY > 0 ? 2 : 3, event);
+    }, { passive: false });
+    canvas.addEventListener('focus', () => { if (!busy) ready(); });
+    canvas.addEventListener('blur', () => {
+      keys.length = 0;
+      if (!busy) ready();
+    });
+    canvas.addEventListener('keydown', event => {
+      if (document.activeElement !== canvas || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+      if (event.key === 'Escape') return canvas.blur();
+      if (event.key === 'Tab' && event.shiftKey) return;
+      const code = { Enter: 5, Backspace: 6, Tab: 7 }[event.key];
+      const key = code ? [code] : /^[ -~]$/.test(event.key) && [4, event.key.charCodeAt(0)];
+      if (!key) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (!busy) send(...key);
+      else if (keys.length < 12) keys.push(key);
+      else status.textContent = 'Input queue full. Wait for the preview before typing more.';
+    });
+    controls.append(
+      previewButton('approve', 'Refresh frame', () => send(0)),
+      previewButton('approve', 'Reload page', () => send(8)),
+      previewButton('approve', 'Scroll up', () => send(3, 480, 300)),
+      previewButton('approve', 'Scroll down', () => send(2, 480, 300)));
+    resetIdle();
+    ready();
+    return { controls, status };
   };
   const inspectPreview = async (row, pr) => {
     if (preview || !inbox?.previews || !currentInbox(inbox)) return;
@@ -379,33 +487,50 @@
       if (current()) closePreview(error.message || 'Preview unavailable. Inspect again.');
     };
     const expire = () => closePreview('Confirmation expired. Inspect again.');
-    const capture = async () => {
+    const launch = async interactive => {
       if (!current() || !review.ticket) return;
       if (Date.now() >= review.deadline) return expire();
       clearTimeout(review.timer);
       const ticket = review.ticket;
       review.ticket = null;
+      const heading = document.createElement('div');
+      heading.className = 'lc-inline flex-wrap items-center justify-between gap-2';
+      const stop = previewButton('revoke', interactive ? 'Stop VM' : 'Dismiss preview', () => closePreview());
+      const label = interactive ? 'Untrusted interactive VM' : 'Untrusted screenshot';
+      heading.append(badge(label, 'warning'), stop);
       panel.textContent = 'Capturing an offline preview in the VM…';
+      if (interactive) {
+        review.deadline = Date.now() + 300000;
+        review.timer = setTimeout(() => { if (current()) closePreview('VM session expired. Inspect again.'); }, 300000);
+        panel.replaceChildren(heading, 'Starting the offline VM…');
+      }
       try {
-        const response = await pullJob('?capture=' + encodeURIComponent(ticket), current, 240000);
+        const accepted = session => {
+          review.session = session;
+          if (!current()) releasePreview(review);
+        };
+        const query = (interactive ? '?interact=' : '?capture=') + encodeURIComponent(ticket);
+        const response = await pullJob(query, current, 240000, interactive ? { accepted } : {});
         if (!current()) return;
-        if (response.headers.get('Content-Type') !== 'application/octet-stream') throw new Error('Unexpected preview format.');
-        const bytes = await response.arrayBuffer();
-        if (!current()) return;
-        if (bytes.byteLength !== 960 * 600 * 4) throw new Error('Unexpected preview size.');
+        if (interactive && Date.now() >= review.deadline) return closePreview('VM session expired. Inspect again.');
         const canvas = document.createElement('canvas');
         canvas.width = 960;
         canvas.height = 600;
-        canvas.setAttribute('aria-label', 'Untrusted screenshot of pull request #' + pr.number);
-        canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), 960, 600), 0, 0);
+        canvas.className = 'max-w-full';
+        canvas.setAttribute('aria-label', label + ' of pull request #' + pr.number);
+        await drawFrame(canvas, response, current);
+        if (!current()) return;
         const frame = document.createElement('div');
         frame.className = 'overflow-auto';
         frame.append(canvas);
-        const heading = document.createElement('div');
-        heading.className = 'lc-inline flex-wrap items-center justify-between gap-2';
-        heading.append(badge('Untrusted screenshot', 'warning'),
-          previewButton('revoke', 'Dismiss preview', () => closePreview()));
-        panel.replaceChildren(heading, 'Commit ' + pr.head_sha, frame);
+        panel.replaceChildren(heading, 'Commit ' + pr.head_sha);
+        if (interactive) {
+          // Focus changes the hint before a click. Keep it below the
+          // canvas so wrapping text cannot shift the target on phones.
+          const { controls, status } = interactiveControls(review, canvas, current, fail);
+          panel.append(previewLine('Offline · 5 minutes maximum · Stops after 60 seconds idle. Never enter secrets.'),
+            controls, frame, status);
+        } else panel.append(frame);
       } catch (error) { fail(error); }
     };
     try {
@@ -432,14 +557,18 @@
       }
       const actions = document.createElement('div');
       actions.className = 'lc-inline flex-wrap gap-2';
-      actions.append(previewButton('approve', 'Capture in VM', capture),
-        previewButton('revoke', 'Cancel', () => closePreview('Preview cancelled.')));
+      actions.append(previewButton('approve', 'Capture in VM', () => launch(false)));
+      const limits = previewLine('Run untrusted code offline with 2 vCPUs and 4 GiB of memory. Capture takes up to 65 seconds. Confirm within 60 seconds.');
+      if (data.interactive === true) {
+        limits.append(' Interactive VMs stop after 5 minutes or 60 seconds idle. Never enter secrets.');
+        actions.append(previewButton('approve', 'Start interactive VM', () => launch(true)));
+      }
+      actions.append(previewButton('revoke', 'Cancel', () => closePreview('Preview cancelled.')));
       panel.replaceChildren(
         previewLine(data.repository + ' #' + pr.number + ' · ' + data.files + ' files'),
         previewLine('Commit ' + data.head_sha), previewLine('Base ' + data.base + ' · ' + data.base_sha),
         previewLine('Reviewer ID ' + data.reviewer + ' · Author ID ' + data.author),
-        details, previewLine('Run untrusted code offline for up to 65 seconds with 2 vCPUs and 4 GiB of memory. Confirm within 60 seconds.'),
-        actions);
+        details, limits, actions);
       review.deadline = Date.now() + 60000;
       review.timer = setTimeout(expire, 60000);
     } catch (error) { fail(error); }
