@@ -3,6 +3,104 @@ const fs = require('node:fs');
 const https = require('node:https');
 const path = require('node:path');
 
+// Exercise the approval UI without any real review credentials or VM execution.
+async function checkReviewPreview(page) {
+  const repository = 'example/app';
+  const pr = { number: 9, title: 'Preview me', author: 'sample', source: 'same', draft: false,
+    base: 'main', head_sha: 'b'.repeat(40), base_sha: 'a'.repeat(40) };
+  const ticket = '5c15bff5-42be-4461-af16-c7657cd8573a';
+  const receipt = { ...pr, repository, ticket, reviewer: 51, author: 15, files: 42,
+    source_sha256: 'c'.repeat(64), image_sha256: 'd'.repeat(64), kernel_sha256: 'e'.repeat(64) };
+  const inspect = '?inspect=9&head=' + pr.head_sha;
+  const capture = '?capture=' + ticket;
+  const cancel = '?cancel=' + ticket;
+  const posts = [];
+  let previews = false;
+  let authorized = true;
+  let denied = false;
+  let size = 1;
+  let pending = false;
+  await page.route('**/_parcela/pulls*', route => {
+    const request = route.request();
+    const { search } = new URL(request.url());
+    authorized &&= /^Bearer (?!null$).+/.test(request.headers().authorization);
+    if (request.method() === 'POST') {
+      posts.push(search);
+      authorized &&= request.headers()['x-parcela-action'] === '1';
+      if (!search) return route.fulfill({ json: { repository, pulls: [
+        pr, { ...pr, number: 10, source: 'fork' }, { ...pr, number: 11, draft: true },
+      ] } });
+      if (search === cancel) return route.fulfill({ json: {} });
+      if (search === capture || search === inspect) {
+        pending = true;
+        return route.fulfill({ status: 202, json: { job: search === capture ? 'render' : 'check' } });
+      }
+    } else if (!search) {
+      return route.fulfill({ json: { repository, revision: 'stub', previews } });
+    } else if (pending) {
+      pending = false;
+      return route.fulfill({ status: 202, json: { job: search.slice(5) } });
+    } else if (search === '?job=check') {
+      if (denied) return route.fulfill({ status: 409, json: { error: 'Stale <script> approval' } });
+      return route.fulfill({ json: receipt });
+    } else if (search === '?job=render') {
+      return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.alloc(size, 255) });
+    }
+    return route.fulfill({ status: 400, json: { error: 'Unexpected request' } });
+  });
+  const list = page.locator('#pulls-list');
+  const button = name => list.getByRole('button', { name, exact: true });
+  const inspectButton = button('Inspect preview');
+  const captureButton = button('Capture in VM');
+  const refresh = page.locator('#pulls-refresh');
+  await page.clock.install();
+  await page.reload();
+  await refresh.click();
+  await list.getByText('#9 Preview me').waitFor();
+  assert.equal(await inspectButton.count(), 0);
+  previews = true;
+  await list.waitFor({ state: 'hidden' });
+  await refresh.click();
+  await inspectButton.waitFor();
+  assert.equal(await inspectButton.count(), 1);
+  assert.deepEqual(posts, ['', '']);
+  await inspectButton.click();
+  await captureButton.waitFor();
+  await list.getByText('Commit ' + pr.head_sha, { exact: true }).waitFor();
+  await list.getByText('Base main · ' + pr.base_sha, { exact: true }).waitFor();
+  await list.getByText('Reviewer ID 51 · Author ID 15').waitFor();
+  await list.getByText('Verify SHA-256 hashes').click();
+  for (const key of ['source', 'image', 'kernel']) await list.getByText(receipt[key + '_sha256']).waitFor();
+  assert.deepEqual(posts, ['', '', inspect]);
+  await button('Cancel').click();
+  await inspectButton.click();
+  await captureButton.waitFor();
+  await page.clock.fastForward(61000);
+  await page.getByText('Confirmation expired.', { exact: false }).waitFor();
+  assert.equal(await captureButton.count(), 0);
+  denied = true;
+  await inspectButton.click();
+  await page.getByText('Stale <script> approval').waitFor();
+  assert.equal(await page.locator('#pulls script').count(), 0);
+  assert.deepEqual(posts, ['', '', inspect, cancel, inspect, cancel, inspect]);
+  denied = false;
+  await inspectButton.click();
+  await captureButton.click();
+  await page.getByText('Unexpected preview size.').waitFor();
+  assert.equal(await list.locator('canvas').count(), 0);
+  size = 960 * 600 * 4;
+  await inspectButton.click();
+  await captureButton.click();
+  await list.getByText('Untrusted screenshot', { exact: true }).waitFor();
+  const canvas = list.locator('canvas');
+  assert.deepEqual(await canvas.evaluate(node => [node.width, node.height,
+    ...node.getContext('2d').getImageData(959, 599, 1, 1).data]), [960, 600, 255, 255, 255, 255]);
+  assert.deepEqual(posts.slice(7), [inspect, capture, inspect, capture]);
+  assert.ok(authorized);
+  await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'parcela:session' })));
+  assert.equal(await canvas.count(), 0);
+}
+
 (async () => {
   const [modulePath, origin, caPath] = process.argv.slice(2);
   const { chromium } = require(modulePath);
@@ -367,8 +465,9 @@ const path = require('node:path');
     assert.equal(await pulls.locator('a').getAttribute('href'), 'https://github.com/example/app/pull/42');
     await pulls.getByText('Fork', { exact: true }).waitFor();
     await pulls.getByText('Draft', { exact: true }).waitFor();
+    await checkReviewPreview(creation);
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

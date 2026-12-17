@@ -292,11 +292,13 @@
   // starts a remote read. Keep results in this tab for five minutes at most.
   let inbox = null;
   let expireInbox;
+  let preview = null;
   const pullList = $('pulls-list');
   const pullNote = $('pulls-status');
   const pullButton = $('pulls-refresh');
   const clearPulls = message => {
     clearTimeout(expireInbox);
+    closePreview();
     pullList.querySelector('ul').replaceChildren();
     pullList.hidden = true;
     pullNote.textContent = message;
@@ -304,12 +306,143 @@
   const showInbox = policy => {
     const session = localStorage.getItem('parcela:session');
     const repository = policy?.repository;
-    if (inbox && inbox.session === session && inbox.repository === repository && inbox.revision === policy?.revision) return;
-    inbox = repository && session ? { session, repository, revision: policy.revision } : null;
+    const previews = policy?.previews === true;
+    if (inbox && inbox.session === session && inbox.repository === repository
+        && inbox.revision === policy?.revision && inbox.previews === previews) return;
+    inbox = repository && session ? { session, repository, previews, revision: policy.revision } : null;
     $('pulls').hidden = !inbox;
     $('pulls-heading').textContent = inbox ? 'Pull requests · ' + repository : 'Pull requests';
     pullButton.disabled = false;
     clearPulls(inbox ? 'Refresh to see up to 20 recently updated open pull requests.' : '');
+  };
+  const currentInbox = active => active === inbox && active.session === localStorage.getItem('parcela:session');
+  const postPull = (query, signal) => request('/_parcela/pulls' + query, {
+    method: 'POST', headers: { 'X-Parcela-Action': '1' }, cache: 'no-store', signal,
+  });
+  // A job is submitted exactly once. A pending poll must never repeat a POST.
+  const pullJob = async (query, current, timeout) => {
+    const signal = AbortSignal.timeout(timeout);
+    let response = await postPull(query, signal);
+    while (current()) {
+      if (response.status === 401) return showInbox(null);
+      if (response.status === 200) return response;
+      const data = await response.json();
+      if (response.status !== 202) throw new Error(data.error || 'Request denied.');
+      if (!data.job) throw new Error('Missing job ID.');
+      await new Promise(resolve => setTimeout(resolve, 300));
+      if (!current()) return;
+      response = await request('/_parcela/pulls?job=' + encodeURIComponent(data.job), { signal, cache: 'no-store' });
+    }
+  };
+  const previewLine = text => {
+    const line = document.createElement('p');
+    line.textContent = text;
+    return line;
+  };
+  const previewButton = (template, label, action) => {
+    const button = clone(template);
+    button.textContent = label;
+    button.addEventListener('click', action);
+    return button;
+  };
+  const closePreview = message => {
+    if (!preview) return;
+    const { active, panel, ticket, timer } = preview;
+    preview = null;
+    clearTimeout(timer);
+    const canvas = panel.querySelector('canvas');
+    if (canvas) canvas.width = 0;
+    panel.remove();
+    pullButton.disabled = false;
+    for (const button of pullList.querySelectorAll('button')) button.disabled = false;
+    if (message) pullNote.textContent = message;
+    // The server also expires unconsumed tickets. Never reuse a new login to cancel.
+    if (ticket && currentInbox(active)) {
+      postPull('?cancel=' + encodeURIComponent(ticket), AbortSignal.timeout(5000)).catch(() => {});
+    }
+  };
+  const inspectPreview = async (row, pr) => {
+    if (preview || !inbox?.previews || !currentInbox(inbox)) return;
+    const active = inbox;
+    const panel = document.createElement('div');
+    panel.className = 'lc-stack lc-stack--related';
+    panel.setAttribute('aria-live', 'polite');
+    panel.textContent = 'Checking the exact source and review image…';
+    row.append(panel);
+    pullNote.textContent = '';
+    pullButton.disabled = true;
+    for (const button of pullList.querySelectorAll('button')) button.disabled = true;
+    const review = { active, panel };
+    preview = review;
+    const current = () => preview === review && currentInbox(active);
+    const fail = error => {
+      if (current()) closePreview(error.message || 'Preview unavailable. Inspect again.');
+    };
+    const expire = () => closePreview('Confirmation expired. Inspect again.');
+    const capture = async () => {
+      if (!current() || !review.ticket) return;
+      if (Date.now() >= review.deadline) return expire();
+      clearTimeout(review.timer);
+      const ticket = review.ticket;
+      review.ticket = null;
+      panel.textContent = 'Capturing an offline preview in the VM…';
+      try {
+        const response = await pullJob('?capture=' + encodeURIComponent(ticket), current, 240000);
+        if (!current()) return;
+        if (response.headers.get('Content-Type') !== 'application/octet-stream') throw new Error('Unexpected preview format.');
+        const bytes = await response.arrayBuffer();
+        if (!current()) return;
+        if (bytes.byteLength !== 960 * 600 * 4) throw new Error('Unexpected preview size.');
+        const canvas = document.createElement('canvas');
+        canvas.width = 960;
+        canvas.height = 600;
+        canvas.setAttribute('aria-label', 'Untrusted screenshot of pull request #' + pr.number);
+        canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), 960, 600), 0, 0);
+        const frame = document.createElement('div');
+        frame.className = 'overflow-auto';
+        frame.append(canvas);
+        const heading = document.createElement('div');
+        heading.className = 'lc-inline flex-wrap items-center justify-between gap-2';
+        heading.append(badge('Untrusted screenshot', 'warning'),
+          previewButton('revoke', 'Dismiss preview', () => closePreview()));
+        panel.replaceChildren(heading, 'Commit ' + pr.head_sha, frame);
+      } catch (error) { fail(error); }
+    };
+    try {
+      const response = await pullJob('?inspect=' + pr.number + '&head=' + encodeURIComponent(pr.head_sha), current, 240000);
+      if (!current()) return;
+      const data = await response.json();
+      if (!current()) return;
+      review.ticket = data.ticket;
+      if (!review.ticket || data.repository !== active.repository || data.number !== pr.number
+          || data.head_sha !== pr.head_sha || data.base_sha !== pr.base_sha || data.base !== pr.base) {
+        return closePreview('Pull request changed. Refresh before inspecting again.');
+      }
+      const hashes = ['source', 'image', 'kernel'];
+      if (!hashes.every(key => /^[0-9a-f]{64}$/.test(data[key + '_sha256']))
+          || ![data.author, data.reviewer, data.files].every(Number.isSafeInteger)) {
+        return closePreview('Incomplete review details. Inspect again.');
+      }
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Verify SHA-256 hashes';
+      details.append(summary);
+      for (const key of hashes) {
+        details.append(previewLine(key + ' · ' + data[key + '_sha256']));
+      }
+      const actions = document.createElement('div');
+      actions.className = 'lc-inline flex-wrap gap-2';
+      actions.append(previewButton('approve', 'Capture in VM', capture),
+        previewButton('revoke', 'Cancel', () => closePreview('Preview cancelled.')));
+      panel.replaceChildren(
+        previewLine(data.repository + ' #' + pr.number + ' · ' + data.files + ' files'),
+        previewLine('Commit ' + data.head_sha), previewLine('Base ' + data.base + ' · ' + data.base_sha),
+        previewLine('Reviewer ID ' + data.reviewer + ' · Author ID ' + data.author),
+        details, previewLine('Run untrusted code offline for up to 65 seconds with 2 vCPUs and 4 GiB of memory. Confirm within 60 seconds.'),
+        actions);
+      review.deadline = Date.now() + 60000;
+      review.timer = setTimeout(expire, 60000);
+    } catch (error) { fail(error); }
   };
   const pullRow = pr => {
     const node = clone('row-linked');
@@ -324,6 +457,9 @@
     const controls = node.querySelector('[data-slot=controls]');
     if (pr.source !== 'same') controls.append(badge(pr.source === 'fork' ? 'Fork' : 'Source unavailable', 'warning'));
     controls.append(badge(pr.draft ? 'Draft' : 'Open', 'default'));
+    if (inbox.previews && pr.source === 'same' && pr.draft === false) {
+      controls.append(previewButton('approve', 'Inspect preview', () => inspectPreview(node, pr)));
+    }
     return node;
   };
   pullButton.addEventListener('click', async () => {
@@ -332,36 +468,24 @@
     pullButton.disabled = true;
     clearPulls('Checking GitHub…');
     try {
-      const signal = AbortSignal.timeout(18000);
-      let job;
-      while (active === inbox && active.session === localStorage.getItem('parcela:session')) {
-        const path = '/_parcela/pulls' + (job ? '?job=' + encodeURIComponent(job) : '');
-        const options = job ? {} : { method: 'POST', headers: { 'X-Parcela-Action': '1' } };
-        const response = await request(path, { ...options, signal, cache: 'no-store' });
-        if (response.status === 401) return showInbox(null);
-        const data = await response.json();
-        if (active !== inbox || active.session !== localStorage.getItem('parcela:session')) return;
-        if (!response.ok) return clearPulls(data.error || 'Refresh failed. Try again.');
-        if (response.status === 202) {
-          job = data.job;
-          await new Promise(resolve => setTimeout(resolve, 300));
-          continue;
-        }
-        if (data.repository !== active.repository) return showInbox(null);
-        pullList.querySelector('ul').replaceChildren(...data.pulls.map(pullRow));
-        pullList.hidden = !data.pulls.length;
-        const count = data.pulls.length;
-        pullNote.textContent = (count ? 'Showing ' + count + (count === 1 ? ' request.' : ' requests by latest activity.') : 'No open pull requests.')
-          + ' Checked at ' + new Date().toLocaleTimeString() + '.';
-        expireInbox = setTimeout(() => clearPulls('Results expired. Refresh to check GitHub again.'), 300000);
-        return;
-      }
-    } catch {
-      if (active === inbox) clearPulls('Could not refresh pull requests. Try again.');
+      const response = await pullJob('', () => currentInbox(active), 18000);
+      if (!currentInbox(active)) return;
+      const data = await response.json();
+      if (!currentInbox(active)) return;
+      if (data.repository !== active.repository) return showInbox(null);
+      pullList.querySelector('ul').replaceChildren(...data.pulls.map(pullRow));
+      pullList.hidden = !data.pulls.length;
+      const count = data.pulls.length;
+      pullNote.textContent = (count ? 'Showing ' + count + (count === 1 ? ' request.' : ' requests by latest activity.') : 'No open pull requests.')
+        + ' Checked at ' + new Date().toLocaleTimeString() + '.';
+      expireInbox = setTimeout(() => clearPulls('Results expired. Refresh to check GitHub again.'), 300000);
+    } catch (error) {
+      if (currentInbox(active)) clearPulls(error.message || 'Could not refresh pull requests. Try again.');
     } finally {
       if (active === inbox) pullButton.disabled = false;
     }
   });
+  window.addEventListener('pagehide', () => showInbox(null));
   window.addEventListener('storage', event => {
     if (event.key === 'parcela:session' || !event.key) showInbox(null);
   });
