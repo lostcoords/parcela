@@ -170,7 +170,7 @@
 .hero-heading {
   margin: 0;
   color: var(--foreground);
-  font-size: clamp(36px, 5.5vw, 68px);
+  font-size: clamp(26px, 7.8vw, 72px);
   font-weight: 800;
   letter-spacing: -0.045em;
   line-height: 1.12;
@@ -213,7 +213,7 @@
   position: relative;
   display: inline-block;
   height: 1.12em;
-  max-width: calc(100% - 4em);
+  max-width: calc(100% - 2em);
   overflow: hidden;
   vertical-align: bottom;
   text-align: left;
@@ -268,6 +268,14 @@
 
 .agent-install {
   margin: 8px 0 0;
+}
+
+/* The agent link and selectable shell command work without scripts. */
+@media (scripting: none) {
+  .agent-install button,
+  .install-command button {
+    display: none;
+  }
 }
 
 .demo {
@@ -1250,7 +1258,7 @@
 
 @media (max-width: 639px) {
   .hero { padding-inline: 14px; }
-  .hero-heading { font-size: clamp(20px, 6.6vw, 42px); letter-spacing: -0.04em; }
+  .hero .section-lead { font-size: 15px; text-wrap: balance; }
   .demo { padding: 0; }
 }
 

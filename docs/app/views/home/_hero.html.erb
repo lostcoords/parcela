@@ -1,8 +1,8 @@
 <div class="hero">
   <div class="hero-intro">
     <h1 class="hero-heading">
-      <span class="line">Isolated <span class="marked">dev environments<svg class="pen-underline" viewBox="0 0 500 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path pathLength="1" d="M4 8 C126 5 326 8 495 6 C380 10 231 12 141 15 C212 16 291 18 350 21"/></svg></span></span>
-      <span class="line">for your <span class="sr-only">coding agents</span><span class="rotator" aria-hidden="true" data-controller="home-rotator">
+      <span class="line">Parallel <span class="marked">Git worktrees<svg class="pen-underline" viewBox="0 0 500 24" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path pathLength="1" d="M4 8 C126 5 326 8 495 6 C380 10 231 12 141 15 C212 16 291 18 350 21"/></svg></span></span>
+      <span class="line">for <span class="sr-only">coding agents</span><span class="rotator" aria-hidden="true" data-controller="home-rotator">
         <% HomeHelper::AGENT_NAMES.each_with_index do |name, index| %>
           <span class="agent" data-home-rotator-target="item" data-state="<%= "current" if index.zero? %>" style="color: <%= HomeHelper::AGENT_COLORS.fetch(name, "var(--foreground)") %>">
             <%= brand_mark(brand(name).fetch(:path)) %><%= name %>
@@ -10,6 +10,7 @@
         <% end %>
       </span></span>
     </h1>
+    <p class="section-lead">Test branches side by side, each with its own ports and local HTTPS URL.</p>
     <nav class="hero-actions" aria-label="Get Parcela">
       <%= lc_button_link_to "Get started", "/docs/getting-started", size: :lg, icon: "arrow-right", icon_position: :end, data: { umami_event: "get-started", umami_event_place: "hero" } %>
       <%= lc_button_link_to ApplicationHelper::REPOSITORY, variant: :ghost, size: :lg, data: { umami_event: "github", umami_event_place: "hero" } do %><%= brand_mark(HomeHelper::GITHUB, class: "size-5") %>GitHub<% end %>

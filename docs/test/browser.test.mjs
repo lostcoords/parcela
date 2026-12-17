@@ -17,7 +17,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
 
   // Exercise the build with the production URL shape, without a server or live analytics.
   const searchRequests = [];
-  await page.route('**/*', route => {
+  function serveBuild(route) {
     const url = new URL(route.request().url());
     if (url.pathname === '/search.json' || url.pathname.startsWith('/assets/minisearch-')) searchRequests.push(url.pathname);
     if (url.origin !== 'https://parcela.run') return route.fulfill({ body: '' });
@@ -26,7 +26,8 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
     const file = new URL(path, output);
     if (!file.href.startsWith(output.href) || !existsSync(file)) return route.fulfill({ status: 404 });
     return route.fulfill({ path: fileURLToPath(file) });
-  });
+  }
+  await page.route('**/*', serveBuild);
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) { window.copied = text; } } });
     document.addEventListener('lc-copy:copied', event => { window.copyEvent = event.detail.text; });
@@ -57,6 +58,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   }
 
   await page.goto('https://parcela.run/');
+  await page.getByRole('heading', { level: 1, name: 'Parallel Git worktrees for coding agents', exact: true }).waitFor();
   await checkWidths();
   const header = page.getByRole('banner');
   const home = header.getByRole('link', { name: 'Parcela home' });
@@ -123,4 +125,12 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await page.waitForURL('**/docs/getting-started#install-it-with-your-agent');
   assert.ok(await page.locator('#install-it-with-your-agent').isVisible());
   assert.deepEqual(errors, []);
+
+  const plain = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 320, height: 720 } });
+  await plain.route('**/*', serveBuild);
+  await plain.goto('https://parcela.run/');
+  assert.ok(await plain.getByRole('link', { name: 'Install with your agent' }).isVisible());
+  assert.equal(await plain.locator('.agent-install button:visible, .install-command button:visible').count(), 0);
+  assert.equal(await plain.locator('.hero .install-command code').textContent(), 'curl -fsSL https://parcela.run/install.sh | sh');
+  assert.ok(await plain.locator('.hero .agent[data-state=current]').isVisible());
 });

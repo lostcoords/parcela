@@ -53,7 +53,7 @@ module Docs
     ])
   ].freeze
 
-  HOME = Page.new("index", "Local HTTPS for every worktree", "Run your app in every worktree, with separate processes, free ports, and named HTTPS URLs. Local development for parallel coding agents on macOS and Linux.")
+  HOME = Page.new("index", "Local HTTPS for every Git worktree", "Run your app on multiple branches at once. Parcela gives each Git worktree or jj workspace its own ports and local HTTPS URL on macOS and Linux.")
 
   INFO = [
     Page.new("about", "About Parcela", "Who builds Parcela, what runs on your computer and how to check the source and license."),
