@@ -363,10 +363,12 @@ impl Owner<'_> {
                 }
             }
             if announce {
-                let (active, missing) = self
-                    .record
-                    .share
-                    .published(self.registry.state_path(), published.is_some());
+                let (active, missing) = self.record.share.published(
+                    self.registry.state_path(),
+                    published.is_some(),
+                    &self.record.session,
+                    &endpoints,
+                );
                 eprint!(
                     "{}",
                     ready_notice(
@@ -580,8 +582,13 @@ fn live_status(
     let route_published = current_router
         .as_ref()
         .is_some_and(|router| router::route_published(registry, router, &current));
-    let (share, unavailable_domains) =
-        share.published(registry.state_path(), router_owned && route_published);
+    let all = session.endpoints(manifest.default_service.as_deref());
+    let (share, unavailable_domains) = share.published(
+        registry.state_path(),
+        router_owned && route_published,
+        session,
+        &all,
+    );
     let lan_published = share.lan.map(|ip| {
         router_owned
             && route_published
@@ -595,7 +602,6 @@ fn live_status(
     });
     let mut endpoints = BTreeMap::new();
     let mut listeners = Vec::new();
-    let all = session.endpoints(manifest.default_service.as_deref());
     let snapshot = Listeners::inspect(all.iter().map(|endpoint| endpoint.backend_port))?;
     for endpoint in all {
         let pids = snapshot.owned(endpoint.backend_port, roots)?;

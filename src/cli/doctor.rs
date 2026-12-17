@@ -378,7 +378,7 @@ pub fn run(probes: Probes<'_>, out: Output) -> Result<bool> {
     let status = current_status(probes.path, probes.state).unwrap_or_default();
     let missing = super::render::unavailable_domains(&status);
     if !missing.is_empty() {
-        checks.push(Check::fail("domain", missing.trim(), "check the domain port or restart with a different --domain-port and update your front proxy"));
+        checks.push(Check::fail("domain", missing.trim(), "check for a conflicting shared hostname or domain port, then restart with a distinct name or --domain-port and update your front proxy"));
     }
     let ready = checks.iter().all(|check| check.ok);
     let problems = recent_problems(probes.state);

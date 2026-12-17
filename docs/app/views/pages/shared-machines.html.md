@@ -119,6 +119,8 @@ flowchart TD
     B -->|"HTTP"| Review["Bob's shop on 30001"]
 ```
 
+During a migration, an older project called `alice--shop` could claim the same URL as Alice’s prefixed `shop`. For two claims in the same proxy on the same port, Parcela withdraws that domain for both environments. Local URLs and other domains keep working. Stop the conflicting run or restart it with a distinct prefix. The remaining route returns automatically.
+
 The front proxy preserves the hostname. Each account's Caddy accepts only names that its running environments have published. The backend ports shown here are leases. Check `parcela status --current` for actual URLs.
 
 These prefixes route requests. Anyone with access to the front proxy can try either prefix, and other local users can bind a free loopback port. Restrict access at the front proxy. Use separate machines or VMs for mutually untrusted users.

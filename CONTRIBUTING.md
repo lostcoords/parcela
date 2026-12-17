@@ -41,6 +41,8 @@ On Linux, `scripts/check-sharing` tests device revocation and cleanup after a no
 
 Install Caddy, `lsof`, `ip`, `dbus-daemon`, `avahi-daemon`, `avahi-publish`, `avahi-resolve` and the `tailscale` CLI. The script requires unprivileged user namespaces with subordinate UID and GID ranges. It needs no running host daemons or sudo.
 
+For relay and trust changes, `scripts/check-relay-vm` boots a networkless, diskless Arch Linux guest. See the script header for the three signed package inputs and tools. It checks password refusal, explicit CA trust and removal, systemd activation, busy ports, ownership checks and uninstall. The first terminal run disables automatic trust. It cannot prove browser trust or macOS behavior.
+
 The `compose` suite needs Docker. It also checks that a Compose older than 2.24.4 is refused.
 
 The `recovery` suite kills, freezes and starves Parcela's own processes: owners, the proxy and Caddy, at chosen and at random moments. `random_crashes` prints its seed; `PARCELA_CHAOS_SEED` replays one and `PARCELA_CHAOS_ROUNDS` runs more rounds.

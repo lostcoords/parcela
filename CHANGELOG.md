@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Relay installation and removal check the original account and proxy port. Linux now stops an HTTPS-only relay when another service occupies port 80.
+
 - On shared machines, `sharing.domain_prefix` gives each account its own names under a wildcard certificate. Shared widgets only list siblings that publish the same service under the same domain and prefix.
 
 ### Breaking changes

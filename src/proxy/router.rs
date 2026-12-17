@@ -224,6 +224,42 @@ pub fn listening(state: &Path, server: &str, address: &str) -> bool {
                     .is_some_and(|port| contains(&format!("domain-{port}"))))
     })
 }
+/// A listening port may belong to other runs. Only advertise the exact
+/// hosts whose Caddy routes use this generation's private lease directory.
+pub(crate) fn domain_hosts(
+    state: &Path,
+    port: u16,
+    session: &Session,
+) -> std::collections::BTreeSet<String> {
+    let Ok(config) = private::read_json::<Value>(&proxy_dir(state).join("loaded.json")) else {
+        return Default::default();
+    };
+    let servers = &config["apps"]["http"]["servers"];
+    let server = servers
+        .get(format!("domain-{port}"))
+        .unwrap_or(&servers["domain"]);
+    let address = format!("127.0.0.1:{port}");
+    if !server["listen"]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|item| item == address.as_str()))
+    {
+        return Default::default();
+    }
+    server["routes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|route| {
+            let matcher = &route["match"][0];
+            let root = Path::new(matcher["file"]["root"].as_str()?);
+            if !root.ends_with(&session.token) {
+                return None;
+            }
+            Some(matcher["host"][0].as_str()?.to_owned())
+        })
+        .collect()
+}
+
 fn lease_directory(state: &Path, router: &Router, session: &Session) -> PathBuf {
     proxy_dir(state)
         .join("leases")
@@ -312,6 +348,27 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
                 wildcard,
             });
         }
+    }
+    // A previous run may use an unprefixed project named "alice--shop"
+    // while a new one publishes "shop" under "alice". Never let Caddy's
+    // route order choose a winner. Withdraw both claims on that domain
+    // until one run stops, keeping all other domains and local routes.
+    let mut claims = std::collections::BTreeMap::new();
+    for route in &routes {
+        for domain in &route.domains {
+            for (endpoint, _) in &route.dials {
+                let key = (domain.port, domain.host(&endpoint.hostname));
+                *claims.entry(key).or_insert(0usize) += 1;
+            }
+        }
+    }
+    for route in &mut routes {
+        route.domains.retain(|domain| {
+            route
+                .dials
+                .iter()
+                .all(|(endpoint, _)| claims[&(domain.port, domain.host(&endpoint.hostname))] == 1)
+        });
     }
     Ok(routes)
 }

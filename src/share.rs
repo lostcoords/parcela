@@ -249,20 +249,28 @@ impl Share {
 
     /// The owner keeps the requested domains so the proxy can retry. Advertise only
     /// the routes that made it into Caddy's active configuration.
-    pub(crate) fn published(&self, state: &Path, leased: bool) -> (Self, Vec<Domain>) {
+    pub(crate) fn published(
+        &self,
+        state: &Path,
+        leased: bool,
+        session: &crate::state::registry::Session,
+        endpoints: &[Endpoint],
+    ) -> (Self, Vec<Domain>) {
         let mut active = self.clone();
-        let mut missing = Vec::new();
-        // All domains of a run share one port. Read the loaded configuration once.
-        if let Some(first) = self.domains.first()
-            && (!leased
-                || !crate::proxy::router::listening(
-                    state,
-                    "domain",
-                    &format!("127.0.0.1:{}", first.port),
-                ))
-        {
-            missing = std::mem::take(&mut active.domains);
-        }
+        let Some(first) = self.domains.first() else {
+            return (active, Vec::new());
+        };
+        let hosts = if leased {
+            crate::proxy::router::domain_hosts(state, first.port, session)
+        } else {
+            BTreeSet::new()
+        };
+        let (published, missing) = active.domains.into_iter().partition(|domain| {
+            endpoints
+                .iter()
+                .all(|endpoint| hosts.contains(&domain.host(&endpoint.hostname)))
+        });
+        active.domains = published;
         (active, missing)
     }
 

@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --locked
+# Expand positional parameters only inside the isolated shell.
+# shellcheck disable=SC2016
 exec unshare --user --map-auto --map-root-user --net --mount --pid --fork --mount-proc \
     /bin/bash -euc '
         mount -t tmpfs -o mode=1777 tmpfs /tmp
@@ -164,6 +166,30 @@ stale = account(a, 'parcela', '--json', 'up', '--detach', check=False)
 assert stale.returncode and 'restart' in stale.stderr + stale.stdout
 cli(a, 'config', 'set', 'sharing.domain_prefix', 'alice')
 print('PASS  actual published preview links, private siblings hidden and prefix change requires restart')
+# An old unprefixed project and a newly namespaced project can end up
+# claiming the same public host. Neither should win on route order.
+account(a, 'mkdir', 'legacy')
+account(a, 'cp', '-r', 'public', 'legacy')
+account(a, 'tee', 'legacy/parcela.yaml', data="""version: 1
+project: alice--shop
+services:
+  web:
+    command: python3 -m http.server $PORT --bind 127.0.0.1 --directory public
+    http: {healthcheck: /}
+""")
+cli(a, 'config', 'unset', 'sharing.domain_prefix')
+cli(a, '--path', 'legacy', 'up', '--detach', '--primary')
+for source in ('.', 'legacy'):
+    state = cli(a, '--path', source, 'status', '--current')
+    assert state['state'] == 'ready'
+    assert state['live']['unavailable_domains'][0]['name'] == 'dev.test', state['live']
+    assert not state['live']['endpoints']['web'].get('shared')
+assert visit('alice--shop').endswith(('|502', '|404'))
+assert visit('bob--shop') == f'{b}|200'
+cli(a, '--path', 'legacy', 'down')
+cli(a, 'config', 'set', 'sharing.domain_prefix', 'alice')
+assert visit('alice--shop') == f'{a}|200'
+print('PASS  conflicting public names withdrawn and restored after stopping one claimant')
 for owner, peer, port, other in [(a,b,32443,32444), (b,a,32444,32443)]:
     ticket = cli(owner,'ui')['url'].split('#')[1]
     private = f'/tmp/home-{owner}/.local/state/parcela/proxy/dashboard-login.json'
