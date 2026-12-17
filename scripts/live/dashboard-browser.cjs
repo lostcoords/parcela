@@ -10,6 +10,9 @@ const path = require('node:path');
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined });
   try {
     const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { async writeText() {} } });
+    });
     // Verify every real Caddy response with the disposable CA, without modifying system trust.
     let failStatus = false;
     let fake = null;
@@ -44,6 +47,9 @@ const path = require('node:path');
     if (artifacts) fs.mkdirSync(artifacts, { recursive: true });
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
+    await page.getByText('Run parcela ui', { exact: false }).waitFor();
+    await page.goto(fs.readFileSync(0, 'utf8'));
+    await page.waitForURL(origin + '/');
     await page.getByText('2 ready', { exact: false }).waitFor();
     const rows = page.locator('[data-slot=list-row]');
     assert.equal(await rows.count(), 2);
@@ -89,6 +95,13 @@ const path = require('node:path');
     await application.getByRole('heading', { name: 'Local application' }).waitFor();
     await application.locator('#parcela-switcher button.badge').click();
     await application.locator('#parcela-panel').waitFor();
+    const allow = context.waitForEvent('page');
+    await application.getByRole('link', { name: 'Allow access' }).click();
+    const approval = await allow;
+    await approval.getByRole('button', { name: 'Allow access' }).click();
+    await approval.getByText('Access granted').waitFor();
+    await application.getByRole('button', { name: 'Restart', exact: true }).first().waitFor();
+    await approval.close();
     await application.close();
     if (artifacts) await page.screenshot({ path: path.join(artifacts, 'dashboard.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -105,11 +118,13 @@ const path = require('node:path');
     await page.getByText('Could not reach Parcela. Retrying.', { exact: true }).waitFor();
     failStatus = false;
     await page.locator('#health').waitFor({ state: 'hidden' });
-    const data = await page.evaluate(() => fetch('/api/status').then(response => response.json()));
+    const data = await page.evaluate(() => fetch('/api/status', {
+      headers: { Authorization: 'Bearer ' + localStorage.getItem('parcela:session') },
+    }).then(response => response.json()));
     const webUrl = data.environments[0].services.find(service => service.name === 'web').url;
     await page.goto(`${webUrl}/strict`);
     assert.equal(await page.locator('#parcela-switcher').count(), 0);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['filter', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

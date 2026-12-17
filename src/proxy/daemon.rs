@@ -67,7 +67,7 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
         protocol: PROTOCOL,
     };
     let config = initial_configuration(registry, &router)?;
-    let _dashboard = crate::proxy::dashboard::Server::start(state, front_door)?;
+    let _dashboard = crate::proxy::dashboard::Server::start(state, &router)?;
     let _injector = crate::proxy::inject::Server::start(state)?;
     let config_path = directory.join("caddy.json");
     private::write_json(&config_path, &config)?;

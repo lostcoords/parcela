@@ -136,7 +136,7 @@ pub(super) fn ui(state: &Path, out: Output) -> Result<i32> {
         router.protocol == parcela::proxy::router::PROTOCOL,
         "the running proxy does not provide this dashboard; run `parcela proxy restart` to upgrade it"
     );
-    let url = router.url(parcela::proxy::dashboard::HOST);
+    let url = parcela::proxy::dashboard::login_url(state, &router)?;
     out.emit(&serde_json::json!({"url": url}), |_| format!("{url}\n"))?;
     Ok(0)
 }

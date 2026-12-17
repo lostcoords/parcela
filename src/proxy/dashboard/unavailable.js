@@ -1,5 +1,9 @@
 // Shown while nothing serves this name. Starting is always a click, never a page load.
 (() => {
+  const request = (path, options = {}) => fetch(path, {
+    ...options, redirect: 'error', credentials: 'omit',
+    headers: { ...options.headers, Authorization: 'Bearer ' + localStorage.getItem('parcela:session') },
+  });
   const $ = id => document.getElementById(id);
   $('all').href = '__PARCELA_DASHBOARD__/';
   let failure = null;
@@ -18,7 +22,7 @@
     failure = null;
     $('action').disabled = true;
     try {
-      const response = await fetch(`/_parcela/environments/${encodeURIComponent(environment.key)}/${name}`, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
+      const response = await request(`/_parcela/environments/${encodeURIComponent(environment.key)}/${name}`, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
       if (!response.ok) failure = (await response.text()).trim();
     } catch {
       failure = 'Could not reach Parcela.';
@@ -34,7 +38,17 @@
   const refresh = async () => {
     let listed;
     try {
-      const response = await fetch('/_parcela/environments', { cache: 'no-store' });
+      const response = await request('/_parcela/environments', { cache: 'no-store' });
+      if (response.status === 401) {
+        $('action').hidden = true;
+        $('logs').hidden = true;
+        $('allow').hidden = false;
+        $('allow').href = '__PARCELA_DASHBOARD__/_parcela/login?allow=' + location.hostname;
+        show('', 'Allow access to view or manage this environment.');
+        if (await answering()) location.reload();
+        return;
+      }
+      $('allow').hidden = true;
       listed = (await response.json()).environments;
     } catch {
       $('action').hidden = true;

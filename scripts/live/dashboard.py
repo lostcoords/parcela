@@ -1,4 +1,4 @@
-"""Read-only dashboard over real Caddy, optional browser checks, and cleanup."""
+"""Owner-authorized dashboard over real Caddy, optional browser checks, and cleanup."""
 import gzip
 import http.client
 import json
@@ -10,6 +10,24 @@ import subprocess
 from live.common import FIXTURES, ROOT, Live, free_port, wait_for
 
 HOST = 'parcela-dashboard.localhost'
+
+
+def session(live, host=HOST):
+    """Redeem the owner's one-use URL and optionally grant a single local app."""
+    def post(name, path, token):
+        authority = f'{name}:{live.https}'
+        status, _, body = live.fetch(name, path, method='POST', host_header=authority,
+                                     headers=f'Authorization: Bearer {token}\r\nOrigin: https://{authority}\r\nX-Parcela-Action: 1\r\nContent-Length: 0\r\n')
+        assert status == 200, status
+        return body.decode()
+
+    url = live.json(live.root, 'ui')['url']
+    assert url.startswith(f'https://{HOST}:{live.https}/_parcela/login#')
+    token = post(HOST, '/_parcela/login', url.split('#')[1])
+    if host != HOST:
+        url = post(HOST, f'/_parcela/allow?host={host}', token)
+        token = post(host, '/_parcela/login', url.split('#')[1])
+    return f'Authorization: Bearer {token}\r\n'
 
 
 def run(caddy, **_):
@@ -39,8 +57,12 @@ services:
             sessions.append(started)
             live.ports.extend(endpoint['backend_port'] for endpoint in started['session']['endpoints'])
 
+        for path in ('/api/status', '/_parcela/devices', '/_parcela/environments'):
+            assert live.fetch(HOST, path, host_header=f'{HOST}:{live.https}')[0] == 401
+        auth = session(live)
+
         def fetch(path='/', headers=''):
-            return live.fetch(HOST, path, headers=headers, host_header=f'{HOST}:{live.https}')
+            return live.fetch(HOST, path, headers=auth + headers, host_header=f'{HOST}:{live.https}')
 
         def snapshot():
             return json.loads(fetch('/api/status')[2])
@@ -58,7 +80,6 @@ services:
         assert fetch('/api/status', 'Sec-Fetch-Site: cross-site\r\n')[0] == 403
         assert fetch('/widget.js', 'Origin: https://dashboard-demo.localhost\r\n')[0] == 200
         assert fetch('/no-such-route')[0] == 404
-        assert live.json(live.root, 'ui')['url'] == origin
         assert len(live.json(live.root, 'status')['workspaces']) == 2
         # A script opt-in does not transform compressed or CSP-protected app responses.
         compressed = live.fetch('dashboard-demo.localhost', '/gzip', headers='Accept-Encoding: gzip\r\n')
@@ -75,7 +96,7 @@ services:
         if module:
             browser = subprocess.run(['node', str(ROOT / 'scripts/live/dashboard-browser.cjs'), module, origin,
                                       str(live.state / 'proxy/data/pki/authorities/local/root.crt')],
-                                     capture_output=True, text=True, timeout=180)
+                                     input=live.json(live.root, 'ui')['url'], capture_output=True, text=True, timeout=180)
             assert browser.returncode == 0, browser.stdout + browser.stderr
             cases.append(json.loads(browser.stdout))
         def review():
@@ -83,7 +104,7 @@ services:
 
         def act(name):
             return live.fetch(HOST, f"/_parcela/environments/{review()['id']}/{name}", method='POST', host_header=f'{HOST}:{live.https}',
-                              headers=f'Origin: {origin}\r\nX-Parcela-Action: 1\r\nContent-Length: 0\r\n')[0]
+                              headers=auth + f'Origin: {origin}\r\nX-Parcela-Action: 1\r\nContent-Length: 0\r\n')[0]
 
         def pids():
             return {process['name']: process['pid'] for process in review()['processes']}

@@ -16,6 +16,7 @@ import time
 import urllib.request
 
 from live.common import BINARY, SERVICE, Live, listening, wait_for
+from live.dashboard import session
 from live.sharing import lan_address, lan_fetch
 
 REPOSITORY = 'lostcoords/parcela'
@@ -131,7 +132,9 @@ def run(caddy, **_):
             for app in apps.values():
                 wait_for(lambda: live.request(app['host']))
                 assert live.request(app['host'])['pid'] == app['pid'], 'the upgrade restarted an app'
-            listed = live.fetch(apps['kept']['host'], '/_parcela/environments')[2].decode()
+            host = apps['kept']['host']
+            assert live.fetch(host, '/_parcela/environments')[0] == 401
+            listed = live.fetch(host, '/_parcela/environments', headers=session(live, host), host_header=f'{host}:{live.https}')[2].decode()
             assert '"current":true' in listed, listed
 
             # An old owner stops on this build's `down`; restart and up start this build's owners.

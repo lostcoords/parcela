@@ -1,5 +1,9 @@
 (() => {
   'use strict';
+  const request = (path, options = {}) => fetch(path, {
+    ...options, redirect: 'error', credentials: 'omit',
+    headers: { ...options.headers, Authorization: 'Bearer ' + localStorage.getItem('parcela:session') },
+  });
   const $ = id => document.getElementById(id);
   const ESCAPE = String.fromCharCode(27);
   const CODES = new RegExp(`${ESCAPE}\\[([0-9;:]*)([A-Za-z])`);
@@ -76,7 +80,11 @@
     const query = new URLSearchParams({ environment, lines: '1000' });
     if (process) query.set('process', process);
     try {
-      const response = await fetch(`/_parcela/logs?${query}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      const response = await request(`/_parcela/logs?${query}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      if (response.status === 401) {
+        lines = [];
+        return say('Run parcela ui and open its private link to sign in.', 'text-destructive');
+      }
       if (!response.ok) throw new Error(await response.text());
       const result = await response.json();
       process = result.process;
@@ -92,7 +100,7 @@
 
   const describe = async () => {
     try {
-      const response = await fetch('/_parcela/environments', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      const response = await request('/_parcela/environments', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
       const found = (await response.json()).environments.find(row => row.key === environment);
       if (!found) return;
       const title = `${found.project} · ${found.name}`;

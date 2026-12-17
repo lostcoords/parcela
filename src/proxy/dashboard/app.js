@@ -1,5 +1,9 @@
 (() => {
   'use strict';
+  const request = (path, options = {}) => fetch(path, {
+    ...options, redirect: 'error', credentials: 'omit',
+    headers: { ...options.headers, Authorization: 'Bearer ' + localStorage.getItem('parcela:session') },
+  });
   const $ = id => document.getElementById(id);
   const STALE_MS = 15000;
   const TONES = { ready: 'success', stopped: 'default', 'not started': 'default', failed: 'destructive', unhealthy: 'destructive' };
@@ -48,7 +52,7 @@
   const act = async (environment, name) => {
     refused[environment.id] = null;
     try {
-      const response = await fetch(`/_parcela/environments/${encodeURIComponent(environment.id)}/${name}`, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
+      const response = await request(`/_parcela/environments/${encodeURIComponent(environment.id)}/${name}`, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
       if (!response.ok) refused[environment.id] = (await response.text()).trim();
     } catch {
       refused[environment.id] = 'Could not reach Parcela.';
@@ -173,7 +177,7 @@
   const decide = async (device, decision) => {
     deviceProblem = null;
     try {
-      const response = await fetch(`/_parcela/devices/${encodeURIComponent(device.id)}/${decision}`, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
+      const response = await request(`/_parcela/devices/${encodeURIComponent(device.id)}/${decision}`, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
       if (!response.ok) deviceProblem = (await response.text()).trim();
     } catch {
       deviceProblem = 'Could not reach Parcela.';
@@ -222,7 +226,8 @@
   const refresh = async () => {
     try {
       const [status, listed, paired] = await Promise.all(['/api/status', '/_parcela/environments', '/_parcela/devices'].map(async path => {
-        const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+        const response = await request(path, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+        if (response.status === 401) throw new Error('signed out');
         if (!response.ok) throw new Error(path);
         return response.json();
       }));
@@ -234,8 +239,12 @@
       devices = paired.devices;
       problem = status.error ? 'Could not read the environments.' : null;
       if (status.checked_at_unix_ms) checked = status.checked_at_unix_ms;
-    } catch {
-      problem = 'Could not reach Parcela. Retrying.';
+    } catch (error) {
+      if (error.message === 'signed out') {
+        environments = [];
+        devices = [];
+        problem = 'Run parcela ui in a terminal and open its private link to sign in.';
+      } else problem = 'Could not reach Parcela. Retrying.';
     }
     draw();
     drawDevices();

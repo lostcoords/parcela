@@ -1,4 +1,4 @@
-//! Read-only browser inventory, served by the proxy over a private Unix socket.
+//! Owner-authorized browser inventory and controls, served by the proxy over a private Unix socket.
 use crate::{environment::inventory, proxy::frontdoor::FrontDoor, state::private, state::sockets};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -18,7 +18,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod auth;
 mod environment;
+pub use auth::login_url;
 
 pub const HOST: &str = "parcela-dashboard.localhost";
 
@@ -92,7 +94,9 @@ pub(crate) struct Server {
     identity: private::Identity,
 }
 impl Server {
-    pub(crate) fn start(state: &Path, front_door: FrontDoor) -> Result<Self> {
+    pub(crate) fn start(state: &Path, router: &super::router::Router) -> Result<Self> {
+        let front_door = router.front_door;
+        let mut sessions = auth::Sessions::new(router.token.clone());
         let socket = sockets::dashboard(state)?;
         let (listener, identity) = listen(&socket, &state.join("proxy/dashboard-socket.json"))?;
         listener.set_nonblocking(true)?;
@@ -161,8 +165,14 @@ impl Server {
                             // BSD sockets inherit the listener's non-blocking mode, which would
                             // cut any response off at the socket buffer.
                             let _ = stream.set_nonblocking(false);
-                            let _ =
-                                serve(&mut stream, &served_state, front_door, &snapshot, &actions);
+                            let _ = serve(
+                                &mut stream,
+                                &served_state,
+                                front_door,
+                                &snapshot,
+                                &actions,
+                                &mut sessions,
+                            );
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(20))
@@ -223,6 +233,7 @@ fn serve(
     front_door: FrontDoor,
     snapshot: &Mutex<Snapshot>,
     actions: &environment::Actions,
+    sessions: &mut auth::Sessions,
 ) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_millis(250)))?;
     let deadline = Instant::now() + Duration::from_millis(250);
@@ -256,12 +267,17 @@ fn serve(
     let mut user_agent = "";
     let mut fetch_dest = None;
     let mut client = "";
+    let mut authorization = None;
     for line in lines.take_while(|line| !line.is_empty()) {
         let (name, value) = line.split_once(':').context("invalid dashboard header")?;
         match name.to_ascii_lowercase().as_str() {
             "host" => {
                 ensure!(host.is_none(), "duplicate dashboard host");
                 host = Some(value.trim());
+            }
+            "authorization" => {
+                ensure!(authorization.is_none(), "duplicate authorization");
+                authorization = Some(value.trim());
             }
             "origin" => {
                 ensure!(origin.is_none(), "duplicate dashboard origin");
@@ -283,17 +299,91 @@ fn serve(
             _ => (),
         }
     }
-    let authority = front_door
+    let dashboard_authority = front_door
         .url(HOST)
         .trim_start_matches("https://")
         .to_owned();
     let path = target.split('?').next().unwrap_or_default();
+    let dashboard =
+        host == Some(dashboard_authority.as_str()) && access.is_none() && environment.is_none();
+    let local =
+        dashboard || (access == Some("local") && environment.is_some() && hostname.is_some());
+    let authority = host.unwrap_or_default();
+    let token = authorization
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    let read = matches!(method, "GET" | "HEAD");
+    // Public shells and assets contain no inventory, offers, credentials or controls data.
+    let public = read
+        && matches!(
+            path,
+            "/" | "/app.js"
+                | "/logs"
+                | "/logs.js"
+                | "/icon.png"
+                | "/ui.css"
+                | "/widget.js"
+                | "/_parcela/"
+                | "/_parcela/widget.js"
+                | "/_parcela/badge.png"
+                | "/_parcela/go"
+                | "/_parcela/unavailable"
+                | "/_parcela/unavailable.js"
+        );
+    let private_path = path.starts_with("/_parcela/") || (path == "/api/status" && read);
+    let files = if local && private_path && !public {
+        sessions.authorize(authority, environment, token, path)
+    } else {
+        None
+    };
     let public_asset = path == "/widget.js";
     let foreign = origin.is_some_and(|origin| origin != front_door.url(HOST));
     let mut policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
     let mut extra = Vec::new();
     let device_policy;
-    let (status, mime, body) = if access == Some("device") {
+    let login = local && path == "/_parcela/login";
+    let allow = dashboard && path == "/_parcela/allow";
+    let same_origin = origin.is_some_and(|value| value == format!("https://{authority}"));
+    let denied = (401, "text/plain", b"Sign in with parcela ui\n".to_vec());
+    let (status, mime, body) = if login && read {
+        (
+            200,
+            "text/html; charset=utf-8",
+            include_bytes!("dashboard/login.html").to_vec(),
+        )
+    } else if local && path == "/_parcela/login.js" && read {
+        (
+            200,
+            "text/javascript; charset=utf-8",
+            include_bytes!("dashboard/login.js").to_vec(),
+        )
+    } else if local && path == "/_parcela/login.css" && read {
+        (
+            200,
+            "text/css; charset=utf-8",
+            include_bytes!("dashboard/login.css").to_vec(),
+        )
+    } else if login || allow {
+        if !same_origin || method != "POST" || !acting {
+            (403, "text/plain", b"Same-origin POST required\n".to_vec())
+        } else if login {
+            match sessions.exchange(state, authority, environment, token) {
+                Some(token) => (200, "text/plain", token.into_bytes()),
+                None => denied,
+            }
+        } else if files.is_none() {
+            denied
+        } else if let Some(url) = target
+            .strip_prefix("/_parcela/allow?host=")
+            .and_then(|host| sessions.allow(host, front_door))
+        {
+            (200, "text/plain", url.into_bytes())
+        } else {
+            (400, "text/plain", b"Invalid app hostname\n".to_vec())
+        }
+    } else if local && private_path && !public && files.is_none() {
+        denied
+    } else if access == Some("device") {
         // Caddy's forward_auth for a LAN name: only this gate, never the panel or an action.
         let answer = crate::proxy::devices::answer(
             state,
@@ -315,10 +405,7 @@ fn serve(
         policy = &device_policy;
         extra = answer.headers;
         (answer.status, answer.mime, answer.body)
-    } else if let (true, Some(path)) = (
-        host == Some(authority.as_str()),
-        target.strip_prefix("/_parcela/devices"),
-    ) {
+    } else if let (true, Some(path)) = (dashboard, target.strip_prefix("/_parcela/devices")) {
         let response = environment::devices(method, path, host, origin, acting, state);
         (response.status, response.mime, response.body)
     } else if let (Some(environment), Some(hostname), Some(path)) =
@@ -328,6 +415,7 @@ fn serve(
             &environment::Request {
                 method,
                 target: path,
+                files: files.unwrap_or_default(),
                 host,
                 origin,
                 acting,
@@ -346,16 +434,14 @@ fn serve(
             policy = response_policy;
         }
         (response.status, response.mime, response.body)
-    } else if let (true, Some(path)) = (
-        host == Some(authority.as_str()),
-        target.strip_prefix("/_parcela/"),
-    ) {
+    } else if let (true, Some(path)) = (dashboard, target.strip_prefix("/_parcela/")) {
         // The dashboard's own name: Caddy deletes the environment headers, so this is the full
         // panel that manages every environment.
         let response = environment::respond(
             &environment::Request {
                 method,
                 target: path,
+                files: files.unwrap_or_default(),
                 host,
                 origin,
                 acting,
@@ -374,7 +460,7 @@ fn serve(
             policy = response_policy;
         }
         (response.status, response.mime, response.body)
-    } else if host != Some(authority.as_str()) {
+    } else if !dashboard {
         (403, "text/plain", b"Unknown dashboard host\n".to_vec())
     } else if method != "GET" && method != "HEAD" {
         (405, "text/plain", b"Read-only dashboard\n".to_vec())
@@ -442,6 +528,7 @@ fn serve(
             200 => "OK",
             202 => "Accepted",
             400 => "Bad Request",
+            401 => "Unauthorized",
             403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
@@ -497,6 +584,29 @@ mod tests {
     }
 
     fn response_in(state: &Path, request: &str) -> String {
+        with_sessions(state, request, auth::Sessions::new("test".into()))
+    }
+
+    fn authorized(state: &Path, request: &str) -> String {
+        let router = crate::proxy::router::Router {
+            front_door: FrontDoor::on(1443),
+            token: "test".into(),
+            protocol: crate::proxy::router::PROTOCOL,
+            version: "test".into(),
+        };
+        let mut sessions = auth::Sessions::new(router.token.clone());
+        private::directory(&state.join("proxy")).unwrap();
+        let url = login_url(state, &router).unwrap();
+        let ticket = url.split_once('#').unwrap().1;
+        let token = sessions
+            .exchange(state, "parcela-dashboard.localhost:1443", None, ticket)
+            .unwrap();
+        let request =
+            request.replacen("\r\n", &format!("\r\nAuthorization: Bearer {token}\r\n"), 1);
+        with_sessions(state, &request, sessions)
+    }
+
+    fn with_sessions(state: &Path, request: &str, mut sessions: auth::Sessions) -> String {
         let (mut client, mut server) = UnixStream::pair().unwrap();
         let state = state.to_owned();
         let worker = thread::spawn(move || {
@@ -506,6 +616,7 @@ mod tests {
                 FrontDoor::on(1443),
                 &Mutex::new(Snapshot::default()),
                 &environment::Actions::default(),
+                &mut sessions,
             )
         });
         client.write_all(request.as_bytes()).unwrap();
@@ -546,6 +657,10 @@ mod tests {
 
     #[test]
     fn dashboard_enforces_host_origin_and_read_only_methods() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("private");
+        private::directory(&state).unwrap();
+        let response = |request: &str| authorized(&state, request);
         assert!(
             response("GET /api/status HTTP/1.1\r\nHost: evil.example\r\n\r\n")
                 .starts_with("HTTP/1.1 403")
@@ -566,7 +681,8 @@ mod tests {
     #[test]
     fn only_the_dashboard_name_decides_about_devices() {
         let directory = tempfile::tempdir().unwrap();
-        let state = directory.path();
+        let state = &directory.path().join("private");
+        private::directory(state).unwrap();
         let gate = "GET /_parcela/device HTTP/1.1\r\nHost: shop.local\r\nX-Parcela-Access: device\r\nX-Parcela-Hostname: shop.local\r\nX-Parcela-Client: 192.168.1.30\r\nUser-Agent: Phone\r\nSec-Fetch-Dest: document\r\n\r\n";
         let waiting = response_in(state, gate);
         assert!(waiting.starts_with("HTTP/1.1 403"), "{waiting}");
@@ -583,7 +699,7 @@ mod tests {
         let id = crate::proxy::devices::list(state).unwrap()[0].id.clone();
         let dashboard = "parcela-dashboard.localhost:1443";
         let decide = |host: &str, origin: &str, acting: &str| {
-            response_in(
+            authorized(
                 state,
                 &format!(
                     "POST /_parcela/devices/{id}/approve HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n{acting}\r\n"
@@ -605,7 +721,7 @@ mod tests {
             crate::proxy::devices::list(state).unwrap()[0].standing,
             crate::proxy::devices::Standing::Pending
         );
-        let listed = response_in(
+        let listed = authorized(
             state,
             &format!("GET /_parcela/devices HTTP/1.1\r\nHost: {dashboard}\r\n\r\n"),
         );

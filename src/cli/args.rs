@@ -192,7 +192,7 @@ pub enum Command {
         #[arg(long, conflicts_with = "workspace")]
         current: bool,
     },
-    /// Print the local dashboard URL
+    /// Print a private one-use dashboard sign-in URL (valid for 5 minutes)
     #[command(display_order = 9)]
     Ui,
     /// Offer URLs or files to the environment's browsers ($BROWSER)

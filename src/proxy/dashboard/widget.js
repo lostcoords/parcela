@@ -149,7 +149,14 @@
   };
   const link = (href, ...children) => element('a', { href, target: '_blank', rel: 'noopener' }, ...children);
   const fetchJson = async (path, options) => {
-    const response = await fetch(own(path), { cache: 'no-store', credentials: lan ? 'same-origin' : 'omit', ...options });
+    const headers = { ...options?.headers };
+    if (!shared) {
+      const token = localStorage.getItem('parcela:session');
+      if (!token) throw new Error('signed out');
+      headers.Authorization = 'Bearer ' + token;
+    }
+    const response = await fetch(own(path), { cache: 'no-store', credentials: lan ? 'same-origin' : 'omit', ...options, headers, redirect: 'error' });
+    if (!shared && response.status === 401) throw new Error('signed out');
     if (!response.ok) throw new Error(await response.text());
     return response.json();
   };
@@ -580,7 +587,12 @@
           element('ol', {}, ...members.map(row)),
         ]));
         if (!environments.length) list.replaceChildren(element('p', { className: 'empty', textContent: 'Parcela is still collecting environments…' }));
-      } catch {
+      } catch (error) {
+        if (error.message === 'signed out') {
+          list.replaceChildren(element('p', { className: 'empty' },
+            link(dashboard + '/_parcela/login?allow=' + location.hostname, 'Allow access'), ' to manage this project.'));
+          return;
+        }
         list.replaceChildren(element('p', { className: 'empty', textContent: 'Could not reach Parcela.' }));
       }
     };

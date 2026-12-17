@@ -2,9 +2,10 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     net::TcpListener,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -567,6 +568,72 @@ fn domain_names_answer_on_loopback_http_for_a_front_proxy_until_down() {
     }
 }
 
+// Keep even disposable tickets, authorization headers and file URLs out of process listings.
+fn private_curl(command: &mut Command, url: &str, headers: &[&str]) -> String {
+    let mut child = command
+        .args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "url = {url:?}").unwrap();
+    for header in headers {
+        writeln!(input, "header = {header:?}").unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "curl: {}", output.status);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+// Exercise the same single-use exchange as the browser, including the explicit app grant.
+fn dashboard_access(state: &Path, https: u16, app: &str) -> (String, String) {
+    let dashboard = "parcela-dashboard.localhost";
+    let post = |host: &str, path: &str, token: &str| {
+        let origin = format!("https://{host}:{https}");
+        private_curl(
+            Command::new("curl")
+                .args(["-sk", "--max-time", "5", "-X", "POST", "--resolve"])
+                .arg(format!("{host}:{https}:127.0.0.1"))
+                .args(["-w", "\n%{http_code}"]),
+            &format!("{origin}/_parcela/{path}"),
+            &[
+                "X-Parcela-Action: 1",
+                &format!("Origin: {origin}"),
+                &format!("Authorization: Bearer {token}"),
+            ],
+        )
+    };
+    let url = json_of(&cli(state, &["ui"]))["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ticket = url
+        .strip_prefix(&format!("https://{dashboard}:{https}/_parcela/login#"))
+        .unwrap();
+    let response = post(dashboard, "login", ticket);
+    let token = response
+        .strip_suffix("\n200")
+        .expect("redeem dashboard ticket");
+    assert!(
+        post(dashboard, "login", ticket).ends_with("\n401"),
+        "ticket must expire after use"
+    );
+    let approval = post(dashboard, &format!("allow?host={app}"), token);
+    let ticket = approval
+        .strip_suffix("\n200")
+        .unwrap()
+        .strip_prefix(&format!("https://{app}:{https}/_parcela/login#"))
+        .unwrap();
+    let session = post(app, "login", ticket);
+    let app_token = session.strip_suffix("\n200").expect("redeem app ticket");
+    (
+        format!("Authorization: Bearer {token}"),
+        format!("Authorization: Bearer {app_token}"),
+    )
+}
+
 #[test]
 fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_unshared() {
     if !["caddy", "curl", "python3"]
@@ -651,7 +718,7 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
         .output()
         .unwrap();
     assert!(up.status.success(), "{}", stderr(&up));
-    let local = |method: &str, path: &str, headers: &[&str]| {
+    let unsigned = |method: &str, path: &str, headers: &[&str]| {
         let mut curl = Command::new("curl");
         curl.args(["--silent", "--insecure", "--max-time", "5", "--include"])
             .args(["--request", method])
@@ -660,24 +727,18 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
                 "--resolve",
                 &format!("parcela-dashboard.localhost:{https}:127.0.0.1"),
             ]);
-        for header in headers {
-            curl.args(["--header", header]);
-        }
-        String::from_utf8_lossy(&curl.arg(path).output().unwrap().stdout).into_owned()
+        private_curl(&mut curl, path, headers)
     };
     let shared = |method: &str, path: &str, headers: &[&str]| {
         let mut curl = Command::new("curl");
         curl.args(["--silent", "--max-time", "5", "--include"])
             .args(["--request", method])
             .args(["--header", "Host: notes.dev.example.com"]);
-        for header in headers {
-            curl.args(["--header", header]);
-        }
-        let output = curl
-            .arg(format!("http://127.0.0.1:{domain_port}{path}"))
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        private_curl(
+            &mut curl,
+            &format!("http://127.0.0.1:{domain_port}{path}"),
+            headers,
+        )
     };
     let body = |response: String| {
         response
@@ -687,26 +748,60 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
             .to_owned()
     };
     let app = format!("https://notes.localhost:{https}");
+    let (dashboard_token, app_token) = dashboard_access(&proxy.state, https, "notes.localhost");
+    let dashboard = format!("https://parcela-dashboard.localhost:{https}");
+    for path in [
+        "/_parcela/opens",
+        "/_parcela/logs?environment=missing",
+        "/_parcela/environments",
+        "/_parcela/files/id/file.html",
+    ] {
+        for headers in [vec![], vec![dashboard_token.as_str()]] {
+            let response = unsigned("GET", &format!("{app}{path}"), &headers);
+            assert!(response.starts_with("HTTP/2 401"), "{path}");
+        }
+    }
+    for path in ["/api/status", "/_parcela/devices", "/_parcela/environments"] {
+        assert!(
+            unsigned("GET", &format!("{dashboard}{path}"), &[&app_token]).starts_with("HTTP/2 401")
+        );
+    }
+    assert!(
+        unsigned(
+            "POST",
+            &format!("{app}/_parcela/environments/x/start"),
+            &["X-Parcela-Action: 1", &format!("Origin: {app}")]
+        )
+        .starts_with("HTTP/2 401")
+    );
+    let local = |method: &str, path: &str, headers: &[&str]| {
+        let mut headers = headers.to_vec();
+        headers.push(if path.starts_with(&dashboard) {
+            &dashboard_token
+        } else {
+            &app_token
+        });
+        unsigned(method, path, &headers)
+    };
     let get = |path: &str| local("GET", &format!("{app}{path}"), &[]);
-    assert!(get("/send").ends_with("sent"));
+    assert!(unsigned("GET", &format!("{app}/send"), &[]).ends_with("sent"));
 
     let opens: Value = serde_json::from_str(&body(get("/_parcela/opens"))).unwrap();
     let opens = opens["opens"].as_array().unwrap();
     assert_eq!(opens.len(), 2);
     let file = opens[0]["href"].as_str().unwrap().to_owned();
     assert_eq!(opens[0]["label"], "Your sign-in link");
-    assert_eq!(
-        file,
-        format!(
-            "/_parcela/files/{}/rich.html",
-            opens[0]["id"].as_str().unwrap()
-        )
+    let id = opens[0]["id"].as_str().unwrap();
+    assert!(file.starts_with("/_parcela/files/") && file.ends_with(&format!("/{id}/rich.html")));
+    assert!(
+        unsigned("GET", &format!("{app}/_parcela/files/{id}/rich.html"), &[])
+            .starts_with("HTTP/2 401")
     );
     assert_eq!(
         opens[1]["href"], "/welcome?x=1",
         "a URL on its own host becomes a path"
     );
-    let page = get(&file);
+    let page = unsigned("GET", &format!("{app}{file}"), &[]);
     assert!(page.starts_with("HTTP/2 200"), "{page}");
     assert!(
         page.contains("content-security-policy: sandbox "),
@@ -923,11 +1018,11 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     assert!(
-        get("/").ends_with("sent"),
+        unsigned("GET", &format!("{app}/"), &[]).ends_with("sent"),
         "the restarted run answers locally"
     );
     assert!(
-        !shared("GET", "/", &[]).ends_with("sent"),
+        std::net::TcpStream::connect(("127.0.0.1", domain_port)).is_err(),
         "a page never shares what it starts, whatever the proxy was started with"
     );
 
@@ -1397,16 +1492,18 @@ fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else
     assert!(up.status.success(), "{}", stderr(&up));
     let down = parcela(&["down"]);
     assert!(down.status.success(), "{}", stderr(&down));
-    let curl = |path: &str, extra: &[&str]| {
-        let output = Command::new("curl")
-            .args(["-sk", "-w", "\n%{http_code}", "--resolve"])
-            .arg(format!("idle.localhost:{https}:127.0.0.1"))
-            .arg(format!("https://idle.localhost:{https}{path}"))
-            .args(extra)
-            .output()
-            .unwrap();
-        String::from_utf8(output.stdout).unwrap()
+    let (_, auth) = dashboard_access(&proxy.state, https, "idle.localhost");
+    let fetch = |path: &str, extra: &[&str], headers: &[&str]| {
+        private_curl(
+            Command::new("curl")
+                .args(["-sk", "-w", "\n%{http_code}", "--resolve"])
+                .arg(format!("idle.localhost:{https}:127.0.0.1"))
+                .args(extra),
+            &format!("https://idle.localhost:{https}{path}"),
+            headers,
+        )
     };
+    let curl = |path: &str, extra: &[&str]| fetch(path, extra, &[]);
     let document = ["-H", "Sec-Fetch-Dest: document"];
 
     let page = curl("/deep/path?x=1", &document);
@@ -1421,7 +1518,7 @@ fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else
     // The inventory is a cached snapshot, so it catches up with `down` shortly after.
     let deadline = Instant::now() + Duration::from_secs(20);
     let listed = loop {
-        let listed = curl("/_parcela/environments", &[]);
+        let listed = fetch("/_parcela/environments", &[], &[&auth]);
         if listed.contains("\"state\":\"stopped\"") || Instant::now() > deadline {
             break listed;
         }
@@ -1430,13 +1527,15 @@ fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else
     assert!(listed.contains("\"state\":\"stopped\""), "{listed}");
     assert!(listed.contains("\"current\":true"), "{listed}");
     // A client's own claim to another environment is replaced by the route's.
-    let claimed = curl(
+    let claimed = fetch(
         "/_parcela/environments",
-        &["-H", "X-Parcela-Environment: other"],
+        &[],
+        &[&auth, "X-Parcela-Environment: other"],
     );
     assert!(claimed.contains("\"current\":true"), "{claimed}");
     // Nothing started by itself, and an action still needs its header and origin.
-    let refused = curl("/_parcela/environments/x/start", &["-X", "POST"]);
+    assert!(curl("/_parcela/environments", &[]).ends_with("\n401"));
+    let refused = fetch("/_parcela/environments/x/start", &["-X", "POST"], &[&auth]);
     assert!(refused.ends_with("\n403"), "{refused}");
     let status = parcela(&["--json", "status"]);
     assert!(String::from_utf8_lossy(&status.stdout).contains("stopped"));

@@ -35,6 +35,7 @@ pub(super) struct Action {
 pub(super) struct Request<'a> {
     pub method: &'a str,
     pub target: &'a str,
+    pub files: &'a str,
     pub host: Option<&'a str>,
     pub origin: Option<&'a str>,
     pub acting: bool,
@@ -152,7 +153,7 @@ pub(super) fn respond(
             let offers: Vec<_> = crate::proxy::opens::list(&runtime)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|open| Offer::new(open, request.hostname))
+                .map(|open| Offer::new(open, request.hostname, request.files))
                 .collect();
             Response::json(
                 200,
@@ -528,6 +529,7 @@ fn file(runtime: &Path, path: &str) -> Response {
     let not_found = Response::text(404, "No Parcela page here");
     let Some((id, name)) = path
         .strip_prefix("files/")
+        .and_then(|rest| rest.split_once('/').map(|(_, path)| path))
         .and_then(|rest| rest.split_once('/'))
     else {
         return not_found;
@@ -556,7 +558,7 @@ struct Offer {
     label: String,
 }
 impl Offer {
-    fn new(open: crate::proxy::opens::Open, hostname: &str) -> Self {
+    fn new(open: crate::proxy::opens::Open, hostname: &str, files: &str) -> Self {
         let (href, label) = match &open.target {
             crate::proxy::opens::Target::Url { url } => {
                 let rest = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
@@ -578,8 +580,9 @@ impl Offer {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let label = open.title.clone().unwrap_or_else(|| name.clone());
+                let key = super::auth::file_key(files, &open.id);
                 (
-                    format!("/_parcela/files/{}/{}", open.id, escape(&name)),
+                    format!("/_parcela/files/{key}/{}/{}", open.id, escape(&name)),
                     label,
                 )
             }
@@ -637,7 +640,7 @@ mod tests {
             target,
             title: None,
         };
-        Offer::new(open, "shop.localhost")
+        Offer::new(open, "shop.localhost", "grant")
     }
 
     fn snapshot() -> Mutex<Snapshot> {
@@ -668,6 +671,7 @@ mod tests {
         Request {
             method,
             target: path,
+            files: "grant",
             host: Some(host),
             origin: Some(if environment.is_empty() {
                 "https://parcela-dashboard.localhost:1443"
