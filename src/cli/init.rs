@@ -33,14 +33,28 @@ fn suggest(directory: &Path) -> Result<Suggestion> {
         } else {
             "npm run dev --"
         };
-        let host = if script.contains("next") {
-            "--hostname"
-        } else {
-            "--host"
+        // Only append flags when we know which program receives them. Never
+        // evaluate package scripts or copy their contents into parcela.yaml.
+        let (flags, reason) = match script
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["vite"] | ["vite", "dev" | "serve"] => (
+                "--port $PORT --host 127.0.0.1 --strictPort",
+                "Vite dev server detected",
+            ),
+            ["next", "dev"] | ["next", "dev", "--turbo" | "--turbopack" | "--webpack"] => (
+                "--port $PORT --hostname 127.0.0.1",
+                "Next.js dev server detected",
+            ),
+            _ => bail!(
+                "custom dev script detected. Run `parcela init --command '<your dev command>'` with a server that listens on 127.0.0.1:$PORT"
+            ),
         };
         return Ok(Suggestion {
-            command: format!("{run} --port $PORT {host} 127.0.0.1"),
-            reason: Some("package.json has a dev script; check that it accepts these flags"),
+            command: format!("{run} {flags}"),
+            reason: Some(reason),
         });
     }
     if directory.join("Gemfile").is_file() && directory.join("bin/rails").is_file() {

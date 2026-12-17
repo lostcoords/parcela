@@ -145,8 +145,8 @@ fn init_suggests_the_command_from_project_files() {
         init(&node, &[]),
         expected(
             "node",
-            Some("package.json has a dev script; check that it accepts these flags"),
-            "npm run dev -- --port $PORT --host 127.0.0.1"
+            Some("Vite dev server detected"),
+            "npm run dev -- --port $PORT --host 127.0.0.1 --strictPort"
         )
     );
     let rails = directory(&t, "rails");
@@ -186,4 +186,51 @@ fn init_never_overwrites_an_existing_manifest() {
         fs::read_to_string(path.join("parcela.yaml")).unwrap(),
         "web: mine\n"
     );
+}
+
+#[test]
+fn init_recognizes_direct_dev_servers_without_running_package_scripts() {
+    let t = TempDir::new().unwrap();
+    for (lock, run) in [
+        ("pnpm-lock.yaml", "pnpm run dev"),
+        ("yarn.lock", "yarn dev"),
+        ("bun.lock", "bun run dev"),
+        ("bun.lockb", "bun run dev"),
+    ] {
+        let path = directory(&t, lock);
+        fs::write(path.join(lock), "").unwrap();
+        fs::write(
+            path.join("package.json"),
+            r#"{"scripts":{"dev":"next dev --turbopack"}}"#,
+        )
+        .unwrap();
+        let text = init(&path, &["--name", "shop"]);
+        assert!(text.contains(&format!("command: {run} --port $PORT --hostname 127.0.0.1")));
+    }
+    let django = directory(&t, "django");
+    fs::write(django.join("manage.py"), "").unwrap();
+    assert!(init(&django, &[]).contains("python3 manage.py runserver 127.0.0.1:$PORT"));
+}
+
+#[test]
+fn ambiguous_package_scripts_need_an_explicit_command() {
+    let t = TempDir::new().unwrap();
+    let path = directory(&t, "custom");
+    for script in [
+        "node next-server.js",
+        "vite --port 4000",
+        "next dev && touch private",
+        "vite build",
+        "npm run api",
+    ] {
+        let package = serde_json::json!({"scripts": {"dev": script}});
+        fs::write(path.join("package.json"), package.to_string()).unwrap();
+        let attempt = cli(&path, &["init"]);
+        assert!(!attempt.status.success());
+        let message = String::from_utf8_lossy(&attempt.stderr);
+        assert!(message.contains("--command") && !message.contains(script));
+        assert!(!path.join("parcela.yaml").exists());
+    }
+    assert!(!path.join("private").exists());
+    assert!(init(&path, &["--command", "bin/web"]).contains("command: bin/web"));
 }
