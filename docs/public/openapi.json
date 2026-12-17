@@ -1,0 +1,110 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Parcela documentation API",
+    "version": "1.0.0",
+    "description": "Read public documentation without authentication. Both endpoints support HEAD and optional .json suffixes. This API cannot access or control local environments."
+  },
+  "servers": [{ "url": "https://parcela.run" }],
+  "security": [],
+  "paths": {
+    "/api/docs": {
+      "get": {
+        "operationId": "listDocumentationPages",
+        "summary": "List public pages with their slugs, canonical URLs and Markdown links",
+        "responses": {
+          "200": {
+            "description": "All published documentation pages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["pages"],
+                  "properties": {
+                    "pages": { "type": "array", "items": { "$ref": "#/components/schemas/Page" } }
+                  }
+                }
+              }
+            }
+          },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/docs/{slug}": {
+      "get": {
+        "operationId": "getDocumentationPage",
+        "summary": "Read one page with its full Markdown source",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "description": "A page slug from GET /api/docs.",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+            "example": "cli"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page and its Markdown content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/Page" },
+                    {
+                      "type": "object",
+                      "required": ["markdown"],
+                      "properties": { "markdown": { "type": "string" } }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No published page has this slug",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Unavailable": {
+        "description": "Documentation temporarily unavailable",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      }
+    },
+    "schemas": {
+      "Page": {
+        "type": "object",
+        "required": ["slug", "title", "description", "url", "markdown_url"],
+        "properties": {
+          "slug": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "url": { "type": "string", "format": "uri" },
+          "markdown_url": { "type": "string", "format": "uri" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "url": "https://parcela.run/",
+  "goal": "Find the CLI instructions for starting an existing checkout without sharing it",
+  "locale": "en-US",
+  "steps": [
+    {"action": "click", "role": "link", "name": "Reference"},
+    {"action": "expect", "text": "parcela up [--detach]"},
+    {"action": "expect", "text": "--no-share"},
+    {"action": "expect", "text": "Disables all sharing for this run"}
+  ]
+}

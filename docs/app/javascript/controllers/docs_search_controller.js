@@ -1,5 +1,4 @@
 import { Controller } from "@hotwired/stimulus"
-import MiniSearch from "minisearch"
 
 const PER_GROUP = 6
 const SEARCH = {
@@ -10,46 +9,38 @@ const SEARCH = {
   fuzzy: (term) => (term.length > 3 ? 0.2 : false),
 }
 
-// Answers lc-search:query for the docs: /search.json downloads and MiniSearch indexes it while
-// the page is idle, and each query renders its best matches, grouped, from the templates.
+// Fetch the index on first use. Only the newest query should update the dialog.
 export default class extends Controller {
   static targets = ["group", "result"]
   static values = { url: String }
 
-  connect() {
-    this.idle = (window.requestIdleCallback ?? setTimeout)(() => this.prepare().catch(() => {}))
-  }
-
-  disconnect() {
-    ;(window.cancelIdleCallback ?? clearTimeout)(this.idle)
-  }
-
-  query(event) {
+  async query(event) {
     event.preventDefault()
     this.latest = event.detail
     if (this.index) return this.render()
-    this.prepare()
-      .then(() => this.render())
-      .catch((error) => console.error(error))
+
+    const { results } = event.detail
+    results.textContent = "Loading documentation…"
+    try {
+      this.preparing ??= this.prepare()
+      await this.preparing
+    } catch {
+      this.preparing = null
+      if (this.latest === event.detail) results.textContent = "Search could not load. Type to retry."
+      return
+    }
+    if (this.latest === event.detail) this.render()
   }
 
-  prepare() {
-    this.preparing ??= fetch(this.urlValue)
-      .then((response) => {
-        if (!response.ok) throw new Error(`${this.urlValue} answered ${response.status}`)
-        return response.json()
-      })
-      .then(({ icons, documents }) => {
-        this.groups = Object.keys(icons)
-        this.documents = documents.map((document, id) => ({ ...document, id }))
-        this.index = new MiniSearch({ fields: ["title", "keywords", "detail", "text"] })
-        this.index.addAll(this.documents)
-      })
-      .catch((error) => {
-        this.preparing = null
-        throw error
-      })
-    return this.preparing
+  async prepare() {
+    const [{ default: MiniSearch }, response] = await Promise.all([import("minisearch"), fetch(this.urlValue)])
+    if (!response.ok) throw new Error(`${this.urlValue} answered ${response.status}`)
+    const { icons, documents } = await response.json()
+    this.groups = Object.keys(icons)
+    this.documents = documents.map((document, id) => ({ ...document, id }))
+    const index = new MiniSearch({ fields: ["title", "keywords", "detail", "text"] })
+    index.addAll(this.documents)
+    this.index = index
   }
 
   render() {

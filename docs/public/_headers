@@ -1,3 +1,9 @@
 /install.sh
   Content-Type: text/x-shellscript; charset=utf-8
   Cache-Control: public, max-age=300
+
+/llms.txt
+  X-Robots-Tag: noindex
+
+/openapi.json
+  X-Robots-Tag: noindex

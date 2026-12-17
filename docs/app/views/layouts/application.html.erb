@@ -6,9 +6,16 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="darkreader-lock">
     <meta name="theme-color" content="#0c1219">
-    <% if @page %><%= page_meta(@page) %><% else %><meta name="robots" content="noindex"><% end %>
+    <% if @page %>
+      <%= page_meta(@page) %>
+      <link rel="alternate" type="text/markdown" href="<%= @page.markdown_path %>">
+      <%= structured_data(@page) %>
+    <% else %>
+      <meta name="robots" content="noindex">
+    <% end %>
     <link rel="icon" type="image/png" href="<%= asset_path("logo.png") %>">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <%= preload_link_tag "Manrope-Latin.woff2", as: "font", type: "font/woff2", crossorigin: "anonymous" %>
     <%= stylesheet_link_tag "tailwind", "site", "highlight", "docs_shell", *yield(:stylesheets).split, data: { turbo_track: "reload" } %>
     <%= javascript_importmap_tags %>
     <%= render "shared/analytics" %>

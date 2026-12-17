@@ -1,6 +1,5 @@
 # Data and small pieces for the landing page.
 module HomeHelper
-  INSTALL = "curl -fsSL https://parcela.run/install.sh | sh".freeze
   INSTALL_PARTS = [ [ "#B392F0", "curl" ], [ "#79B8FF", " -fsSL" ], [ "#9ECBFF", " https://parcela.run/install.sh" ], [ "#F97583", " |" ], [ "#B392F0", " sh" ] ].freeze
 
   AGENT_COLORS = { "Claude Code" => "#d97757", "Codex" => "#39c99e", "Copilot" => "#b58cff", "Gemini CLI" => "#4796e3" }.freeze
@@ -60,7 +59,15 @@ module HomeHelper
   end
 
   def brand_mark(path, **attributes)
-    tag.svg(tag.path(d: path, fill: "currentColor"), viewBox: "0 0 24 24", aria: { hidden: true }, focusable: "false", **attributes)
+    # Each marquee repeats a mark four times. Keep a single path per page.
+    @brand_paths ||= {}
+    drawing = if (id = @brand_paths[path])
+      tag.use(href: "##{id}")
+    else
+      id = @brand_paths[path] = "brand-#{@brand_paths.size}"
+      tag.path(id:, d: path, fill: "currentColor")
+    end
+    tag.svg(drawing, viewBox: "0 0 24 24", aria: { hidden: true }, focusable: "false", **attributes)
   end
 
   # Copy whose backticked parts are inline code.
@@ -80,19 +87,11 @@ module HomeHelper
     end
   end
 
-  def home_button(text, url, variant: :primary, start: false, arrow: true, data: {})
-    classes = [ "home-button", ("home-start" if start), ("home-secondary" if variant == :secondary) ].compact.join(" ")
-    lc_button_link_to(url, variant: start ? :primary : variant, size: start ? :lg : :md, class: classes, data:) do
-      safe_join([ text, (lucide("arrow-right", class: "home-arrow") if arrow) ].compact)
-    end
-  end
-
-  # The install command with a copy button, as a pill.
-  def install_command(**attributes)
-    tag.div(class: [ "install-command", attributes.delete(:class) ].compact.join(" "), **attributes) do
+  def install_command(id)
+    tag.div(class: "install-command") do
       safe_join([
-        tag.code(safe_join(INSTALL_PARTS.map { |color, text| tag.span(text, style: "color: #{color}") }), class: "install-text"),
-        lc_copy_button(value: INSTALL, icon_only: true, variant: :ghost, size: :sm, aria: { label: "Copy install command" }, class: "install-copy")
+        tag.code(safe_join(INSTALL_PARTS.map { |color, text| tag.span(text, style: "color: #{color}") }), id:, class: "install-text"),
+        lc_copy_button("Copy install command", source: id, icon_only: true, size: :sm)
       ])
     end
   end

@@ -3,6 +3,7 @@ url,lang,keyword,role,must_appear
 /,en,coding agents,secondary,h1
 /docs/getting-started,en,install Parcela,primary,page
 /docs/worktrees,en,Git worktrees,primary,page
+/docs/worktrees,en,git worktree add,secondary,page
 /docs/worktrees,en,parallel coding agents,secondary,page
 /docs/frameworks,en,PostgreSQL,primary,page
 /docs/frameworks,en,Redis,secondary,page

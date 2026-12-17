@@ -1,5 +1,12 @@
 Rails.application.routes.draw do
-  root "home#show"
+  root "pages#show", slug: "index"
+  %w[about contact privacy].each { |slug| get slug, to: "pages#show", slug:, format: false }
+
+  get "llms.txt", to: "pages#guide", format: false
+  get ":slug.md", to: "pages#markdown", as: :top_markdown, format: false
+  get "docs/:slug.md", to: "pages#markdown", as: :doc_markdown, format: false
+  get "api/docs", to: "pages#catalog"
+  get "api/docs/:slug", to: "pages#document", as: :api_doc
 
   get "docs/", to: "pages#show", slug: "docs", as: :docs_index
   get "docs/:slug/", to: "pages#show", as: :page

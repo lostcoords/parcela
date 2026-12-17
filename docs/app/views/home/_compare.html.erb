@@ -8,11 +8,11 @@
   <div class="section-head center">
     <%= section_heading "worktrees" do %>Each worktree runs <%= pen_mark "its own copy" %> of the app<% end %>
     <p class="section-lead">
-      Checkouts of the same app usually compete for one port, so only one agent at a time
-      can run its changes. Parcela gives each checkout its own ports and URL, so every agent
-      can open its own app and check its work.
+      Parcela is an open-source CLI for running the same app in several Git worktrees
+      or jj workspaces. Each checkout gets its own ports and a local HTTPS URL,
+      so agents can test their changes side by side.
     </p>
-    <div class="section-actions"><%= home_button "Run parallel worktrees", "/docs/worktrees" %></div>
+    <div class="section-actions"><%= lc_button_link_to "Run parallel worktrees", "/docs/worktrees", icon: "arrow-right", icon_position: :end %></div>
   </div>
   <div class="sides">
     <% sides.each_with_index do |side, s| %>

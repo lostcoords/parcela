@@ -21,6 +21,25 @@ class SiteTest < ActiveSupport::TestCase
   def html(page) = output.join(page.path == "/" ? "index.html" : "#{page.path.delete_prefix("/")}.html").read
   def head(page) = Nokogiri::HTML5(html(page)).at_css("head")
 
+  test "the read-only catalog and Markdown files agree for every public page" do
+    catalog = JSON.parse(output.join("api/docs.json").read).fetch("pages")
+    assert_equal Docs::PAGES.map(&:slug), catalog.map { it.fetch("slug") }
+    guide = output.join("llms.txt").read
+    assert_includes guide, "When to use Parcela"
+    assert_includes guide, "--no-share"
+    catalog.each do |summary|
+      slug = summary.fetch("slug")
+      doc = JSON.parse(output.join("api/docs", "#{slug}.json").read)
+      text = doc.delete("markdown")
+      assert_equal summary, doc
+      assert_equal text, output.join(URI(summary.fetch("markdown_url")).path.delete_prefix("/")).read
+      assert_includes guide, summary.fetch("markdown_url") unless slug == "index"
+      assert_not_includes text, Dir.home
+      assert_no_match %r{^!.*\(\.\./diagrams/}, text
+    end
+    assert_includes output.join("docs/how-it-works.md").read, "```mermaid"
+  end
+
   test "every Markdown view is a published page" do
     slugs = Docs::PAGES.map(&:slug)
     Rails.root.glob("app/views/pages/*.html.md").each do |file|

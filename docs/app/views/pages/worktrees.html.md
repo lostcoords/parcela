@@ -31,7 +31,7 @@ To create a worktree from an app, run `parcela ui` and open its private dashboar
 
 Use `--json` and keep the returned `.workspace.id` and `.workspace.source` for each agent. From any directory, use `parcela --workspace "$ENVIRONMENT_ID" status`, `logs`, `task`, `restart`, or `down`. Names and URLs also work as selectors when unambiguous.
 
-You can still create checkouts with Git or jj yourself, then run `parcela up --detach` in each one.
+If you already use `git worktree add` or `jj workspace add`, keep that workflow. Run `parcela up --detach` inside each existing checkout. Parcela assigns a free backend port to each service, so both copies can run at once.
 
 ### Reproduce a test dataset
 

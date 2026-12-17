@@ -17,3 +17,9 @@ Run each checkout at its own HTTPS URL. Start with the task you need.
 ## Example and internals
 
 The [tutorial](/docs/tutorial) builds a page, API, worker, and second environment. [How it works](/docs/how-it-works) draws the pieces and how a request reaches your app; [architecture](/docs/architecture) explains process ownership and recovery. [Contributing](/docs/contributing) covers development and verification.
+
+## Read the docs from a tool
+
+Start with the [agent guide](/llms.txt). Append `.md` to a page URL or send `Accept: text/markdown` for the Markdown source. The homepage is [index.md](/index.md).
+
+The [JSON catalog](/api/docs.json) lists the pages and their URLs. Fetch a guide by slug, for example [the CLI reference](/api/docs/cli.json). The [OpenAPI description](/openapi.json) covers both read-only requests. The site has no access to your local environments.

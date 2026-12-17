@@ -1,5 +1,6 @@
 // Serves the built site, target/docs from `bin/rails kiln:build` and `npm run cards`, at parcela.run;
-// worker.mjs only handles /api/*. POSTHOG_KEY is a secret (`wrangler secret put POSTHOG_KEY`).
+// API and page requests go to the Worker. Other assets are served directly.
+// POSTHOG_KEY is a secret (wrangler secret put POSTHOG_KEY).
 {
   "name": "parcela-site",
   "account_id": "1745c65c70c5efcde26eed7a4d79d42d",
@@ -9,9 +10,14 @@
   "assets": {
     "directory": "../target/docs",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"],
+    "run_worker_first": [
+      "/", "/index.md", "/docs", "/docs.md", "/docs/*",
+      "/about", "/about.md", "/privacy", "/privacy.md", "/contact", "/contact.md",
+      "/api", "/api/*"
+    ],
     "html_handling": "auto-trailing-slash",
-    "not_found_handling": "404-page"
+    // Let the Worker negotiate HTML or Markdown on misses too.
+    "not_found_handling": "none"
   },
   "routes": [{ "pattern": "parcela.run", "custom_domain": true }]
 }

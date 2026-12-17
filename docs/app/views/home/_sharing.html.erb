@@ -9,7 +9,7 @@
     <p class="section-lead">
       Sharing is off by default. Choose a sharing option when you start the app, or set a default on your machine. Use <code>--no-share</code> to keep a run local.
     </p>
-    <div class="section-actions"><%= home_button "Share an environment", "/docs/worktrees#share-with-another-device" %></div>
+    <div class="section-actions"><%= lc_button_link_to "Share an environment", "/docs/worktrees#share-with-another-device", icon: "arrow-right", icon_position: :end %></div>
   </div>
   <%# Arrows run from this machine's screen to each other screen. They are measured, so they follow the layout at every width. %>
   <div class="net" data-controller="home-arrows">

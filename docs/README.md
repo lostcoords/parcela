@@ -84,10 +84,18 @@ The Python tests execute the Claude install block in a sandbox. The live suite r
 
 The site loads `lostcoords/ui/helpers/core` for copy buttons and lazy controllers. The full Rails entry point also imports Turbo, which this static site does not use. Check the search dialog in a browser after a UI upgrade.
 
-The site is dark only: `<html data-theme="dark">`, with no theme switch, and a `darkreader-lock` meta tag so Dark Reader leaves it alone. Code blocks use `lc_code_block` for the copy button. Search uses `lc_search` with MiniSearch over `/search.json`: one entry per page and one per h2 or h3 section. The header, favicon, social cards and Apple touch icon (`public/apple-touch-icon.png`, the mascot on `#171717` at 180 px) use Fence Buddy from `assets/brand/logo.png`.
+The site is dark only: `<html data-theme="dark">`, with no theme switch, and a `darkreader-lock` meta tag so Dark Reader leaves it alone. Code blocks use `lc_code_block` for the copy button. Opening `lc_search` loads MiniSearch and `/search.json`. The browser indexes one entry per guide and one per h2 or h3 section. The header, favicon, social cards and Apple touch icon (`public/apple-touch-icon.png`, the mascot on `#171717` at 180 px) use Fence Buddy from `assets/brand/logo.png`.
 
 ## Publishing pipeline
 
 The `Documentation` workflow runs the checks, builds `target/docs` and draws the cards, then deploys when a push to `main` matches its path filters. `wrangler.jsonc` configures the Cloudflare Worker `parcela-site` and its static assets. Deployment uses the `CLOUDFLARE_API_TOKEN` repository secret.
 
-The build copies the installer and the schema to the site root and the downloads to `/assets/`. It also writes `public/_headers` for the installer, `robots.txt`, `sitemap.xml` and `404.html`. The Worker serves the static pages and the telemetry endpoint (`worker.mjs`) on `parcela.run`.
+The build copies the installer and the schema to the site root and the downloads to `/assets/`. It also writes `public/_headers` for the installer, `robots.txt`, `sitemap.xml` and `404.html`. The Worker (`worker.mjs`) handles page requests, API routes and missing paths. Cloudflare serves the remaining assets directly.
+
+## Machine-readable pages
+
+Kiln renders HTML, Markdown and JSON from the same page list. Add a guide to `Docs::GROUPS` or `Docs::PAGES` and update `seo/search/pages.csv`. For a new top-level page, also update the Rails routes, Worker path list and `wrangler.jsonc`. Keep the sitemap limited to HTML.
+
+Request `/llms.txt` for the agent guide. Use the alternate link in the HTML head or send `Accept: text/markdown`. Check for `Vary: Accept` on the canonical URL and a real 404 for a missing page. The [OpenAPI schema](/openapi.json) describes the read-only docs catalog. CLI telemetry has a separate endpoint and accepts only the documented event fields.
+
+To exercise the complete Worker locally, build the site and start Wrangler in local mode on an unused loopback port with no production secrets. Pass that port to `PARCELA_DOCS_TEST_PORT` when running `npm test`. The integration test checks each catalog entry against the served page and Markdown.

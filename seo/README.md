@@ -19,7 +19,23 @@ The [inventory](search/pages.csv) lists the English HTML pages this revision sho
 
 The [live sitemap](https://parcela.run/sitemap.xml) listed 16 pages before this revision. A workshop 0.9.0 capture of those pages passed the site check. Requests with `Accept: text/markdown` received HTML on all 16, an advisory for agent clients. The homepage H1 missed the proposed local HTTPS and worktree wording. The worktrees guide missed the secondary phrase about parallel coding agents.
 
-The six entry pages in [sources.json](sources.json) rendered the expected Umami performance tag. No field or search data was available for this review. Run the authenticated reports below before drawing conclusions about acquisition or speed.
+The six entry pages in [sources.json](sources.json) rendered the expected Umami performance tag. Google accepted the canonical URL for each of the six entry pages. The visible queries leaned toward the product name and included unrelated searches for Parcel. Bing returned crawl dates for all six pages but no site traffic rows. Its US English keyword history covered “git worktree” and suggested “git worktree add” as a related query. It returned no exact history for “git worktree port conflicts”, “parallel coding agents”, “local https” or “localhost https”. Keep the existing worktrees guide and show how to use an existing checkout. Narrower demand remains unproven. Keep private search reports outside the repository.
+
+The [public agent scan](https://is-agentic.com/scan/parcela.run) scored the deployed version 52/100. The read-only [journey](journey.json) followed the Reference link from the homepage to the CLI guide, then found the detached start command and the switch to disable sharing. Codex with GPT-6 ran it in Chromium on December 17. Both analytics hosts were blocked by the runner. This proves discoverability of the instructions only. Test actual startup separately with the disposable CLI suites.
+
+After publication, repeat the journey and check the production response headers and Markdown 404. Compare the [agent index](https://parcela.run/llms.txt) and the [catalog](https://parcela.run/api/docs) to the new inventory. Check the score again only on the public origin. Leave out any unverified address, reviews or contact details. Compare search data 28 complete days after recrawl.
+
+## Local performance on 2026-12-17
+
+Three cold Chromium loads per page with the same 390 × 844 viewport, reduced motion, no throttling, local asset interception and no third-party scripts. The baseline was the build at `e96d080e`. Timings below are medians. These runs measure rendering on one machine. Network and field performance remain unknown.
+
+| Page | LCP before → after (ms) | CLS before → after | Fonts | Raw CSS bytes before → after |
+| --- | --- | --- | --- | --- |
+| Home | 116 → 96 | 0.0013 → 0 | 3 | 377810 → 376031 |
+| Get started | 96 → 64 | 0.0221 → 0 | 2 | 353759 → 354223 |
+| Worktrees | 112 → 104 | 0.0665 → 0 | 3 | 353759 → 354223 |
+
+The initial module preload count went from 12 to 3 on each page. The search index and MiniSearch now load on first use. The hero kept its placeholder. The largest paint was a paragraph on each page. Local response starts were 3–5 ms and no blocking time was recorded. A single keyboard interaction did not yield a reportable INP. The private Umami API timed out from this host. Verify real user performance when field data is available.
 
 ## Run the checks
 
@@ -39,6 +55,7 @@ After release, check HTTP behavior separately. Keep raw captures and account rep
 ```sh
 seo="$workshop/bin/seo"
 reports=$(mktemp -d)
+"$seo" journey --json seo/journey.json > "$reports/journey.json"
 "$seo" capture https://parcela.run --pages seo/search/pages.csv > "$reports/site.json"
 "$seo" audit . --site "$reports/site.json"
 "$seo" keywords "$reports/site.json" --csv seo/search/keywords.csv

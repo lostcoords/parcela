@@ -16,8 +16,10 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
 
   // Exercise the build with the production URL shape, without a server or live analytics.
+  const searchRequests = [];
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/search.json' || url.pathname.startsWith('/assets/minisearch-')) searchRequests.push(url.pathname);
     if (url.origin !== 'https://parcela.run') return route.fulfill({ body: '' });
     let path = url.pathname.slice(1) || 'index.html';
     if (!path.includes('.')) path += '.html';
@@ -38,6 +40,16 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
       if (await heading.count()) {
         const lines = await heading.evaluate(el => el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight));
         assert.ok(lines < 2.1, `Hero wraps at ${width}px`);
+        const commands = await page.locator('.install-command').all();
+        assert.equal(commands.length, 2);
+        for (const command of commands) {
+          assert.ok(await command.evaluate(el => {
+            const text = el.querySelector('code');
+            const button = el.querySelector('button').getBoundingClientRect();
+            return text.scrollWidth <= text.clientWidth && text.getBoundingClientRect().right <= button.left &&
+              button.right <= el.getBoundingClientRect().right;
+          }), `Install command overlaps or clips at ${width}px`);
+        }
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         `${page.url()} overflows at ${width}px`);
@@ -46,17 +58,50 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
 
   await page.goto('https://parcela.run/');
   await checkWidths();
-  await page.locator('.hero').getByRole('button', { name: 'Copy', exact: true }).click();
-  await page.waitForFunction(() => window.copied && window.copied === window.copyEvent);
-  assert.equal(await page.evaluate(() => window.copied), await page.locator('.hero .install-text').textContent());
-  await page.getByText('Does it work with my project?', { exact: true }).click();
-  assert.ok(await page.locator('.question[open] p').isVisible());
+  const header = page.getByRole('banner');
+  const home = header.getByRole('link', { name: 'Parcela home' });
+  const docs = header.getByRole('link', { name: 'Docs', exact: true });
+  async function waitForGlass(opacity) {
+    await page.waitForFunction(value =>
+      getComputedStyle(document.querySelector('[data-slot=app-header-glass]')).opacity === value, opacity);
+  }
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const width of [1360, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
+    await waitForGlass('0');
+    const left = (await home.boundingBox()).x;
+    await page.evaluate(() => scrollTo({ top: 320, behavior: 'instant' }));
+    await waitForGlass('1');
+    const scrolled = await home.boundingBox();
+    assert.ok(scrolled.y >= 0 && scrolled.y < 80);
+    if (width === 1360) assert.ok(scrolled.x > left, 'Desktop navigation steps into the bar');
+    await home.focus();
+    await page.keyboard.press('Tab');
+    assert.ok(await docs.evaluate(el => el === document.activeElement));
+    assert.ok(await header.getByRole('link', { name: 'Parcela on GitHub' }).isVisible());
+  }
 
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const command = page.locator('.hero .install-command');
+  await command.getByRole('button', { name: 'Copy install command' }).press('Enter');
+  await page.waitForFunction(() => window.copied && window.copied === window.copyEvent);
+  assert.equal(await page.evaluate(() => window.copied), 'curl -fsSL https://parcela.run/install.sh | sh');
+  assert.equal(await page.evaluate(() => window.copied), await command.locator('code').textContent());
+  const question = page.locator('.questions details').filter({ hasText: 'Does it work with my project?' });
+  await question.locator('summary').press('Enter');
+  assert.ok(await question.locator('p').isVisible());
+  await question.locator('summary').press('Space');
+  await question.locator('p').waitFor({ state: 'hidden' });
+
+  assert.deepEqual(searchRequests, [], 'the index and search engine wait for the first search');
   await page.keyboard.press('ControlOrMeta+k');
   const dialog = page.locator('dialog:visible');
   await dialog.locator('input:visible').fill('shared machines');
   await dialog.locator('a[href="/docs/shared-machines"]').first().click();
   await page.waitForURL('**/docs/shared-machines');
+  assert.equal(searchRequests.filter(path => path === '/search.json').length, 1);
+  assert.equal(searchRequests.length, 2);
   await checkWidths();
   const menu = page.locator('[data-slot=docs-shell-menu]');
   await menu.locator('summary').click();

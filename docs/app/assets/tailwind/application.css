@@ -22,14 +22,13 @@ html[data-theme="dark"] {
   color-scheme: dark;
   --parcela-ink: #122635;
   --parcela-brand: #64e7c1;
-  --parcela-brand-strong: #085947;
   --background: #0c1219;
   --foreground: #edf5fa;
   --card: color-mix(in oklab, var(--parcela-ink) 24%, oklch(21% 0 0));
   --card-foreground: var(--foreground);
   --popover: var(--card);
   --popover-foreground: var(--foreground);
-  --primary: var(--foreground);
+  --primary: var(--parcela-brand);
   --primary-foreground: var(--background);
   --secondary: var(--card);
   --secondary-foreground: var(--foreground);
@@ -40,6 +39,7 @@ html[data-theme="dark"] {
   --destructive: #ff8a8d;
   --border: color-mix(in oklab, var(--foreground) 14%, transparent);
   --input: var(--border);
+  --lc-nav-indicator: color-mix(in oklab, var(--primary) 14%, var(--background));
   --ring: var(--parcela-brand);
   --radius: 1rem;
 }

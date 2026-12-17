@@ -20,7 +20,7 @@ the whole app in any checkout or worktree, each at its own HTTPS URL.
 1. If `parcela --version` fails, install it:
    curl -fsSL https://parcela.run/install.sh | sh
    Then run `parcela doctor` and tell me what it says is missing.
-2. Read `parcela --skill` and https://parcela.run/docs/configuration/.
+2. Read `parcela --skill` and https://parcela.run/docs/configuration.
    Save the skill where you load skills (for Claude Code,
    .claude/skills/parcela/SKILL.md) unless one is there.
 3. Find how the project runs today: Procfile, bin/dev,
@@ -35,12 +35,13 @@ the whole app in any checkout or worktree, each at its own HTTPS URL.
      as one service with `compose: {file, services}`, the apps
      native, as in
      https://parcela.run/docs/frameworks#docker-compose;
-   - hooks.setup to install packages, copy .env from
-     $PARCELA_PRIMARY_DIR and create and seed the database;
-     hooks.prestart to run migrations.
-   Ask me before deciding how databases, uploads or queues are shared.
-5. Run `parcela doctor`, then `parcela up --detach`. Check every URL
-   with curl and read `parcela logs`. Fix what fails.
+   - hooks.setup for project dependencies. Follow this repository's
+     instructions for secrets. Do not copy .env by default.
+   Ask me before sharing databases, uploads or queues. Confirm the
+   target and permissions before running migrations or seed tasks.
+5. Check `parcela doctor`, `parcela sharing` and the configured hooks.
+   Start with `parcela up --detach --no-share` unless I asked to share.
+   Check the local URLs and service status. Redact secrets from logs.
 6. Show me parcela.yaml and what you verified. Leave the app running.
 ```
 

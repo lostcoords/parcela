@@ -1,16 +1,11 @@
 .site-header {
-  --lc-app-header-bar-width: 85rem;
-}
-
-.site-header,
-.docs-shell {
-  --lc-nav-indicator: color-mix(in oklab, var(--parcela-brand) 14%, var(--background));
+  --lc-glass-bar-fill: color-mix(in oklab, var(--background) 86%, var(--parcela-brand) 5%);
+  --lc-glass-bar-edge: color-mix(in oklab, var(--parcela-brand) 16%, transparent);
 }
 
 .docs-shell {
   --lc-docs-shell-sidebar-width: 14rem;
   --lc-docs-shell-contents-width: 12rem;
-  --primary: var(--parcela-brand);
 }
 
 .docs-article {
@@ -18,17 +13,6 @@
   --lc-reading-flow: 1.1em;
   --lc-reading-marker: var(--parcela-brand);
   overflow-wrap: anywhere;
-}
-
-.docs-article h1 {
-  font-weight: 800;
-  letter-spacing: -0.04em;
-}
-
-.docs-article h2 {
-  margin-top: 2.5em;
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--border);
 }
 
 /* Keep wide Markdown tables inside the reading column on phones. */

@@ -1,5 +1,5 @@
 <% section = Docs::GROUPS.find { |group| group.pages.include?(@page) } %>
-<%= lc_app_header class: "site-header" do |header| %>
+<%= lc_app_header variant: :bar, transition_name: "site-header", class: "site-header" do |header| %>
   <%= header.start do %>
     <a href="/" aria-label="Parcela home">
       <%= image_tag "logo.png", alt: "", class: "size-7", width: 28, height: 28 %>
@@ -16,6 +16,6 @@
   <%= header.actions do %>
     <%= lc_button_link_to "Docs", "/docs", variant: :ghost, size: :sm, class: "lg:hidden" %>
     <%= render "shared/search" %>
-    <%= lc_button_link_to ApplicationHelper::REPOSITORY, variant: :ghost, size: :sm, aria: { label: "Parcela on GitHub" }, data: { umami_event: "github", umami_event_place: "header" } do %><%= render "shared/github_icon" %><% end %>
+    <%= lc_icon_button_link_to "Parcela on GitHub", ApplicationHelper::REPOSITORY, size: :sm, data: { umami_event: "github", umami_event_place: "header" } do %><%= render "shared/github_icon" %><% end %>
   <% end %>
 <% end %>

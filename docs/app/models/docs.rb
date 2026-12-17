@@ -7,6 +7,22 @@ module Docs
     def initialize(slug:, title:, description:, file: nil) = super
     def entry = Kiln::Content.file(file || Rails.root.join("app/views/pages/#{slug}.html.md"))
     def path = Docs.route(slug)
+    def markdown_path = self == HOME ? "/index.md" : "#{path}.md"
+
+    def catalog_entry
+      { slug:, **meta, url: "#{Kiln.config.url}#{path}", markdown_url: "#{Kiln.config.url}#{markdown_path}" }
+    end
+
+    def markdown
+      return Docs.guide if self == HOME
+
+      entry.body.gsub(%r{^!\[([^\]]+)\]\(\.\./diagrams/([a-z0-9-]+\.mmd)\)$}) do
+        caption, diagram = $1, $2
+        source = Rails.root.join("app/views/diagrams", diagram).read
+        "#{caption}\n\n```mermaid\n#{source.chomp}\n```"
+      end.gsub(%r{\]\(/(?!/)}, "](#{Kiln.config.url}/")
+    end
+
     def card = "/og/#{slug}.png"
     def meta = { title:, description: }
   end
@@ -39,9 +55,16 @@ module Docs
 
   HOME = Page.new("index", "Local HTTPS for every worktree", "Run your app in every worktree, with separate processes, free ports, and named HTTPS URLs. Local development for parallel coding agents on macOS and Linux.")
 
+  INFO = [
+    Page.new("about", "About Parcela", "Who builds Parcela, what runs on your computer and how to check the source and license."),
+    Page.new("contact", "Contact the maintainers", "Report a Parcela bug, suggest a change or ask for help without posting private project details."),
+    Page.new("privacy", "Privacy", "What stays on your machine, what the CLI reports and how to turn off telemetry.")
+  ].freeze
+
   # Every page: the landing page, the sidebar, and pages linked from the docs but not listed.
   PAGES = [
     HOME,
+    *INFO,
     *GROUPS.flat_map(&:pages),
     Page.new("operating-skill", "Operating skill", "The instructions parcela --skill prints for a coding agent: how to pick a checkout, start and stop it, read URLs and logs and share it.", REPOSITORY.join(".agents/skills/parcela/SKILL.md")),
     Page.new("architecture", "Architecture", "Parcela turns one checkout's configuration into a supervised environment. It owns identity, process lifecycle, and reservations."),
@@ -50,7 +73,37 @@ module Docs
 
   class << self
     def find(slug) = PAGES.find { it.slug == slug }
-    def docs = PAGES.reject { it == HOME }
+    def docs = PAGES - INFO - [ HOME ]
+
+    def guide
+      <<~MD
+        # Parcela
+
+        > #{HOME.description}
+
+        ## When to use Parcela
+
+        Use Parcela to run several Git worktrees or jj workspaces side by side without port conflicts.
+        Each checkout has its own processes and URLs. Configure separate databases and queues in the app.
+        Parcela runs locally. There is no hosted API for controlling a checkout.
+
+        ## CLI
+
+        Install with `brew install lostcoords/tap/parcela`. Check the [setup guide](#{Kiln.config.url}/docs/getting-started.md) for prerequisites.
+        Read `parcela --skill` for the installed version. Inspect `parcela --json status`, `parcela doctor` and `parcela sharing` first.
+        Review parcela.yaml and the project's data policy. With permission to run its commands, use `parcela up --detach --no-share` for local access only.
+        Get the URL from `parcela url`. Run `parcela down` to stop the checkout.
+
+        ## Documentation
+
+        #{PAGES.excluding(HOME).map { "- [#{it.title}](#{it.catalog_entry[:markdown_url]}): #{it.description}" }.join("\n")}
+
+        ## Read-only API
+
+        - [Page catalog](#{Kiln.config.url}/api/docs)
+        - [OpenAPI description](#{Kiln.config.url}/openapi.json)
+      MD
+    end
 
     # Match the slashless canonical URLs served by the static host.
     def route(slug)
@@ -58,6 +111,7 @@ module Docs
       case slug
       when "index" then routes.root_path
       when "docs" then routes.docs_index_path
+      when *INFO.map(&:slug) then "/#{slug}"
       else routes.page_path(slug)
       end
     end
