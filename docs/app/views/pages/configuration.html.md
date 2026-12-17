@@ -301,7 +301,7 @@ services:
       healthcheck: /up
 ```
 
-Any other unknown key is an error.
+Any other unknown key is an error. Parcela limits YAML alias expansion to 65,536 replayed parser events per manifest, including entries under `x-` keys.
 
 ## Environment variables Parcela sets
 

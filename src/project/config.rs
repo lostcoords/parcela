@@ -487,7 +487,14 @@ impl Manifest {
 
     /// Parse and validate `parcela.yaml` text.
     pub fn parse(text: &str) -> Result<Self> {
-        let document: Value = serde_saphyr::from_str(text)?;
+        // A repository controls its manifest. Bound alias work before the
+        // expanded tree is materialized, including ignored x-* fields.
+        let options = serde_saphyr::options! {
+            alias_limits: serde_saphyr::alias_limits! {
+                max_total_replayed_events: 65_536,
+            },
+        };
+        let document: Value = serde_saphyr::from_str_with_options(text, options)?;
         let Value::Object(mut fields) = document else {
             bail!("parcela.yaml must be a mapping that starts with `version: {VERSION}`");
         };
@@ -1022,6 +1029,15 @@ mod tests {
 
     const MANIFEST: &str =
         "version: 1\nproject: notes\nservices: {web: {command: serve, http: {healthcheck: /}}}\n";
+
+    #[test]
+    fn alias_budget_applies_even_to_ignored_fields() {
+        let values = vec!["value"; 256].join(", ");
+        let manifest = format!("{MANIFEST}x-values: &values [{values}]\n");
+        assert!(Manifest::parse(&format!("{manifest}x-copy: *values\n")).is_ok());
+        let copies = vec!["*values"; 256].join(", ");
+        assert!(Manifest::parse(&format!("{manifest}x-copies: [{copies}]\n")).is_err());
+    }
 
     /// A project's file is whatever a cloned repository holds, so it may be hostile.
     #[test]
