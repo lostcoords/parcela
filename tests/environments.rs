@@ -180,6 +180,30 @@ fn create_up_returns_one_ready_result_for_a_branch_or_jj_workspace() {
 }
 
 #[test]
+fn sharing_defaults_never_start_create_and_no_share_overrides_the_environment() {
+    let f = Fixture::new(false);
+    for (name, flags, expected) in [
+        ("preview", &[][..], "stopped"),
+        ("private", &["--up", "--no-share"][..], "ready"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_parcela"))
+            .arg("--state-dir")
+            .arg(&f.state)
+            .arg("--path")
+            .arg(&f.source)
+            .env("PARCELA_NO_TRUST", "1")
+            .env("PARCELA_DOMAIN", "example.invalid")
+            .env("PARCELA_DOMAIN_PORT", "invalid")
+            .args(["--json", "create", name])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(value(output)["state"], expected);
+    }
+    assert!(!f.state.join("proxy").exists());
+}
+
+#[test]
 fn create_requires_up_for_sharing_flags_and_keeps_checkout_on_failed_start() {
     let f = Fixture::new(true);
     for flag in ["--no-share", "--lan", "--tailscale"] {
@@ -225,8 +249,18 @@ fn snapshots_clone_declared_data_and_sqlite_wal_without_copying_secrets_or_overw
     assert!(path.join("app.sqlite3-wal").exists());
     let saved = value(f.target(id, &["snapshot", "baseline"]));
     assert_eq!(saved["snapshot"]["name"], "baseline");
-    let second = f.value(&["create", "second", "--from", "baseline"]);
+    let second = f.value(&[
+        "create",
+        "second",
+        "--from",
+        "baseline",
+        "--up",
+        "--no-share",
+    ]);
+    assert_eq!(second["state"], "ready");
+    assert_eq!(second["restored_from"], "baseline");
     let second_id = second["workspace"]["id"].as_str().unwrap();
+    value(f.target(second_id, &["down"]));
     let restored = data(&f, second_id);
     assert_eq!(
         fs::read_to_string(restored.join("uploads/fixture.txt")).unwrap(),

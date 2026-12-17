@@ -144,6 +144,13 @@ pub fn create(
     } else {
         root.join(relative)
     };
+    ensure!(
+        source
+            .canonicalize()
+            .is_ok_and(|path| path == source && path.is_dir()),
+        "project directory is missing or redirected in the new revision; checkout retained at {}",
+        root.display()
+    );
     let revision = if jj {
         capture(Command::new("jj").arg("--repository").arg(&root).args([
             "--ignore-working-copy",

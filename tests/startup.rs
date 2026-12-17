@@ -450,4 +450,36 @@ fn discovery_finds_a_nested_app_in_its_sibling_without_following_symlinks() {
     fs::rename(&app, &outside).unwrap();
     std::os::unix::fs::symlink(&outside, &app).unwrap();
     assert_eq!(inventory()["unregistered"], serde_json::json!([]));
+    git(&main, &["add", "apps/web"]);
+    git(
+        &main,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-m",
+            "redirect",
+        ],
+    );
+    let refused = cli(
+        &nested,
+        &state,
+        &[
+            "create",
+            "redirect",
+            "--revision",
+            "main",
+            "--up",
+            "--no-share",
+        ],
+    );
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("checkout retained at"));
+    assert_eq!(registered(&state).len(), 1);
 }

@@ -262,7 +262,14 @@ pub fn remove(
 // run's saved manifest once the checkout has gone.
 fn cleanup_manifest(registry: &Registry, workspace: &Workspace) -> Option<Manifest> {
     if workspace.source.is_dir() {
-        Manifest::load(&workspace.source.join("parcela.yaml")).ok()
+        // A different project may have replaced the checkout at this path.
+        // Never invoke its teardown or Compose commands for the old registration.
+        if workspace.source.canonicalize().ok().as_ref() != Some(&workspace.source) {
+            return None;
+        }
+        Manifest::load(&workspace.source.join("parcela.yaml"))
+            .ok()
+            .filter(|manifest| manifest.project.id == workspace.project_id)
     } else {
         parcela::state::private::read_json(
             &registry
@@ -331,7 +338,9 @@ fn preview_removal(
                 cell(&row["kept"]["source"]),
             ));
             if row["manifest"].is_null() {
-                text.push_str("  No readable manifest. Would skip teardown and Compose cleanup.\n");
+                text.push_str(
+                    "  No matching readable manifest. Would skip teardown and Compose cleanup.\n",
+                );
             } else if row["manifest"] == "last_successful" {
                 text.push_str("  Using the last successful run's saved manifest.\n");
             }

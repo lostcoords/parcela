@@ -592,3 +592,27 @@ fn rm_orphans_refuses_to_judge_ownership_without_a_registry() {
     );
     assert!(runtime.is_dir());
 }
+
+#[test]
+fn rm_never_runs_a_replacement_projects_cleanup() {
+    let f = Fixture::new();
+    let (review, id) = f.checkout("notes", "review", Role::Preview, "review");
+    let file = review.join("parcela.yaml");
+    let other = fs::read_to_string(&file)
+        .unwrap()
+        .replace("project: notes", "project: other")
+        + "hooks:\n  teardown: {command: ': > hook-fired'}\n";
+    fs::write(file, &other).unwrap();
+    let manifest = Manifest::load(&review.join("parcela.yaml")).unwrap();
+    assert!(manifest.hooks.teardown.is_some());
+    let preview = json_of(&cli(&review, &f.state, &["rm", "--dry-run"]));
+    assert_eq!(preview["planned"][0]["workspace"]["id"], id);
+    assert_eq!(preview["planned"][0]["teardown"], false);
+    let removed = json_of(&cli(&review, &f.state, &["rm"]));
+    assert_eq!(removed["forgotten"].as_array().unwrap().len(), 1);
+    assert!(!review.join("hook-fired").exists());
+    assert_eq!(
+        fs::read_to_string(review.join("parcela.yaml")).unwrap(),
+        other
+    );
+}
