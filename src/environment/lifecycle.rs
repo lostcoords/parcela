@@ -54,25 +54,25 @@ fn status_and_services(
                 live = Some(value);
             }
             Err(failure) => {
-                // A dead owner is not the same as a slow one, and its record says what it left.
-                let record = crate::environment::record::Record::read(
+                // An empty process tree can still owe stop commands. Only the registry's
+                // stopped state releases leases and permits a snapshot or restore.
+                match crate::environment::record::Record::read(
                     &registry.runtime_path(workspace),
                     session,
-                )
-                .ok()
-                .filter(|record| !record.owner.alive());
-                match record {
-                    Some(record)
-                        if record.quiescent()
-                            && record.phase != crate::environment::record::Phase::Stopping =>
+                ) {
+                    Ok(record)
+                        if session.status == SessionStatus::Interrupted
+                            || !record.owner.alive() =>
                     {
-                        state = "stopped";
-                    }
-                    Some(_) => {
                         state = "interrupted";
-                        error = Some(format!("{failure:#}"));
+                        let reason = record.diagnostic.as_deref().unwrap_or(
+                            "the owner exited before the environment was marked stopped",
+                        );
+                        error = Some(format!(
+                            "{reason}. Run `parcela down` in this checkout to finish stopping it."
+                        ));
                     }
-                    None => error = Some(format!("{failure:#}")),
+                    _ => error = Some(format!("{failure:#}")),
                 }
             }
         }

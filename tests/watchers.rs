@@ -387,7 +387,18 @@ fn a_failing_hook_stops_the_start_and_says_which_and_how() {
 /// that keeps failing once left the environment impossible to stop or start again.
 #[test]
 fn a_failed_stop_command_is_retried_as_fixed_in_the_configuration() {
-    let config = "version: 1\nproject: stopping\nreadiness_timeout_seconds: 5\nservices:\n  build:\n    command: exec sleep 300\n    stop: echo stopping; exit 4\n";
+    let config = r#"version: 1
+project: stopping
+readiness_timeout_seconds: 5
+data:
+  files: [sample.txt]
+hooks:
+  setup: {command: 'echo sample > "$PARCELA_DATA_DIR/sample.txt"'}
+services:
+  build:
+    command: exec sleep 300
+    stop: echo stopping; exit 4
+"#;
     let env = Environment::new(config);
     env.success(&["up", "--detach"]);
     for _ in 0..2 {
@@ -398,6 +409,18 @@ fn a_failed_stop_command_is_retried_as_fixed_in_the_configuration() {
             stderr.contains("services.build.stop failed with exit code 4"),
             "{stderr}"
         );
+        let status = env.success(&["status", "--current"]);
+        assert_eq!(status["recorded_session"]["status"], "interrupted");
+        let blocked = env.run(&["snapshot", "baseline"]);
+        assert!(!blocked.status.success());
+        assert!(String::from_utf8_lossy(&blocked.stderr).contains("parcela down"));
+        assert_eq!(status["state"], "interrupted");
+        let error = status["diagnostic"].as_str().unwrap();
+        assert!(
+            error.contains("services.build.stop failed with exit code 4"),
+            "{error}"
+        );
+        assert!(error.contains("parcela down"), "{error}");
     }
     fs::write(
         env.path().join("parcela.yaml"),
@@ -407,6 +430,9 @@ fn a_failed_stop_command_is_retried_as_fixed_in_the_configuration() {
     assert_eq!(env.success(&["down"])["state"], "stopped");
     let status = env.success(&["status", "--current"]);
     assert_eq!(status["recorded_session"]["status"], "stopped");
+    assert_eq!(status["state"], "stopped");
+    assert!(status["diagnostic"].is_null());
+    env.success(&["snapshot", "baseline"]);
     env.success(&["up", "--detach"]);
     assert_eq!(env.success(&["down"])["state"], "stopped");
 }
