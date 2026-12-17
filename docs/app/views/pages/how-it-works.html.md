@@ -42,7 +42,7 @@ Caddy uses the hostname to find the app. With the badge enabled, top-level page 
 
 Every second, the proxy renews a short lease for each active route. Five seconds after the last renewal, Caddy stops forwarding requests for that route. A local app URL without a working route returns HTTP 503.
 
-Loopback is shared by everyone on this machine. A program running under another account can reach your apps, read logs and control environments through the dashboard. See [Shared machines](/docs/shared-machines) before running two proxies on one computer.
+All local accounts can reach the app's loopback ports. The dashboard requires a private sign-in link from `parcela ui`. Each local app needs separate approval for its project controls. See [Shared machines](/docs/shared-machines) for the two-account setup.
 
 ## Sharing
 

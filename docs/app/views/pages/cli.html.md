@@ -59,6 +59,14 @@ parcela init [--name NAME] [--command CMD]
 
 Writes a minimal `parcela.yaml` with one HTTP service, `web`, without replacing an existing file. The command is guessed from a `dev` script in `package.json` (run with pnpm, yarn, bun or npm by lockfile), a Rails app (`Gemfile` and `bin/rails`) or Django (`manage.py`), with a Python file server as fallback. `--command` overrides the guess. The project name defaults to the main checkout's directory name; `--name` sets it, turned into a DNS label.
 
+## register
+
+```sh
+parcela register [--name NAME | --primary]
+```
+
+Reserve the names for an existing checkout without starting the proxy, running setup or executing project commands. The same checkout keeps its ID on repeated calls. Use `parcela url` to inspect its address and `parcela up` when ready to start it. JSON output is the registered workspace, including its `id`, `label`, `role` and `hostname`. To release the names of a stopped checkout, use `parcela rm`.
+
 ## create
 
 ```text
@@ -150,7 +158,7 @@ Stops the selected environment in reverse dependency order. Once nothing that de
 parcela restart [--detach] [--setup] [--backend-port N] [--lan] [--lan-ip IP] [--tailscale] [--domain DOMAIN ... [--domain-port N]] [--no-share]
 ```
 
-Checks the replacement configuration, then stops and starts the whole environment. New URL reservations happen after the old run stops. Options have the same meanings as for `up`. The new run does not keep the old run's sharing flags: pass them again. [Host `sharing`](#config) applies as for `up`. `restart` refuses an environment started with `run`.
+Checks the replacement configuration, tool environment and port availability before stopping the old run. A failed `env.command` leaves the old run in place. New URL reservations, hooks and the actual service start happen after shutdown and can still fail. Options match `up`. Pass sharing flags again for the new run or use [host settings](#config). `restart` refuses environments started with `run`.
 
 ## status
 
@@ -173,7 +181,7 @@ Overview JSON uses the same envelope as `ls`: `{runtime_verified, workspaces, un
 | `unhealthy` | A live health check fails. |
 | `stopping` | Shutdown is in progress. |
 | `stopped` | The environment is stopped. |
-| `interrupted` | The supervisor died and left processes running. `parcela up` takes them back. A dead supervisor that left nothing running shows as `stopped`. |
+| `interrupted` | The owner exited unexpectedly or shutdown is incomplete. Check the diagnostic. Retry a failed stop with `parcela down` before taking a snapshot. |
 | `unknown` | The supervisor cannot be contacted reliably. |
 
 Process states are `pending`, `running`, `stopping`, `restarting`, `completed`, `exited`, and `skipped`. `completed` means exit code 0. `skipped` means a dependency stopped before the process could start. The JSON response includes a `diagnostic` field for failures.
@@ -192,11 +200,13 @@ Lists registered environments across projects. Inside a project, it also lists u
 parcela ui
 ```
 
-Prints the local dashboard URL, `https://parcela-dashboard.localhost:1443` with the default proxy port. JSON output is `{url}`. The proxy must already be running; this command starts nothing and opens no browser. After upgrading, the next regular command refreshes an older running proxy automatically. The hostname `parcela-dashboard.localhost` is reserved for the dashboard.
+Prints a private, one-use sign-in link for the running proxy. Open it in your browser within five minutes. JSON output is `{url}`. Each call replaces the previous unused link. The command opens no browser. Keep the link private, including the fragment after `#`. The default dashboard address after signing in is `https://parcela-dashboard.localhost:1443`.
+
+A session lasts up to 12 hours and ends when the proxy restarts. Local apps need separate approval. Choose **Allow access** in the app, then confirm its hostname on the dashboard. This lets scripts on that origin use its project controls. See [Shared machines](/docs/shared-machines#decide-who-can-use-the-dashboard).
 
 The dashboard groups registered environments by project and discovers unregistered worktrees of known projects. Running environments come first, with those that need attention on top and stopped ones collapsed. Each row shows its URL, state and process count, with Open, Logs, Start, Restart and Stop where they apply; an environment with several services opens each by name. The filter narrows the list and opens the stopped ones. Logs open at `/logs`. Status refreshes in the background; a failed connection or an old timestamp shows a warning. Apps open at their own URLs, never in a frame.
 
-While nothing serves a registered `.localhost` name, a browser page load there shows the environment's state with Start or Restart, a link to its logs and a link to the dashboard. Starting always takes a click. The page reloads into the app once it is ready. Other requests to the name get `503`.
+When a registered `.localhost` app is stopped, a browser page load offers access to its controls. After authorization, choose Start or Restart. The page reloads into the app once it is ready. Other requests to the name get `503`.
 
 Pages on `.localhost`, domain and LAN names get Parcela's debug menu without any change to the app: the proxy adds its script to each top-level page load. `parcela config set badge false` turns that off. Everything else, including assets, API calls, frames and `curl`, reaches the app unchanged. See [The badge on app pages](/docs/architecture) for what a tagged response changes.
 
@@ -221,7 +231,7 @@ When a process asks a browser to open something, such as a mail preview (see [br
 
 The expand button grows the panel to nearly the whole window, and the open button shows the same menu as a full page at `/_parcela/` in a new tab.
 
-Escape, the close button or a click outside closes the panel. Actions accept only same-origin requests that carry `X-Parcela-Action`. A script on an app page can see, start, stop and read the logs of its own project's environments only; other projects need the dashboard's own name.
+Escape, the close button or a click outside closes the panel. Local actions require an authorized session and a same-origin request with `X-Parcela-Action`. Only the dashboard can manage all projects.
 
 ## browse
 

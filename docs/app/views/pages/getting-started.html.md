@@ -5,7 +5,7 @@ Set up Parcela so `parcela up` starts your app. Open it at a local HTTPS URL suc
 
 Start with a project you can already run locally on macOS or Linux. Use the agent prompt below, or [follow the manual steps](#install-it-by-hand).
 
-On a [shared computer](/docs/shared-machines), other local accounts can read logs and control environments through the dashboard.
+On a [shared computer](/docs/shared-machines), choose a separate proxy port per account. Run `parcela sharing` before starting the app to see which networks will have access.
 
 To try Parcela with a small sample project, follow the [example app](/docs/tutorial).
 

@@ -31,7 +31,9 @@ The `updates` suite runs an installer round-trip with local download fixtures an
 
 The `dashboard` suite checks the local UI over real Caddy. Set `PARCELA_PLAYWRIGHT_MODULE` to an installed Playwright module path to also run its Chromium interaction checks. `PARCELA_CHROMIUM_EXECUTABLE` can select an existing Chromium binary. The browser runs headless, and its HTTP requests verify Caddy with the fixture's CA without changing system trust. Set `PARCELA_DASHBOARD_ARTIFACTS` to a directory to retain desktop and mobile screenshots.
 
-The `upgrades` suite downloads the two latest releases older than the build (or the tags in `PARCELA_UPGRADE_FROM`), starts environments and the proxy with each, then checks that the build answers their old owners, replaces the old proxy without restarting apps, and stops, restarts and starts them. It needs network access to GitHub.
+On Linux, `scripts/check-accounts` runs two disposable accounts with separate state, HTTPS ports and dashboard sessions behind one front Caddy. It requires unprivileged user namespaces, subordinate UID and GID ranges, `ip`, `curl`, `setpriv`, `lsof` and Caddy. It runs on a private network and uses no sudo.
+
+Set `PARCELA_UPGRADE_BINARY` to test a local copy of an older CLI with `scripts/check-live upgrades`. By default the `upgrades` suite downloads the two latest releases older than the build (or the tags in `PARCELA_UPGRADE_FROM`), starts environments and the proxy with each, then checks that the build answers their old owners, replaces the old proxy without restarting apps, and stops, restarts and starts them. It needs network access to GitHub.
 
 The `sharing` suite serves a run at `<name>.<domain>` on a loopback port and checks that `down` and `--no-share` leave no listener. LAN and Tailscale sharing publish to other devices, so no suite runs them.
 
@@ -67,7 +69,7 @@ bin/rails test && npm test
 RAILS_ENV=production bin/rails kiln:build
 ```
 
-The dashboard's `src/proxy/dashboard/index.html`, `logs.html` and `ui.css` are built from `lostcoords-ui`, committed, and compiled into the binary, so running Parcela needs no Ruby. After changing `scripts/dashboard/` or the gem, run `scripts/build-dashboard`; `bin/rails test` fails if they are stale.
+The dashboard's `index.html`, `logs.html`, `login.html` and `ui.css` under `src/proxy/dashboard` are built from `lostcoords-ui` and compiled into the binary. After changing `scripts/dashboard/` or the gem, run `scripts/build-dashboard`. The Rails suite checks the generated files.
 
 If you change runnable examples, also run their live suite. `scripts/check-live docs-example` verifies `examples/docs-demo`. The Claude Code installation block is checked by `tests/test_skill_install.py` through `scripts/check`.
 

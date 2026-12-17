@@ -23,7 +23,7 @@ parcela --path "$CHECKOUT" status --current
 
 - `ls` returns `.workspaces`, each with `.workspace.id`, `.workspace.source`, `.workspace.role` and live status. Inside a project it also returns `.unregistered`: worktrees never started, with the URL `up` would give them. Listing registers nothing.
 - `status` returns the overview envelope, with `.workspaces` and `.unregistered`. `status --current` or `--workspace ENV status` returns one environment's `.workspace`, `.url`, `.state` and `.processes`.
-- `ui` prints the local dashboard URL when the proxy is running. It starts nothing and opens no browser. On loopback, the dashboard lists environments, opens, starts, restarts and stops them, and shows logs.
+- `ui` prints a private, single-use sign-in link that expires in five minutes. Have the owner run it and open it privately. Never paste the URL into chat or logs. Local app controls require separate approval on the dashboard.
 - Processes get `BROWSER` as `parcela browse`. Top-level page loads get a debug menu, added by the proxy unless `parcela config set badge false`. On `.localhost` names: what the app opened, and that page's own environment with restart, stop and its process logs. On domain names it is read-only: state and links to the project's running environments. On LAN names only approved devices get it, read-only: that environment's name and state and the root certificate to download, nothing else. Projects need no script tag.
 - `doctor` returns `{ready, checks: [{name, ok, detail, fix}], notes, recent_problems}` and exits 1 until ready. `recent_problems` lists the last day's errors from the proxy and owner logs; they do not fail it. Report failed checks and their `fix`. Do not apply a fix that installs tools or changes trust without authorization.
 
@@ -116,7 +116,7 @@ parcela --workspace "$ENVIRONMENT_ID" restart --detach
 parcela --workspace "$ENVIRONMENT_ID" down
 ```
 
-- `restart` checks the new configuration, then restarts every service. It cannot restart one service alone.
+- `restart` checks the replacement configuration, tool environment and ports before stopping the current run. Hooks and service starts can still fail after shutdown. It cannot restart one service alone.
 - `down` stops the services and keeps source and data. Do not stop other environments as cleanup. A refused stop is not a successful one.
 - `down --all` stops the project's environments and `--all-projects` every one; use them only when asked.
 - `rm` forgets a stopped environment and frees its URLs; `rm --prune` does so for every one whose checkout is gone. Both keep the runtime directory unless given `--data`, but `hooks.teardown`, if declared, runs first and may delete data; read it before `rm`. `rm --orphans` lists runtime directories no environment owns, and `rm --orphans --data` deletes them. Use them, and `--data` above all, only on an explicit cleanup request.

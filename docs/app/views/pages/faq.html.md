@@ -8,7 +8,7 @@ Parcela stores its registry, logs, certificates, and environment data in a priva
 
 The shared proxy listens on `127.0.0.1:1443` by default. Backends use loopback ports leased from 20000 through 29999, or the host's `ports.backend`. LAN and tailnet access require a sharing flag or a host setting from `parcela config`, and a LAN device must also be [approved](/docs/cli#devices). System services require `parcela relay install`.
 
-Other users on the same computer can reach your apps and dashboard. See [Shared machines](/docs/shared-machines) before you start a proxy on a shared host.
+Other users on the same computer can reach your app and backend ports. Dashboard access requires a private link from `parcela ui`. See [Shared machines](/docs/shared-machines) for the limits of this protection.
 
 Parcela sends anonymous command telemetry unless disabled. [Telemetry](/docs/telemetry) describes its fields and controls.
 

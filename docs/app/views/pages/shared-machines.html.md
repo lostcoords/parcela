@@ -4,9 +4,11 @@ Two people can run Parcela on one computer if they trust each other and the prog
 
 ## Decide who can use the dashboard
 
-Loopback is shared by the whole computer. A local program under another account can reach your apps and dashboard. It can read logs, open files exposed through the debug menu and start or stop your environments. A start can run project hooks as the account that owns the proxy.
+Run `parcela ui` as the account that owns the proxy and open the private link in that account's browser profile. Use a trusted HTTPS connection. The link works once, expires after five minutes and replaces any unused link. Keep it out of chat, screenshots and logs. The dashboard session lasts up to 12 hours and ends when the proxy restarts.
 
-Changing the port, disabling the badge or adding `--no-share` leaves that access in place. For separate trust boundaries, use separate machines or VMs with private networking. Keep the dashboard and backend ports inside each VM.
+An unsigned browser can load the sign-in page. It needs a session to see the inventory, approve devices, read logs or start and stop environments. To use the debug menu in a local app, choose **Allow access** and confirm the hostname on the signed-in dashboard. Approve only trusted apps. Scripts on that origin can then control the project's environments and see logs and opened files.
+
+Loopback is shared by the whole computer. Other accounts can reach the app itself and its backend ports. Disabling the badge or using `--no-share` does not isolate them. Processes running as you can use the CLI directly. For independent trust boundaries, run each account's apps inside a separate machine or VM with private networking.
 
 ## Pick one port per account
 

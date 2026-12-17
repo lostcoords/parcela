@@ -47,9 +47,11 @@ A dependency is ready after its readiness check passes, after it starts if it ha
 
 `down` asks the owner to withdraw routes and stop the graph. Once nothing that depends on a service is running or stopping, the owner runs the service's `stop` command, if it has one, then sends SIGTERM to its process group. After 10 seconds, remaining groups receive SIGKILL. A `stop` command runs even when its service already exited, because it manages what lives outside the process tree, like containers. Each success is saved in `owner.json`, so an owner that adopts a half-stopped run runs only the commands still owed. The run is stopped only when no recorded process is alive and every `stop` command succeeded. A failed one leaves the run interrupted until `down` runs it again.
 
-`restart` validates the replacement configuration before stopping the old run, then starts a new generation. Sharing belongs to that generation. Sharing defaults come from `sharing` in the host configuration (`parcela config`), never the project; CLI and environment values add to or override them. `--no-share` disables all sharing for the new generation. Detached owners receive the resolved sharing flags without reapplying defaults.
+Before stopping a generation, `restart` validates its replacement configuration, resolves `env.command` once and checks the backend range. Ports held by this generation count toward available capacity. A detached owner receives the resolved tool environment in a private launch snapshot. It rechecks port ownership at startup. Hooks and service launches can still fail after shutdown.
 
-If the owner dies, services may survive. The next lifecycle operation acquires the ownership lock and compares recorded PIDs, start times, and boot identity with live processes. Matching processes are adopted. Parcela never signals a bare PID from disk. A small check-to-signal PID reuse race remains possible.
+Sharing belongs to the new generation. Flags and environment variables can override defaults from `parcela config`. Detached owners receive the resolved flags. Use `--no-share` to disable sharing for a run.
+
+If the owner dies, services may survive. The next lifecycle operation acquires the ownership lock and compares recorded PIDs, start times and boot identity with live processes. Parcela adopts matching processes and reuses the saved context for that generation. A missing version manager need not prevent shutdown. Parcela never signals a bare PID from disk. A small check-to-signal PID reuse race remains possible.
 
 ## Proxy and route leases
 
@@ -61,7 +63,7 @@ The dashboard and injector run inside the proxy process and use private Unix soc
 
 The background `parcela proxy run` process supervises one Caddy instance. Every second it renews a lease file per active route; Caddy matches a route only while the file for the current second exists, so routes expire five seconds after the last renewal even if the proxy process dies. Owners publish and withdraw their routes at once; renewal only keeps them alive.
 
-Listener ownership is checked with `ps` and `lsof`. An owner checks its own process tree and listeners every 200 ms while starting and every 2 seconds once ready, re-entering the starting phase (and withdrawing its routes) when a listener changes. The proxy re-checks every routed listener at most every 5 seconds.
+Listener ownership is checked with `ps` and `lsof`. An owner checks its own process tree and listeners every 200 ms while starting and every 2 seconds once ready, re-entering the starting phase (and withdrawing its routes) when a listener changes. On each route renewal the proxy checks all leased backend ports in one `lsof` call. This catches a replacement process on the same port.
 
 `ps` and `lsof` can miss their deadline on a loaded machine, so a failed check is retried. After 30 seconds of failures a start fails, but a run that was ready keeps its processes and loses only its routes until the checks work again; its readiness timeout restarts then.
 
@@ -91,9 +93,13 @@ Only the dashboard's own name lists devices and decides about them, at `/_parcel
 
 Every loopback app route also sends `/_parcela/*` to the dashboard socket, with Caddy setting `X-Parcela-Environment`, `X-Parcela-Hostname` and `X-Parcela-Access: local`. Caddy always sets them, and the dashboard name deletes them, so a client cannot claim an environment; the dashboard refuses app requests without `local` or `shared` access. That path serves the debug menu script; its own environment's opened URLs, the opened files and the page assets beside them, never dotfiles; the inventory and process logs of registered environments; and start, stop and restart, which the proxy runs as background `parcela --workspace ID` CLI commands. A checkout Parcela discovered but nobody started can only be started: the proxy runs `parcela up --detach` in it, which registers it, and names it until then by the hostname `up` would give it. They ignore the share variables in the proxy's environment, but the host's `sharing` settings apply, as for any `up`. Actions also require a same-origin request with `X-Parcela-Action`, so a cross-site page cannot trigger them. An app page lists, manages, and reads the logs of its own project's environments only, so a script on one project's page cannot stop another project; `/_parcela/` on `parcela-dashboard.localhost`, whose environment headers Caddy deletes, manages every one. `parcela browse` writes those requests to `opens.json` in the runtime directory under a lock, keeping the last 20.
 
-These checks stop other websites, not other programs. Anything on this machine that can reach the loopback listener can send the same headers as a page, then read any environment's logs or start and stop it. The same goes for other users on a shared machine. Treat the loopback listener as trusted by everything local.
+The dashboard shell and static assets can load without credentials. To sign in, `parcela ui` stores a digest in the account's private state and returns a five-minute, single-use link. The ticket is in the URL fragment. The page removes it from browser history and redeems it with a same-origin POST. A new link invalidates the previous unused ticket.
 
-While nothing serves a loopback name, its page loads get a `503` page from the same socket, with the same headers, showing that environment's state, a Start or Restart button under the same action rules, and links to its logs and the dashboard. It never starts anything by itself, and reloads once the app answers. Other requests get a plain `503`. LAN and domain names are unchanged.
+The proxy holds session hashes in memory. Sessions expire after 12 hours or on proxy restart. The browser keeps the token in origin-scoped storage and sends it in the authorization header. This separates dashboard sessions even when accounts use the same hostname on different ports. A signed-in person can issue a separate one-minute ticket for an app host. The resulting session is bound to that origin and environment, with access to the project's controls. Opened file links use a separate key per open and expire with the session.
+
+These checks protect the dashboard and local debug endpoints. Ordinary app and backend requests still reach their services from other accounts on the computer. An approved local app's own scripts have its project permissions.
+
+While nothing serves a loopback name, page loads get a `503` page from the same socket. Authorized users can see the environment's state, start or restart it, and open its logs. The page reloads once the app answers. Other requests get a plain `503`.
 
 ## The badge on app pages
 

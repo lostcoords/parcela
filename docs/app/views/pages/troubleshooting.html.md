@@ -111,7 +111,7 @@ parcela: no logs yet; run parcela up first
 parcela: the running proxy is from Parcela <old>, older than this <new>; run `parcela proxy restart` to update it
 ```
 
-Normal foreground commands refresh an older running proxy automatically after a CLI update. Diagnostic commands such as `proxy status` still show its recorded version without changing it. Run a regular command such as `parcela status` to perform the refresh.
+After replacing the CLI, run `parcela status` to refresh a previous proxy. Use `parcela proxy status` to inspect it without refreshing. Check `parcela status --current` in each checkout, then run `parcela ui` for a fresh private sign-in link. Existing apps keep their previous owner until restarted. Use `parcela restart --detach` to move an app to the new owner when ready, repeating any sharing flags you still need. Keep the account’s state directory and CA in place.
 
 If automatic refresh fails, Parcela prints the reason. Check that Caddy 2 is available on PATH. Missing prerequisites leave the working proxy alone; unknown or unverifiable ownership is never taken over. `parcela proxy restart` remains available for an explicit restart.
 
@@ -119,7 +119,9 @@ If the message says the proxy is newer, another Parcela on this machine is newer
 
 ## The state is `interrupted` or `unknown`
 
-Parcela lost contact with the process that supervises the environment, for example after a crash. If that process died and left nothing running, the state is simply `stopped`. Otherwise, run `parcela up`. If the services are still running, `up` takes control of them again without restarting them. If they are all gone, it starts them fresh. If `up` says the run was being stopped, finish the stop with `parcela down`, then run `parcela up`.
+Check `parcela status --current` for the diagnostic. If a stop command failed, correct it and run `parcela down` again. An empty process list can still leave a stop command outstanding. Snapshot and restore require a completed stop.
+
+After an owner crash, `parcela up --detach` can take control of surviving services. If the run was shutting down, finish with `parcela down` before starting again.
 
 If `down` says `shutdown incomplete: a process did not exit`, a process outlived the shutdown timeout. Run `parcela down` again: it stops whatever is left, by the process identity Parcela recorded.
 
