@@ -661,3 +661,109 @@ fn env_command_gives_processes_the_tool_versions_the_checkout_pins() {
     up(&config);
     assert!(parcela(&config, &["down"]).status.success());
 }
+
+#[test]
+fn preview_lifetime_is_explicit_and_only_applies_to_previews() {
+    let f = Fixture::new(true);
+    for ttl in ["0s", "10", "1w", "18446744073709551615s"] {
+        assert!(
+            !f.run(&["create", "review", "--up", "--ttl", ttl])
+                .status
+                .success()
+        );
+    }
+    assert!(!f.run(&["create", "review", "--ttl", "1h"]).status.success());
+    assert!(!f.state.exists());
+    let refused = f.run(&["up", "--primary", "--detach", "--ttl", "1h"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("preview"),
+        "{refused:?}"
+    );
+    assert!(!f.state.exists());
+    let created = f.value(&["create", "review", "--up", "--ttl", "1h"]);
+    let id = created["workspace"]["id"].as_str().unwrap();
+    let end = &created["live"]["expires_at_unix_ms"];
+    assert!(end.is_u64());
+    assert!(
+        !f.target(id, &["up", "--detach", "--ttl", "30s"])
+            .status
+            .success()
+    );
+    assert!(
+        !f.target(id, &["restart", "worker", "--ttl", "1d"])
+            .status
+            .success()
+    );
+    let status = value(f.target(id, &["status"]));
+    assert_eq!(&status["live"]["expires_at_unix_ms"], end);
+    assert_eq!(created["live"]["owner_pid"], status["live"]["owner_pid"]);
+    let next = value(f.target(id, &["restart", "--detach"]));
+    assert_eq!(&next["live"]["expires_at_unix_ms"], end);
+    let renewed = value(f.target(id, &["restart", "--detach", "--ttl", "1d"]));
+    assert!(renewed["live"]["expires_at_unix_ms"].as_u64().unwrap() > end.as_u64().unwrap());
+}
+
+#[test]
+fn expiry_stops_a_preview_but_keeps_checkout_and_data() {
+    use std::time::{Duration, Instant};
+    let f = Fixture::new(true);
+    let created = f.value(&["create", "review"]);
+    let id = created["workspace"]["id"].as_str().unwrap();
+    let launch = value(f.target(id, &["up", "--detach", "--ttl", "3s"]));
+    let path = data(&f, id).join("keep");
+    fs::write(&path, "retained").unwrap();
+    let start = Instant::now();
+    let workers = value(f.target(id, &["status"]));
+    let pid = workers["processes"][0]["pid"].as_u64().unwrap() as u32;
+    let worker = parcela::process::Identity::read(pid).unwrap().unwrap();
+    loop {
+        let status = value(f.target(id, &["status"]));
+        if status["state"] == "stopped" {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "preview still running"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        parcela::proxy::opens::now_unix_ms()
+            >= u128::from(launch["live"]["expires_at_unix_ms"].as_u64().unwrap())
+    );
+    assert!(!worker.alive());
+    assert!(
+        Path::new(created["workspace"]["source"].as_str().unwrap())
+            .join("parcela.yaml")
+            .is_file()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "retained");
+}
+
+#[test]
+fn recovery_preserves_a_timed_preview_and_login_never_restarts_it() {
+    use parcela::process::{Identity, signal_verified};
+    let f = Fixture::new(true);
+    let launch = f.value(&["create", "review", "--up", "--ttl", "2m"]);
+    let id = launch["workspace"]["id"].as_str().unwrap();
+    let pid = launch["live"]["owner_pid"].as_u64().unwrap() as u32;
+    let owner = Identity::read(pid).unwrap().unwrap();
+    assert!(signal_verified(&owner, libc::SIGKILL, false).unwrap());
+    for _ in 0..100 {
+        if !owner.alive() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!owner.alive());
+    assert_eq!(
+        f.value(&["autostart", "run"])["environments"],
+        serde_json::json!([])
+    );
+    let recovered = value(f.target(id, &["recover", "--detach"]));
+    assert_eq!(
+        recovered["live"]["expires_at_unix_ms"],
+        launch["live"]["expires_at_unix_ms"]
+    );
+}

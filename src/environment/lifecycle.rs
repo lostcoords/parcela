@@ -309,6 +309,7 @@ pub fn detached(
 ) -> Result<Value> {
     let super::launch::Plan {
         restart_slot: _restart_slot,
+        expires_at_unix_ms,
         force_setup,
         backend_port: port,
         timeout,
@@ -363,6 +364,7 @@ pub fn detached(
             source: workspace.source.clone(),
             manifest: manifest.clone(),
             predecessor: previous.clone(),
+            expires_at_unix_ms,
             sharing: share.clone(),
             tools,
         },
@@ -517,6 +519,7 @@ pub struct LaunchSnapshot {
     pub source: std::path::PathBuf,
     pub manifest: crate::project::config::Manifest,
     pub predecessor: Option<Session>,
+    pub expires_at_unix_ms: Option<u64>,
     pub sharing: crate::share::Request,
     pub tools: std::collections::BTreeMap<String, String>,
 }

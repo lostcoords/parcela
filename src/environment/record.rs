@@ -38,6 +38,9 @@ impl Phase {
 pub struct Record {
     pub session: Session,
     pub phase: Phase,
+    /// Wall time shared by the launcher, detached owner and any recovered owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_unix_ms: Option<u64>,
     pub owner: process::Identity,
     pub lock: private::Identity,
     pub control: private::Identity,
@@ -118,6 +121,10 @@ impl Record {
             .map(|identity| identity.pid)
             .collect()
     }
+    pub fn expired(&self) -> bool {
+        self.expires_at_unix_ms
+            .is_some_and(|end| crate::proxy::opens::now_unix_ms() >= u128::from(end))
+    }
     /// A running generation whose live owner still holds the ownership lock.
     pub fn owner_holds(&self, path: &Path) -> bool {
         self.phase == Phase::Running
@@ -127,7 +134,8 @@ impl Record {
     /// `owner_holds`, and every endpoint listens inside the recorded process trees.
     pub fn routable(&self, path: &Path) -> bool {
         let roots = self.roots();
-        self.owner_holds(path)
+        !self.expired()
+            && self.owner_holds(path)
             && self
                 .session
                 .endpoints(self.manifest.default_service.as_deref())

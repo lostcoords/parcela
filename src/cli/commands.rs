@@ -122,8 +122,9 @@ pub(super) fn startup_registry(
     source: &Path,
     manifest: &Manifest,
     request: &startup::Request,
+    timed_preview: bool,
 ) -> Result<(Registry, Workspace)> {
-    request.register(state, manifest, source)
+    request.register(state, manifest, source, timed_preview)
 }
 /// `parcela` alone: status inside a started checkout, otherwise the next command to run.
 pub fn bare(global: Global) -> Result<i32> {
@@ -261,7 +262,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
                 let workspace = select(&existing, &selector)?;
                 writable(&state)?.reconnect(workspace, &source, &manifest)?
             } else {
-                startup_registry(&state, &source, &manifest, &naming.into())?.1
+                startup_registry(&state, &source, &manifest, &naming.into(), false)?.1
             };
             out.emit(&workspace, |style| {
                 format!(
@@ -412,6 +413,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
                 .expect("restart arguments");
             for flag in [
                 "detach",
+                "ttl",
                 "setup",
                 "backend_port",
                 "readiness_timeout",
@@ -535,6 +537,7 @@ impl super::args::StartOptions {
     fn start(self, naming: Option<super::args::Naming>) -> Result<super::start::Start> {
         Ok(super::start::Start {
             restart: naming.is_none(),
+            expires_at_unix_ms: self.expires_at_unix_ms,
             request: naming.map(Into::into).unwrap_or_default(),
             backend_port: self.backend_port,
             readiness_timeout: self.readiness_timeout,

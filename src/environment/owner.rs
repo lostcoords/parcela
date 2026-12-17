@@ -158,6 +158,10 @@ impl Owner<'_> {
             if *requested_stop {
                 return Ok(0);
             }
+            if self.record.expired() {
+                crate::paint::Paint::note("preview lifetime expired; stopping services");
+                return Ok(0);
+            }
             if self.signals.received() != 0 {
                 *requested_stop = true;
                 return Ok(128 + self.signals.received() as i32);
@@ -379,6 +383,12 @@ impl Owner<'_> {
                         &active
                     )
                 );
+                if let Some(end) = self.record.expires_at_unix_ms {
+                    let remaining = u128::from(end)
+                        .saturating_sub(crate::proxy::opens::now_unix_ms())
+                        .div_ceil(1000);
+                    eprintln!("  Preview expires in {remaining}s");
+                }
                 for domain in missing {
                     crate::paint::Paint::note(&format!(
                         "{} unavailable on 127.0.0.1:{}; proxy will retry",
@@ -455,6 +465,7 @@ impl Owner<'_> {
             &self.record.manifest,
             &self.record.share,
             &self.health,
+            self.record.expires_at_unix_ms,
         )?;
         live["services"] = self.supervisor.list()["services"].take();
         if self.replacement.is_some() && self.record.phase != Phase::Stopping {
@@ -569,6 +580,7 @@ fn live_status(
     manifest: &Manifest,
     share: &Share,
     health: &Health,
+    expires_at_unix_ms: Option<u64>,
 ) -> Result<serde_json::Value> {
     let current = current_session(registry, session)?;
     let current_router = if manifest.services.is_empty() {
@@ -670,6 +682,7 @@ fn live_status(
         owner_pid: std::process::id(),
         listener_pids: listeners,
         endpoints,
+        expires_at_unix_ms,
         checked_at_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis(),

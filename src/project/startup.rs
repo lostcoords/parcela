@@ -36,9 +36,14 @@ impl Request {
         state: &Path,
         manifest: &Manifest,
         source: &Path,
+        timed_preview: bool,
     ) -> Result<(Registry, Workspace)> {
         let reader = Registry::open(state, false)?;
         let (identity, existing) = self.choose(reader.as_ref(), manifest, source, false)?;
+        ensure!(
+            !timed_preview || identity.role == Role::Preview,
+            "--ttl only applies to preview environments"
+        );
         drop(reader);
         let mut registry = Registry::open(state, true)?.context("registry unavailable")?;
         let workspace =

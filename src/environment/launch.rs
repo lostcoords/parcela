@@ -33,6 +33,7 @@ pub enum Launch<'a> {
 /// Port selection and listener ownership are checked again when the owner starts.
 pub struct Plan<'a> {
     pub launch: Launch<'a>,
+    pub expires_at_unix_ms: Option<u64>,
     /// Held by the foreground launcher through registration, or by the
     /// detached launcher until the child confirms the new generation.
     pub restart_slot: Option<Lock>,
@@ -52,6 +53,7 @@ pub fn run(
     preflight(registry, manifest, workspace, &plan, false)?;
     let Plan {
         launch,
+        expires_at_unix_ms,
         restart_slot,
         force_setup,
         backend_port,
@@ -165,6 +167,7 @@ pub fn run(
         let record = Record {
             session: session.clone(),
             phase: Phase::Starting,
+            expires_at_unix_ms,
             owner: crate::process::Identity::read(std::process::id())?
                 .context("owner birth unavailable")?,
             lock: owner_lock.identity()?,
@@ -266,6 +269,16 @@ pub fn preflight(
         ..
     } = *plan;
     validate_request(manifest, launch, port, timeout, request)?;
+    if let Some(deadline) = plan.expires_at_unix_ms {
+        ensure!(
+            workspace.role == crate::state::registry::Role::Preview,
+            "--ttl only applies to preview environments"
+        );
+        ensure!(
+            u128::from(deadline) > crate::proxy::opens::now_unix_ms(),
+            "preview lifetime expired before startup"
+        );
+    }
     let path = registry.runtime_path(workspace);
     let mut resolved = workspace.clone();
     resolved.generation += 1;

@@ -218,10 +218,17 @@ pub fn pending(registry: &Registry) -> Result<Vec<Pending>> {
         if matches!(status["state"].as_str(), Some("ready" | "starting")) {
             continue;
         }
-        let share =
+        // Never turn a timed preview into a persistent one at login. If a
+        // crash left incomplete evidence we cannot verify its policy either.
+        let Ok(record) =
             crate::environment::record::Record::read(&registry.runtime_path(workspace), &session)
-                .map(|record| record.share)
-                .unwrap_or_default();
+        else {
+            continue;
+        };
+        if record.expires_at_unix_ms.is_some() {
+            continue;
+        }
+        let share = record.share;
         pending.push(Pending {
             id: workspace.id.clone(),
             flags: flags(&share),

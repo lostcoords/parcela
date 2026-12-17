@@ -66,6 +66,8 @@ pub struct LiveStatus {
     pub listener_pids: Vec<u32>,
     pub endpoints: std::collections::BTreeMap<String, EndpointHealth>,
     pub checked_at_unix_ms: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_unix_ms: Option<u64>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

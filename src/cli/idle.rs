@@ -21,11 +21,24 @@ use std::{
 };
 
 pub(super) fn interval(text: &str) -> Result<u64, String> {
+    parse_interval(text, false)
+}
+
+/// Convert once at command entry so checkout creation, startup and setup
+/// all count toward the same wall-time budget.
+pub(super) fn expiry(text: &str) -> Result<u64, String> {
+    let seconds = parse_interval(text, true)?;
+    let now = parcela::proxy::opens::now_unix_ms();
+    u64::try_from(now + u128::from(seconds) * 1000).map_err(|_| "duration too long".into())
+}
+
+fn parse_interval(text: &str, allow_seconds: bool) -> Result<u64, String> {
     let invalid = "use a positive duration such as 30m, 2h or 1d";
     let (digits, unit) = text
         .split_at_checked(text.len().saturating_sub(1))
         .ok_or(invalid)?;
     let factor = match unit {
+        "s" if allow_seconds => 1,
         "m" => 60,
         "h" => 3600,
         "d" => 86400,

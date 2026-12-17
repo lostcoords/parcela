@@ -300,6 +300,8 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
             .join("environments")
             .join(&session.environment_id);
         if let Ok(record) = crate::environment::record::Record::read(&path, &session)
+            // A frozen owner cannot wind down on time. Do not keep renewing its HTTP routes.
+            && !record.expired()
             && record.owner_holds(&path)
         {
             let endpoints = session.endpoints(record.manifest.default_service.as_deref());

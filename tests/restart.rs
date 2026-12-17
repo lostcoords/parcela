@@ -392,3 +392,52 @@ fn failed_http_replacement_withdraws_routes_but_keeps_siblings_for_retry() {
         process(&after, "api")["pid"]
     );
 }
+
+#[test]
+fn timed_preview_loses_its_domain_even_while_the_owner_is_frozen() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    struct Resume(Identity);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            let _ = signal_verified(&self.0, libc::SIGCONT, false);
+        }
+    }
+    let fixture = Fixture::new(WEB, "");
+    let port = available().local_addr().unwrap().port();
+    let run = fixture.success(&[
+        "up",
+        "--name",
+        "review",
+        "--ttl",
+        "5s",
+        "--detach",
+        "--domain",
+        "dev.test",
+        "--domain-port",
+        &port.to_string(),
+    ]);
+    let owner = Identity::read(run["live"]["owner_pid"].as_u64().unwrap() as u32)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        run["live"]["endpoints"]["web"]["shared"][0],
+        "https://review-restart.dev.test"
+    );
+    let connected = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(connected());
+    let resume = Resume(owner);
+    assert!(signal_verified(&resume.0, libc::SIGSTOP, false).unwrap());
+    let until = Instant::now() + Duration::from_secs(12);
+    while connected() {
+        assert!(Instant::now() < until, "proxy kept serving expired preview");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(resume.0.alive());
+    drop(resume);
+    while fixture.success(&["status", "--current"])["state"] != "stopped" {
+        assert!(Instant::now() < until, "owner did not wind down");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

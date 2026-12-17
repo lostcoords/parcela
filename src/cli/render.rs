@@ -17,6 +17,17 @@ pub fn unavailable_domains(row: &Value) -> String {
         .collect()
 }
 
+fn expiry(row: &Value) -> String {
+    let live = &row["live"];
+    let Some(end) = live["expires_at_unix_ms"].as_u64() else {
+        return String::new();
+    };
+    let remaining = end
+        .saturating_sub(live["checked_at_unix_ms"].as_u64().unwrap_or_default())
+        .div_ceil(1000);
+    format!("  Preview expires in {remaining}s\n")
+}
+
 pub fn status(row: &Value, style: &Style) -> String {
     let workspace = &row["workspace"];
     let mut text = format!(
@@ -66,6 +77,7 @@ pub fn status(row: &Value, style: &Style) -> String {
             text.push_str(&format!("  {}\n", style.url(&url)));
         }
     }
+    text.push_str(&expiry(row));
     text.push_str(&unavailable_domains(row));
     let processes: Vec<Vec<String>> = row["processes"]
         .as_array()
@@ -243,6 +255,7 @@ pub fn started(value: &Value, style: &Style) -> String {
             style.url(&url)
         )
     };
+    text.push_str(&expiry(value));
     text.push_str(&unavailable_domains(value));
     let live = &value["live"]["endpoints"];
     let (main, others): (Vec<&Value>, Vec<&Value>) = value["session"]["endpoints"]

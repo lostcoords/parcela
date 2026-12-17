@@ -13,7 +13,7 @@ use parcela::{
     },
     project::{config::Manifest, startup},
     share::{DOMAIN_PORT, Domain, Request as Share},
-    state::registry::{Registry, Workspace},
+    state::registry::{Registry, Role, SessionStatus, Workspace},
 };
 use std::path::{Path, PathBuf};
 
@@ -28,13 +28,14 @@ pub(super) fn literal(
 ) -> Result<i32> {
     let (source, manifest) =
         project(path).context("`parcela run` needs a project's parcela.yaml")?;
-    let (mut registry, workspace) = startup_registry(state, &source, &manifest, request)?;
+    let (mut registry, workspace) = startup_registry(state, &source, &manifest, request, false)?;
     launch::run(
         &mut registry,
         &manifest,
         &workspace,
         Plan {
             launch: Launch::Command(argv),
+            expires_at_unix_ms: None,
             restart_slot: None,
             force_setup: false,
             backend_port,
@@ -75,6 +76,7 @@ fn print_new_log_lines(log: &Path, start: u64, count: usize) {
 pub(super) struct Start {
     pub(super) request: startup::Request,
     pub(super) restart: bool,
+    pub(super) expires_at_unix_ms: Option<u64>,
     pub(super) backend_port: Option<u16>,
     /// `--readiness-timeout`; `readiness_timeout_seconds` from parcela.yaml otherwise.
     pub(super) readiness_timeout: Option<u64>,
@@ -133,8 +135,27 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         let workspace = registry.current(&source, &manifest)?;
         (registry, workspace)
     } else {
-        startup_registry(state, &source, &manifest, &start.request)?
+        startup_registry(
+            state,
+            &source,
+            &manifest,
+            &start.request,
+            start.expires_at_unix_ms.is_some(),
+        )?
     };
+    if start.expires_at_unix_ms.is_some() {
+        ensure!(
+            workspace.role == Role::Preview,
+            "--ttl only applies to preview environments"
+        );
+        ensure!(
+            start.restart
+                || registry
+                    .session(&workspace.id)?
+                    .is_none_or(|s| s.status == SessionStatus::Stopped),
+            "up cannot change an existing run's lifetime; use restart --ttl DURATION"
+        );
+    }
     if start.no_share && !start.restart && registry.session(&workspace.id)?.is_some() {
         let status = lifecycle::status(&registry, &workspace)?;
         let state = status["state"].as_str().unwrap_or("unknown");
@@ -206,8 +227,25 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     let new_hosts = start.restart
         && snapshot.is_none()
         && registry.hosts(&workspace.id)? != manifest.service_hosts(&workspace.hostname)?;
+    // Pin an absolute deadline once. A detached child, recovery owner or
+    // ordinary restart must never silently give a preview another full TTL.
+    let expires_at_unix_ms = if let Some(snapshot) = &snapshot {
+        snapshot.expires_at_unix_ms
+    } else if let Some(deadline) = start.expires_at_unix_ms {
+        Some(deadline)
+    } else if start.restart
+        && workspace.role == Role::Preview
+        && let Some(session) = registry.session(&workspace.id)?
+        && session.status != SessionStatus::Stopped
+    {
+        parcela::environment::record::Record::read(&registry.runtime_path(&workspace), &session)?
+            .expires_at_unix_ms
+    } else {
+        None
+    };
     let mut plan = Plan {
         launch,
+        expires_at_unix_ms,
         restart_slot: None,
         force_setup: start.setup,
         backend_port: start.backend_port,
@@ -255,6 +293,7 @@ pub(super) fn start_created(
     mut manifest: Manifest,
     mut share: Share,
     no_share: bool,
+    expires_at_unix_ms: Option<u64>,
 ) -> Result<serde_json::Value> {
     parcela::project::compose::resolve(&mut manifest, &workspace.source)?;
     if !no_share {
@@ -263,6 +302,7 @@ pub(super) fn start_created(
     share.validate()?;
     let plan = Plan {
         launch: Launch::Up,
+        expires_at_unix_ms,
         restart_slot: None,
         force_setup: false,
         backend_port: None,

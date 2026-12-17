@@ -75,7 +75,7 @@ pub fn create(state: &Path, path: &Path, options: Create, out: Output) -> Result
     }
     if let Some(sharing) = sharing {
         let mut result = super::start::start_created(
-            &registry, &workspace, created_manifest, sharing, no_share,
+            &registry, &workspace, created_manifest, sharing, no_share, options.expires_at_unix_ms,
         ).with_context(|| format!(
             "startup failed; checkout retained at {}. Inspect with parcela --workspace {} status",
             checkout.root.display(), workspace.id

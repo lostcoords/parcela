@@ -132,6 +132,9 @@ pub struct Sharing {
 /// Flags on both startup paths, including the private detached launch.
 #[derive(clap::Args)]
 pub struct StartOptions {
+    /// Stop a preview after this duration, including startup (30s, 30m, 2h, 1d)
+    #[arg(long = "ttl", id = "ttl", value_name = "DURATION", value_parser = super::idle::expiry)]
+    pub expires_at_unix_ms: Option<u64>,
     /// Run in the background
     #[arg(short, long)]
     pub detach: bool,
@@ -172,6 +175,9 @@ pub struct Create {
     /// Start the new environment in the background and wait for readiness
     #[arg(long)]
     pub up: bool,
+    /// Stop the started preview after this duration (30s, 30m, 2h, 1d)
+    #[arg(long = "ttl", id = "ttl", value_name = "DURATION", value_parser = super::idle::expiry, requires = "up")]
+    pub expires_at_unix_ms: Option<u64>,
     #[command(flatten, next_help_heading = "Sharing with --up")]
     pub sharing: Sharing,
 }

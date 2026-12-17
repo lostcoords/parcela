@@ -288,6 +288,7 @@ fn an_interrupted_stop_finishes_by_stopping_recorded_survivors() {
         )
         .unwrap(),
         diagnostic: None,
+        expires_at_unix_ms: None,
         share: Default::default(),
     };
     record.save(&path).unwrap();
@@ -355,6 +356,7 @@ fn contending_stop(replace_session: bool) {
         )
         .unwrap(),
         diagnostic: None,
+        expires_at_unix_ms: None,
         share: Default::default(),
     };
     record.save(&path).unwrap();
@@ -440,6 +442,7 @@ fn waiting_stop(replace_control: bool) {
         )
         .unwrap(),
         diagnostic: None,
+        expires_at_unix_ms: None,
         share: Default::default(),
     };
     record.save(&path).unwrap();
@@ -636,6 +639,7 @@ fn rebooted_runs_converge_after_device_renumbering_but_not_replaced_locks() {
             processes: vec![if case == "live-process" { current.clone() } else { old }],
             manifest: Manifest::parse("version: 1\nproject: app\nservices: {web: {command: bin/web, http: {healthcheck: /}}}\n").unwrap(),
             diagnostic: None,
+        expires_at_unix_ms: None,
             share: Default::default(),
         };
         record.save(&path).unwrap();
@@ -718,6 +722,7 @@ fn down_stops_what_survives_a_crashed_owner_by_recorded_identity() {
         )
         .unwrap(),
         diagnostic: None,
+        expires_at_unix_ms: None,
         share: Default::default(),
     };
     record.save(&path).unwrap();
