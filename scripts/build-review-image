@@ -23,8 +23,20 @@ install -d "$root/usr/lib/chromium/locales" "$root/usr/share/fonts/review" "$roo
 install -m755 "$chrome"/{chromium,chrome_crashpad_handler} "$root/usr/lib/chromium/"
 install -m644 "$chrome"/{*.pak,icudtl.dat,v8_context_snapshot.bin} "$root/usr/lib/chromium/"
 install -m644 "$chrome/locales/en-US.pak" "$root/usr/lib/chromium/locales/"
-install -m644 /usr/share/fonts/liberation/LiberationSans-*.ttf "$root/usr/share/fonts/review/"
-echo '<fontconfig><dir>/usr/share/fonts</dir><cachedir>/tmp/font-cache</cachedir></fontconfig>' >"$root/etc/fonts/fonts.conf"
+install -m644 /usr/share/fonts/liberation/Liberation{Sans,Serif,Mono}-*.ttf "$root/usr/share/fonts/review/"
+symbols=/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf
+if [[ -r $symbols ]]; then
+    install -m644 "$symbols" "$root/usr/share/fonts/review/"
+fi
+cat >"$root/etc/fonts/fonts.conf" <<'FONTS'
+<fontconfig>
+  <dir>/usr/share/fonts</dir>
+  <cachedir>/tmp/font-cache</cachedir>
+  <alias><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias>
+  <alias><family>serif</family><prefer><family>Liberation Serif</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>Liberation Mono</family></prefer></alias>
+</fontconfig>
+FONTS
 ldd "$chrome/chromium" | awk '$2 == "=>" && $3 ~ "^/usr/lib/" {print $3}' > "$tmp/libs"
 while read -r library; do
     [[ -e "$root$library" ]] || install -Dm755 "$library" "$root$library"
