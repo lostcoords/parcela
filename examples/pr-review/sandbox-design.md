@@ -4,7 +4,7 @@ Design proposal · 17 December 2026
 
 A developer should be able to ask an agent to fix checkout, inspect its preview, close the laptop and give a second agent the same task tomorrow. The branch, pending edits, test data and review history should survive. A running VM need not survive.
 
-**Current support.** Parcela runs trusted local commands and serves worktrees today. The optional GitHub inbox reads metadata. [The VM check](README.md#exercise-a-disposable-preview) boots a synthetic fixture and checks it from inside the guest. Nothing here authorizes an incoming PR to execute. The routes, agent handoff, disk retention and scheduling below are proposals.
+**Current support.** Parcela runs trusted local commands and serves worktrees today. The optional GitHub inbox reads metadata. [The VM check](README.md#exercise-a-disposable-preview) boots a synthetic fixture and checks it from inside the guest. Nothing here authorizes an incoming PR to execute. The [private guest channel](route.md) and [cold handoff](handoff.md) are tested experiments with synthetic identities. Production routing, disk retention and scheduling are proposals.
 
 ## Choose where work runs
 
@@ -100,7 +100,7 @@ Two 4 GiB project VMs, one per account, plus a 4 GiB PR VM cost an estimated 13.
 
 Schedule across accounts with a shared budget and fair queue. Start with two concurrent builds total. Do not evict an active review or silently discard edits. Cap CPU, memory, swap, disk growth, logs, process count, run time and guest lifetime. Tower's user service reports CPU, memory and PID controllers. [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) I/O controls require separate delegation here. Guest processes also need guest-side limits.
 
-Measure one, two and four active worktrees in one VM, then the same workloads in separate VMs. Include a small static site, Rails with PostgreSQL and jobs, a JavaScript dev server with HMR and a dependency rebuild. Record cold and warm time to HTTP readiness, peak host memory per VM, peak guest memory per service, swap, CPU pressure, disk growth and p95 HTTP latency. Repeat with two accounts competing. Queue before the host starts thrashing.
+In the [small static-site experiment](capacity.md), four worktrees in one 3 GiB VM reached verified HTTPS in 4.32 seconds. Two trees in one guest used about half the host RSS of two guests. The next measurement should include Rails with PostgreSQL and jobs, a JavaScript dev server with HMR and a dependency rebuild. Record cold and warm time to HTTP readiness, peak host memory per VM, peak guest memory per service, swap, CPU pressure, disk growth and p95 HTTP latency. Repeat with two accounts competing. Queue before the host starts thrashing.
 
 ## Compatibility and failure cases
 

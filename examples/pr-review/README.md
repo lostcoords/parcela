@@ -4,6 +4,17 @@ An agent opens PR #42. A reviewer wants to try the change without handing the br
 
 See the [sandbox design and compatibility review](sandbox-design.md) for worktree placement, agent handoff, URL routing and Tower capacity estimates.
 
+## What the offline checks cover
+
+The checks use trusted synthetic inputs. The dashboard can read PR metadata with a separately configured reviewer token. There is no path from that inbox to these test runners.
+
+| Question | Evidence | Remaining limit |
+| --- | --- | --- |
+| Can a single VM run several worktrees? | [Capacity measurements](capacity.md) compare four worktrees in one guest and two simultaneous guests. | Static app only. |
+| Can two reviewers reach the right VM on identical ports? | [Guest route](route.md) checks separate channels, scoped grants and active stream revocation. | Synthetic identities and fixed text. No browser or public listener. |
+| Can an agent continue after the VM is gone? | [Cold handoff](handoff.md) restores the working tree, untracked files, test output and data in a fresh guest. | A cooperative controller owns the temporary disks. No hosted agent or durable reaper. |
+
+
 ## Inspect a captured request
 
 From a trusted copy of Parcela, use the included synthetic GitHub response.
