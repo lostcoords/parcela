@@ -205,6 +205,24 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
         let registry =
             Registry::open(&state, false)?.with_context(|| unknown_environment(selector))?;
         let workspace = select(&registry, selector)?;
+        // A selector pins the checkout. Never resolve a redirected directory
+        // or fall back to a parent manifest for a command that uses its code.
+        if matches!(
+            cli.command,
+            Command::Run { .. }
+                | Command::Up { .. }
+                | Command::Restart(_)
+                | Command::Task { .. }
+                | Command::Create(_)
+                | Command::Snapshot { .. }
+                | Command::Restore { .. }
+        ) {
+            registry.check_source(&workspace)?;
+            ensure!(
+                workspace.source.join("parcela.yaml").is_file(),
+                "selected checkout has no parcela.yaml"
+            );
+        }
         id = Some(uuid::Uuid::parse_str(&workspace.id)?);
         cli.path = workspace.source;
     }
@@ -222,13 +240,20 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
         | Command::Upgrade { .. }
         | Command::Completion { .. }
         | Command::ComposeForward { .. } => unreachable!("handled above"),
-        Command::Register(naming) => {
+        Command::Register { naming, reconnect } => {
             ensure!(
                 cli.workspace.is_none(),
                 "register takes a checkout path; use --path instead of --workspace"
             );
             let (source, manifest) = project(&cli.path)?;
-            let (_, workspace) = startup_registry(&state, &source, &manifest, &naming.into())?;
+            let workspace = if let Some(selector) = reconnect {
+                let existing = Registry::open(&state, false)?
+                    .with_context(|| unknown_environment(&selector))?;
+                let workspace = select(&existing, &selector)?;
+                writable(&state)?.reconnect(workspace, &source, &manifest)?
+            } else {
+                startup_registry(&state, &source, &manifest, &naming.into())?.1
+            };
             out.emit(&workspace, |style| {
                 format!(
                     "{} Registered {} at {}\n",

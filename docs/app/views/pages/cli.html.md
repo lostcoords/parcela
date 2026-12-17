@@ -65,10 +65,12 @@ Writes a minimal `parcela.yaml` with one HTTP service, `web`, without replacing 
 ## register
 
 ```sh
-parcela register [--name NAME | --primary]
+parcela register [--name NAME | --primary | --reconnect ENV]
 ```
 
 Reserve the names for an existing checkout without starting the proxy, running setup or executing project commands. The same checkout keeps its ID on repeated calls. Use `parcela url` to inspect its address and `parcela up` when ready to start it. JSON output is the registered workspace, including its `id`, `label`, `role` and `hostname`. To release the names of a stopped checkout, use `parcela rm`.
+
+After a [directory move](/docs/worktrees#move-a-worktree), run `parcela register --reconnect ENV` from the new location. Select a stopped environment by name, hostname or ID. Parcela verifies the original directory and project identity, then updates the path while preserving the registration. The command does not move source files or run project commands.
 
 ## create
 

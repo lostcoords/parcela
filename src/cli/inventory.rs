@@ -159,7 +159,7 @@ pub fn remove(
     let mut forgotten = Vec::new();
     let mut failed = false;
     for (workspace, (hosts, runtime, volumes)) in targets.into_iter().zip(released) {
-        match registry.forget(&workspace.id) {
+        match registry.forget(&workspace) {
             Ok(workspace) => {
                 let mut kept = json!({"source": workspace.source});
                 if !volumes.is_empty() {
@@ -264,7 +264,7 @@ fn cleanup_manifest(registry: &Registry, workspace: &Workspace) -> Option<Manife
     if workspace.source.is_dir() {
         // A different project may have replaced the checkout at this path.
         // Never invoke its teardown or Compose commands for the old registration.
-        if workspace.source.canonicalize().ok().as_ref() != Some(&workspace.source) {
+        if registry.check_source(workspace).is_err() {
             return None;
         }
         Manifest::load(&workspace.source.join("parcela.yaml"))

@@ -51,6 +51,7 @@ pub fn task(
     };
     let path = prepare_directory(registry, workspace)?;
     let _lock = Lock::acquire(&path.join("task.lock"))?;
+    registry.check_source(workspace)?;
     let env = for_command(registry, manifest, workspace, &path)?;
     command.current_dir(&workspace.source);
     command_env(&mut command, &env);

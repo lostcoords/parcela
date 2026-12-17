@@ -1,8 +1,8 @@
 //! Allowlisted data snapshots, separate from source, configuration, secrets and process state.
 use crate::{
     project::config::{self, Data, Manifest},
-    state::private::{self, Lock},
-    state::registry::{Registry, SessionStatus, Workspace},
+    state::private,
+    state::registry::{Registry, Workspace},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{
@@ -122,7 +122,8 @@ impl Snapshot {
             self.metadata.project == manifest.project.id && self.metadata.data == manifest.data,
             "snapshot project or data policy differs from the new checkout"
         );
-        let _locks = stopped(registry, workspace)?;
+        let _locks = registry.lock_stopped(workspace)?;
+        registry.check_source(workspace)?;
         let runtime = registry.runtime_path(workspace);
         let destination = runtime.join("data");
         absent(&destination)
@@ -172,7 +173,8 @@ pub fn save(
         !manifest.data.files.is_empty() || !manifest.data.sqlite.is_empty(),
         "declare data.files or data.sqlite in parcela.yaml; snapshots include nothing by default"
     );
-    let _locks = stopped(registry, workspace)?;
+    let _locks = registry.lock_stopped(workspace)?;
+    registry.check_source(workspace)?;
     let source = registry.runtime_path(workspace).join("data");
     private::existing_directory(&source)?;
     let parent = parent(registry.state_path(), &manifest.project.id, true)?;
@@ -238,22 +240,6 @@ fn parent(state: &Path, project: &str, create: bool) -> Result<PathBuf> {
         }
     }
     Ok(path)
-}
-fn stopped(registry: &Registry, workspace: &Workspace) -> Result<[Lock; 3]> {
-    let runtime = registry.runtime_path(workspace);
-    private::directory(&runtime)?;
-    let locks = [
-        Lock::acquire(&runtime.join("restart.lock"))?,
-        Lock::acquire(&runtime.join("owner.lock"))?,
-        Lock::acquire(&runtime.join("task.lock"))?,
-    ];
-    ensure!(
-        registry
-            .session(&workspace.id)?
-            .is_none_or(|s| s.status == SessionStatus::Stopped),
-        "stop this environment with `parcela down` before snapshot or restore"
-    );
-    Ok(locks)
 }
 fn absent(path: &Path) -> Result<()> {
     match path.symlink_metadata() {

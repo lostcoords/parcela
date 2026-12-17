@@ -1,6 +1,8 @@
 //! `registry.sqlite3`: projects, environments, sessions, reserved names and port leases. Every
 //! change to names or leases is one transaction.
+use super::private::{self, Lock};
 use crate::project::config::Manifest;
+mod source;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -215,6 +217,22 @@ impl Registry {
         }))
     }
 
+    pub(crate) fn lock_stopped(&self, workspace: &Workspace) -> Result<[Lock; 3]> {
+        let runtime = self.runtime_path(workspace);
+        private::directory(&runtime)?;
+        let locks = [
+            Lock::acquire(&runtime.join("restart.lock"))?,
+            Lock::acquire(&runtime.join("owner.lock"))?,
+            Lock::acquire(&runtime.join("task.lock"))?,
+        ];
+        ensure!(
+            self.session(&workspace.id)?
+                .is_none_or(|s| s.status == SessionStatus::Stopped),
+            "stop this environment with `parcela down` before changing its data or registration"
+        );
+        Ok(locks)
+    }
+
     pub fn adopt(
         &mut self,
         manifest: &Manifest,
@@ -232,6 +250,7 @@ impl Registry {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let identity = source::recordable(&transaction, &source)?;
         let old_name: Option<String> = transaction
             .query_row(
                 "SELECT name FROM projects WHERE id = ?1",
@@ -300,6 +319,7 @@ impl Registry {
                 .context("this checkout conflicts with another registered environment; choose another preview name with --name <name>")?;
             workspace
         };
+        source::record(&transaction, &workspace, identity)?;
         let hosts = manifest.service_hosts(&workspace.hostname)?;
         let old_hosts = {
             let mut query = transaction
@@ -344,7 +364,8 @@ impl Registry {
     /// Forget a stopped environment's registration and release its hostnames and ports.
     /// Source and runtime data stay on disk; only registry rows are removed. `rm --data`
     /// deletes the runtime directory afterwards.
-    pub fn forget(&mut self, environment: &str) -> Result<Workspace> {
+    pub fn forget(&mut self, expected: &Workspace) -> Result<Workspace> {
+        let environment = expected.id.as_str();
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -356,6 +377,10 @@ impl Registry {
             )
             .optional()?
             .context("unknown environment; list environments with parcela status")?;
+        ensure!(
+            workspace.source == expected.source,
+            "checkout moved during removal; review the new path before trying again"
+        );
         let status: Option<String> = transaction
             .query_row(
                 "SELECT status FROM sessions WHERE environment_id=?1",
@@ -417,6 +442,7 @@ impl Registry {
     /// differently: starting it would move its URLs.
     pub fn current(&self, source: &Path, manifest: &Manifest) -> Result<Workspace> {
         let workspace = self.registered(source)?;
+        self.check_source(&workspace)?;
         let hostname = manifest.hostname(workspace.role == Role::Primary, &workspace.label)?;
         if workspace.project_id != manifest.project.id || workspace.hostname != hostname {
             let running = self
@@ -562,6 +588,7 @@ impl Registry {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        source::check(&transaction, workspace)?;
         let reserved = {
             let mut query = transaction
                 .prepare("SELECT service, hostname FROM workspace_hosts WHERE environment_id=?1")?;

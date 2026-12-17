@@ -695,3 +695,138 @@ fn rm_never_runs_a_replacement_projects_cleanup() {
         other
     );
 }
+
+#[test]
+fn reconnect_keeps_the_moved_directory_and_rejects_same_project_path_reuse() {
+    let f = Fixture::new();
+    let (old, id) = f.checkout("notes", "before", Role::Preview, "review");
+    let runtime = f.runtime(&id, 7);
+    let moved = f.root.join("after");
+    fs::rename(&old, &moved).unwrap();
+    fs::create_dir(&old).unwrap();
+    let config = fs::read_to_string(moved.join("parcela.yaml")).unwrap();
+    let replacement = format!(
+        "{config}hooks:\n  teardown: {{command: 'touch teardown'}}\ntasks:\n  run: {{command: 'touch ran'}}\n"
+    );
+    fs::write(old.join("parcela.yaml"), replacement).unwrap();
+    let reconnect = ["register", "--reconnect", "review"];
+    for args in [
+        &["register"][..],
+        &["task", "run"],
+        &["up", "--detach", "--no-share"],
+        &reconnect,
+    ] {
+        assert!(!cli(&old, &f.state, args).status.success(), "{args:?}");
+    }
+    assert!(!old.join("ran").exists());
+    let plan = json_of(&cli(&old, &f.state, &["rm", "--dry-run"]));
+    assert_eq!(plan["planned"][0]["teardown"], false);
+    let status = json_of(&cli(&old, &f.state, &["status", "--current"]));
+    assert_eq!(status["source_exists"], false);
+
+    // Ordinary startup/registration must not create a second environment, even
+    // if this checkout now has a different name.
+    let duplicate = cli(&moved, &f.state, &["register", "--name", "other"]);
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("--reconnect"));
+    assert_eq!(f.ids(), std::slice::from_ref(&id));
+    fs::write(
+        moved.join("parcela.yaml"),
+        config.replace("project: notes", "project: other"),
+    )
+    .unwrap();
+    assert!(!cli(&moved, &f.state, &reconnect).status.success());
+    fs::write(moved.join("parcela.yaml"), config).unwrap();
+
+    let lock = parcela::state::private::Lock::acquire(&runtime.join("task.lock")).unwrap();
+    assert!(!cli(&moved, &f.state, &reconnect).status.success());
+    drop(lock);
+    let result = cli(&moved, &f.state, &reconnect);
+    if fs::metadata(&moved).unwrap().created().is_err() {
+        assert!(!result.status.success());
+        return;
+    }
+    let new = json_of(&result);
+    assert_eq!(new["source"], json!(moved));
+    assert_eq!(new["id"], id);
+    assert_eq!(new["hostname"], status["workspace"]["hostname"]);
+    assert_eq!(
+        fs::read(runtime.join("data/db.sqlite3")).unwrap(),
+        vec![1; 7]
+    );
+    assert_eq!(json_of(&cli(&moved, &f.state, &["register"])), new);
+    assert!(!old.join("teardown").exists());
+}
+
+#[test]
+fn reconnect_requires_a_stopped_session_even_when_the_checkout_is_gone() {
+    let f = Fixture::new();
+    let (old, id) = f.checkout("notes", "old", Role::Preview, "test");
+    f.running(&id, 25436);
+    let moved = f.root.join("new");
+    fs::rename(&old, &moved).unwrap();
+    let result = cli(&moved, &f.state, &["register", "--reconnect", &id]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("stop this environment"));
+    assert_eq!(
+        Registry::open(&f.state, false)
+            .unwrap()
+            .unwrap()
+            .list(None)
+            .unwrap()[0]
+            .source,
+        old
+    );
+}
+
+#[test]
+fn old_registrations_can_be_pinned_before_moving_without_a_database_upgrade() {
+    let f = Fixture::new();
+    let (path, id) = f.checkout("notes", "original", Role::Preview, "review");
+    let db = rusqlite::Connection::open(f.state.join("registry.sqlite3")).unwrap();
+    db.execute("DROP TABLE checkout_identities", []).unwrap();
+    assert_eq!(
+        json_of(&cli(&path, &f.state, &["status", "--current"]))["source_exists"],
+        true
+    );
+    assert!(!db.table_exists(None, "checkout_identities").unwrap());
+    let moved = f.root.join("new");
+    fs::rename(&path, &moved).unwrap();
+    let result = cli(&moved, &f.state, &["register", "--reconnect", &id]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("predates"));
+    fs::rename(&moved, &path).unwrap();
+    assert_eq!(json_of(&cli(&path, &f.state, &["register"]))["id"], id);
+    let bound: String = db
+        .query_row(
+            "SELECT environment_id FROM checkout_identities",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bound, id);
+}
+
+#[test]
+fn selected_checkout_cannot_redirect_tasks_to_another_registration() {
+    let f = Fixture::new();
+    let (original, id) = f.checkout("notes", "original", Role::Preview, "review");
+    let (other, _) = f.checkout("notes", "other", Role::Primary, "main");
+    let file = other.join("parcela.yaml");
+    fs::write(
+        &file,
+        fs::read_to_string(&file).unwrap() + "tasks:\n  mark: {command: 'touch marker'}\n",
+    )
+    .unwrap();
+    fs::rename(&original, f.root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&other, &original).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_parcela"))
+        .arg("--state-dir")
+        .arg(&f.state)
+        .args(["-w", &id, "task", "mark"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("redirected"));
+    assert!(!other.join("marker").exists());
+}

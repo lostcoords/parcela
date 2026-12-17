@@ -78,7 +78,7 @@ fn status_and_services(
         }
     }
     Ok((
-        json!({"workspace": workspace, "url": optional_url(registry, workspace)?, "source_exists": workspace.source.is_dir(), "recorded_session": recorded,
+        json!({"workspace": workspace, "url": optional_url(registry, workspace)?, "source_exists": registry.check_source(workspace).is_ok(), "recorded_session": recorded,
         "state": state, "live_health_verified": live.is_some(), "live": live, "diagnostic": error}),
         services,
     ))

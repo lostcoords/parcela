@@ -191,7 +191,13 @@ pub enum Command {
         command: Option<String>,
     },
     /// Reserve names for this checkout without running the project
-    Register(Naming),
+    Register {
+        #[command(flatten)]
+        naming: Naming,
+        /// Reconnect a stopped environment to this moved checkout
+        #[arg(long, value_name = "ENV", conflicts_with_all = ["name", "primary", "workspace"])]
+        reconnect: Option<String>,
+    },
     /// Create a Git worktree or jj workspace and optionally start it
     Create(Create),
     /// Save a stopped environment's data

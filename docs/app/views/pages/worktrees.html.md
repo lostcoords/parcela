@@ -79,11 +79,26 @@ Check the Git counts for changed and untracked paths. Commits ahead of the local
 
 Review the retained paths, teardown hook and Compose cleanup. If the plan looks right, run `parcela -w billing rm`. That releases the environment's name. The Git worktree and branch remain. Inspect your Git changes before removing the checkout. For the default path in the example, use `git worktree remove ../shop-billing` from the repository root. With jj, use `jj workspace forget billing` before removing its directory yourself.
 
-If you already removed or moved the checkout, the old registration can appear as missing. Inspect `parcela rm --prune --dry-run` before using `parcela rm --prune`. Pruning applies to **all** missing stopped checkouts in this account. Moving a directory does not automatically transfer its runtime data to the new path.
+If you already removed the checkout, the old registration can appear as missing. Inspect `parcela rm --prune --dry-run` before using `parcela rm --prune`. Pruning applies to **all** missing stopped checkouts in this account. If you moved the checkout, [reconnect it](#move-a-worktree) before pruning.
 
 To stop all environments of this project, use `parcela down --all`. To stop all projects, use `parcela down --all-projects`.
 
 `down` keeps everything on disk. `rm` forgets a stopped environment and frees its URLs. It keeps the runtime directory unless you add `--data`, but a configured teardown hook runs first and can delete external data. `parcela rm --orphans` lists the directories kept this way, and `parcela doctor` notes them.
+
+## Move a worktree
+
+Stop the preview before moving it. Run `parcela register` in the original checkout once if it was registered with an older CLI. From the main Git checkout, move the directory with Git and reconnect it by name.
+
+```sh
+parcela -w billing down
+git worktree move ../shop-billing ../payments
+parcela --path ../payments register --reconnect billing
+parcela -w billing status
+```
+
+The preview keeps its environment ID, URLs and data. Reconnecting runs no hooks and leaves the environment stopped. Check any absolute paths your project stored before restarting.
+
+Parcela checks the directory's inode and creation time. It refuses a different checkout even if its path and project name match. Copies, cross-filesystem moves and filesystems without creation times cannot reconnect. If you need to copy the checkout, plan a [snapshot and restore](/docs/cli#snapshot) before moving. Back up external databases separately.
 
 ## Set up a coding agent
 
