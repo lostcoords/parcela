@@ -43,11 +43,12 @@ scripts/check-pr-vm /path/to/archlinux-bootstrap-x86_64.tar.zst \
   /path/to/lsof-VERSION-x86_64.pkg.tar.zst
 ```
 
-Use an unprivileged account on x86_64 Linux with KVM, a readable kernel (`KERNEL` overrides the default), QEMU, jj, Python 3, Cargo, Caddy, GNU cpio, bsdtar, util-linux, GnuPG and the Arch keyring. The check uses the same signed bootstrap as `scripts/check-relay-vm`. It neither installs packages nor changes host trust. Prepare the Cargo dependencies first for an offline run.
+Use an unprivileged account on x86_64 Linux with KVM, a readable kernel (`KERNEL` overrides the default), QEMU, jj, Python 3.11 or later, Cargo, Caddy, GNU cpio, bsdtar, util-linux, GnuPG and the Arch keyring. The check uses the same signed bootstrap as `scripts/check-relay-vm`. It neither installs packages nor changes host trust. Prepare the Cargo dependencies first for an offline run.
 
 1. The test rejects an outdated head SHA. It dirties the source directory, exports two specific files from the pinned commit with jj and records their digests. The test script chooses the fixture. The metadata comparison never grants execution.
-2. A guest boots without a network adapter, persistent disks or host mounts. QEMU supplies one vCPU and 3 GiB of RAM. Inside the guest, a fresh user has a 64 MiB temporary home and a 128-task limit. The check verifies the file digests and rejects an allocation larger than the home.
-3. Parcela starts the synthetic app with sharing and widget injection disabled. A guest-local HTTPS request verifies the certificate and confirms that the reviewed page is served. The host terminates the still-running VM 20 seconds after launch and removes its staging directory.
+2. The trusted test driver simulates an explicit confirmation from a different reviewer. It binds the diff, guest image, kernel, launcher and resource policy to a 60-second single-use ticket. It reads the inputs again before redemption. Both a lost controller and a spent ticket require a new confirmation. This assumes private staging stays unchanged between verification and boot. Production needs verified reviewer access, a fresh GitHub response and an immutable launch image.
+3. A guest boots without a network adapter, persistent disks or host mounts. QEMU supplies one vCPU and 3 GiB of RAM. Inside the guest, a fresh user has a 64 MiB temporary home and a 128-task limit. The check verifies the file digests and rejects an allocation larger than the home.
+4. Parcela starts the synthetic app with sharing and widget injection disabled. A guest-local HTTPS request verifies the certificate and confirms that the reviewed page is served. The host terminates the still-running VM 20 seconds after launch and removes its staging directory.
 
 This is a regression test for the guest lifecycle. It provides no authenticated reviewer session, hostile-code containment guarantee, remote checkout, browser gateway or recovery after a host crash. The test deliberately uses only trusted fixture code.
 

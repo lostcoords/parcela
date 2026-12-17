@@ -68,6 +68,8 @@ PY
 # The guest keeps serving until its host-side deadline. A successful guest
 # exit, signal or boot failure must never count as success.
 pack_guest
+# Only the trusted synthetic driver can simulate this confirmation.
+python3 -I -B "$base/examples/pr-review/fixture_approval.py" "$tmp" "$kernel"
 status=0
 run_guest 20 1 || status=$?
 if [[ $status != 124 || -e $tmp/qemu.pid ]] || ! grep -q '^PARCELA-PREVIEW-READY' "$tmp/log"; then
