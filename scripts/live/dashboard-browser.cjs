@@ -103,6 +103,17 @@ const path = require('node:path');
     await review.getByRole('link', { name: 'Open web', exact: true }).waitFor({ timeout: 30000 });
     // What a failure and a lost supervisor look like. Both are real in dashboard.py.
     const named = (data, change) => ({ ...data, environments: data.environments.map(row => row.name === 'review' ? change(row) : row) });
+    fake = { '/api/status': data => named(data, row => ({ ...row, state: 'unhealthy',
+      services: row.services.map(service => service.name === 'blocked'
+        ? { ...service, failure: { kind: 'http', status: 503, last_success_unix_ms: 1700000000000 } } : service),
+    })) };
+    await review.getByText(/blocked health check returned HTTP 503.*Last success/).waitFor();
+    const failedLogs = new URL(await review.getByRole('link', { name: 'Logs', exact: true }).getAttribute('href'), origin);
+    assert.equal(failedLogs.searchParams.get('process'), 'blocked');
+    const failing = await context.newPage();
+    await failing.goto(failedLogs.href);
+    await failing.locator('#processes [aria-pressed=true]').filter({ hasText: 'blocked' }).waitFor();
+    await failing.close();
     fake = { '/_parcela/environments': data => named(data, row => ({ ...row, action: { name: 'start', state: 'failed', message: 'parcela: boom; full log: /tmp/x/owner.log' } })) };
     await page.getByText('start failed: boom', { exact: true }).waitFor();
     fake = { '/api/status': data => named(data, row => ({ ...row, state: 'interrupted', processes: [] })) };
@@ -126,6 +137,44 @@ const path = require('node:path');
     await approval.getByText('Access granted').waitFor();
     await application.getByRole('button', { name: 'Restart', exact: true }).first().waitFor();
     await approval.close();
+    application.on('pageerror', error => errors.push(error.message));
+    const panel = application.locator('#parcela-panel');
+    const filter = panel.getByRole('searchbox', { name: 'Find a worktree' });
+    assert.ok((await panel.locator('.environment').first().innerText()).includes('review'));
+    const service = panel.getByRole('link', { name: 'Open web in review' });
+    assert.equal(await service.getAttribute('aria-current'), 'page');
+    assert.equal(new URL(await service.getAttribute('href')).origin, new URL(application.url()).origin);
+    const newWorktree = panel.getByRole('link', { name: 'New worktree' });
+    assert.equal(new URL(await newWorktree.getAttribute('href')).origin, origin);
+    if (artifacts) await panel.screenshot({ path: path.join(artifacts, 'widget.png') });
+    await filter.fill('primary');
+    assert.equal(await panel.locator('.environment').count(), 1);
+    await filter.fill('no matches');
+    await panel.getByText('No matching worktrees.').waitFor();
+    await filter.fill('');
+    const tabs = panel.getByRole('tab');
+    await tabs.first().press('ArrowRight');
+    await panel.getByRole('button', { name: 'web', exact: true }).waitFor();
+    await tabs.last().press('Home');
+    await filter.waitFor();
+    await application.setViewportSize({ width: 320, height: 640 });
+    // Resizing delivers a resize event on the next frame. Let the floating panel re-anchor.
+    await application.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    if (artifacts) await panel.screenshot({ path: path.join(artifacts, 'widget-phone.png') });
+    const overflow = await panel.evaluate(node => [node, ...node.querySelectorAll('a,button,input')]
+      .filter(el => el.offsetWidth && (el.getBoundingClientRect().right > innerWidth || el.getBoundingClientRect().left < 0))
+      .map(el => el.title || el.innerText));
+    assert.deepEqual(overflow, []);
+    assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await filter.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
+    await application.locator('button.badge').click();
+    await filter.waitFor();
+    await application.evaluate(() => history.replaceState({}, '', '/second?tab=detail#item'));
+    const sibling = new URL(await panel.getByRole('link', { name: 'Open web in primary' }).getAttribute('href'));
+    await panel.getByTitle('Switch to primary', { exact: true }).click();
+    await application.waitForURL(new URL('/second?tab=detail#item', sibling).href);
+    await panel.getByRole('link', { name: 'Allow access' }).waitFor();
     await application.close();
     if (artifacts) await page.screenshot({ path: path.join(artifacts, 'dashboard.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -149,6 +198,6 @@ const path = require('node:path');
     await page.goto(`${webUrl}/strict`);
     assert.equal(await page.locator('#parcela-switcher').count(), 0);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_switch', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

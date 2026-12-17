@@ -272,6 +272,8 @@ struct Listed {
     /// Whether this page may start, stop and read the logs of the environment.
     manageable: bool,
     url: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    services: BTreeMap<String, String>,
     processes: Vec<Value>,
     action: Option<Action>,
 }
@@ -292,6 +294,12 @@ impl Listed {
             current: !request.dashboard() && key.as_deref() == Some(request.environment),
             manageable: key.is_some() && request.manages(rows, row),
             url: row["url"].as_str().map(str::to_owned),
+            services: row["urls"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, url)| Some((name.clone(), url.as_str()?.to_owned())))
+                .collect(),
             processes: row["processes"]
                 .as_array()
                 .into_iter()
@@ -333,6 +341,7 @@ impl Listed {
                 .zip(domain)
                 .filter(|_| !current)
                 .map(|(label, domain)| format!("https://{label}.{domain}")),
+            services: BTreeMap::new(),
             processes: Vec::new(),
             action: None,
         }
@@ -815,6 +824,7 @@ mod tests {
                 "workspace": {"id": id, "project_id": project, "label": label, "source": "/src/x"},
                 "state": state,
                 "url": format!("https://{label}.localhost:1443"),
+                "urls": {"secret": "https://private.localhost:1443"},
                 "processes": [{"name": "web", "state": "running", "pid": 7}],
             })
         };
@@ -853,6 +863,7 @@ mod tests {
         let rows = listed["environments"].as_array().unwrap();
         for row in rows {
             assert!(row["key"].is_null() && row["manageable"] == false, "{row}");
+            assert!(row.get("services").is_none(), "{row}");
             assert_eq!(row["processes"], json!([]), "{row}");
         }
         let names: Vec<_> = rows
@@ -870,6 +881,7 @@ mod tests {
             rows: vec![
                 json!({"workspace": {"id": "abc", "project_id": "shop", "label": "shop", "source": "/src/shop"},
                     "state": "ready", "url": "https://shop.localhost:1443",
+                    "live": {"endpoints": {"web": {"failed_http_status": 503, "last_success_unix_ms": 12345}}},
                     "processes": [{"name": "web", "state": "running", "pid": 7}]}),
                 json!({"workspace": {"id": "sib", "project_id": "shop", "label": "auth-shop", "source": "/src/auth"},
                     "state": "ready", "url": "https://auth-shop.localhost:1443", "processes": []}),

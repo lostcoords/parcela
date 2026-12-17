@@ -58,11 +58,11 @@
     .badge.dragging{cursor:grabbing;box-shadow:0 0 0 1px #ffffff1f,0 6px 20px #15171b33}
     .badge img{display:block;width:24px;height:auto;aspect-ratio:96/85;pointer-events:none;transform:translateY(-.5px)}
     .wordmark{color:#ecece8;font:500 12px/18px ui-monospace,SFMono-Regular,Menlo,monospace}
-    .badge .count{position:absolute;top:-4px;right:-4px;min-width:15px;padding:0 4px;border-radius:8px;background:#b45d3c;color:#fff;font:600 10px/15px system-ui,-apple-system,sans-serif;text-align:center}
+    .badge .count{position:absolute;top:-4px;right:-4px;min-width:15px;padding:0 4px;border-radius:8px;background:var(--ready);color:var(--well);font:600 10px/15px system-ui,-apple-system,sans-serif;text-align:center}
     .hidden-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
     :host([data-count-x=left]) .badge .count{right:auto;left:-4px}
     :host([data-count-y=bottom]) .badge .count{top:auto;bottom:-4px}
-    .guide{position:fixed;z-index:2147483646;width:40px;height:40px;border:1.5px dashed #b45d3c;border-radius:12px;background:#b45d3c33;pointer-events:none}
+    .guide{position:fixed;z-index:2147483646;width:40px;height:40px;border:1.5px dashed var(--ready);border-radius:12px;background:#64e7c122;pointer-events:none}
     .panel{position:fixed;z-index:2147483647;width:min(440px,calc(100vw - 16px));max-height:min(560px,calc(100dvh - 70px));display:flex;flex-direction:column;border-radius:14px;background:var(--surface);box-shadow:0 0 0 1px var(--line),0 16px 48px #0000004d;overflow:hidden}
     .panel.tall{height:min(560px,calc(100dvh - 70px))}
     .panel.large{inset:8px;width:auto;height:auto;max-height:none}
@@ -97,13 +97,27 @@
     .label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .when{flex:none;color:var(--muted);font-size:12px}
     .empty{margin:0;padding:8px 10px 16px;color:var(--muted)}
-    h3{margin:6px 10px 4px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
-    .environment{padding:6px 4px 6px 10px}
+    h3{margin:6px 10px 4px;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+    .environment{padding:8px 6px 8px 10px;flex-wrap:wrap}
+    .services{display:flex;flex-wrap:wrap;gap:5px;width:100%;padding-left:14px}
+    .services a{display:flex;align-items:center;gap:4px;max-width:100%;overflow-wrap:anywhere;background:var(--well);padding:4px 8px;border-radius:6px;color:var(--text);font-size:12px;text-decoration:none}
+    .services a:hover{background:var(--selected)}
+    .services svg{flex:none;width:12px;height:12px}
+    .services [aria-current]{color:var(--ready)}
+    .toolbar a{display:flex;align-items:center;gap:5px}
+    .action:focus-visible,.filter:focus-visible{outline:2px solid var(--ready)}
+    @media(max-width:420px){
+      .bar .tabs{margin-right:2px}
+      .tabs button{padding:6px 4px}
+      .tabs svg,.toolbar a svg{display:none}
+      .environment .icon{width:32px;height:34px}
+      .environment{padding-left:6px;gap:4px}
+    }
     .environment.current{background:var(--raised)}
     .environment.switch{cursor:pointer}.environment.switch:hover{background:var(--hover)}
     .dot{flex:none;width:8px;height:8px;border-radius:50%;background:#5c5e64}
     .dot.ready{background:var(--ready)}.dot.busy{background:var(--busy)}.dot.failed{background:var(--failed)}
-    .who{flex:1;min-width:0}
+    .who{flex:1;min-width:0;text-align:left;padding:0}
     .who strong{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .who small{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .tag{margin-left:6px;padding:1px 6px;border-radius:6px;background:var(--selected);font-size:11px;font-weight:550;color:var(--muted)}
@@ -222,7 +236,8 @@
     const views = lan ? { environments: device() } : shared ? { environments: environments(tray) } : { environments: environments(tray), logs: logs() };
     const labels = { environments: ['layers', 'Environments'], logs: ['terminal', 'Logs'] };
     const tabs = element('div', { className: 'tabs', role: 'tablist' });
-    let current = localStorage.getItem(TAB) in views ? localStorage.getItem(TAB) : 'environments';
+    const savedTab = localStorage.getItem(TAB);
+    let current = Object.hasOwn(views, savedTab) && localStorage.getItem('parcela:session') ? savedTab : 'environments';
     const select = name => {
       current = name;
       localStorage.setItem(TAB, name);
@@ -230,16 +245,36 @@
       for (const [key, view] of Object.entries(views)) {
         view.element.hidden = key !== name;
         if (key !== name) view.hidden?.();
-        tabs.querySelector(`[data-tab=${key}]`).setAttribute('aria-selected', String(key === name));
+        const tab = tabs.querySelector(`[data-tab=${key}]`);
+        tab.setAttribute('aria-selected', String(key === name));
+        tab.tabIndex = key === name ? 0 : -1;
       }
       views[name].shown();
     };
     for (const name of Object.keys(views)) {
       const button = element('button', { role: 'tab', onclick: () => select(name) }, glyph(labels[name][0]), labels[name][1]);
       button.dataset.tab = name;
+      button.id = `tab-${name}`;
+      if (Object.keys(views).length > 1) {
+        const content = views[name].element;
+        content.id = `view-${name}`;
+        content.setAttribute('role', 'tabpanel');
+        content.setAttribute('aria-labelledby', button.id);
+        button.setAttribute('aria-controls', content.id);
+      }
       tabs.append(button);
     }
-    const close = iconButton('close', 'Close', () => hide());
+    tabs.addEventListener('keydown', event => {
+      const keys = Object.keys(views);
+      const index = keys.indexOf(current);
+      const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: keys.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      select(keys[(next + keys.length) % keys.length]);
+      tabs.querySelector('[aria-selected=true]').focus();
+    });
+    const close = iconButton('close', 'Close', () => { hide(); badge.focus(); });
     const large = localStorage.getItem(LARGE) === 'true';
     const grow = iconButton(large ? 'collapse' : 'expand', large ? 'Shrink' : 'Expand', () => {
       const now = panel.classList.toggle('large');
@@ -395,7 +430,12 @@
       select(count.hidden ? current : 'environments');
     });
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && expanded()) { hide(); badge.focus(); }
+      if (event.key === 'Escape' && expanded() && !event.defaultPrevented) {
+        const input = shadow.activeElement;
+        if (input?.type === 'search' && input.value) return;
+        hide();
+        badge.focus();
+      }
     });
     document.addEventListener('click', event => {
       if (expanded() && !event.composedPath().includes(host)) hide();
@@ -416,7 +456,7 @@
       const [tab, key] = location.hash.slice(1).split(':');
       if (key) views.logs?.choose(decodeURIComponent(key));
       panel.hidden = false;
-      select(tab in views ? tab : current);
+      select(Object.hasOwn(views, tab) ? tab : current);
       return;
     }
     if (sessionStorage.getItem(OPEN)) {
@@ -510,27 +550,43 @@
     return target.href;
   };
 
+  const accessPrompt = () => element('p', { className: 'empty' },
+    link(dashboard + '/_parcela/login?allow=' + location.hostname, 'Allow access'), ' to manage this project.');
+
   const environments = tray => {
     const list = element('div', { className: 'scroll' });
+    const filter = element('input', { type: 'search', className: 'filter', placeholder: 'Find a worktree', ariaLabel: 'Find a worktree' });
+    const create = link(dashboard + '/worktrees/new', 'New worktree');
+    create.className = 'action';
+    const toolbar = element('div', { className: 'toolbar', hidden: true }, filter, create);
     const view = {
-      element: element('div', { className: 'view', hidden: true }, tray?.element, list),
+      element: element('div', { className: 'view', hidden: true }, tray?.element, toolbar, list),
       onLogs: null,
     };
     let timer = null;
-    let failures = {};
+    const failures = new Map();
+    let entries = [];
+    let pending = null;
+    let service = null;
+    const destination = environment => (service && environment.services?.[service]) || environment.url;
 
     const act = async (environment, name) => {
-      failures[environment.key] = null;
+      failures.delete(environment.key);
+      for (const control of list.querySelectorAll('button')) {
+        if (control.closest('li')?.dataset.key === environment.key) control.disabled = true;
+      }
       try {
         await fetchJson(`/_parcela/environments/${encodeURIComponent(environment.key)}/${name}`, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
       } catch (error) {
-        failures[environment.key] = error.message.trim();
+        failures.set(environment.key, error.message.trim());
       }
-      refresh();
+      pending = null;
+      entries = [];
+      if (timer) refresh();
     };
     // The same path on another worktree, in this tab, with the menu as it is now.
     const switchTo = environment => {
-      const target = new URL('/_parcela/go', environment.url);
+      const target = new URL('/_parcela/go', destination(environment));
       target.hash = encodeURIComponent(JSON.stringify({
         to: location.pathname + location.search + location.hash,
         tab: localStorage.getItem(TAB),
@@ -546,11 +602,12 @@
       const ready = environment.state === 'ready';
       const stopped = environment.state === 'stopped' || environment.state === 'not started';
       const status = running ? `${environment.action.name === 'stop' ? 'stopping' : 'starting'}…`
-        : failures[environment.key] || (environment.action?.state === 'failed' ? `${environment.action.name} failed: ${environment.action.message || 'see logs'}` : environment.state);
-      const dot = running || (!ready && !stopped) ? 'busy' : environment.action?.state === 'failed' ? 'failed' : ready ? 'ready' : '';
+        : failures.get(environment.key) || (environment.action?.state === 'failed' ? `${environment.action.name} failed: ${environment.action.message || 'see logs'}` : environment.state);
+      const failed = failures.has(environment.key) || environment.action?.state === 'failed' || environment.state === 'unhealthy';
+      const dot = failed ? 'failed' : running || (!ready && !stopped) ? 'busy' : ready ? 'ready' : '';
       const button = (name, label, onclick, danger) => Object.assign(iconButton(name, label, onclick, danger), { disabled: running });
       const buttons = [];
-      if (ready && environment.url && !environment.current) buttons.push(iconLink('external', 'Open', sameEntry(environment.url)));
+      if (ready && environment.url && !environment.current) buttons.push(iconLink('external', 'Open', sameEntry(destination(environment))));
       // An app page manages its own project's environments, the dashboard's page every one.
       // Start on a checkout nobody started runs `parcela up` there, which registers it.
       if (environment.key && environment.manageable) {
@@ -562,48 +619,83 @@
       const switchable = !page && !shared && ready && environment.url && !environment.current;
       const item = element('li', { className: `environment${environment.current ? ' current' : ''}${switchable ? ' switch' : ''}` },
         element('span', { className: `dot ${dot}` }),
-        element('span', { className: 'who' },
+        element(switchable ? 'button' : 'span', {
+          className: 'who',
+          ...(switchable ? { title: `Switch to ${environment.name}`, onclick: () => switchTo(environment) } : {}),
+        },
           element('strong', {}, environment.name || 'unregistered', environment.current ? element('span', { className: 'tag', textContent: 'this page' }) : null),
-          element('small', { textContent: status })),
+          element('small', { textContent: status, title: status })),
         element('span', { className: 'buttons' }, ...buttons));
-      if (switchable) {
-        Object.assign(item, { tabIndex: 0, title: `Switch to ${environment.name}` });
-        item.setAttribute('role', 'link');
-        item.addEventListener('click', event => { if (!event.target.closest('.buttons')) switchTo(environment); });
-        item.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target === item) switchTo(environment); });
+      item.dataset.key = environment.key || '';
+      if (ready && environment.services && Object.keys(environment.services).length > 1) {
+        const links = Object.entries(environment.services).map(([name, url]) => {
+          const entry = link(url, name, glyph('external'));
+          entry.title = url;
+          entry.setAttribute('aria-label', `Open ${name} in ${environment.name}`);
+          if (new URL(url).origin === location.origin) entry.setAttribute('aria-current', 'page');
+          return entry;
+        });
+        item.append(element('div', { className: 'services' }, ...links));
       }
       return item;
     };
+    const render = () => {
+      const needle = filter.value.trim().toLowerCase();
+      const projects = new Map();
+      for (const entry of entries) {
+        if (!`${entry.project} ${entry.name} ${entry.state}`.toLowerCase().includes(needle)) continue;
+        if (!projects.has(entry.project)) projects.set(entry.project, []);
+        projects.get(entry.project).push(entry);
+      }
+      list.replaceChildren(...[...projects].flatMap(([project, members]) => [
+        element('h3', { textContent: project }),
+        element('ol', {}, ...members.map(row)),
+      ]));
+      if (!projects.size) list.append(element('p', { className: 'empty', textContent: entries.length ? 'No matching worktrees.' : 'Collecting environments…' }));
+    };
+    filter.addEventListener('input', render);
     const refresh = async () => {
+      if (pending) return;
+      const signal = AbortSignal.timeout(5000);
+      pending = signal;
       try {
-        const { environments } = await fetchJson('/_parcela/environments');
-        const projects = new Map();
-        for (const environment of environments) {
-          if (!projects.has(environment.project)) projects.set(environment.project, []);
-          projects.get(environment.project).push(environment);
-        }
-        list.replaceChildren(...[...projects].flatMap(([project, members]) => [
-          element('h3', { textContent: project }),
-          element('ol', {}, ...members.map(row)),
-        ]));
-        if (!environments.length) list.replaceChildren(element('p', { className: 'empty', textContent: 'Parcela is still collecting environments…' }));
+        const { environments } = await fetchJson('/_parcela/environments', { signal });
+        if (pending !== signal) return;
+        environments.sort((a, b) => Number(b.current) - Number(a.current));
+        // Leave focused controls and scroll position intact on unchanged polls.
+        if (entries.length && JSON.stringify(entries) === JSON.stringify(environments)) return;
+        entries = environments;
+        const current = entries.find(entry => entry.current);
+        service = Object.entries(current?.services || {}).find(([, url]) => new URL(url).origin === location.origin)?.[0];
+        create.hidden = shared || !current?.manageable || !current.key;
+        if (!create.hidden) create.href = dashboard + '/worktrees/new?environment=' + encodeURIComponent(current.key);
+        toolbar.hidden = shared || !current;
+        render();
       } catch (error) {
+        if (pending !== signal) return;
+        entries = [];
+        toolbar.hidden = true;
         if (error.message === 'signed out') {
-          list.replaceChildren(element('p', { className: 'empty' },
-            link(dashboard + '/_parcela/login?allow=' + location.hostname, 'Allow access'), ' to manage this project.'));
+          list.replaceChildren(accessPrompt());
           return;
         }
-        list.replaceChildren(element('p', { className: 'empty', textContent: 'Could not reach Parcela.' }));
+        list.replaceChildren(element('p', { className: 'empty', textContent: 'Could not reach Parcela. Retrying.' }));
+      } finally {
+        if (pending === signal) pending = null;
       }
     };
     view.shown = () => { tray?.shown(); refresh(); clearInterval(timer); timer = setInterval(refresh, 2000); };
-    view.hidden = () => { tray?.hidden(); clearInterval(timer); };
+    view.hidden = () => { tray?.hidden(); clearInterval(timer); timer = null; pending = null; };
     return view;
   };
 
   // What a paired device sees on a LAN name: this environment and how to trust the certificate.
   const device = () => {
     const list = element('div', { className: 'scroll' });
+    const filter = element('input', { type: 'search', className: 'filter', placeholder: 'Find a worktree', ariaLabel: 'Find a worktree' });
+    const create = link(dashboard + '/worktrees/new', 'New worktree');
+    create.className = 'action';
+    const toolbar = element('div', { className: 'toolbar', hidden: true }, filter, create);
     const view = { element: element('div', { className: 'view', hidden: true }, list) };
     view.shown = async () => {
       try {
@@ -612,7 +704,10 @@
         list.replaceChildren(
           element('ol', {}, element('li', { className: 'environment current' },
             element('span', { className: `dot ${ready ? 'ready' : 'busy'}` }),
-            element('span', { className: 'who' },
+            element(switchable ? 'button' : 'span', {
+          className: 'who',
+          ...(switchable ? { title: `Switch to ${environment.name}`, onclick: () => switchTo(environment) } : {}),
+        },
               element('strong', { textContent: name || 'This page' }),
               element('small', { textContent: state || 'unknown' })))),
           element('h3', { textContent: 'Certificate' }),
@@ -715,6 +810,10 @@
       output.replaceChildren();
     };
     const processes = names => {
+      if (chips.childElementCount === names.length && names.every((name, i) => chips.children[i].textContent === name)) {
+        for (const chip of chips.children) chip.setAttribute('aria-pressed', String(chip.textContent === process));
+        return;
+      }
       chips.replaceChildren(...names.map(name => {
         const chip = element('button', { textContent: name, onclick: () => {
           if (name === process) return;
@@ -751,10 +850,11 @@
         if (result.lines.length && result.lines.join('\n') === lines.join('\n')) return;
         lines = result.lines;
         draw();
-      } catch {
+      } catch (error) {
         if (pending !== signal) return;
         lines = [];
-        output.replaceChildren(element('div', { className: 'e', textContent: 'Could not read logs.' }));
+        output.replaceChildren(error.message === 'signed out' ? accessPrompt()
+          : element('div', { className: 'e', textContent: 'Could not read logs. Retrying.' }));
       } finally {
         if (pending === signal) pending = null;
       }
@@ -774,7 +874,7 @@
       try {
         const { environments } = await fetchJson('/_parcela/environments', { signal });
         if (active !== signal) return;
-        const runnable = environments.filter(environment => environment.key);
+        const runnable = environments.filter(environment => environment.key && environment.state !== 'not started');
         if (!runnable.some(environment => environment.key === chosen)) {
           choose(runnable.find(environment => environment.current)?.key ?? runnable[0]?.key ?? null);
         }
@@ -783,7 +883,15 @@
           textContent: `${environment.project} · ${environment.name}`,
           selected: environment.key === chosen,
         })));
-      } catch {}
+      } catch (error) {
+        if (active !== signal) return;
+        choose(null);
+        picker.replaceChildren();
+        output.replaceChildren(error.message === 'signed out' ? accessPrompt()
+          : element('div', { className: 'e', textContent: 'Could not reach Parcela. Retrying.' }));
+        timer = setTimeout(view.shown, 2000);
+        return;
+      }
       if (active !== signal) return;
       output.scrollTop = output.scrollHeight;
       load();

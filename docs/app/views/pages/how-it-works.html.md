@@ -2,6 +2,10 @@
 
 Run `parcela up --detach` in the main checkout of a web project named `shop`. By default, its URL is `https://shop.localhost:1443`. The URL stays the same when you restart, even if the web server gets a different port. Parcela runs the processes and tells Caddy which port belongs to each name.
 
+## Where Parcela runs
+
+Everything needed to run a project lives on the computer that runs the CLI. You need no Parcela account. `parcela ui` gives your browser a private link to that computer’s dashboard. The link expires after five minutes and works once. On a [shared machine](/docs/shared-machines), each operating system user keeps a separate registry and proxy.
+
 ## The pieces
 
 Each running environment has one supervisor, called its **owner**. It holds `owner.lock`, runs your hooks and services, and checks readiness. HTTP environments in the same state directory share a proxy process. It supervises Caddy, renews routes and serves the dashboard.

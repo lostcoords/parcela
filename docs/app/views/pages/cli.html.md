@@ -216,8 +216,14 @@ On a LAN name only an approved device gets the menu, and its paths sit behind th
 
 A Parcela icon sits in the page's top-right corner. Drag it to any edge of the window, or focus it and press the arrow keys; each host remembers its place per browser. On a `.localhost` name it shows a count of new items your app opened and opens a panel with two tabs:
 
-- **Environments**, on an app page, lists every worktree of that page's project, unregistered ones included, with Open, Start, Restart, Stop and Logs. The grid button opens `parcela-dashboard.localhost`, which does the same for every project Parcela knows. Start on an unregistered worktree runs `parcela up --detach` there, which registers it. Clicking a running worktree's row opens the same path there in this tab, with the menu still open: `/_parcela/go` on that host carries the menu's tab, size and position over in the URL fragment, which never reaches the app. Actions ignore `PARCELA_LAN`, `PARCELA_TAILSCALE` and `PARCELA_DOMAIN`, but [host `sharing`](#config) applies. Actions run `parcela up --detach`, `down` or `restart --detach` in the background; the row shows progress and the last error line.
-- **Logs** tails each process of the chosen environment and follows new output. It keeps the program's own terminal colors and highlights timestamps, HTTP methods and statuses, durations, and error and warning lines. Filter narrows to matching lines; Wrap toggles line wrapping, on by default on narrow screens.
+- **Environments** puts the current worktree first. Filter by name, project or state. Use a service link to open a specific app in a new tab. The grid button opens the local dashboard for all projects.
+- **Logs** follows a process in the chosen environment. Filter lines, change process or wrap long lines. A dashboard health failure links to the affected process’s logs.
+
+Use the left and right arrow keys on the tabs to switch views. Escape closes the menu and returns focus to the badge. When a search has text, Escape clears it first.
+
+Choose another running worktree’s name to keep your path, query string and fragment in the same tab. Parcela targets the same service when available and otherwise uses that worktree’s default URL. The menu stays open. Approve controls separately on each app origin.
+
+**New worktree** opens the local dashboard for review. Check the source, new directory and revision before you confirm. Creation leaves services stopped. Use **Start** in the menu to run the new environment. Starting a discovered checkout registers it first. Start, Restart and Stop run in the background. The proxy ignores its own sharing environment variables and applies your [saved settings](#config). Check `parcela sharing` first or use `parcela up --no-share` in a terminal to keep a run local.
 
 When a process asks a browser to open something, such as a mail preview (see [browse](#browse)), it appears in **Opened by your app** above the environments, only while there is something to show. Remove items one by one or clear them all; removal is kept per browser.
 

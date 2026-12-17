@@ -4,14 +4,23 @@
 
 ### Breaking changes
 
+- `parcela init` requires `--command` if it cannot detect a development server. It no longer serves the whole checkout as a fallback.
+- `parcela ls` is now an alias for `parcela status`. Both show the current project first. Use `parcela relay install` and `parcela relay uninstall` for the optional system relay. The hidden `proxy install` and `proxy uninstall` aliases have been removed.
+
 - Run `parcela ui` to sign in to the local dashboard. Each private link works once and expires in five minutes. Sign in again after a proxy restart or 12 hours. Approve app controls separately and only for trusted apps. Scripts on an approved page can read project logs and control its environments. Local app ports remain reachable by other accounts on the computer.
 
 ### Added
+
+- The local app menu can filter worktrees, open individual services and hand off a new worktree to the dashboard for confirmation. The new checkout starts stopped.
+- The dashboard explains failed health checks and links to the affected service’s logs. It shows the last successful check when known for this run.
 
 - `parcela sharing` previews the effective sharing settings and where they came from. `parcela doctor` explains the proxy port selection and suggests a free port on conflict.
 - `parcela register` reserves a checkout's name without starting any processes or running project hooks.
 
 ### Fixed
+
+- Recovery remembers a successful setup hook even if the owner crashes before recording completion. Setup with an unknown outcome still retries, so keep seeds safe to repeat.
+- `parcela -w ENV` now works outside a project. Bare `parcela` reports an invalid manifest instead of suggesting initialization.
 
 - A failed domain listener no longer takes other routes down. Status withholds unavailable URLs while the proxy retries.
 - Restart checks the tool environment before stopping a working app. Recovery can use saved tool variables and reclaim owned ports in a full range. An interrupted shutdown blocks snapshots until `down` completes.
