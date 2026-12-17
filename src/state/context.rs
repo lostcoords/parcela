@@ -24,6 +24,8 @@ pub struct ResolvedContext<'a> {
     /// Named ports of the latest run, if any. Reuse depends on availability.
     pub ports: BTreeMap<String, u16>,
     pub named_ports: &'a [String],
+    pub active_environments: i64,
+    pub environment_limit: Option<std::num::NonZeroU32>,
     pub minimum_backend_ports: usize,
     pub backend_range_size: usize,
     pub services: BTreeMap<&'a str, ServicePlan<'a>>,
@@ -135,6 +137,12 @@ impl<'a> ResolvedContext<'a> {
             planned_urls,
             ports,
             named_ports: &manifest.ports,
+            active_environments: registry
+                .as_ref()
+                .map(Registry::active_environments)
+                .transpose()?
+                .unwrap_or_default(),
+            environment_limit: host.limits.environments,
             minimum_backend_ports: manifest.services.len() + manifest.ports.len(),
             backend_range_size: host.backend_ports().len(),
             services,

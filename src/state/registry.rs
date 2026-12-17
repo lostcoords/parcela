@@ -1,6 +1,9 @@
 //! `registry.sqlite3`: projects, environments, sessions, reserved names and port leases. Every
 //! change to names or leases is one transaction.
-use super::private::{self, Lock};
+use super::{
+    host::Host,
+    private::{self, Lock},
+};
 use crate::project::config::Manifest;
 mod source;
 use anyhow::{Context, Result, bail, ensure};
@@ -9,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
+    num::NonZeroU32,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::Duration,
@@ -526,6 +530,20 @@ impl Registry {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(crate) fn active_environments(&self) -> Result<i64> {
+        active_count(&self.connection, None)
+    }
+
+    /// Reject a known conflict before restart takes the current run down. A
+    /// replacement can reuse its own slot, and recovery needs no new slot.
+    pub(crate) fn check_capacity(&self, workspace: &Workspace) -> Result<()> {
+        check_limit(
+            &self.connection,
+            workspace,
+            Host::current()?.limits.environments,
+        )
+    }
+
     pub fn begin_session(
         &mut self,
         workspace: &Workspace,
@@ -581,6 +599,7 @@ impl Registry {
         endpoints: &[Endpoint],
         ports: &BTreeMap<String, u16>,
     ) -> Result<Session> {
+        let limit = Host::current()?.limits.environments;
         let (router_token, port, public_url) = match http {
             Some((token, port, url)) => (Some(token), Some(port), Some(url)),
             None => (None, None, None),
@@ -648,6 +667,9 @@ impl Registry {
             previous.as_deref().is_none_or(|status| status == "stopped"),
             "this environment is already running or was interrupted; see `parcela status`"
         );
+        // Count under the same immediate transaction that claims the session
+        // and ports. Simultaneous owners cannot consume the last slot twice.
+        check_limit(&transaction, workspace, limit)?;
         transaction.execute(
             "UPDATE workspaces SET generation = generation + 1 WHERE id = ?1",
             [&workspace.id],
@@ -730,6 +752,26 @@ impl Registry {
     pub fn runtime_path(&self, workspace: &Workspace) -> PathBuf {
         self.state.join("environments").join(&workspace.id)
     }
+}
+
+fn active_count(db: &Connection, except: Option<&str>) -> Result<i64> {
+    Ok(db.query_row(
+        "SELECT count(*) FROM sessions WHERE status != 'stopped'
+         AND (?1 IS NULL OR environment_id != ?1)",
+        [except],
+        |row| row.get(0),
+    )?)
+}
+
+fn check_limit(db: &Connection, workspace: &Workspace, limit: Option<NonZeroU32>) -> Result<()> {
+    if let Some(limit) = limit {
+        let others = active_count(db, Some(&workspace.id))?;
+        ensure!(
+            others < i64::from(limit.get()),
+            "Environment limit reached ({others} in use, limits.environments = {limit}). Review `parcela status`, stop an unused environment with `parcela -w ENV down` or adjust `parcela config set limits.environments N`"
+        );
+    }
+    Ok(())
 }
 
 /// The checkout that already holds a hostname, other than `environment` itself.

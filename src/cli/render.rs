@@ -178,6 +178,12 @@ pub fn context(value: &Value, style: &Style) -> String {
         "  ports     at least {} of {} configured backend ports per run\n",
         value["minimum_backend_ports"], value["backend_range_size"]
     ));
+    if let Some(limit) = value["environment_limit"].as_u64() {
+        text.push_str(&format!(
+            "  capacity  {} of {limit} environment slots in use\n",
+            value["active_environments"]
+        ));
+    }
     if value["env_command"] == true {
         text.push_str("  host      env.command is configured\n");
     }

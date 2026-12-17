@@ -350,3 +350,81 @@ services:
     ));
     assert!(error.contains("no free backend port"), "{error}");
 }
+
+#[test]
+fn environment_limit_is_atomic_across_projects_and_covers_workers() {
+    struct Runs(TempDir);
+    impl Runs {
+        fn run(&self, args: &[&str]) -> Output {
+            let root = self.0.path();
+            cli(&root.join("config.yaml"), &root.join("state"), args)
+        }
+        fn json(&self, args: &[&str]) -> serde_json::Value {
+            serde_json::from_str(&stdout(&self.run(args))).unwrap()
+        }
+    }
+    impl Drop for Runs {
+        fn drop(&mut self) {
+            let _ = self.run(&["down", "--all-projects"]);
+        }
+    }
+    let runs = Runs(TempDir::new().unwrap());
+    const KEY: &str = "limits.environments";
+    assert!(runs.json(&["config"])[KEY].is_null());
+    assert!(stderr(&runs.run(&["config", "set", KEY, "0"])).contains(KEY));
+    runs.json(&["config", "set", KEY, "1"]);
+    for name in ["north", "south"] {
+        let path = runs.0.path().join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(
+            path.join("parcela.yaml"),
+            format!(
+                "version: 1\nproject: {name}\nservices:\n  worker: {{command: exec sleep 90}}\n"
+            ),
+        )
+        .unwrap();
+        let path = path.to_str().unwrap();
+        let plan = runs.json(&["--path", path, "context"]);
+        assert_eq!(plan["environment_limit"], 1);
+        assert_eq!(plan["active_environments"], 0);
+        runs.json(&["--path", path, "register"]);
+    }
+    let start = |name: &str| runs.run(&["-w", name, "up", "--detach", "--no-share"]);
+    let (north, south) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| start("north"));
+        let other = start("south");
+        (first.join().unwrap(), other)
+    });
+    let (winner, loser, started, refused) = if north.status.success() {
+        ("north", "south", north, south)
+    } else {
+        ("south", "north", south, north)
+    };
+    stdout(&started);
+    let error = stderr(&refused);
+    assert!(error.contains(KEY), "{error}");
+    let plan = runs.json(&["-w", loser, "context"]);
+    assert_eq!(plan["active_environments"], 1);
+    assert_eq!(plan["minimum_backend_ports"], 0);
+    stdout(&start(winner));
+    let restarted = runs.json(&["-w", winner, "restart", "--detach", "--no-share"]);
+    assert_eq!(restarted["live"]["state"], "ready");
+    runs.json(&["-w", winner, "down"]);
+    stdout(&start(loser));
+
+    runs.json(&["config", "unset", KEY]);
+    stdout(&start(winner));
+    let plan = runs.json(&["-w", winner, "context"]);
+    assert_eq!(plan["active_environments"], 2);
+    assert!(plan["environment_limit"].is_null());
+
+    // Lowering the cap neither evicts existing owners nor takes a target down
+    // for a restart that is known to exceed the new cap.
+    let before = runs.json(&["-w", winner, "status"]);
+    runs.json(&["config", "set", KEY, "1"]);
+    let restart = runs.run(&["-w", winner, "restart", "--detach", "--no-share"]);
+    assert!(stderr(&restart).contains(KEY));
+    let after = runs.json(&["-w", winner, "status"]);
+    assert_eq!(before["live"]["owner_pid"], after["live"]["owner_pid"]);
+    assert_eq!(after["state"], "ready");
+}

@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 use std::{
     fs,
     net::Ipv4Addr,
+    num::NonZeroU32,
     ops::RangeInclusive,
     path::{Path, PathBuf},
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 14] = [
+pub const KEYS: [&str; 15] = [
     "sharing.domains",
     "sharing.domain_port",
     "sharing.lan",
@@ -21,6 +22,7 @@ pub const KEYS: [&str; 14] = [
     "telemetry",
     "updates",
     "worktrees.directory",
+    "limits.environments",
     "ports.backend",
     "proxy.port",
     "proxy.caddy",
@@ -44,6 +46,7 @@ pub struct Host {
     /// Daily release checks; unset means on.
     pub updates: Option<bool>,
     pub worktrees: Worktrees,
+    pub limits: Limits,
     pub ports: Ports,
     pub proxy: Proxy,
     /// `false`: `up` never offers to trust the CA; `parcela trust` still does.
@@ -91,6 +94,13 @@ pub struct Sharing {
 pub struct Worktrees {
     /// Where `parcela create` puts new checkouts, as `<directory>/<repository>-<name>`.
     pub directory: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    /// Maximum number of simultaneous runs in each state directory.
+    pub environments: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -243,6 +253,7 @@ impl Host {
             "telemetry" => json!(self.telemetry),
             "updates" => json!(self.updates),
             "worktrees.directory" => json!(self.worktrees.directory),
+            "limits.environments" => json!(self.limits.environments),
             "ports.backend" => json!(self.ports.backend),
             "proxy.port" => json!(self.proxy.port),
             "proxy.caddy" => json!(self.proxy.caddy),
@@ -289,6 +300,11 @@ impl Host {
             "worktrees.directory" => {
                 directory_path(value)?;
                 self.worktrees.directory = Some(value.trim_end_matches('/').to_owned());
+            }
+            "limits.environments" => {
+                self.limits.environments = Some(value.parse().with_context(|| {
+                    format!("{key}: use a positive integer or `parcela config unset {key}`")
+                })?);
             }
             "ports.backend" => {
                 let range = port_range(value)?;
@@ -364,6 +380,7 @@ impl Host {
             "telemetry" => self.telemetry = None,
             "updates" => self.updates = None,
             "worktrees.directory" => self.worktrees.directory = None,
+            "limits.environments" => self.limits.environments = None,
             "ports.backend" => self.ports.backend = None,
             "proxy.port" => self.proxy.port = None,
             "proxy.caddy" => self.proxy.caddy = None,
@@ -509,6 +526,7 @@ mod tests {
             ("telemetry", "off"),
             ("updates", "true"),
             ("worktrees.directory", "/srv/my worktrees: #1/"),
+            ("limits.environments", "4"),
             ("ports.backend", " 30000 - 30999"),
             ("proxy.port", "8443"),
             ("proxy.caddy", "/opt/caddy/bin/caddy"),
@@ -535,6 +553,7 @@ mod tests {
                 ["telemetry", false],
                 ["updates", true],
                 ["worktrees.directory", "/srv/my worktrees: #1"],
+                ["limits.environments", 4],
                 ["ports.backend", "30000-30999"],
                 ["proxy.port", 8443],
                 ["proxy.caddy", "/opt/caddy/bin/caddy"],
@@ -562,6 +581,8 @@ mod tests {
         assert!(host.set("sharing.lan", "maybe").is_err());
         assert!(host.set("sharing.lan_ip", "::1").is_err());
         assert!(host.set("worktrees.directory", "worktrees").is_err());
+        assert!(host.set("limits.environments", "0").is_err());
+        assert!(Host::parse("limits:\n  environments: 0\n").is_err());
         assert!(host.set("ports.backend", "500-600").is_err());
         assert!(host.set("ports.backend", "30000-20000").is_err());
         assert!(host.set("proxy.port", "0").is_err());

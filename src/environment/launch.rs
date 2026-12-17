@@ -276,6 +276,7 @@ pub fn preflight(
             protocol: router::PROTOCOL,
         })
     };
+    registry.check_capacity(workspace)?;
     registry.check_hosts(manifest, workspace)?;
     let reusable = preflight_ports(registry, workspace, replacing)?;
     let (endpoints, ports, _probes) = crate::state::ports::allocate(

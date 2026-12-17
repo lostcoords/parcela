@@ -183,6 +183,8 @@ In JSON, `state` is `registered` or `unregistered`. An unregistered checkout has
 
 `minimum_backend_ports` counts HTTP endpoints and declared named ports. Compare it with `backend_range_size` when planning concurrent worktrees. Compose can require additional ports and other processes may occupy some of the range. `named_ports` lists requested names and `ports` contains assignments from the last run. Only startup checks availability. Preview [sharing](#sharing) separately and check a live run with [status](#status).
 
+Use `active_environments` and `environment_limit` to check the [environment budget](#config). A null limit means unlimited. These counts cover all projects in this state directory.
+
 ## status
 
 ```text
@@ -521,12 +523,17 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 | `telemetry` | `false` turns off anonymous usage data, like `parcela telemetry disable`. |
 | `updates` | `false` turns off release checks, like `PARCELA_NO_UPDATE=1`. |
 | `worktrees.directory` | Where `create` puts new checkouts, as `<directory>/<repository>-<NAME>`. An absolute path or one under `~/`. |
+| `limits.environments` | Maximum simultaneous environments per state directory, a positive integer. Unlimited by default. |
 | `ports.backend` | The backend port range, like `30000-30999`, from 1024 up. Default `20000-29999`. |
 | `proxy.port` | The proxy's HTTPS port, 1443 by default. Setting or unsetting it moves a running proxy; restart environments to update their URLs. Remove the relay first if it is installed. |
 | `proxy.caddy` | The Caddy binary: a name on `PATH`, an absolute path, or a path under `~/`. Default `caddy`. |
 | `trust` | `false` stops `up` from offering to trust the CA, for example on a headless machine. `parcela trust` still works. |
 | `badge` | `false` stops the proxy adding the debug menu to `.localhost`, domain and LAN pages. Default `true`. A running proxy picks it up on its own. |
 | `env.command` | A shell command that prints a JSON object of variables for every service, hook and task, such as `mise env --json` or `direnv export json`. Unset by default. See [below](#tool-versions). |
+
+Set `parcela config set limits.environments 4` to allow four simultaneous runs across projects. Use `parcela config unset limits.environments` to remove the cap. Each environment counts once, including worker-only runs. The number of processes inside it, CPU and memory use remain unrestricted.
+
+A registration uses no slot until startup. Starting, running, stopping and interrupted environments hold slots until fully stopped. Lowering the limit leaves existing runs alone. If a start is refused, check `parcela status` and use `parcela -w ENV down` on a run you intend to stop. A restart checks capacity before shutting down the old run. Another simultaneous start can claim the freed slot before the replacement starts.
 
 `sharing` applies to `up`, `restart` and the dashboard's actions, in projects with an HTTP service. Flags and `PARCELA_LAN`, `PARCELA_TAILSCALE`, `PARCELA_DOMAIN` and `PARCELA_DOMAIN_PORT` add to it or override it. `--no-share` turns all of it off for one run. [Share with another device](/docs/worktrees#share-with-another-device) covers each kind.
 

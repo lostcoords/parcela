@@ -115,6 +115,7 @@ fn default(key: &str) -> String {
         "sharing.lan_ip" => "detected",
         "telemetry" | "updates" | "trust" | "badge" => "true",
         "worktrees.directory" => "beside the repository",
+        "limits.environments" => "unlimited",
         "ports.backend" => {
             return format!(
                 "{}-{}",

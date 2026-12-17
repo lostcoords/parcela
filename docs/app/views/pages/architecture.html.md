@@ -36,7 +36,7 @@ The CLI accepts only standard input, output, and error as inherited descriptors.
 1. Find and validate the nearest `parcela.yaml`.
 2. Register the checkout on first use and reserve service hostnames. A main checkout gets the project URL. A linked jj workspace or Git worktree gets a preview name.
 3. Start the shared proxy if HTTP endpoints are configured and it is not already running. Watcher-only environments skip the proxy and trust setup.
-4. Lease backend ports from 20000 through 29999 (the host's `ports.backend` changes the range), including each port a `compose` service's containers publish. Port leases use one transaction.
+4. Lease backend ports from 20000 through 29999 (the host's `ports.backend` changes the range), including each port a `compose` service's containers publish. The registry checks the optional [environment limit](/docs/cli#config) and records the new session and port leases in one write transaction. Concurrent starts cannot claim the same final slot.
 5. Build the process graph. Start hook dependencies, setup if due, prestart, and the remaining services in dependency order.
 6. Wait for hooks to complete, services to start, and explicit readiness checks to pass. For HTTP services, confirm that listeners belong to the graph and readiness paths return 2xx.
 7. Publish the environment's HTTP routes, if any. A detached start returns when its owner reports readiness.
