@@ -324,3 +324,42 @@ fn dedicated_socket_alone_stays_local_and_preview_is_offline() {
             .is_err()
     );
 }
+
+#[test]
+fn preview_predicts_each_domain_service_without_registering() {
+    let cli = Preview::new(
+        "version: 1\nproject: shop\nservices:\n  web: {command: serve, http: {healthcheck: /}}\n  backend: {command: serve, http: {subdomain: api, healthcheck: /}}\n",
+        "sharing: {domains: [one.dev.test]}",
+    );
+    let run = cli
+        .run(
+            &[
+                "--name",
+                "review",
+                "--domain",
+                "Two.dev.test.",
+                "--domain",
+                "one.dev.test",
+            ],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        run["domain_urls"],
+        json!({
+            "web":["https://review-shop.one.dev.test","https://review-shop.two.dev.test"],
+            "backend":["https://api-review-shop.one.dev.test","https://api-review-shop.two.dev.test"],
+        })
+    );
+    assert_eq!(
+        cli.run(&["--name", "review"], &[]).unwrap()["domain_urls"],
+        json!({})
+    );
+    let long = "a".repeat(61);
+    let zone = [long.as_str(); 4].join(".");
+    assert!(
+        cli.run(&["--domain", &zone], &[])
+            .unwrap_err()
+            .contains("exceeds DNS limits")
+    );
+}

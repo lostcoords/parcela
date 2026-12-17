@@ -60,6 +60,20 @@ impl Request {
         Ok(names.into_iter().collect())
     }
 
+    /// Construct the exact hostname policy used by both startup and dry runs.
+    pub fn domain_routes(&self) -> Result<Vec<Domain>> {
+        Ok(self
+            .domain_names()?
+            .into_iter()
+            .map(|name| Domain {
+                name,
+                port: self.domain_port.unwrap_or(DOMAIN_PORT),
+                prefix: None,
+                paired: self.pair_domains,
+            })
+            .collect())
+    }
+
     pub fn any(&self) -> bool {
         self.lan || self.lan_ip.is_some() || self.tailscale || !self.domains.is_empty()
     }
@@ -131,15 +145,13 @@ impl Domain {
         }
     }
 
-    fn check_hosts(&self, endpoints: &[Endpoint]) -> Result<()> {
-        for endpoint in endpoints {
-            let host = self.host(&endpoint.hostname);
-            ensure!(
-                host.len() <= 253 && host.split('.').next().unwrap_or_default().len() <= 63,
-                "shared hostname {host} exceeds DNS limits. Use a shorter --name or domain"
-            );
-        }
-        Ok(())
+    pub fn checked_host(&self, hostname: &str) -> Result<String> {
+        let host = self.host(hostname);
+        ensure!(
+            host.len() <= 253 && host.split('.').next().unwrap_or_default().len() <= 63,
+            "shared hostname {host} exceeds DNS limits. Use a shorter --name or domain"
+        );
+        Ok(host)
     }
 }
 
@@ -315,20 +327,12 @@ impl Share {
                 "--domain-port {port} is the proxy's HTTPS port; pick another"
             );
             probe_domain(state, port)?;
-            share.domains = request
-                .domain_names()?
-                .into_iter()
-                .map(|name| {
-                    let domain = Domain {
-                        name,
-                        port,
-                        prefix: None,
-                        paired: request.pair_domains,
-                    };
-                    domain.check_hosts(endpoints)?;
-                    Ok(domain)
-                })
-                .collect::<Result<_>>()?;
+            share.domains = request.domain_routes()?;
+            for domain in &share.domains {
+                for endpoint in endpoints {
+                    domain.checked_host(&endpoint.hostname)?;
+                }
+            }
         }
         Ok(share)
     }
@@ -883,13 +887,7 @@ mod tests {
             domain.host("api-pr42-shop.localhost"),
             "api-pr42-shop.dev.example.com"
         );
-        let validate = |n| {
-            domain.check_hosts(&[endpoint(
-                "web",
-                &format!("{}.localhost", "a".repeat(n)),
-                3000,
-            )])
-        };
+        let validate = |n| domain.checked_host(&format!("{}.localhost", "a".repeat(n)));
         assert!(validate(63).is_ok());
         assert!(validate(64).is_err());
     }

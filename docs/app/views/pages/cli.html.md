@@ -117,11 +117,11 @@ parcela sharing [--name NAME | --primary] [--lan] [--lan-ip IP] [--tailscale] [-
 
 Preview the sharing choices for a **new** [up](#up) in this checkout. Pass the sharing flags you intend to use. The preview reads the manifest and account settings. It runs no project commands, starts no proxy, writes no state and sends no telemetry. It checks the requested settings without testing network interfaces, publisher availability, DNS or connectivity. Use [status](#status) for a live run.
 
-JSON includes `role` (primary or preview), `pair_domains`, `tailscale_socket`, `http` (whether the project has HTTP services), `no_share`, `domains`, `domain_port`, `lan`, `lan_ip`, `tailscale` and `sources`. Each entry in `sources` names the flag, environment variable, account setting or default behind that choice. The domain port and LAN address are null when unused. With LAN enabled, a null address means detection happens at startup.
+JSON includes `role` (primary or preview), `pair_domains`, `tailscale_socket`, `http` (whether the project has HTTP services), `no_share`, `domains`, `domain_port`, `lan`, `lan_ip`, `tailscale` and `sources`. The `domain_urls` map lists the planned HTTPS URLs for each service. They are available only after a successful start and front proxy setup. Each entry in `sources` names the flag, environment variable, account setting or default behind that choice. The domain port and LAN address are null when unused. With LAN enabled, a null address means detection happens at startup.
 
 Use `parcela sharing --name review` to check preview defaults before registration. A registered checkout uses its saved role. A plain [restart](#restart) of a live environment preserves its existing sharing choices. Check `parcela status --current` for those URLs.
 
-A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. The port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. Positive flags and environment variables together select the complete set of transports. For example, `--lan` alone skips a saved domain. A port alone does not enable a domain. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
+A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. The port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. Positive flags and environment variables together select the complete set of transports. For example, `--lan` alone skips a saved domain. On a new run, a port alone selects only eligible saved domains. On an active restart, it can move an existing domain listener and cannot add a domain. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
 
 Use `--no-share` to disable all three for one run. A worker-only project ignores account sharing defaults and rejects explicit requests to share. See the [preview examples](/docs/worktrees#preview-sharing).
 
@@ -221,7 +221,7 @@ With no selection, shows an overview of registered environments across projects,
 
 For Git worktrees the CLI shows the branch and short commit. The optional `git` object in both detailed and overview JSON has `branch` and `head`. A detached worktree has a null branch. A branch with no commits has a null head. Git details also appear on the authenticated local dashboard and approved local apps. Shared previews omit them.
 
-In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL to `domain`, `paired_domain`, `lan` or `tailscale`. For a LAN run, `live.lan_published` reports whether the proxy owns the route and listens at the LAN address. Older running environments may lack these fields until restarted.
+In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL to `domain`, `paired_domain`, `lan` or `tailscale`. For a LAN run, `live.lan_published` reports whether the proxy owns the route and listens at the LAN address. For Tailscale, `live.tailscale_published` requires running publishers and loaded Caddy sockets. It does not test remote connectivity. Older running environments may lack these fields until restarted.
 
 | Environment state | Meaning |
 | --- | --- |

@@ -1,4 +1,4 @@
-//! The request for a new run, before touching a registry, network interface or publisher.
+//! The request for a new run, without registering, probing an interface or starting a publisher.
 use super::{args::Sharing, commands::project, output::Output};
 use anyhow::{Context, Result, anyhow, ensure};
 use clap::{ArgMatches, parser::ValueSource};
@@ -6,11 +6,14 @@ use parcela::{
     environment::launch::{Launch, validate_request},
     project::startup,
     proxy::frontdoor::FrontDoor,
-    share::{DOMAIN_PORT, Request},
-    state::{host::Host, registry::Registry},
+    share::Request,
+    state::{
+        host::Host,
+        registry::{Registry, Role},
+    },
 };
 use serde_json::json;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 impl Sharing {
     pub(super) fn request(self) -> Result<Request> {
@@ -72,9 +75,19 @@ pub(super) fn preview(
         &request,
     )?;
     request.validate()?;
-    let domains = request.domain_names().map_err(|_| anyhow!("invalid sharing domain. Use a DNS name such as dev.example.com, without a URL, port or credentials"))?;
-    let domain_port = (!domains.is_empty()).then_some(request.domain_port.unwrap_or(DOMAIN_PORT));
+    let routes = request.domain_routes().map_err(|_| anyhow!("invalid sharing domain. Use a DNS name such as dev.example.com, without a URL, port or credentials"))?;
+    let domains: Vec<_> = routes.iter().map(|d| d.name.as_str()).collect();
+    let domain_port = routes.first().map(|d| d.port);
+    let mut domain_urls = BTreeMap::new();
     if let Some(port) = domain_port {
+        let base = manifest.hostname(identity.role == Role::Primary, &identity.label)?;
+        for (service, local) in manifest.service_hosts(&base)? {
+            let mut urls = Vec::new();
+            for route in &routes {
+                urls.push(format!("https://{}", route.checked_host(&local)?));
+            }
+            domain_urls.insert(service, urls);
+        }
         let proxy = FrontDoor::load(state)
             .map_err(|_| anyhow!("cannot read the HTTPS port. Check `parcela doctor`"))?;
         ensure!(
@@ -135,6 +148,7 @@ pub(super) fn preview(
         "http": http,
         "no_share": no_share,
         "domains": domains,
+        "domain_urls": domain_urls,
         "domain_port": domain_port,
         "pair_domains": request.pair_domains,
         "lan": lan_enabled,
@@ -163,7 +177,11 @@ pub(super) fn preview(
         };
         let domain = if domain_port.is_some() {
             let access = if request.pair_domains { "Approve each browser with parcela devices" } else { "Anyone allowed by the front proxy can reach the app" };
-            format!("{domain}\n  Access     {access}")
+            let mut result = format!("{domain}\n  Access     {access}");
+            for (service,urls) in &domain_urls {
+                result.push_str(&format!("\n  {service:<10} {}",urls.join(", ")));
+            }
+            result
         } else { domain };
         let lan = if lan_enabled {
             match request.lan_ip {
