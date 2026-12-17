@@ -150,7 +150,7 @@ fn github_read_only() -> Result<()> {
         return Err("Use an interactive terminal.");
     }
     let mode = env::var("PARCELA_TEST_GITHUB_CHANGE").map_err(|_| BAD_PINS)?;
-    if !matches!(mode.as_str(), "dismissed" | "changed-head") {
+    if !matches!(mode.as_str(), "approved" | "dismissed" | "changed-head") {
         return Err(BAD_PINS);
     }
     let path = env::var_os("PARCELA_TEST_GITHUB_PINS").ok_or(BAD_PINS)?;
@@ -163,6 +163,10 @@ fn github_read_only() -> Result<()> {
         return Err("Cancelled before opening the token.");
     }
     let old = before(&config, &pins)?;
+    if mode == "approved" {
+        println!("Verified approved revision on GitHub.");
+        return Ok(());
+    }
     let change = if mode == "dismissed" {
         eprintln!("After the reviewer’s approval is dismissed on GitHub, type DISMISSED.");
         if prompt()? != "DISMISSED" {

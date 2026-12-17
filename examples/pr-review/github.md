@@ -2,8 +2,8 @@
 
 Use a private throwaway repository on GitHub.com and a trusted Parcela checkout.
 This interactive check reads the approved commit into memory, verifies the Git
-objects, then waits while someone changes the review or PR on GitHub. It runs
-Parcela’s production approval check again against the **original** SHA. It never
+objects and checks the approval again against the **original** SHA. You can
+also test how Parcela handles a later dismissal or push. It never
 writes to GitHub, checks out files, boots a guest, starts a service or grants
 permission to run code.
 
@@ -62,12 +62,18 @@ It ignores Parcela account settings and existing GitHub CLI logins.
 }
 ```
 
-## Run one scenario per approval
+## Verify the approved commit
 
-From the trusted checkout, choose the change you intend to make. Run as a
+Run `scripts/check-review-github "$fixture/pins.json" approved` to verify the
+current approval and the complete source bundle without changing the PR.
+Run from a trusted Parcela checkout as a
 regular user at a terminal. Check the displayed repository, PR and SHA before
 typing `CHECK`. The check authenticates, verifies the source, verifies admission
 again and prints the review ID, file count, tree ID and bundle digest.
+
+## Test a change to the review
+
+Choose one scenario per approval. Both start with the same verification.
 **Wait for the second prompt before changing anything.**
 
 - To test dismissal, run `scripts/check-review-github "$fixture/pins.json" dismissed`.
