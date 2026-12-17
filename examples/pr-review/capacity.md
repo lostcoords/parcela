@@ -98,6 +98,16 @@ host performance or isolate the effect of adding another tree.
 | 2 | 1,024 / 128 | 17.54 s | 85.8 ms | 345 ms | 0.93 | 89 MiB |
 | 4 | 2,048 / 256 | 27.49 s | 135.6 ms | 782 ms | 1.07 | 156 MiB |
 
+A second run on the same host obtained more CPU time. The four-tree run
+completed the same 2,048 writes and 256 builds in 7.69 seconds. Check host
+CPU contention before attributing a slowdown to the number of VMs.
+
+| Trees | All 64 rounds | POST p95 | Build p95 | Avg. CPU cores | Sampled peak increase |
+|---|---:|---:|---:|---:|---:|
+| 1 | 3.62 s | 13.0 ms | 61.5 ms | 1.38 | 55 MiB |
+| 2 | 5.73 s | 19.4 ms | 85.9 ms | 1.68 | 85 MiB |
+| 4 | 7.69 s | 27.2 ms | 153.2 ms | 1.82 | 149 MiB |
+
 Each request opens a fresh TLS connection. The POST measurement includes
 the handshake, proxy, application and commit. Build time includes process
 startup and excludes the asset checks. Both p95 columns use nearest ranks
