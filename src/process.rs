@@ -8,6 +8,7 @@ use signal_hook::{
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::unix::process::{CommandExt, ExitStatusExt},
+    path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
@@ -15,6 +16,30 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+/// Re-exec the exact CLI that prepared the launch snapshot. On Linux an
+/// atomic upgrade can unlink the pathname while this process is running.
+pub(crate) fn reexec() -> Result<Command> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Command::new("/proc/self/exe"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Command::new(std::env::current_exe()?))
+    }
+}
+
+/// This binary, or the one installed in its place: Linux reports a replaced executable as
+/// `PATH (deleted)`, and an upgrade puts the new release at `PATH`.
+pub(crate) fn installed_executable() -> Option<PathBuf> {
+    let current = std::env::current_exe().ok()?;
+    if current.exists() {
+        return Some(current);
+    }
+    let replaced = current.to_str()?.strip_suffix(" (deleted)")?;
+    Some(PathBuf::from(replaced)).filter(|path| path.is_file())
+}
 
 pub struct Signals {
     value: Arc<AtomicUsize>,

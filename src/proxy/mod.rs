@@ -318,7 +318,7 @@ fn launch_locked(
         "proxy log must be a private user-owned regular file"
     );
     let offset = metadata.len();
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = crate::process::reexec()?;
     command
         .arg("--state-dir")
         .arg(state.canonicalize()?)

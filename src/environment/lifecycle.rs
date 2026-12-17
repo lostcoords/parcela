@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::{
     fs::OpenOptions,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -333,7 +332,7 @@ pub fn detached(
         "this environment is already running or was interrupted; see `parcela status`"
     );
     let (log_path, log) = owner_log(&path)?;
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = crate::process::reexec()?;
     command
         .arg("--path")
         .arg(&workspace.source)
@@ -563,7 +562,7 @@ pub fn recover_detached(registry: &Registry, workspace: &Workspace) -> Result<Va
     );
     let _launch = private::Lock::acquire(&path.join("launch.lock"))?;
     let (log_path, log) = owner_log(&path)?;
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = crate::process::reexec()?;
     command
         .arg("--state-dir")
         .arg(registry.state_path())

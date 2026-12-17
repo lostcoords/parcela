@@ -242,7 +242,7 @@ pub(super) fn prepare_directory(registry: &Registry, workspace: &Workspace) -> R
     for name in ["data", "tmp", "log", "cache", "bin"] {
         private::directory(&path.join(name))?;
     }
-    let parcela = std::env::current_exe()?;
+    let parcela = crate::process::installed_executable().context("find installed parcela")?;
     let parcela = parcela.to_str().context("non-UTF-8 Parcela path")?;
     let shim = browser(&path);
     let script = format!(

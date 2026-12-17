@@ -44,7 +44,7 @@ pub fn commands(services: &[String]) -> (String, String, String) {
 
 /// The command of an HTTP service that serves a container port.
 pub fn forward_command(target: &ComposeTarget) -> Result<String> {
-    let exe = std::env::current_exe().context("find the parcela executable")?;
+    let exe = crate::process::installed_executable().context("find the parcela executable")?;
     let exe = exe.to_str().context("non-UTF-8 parcela path")?;
     Ok(format!(
         "exec '{}' compose-forward {} {}",

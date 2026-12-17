@@ -38,8 +38,12 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with(std::path::Path::new(env!("CARGO_BIN_EXE_parcela")), args)
+    }
+
+    fn run_with(&self, executable: &std::path::Path, args: &[&str]) -> Output {
         let path = self.0.path();
-        Command::new(env!("CARGO_BIN_EXE_parcela"))
+        Command::new(executable)
             .args(["--json", "--path"])
             .arg(path)
             .arg("--state-dir")
@@ -687,4 +691,31 @@ fn incompatible_proxy_refuses_a_serve_restart_before_shutdown() {
     assert!(error.contains("Tailscale leases"), "{error}");
     let status = fixture.success(&["status", "--current"]);
     assert_eq!(status["live"]["owner_pid"], started["live"]["owner_pid"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn atomic_replacement_does_not_break_a_prepared_detached_launch() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let fixture = Fixture::new(WEB, "env:\n  command: sh replace\n");
+    let dir = fixture.0.path();
+    let bin = dir.join("parcela");
+    fs::copy(env!("CARGO_BIN_EXE_parcela"), &bin).unwrap();
+    // Simulate an atomic installation during preflight. This placeholder
+    // cannot run the launch snapshot, but the running CLI still can.
+    fs::write(
+        dir.join("replace"),
+        "set -e\ncp /bin/false next\nmv next parcela\necho '{}'\n",
+    )
+    .unwrap();
+    let started = fixture.run_with(&bin, &["up", "--detach", "--no-share"]);
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert_eq!(fixture.success(&["status", "--current"])["state"], "ready");
+    assert_eq!(fs::read(&bin).unwrap(), fs::read("/bin/false").unwrap());
 }

@@ -1,4 +1,5 @@
 //! Owner-authorized browser inventory and controls, served by the proxy over a private Unix socket.
+use crate::process::installed_executable as executable;
 use crate::{environment::inventory, proxy::frontdoor::FrontDoor, state::private, state::sockets};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -657,17 +658,6 @@ fn serve(
         stream.write_all(&body)?;
     }
     Ok(())
-}
-
-/// This binary, or the one installed in its place: Linux reports a replaced executable as
-/// `PATH (deleted)`, and an upgrade puts the new release at `PATH`.
-fn executable() -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?;
-    if current.exists() {
-        return Some(current);
-    }
-    let replaced = current.to_str()?.strip_suffix(" (deleted)")?;
-    Some(PathBuf::from(replaced)).filter(|path| path.is_file())
 }
 
 fn widget(dashboard: &str) -> Vec<u8> {
