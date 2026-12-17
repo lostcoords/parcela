@@ -21,7 +21,7 @@ const HELP: &str = "{about}
 
 Commands:
   Run           init  up  restart  down  task  run
-  Inspect       status  logs  url  open  ui  doctor
+  Inspect       context  status  wait  logs  url  open  ui  doctor
   Worktrees     create  register  rm  snapshot  restore
   Share         sharing  devices  browse
   Local setup   config  proxy  trust  relay  autostart
@@ -236,6 +236,12 @@ pub enum Command {
         #[arg(long, conflicts_with = "workspace")]
         current: bool,
     },
+    /// Wait for the selected run to be ready without starting or stopping it
+    Wait {
+        /// Seconds to wait for readiness
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        timeout: u64,
+    },
     /// Print a private link to the local dashboard (one use, valid for 5 minutes)
     Ui,
     /// Offer URLs or files to the environment's browsers ($BROWSER)
@@ -361,9 +367,8 @@ pub enum Command {
         #[arg(short, long)]
         detach: bool,
     },
-    /// Print the environment's details
-    #[command(hide = true)]
-    Context,
+    /// Preview names, services, dependencies and hooks without running them
+    Context(Naming),
     /// Print the agent skill
     #[command(long_flag = "skill")]
     Skill,

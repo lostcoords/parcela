@@ -407,6 +407,10 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             super::lifecycle::down(&registry, &workspace, out)
         }
         Command::Ui => super::lifecycle::ui(&state, out),
+        Command::Wait { timeout } => {
+            let (registry, workspace) = reader()?;
+            super::wait::run(registry, workspace, timeout, out)
+        }
         Command::Status { current: false } if id.is_none() => {
             super::inventory::list(&state, &cli.path, out)?;
             Ok(0)
@@ -449,7 +453,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             ..
         } => super::inventory::remove(&state, &cli.path, id, prune, data, dry_run, out),
         Command::Task { name, args } => super::lifecycle::task(&state, &cli.path, &name, &args),
-        Command::Context => super::lifecycle::context(&state, &cli.path, out),
+        Command::Context(naming) => super::lifecycle::context(&state, &cli.path, naming, id, out),
     }
 }
 

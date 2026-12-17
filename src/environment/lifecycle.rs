@@ -96,7 +96,8 @@ pub fn status_with_processes(registry: &Registry, workspace: &Workspace) -> Resu
     Ok(status)
 }
 
-pub(crate) fn inventory_status(
+/// Live status with process details, without invoking Git. The timeout applies per owner request.
+pub fn inventory_status(
     registry: &Registry,
     workspace: &Workspace,
     timeout: Duration,

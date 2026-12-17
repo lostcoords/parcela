@@ -26,7 +26,7 @@ For example, `parcela status --current --json | jq -r .state` reads the environm
 | `0` | Success. |
 | `1` | Command failure, failed doctor check, no proxy for `proxy status`, an unset key for `config get`, or an environment that `down --all` or `--all-projects` could not stop. |
 | `2` | Invalid arguments. |
-| `124` | A task exceeded `timeout_seconds`. |
+| `124` | A task exceeded `timeout_seconds` or `wait` reached its deadline. |
 | Other | Exit code from the command executed by `task` or `run`. |
 
 ## Environment variables
@@ -170,6 +170,19 @@ parcela restart [--detach] [--setup] [--backend-port N] [--lan] [--lan-ip IP] [-
 
 Checks the replacement configuration, tool environment and port availability before stopping the old run. A failed `env.command` leaves the old run in place. New URL reservations, hooks and the actual service start happen after shutdown and can still fail. Options match `up`. Pass sharing flags again for the new run or use [host settings](#config). `restart` refuses environments started with `run`.
 
+## context
+
+```text
+parcela context [--name NAME | --primary]
+parcela --workspace ENV context
+```
+
+Preview what `up` would use, even before registering a checkout. The plan reads the current manifest and host settings. It reports services, dependencies, check types, declared hooks, tasks and planned local URLs. It omits command text, health paths and environment values. No project commands run, including `env.command`. No services start and no registration, port or name is reserved.
+
+In JSON, `state` is `registered` or `unregistered`. An unregistered checkout has a null `workspace.id` and `runtime_dir`. The keys of `hooks` are configured hook names and their values are dependencies. A declared setup hook may have completed on a previous run.
+
+`minimum_backend_ports` counts HTTP endpoints and declared named ports. Compare it with `backend_range_size` when planning concurrent worktrees. Compose can require additional ports and other processes may occupy some of the range. `named_ports` lists requested names and `ports` contains assignments from the last run. Only startup checks availability. Preview [sharing](#sharing) separately and check a live run with [status](#status).
+
 ## status
 
 ```text
@@ -199,6 +212,25 @@ In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL t
 | `unknown` | The supervisor cannot be contacted reliably. |
 
 Process states are `pending`, `running`, `stopping`, `restarting`, `completed`, `exited`, and `skipped`. `completed` means exit code 0. `skipped` means a dependency stopped before the process could start. The JSON response includes a `diagnostic` field for failures.
+
+## wait
+
+```text
+parcela wait [--timeout SECONDS]
+parcela --workspace ENV wait --timeout 30 --json
+```
+
+Wait for an existing run to report `ready`. Use this after another terminal or agent has started the checkout. Both `up --detach` and `create --up` already wait during startup.
+
+The deadline defaults to 60 seconds and accepts 1 through 86400 seconds. It starts after selecting the registered environment and includes time in hooks. `wait` never starts or stops the environment. It retries while the run is starting, unhealthy or temporarily unreachable. Health checks use the same [cached results as status](/docs/architecture#proxy-and-route-leases).
+
+| Exit | Result |
+| --- | --- |
+| `0` | The selected run reported ready. |
+| `1` | The run stopped, is stopping, was interrupted or was replaced by another run. Selection errors also exit 1. |
+| `124` | The deadline elapsed. The run can still become ready. |
+
+After selection, JSON reports `ready`, `timed_out`, `state`, `workspace`, `url`, `live`, `processes` and `diagnostic`. On failure, check the diagnostic for a command to inspect the affected service. A replacement run reports `state: "replaced"` and requires a new wait.
 
 ## ui
 

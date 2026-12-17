@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use parcela::{
     environment::lifecycle,
     state::context::ResolvedContext,
-    state::registry::{NOT_STARTED, Registry, Workspace},
+    state::registry::{Registry, Workspace},
 };
 use std::path::Path;
 
@@ -164,11 +164,26 @@ pub(super) fn task(state: &Path, path: &Path, name: &str, args: &[String]) -> Re
     parcela::environment::tasks::task(&registry, &manifest, &workspace, name, args)
 }
 
-pub(super) fn context(state: &Path, path: &Path, out: Output) -> Result<i32> {
-    let (source, manifest) = project(path)?;
-    let registry = Registry::open(state, false)?.context(NOT_STARTED)?;
-    let workspace = registry.current(&source, &manifest)?;
-    let result = serde_json::to_value(ResolvedContext::new(&registry, &manifest, workspace)?)?;
+pub(super) fn context(
+    state: &Path,
+    path: &Path,
+    naming: super::args::Naming,
+    id: Option<uuid::Uuid>,
+    out: Output,
+) -> Result<i32> {
+    let (source, manifest) = project(path).map_err(|_| {
+        anyhow::anyhow!(
+            "cannot read a valid parcela.yaml here. Run `parcela doctor` in the project"
+        )
+    })?;
+    let plan = ResolvedContext::inspect(state, &source, &manifest, &naming.into())?;
+    if let Some(id) = id {
+        ensure!(
+            plan.workspace.id.as_deref() == Some(id.to_string().as_str()),
+            "the selected registration changed. Check `parcela status`"
+        );
+    }
+    let result = serde_json::to_value(plan)?;
     out.emit(&result, |style| render::context(&result, style))?;
     Ok(0)
 }

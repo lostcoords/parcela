@@ -1,84 +1,142 @@
-//! The resolved context of one environment, read-only: its identity, runtime directory, planned
-//! URLs and named ports, as `parcela context` reports it.
+//! A read-only plan from the current manifest, independent of any live run.
+//! Project commands, environment values and probe targets never enter this report.
 use crate::{
-    project::config::Manifest,
-    state::registry::{Registry, Workspace},
+    project::{config::Manifest, startup::Request},
+    proxy::frontdoor::FrontDoor,
+    state::{
+        host::Host,
+        registry::{Registry, Role},
+    },
 };
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde::Serialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Serialize)]
-pub struct ResolvedContext {
-    pub workspace: Workspace,
-    pub source_exists: bool,
-    pub runtime_dir: PathBuf,
-    pub runtime_created: bool,
+pub struct ResolvedContext<'a> {
+    pub workspace: PlannedWorkspace<'a>,
+    pub runtime_dir: Option<PathBuf>,
     pub state: &'static str,
-    /// Names reserved by adoption, not evidence of a live route or listener.
     pub planned_urls: BTreeMap<String, String>,
-    /// Named ports of the latest run; the next run reuses each one that is still free.
+    /// Named ports of the latest run, if any. Reuse depends on availability.
     pub ports: BTreeMap<String, u16>,
-    pub capabilities: Capabilities,
-    pub caveats: Vec<&'static str>,
+    pub named_ports: &'a [String],
+    pub minimum_backend_ports: usize,
+    pub backend_range_size: usize,
+    pub services: BTreeMap<&'a str, ServicePlan<'a>>,
+    pub hooks: BTreeMap<&'static str, &'a [String]>,
+    pub tasks: Vec<&'a str>,
+    pub readiness_timeout_seconds: u64,
+    pub env_command: bool,
 }
+
 #[derive(Debug, Serialize)]
-pub struct Capabilities {
-    pub workspace_registry: bool,
-    pub routing: bool,
-    pub supervision: bool,
-    pub tasks: bool,
-    pub sharing: bool,
-    pub data_isolation_verified: bool,
+pub struct PlannedWorkspace<'a> {
+    pub id: Option<String>,
+    pub project_id: &'a str,
+    pub source: &'a Path,
+    pub role: Role,
+    pub label: String,
+    pub hostname: String,
 }
-impl ResolvedContext {
-    pub fn new(registry: &Registry, manifest: &Manifest, workspace: Workspace) -> Result<Self> {
-        let reserved = registry.hosts(&workspace.id)?;
-        let front_door = if manifest.services.is_empty() {
-            None
-        } else {
-            Some(crate::proxy::frontdoor::FrontDoor::load(
-                registry.state_path(),
-            )?)
-        };
-        let planned_urls = manifest
-            .service_hosts(&workspace.hostname)?
-            .into_iter()
-            .filter(|(_, host)| reserved.values().any(|reserved| reserved == host))
-            .map(|(name, host)| {
+
+#[derive(Debug, Serialize)]
+pub struct ServicePlan<'a> {
+    pub depends_on: &'a [String],
+    pub readiness: &'static str,
+    pub compose: bool,
+    pub stop: bool,
+}
+
+impl<'a> ResolvedContext<'a> {
+    pub fn inspect(
+        state: &Path,
+        source: &'a Path,
+        manifest: &'a Manifest,
+        request: &Request,
+    ) -> Result<Self> {
+        let registry = Registry::open(state, false)?;
+        let (identity, registered) =
+            request.resolve_with_workspace(registry.as_ref(), manifest, source)?;
+        let hostname = manifest.hostname(identity.role == Role::Primary, &identity.label)?;
+        let (runtime_dir, ports) =
+            if let (Some(registry), Some(workspace)) = (&registry, &registered) {
+                let ports = registry
+                    .session(&workspace.id)?
+                    .map(|s| s.ports)
+                    .unwrap_or_default();
+                (Some(registry.runtime_path(workspace)), ports)
+            } else {
+                (None, BTreeMap::new())
+            };
+        let host = Host::current()
+            .map_err(|_| anyhow!("cannot read valid host settings. Check `parcela config`"))?;
+        let mut planned_urls = BTreeMap::new();
+        if !manifest.services.is_empty() {
+            let door = FrontDoor::load(state)
+                .map_err(|_| anyhow!("cannot read the HTTPS port. Check `parcela doctor`"))?;
+            for (name, host) in manifest.service_hosts(&hostname)? {
+                planned_urls.insert(name, door.url(&host));
+            }
+        }
+        let mut hooks = manifest
+            .hooks
+            .iter()
+            .map(|(name, hook)| (name, hook.depends_on.as_slice()))
+            .collect::<BTreeMap<_, _>>();
+        if manifest.hooks.teardown.is_some() {
+            hooks.insert("teardown", &[]);
+        }
+        let services = manifest
+            .processes
+            .iter()
+            .map(|(name, process)| {
+                let readiness = if manifest.services.contains_key(name) {
+                    "http"
+                } else if process.healthcheck.is_some() {
+                    "command"
+                } else {
+                    "process"
+                };
                 (
-                    name,
-                    front_door
-                        .as_ref()
-                        .expect("HTTP service has a front door")
-                        .url(&host),
+                    name.as_str(),
+                    ServicePlan {
+                        depends_on: &process.depends_on,
+                        readiness,
+                        compose: process.compose.is_some(),
+                        stop: process.stop.is_some(),
+                    },
                 )
             })
             .collect();
-        let ports = registry
-            .session(&workspace.id)?
-            .map(|session| session.ports)
-            .unwrap_or_default();
         Ok(Self {
-            source_exists: workspace.source.is_dir(),
-            runtime_dir: registry.runtime_path(&workspace),
-            workspace,
-            runtime_created: false,
-            state: "registered",
+            state: if registered.is_some() {
+                "registered"
+            } else {
+                "unregistered"
+            },
+            workspace: PlannedWorkspace {
+                id: registered.map(|w| w.id),
+                source,
+                project_id: &manifest.project.id,
+                role: identity.role,
+                label: identity.label,
+                hostname,
+            },
+            runtime_dir,
             planned_urls,
             ports,
-            capabilities: Capabilities {
-                workspace_registry: true,
-                routing: false,
-                supervision: false,
-                tasks: false,
-                sharing: false,
-                data_isolation_verified: false,
-            },
-            caveats: vec![
-                "Inspection does not start services or verify planned URLs; use proxy status and status for separate ownership/intent reports",
-                "Data isolation requires project bindings; recorded intent is not live health. Automatic packaging and network sharing remain unsupported",
-            ],
+            named_ports: &manifest.ports,
+            minimum_backend_ports: manifest.services.len() + manifest.ports.len(),
+            backend_range_size: host.backend_ports().len(),
+            services,
+            hooks,
+            tasks: manifest.tasks.keys().map(String::as_str).collect(),
+            readiness_timeout_seconds: manifest.readiness_timeout_seconds,
+            env_command: host.env.command.is_some(),
         })
     }
 }

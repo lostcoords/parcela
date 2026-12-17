@@ -781,3 +781,74 @@ fn down_stops_what_survives_a_crashed_owner_by_recorded_identity() {
         .unwrap();
     assert_eq!(next.generation, session.generation + 1);
 }
+
+fn wait_for(state: &std::path::Path, id: &str, timeout: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_parcela"));
+    cmd.arg("--state-dir")
+        .arg(state)
+        .args(["--json", "-w", id, "wait", "--timeout", timeout])
+        .env("PARCELA_NO_TRUST", "1")
+        .env("PARCELA_CONFIG", "/dev/null");
+    cmd
+}
+
+#[test]
+fn wait_does_not_trust_recorded_readiness_or_hang_on_a_silent_owner() {
+    let (_temp, mut registry, workspace, session) = fixture();
+    registry
+        .session_status(&session, SessionStatus::Ready)
+        .unwrap();
+    let _silent = Server::bind(&registry.runtime_path(&workspace)).unwrap();
+    let start = std::time::Instant::now();
+    let result = wait_for(registry.state_path(), &workspace.id, "1")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(124), "{result:?}");
+    assert!(start.elapsed() < Duration::from_secs(4));
+    let row: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(row["ready"], false);
+    assert_eq!(row["state"], "unknown");
+    assert_eq!(row["timed_out"], true);
+    assert!(row["diagnostic"].as_str().unwrap().contains("Timed out"));
+    assert!(!row.to_string().contains(&session.token));
+}
+
+#[test]
+fn wait_sticks_to_the_selected_run_across_restarts() {
+    let (_temp, mut registry, workspace, session) = fixture();
+    let server = Server::bind(&registry.runtime_path(&workspace)).unwrap();
+    let cli = wait_for(registry.state_path(), &workspace.id, "4")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let pending = loop {
+        if let Some(pending) = server.receive(&session).unwrap() {
+            break pending;
+        }
+        assert!(std::time::Instant::now() < deadline, "no wait request");
+        thread::sleep(Duration::from_millis(10));
+    };
+    registry
+        .session_status(&session, SessionStatus::Stopped)
+        .unwrap();
+    drop(server);
+    let next = registry
+        .begin_session(
+            &workspace,
+            &Uuid::new_v4().to_string(),
+            32001,
+            "up",
+            "https://auth-app.localhost",
+        )
+        .unwrap();
+    pending
+        .reply(&session, Err(anyhow::anyhow!("restarted")))
+        .unwrap();
+    let result = cli.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let row: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(row["state"], "replaced");
+    assert_eq!(row["workspace"]["generation"], session.generation);
+    assert!(!row.to_string().contains(&next.token));
+}

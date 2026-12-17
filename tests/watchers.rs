@@ -518,3 +518,46 @@ services:
     env.success(&["up", "--detach"]);
     assert_eq!(env.success(&["down"])["state"], "stopped");
 }
+
+#[test]
+fn wait_observes_a_real_start_without_cancelling_it_at_the_deadline() {
+    let env = Environment::new(
+        "version: 1\nproject: wait\nservices:\n  build:\n    command: 'touch started; exec sleep 60'\n    healthcheck: test -f proceed\n",
+    );
+    assert_eq!(env.run(&["wait", "--timeout", "0"]).status.code(), Some(2));
+    assert_eq!(env.run(&["wait"]).status.code(), Some(1));
+    assert!(!env.path().join("state").exists());
+    env.success(&["register"]);
+    let stopped = env.run(&["wait"]);
+    assert_eq!(stopped.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(row["state"], "stopped");
+    assert_eq!(row["timed_out"], false);
+    assert!(!env.path().join("started").exists());
+    std::thread::scope(|scope| {
+        let startup = scope.spawn(|| env.success(&["up", "--detach", "--no-share"]));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !env.path().join("started").exists() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let timeout = env.run(&["wait", "--timeout", "1"]);
+        fs::write(env.path().join("proceed"), "").unwrap();
+        let ready = env.success(&["wait", "--timeout", "5"]);
+        let run = startup.join().unwrap();
+        assert_eq!(timeout.status.code(), Some(124), "{timeout:?}");
+        let row: Value = serde_json::from_slice(&timeout.stdout).unwrap();
+        assert_eq!(row["state"], "starting");
+        assert_eq!(row["timed_out"], true);
+        assert!(row["diagnostic"].as_str().unwrap().contains("logs"));
+        assert_eq!(ready["ready"], true);
+        assert_eq!(ready["state"], "ready");
+        assert_eq!(ready["timed_out"], false);
+        assert!(ready.get("recorded_session").is_none());
+        assert_eq!(
+            ready["workspace"]["generation"],
+            run["session"]["generation"]
+        );
+        assert!(ready["url"].is_null());
+    });
+}

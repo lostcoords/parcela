@@ -125,28 +125,73 @@ fn ports(value: &Value) -> String {
 pub fn context(value: &Value, style: &Style) -> String {
     let workspace = &value["workspace"];
     let mut text = format!(
-        "{} {}  {}\n",
+        "{} {}  {}  {}\n",
         style.bold(&cell(&workspace["project_id"])),
         cell(&workspace["label"]),
         cell(&workspace["role"]),
+        cell(&value["state"]),
     );
-    if let Some(urls) = value["planned_urls"].as_object() {
-        for (service, url) in urls {
-            text.push_str(&format!("  {service:<10}{}\n", style.url(&cell(url))));
+    let names = |array: &Value| {
+        array
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(cell)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let services = value["services"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, service)| {
+            vec![
+                name.clone(),
+                cell(&service["readiness"]),
+                names(&service["depends_on"]),
+                style.url(&cell(&value["planned_urls"][name])),
+            ]
+        })
+        .collect::<Vec<_>>();
+    text.push_str(&table(
+        &["SERVICE", "CHECK", "DEPENDS ON", "PLANNED URL"],
+        &services,
+    ));
+    for (name, deps) in value["hooks"].as_object().into_iter().flatten() {
+        let deps = names(deps);
+        text.push_str(&format!(
+            "  hook      {name}{}\n",
+            if deps.is_empty() {
+                String::new()
+            } else {
+                format!(" after {deps}")
+            }
+        ));
+    }
+    for (label, key) in [("tasks", "tasks"), ("named", "named_ports")] {
+        let list = names(&value[key]);
+        if !list.is_empty() {
+            text.push_str(&format!("  {label:<10}{list}\n"));
         }
     }
-    text.push_str(&ports(&value["ports"]));
     text.push_str(&format!(
-        "  {:<10}{}\n",
-        "path",
+        "  ports     at least {} of {} configured backend ports per run\n",
+        value["minimum_backend_ports"], value["backend_range_size"]
+    ));
+    if value["env_command"] == true {
+        text.push_str("  host      env.command is configured\n");
+    }
+    text.push_str(&format!(
+        "  path      {}\n",
         super::output::home(&cell(&workspace["source"]))
     ));
-    text.push_str(&format!(
-        "  {:<10}{}\n",
-        "runtime",
-        cell(&value["runtime_dir"])
-    ));
-    text.push_str(&format!("  {:<10}{}\n", "id", cell(&workspace["id"])));
+    if workspace["id"].is_string() {
+        text.push_str(&format!(
+            "  runtime   {}\n  id        {}\n",
+            cell(&value["runtime_dir"]),
+            cell(&workspace["id"])
+        ));
+    }
     text
 }
 

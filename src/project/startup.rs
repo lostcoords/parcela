@@ -4,7 +4,7 @@ use crate::{
     process,
     project::config::Manifest,
     project::discovery,
-    state::registry::{Registry, Role},
+    state::registry::{Registry, Role, Workspace},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{fs, path::Path, time::Duration};
@@ -27,6 +27,15 @@ impl Request {
         manifest: &Manifest,
         source: &Path,
     ) -> Result<Identity> {
+        Ok(self.resolve_with_workspace(registry, manifest, source)?.0)
+    }
+
+    pub(crate) fn resolve_with_workspace(
+        &self,
+        registry: Option<&Registry>,
+        manifest: &Manifest,
+        source: &Path,
+    ) -> Result<(Identity, Option<Workspace>)> {
         ensure!(
             !(self.primary && self.name.is_some()),
             "--primary conflicts with --name"
@@ -51,10 +60,13 @@ impl Request {
                 current.role.as_str(),
                 current.label
             );
-            return Ok(Identity {
-                role: current.role,
-                label: current.label,
-            });
+            return Ok((
+                Identity {
+                    role: current.role,
+                    label: current.label.clone(),
+                },
+                Some(current),
+            ));
         }
         let identity = if let Some(name) = &self.name {
             Identity {
@@ -77,7 +89,7 @@ impl Request {
             }
         };
         manifest.hostname(identity.role == Role::Primary, &identity.label)?;
-        Ok(identity)
+        Ok((identity, None))
     }
 }
 

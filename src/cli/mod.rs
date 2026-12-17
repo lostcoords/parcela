@@ -15,6 +15,7 @@ mod sharing;
 mod start;
 mod telemetry;
 mod upgrade;
+mod wait;
 
 use clap::{CommandFactory, FromArgMatches};
 
@@ -35,7 +36,9 @@ pub fn main() {
     let session = (!matches!(
         args.command,
         Some(
-            args::Command::Sharing(_)
+            args::Command::Context(_)
+                | args::Command::Wait { .. }
+                | args::Command::Sharing(_)
                 | args::Command::Rm { dry_run: true, .. }
                 | args::Command::Init { prompt: true, .. }
         )

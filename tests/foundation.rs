@@ -105,7 +105,13 @@ fn flat_planned_urls_and_explicit_no_runtime_claims() {
     let preview = registry
         .adopt(&m, &preview_path, Role::Preview, "auth")
         .unwrap();
-    let context = ResolvedContext::new(&registry, &m, preview.clone()).unwrap();
+    let context = ResolvedContext::inspect(
+        registry.state_path(),
+        &preview_path,
+        &m,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(
         context.planned_urls["web"],
         "https://auth-demo.localhost:1443"
@@ -117,11 +123,17 @@ fn flat_planned_urls_and_explicit_no_runtime_claims() {
     parcela::proxy::frontdoor::FrontDoor::on(443)
         .save(registry.state_path())
         .unwrap();
-    let standard = ResolvedContext::new(&registry, &m, preview).unwrap();
+    let standard = ResolvedContext::inspect(
+        registry.state_path(),
+        &preview_path,
+        &m,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(standard.planned_urls["web"], "https://auth-demo.localhost");
-    assert!(!context.capabilities.routing && !context.capabilities.data_isolation_verified);
-    assert!(!context.runtime_dir.exists());
-    assert!(context.source_exists);
+    assert_eq!(context.state, "registered");
+    assert_eq!(context.workspace.id.as_deref(), Some(preview.id.as_str()));
+    assert!(!context.runtime_dir.unwrap().exists());
 }
 #[test]
 fn identities_survive_reopen_and_metadata_changes() {
@@ -221,7 +233,10 @@ fn inspection_and_invalid_names_do_not_create_state() {
         serde_json::json!([])
     );
     value(&cli(temp.path(), &state, &["ls"]));
-    assert!(!cli(&path, &state, &["context"]).status.success());
+    let plan = value(&cli(&path, &state, &["context"]));
+    assert_eq!(plan["state"], "unregistered");
+    assert!(plan["workspace"]["id"].is_null());
+    assert!(plan["runtime_dir"].is_null());
     let invalid = cli(&path, &state, &["up", "--name", "../bad"]);
     assert_eq!(invalid.status.code(), Some(1));
     assert!(!state.exists());
@@ -547,4 +562,72 @@ fn uuid_target_inspection_and_stop_survive_missing_source() {
             .status
             .success()
     );
+}
+
+#[test]
+fn context_plans_unregistered_previews_without_commands_or_sensitive_values() {
+    let temp = TempDir::new().unwrap();
+    let path = checkout(temp.path(), "app");
+    let state = temp.path().join("state");
+    let config = temp.path().join("config.yaml");
+    fs::write(
+        &config,
+        "ports: {backend: '27430-27439'}\nenv: {command: 'touch host-secret'}\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join("parcela.yaml"),
+        r#"
+version: 1
+project: demo
+ports: [db]
+env: {API_TOKEN: project-secret}
+services:
+  db: {command: touch db-secret, healthcheck: touch check-secret}
+  web:
+    command: touch web-secret
+    http: {healthcheck: /private-secret}
+    depends_on: [db]
+hooks:
+  setup: {command: touch setup-secret, depends_on: [db]}
+  teardown: {command: touch teardown-secret}
+tasks: {test: {command: touch test-secret}}
+"#,
+    )
+    .unwrap();
+    let inspect = || {
+        Command::new(env!("CARGO_BIN_EXE_parcela"))
+            .current_dir(&path)
+            .arg("--state-dir")
+            .arg(&state)
+            .env("PARCELA_CONFIG", &config)
+            .env("PARCELA_HTTPS_PORT", "27123")
+            .args(["--json", "context", "--name", "auth"])
+            .output()
+            .unwrap()
+    };
+    let report = inspect();
+    let plan = value(&report);
+    assert_eq!(plan["workspace"]["label"], "auth");
+    assert_eq!(
+        plan["planned_urls"]["web"],
+        "https://auth-demo.localhost:27123"
+    );
+    assert_eq!(plan["services"]["web"]["depends_on"][0], "db");
+    assert_eq!(plan["services"]["web"]["readiness"], "http");
+    assert_eq!(plan["services"]["db"]["readiness"], "command");
+    assert_eq!(plan["hooks"]["setup"][0], "db");
+    assert_eq!(plan["hooks"]["teardown"], serde_json::json!([]));
+    assert_eq!(plan["tasks"][0], "test");
+    assert_eq!(plan["minimum_backend_ports"], 2);
+    assert_eq!(plan["backend_range_size"], 10);
+    assert_eq!(plan["env_command"], true);
+    assert!(!plan.to_string().contains("secret"));
+    assert!(!String::from_utf8_lossy(&report.stderr).contains("secret"));
+    fs::write(path.join("parcela.yaml"), "version: [secret").unwrap();
+    let failure = inspect();
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&failure.stderr).contains("secret"));
+    assert!(!state.exists());
+    assert_eq!(fs::read_dir(path).unwrap().count(), 1);
 }
