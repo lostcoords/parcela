@@ -115,7 +115,7 @@ pub(super) fn preview(
         "domains",
         "--domain",
         "PARCELA_DOMAIN",
-        defaults && !host.sharing.domains.is_empty(),
+        !request.domains.is_empty(),
     );
     let port_source = source(
         "domain_port",

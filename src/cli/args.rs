@@ -122,7 +122,7 @@ pub struct Sharing {
         value_delimiter = ','
     )]
     pub domains: Vec<String>,
-    /// Loopback HTTP port for --domain [default: 1480]
+    /// Loopback HTTP port for --domain. Alone, select saved domains or change only the current domain listener on restart [default: 1480]
     #[arg(long, hide_env_values = true, env = "PARCELA_DOMAIN_PORT")]
     pub domain_port: Option<String>,
     /// Disable all sharing for this run, including host and environment defaults

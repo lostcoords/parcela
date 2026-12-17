@@ -235,6 +235,10 @@ fn preview_inherits_only_policy_and_transport_options_without_opt_in() {
     assert!(local["domain_port"].is_null());
     assert!(local["lan_ip"].is_null());
 
+    assert!(
+        cli.run(&["--name", "review", "--domain-port", "32482"], &[])
+            .is_err()
+    );
     let named = cli
         .run(
             &["--name", "review"],
@@ -276,6 +280,21 @@ fn selecting_one_transport_never_enables_another_saved_transport() {
         assert_eq!(lan["tailscale"], false);
         assert_eq!(lan["lan_ip"], "10.0.0.3");
         assert_eq!(lan["sources"]["lan_ip"], "sharing.lan_ip");
+        let mut port = naming.to_vec();
+        port.extend(["--domain-port", "32482"]);
+        for domain in [
+            cli.run(&port, &[]).unwrap(),
+            cli.run(naming, &[("PARCELA_DOMAIN_PORT", "32482")])
+                .unwrap(),
+        ] {
+            assert_eq!(domain["domains"], json!(["tower.example.org"]));
+            assert_eq!(domain["sources"]["domains"], "sharing.domains");
+            assert_eq!(domain["domain_port"], 32482);
+            assert_eq!(domain["lan"], false);
+            assert_eq!(domain["tailscale"], false);
+            assert_eq!(domain["sources"]["lan"], "default");
+            assert_eq!(domain["sources"]["tailscale"], "default");
+        }
         let tailnet = cli.run(naming, &[("PARCELA_TAILSCALE", "1")]).unwrap();
         assert_eq!(tailnet["tailscale"], true);
         assert_eq!(tailnet["domains"], json!([]));

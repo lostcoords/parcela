@@ -542,6 +542,36 @@ fn plain_restart_never_adds_or_downgrades_a_share() {
 }
 
 #[test]
+fn a_port_alone_cannot_add_or_replace_a_domain_on_restart() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let fixture = Fixture::new(WEB, "sharing:\n  domains: [saved.test]\n");
+    let private = fixture.success(&["up", "--detach", "--no-share"]);
+    let port = available().local_addr().unwrap().port().to_string();
+    let denied = fixture.run(&["restart", "--detach", "--domain-port", &port]);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--domain-port cannot add"));
+    let status = fixture.success(&["status", "--current"]);
+    assert_eq!(status["live"]["owner_pid"], private["live"]["owner_pid"]);
+    let mut args = [
+        "restart",
+        "--detach",
+        "--domain",
+        "review.test",
+        "--domain-port",
+        &port,
+    ];
+    fixture.success(&args);
+    args[0] = "up";
+    let next = available().local_addr().unwrap().port().to_string();
+    fixture.success(&["restart", "--detach", "--domain-port", &next]);
+    assert!(!fixture.run(&args).status.success());
+    args[5] = &next;
+    assert_eq!(fixture.success(&args)["already_running"], true);
+}
+
+#[test]
 fn reuse_checks_all_domains_and_the_actual_port_before_adopting() {
     if parcela::process::on_path("caddy").is_none() {
         return;
@@ -613,7 +643,9 @@ fn preview_role_persists_across_detach_restart_and_login() {
     let restarted = fixture.success(&["restart", "--detach"]);
     assert!(restarted["live"]["endpoints"]["web"]["shared"].is_null());
 
-    let shared = fixture.success(&["restart", "--detach", "--domain", "dev.test"]);
+    fixture.success(&["restart", "--detach", "--domain", "dev.test"]);
+    let next = available().local_addr().unwrap().port().to_string();
+    let shared = fixture.success(&["restart", "--detach", "--domain-port", &next]);
     assert_eq!(
         shared["live"]["endpoints"]["web"]["shared_kinds"]["https://review-restart.dev.test"],
         "paired_domain"

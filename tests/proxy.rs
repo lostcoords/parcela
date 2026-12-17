@@ -641,7 +641,7 @@ fn dashboard_access(state: &Path, https: u16, app: &str) -> (String, String) {
 }
 
 #[test]
-fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_unshared() {
+fn browser_offers_stay_local_and_page_actions_preserve_each_runs_sharing() {
     if !["caddy", "curl", "python3"]
         .iter()
         .all(|program| on_path(program))
@@ -987,6 +987,11 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
         let status: Value = serde_json::from_slice(&status.stdout).unwrap_or_default();
         if status["state"] == "ready" {
             assert_eq!(status["workspace"]["label"], "trial");
+            let web = &status["live"]["endpoints"]["web"];
+            assert!(
+                web.is_object() && web["shared"].is_null(),
+                "a new preview must not inherit the proxy's sharing variables: {status}"
+            );
             break;
         }
         assert!(
@@ -1028,8 +1033,8 @@ fn urls_a_process_hands_to_browser_are_offered_on_loopback_names_and_pages_act_u
         "the restarted run answers locally"
     );
     assert!(
-        std::net::TcpStream::connect(("127.0.0.1", domain_port)).is_err(),
-        "a page never shares what it starts, whatever the proxy was started with"
+        shared("GET", "/", &[]).ends_with("sent"),
+        "the restarted run retains its original domain"
     );
 
     let accepted = act("stop", &["X-Parcela-Action: 1", &origin]);

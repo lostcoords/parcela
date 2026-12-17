@@ -92,8 +92,9 @@ pub(super) struct Start {
 
 pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) -> Result<i32> {
     let launch = Launch::Up;
+    // A port override changes the listener, never the live publisher set.
     let keep_sharing =
-        start.restart && !start.no_share && !start.share.any() && start.share.domain_port.is_none();
+        start.restart && start.launch_file.is_none() && !start.no_share && !start.share.any();
     let snapshot: Option<lifecycle::LaunchSnapshot> = start
         .launch_file
         .as_ref()
@@ -112,7 +113,7 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     };
     if let Some(snapshot) = &snapshot {
         ensure!(
-            !start.no_share && !start.share.any(),
+            !start.no_share && !start.share.any() && start.share.domain_port.is_none(),
             "unexpected sharing override for pinned startup"
         );
         start.share.clone_from(&snapshot.sharing);
@@ -132,6 +133,10 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
             start.expires_at_unix_ms.is_none() || role == Role::Preview,
             "--ttl only applies to preview environments"
         );
+        if keep_sharing {
+            // Resolve and validate against the current run under the restart lock.
+            return Ok(());
+        }
         if snapshot.is_none() && !start.no_share {
             parcela::state::host::Host::current()?.share(&mut start.share, &manifest, role);
         }
@@ -209,14 +214,24 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     } else {
         None
     };
-    if keep_sharing
-        && let Some(session) = registry.session(&workspace.id)?
-        && session.status != SessionStatus::Stopped
-    {
-        let record = Record::read(&registry.runtime_path(&workspace), &session)?;
-        start.share = record
-            .share
-            .restart_request(&parcela::state::host::Host::current()?.sharing)?;
+    if keep_sharing {
+        let host = parcela::state::host::Host::current()?;
+        if let Some(session) = registry.session(&workspace.id)?
+            && session.status != SessionStatus::Stopped
+        {
+            let record = Record::read(&registry.runtime_path(&workspace), &session)?;
+            let mut saved = record.share.restart_request(&host.sharing)?;
+            if let Some(port) = start.share.domain_port {
+                ensure!(
+                    !saved.domains.is_empty(),
+                    "--domain-port cannot add sharing to a run without a domain. Specify --domain to enable it"
+                );
+                saved.domain_port = Some(port);
+            }
+            start.share = saved;
+        } else {
+            host.share(&mut start.share, &manifest, workspace.role);
+        }
         start.share.validate()?;
         launch::validate_request(
             &manifest,

@@ -480,15 +480,19 @@ impl Host {
 
     /// A positive request selects the entire transport set. A host's port,
     /// access policy and interface still apply to the selected transports.
-    /// Returns whether the host chose the set, for `parcela sharing`.
+    /// Returns whether the host chose the full set, for `parcela sharing`.
     pub fn share(&self, request: &mut Request, manifest: &Manifest, role: Role) -> bool {
         if manifest.services.is_empty() {
             return false;
         }
         let sharing = &self.sharing;
-        let defaults = !request.any() && (role == Role::Primary || sharing.previews == Some(true));
-        if defaults {
+        // A lone domain port selects only the saved domains, when eligible.
+        let inherit = !request.any() && (role == Role::Primary || sharing.previews == Some(true));
+        let defaults = inherit && request.domain_port.is_none();
+        if inherit {
             request.domains.clone_from(&sharing.domains);
+        }
+        if defaults {
             request.lan = sharing.lan == Some(true);
             request.tailscale = sharing.tailscale == Some(true);
         }
