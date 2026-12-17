@@ -5,6 +5,18 @@
     <%= lc_text "Create a checkout and register it with Parcela. Services stay stopped.", tone: :muted %>
     <label for="name">Worktree name</label>
     <%= lc_input type: :text, id: "name", placeholder: "signup", maxlength: 63, autocomplete: "off", spellcheck: false %>
+    <div id="git" hidden>
+      <%= lc_stack gap: :related do %>
+        <label for="mode">Git checkout</label>
+        <%= lc_select [["Detached HEAD", "detached"], ["New branch", "new"], ["Existing local branch", "existing"]], id: "mode", value: "detached" %>
+        <div id="branch-field" hidden>
+          <%= lc_stack gap: :related do %>
+            <label for="branch">Branch name</label>
+            <%= lc_input type: :text, id: "branch", placeholder: "feature/signup", maxlength: 255, autocomplete: "off", spellcheck: false %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
     <div id="details" hidden>
       <%= lc_stack gap: :related do %>
         <% %w[source name destination revision].each do |field| %>

@@ -101,6 +101,11 @@
       node.addEventListener('click', () => act(environment, name));
       return node;
     };
+    if (environment.git && environment.source_exists !== false) {
+      const worktree = named(clone('worktree'), 'New worktree', 'worktree');
+      worktree.href = '/worktrees/new?environment=' + encodeURIComponent(environment.id) + '&git=1';
+      nodes.push(worktree);
+    }
     if (logsAt(environment)) {
       const logs = named(clone('logs'), 'Logs', 'logs');
       logs.href = logsAt(environment);

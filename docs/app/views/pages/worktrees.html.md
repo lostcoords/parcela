@@ -35,7 +35,9 @@ parcela status
 
 Git starts from the committed revision. Uncommitted edits stay in the source checkout. Parcela chooses jj when present, including colocated repositories. jj follows its usual snapshot rules. Choose a different location with `--directory DIR`.
 
-To create a worktree from an app, run `parcela ui` and open its private dashboard link. In the app’s local debug menu, approve access for a trusted project and choose **New worktree**. On the dashboard, enter a name and select **Review**. Check the source, destination and revision before choosing **Create worktree**. Only the dashboard can confirm creation. The new environment stays stopped until you start it. Use the CLI to select a branch, directory, revision or snapshot.
+To create a worktree from an app, run `parcela ui` and open its private dashboard link. In the app’s local debug menu, approve access for a trusted project and choose **New worktree**. You can also choose **New worktree** directly on a registered Git row in the dashboard.
+
+Enter a worktree name. For Git, keep **Detached HEAD**, choose **New branch** to start at the current commit, or enter a free **Existing local branch**. The branch name can contain slashes, as in `feature/signup`. Select **Review**. Check the source, destination, branch and revision before choosing **Create worktree**. Only the dashboard can confirm creation. The new environment stays stopped until you start it. Use the CLI to select a directory, custom revision or snapshot.
 
 Use `--json` and keep the returned `.workspace.id` and `.workspace.source` for each agent. From any directory, use `parcela --workspace "$ENVIRONMENT_ID" status`, `logs`, `task`, `restart`, or `down`. Names and URLs also work as selectors when unambiguous.
 

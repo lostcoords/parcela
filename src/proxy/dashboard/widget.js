@@ -735,7 +735,7 @@
         const current = entries.find(entry => entry.current);
         service = Object.entries(current?.services || {}).find(([, url]) => new URL(url).origin === location.origin)?.[0];
         create.hidden = shared || !current?.manageable || !current.key;
-        if (!create.hidden) create.href = dashboard + '/worktrees/new?environment=' + encodeURIComponent(current.key);
+        if (!create.hidden) create.href = dashboard + '/worktrees/new?environment=' + encodeURIComponent(current.key) + (current.git ? '&git=1' : '');
         toolbar.hidden = shared || !current;
         render();
       } catch (error) {

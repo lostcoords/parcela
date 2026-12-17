@@ -44,6 +44,21 @@ impl Jobs {
             )
         };
         let unavailable = (500, "Could not complete the worktree request.");
+        let (route, branch) = match route.split_once('?') {
+            None => (route, None),
+            Some((route, query)) => {
+                let Some((mode @ ("new" | "existing"), value)) = query.split_once('=') else {
+                    return reply(Err((400, "Invalid branch selection.")));
+                };
+                let Ok(value) = crate::proxy::opens::decode(value) else {
+                    return reply(Err((400, "Invalid branch encoding.")));
+                };
+                if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
+                    return reply(Err((400, "Enter a valid local branch name.")));
+                }
+                (route, Some((mode == "new", value)))
+            }
+        };
         let parts: Vec<_> = route.split('/').collect();
         let (id, name, confirmation) = match (method, parts.as_slice()) {
             ("GET", [job]) => {
@@ -83,7 +98,16 @@ impl Jobs {
         let job = Uuid::new_v4().to_string();
         let Ok(worker) = Builder::new()
             .name("parcela-worktree".into())
-            .spawn(move || review_or_create(&state, &id, &name, &session, confirmation.as_deref()))
+            .spawn(move || {
+                review_or_create(
+                    &state,
+                    &id,
+                    &name,
+                    &session,
+                    confirmation.as_deref(),
+                    branch,
+                )
+            })
         else {
             return reply(Err(unavailable));
         };
@@ -99,6 +123,7 @@ fn review_or_create(
     name: &str,
     session: &str,
     confirmation: Option<&str>,
+    branch: Option<(bool, String)>,
 ) -> Outcome {
     let missing = (
         404,
@@ -137,6 +162,19 @@ fn review_or_create(
         ));
     }
     let mut plan = json!({"environment":id,"source":source,"name":name,"destination":destination,"revision":revision});
+    let mut options = vec!["--revision", revision];
+    let commit;
+    if let Some((new, branch)) = &branch {
+        commit = checkout::review_branch(source, branch, *new).map_err(|message| (400, message))?;
+        plan["mode"] = json!(if *new { "new" } else { "existing" });
+        plan["branch"] = json!(branch);
+        plan["revision"] = json!(commit);
+        options = if *new {
+            vec!["--new-branch", branch, "--revision", &commit]
+        } else {
+            vec!["--branch", branch]
+        };
+    }
     let key = auth::file_key(session, &format!("worktree:{plan}"));
     let Some(confirmation) = confirmation else {
         plan["confirmation"] = key.into();
@@ -155,15 +193,9 @@ fn review_or_create(
     let result = Command::new(super::executable().ok_or(failed)?)
         .arg("--state-dir")
         .arg(state)
-        .args([
-            "--workspace",
-            id,
-            "create",
-            name,
-            "--revision",
-            revision,
-            "--directory",
-        ])
+        .args(["--workspace", id, "create", name])
+        .args(options)
+        .arg("--directory")
         .arg(destination)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -181,6 +213,85 @@ mod tests {
     use super::*;
     use crate::state::registry::Role;
     use std::fs;
+
+    #[test]
+    fn branch_review_is_read_only_and_confirmation_binds_branch_and_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("site");
+        let state = root.path().join("state");
+        fs::create_dir(&source).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&source)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("HOME", root.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args([
+                    "-c",
+                    "user.name=Example",
+                    "-c",
+                    "user.email=demo@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-b", "main"]);
+        fs::write(
+            source.join("parcela.yaml"),
+            "version: 1\nproject: demo\nservices: {worker: {command: echo}}\n",
+        )
+        .unwrap();
+        git(&["add", "parcela.yaml"]);
+        git(&["commit", "-m", "initial"]);
+        git(&["branch", "feature/local"]);
+        let manifest = config::Manifest::load(&source.join("parcela.yaml")).unwrap();
+        let id = Registry::open(&state, true)
+            .unwrap()
+            .unwrap()
+            .adopt(&manifest, &source, Role::Primary, "primary")
+            .unwrap()
+            .id;
+        let review = |new, branch: &str, key| {
+            review_or_create(
+                &state,
+                &id,
+                "review",
+                "session",
+                key,
+                Some((new, branch.to_owned())),
+            )
+        };
+        for (new, name) in [
+            (false, "main"),
+            (false, "absent"),
+            (true, "feature/local"),
+            (true, "--force"),
+            (true, "bad..name"),
+        ] {
+            assert_eq!(review(new, name, None).unwrap_err().0, 400);
+        }
+        let plan = review(true, "feature/new", None).unwrap();
+        assert_eq!(plan["revision"], git(&["rev-parse", "HEAD"]));
+        assert_eq!(plan["branch"], "feature/new");
+        assert_eq!(
+            review(false, "feature/local", None).unwrap()["mode"],
+            "existing"
+        );
+        assert_eq!(git(&["branch", "--list", "feature/new"]), "");
+        let key = plan["confirmation"].as_str();
+        assert_eq!(review(true, "feature/other", key).unwrap_err().0, 409);
+        assert_eq!(review(false, "feature/local", key).unwrap_err().0, 409);
+        git(&["commit", "--allow-empty", "-m", "changed"]);
+        assert_eq!(review(true, "feature/new", key).unwrap_err().0, 409);
+        assert!(!root.path().join("site-review").exists());
+        fs::create_dir(source.join(".jj")).unwrap();
+        assert!(checkout::review_branch(&source, "feature/new", true).is_err());
+    }
 
     #[test]
     fn review_rejects_duplicate_names_invalid_paths_and_other_sessions() {
@@ -201,21 +312,29 @@ mod tests {
             .unwrap()
             .id;
         let mut jobs = Jobs::default();
-        for bad in ["../other", "name?directory=/tmp", "--revision", "a%2fb"] {
+        for bad in [
+            "../other",
+            "name?directory=/tmp",
+            "--revision",
+            "a%2fb",
+            "name?new=",
+            "name?existing=%00",
+            "name?new=%zz",
+        ] {
             assert_eq!(
                 jobs.respond("GET", &format!("{id}/{bad}"), "salt", &state)
                     .0,
                 400
             );
         }
-        let review = |name: &str| review_or_create(&state, &id, name, "salt", None);
+        let review = |name: &str| review_or_create(&state, &id, name, "salt", None, None);
         assert_eq!(review("primary").unwrap_err().0, 409);
         let plan = review("signup").unwrap();
         assert_eq!(plan["revision"], "HEAD");
         let confirmation = plan["confirmation"].as_str().unwrap();
         for (name, session) in [("signup", "other"), ("different", "salt")] {
             assert_eq!(
-                review_or_create(&state, &id, name, session, Some(confirmation))
+                review_or_create(&state, &id, name, session, Some(confirmation), None)
                     .unwrap_err()
                     .0,
                 409

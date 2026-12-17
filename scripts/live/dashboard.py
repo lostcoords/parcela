@@ -50,7 +50,7 @@ services:
         preview = live.checkout('preview', manifest)
         # Two repositories can share a Parcela project ID. Only one is plain Git.
         for args in [('init', '--initial-branch', 'feature/account-settings'),
-                     ('commit', '--allow-empty', '-m', 'fixture')]:
+                     ('add', 'parcela.yaml'), ('commit', '-m', 'fixture')]:
             subprocess.run(['git', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
                             '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *args],
                            cwd=primary, check=True, capture_output=True, text=True)

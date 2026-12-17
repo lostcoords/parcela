@@ -2,7 +2,9 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const status = document.querySelector('[role=status]');
-  const environment = new URLSearchParams(location.search).get('environment');
+  const params = new URLSearchParams(location.search);
+  const environment = params.get('environment');
+  $('git').hidden = !params.has('git');
   const signIn = 'Run parcela ui and open its private link in another tab. Then return here and try again.';
   let plan;
 
@@ -32,12 +34,20 @@
     status.textContent = '';
   };
   const busy = value => {
-    $('name').disabled = $('review').disabled = $('create').disabled = value;
+    for (const field of ['name', 'mode', 'branch', 'review', 'create']) $(field).disabled = value;
   };
-  $('name').addEventListener('input', reset);
-  $('name').addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !plan) $('review').click();
-  });
+  for (const field of ['name', 'branch']) {
+    $(field).addEventListener('input', reset);
+    $(field).addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !plan) $('review').click();
+    });
+  }
+  $('mode').onchange = () => {
+    reset();
+    $('branch-field').hidden = $('mode').value === 'detached';
+  };
+  const query = () => $('mode').value === 'detached' ? ''
+    : '?' + $('mode').value + '=' + encodeURIComponent($('branch').value);
   $('review').onclick = async () => {
     const name = $('name').value;
     if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(name)) {
@@ -47,11 +57,13 @@
     busy(true);
     status.textContent = 'Checking the source and destination…';
     try {
-      plan = await request(environment + '/' + name);
+      plan = await request(environment + '/' + name + query());
       for (const field of ['source', 'name', 'destination', 'revision']) {
         $('review-' + field).textContent = plan[field];
       }
-      $('revision-note').textContent = plan.revision === '@'
+      $('revision-note').textContent = plan.branch
+        ? (plan.mode === 'new' ? 'Create branch ' : 'Check out local branch ') + plan.branch + '.'
+        : plan.revision === '@'
         ? 'jj snapshots the working copy when you create this workspace.'
         : 'Git checks out the commit at HEAD when you create this worktree. Uncommitted edits stay behind.';
       $('details').hidden = $('create').hidden = false;
@@ -68,7 +80,7 @@
     busy(true);
     status.textContent = 'Creating worktree…';
     try {
-      await request([environment, plan.name, plan.confirmation].join('/'), 'POST');
+      await request([environment, plan.name, plan.confirmation].join('/') + query(), 'POST');
       status.textContent = 'Created ' + plan.name + '. Services are stopped.';
       $('create').hidden = true;
       $('done').hidden = false;

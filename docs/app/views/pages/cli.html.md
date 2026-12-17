@@ -273,7 +273,7 @@ Use the left and right arrow keys on the tabs to switch views. Escape closes the
 
 Choose another running worktree’s name to keep your path, query string and fragment in the same tab. Parcela targets the same service when available and otherwise uses that worktree’s default URL. The menu stays open. Approve controls separately on each app origin.
 
-**New worktree** opens the local dashboard for review. Check the source, new directory and revision before you confirm. Creation leaves services stopped. Use **Start** in the menu to run the new environment. Starting a discovered checkout registers it first. Start, Restart and Stop run in the background. The proxy ignores its own sharing environment variables and applies your [saved settings](#config). Check `parcela sharing` first or use `parcela up --no-share` in a terminal to keep a run local.
+**New worktree** opens the local dashboard for review. For Git, choose a detached checkout, a new branch or an existing local branch. Check the source, new directory and revision before you confirm. Creation leaves services stopped. Use **Start** in the menu to run the new environment. Starting a discovered checkout registers it first. Start, Restart and Stop run in the background. The proxy ignores its own sharing environment variables and applies your [saved settings](#config). Check `parcela sharing` first or use `parcela up --no-share` in a terminal to keep a run local.
 
 When a process asks a browser to open something, such as a mail preview (see [browse](#browse)), it appears in **Opened by your app** above the environments, only while there is something to show. Remove items one by one or clear them all; removal is kept per browser.
 

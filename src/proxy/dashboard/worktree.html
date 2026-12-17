@@ -16,6 +16,18 @@
     <p class="lc-text lc-text--muted">Create a checkout and register it with Parcela. Services stay stopped.</p>
     <label for="name">Worktree name</label>
     <input class="lc-input lc-input--outline lc-input--md" type="text" data-slot="input" id="name" placeholder="signup" maxlength="63" autocomplete="off" spellcheck="false">
+    <div id="git" hidden>
+      <div class="lc-stack lc-stack--related">
+        <label for="mode">Git checkout</label>
+        <span class="lc-select lc-select--md" data-slot="select-wrapper"><select data-slot="select" id="mode"><option selected="selected" value="detached">Detached HEAD</option>
+<option value="new">New branch</option>
+<option value="existing">Existing local branch</option></select></span>
+        <div id="branch-field" hidden>
+          <div class="lc-stack lc-stack--related">
+            <label for="branch">Branch name</label>
+            <input class="lc-input lc-input--outline lc-input--md" type="text" data-slot="input" id="branch" placeholder="feature/signup" maxlength="255" autocomplete="off" spellcheck="false">
+</div>        </div>
+</div>    </div>
     <div id="details" hidden>
       <div class="lc-stack lc-stack--related">
           <p class="lc-text lc-text--muted">Source</p>

@@ -174,6 +174,41 @@ pub fn create(
     })
 }
 
+/// A branch review must not create refs or expose repository diagnostics to the browser.
+pub(crate) fn review_branch(
+    source: &Path,
+    branch: &str,
+    new: bool,
+) -> Result<String, &'static str> {
+    let unavailable = "Cannot inspect the local Git repository.";
+    let root = repository(source).map_err(|_| unavailable)?;
+    if default_revision(source).map_err(|_| unavailable)? != "HEAD" {
+        return Err("Branch selection requires a Git repository without jj.");
+    }
+    check_branch(root, branch).map_err(|_| "Enter a valid local branch name.")?;
+    let reference = format!("refs/heads/{branch}");
+    // A pattern can include nested refs. Match the complete ref before using its commit.
+    let refs = capture(git(root).args([
+        "for-each-ref",
+        "--format=%(refname) %(objectname) %(if)%(worktreepath)%(then)busy%(end)",
+        &reference,
+    ]))
+    .map_err(|_| unavailable)?;
+    let found = refs.lines().find_map(|line| {
+        let (name, rest) = line.split_once(' ')?;
+        (name == reference).then(|| rest.split_once(' ')).flatten()
+    });
+    match (new, found) {
+        (true, None) => {
+            git_commit(root, None).map_err(|_| "Commit your changes before creating a new branch.")
+        }
+        (true, Some(_)) => Err("This local branch already exists."),
+        (false, None) => Err("This local branch does not exist."),
+        (false, Some((commit, ""))) => Ok(commit.to_owned()),
+        (false, Some(_)) => Err("This branch is already checked out in a worktree."),
+    }
+}
+
 fn check_branch(repository: &Path, branch: &str) -> Result<()> {
     // Git can expand checkout shorthand such as @{-1}. Require a literal local name.
     let checked = capture(git(repository).args(["check-ref-format", "--branch", branch]))?;

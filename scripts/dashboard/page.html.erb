@@ -37,6 +37,7 @@
 <% end %>
 <template id="open"><%= lc_icon_button_link_to "Open", "#", icon: "arrow-top-right-on-square", size: :sm, shape: :square, target: "_blank", rel: "noopener" %></template>
 <template id="open-service"><%= lc_button_link_to("#", variant: :outline, size: :sm, target: "_blank", rel: "noopener", class: "text-small") { tag.span("service", data: { slot: "service" }) } %></template>
+<template id="worktree"><%= lc_icon_button_link_to "New worktree", "#", icon: "plus", size: :sm, shape: :square %></template>
 <template id="logs"><%= lc_icon_button_link_to "Logs", "#", icon: "command-line", size: :sm, shape: :square %></template>
 <template id="start"><%= lc_icon_button "Start", icon: "play", size: :sm, shape: :square, class: "text-(--parcela-brand)" %></template>
 <template id="restart"><%= lc_icon_button "Restart", icon: "arrow-path", size: :sm, shape: :square %></template>

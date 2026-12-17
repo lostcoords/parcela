@@ -290,8 +290,27 @@ const path = require('node:path');
     assert.equal(await creation.locator('[role=status]').innerText(), 'Created browser-trial. Services are stopped.');
     await creation.getByRole('link', { name: 'View environments' }).click();
     await creation.locator('#stopped-list [data-slot=list-row]').filter({ hasText: 'browser-trial' }).waitFor({ state: 'attached' });
+    // A Git row can also open review directly. Only the reviewed branch is created.
+    await creation.getByRole('link', { name: 'New worktree' }).click();
+    await name.fill('git-trial');
+    const mode = creation.getByLabel('Git checkout');
+    const branchName = creation.getByLabel('Branch name');
+    await mode.selectOption('existing');
+    await branchName.fill('feature/account-settings');
+    await reviewPlan.click();
+    await creation.getByText('This branch is already checked out in a worktree.').waitFor();
+    await mode.selectOption('new');
+    await branchName.fill('feature/browser-trial');
+    await reviewPlan.click();
+    await creation.locator('#revision-note').filter({ hasText: 'feature/browser-trial' }).waitFor();
+    await branchName.fill('feature/confirmed');
+    assert.ok(await creation.locator('#create').isHidden());
+    await reviewPlan.click();
+    await creation.getByRole('button', { name: 'Create worktree' }).click();
+    await creation.getByRole('link', { name: 'View environments' }).click();
+    await creation.locator('#stopped-list [data-slot=list-row]').filter({ hasText: 'feature/confirmed' }).waitFor({ state: 'attached' });
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_compare', 'widget_lan', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
