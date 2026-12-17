@@ -48,6 +48,12 @@ services:
 '''
         primary = live.checkout('primary', manifest)
         preview = live.checkout('preview', manifest)
+        # Two repositories can share a Parcela project ID. Only one is plain Git.
+        for args in [('init', '--initial-branch', 'feature/account-settings'),
+                     ('commit', '--allow-empty', '-m', 'fixture')]:
+            subprocess.run(['git', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                            '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *args],
+                           cwd=primary, check=True, capture_output=True, text=True)
         # The local app menu can create a new checkout from this preview.
         for args in [('git', 'init', '--colocate'), ('commit', '-m', 'test: add preview fixture')]:
             subprocess.run(['jj', '--config', "signing.behavior='drop'", '--config', "user.name='fixture'",
@@ -75,7 +81,9 @@ services:
         data = wait_for(lambda: (data := snapshot())['checked_at_unix_ms'] and len(data['environments']) == 2 and all(env['state'] == 'ready' for env in data['environments']) and data)
         assert {env['name'] for env in data['environments']} == {'primary', 'review'}, data
         assert all(len(env['services']) == 2 and len(env['processes']) == 2 for env in data['environments']), data
-        assert not any(key in json.dumps(data) for key in ['recorded_session', 'router_token', 'environment_id', 'command', 'source']), data
+        assert not any(key in json.dumps(data) for key in ['recorded_session', 'router_token', 'environment_id', 'command', '"source"']), data
+        assert next(env for env in data['environments'] if env['name'] == 'primary')['git'].startswith('feature/account-settings · ')
+        assert 'git' not in next(env for env in data['environments'] if env['name'] == 'review')
         assert fetch()[0] == 200
         assert b'id="environments"' in fetch()[2]
         assert fetch('/workspace')[0] == 404
@@ -116,7 +124,7 @@ services:
         shared = json.loads(response.read())
         domain.close()
         assert any(row['state'] == 'unhealthy' for row in shared['environments']), shared
-        assert all(field not in json.dumps(shared) for field in ('failure', 'last_success_unix_ms', 'failed_http_status'))
+        assert all(field not in json.dumps(shared) for field in ('failure', 'last_success_unix_ms', 'failed_http_status', 'feature/account-settings', 'source_exists', 'git'))
         marker.unlink()
         restored = wait_for(lambda: (row := main_row())['state'] == 'ready' and row)
         assert all('failure' not in service for service in restored['services'])

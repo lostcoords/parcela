@@ -87,7 +87,13 @@ fn status_and_services(
 /// One environment's status plus `processes`: every service, hook and worker of the run with its
 /// `name`, `state` and `pid` (null when not running). The list is empty unless a live owner answers.
 pub fn status_with_processes(registry: &Registry, workspace: &Workspace) -> Result<Value> {
-    inventory_status(registry, workspace, Duration::from_secs(6))
+    let mut status = inventory_status(registry, workspace, Duration::from_secs(6))?;
+    if status["source_exists"] == true
+        && let Some(git) = crate::project::discovery::git_at(&workspace.source)
+    {
+        status["git"] = json!(git);
+    }
+    Ok(status)
 }
 
 pub(crate) fn inventory_status(

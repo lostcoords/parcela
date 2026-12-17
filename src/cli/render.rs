@@ -82,6 +82,12 @@ pub fn status(row: &Value, style: &Style) -> String {
     if !processes.is_empty() {
         text.push_str(&table(&["  PROCESS", "STATE", "PID"], &processes));
     }
+    if let Some(git) = parcela::project::discovery::git_label(row) {
+        text.push_str(&format!("  Git {git}\n"));
+    }
+    if row["source_exists"] == false {
+        text.push_str("  Checkout missing. Check whether it was moved or removed.\n");
+    }
     let session = &row["recorded_session"];
     if session["status"] != "stopped" {
         text.push_str(&ports(&session["ports"]));

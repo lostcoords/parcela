@@ -6,12 +6,16 @@ use crate::{
     project::discovery,
     project::startup,
     proxy::frontdoor::FrontDoor,
-    state::registry::{Registry, Role},
+    state::registry::{Registry, Role, Workspace},
 };
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Serialize)]
 pub struct Inventory {
@@ -27,8 +31,12 @@ const OWNER_BUDGET: Duration = Duration::from_millis(1500);
 pub fn collect(state: &Path, path: Option<&Path>) -> Result<Inventory> {
     let registry = Registry::open(state, false)?;
     let mut rows = Vec::new();
+    let workspaces = registry
+        .as_ref()
+        .map(|registry| registry.list(None))
+        .transpose()?
+        .unwrap_or_default();
     if let Some(registry) = &registry {
-        let workspaces = registry.list(None)?;
         // Each thread reads through its own connection; SQLite connections are not shared.
         let statuses: Vec<Result<Value>> = std::thread::scope(|scope| {
             let asks: Vec<_> = workspaces
@@ -62,34 +70,7 @@ pub fn collect(state: &Path, path: Option<&Path>) -> Result<Inventory> {
             rows.push(row);
         }
     }
-    let mut unregistered = path
-        .map(|path| unregistered(state, registry.as_ref(), path))
-        .transpose()
-        .unwrap_or_else(|error| {
-            crate::paint::Paint::note(&format!(
-                "cannot list this project's other checkouts: {error:#}"
-            ));
-            None
-        })
-        .unwrap_or_default();
-    if path.is_none()
-        && let Some(registry) = &registry
-    {
-        let mut projects = std::collections::BTreeSet::new();
-        for workspace in registry.list(None)? {
-            if Manifest::load(&workspace.source.join("parcela.yaml"))
-                .is_ok_and(|manifest| manifest.project.id == workspace.project_id)
-                && projects.insert(workspace.project_id)
-            {
-                match self::unregistered(state, Some(registry), &workspace.source) {
-                    Ok(found) => unregistered.extend(found),
-                    Err(error) => crate::paint::Paint::note(&format!(
-                        "dashboard checkout discovery failed: {error:#}"
-                    )),
-                }
-            }
-        }
-    }
+    let unregistered = collect_checkouts(state, registry.as_ref(), path, &workspaces, &mut rows);
     let runtime_verified =
         !rows.is_empty() && rows.iter().all(|row| row["live_health_verified"] == true);
     Ok(Inventory {
@@ -132,47 +113,111 @@ impl Inventory {
     }
 }
 
-/// The jj workspaces and Git worktrees of the project at `path` that no environment holds,
-/// with the name and URL `parcela up` would give them. Read-only: registers nothing.
-fn unregistered(state: &Path, registry: Option<&Registry>, path: &Path) -> Result<Vec<Value>> {
-    let Ok(source) = crate::project::config::locate(path) else {
-        return Ok(Vec::new());
-    };
-    let Ok(current) = Manifest::load(&source.join("parcela.yaml")) else {
-        return Ok(Vec::new());
-    };
-    let registered = match registry {
-        Some(registry) => registry.list(None)?,
-        None => Vec::new(),
-    };
-    let front_door = FrontDoor::load(state)?;
-    let mut rows = Vec::new();
-    for checkout in discovery::discover(&source)? {
-        let Ok(source) = checkout.source.canonicalize() else {
-            continue;
-        };
-        if registered
-            .iter()
-            .any(|workspace| workspace.source == source)
+fn collect_checkouts(
+    state: &Path,
+    registry: Option<&Registry>,
+    path: Option<&Path>,
+    workspaces: &[Workspace],
+    rows: &mut [Value],
+) -> Vec<Value> {
+    // Different clones can use the same project ID. Deduplicate by worktree roots, so
+    // one worktree list serves every linked checkout and registered Git summary.
+    let mut checkouts = BTreeMap::new();
+    let mut unregistered = Vec::new();
+    let mut scan = |source: &Path, project: Option<&str>| {
+        let root = discovery::root(source);
+        if checkouts.contains_key(root.unwrap_or(source))
+            || (project.is_none() && root.is_none_or(|root| root.join(".jj").is_dir()))
         {
-            continue;
+            return;
         }
-        let Ok(manifest) = Manifest::load(&source.join("parcela.yaml")) else {
-            continue;
+        let inventory = match discovery::discover(source) {
+            Ok(inventory) => inventory,
+            Err(error) => {
+                crate::paint::Paint::note(&format!(
+                    "cannot list this project's other checkouts: {error:#}"
+                ));
+                return;
+            }
         };
-        if manifest.project.id != current.project.id {
-            continue;
+        for checkout in inventory {
+            let Ok(source) = checkout.source.canonicalize() else {
+                continue;
+            };
+            checkouts.insert(source.clone(), checkout.git);
+            if let Some(project) = project
+                && !workspaces
+                    .iter()
+                    .any(|workspace| workspace.source == source)
+            {
+                match discovered(state, registry, &source, project) {
+                    Ok(Some(row)) => unregistered.push(row),
+                    Ok(None) => (),
+                    Err(error) => {
+                        crate::paint::Paint::note(&format!("cannot list this checkout: {error:#}"))
+                    }
+                }
+            }
         }
-        let Ok(identity) = startup::Request::default().resolve(registry, &manifest, &source) else {
-            continue;
-        };
-        let hostname = manifest.hostname(identity.role == Role::Primary, &identity.label)?;
-        rows.push(json!({
-            "workspace": {"project_id": manifest.project.id, "source": source, "role": identity.role, "label": identity.label, "hostname": hostname},
-            "url": front_door.url(&hostname),
-            "state": "not started",
-            "urls": manifest.service_hosts(&hostname)?.into_iter().map(|(name, host)| (name, front_door.url(&host))).collect::<std::collections::BTreeMap<_, _>>(),
-        }));
+    };
+    if let Some(path) = path
+        && let Ok(source) = crate::project::config::locate(path)
+        && let Ok(manifest) = Manifest::load(&source.join("parcela.yaml"))
+    {
+        scan(&source, Some(&manifest.project.id));
     }
-    Ok(rows)
+    for workspace in workspaces {
+        if !workspace.source.is_dir() {
+            continue;
+        }
+        if path.is_some() {
+            // CLI overviews list unregistered siblings of the current checkout only.
+            scan(&workspace.source, None);
+        } else if Manifest::load(&workspace.source.join("parcela.yaml"))
+            .is_ok_and(|manifest| manifest.project.id == workspace.project_id)
+        {
+            scan(&workspace.source, Some(&workspace.project_id));
+        }
+    }
+    for row in rows.iter_mut().chain(&mut unregistered) {
+        add_git(row, &checkouts);
+    }
+    unregistered
+}
+
+fn add_git(row: &mut Value, checkouts: &BTreeMap<PathBuf, Option<discovery::GitHead>>) {
+    if row["source_exists"] != false
+        && let Some(source) = row["workspace"]["source"].as_str()
+        && let Some(root) = discovery::root(Path::new(source))
+        && !root.join(".jj").is_dir()
+        && let Some(Some(git)) = checkouts.get(root)
+    {
+        row["git"] = json!(git);
+    }
+}
+
+/// Name and URL that up would give an unregistered sibling. Registers nothing.
+fn discovered(
+    state: &Path,
+    registry: Option<&Registry>,
+    source: &Path,
+    project: &str,
+) -> Result<Option<Value>> {
+    let Ok(manifest) = Manifest::load(&source.join("parcela.yaml")) else {
+        return Ok(None);
+    };
+    if manifest.project.id != project {
+        return Ok(None);
+    }
+    let Ok(identity) = startup::Request::default().resolve(registry, &manifest, source) else {
+        return Ok(None);
+    };
+    let hostname = manifest.hostname(identity.role == Role::Primary, &identity.label)?;
+    let front_door = FrontDoor::load(state)?;
+    Ok(Some(json!({
+        "workspace": {"project_id": manifest.project.id, "source": source, "role": identity.role, "label": identity.label, "hostname": hostname},
+        "url": front_door.url(&hostname),
+        "state": "not started",
+        "urls": manifest.service_hosts(&hostname)?.into_iter().map(|(name, host)| (name, front_door.url(&host))).collect::<std::collections::BTreeMap<_, _>>(),
+    })))
 }

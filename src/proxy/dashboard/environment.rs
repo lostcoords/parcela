@@ -366,6 +366,10 @@ struct Listed {
     key: Option<String>,
     project: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_exists: Option<bool>,
     role: String,
     state: String,
     current: bool,
@@ -392,6 +396,8 @@ impl Listed {
         Self {
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
+            git: crate::project::discovery::git_label(row),
+            source_exists: row["source_exists"].as_bool(),
             role: string(&row["workspace"]["role"]),
             state: string(&row["state"]),
             current,
@@ -439,6 +445,8 @@ impl Listed {
             .map(|(label, _)| label);
         Self {
             key: None,
+            git: None,
+            source_exists: None,
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
             role: string(&row["workspace"]["role"]),
@@ -515,6 +523,12 @@ fn act(request: &Request, path: &str, state: &Path, rows: &[Value], actions: &Ac
     };
     if !request.manages(rows, row) {
         return Response::text(403, "Manage other projects from the dashboard");
+    }
+    if name != "stop" && row["source_exists"] == false {
+        return Response::text(
+            409,
+            "Checkout missing. Check whether it was moved or removed.",
+        );
     }
     let Some(parcela) = super::executable() else {
         return Response::text(500, "Parcela executable unavailable");
@@ -847,6 +861,19 @@ mod tests {
     }
 
     #[test]
+    fn missing_sources_cannot_be_started_or_restarted() {
+        let actions = Actions::default();
+        let status = snapshot();
+        status.lock().unwrap().rows[0]["source_exists"] = json!(false);
+        for path in ["environments/abc/start", "environments/abc/restart"] {
+            let request = request("POST", path, true, "abc");
+            let response = respond(&request, Path::new("/nonexistent"), "", &status, &actions);
+            assert_eq!(response.status, 409);
+        }
+        assert!(actions.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn an_app_page_manages_its_own_project_and_the_dashboard_every_one() {
         let actions = Actions::default();
         let status = |method, path: &str, environment| {
@@ -982,6 +1009,8 @@ mod tests {
             json!({
                 "workspace": {"id": id, "project_id": project, "label": label, "source": "/src/x"},
                 "state": state,
+                "git": { "branch": "private", "head": "deadbeef" },
+                "source_exists": true,
                 "url": format!("https://{label}.localhost:1443"),
                 "urls": {"secret": "https://private.localhost:1443"},
                 "processes": [{"name": "web", "state": "running", "pid": 7}],
@@ -1024,6 +1053,8 @@ mod tests {
             assert!(row["key"].is_null() && row["manageable"] == false, "{row}");
             assert!(row.get("services").is_none(), "{row}");
             assert!(row.get("addresses").is_none(), "{row}");
+            assert!(row.get("git").is_none(), "{row}");
+            assert!(row.get("source_exists").is_none(), "{row}");
             assert_eq!(row["processes"], json!([]), "{row}");
         }
         let names: Vec<_> = rows
@@ -1041,6 +1072,7 @@ mod tests {
             rows: vec![
                 json!({"workspace": {"id": "abc", "project_id": "shop", "label": "shop", "source": "/src/shop"},
                     "state": "ready", "url": "https://shop.localhost:1443",
+                    "git": { "branch": "private", "head": "deadbeef" }, "source_exists": true,
                     "live": {"endpoints": {"web": {"failed_http_status": 503, "last_success_unix_ms": 12345}}},
                     "processes": [{"name": "web", "state": "running", "pid": 7}]}),
                 json!({"workspace": {"id": "sib", "project_id": "shop", "label": "auth-shop", "source": "/src/auth"},

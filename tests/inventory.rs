@@ -135,6 +135,23 @@ fn ls_lists_every_project_in_one_table() {
 }
 
 #[test]
+fn status_distinguishes_unborn_git_branches_from_detached_heads() {
+    let f = Fixture::new();
+    let (path, _) = f.checkout("notes", "notes", Role::Primary, "primary");
+    let initialized = Command::new("git")
+        .arg("-C")
+        .arg(&path)
+        .args(["init", "--initial-branch", "feature/trial"])
+        .output()
+        .unwrap();
+    assert!(initialized.status.success());
+    for args in [&["status"][..], &["status", "--current"]] {
+        let text = human(&path, &f.state, args);
+        assert!(text.contains("feature/trial · no commits"), "{text}");
+    }
+}
+
+#[test]
 fn rm_forgets_a_stopped_environment_releases_its_hosts_and_keeps_files() {
     let f = Fixture::new();
     let (review, review_id) = f.checkout("notes", "notes-review", Role::Preview, "review");
@@ -181,6 +198,11 @@ fn rm_prune_forgets_only_stopped_registrations_whose_checkout_is_gone() {
     f.running(&live_id, 47002);
     fs::remove_dir_all(&gone).unwrap();
     fs::remove_dir_all(&live_gone).unwrap();
+    let status = human(&kept, &f.state, &["status"]);
+    assert!(
+        status.contains(&format!("{} (missing)", gone.display())),
+        "{status}"
+    );
     let text = human(&kept, &f.state, &["rm", "--prune"]);
     let runtime = f.state.canonicalize().unwrap().join("environments");
     assert!(

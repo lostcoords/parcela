@@ -271,9 +271,76 @@ fn first_detached_git_worktree_registration_is_not_promoted_to_primary() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].role, Role::Preview);
     assert_eq!(rows[0].hostname, "review-copy-demo.localhost");
+    let status = |path: &Path, args: &[&str]| -> serde_json::Value {
+        let result = cli(path, &state, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let detail = status(&preview, &["status", "--current"]);
+    assert!(detail["git"]["branch"].is_null());
+    assert!(matches!(
+        detail["git"]["head"].as_str().unwrap().len(),
+        40 | 64
+    ));
+    let overview = status(&preview, &["status"]);
+    assert_eq!(overview["workspaces"][0]["git"], detail["git"]);
+    let main_git = &overview["unregistered"][0]["git"];
+    assert_eq!(main_git["branch"], "main");
+    assert_eq!(main_git["head"], detail["git"]["head"]);
     register(&main, &state, &[]);
     assert_eq!(registered(&state).len(), 2);
+    git(&main, &["branch", "-m", "feature/auth"]);
+    let outside = status(t.path(), &["status"]);
+    let primary = outside["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["workspace"]["role"] == "primary")
+        .unwrap();
+    assert_eq!(primary["git"]["branch"], "feature/auth");
+    assert_eq!(primary["git"]["head"], main_git["head"]);
+    assert_eq!(primary["workspace"]["hostname"], "demo.localhost");
 }
+#[test]
+fn git_context_never_runs_worktree_filters_or_refreshes_the_index() {
+    let t = TempDir::new().unwrap();
+    let main = t.path().join("main");
+    let state = t.path().join("state");
+    source(&main);
+    git(&main, &["init", "--initial-branch", "main"]);
+    register(&main, &state, &[]);
+    git(&main, &["add", "parcela.yaml"]);
+    git(
+        &main,
+        &["config", "filter.demo.clean", "touch ran-filter && cat"],
+    );
+    git(
+        &main,
+        &["config", "core.fsmonitor", "touch ran-monitor; true"],
+    );
+    fs::write(main.join(".gitattributes"), "parcela.yaml filter=demo\n").unwrap();
+    fs::write(main.join("parcela.yaml"), format!("{MANIFEST}# edited\n")).unwrap();
+    let index = fs::read(main.join(".git/index")).unwrap();
+    for args in [&["status"][..], &["status", "--current"]] {
+        let output = cli(&main, &state, args);
+        assert!(output.status.success());
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let row = if args.len() == 1 {
+            &result["workspaces"][0]
+        } else {
+            &result
+        };
+        assert_eq!(row["git"]["branch"], "main");
+        assert!(!main.join("ran-filter").exists());
+        assert!(!main.join("ran-monitor").exists());
+        assert_eq!(fs::read(main.join(".git/index")).unwrap(), index);
+    }
+}
+
 #[test]
 fn conflicting_primary_never_replaces_the_existing_owner() {
     let t = TempDir::new().unwrap();

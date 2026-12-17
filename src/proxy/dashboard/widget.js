@@ -99,6 +99,7 @@
     .empty{margin:0;padding:8px 10px 16px;color:var(--muted)}
     h3{margin:6px 10px 4px;font-size:13px;font-weight:600;overflow-wrap:anywhere}
     .environment{padding:8px 6px 8px 10px;flex-wrap:wrap}
+    .checkout{width:100%;padding-left:14px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
     .services{display:flex;flex-wrap:wrap;gap:5px;width:100%;padding-left:14px}
     .services a,.compare{display:flex;align-items:center;gap:4px;max-width:100%;overflow-wrap:anywhere;background:var(--well);padding:4px 8px;border-radius:6px;color:var(--text);font-size:12px;text-decoration:none}
     .services a:hover,.compare:hover{background:var(--selected)}
@@ -667,7 +668,9 @@
       // An app page manages its own project's environments, the dashboard's page every one.
       // Start on a checkout nobody started runs `parcela up` there, which registers it.
       if (environment.key && environment.manageable) {
-        if (stopped) buttons.push(button('start', 'Start', () => act(environment, 'start')));
+        if (environment.source_exists === false) {
+          if (!stopped) buttons.push(button('stop', 'Stop', () => act(environment, 'stop'), true));
+        } else if (stopped) buttons.push(button('start', 'Start', () => act(environment, 'start')));
         else if (adrift(environment)) buttons.push(button('start', 'Start', () => act(environment, 'start')), button('stop', 'Stop', () => act(environment, 'stop'), true));
         else buttons.push(button('restart', 'Restart', () => act(environment, 'restart')), button('stop', 'Stop', () => act(environment, 'stop'), true));
         if (environment.processes.length) buttons.push(button('terminal', 'Logs', () => view.onLogs?.(environment.key)));
@@ -682,6 +685,8 @@
           element('strong', {}, environment.name || 'unregistered', environment.current ? element('span', { className: 'tag', textContent: 'this page' }) : null),
           element('small', { textContent: status, title: status })),
         element('span', { className: 'buttons' }, ...buttons));
+      const checkout = environment.source_exists === false ? 'Checkout missing' : environment.git;
+      if (checkout) item.append(element('small', { className: 'checkout', textContent: checkout }));
       item.dataset.key = environment.key || '';
       const matching = switchable && sameService(environment);
       const services = Object.entries(environment.services || {});
@@ -705,7 +710,7 @@
       const needle = filter.value.trim().toLowerCase();
       const projects = new Map();
       for (const entry of entries) {
-        if (!`${entry.project} ${entry.name} ${entry.state}`.toLowerCase().includes(needle)) continue;
+        if (!`${entry.project} ${entry.name} ${entry.state} ${entry.git || ''}`.toLowerCase().includes(needle)) continue;
         if (!projects.has(entry.project)) projects.set(entry.project, []);
         projects.get(entry.project).push(entry);
       }

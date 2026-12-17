@@ -136,11 +136,17 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
 
 /// One line per environment row from `lifecycle::status`.
 pub fn status_rows(rows: &[Value], style: &Style) -> String {
+    let git = rows.iter().any(|row| row["git"].is_object());
+    let mut headers = vec!["PROJECT", "NAME", "STATE", "URL"];
+    if git {
+        headers.push("GIT");
+    }
+    headers.push("PATH");
     let rows: Vec<Vec<String>> = rows
         .iter()
         .map(|row| {
             let workspace = &row["workspace"];
-            vec![
+            let mut cells = vec![
                 cell(&workspace["project_id"]),
                 format!(
                     "{}{}",
@@ -149,14 +155,25 @@ pub fn status_rows(rows: &[Value], style: &Style) -> String {
                 ),
                 style.state(&cell(&row["state"])),
                 url_of(row),
-                home(&cell(&workspace["source"])),
-            ]
+            ];
+            if git {
+                cells.push(
+                    parcela::project::discovery::git_label(row).unwrap_or_else(|| "-".into()),
+                );
+            }
+            let path = home(&cell(&workspace["source"]));
+            cells.push(if row["source_exists"] == false {
+                format!("{path} (missing)")
+            } else {
+                path
+            });
+            cells
         })
         .collect();
     if rows.is_empty() {
         return "No environments registered. Start one with `parcela up`.\n".into();
     }
-    table(&["PROJECT", "NAME", "STATE", "URL", "PATH"], &rows)
+    table(&headers, &rows)
 }
 
 /// A path for people to read, with the home directory as `~`.

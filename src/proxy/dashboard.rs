@@ -38,6 +38,10 @@ struct Environment {
     id: Option<String>,
     project: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_exists: Option<bool>,
     state: String,
     url: Option<String>,
     services: Vec<Service>,
@@ -105,6 +109,8 @@ impl Environment {
             id: environment::handle(row).map(str::to_owned),
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
+            git: crate::project::discovery::git_label(row),
+            source_exists: row["source_exists"].as_bool(),
             state: string(&row["state"]),
             url: row["url"].as_str().map(str::to_owned),
             services: row["urls"]

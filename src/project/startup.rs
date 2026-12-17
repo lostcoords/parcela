@@ -98,10 +98,7 @@ fn preview_identity(name: &str) -> Result<Identity> {
 }
 
 fn infer(source: &Path) -> Result<Identity> {
-    let Some(root) = source
-        .ancestors()
-        .find(|path| path.join(".jj").is_dir() || path.join(".git").exists())
-    else {
+    let Some(root) = discovery::root(source) else {
         return Ok(main_identity());
     };
     if root.join(".jj").is_dir() {

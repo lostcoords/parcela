@@ -106,7 +106,9 @@
       logs.href = logsAt(environment);
       nodes.push(logs);
     }
-    if (resting(environment)) nodes.push(button('start', 'Start'));
+    if (environment.source_exists === false) {
+      if (!resting(environment)) nodes.push(button('stop', 'Stop'));
+    } else if (resting(environment)) nodes.push(button('start', 'Start'));
     else if (NOTES[environment.state]) nodes.push(button('start', 'Start'), button('stop', 'Stop'));
     else nodes.push(button('restart', 'Restart'), button('stop', 'Stop'));
     return nodes;
@@ -126,12 +128,14 @@
     title.textContent = environment.name;
     if (href) title.href = href;
     const processes = environment.processes.length;
-    const subtitle = [environment.url?.replace(/^https:\/\//, ''), processes ? `${processes} process${processes === 1 ? '' : 'es'}` : null, environment.state === 'not started' ? 'run parcela up there to register it' : null].filter(Boolean).join(' · ');
+    const subtitle = [environment.git, environment.url?.replace(/^https:\/\//, ''), processes ? `${processes} process${processes === 1 ? '' : 'es'}` : null, environment.state === 'not started' ? 'run parcela up there to register it' : null].filter(Boolean).join(' · ');
     const line = node.querySelector('[data-slot=list-item-subtitle]');
     if (subtitle) line.textContent = subtitle;
     else line.remove();
     const message = failure(environment);
-    const note = acting(environment) ? null : NOTES[environment.state];
+    const note = acting(environment) ? null
+      : environment.source_exists === false ? 'Checkout missing. Check whether it was moved or removed.'
+      : NOTES[environment.state];
     if (message || note) {
       const text = clone(message ? 'problem' : 'note');
       text.textContent = message || note;
@@ -164,7 +168,7 @@
 
   const draw = () => {
     const term = $('filter').value.trim().toLowerCase();
-    const rows = environments.filter(environment => `${environment.project} ${environment.name} ${environment.state}`.toLowerCase().includes(term));
+    const rows = environments.filter(environment => `${environment.project} ${environment.name} ${environment.state} ${environment.git || ''}`.toLowerCase().includes(term));
     const signature = JSON.stringify([term, rows, refused]);
     if (signature === drawn) return;
     drawn = signature;
