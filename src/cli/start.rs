@@ -341,6 +341,7 @@ fn already_running(
             name: domain.clone(),
             port: share.domain_port.unwrap_or(DOMAIN_PORT),
             prefix: share.domain_prefix.clone(),
+            paired: share.pair_domains,
         };
         let expected = format!("https://{}", route.host(&workspace.hostname));
         let retrying = status["live"]["unavailable_domains"]
@@ -348,8 +349,21 @@ fn already_running(
             .into_iter()
             .flatten()
             .any(|item| {
-                item["name"] == domain && item["prefix"].as_str() == share.domain_prefix.as_deref()
+                item["name"] == domain
+                    && item["prefix"].as_str() == share.domain_prefix.as_deref()
+                    && item["paired"].as_bool().unwrap_or(false) == share.pair_domains
             });
+        if !retrying && shared.contains(&expected.as_str()) {
+            let paired = status["live"]["endpoints"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(_, endpoint)| endpoint["shared_kinds"][&expected] == "paired_domain");
+            ensure!(
+                paired == share.pair_domains,
+                "{name} is already running with different domain access. Run `parcela restart` with your intended sharing options"
+            );
+        }
         ensure!(
             retrying || shared.contains(&expected.as_str()),
             "{name} is already running without --domain {domain}; run `parcela restart --domain {domain}`"

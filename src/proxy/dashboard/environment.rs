@@ -362,6 +362,7 @@ fn addresses(row: &Value, hostname: &str) -> Vec<Address> {
                 service_issue.or_else(|| publisher_issue("tailscale")),
             ),
             Some("domain") => ("Domain", proxy_issue),
+            Some("paired_domain") => ("Paired domain", proxy_issue),
             // Older owners report URLs without identifying the publisher.
             _ => ("Shared", Some("Restart to verify sharing")),
         };

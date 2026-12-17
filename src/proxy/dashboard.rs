@@ -325,6 +325,7 @@ fn serve(
     let mut acting = false;
     let mut access = None;
     let mut cookie = None;
+    let mut domain_cookie = None;
     let mut user_agent = "";
     let mut fetch_dest = None;
     let mut client = "";
@@ -349,7 +350,13 @@ fn serve(
             "x-parcela-hostname" => hostname = Some(value.trim()),
             "x-parcela-action" => acting = true,
             // HTTP/2 may split cookies across several header lines.
-            "cookie" => cookie = cookie.or(crate::proxy::devices::cookie_token(value)),
+            "cookie" => {
+                cookie = cookie.or(crate::proxy::devices::cookie_token(value));
+                domain_cookie = domain_cookie.or(crate::proxy::devices::named_cookie(
+                    value,
+                    crate::proxy::devices::DOMAIN_COOKIE,
+                ));
+            }
             "user-agent" => user_agent = value.trim(),
             "sec-fetch-dest" => fetch_dest = Some(value.trim()),
             "x-parcela-client" => client = value.trim(),
@@ -456,14 +463,24 @@ fn serve(
         } else {
             denied
         }
-    } else if access == Some("device") {
-        // Caddy's forward_auth for a LAN name: only this gate, never the panel or an action.
+    } else if matches!(access, Some("device" | "domain-device")) {
+        let domain_scope = if access == Some("domain-device") {
+            Some(environment.context("missing device scope")?)
+        } else {
+            None
+        };
         let answer = crate::proxy::devices::answer(
             state,
             &crate::proxy::devices::Ask {
-                host: hostname.unwrap_or_default(),
-                cookie,
-                navigation: matches!(fetch_dest, None | Some("document")),
+                host: hostname.context("missing device hostname")?,
+                domain_scope,
+                cookie: if domain_scope.is_some() {
+                    domain_cookie
+                } else {
+                    cookie
+                },
+                navigation: fetch_dest == Some("document")
+                    || (domain_scope.is_none() && fetch_dest.is_none()),
                 user_agent,
                 address: client,
             },

@@ -271,11 +271,13 @@ mod tests {
             domains: vec![
                 Domain {
                     prefix: None,
+                    paired: false,
                     name: "tower.example.com".into(),
                     port: 1480,
                 },
                 Domain {
                     prefix: None,
+                    paired: false,
                     name: "dev.example.org".into(),
                     port: 1480,
                 },

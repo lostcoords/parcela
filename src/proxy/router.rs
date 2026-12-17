@@ -25,7 +25,7 @@ pub const VERSION: &str = env!("PARCELA_VERSION");
 /// What a proxy and the commands that load routes into it must agree on: the proxy's own behavior
 /// and the shape of its Caddy configuration. Releases share a running proxy while this matches.
 /// Bump it only when that changes.
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
 /// Paths on app hosts that Parcela answers for that environment instead of the app.
 pub const ENVIRONMENT_PATHS: &str = "/_parcela/*";
 
@@ -431,6 +431,19 @@ fn paired(dashboard: &str, host: &str) -> Value {
     })
 }
 
+/// Pair to the browser's exact host (including a wildcard tenant) and this
+/// owner's generation. Never trust gate headers supplied by the front proxy.
+fn domain_gate(dashboard: &str, session: &Session) -> Value {
+    let mut gate = paired(dashboard, "{http.request.host}");
+    let headers = &mut gate["headers"]["request"];
+    headers["set"]["X-Parcela-Access"] = json!(["domain-device"]);
+    headers["set"]["X-Parcela-Client"] = json!(["{http.request.client_ip}"]);
+    headers["set"]["X-Parcela-Environment"] =
+        json!([format!("{}:{}", session.environment_id, session.generation)]);
+    headers["delete"] = json!(["X-Parcela-Action"]);
+    gate
+}
+
 /// The root certificate and how to trust it, on every LAN name before the device gate, so a
 /// device can stop the certificate warning before it is paired. These paths are Parcela's there.
 fn certificate(dashboard: &str, hosts: &[String]) -> Value {
@@ -638,12 +651,16 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                 lan_hosts.push(host);
             }
             for domain in domains {
+                if domain.paired && router.protocol < 12 {
+                    continue;
+                }
                 let host = domain.host(&endpoint.hostname);
                 let mut matched = vec![host.clone()];
                 if wildcard.contains(&endpoint.service) {
                     matched.push(format!("*.{host}"));
                 }
                 let domain_routes = domains_by_port.entry(domain.port).or_default();
+                let first = domain_routes.len();
                 if badge {
                     domain_routes.push(json!({"match":[{"host":matched, "path":[ENVIRONMENT_PATHS], "file":leased}],
                         "handle":[{"handler":"reverse_proxy", "upstreams":[{"dial":dashboard}],
@@ -655,6 +672,18 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                     domain_routes.push(page_load(&matched));
                 }
                 domain_routes.push(json!({"match":[{"host":matched, "file":leased}], "handle":handle, "terminal": true}));
+                for route in &mut domain_routes[first..] {
+                    // Strip the private cookie even after a restart without
+                    // pairing. Protect every path, including assets and upgrades.
+                    let handlers = route["handle"].as_array_mut().expect("domain handlers");
+                    handlers[0]["headers"]["request"]["replace"] = json!({"Cookie":[{
+                        "search_regexp":format!("(^|;\\s*){}=[^;]*", super::devices::DOMAIN_COOKIE),
+                        "replace":""
+                    }]});
+                    if domain.paired {
+                        handlers.insert(0, domain_gate(&dashboard, session));
+                    }
+                }
             }
         }
     }

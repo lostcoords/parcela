@@ -205,6 +205,66 @@ for owner, peer, port, other in [(a,b,32443,32444), (b,a,32444,32443)]:
     assert dashboard(owner,port,'/api/status',session=session)[0] == 200
     assert dashboard(owner,other,'/api/status',session=session)[0] == 401
 print('PASS  private login records, single redemption and separate dashboard sessions')
+# An opt-in gate applies to all traffic, before badge handling or app routing.
+cli(b, 'config', 'set', 'sharing.pair_domains', 'true')
+stale = account(b, 'parcela', '--json', 'up', '--detach', check=False)
+assert stale.returncode and 'restart' in stale.stderr + stale.stdout
+cli(b, 'down')
+account(b, 'tee', 'server.py', data="""import http.server, os
+class App(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(("<html><head></head><body>" + self.headers.get("Cookie", "") + "</body></html>").encode())
+http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])),App).serve_forever()
+""")
+account(b, 'sed', '-i', 's/command: python3 .*directory public/command: python3 server.py/', 'parcela.yaml')
+gated = cli(b, 'up', '--detach')
+assert gated['live']['endpoints']['web']['shared_kinds']['https://bob--shop.dev.test'] == 'paired_domain'
+
+def gated_get(path='/', *, cookie='', page=False, host='bob--shop'):
+    authority = f'{host}.dev.test:32400'
+    headers = 'X-Parcela-Access: local\nX-Parcela-Environment: forged\n'
+    if cookie:
+        headers += f'Cookie: theme=blue; {cookie}; session=kept\n'
+    if page:
+        headers += 'Sec-Fetch-Dest: document\n'
+    return subprocess.check_output(['curl', '-siS', '--http1.1', '--max-time', '4',
+        '--cacert', 'front.crt', '--resolve', f'{authority}:127.0.0.1',
+        '-H', '@-', f'https://{authority}{path}'], text=True, input=headers)
+
+for path in ['/', '/_parcela/widget.js', '/_parcela/environments', '/_parcela/logs']:
+    assert ' 403 ' in gated_get(path).splitlines()[0], path
+assert not cli(b, 'devices')['devices']
+def pair():
+    waiting = gated_get(page=True)
+    assert ' 403 ' in waiting.splitlines()[0] and 'Pair this device' in waiting and 'ca.crt' not in waiting
+    header = next(h for h in waiting.splitlines() if h.lower().startswith('set-cookie:'))
+    assert '__Host-parcela_device=' in header and 'Path=/;' in header and 'Secure; HttpOnly' in header
+    pending, = [d for d in cli(b, 'devices')['devices'] if d['standing']=='pending']
+    assert pending['host'] == 'bob--shop.dev.test'
+    assert pending['expires_at_unix_ms'] - pending['requested_at_unix_ms'] == 43200000
+    cli(b, 'devices', 'approve', pending['id'])
+    return header.split(': ', 1)[1].split(';')[0], pending['id']
+
+cookie, device = pair()
+for page in (False, True):
+    body = gated_get(cookie=cookie, page=page)
+    assert ' 200 ' in body.splitlines()[0] and 'theme=blue' in body and 'session=kept' in body
+    assert 'parcela_device' not in body and cookie.split('=')[1] not in body
+assert ' 403 ' in gated_get(cookie=cookie, host='bob--api-shop').splitlines()[0]
+assert ' 403 ' in gated_get('/_parcela/logs', cookie=cookie).splitlines()[0]
+assert ' 200 ' in gated_get('/_parcela/environments', cookie=cookie).splitlines()[0]
+cli(b, 'devices', 'revoke', device)
+assert ' 403 ' in gated_get(cookie=cookie).splitlines()[0]
+cookie, device = pair()
+cli(b, 'restart', '--detach')
+assert ' 403 ' in gated_get(cookie=cookie).splitlines()[0]
+cli(b, 'config', 'unset', 'sharing.pair_domains')
+cli(b, 'restart', '--detach')
+assert 'parcela_device' not in gated_get(cookie=cookie)
+print('PASS  paired domains protect app and widget, strip credentials and expire on restart')
 cli(b,'down')
 cli(b,'proxy','stop')
 assert visit('alice--shop') == f'{a}|200'

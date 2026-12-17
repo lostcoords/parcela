@@ -13,10 +13,11 @@ use std::{
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 16] = [
+pub const KEYS: [&str; 17] = [
     "sharing.domains",
     "sharing.domain_port",
     "sharing.domain_prefix",
+    "sharing.pair_domains",
     "sharing.lan",
     "sharing.lan_ip",
     "sharing.tailscale",
@@ -84,6 +85,7 @@ pub struct Sharing {
     pub domain_port: Option<u16>,
     /// Optional account namespace. Setting this alone never turns sharing on.
     pub domain_prefix: Option<String>,
+    pub pair_domains: Option<bool>,
     /// Also serve `.local` names on the LAN.
     pub lan: Option<bool>,
     /// The LAN address when LAN sharing is on, instead of the detected one.
@@ -254,6 +256,7 @@ impl Host {
             "sharing.domains" => json!(sharing.domains),
             "sharing.domain_port" => json!(sharing.domain_port),
             "sharing.domain_prefix" => json!(sharing.domain_prefix),
+            "sharing.pair_domains" => json!(sharing.pair_domains),
             "sharing.lan" => json!(sharing.lan),
             "sharing.lan_ip" => json!(sharing.lan_ip),
             "sharing.tailscale" => json!(sharing.tailscale),
@@ -298,6 +301,7 @@ impl Host {
                 sharing.domain_port = Some(port);
             }
             "sharing.lan" => sharing.lan = Some(boolean(key, value)?),
+            "sharing.pair_domains" => sharing.pair_domains = Some(boolean(key, value)?),
             "sharing.lan_ip" => {
                 sharing.lan_ip = Some(
                     value
@@ -386,6 +390,7 @@ impl Host {
             "sharing.domains" => (sharing.domains, sharing.domain_port) = (Vec::new(), None),
             "sharing.domain_port" => sharing.domain_port = None,
             "sharing.domain_prefix" => sharing.domain_prefix = None,
+            "sharing.pair_domains" => sharing.pair_domains = None,
             "sharing.lan" => sharing.lan = None,
             "sharing.lan_ip" => sharing.lan_ip = None,
             "sharing.tailscale" => sharing.tailscale = None,
@@ -424,6 +429,7 @@ impl Host {
         request.domain_port = request.domain_port.or(sharing.domain_port);
         if !request.domains.is_empty() {
             request.domain_prefix.clone_from(&sharing.domain_prefix);
+            request.pair_domains = sharing.pair_domains == Some(true);
         }
         request.lan |= sharing.lan == Some(true);
         request.tailscale |= sharing.tailscale == Some(true);
@@ -536,6 +542,7 @@ mod tests {
             ("sharing.domains", "Tower.Example.com.,mb.example.org"),
             ("sharing.domain_port", "1481"),
             ("sharing.domain_prefix", "alice"),
+            ("sharing.pair_domains", "true"),
             ("sharing.lan", "yes"),
             ("sharing.lan_ip", "192.168.1.20"),
             ("sharing.tailscale", "false"),
@@ -564,6 +571,7 @@ mod tests {
                 ["sharing.domains", ["tower.example.com", "mb.example.org"]],
                 ["sharing.domain_port", 1481],
                 ["sharing.domain_prefix", "alice"],
+                ["sharing.pair_domains", true],
                 ["sharing.lan", true],
                 ["sharing.lan_ip", "192.168.1.20"],
                 ["sharing.tailscale", false],

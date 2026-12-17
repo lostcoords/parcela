@@ -25,6 +25,7 @@ pub struct Request {
     /// The loopback port for `--domain` instead of [`DOMAIN_PORT`].
     pub domain_port: Option<u16>,
     pub domain_prefix: Option<String>,
+    pub pair_domains: bool,
 }
 
 impl Request {
@@ -113,6 +114,8 @@ pub struct Domain {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paired: bool,
 }
 
 pub(crate) fn domain_prefix(prefix: &str) -> Result<()> {
@@ -165,6 +168,7 @@ pub enum RouteKind {
     Lan,
     Tailscale,
     Domain,
+    PairedDomain,
 }
 
 /// Processes Parcela adds to the graph start with this, so no project service may.
@@ -234,6 +238,7 @@ impl Share {
                         name,
                         port,
                         prefix: request.domain_prefix.clone(),
+                        paired: request.pair_domains,
                     };
                     domain.check_hosts(endpoints)?;
                     Ok(domain)
@@ -305,7 +310,11 @@ impl Share {
         for domain in &self.domains {
             routes.push((
                 format!("https://{}", domain.host(&endpoint.hostname)),
-                RouteKind::Domain,
+                if domain.paired {
+                    RouteKind::PairedDomain
+                } else {
+                    RouteKind::Domain
+                },
             ));
         }
         routes
@@ -651,11 +660,13 @@ mod tests {
             domains: vec![
                 Domain {
                     prefix: None,
+                    paired: false,
                     name: "dev.example.com".into(),
                     port: DOMAIN_PORT,
                 },
                 Domain {
                     prefix: None,
+                    paired: false,
                     name: "tower.example.org".into(),
                     port: DOMAIN_PORT,
                 },

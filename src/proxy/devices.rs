@@ -1,4 +1,4 @@
-//! Device pairing for LAN shares. Every request to a `.local` name passes Caddy's `forward_auth`
+//! Device pairing for LAN shares and opt-in protected domains. Every request to a `.local` name passes Caddy's `forward_auth`
 //! to the dashboard socket, which answers from this store: a device whose cookie names an approved
 //! record reaches the app as this machine would, since Caddy drops the headers that name the
 //! device; any other gets a page asking the person at this machine to approve it. Approval happens only on loopback,
@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub const COOKIE: &str = "parcela_device";
+pub const DOMAIN_COOKIE: &str = "__Host-parcela_device";
+const DOMAIN_MAX_AGE: u32 = 12 * 60 * 60;
 /// Older pending requests make room for new ones, so an unpaired device cannot grow the store.
 const MAX_PENDING: usize = 20;
 const COOKIE_MAX_AGE: u32 = 400 * 24 * 60 * 60;
@@ -29,13 +31,15 @@ pub enum Standing {
 pub struct Device {
     pub id: String,
     pub standing: Standing,
-    /// The `.local` name whose cookie holds the token.
+    /// The hostname whose cookie holds the token.
     pub host: String,
     pub user_agent: String,
     pub address: String,
     pub requested_at_unix_ms: u128,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at_unix_ms: Option<u128>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at_unix_ms: Option<u128>,
     token_sha256: String,
 }
 
@@ -48,6 +52,7 @@ impl Device {
             "host": self.host,
             "user_agent": self.user_agent,
             "address": self.address,
+            "expires_at_unix_ms": self.expires_at_unix_ms,
             "requested_at_unix_ms": self.requested_at_unix_ms,
             "decided_at_unix_ms": self.decided_at_unix_ms,
         })
@@ -74,7 +79,13 @@ fn load(state: &Path) -> Result<Store> {
     if std::fs::symlink_metadata(&path).is_err() {
         return Ok(Store::default());
     }
-    private::read_json(&path).with_context(|| format!("unreadable device list {}", path.display()))
+    let mut store: Store = private::read_json(&path)
+        .with_context(|| format!("unreadable device list {}", path.display()))?;
+    let now = crate::proxy::opens::now_unix_ms();
+    store
+        .devices
+        .retain(|d| d.expires_at_unix_ms.is_none_or(|expiry| now < expiry));
+    Ok(store)
 }
 
 fn hash(token: &str) -> String {
@@ -138,10 +149,12 @@ pub fn revoke_all(state: &Path) -> Result<usize> {
     Ok(store.devices.len())
 }
 
-/// One request at a LAN name, as Caddy describes it to the gate.
+/// A protected request, as Caddy describes it to the gate.
 #[derive(Debug, Default)]
 pub struct Ask<'a> {
     pub host: &'a str,
+    /// A domain approval only works for one environment generation.
+    pub domain_scope: Option<&'a str>,
     pub cookie: Option<&'a str>,
     /// A top-level page load, the only request that may ask for approval.
     pub navigation: bool,
@@ -162,15 +175,23 @@ pub enum Gate {
 
 /// The value of the pairing cookie in a `Cookie` header.
 pub fn cookie_token(header: &str) -> Option<&str> {
+    named_cookie(header, COOKIE)
+}
+
+pub fn named_cookie<'a>(header: &'a str, key: &str) -> Option<&'a str> {
     header.split(';').find_map(|pair| {
         let (name, value) = pair.trim().split_once('=')?;
-        (name == COOKIE && !value.is_empty()).then_some(value)
+        (name == key && !value.is_empty()).then_some(value)
     })
 }
 
 /// The gate's answer for `ask`, adding a pending record for an unknown device's page load.
 fn gate(store: &mut Store, ask: &Ask, now: u128) -> Gate {
-    let known = ask.cookie.map(hash).and_then(|hashed| {
+    let digest = |token: &str| match ask.domain_scope {
+        Some(scope) => hash(&format!("domain:{scope}:{token}")),
+        None => hash(token),
+    };
+    let known = ask.cookie.map(digest).and_then(|hashed| {
         store
             .devices
             .iter()
@@ -213,7 +234,10 @@ fn gate(store: &mut Store, ask: &Ask, now: u128) -> Gate {
                 address: ask.address.chars().take(64).collect(),
                 requested_at_unix_ms: now,
                 decided_at_unix_ms: None,
-                token_sha256: hash(&token),
+                expires_at_unix_ms: ask
+                    .domain_scope
+                    .map(|_| now + u128::from(DOMAIN_MAX_AGE) * 1000),
+                token_sha256: digest(&token),
             });
             Gate::Wait {
                 device: id,
@@ -248,6 +272,11 @@ pub fn answer(state: &Path, ask: &Ask) -> Result<Answer> {
         decision => decision,
     };
     let machine = machine();
+    let (cookie, max_age) = if ask.domain_scope.is_some() {
+        (DOMAIN_COOKIE, DOMAIN_MAX_AGE)
+    } else {
+        (COOKIE, COOKIE_MAX_AGE)
+    };
     Ok(match decision {
         Gate::Allow => Answer {
             status: 200,
@@ -265,7 +294,7 @@ pub fn answer(state: &Path, ask: &Ask) -> Result<Answer> {
                     (
                         "Set-Cookie",
                         format!(
-                            "{COOKIE}={token}; Path=/; Max-Age={COOKIE_MAX_AGE}; Secure; HttpOnly; SameSite=Lax"
+                            "{cookie}={token}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Lax"
                         ),
                     )
                 })
@@ -275,7 +304,7 @@ pub fn answer(state: &Path, ask: &Ask) -> Result<Answer> {
             mime: "text/html; charset=utf-8",
             body: page(
                 &format!("Pair with {machine}"),
-                &banner(&machine),
+                &if ask.domain_scope.is_some() { String::new() } else { banner(&machine) },
                 "Pair this device",
                 &format!(
                     "<p>Waiting for approval on {machine}. Open the Parcela dashboard there and approve device <strong>{device}</strong>. This page continues by itself.</p>",
@@ -284,15 +313,17 @@ pub fn answer(state: &Path, ask: &Ask) -> Result<Answer> {
                 Some(&nonce),
             ),
             nonce: Some(nonce),
-        }},
+        }
+        }
         Gate::Refuse => Answer {
             status: 403,
             headers: Vec::new(),
             mime: "text/plain",
-            body: format!(
-                "This device is not paired with {machine}. Open the page to pair it. Certificate: {CERTIFICATE_PATH}\n"
-            )
-            .into_bytes(),
+            body: if ask.domain_scope.is_some() {
+                b"Device approval required. Open the app in a browser to pair it.\n".to_vec()
+            } else {
+                format!("This device is not paired with {machine}. Open the page to pair it. Certificate: {CERTIFICATE_PATH}\n").into_bytes()
+            },
             nonce: None,
         },
     })
@@ -336,7 +367,7 @@ pub fn policy(nonce: Option<&str>) -> String {
     )
 }
 
-/// Always on the waiting page, since a page cannot tell whether its own certificate is trusted.
+/// Only LAN names use the local certificate authority.
 fn banner(machine: &str) -> String {
     format!(
         "<section style=\"display:grid;gap:12px;padding:16px;border-radius:16px;background:#22344a\">\
@@ -421,6 +452,7 @@ mod tests {
     fn ask<'a>(host: &'a str, cookie: Option<&'a str>, navigation: bool) -> Ask<'a> {
         Ask {
             host,
+            domain_scope: None,
             cookie,
             navigation,
             user_agent: "Phone",
@@ -539,6 +571,24 @@ mod tests {
         assert_eq!(cookie_token("a=1; parcela_device=abc; b=2"), Some("abc"));
         assert_eq!(cookie_token("parcela_device="), None);
         assert_eq!(cookie_token("xparcela_device=abc"), None);
+    }
+
+    #[test]
+    fn expired_domain_approvals_are_rejected_on_the_server() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path();
+        let mut request = ask("shop.dev.test", None, true);
+        request.domain_scope = Some("shop:1");
+        let answer = answer(state, &request).unwrap();
+        let cookie = named_cookie(&answer.headers[0].1, DOMAIN_COOKIE).unwrap();
+        let mut store = load(state).unwrap();
+        store.devices[0].standing = Standing::Approved;
+        store.devices[0].expires_at_unix_ms = Some(1);
+        private::write_json(&file(state), &store).unwrap();
+        request.navigation = false;
+        request.cookie = Some(cookie);
+        assert_eq!(super::answer(state, &request).unwrap().status, 403);
+        assert!(list(state).unwrap().is_empty());
     }
 
     #[test]
