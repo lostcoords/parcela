@@ -7,7 +7,7 @@ use super::{
 use anyhow::{Context, Result};
 use parcela::{
     environment::{data, lifecycle},
-    project::config::Manifest,
+    project::{config::Manifest, review::GitReview},
     state::registry::{Registry, SessionStatus, Workspace},
 };
 use serde_json::json;
@@ -304,6 +304,7 @@ fn preview_removal(
         planned.push(json!({
             "workspace": workspace,
             "source_exists": source_exists,
+            "git": GitReview::inspect(&workspace.source, source_exists, manifest.is_some()),
             "release_hostnames": registry.hosts(&workspace.id)?.into_values().collect::<Vec<_>>(),
             "kept": kept,
             "delete_if_present": data.then_some(&runtime),
@@ -337,6 +338,19 @@ fn preview_removal(
                 },
                 cell(&row["kept"]["source"]),
             ));
+            let git = &row["git"];
+            if git["state"] == "checked" {
+                let comparison = match git["ahead"].as_u64() {
+                    Some(n) => format!("{n} ahead of local upstream ref"),
+                    None => format!("unpushed unknown ({})", cell(&git["reason"])),
+                };
+                text.push_str(&format!(
+                    "  Git: {} changed, {} untracked, {comparison}\n",
+                    git["changed"], git["untracked"],
+                ));
+            } else if git["state"] == "unknown" {
+                text.push_str(&format!("  Git: unknown ({})\n", cell(&git["reason"])));
+            }
             if row["manifest"].is_null() {
                 text.push_str(
                     "  No matching readable manifest. Would skip teardown and Compose cleanup.\n",

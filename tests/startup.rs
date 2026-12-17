@@ -339,6 +339,14 @@ fn git_context_never_runs_worktree_filters_or_refreshes_the_index() {
         assert!(!main.join("ran-monitor").exists());
         assert_eq!(fs::read(main.join(".git/index")).unwrap(), index);
     }
+    let output = cli(&main, &state, &["rm", "--dry-run"]);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let review = &result["planned"][0]["git"];
+    assert_eq!(review["state"], "unknown");
+    assert_eq!(review["reason"], "Git filters configured");
+    assert!(!main.join("ran-filter").exists());
+    assert!(!main.join("ran-monitor").exists());
+    assert_eq!(fs::read(main.join(".git/index")).unwrap(), index);
 }
 
 #[test]

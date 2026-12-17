@@ -75,6 +75,8 @@ parcela -w billing down
 parcela -w billing rm --dry-run
 ```
 
+Check the Git counts for changed and untracked paths. Commits ahead of the local upstream ref may still need pushing. Parcela never fetches, so that ref can be stale. If the [review](/docs/cli#rm) says unknown, inspect the checkout yourself before removing it.
+
 Review the retained paths, teardown hook and Compose cleanup. If the plan looks right, run `parcela -w billing rm`. That releases the environment's name. The Git worktree and branch remain. Inspect your Git changes before removing the checkout. For the default path in the example, use `git worktree remove ../shop-billing` from the repository root. With jj, use `jj workspace forget billing` before removing its directory yourself.
 
 If you already removed or moved the checkout, the old registration can appear as missing. Inspect `parcela rm --prune --dry-run` before using `parcela rm --prune`. Pruning applies to **all** missing stopped checkouts in this account. Moving a directory does not automatically transfer its runtime data to the new path.

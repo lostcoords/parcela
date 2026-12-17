@@ -3,6 +3,7 @@ pub mod checkout;
 pub mod compose;
 pub mod config;
 pub mod discovery;
+pub mod review;
 pub mod snapshots;
 pub mod startup;
 

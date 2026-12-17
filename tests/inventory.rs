@@ -330,6 +330,83 @@ fn dashboard_hostname_cannot_be_adopted_by_an_application() {
 }
 
 #[test]
+fn rm_dry_run_checks_git_locally_without_refreshing_the_index() {
+    let f = Fixture::new();
+    let (root, _) = f.checkout("shop", "shop", Role::Primary, "primary");
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    let preview = || {
+        let mut cmd = command(&root, &f.state, &["rm", "--dry-run"]);
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        cmd
+    };
+    let review = || json_of(&preview().output().unwrap())["planned"][0]["git"].clone();
+    git(&["init", "-b", "main"]);
+    git(&["add", "parcela.yaml"]);
+    assert_eq!(review()["reason"], "no commits");
+    git(&["commit", "-m", "initial"]);
+    let clean = review();
+    assert_eq!(clean["changed"], 0);
+    assert_eq!(clean["untracked"], 0);
+    assert_eq!(clean["reason"], "no upstream");
+    assert!(clean["ahead"].is_null());
+
+    git(&["remote", "add", "origin", "unavailable"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["branch", "--set-upstream-to=origin/main"]);
+    assert_eq!(review()["ahead"], 0);
+    git(&["commit", "--allow-empty", "-m", "local"]);
+    git(&["config", "core.fsmonitor", "touch ran-monitor; true"]);
+    git(&["config", "status.verbose", "true"]);
+    git(&["config", "diff.demo.textconv", "touch ran-textconv; cat"]);
+    fs::write(root.join(".git/info/attributes"), "* diff=demo\n").unwrap();
+    fs::write(root.join("tracked"), "added").unwrap();
+    git(&["-c", "core.fsmonitor=false", "add", "tracked"]);
+    fs::write(root.join("tracked"), "edited again").unwrap();
+    fs::write(root.join("other\n? path"), "content").unwrap();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    assert_eq!(
+        review(),
+        json!({"state":"checked", "changed":1, "untracked":1, "ahead":1})
+    );
+    let text = common::on_terminal(preview()).1;
+    assert!(
+        text.contains("1 changed, 1 untracked, 1 ahead of local upstream ref"),
+        "{text}"
+    );
+    assert!(!root.join("ran-monitor").exists());
+    assert!(!root.join("ran-textconv").exists());
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    let gone = review();
+    assert!(gone["ahead"].is_null());
+    assert_eq!(gone["reason"], "upstream unavailable");
+    git(&["-c", "core.fsmonitor=false", "switch", "--detach"]);
+    assert_eq!(review()["reason"], "detached HEAD");
+    let failed = preview().env("PATH", &f.root).output().unwrap();
+    assert_eq!(json_of(&failed)["planned"][0]["git"]["state"], "unknown");
+}
+
+#[test]
 fn rm_dry_run_reports_releases_cleanup_and_kept_paths_without_executing_them() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
@@ -413,6 +490,8 @@ fn rm_dry_run_prunes_only_missing_stopped_entries_and_reports_running_refusals()
     assert_eq!(result["planned"].as_array().unwrap().len(), 1);
     let row = &result["planned"][0];
     assert_eq!(row["source_exists"], false);
+    assert_eq!(row["git"]["state"], "unknown");
+    assert_eq!(row["git"]["reason"], "missing checkout");
     assert_eq!(row["manifest"], "last_successful");
     assert_eq!(row["teardown"], true);
     assert_eq!(row["workspace"]["id"], id);

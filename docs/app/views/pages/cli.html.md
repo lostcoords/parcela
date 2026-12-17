@@ -308,6 +308,10 @@ parcela rm --orphans [--data]
 
 Use `parcela rm --dry-run` to inspect the names, retained source, runtime directory and any teardown or Compose cleanup before making changes. Combine with `--data` to preview which directory would be deleted or with `--prune` to inspect missing checkouts. JSON separates `planned` and `skipped`. A running selection gives exit code 1. The preview runs no project commands and cannot predict hook effects or later lock conflicts. It excludes `--orphans`.
 
+For Git worktrees, `planned[].git` reports `state: "checked"`, the number of changed tracked paths (`changed`), untracked paths (`untracked`) and commits ahead of the local upstream ref (`ahead`). Staged and unstaged edits to the same path count once. Renames count as two paths. The review covers the whole worktree and excludes ignored files and submodules. It never fetches.
+
+When Git cannot compare the branch, `ahead` is null and `reason` explains why. A missing checkout, configured Git clean or process filters, or a failed or oversized scan gives `state: "unknown"`. Each Git command gets two seconds and 512,000 bytes of output. A matching jj or non-Git checkout has `git: null`.
+
 Forgets a stopped environment and releases names and ports. Refuses a running environment. A configured `hooks.teardown` runs first. If a different project replaced the checkout, Parcela skips its teardown and Compose commands. Then, for a `compose` service, Parcela removes the environment's containers and network and lists the volumes it keeps. If either fails, registration remains. Parcela itself retains source and, without `--data`, the runtime directory.
 
 `--prune` applies to stopped environments whose checkout directory no longer exists. It conflicts with `--workspace`.

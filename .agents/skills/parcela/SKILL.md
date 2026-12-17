@@ -109,7 +109,7 @@ parcela --workspace "$ENVIRONMENT_ID" logs api --tail 100
 
 If `status` says `interrupted` or `unknown`, and starting is authorized, run `up --detach`: it takes back services that are still running instead of starting a second copy, and says so on stderr. If it says the run was being stopped, run `parcela down` first. When Parcela refuses, report its message. Never kill processes by PID, use broad `pkill`, delete sockets or locks, or edit the state directory.
 
-Before removing a registration, inspect `parcela --json --workspace "$ENVIRONMENT_ID" rm --dry-run` with the intended flags. Check planned hooks, Compose cleanup and runtime data. The preview cannot authorize removal, detect unpushed commits or guarantee that cleanup will succeed.
+Before removing a registration, inspect `parcela --json --workspace "$ENVIRONMENT_ID" rm --dry-run` with the intended flags. Check planned hooks, Compose cleanup and runtime data. For Git worktrees, report `planned[].git.changed`, `untracked` and `ahead` when available. The comparison uses the local upstream ref and never fetches. Treat unknown or null values as unverified. The preview cannot authorize removal or guarantee that cleanup will succeed.
 
 ## Restart, stop and tasks
 
