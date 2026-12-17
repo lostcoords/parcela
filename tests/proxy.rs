@@ -18,11 +18,17 @@ fn caddy() -> Option<PathBuf> {
 }
 
 fn free_port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    // A fixture that restarts Caddy briefly releases its port. Never assign
+    // that port to another fixture or an ephemeral client in the meantime.
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(17000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(port < 18000, "test listener range exhausted");
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn cli(state: &Path, args: &[&str]) -> Output {

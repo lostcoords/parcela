@@ -264,11 +264,7 @@ pub fn preflight(
         })
     };
     registry.check_hosts(manifest, workspace)?;
-    let reusable = if replacing {
-        replacing_ports(registry, workspace)?
-    } else {
-        BTreeSet::new()
-    };
+    let reusable = preflight_ports(registry, workspace, replacing)?;
     let (endpoints, ports, _probes) = crate::state::ports::allocate(
         registry,
         manifest,
@@ -316,39 +312,46 @@ pub fn preflight(
     Ok(())
 }
 
-/// Only restart preflight may count slots that shutdown will free. A lease alone
-/// cannot prove that its current listener will go away with this generation.
-fn replacing_ports(registry: &Registry, workspace: &Workspace) -> Result<BTreeSet<u16>> {
-    let mut reusable = BTreeSet::new();
+/// A crashed owner leaves leases behind until the next owner takes the lock and
+/// finishes shutdown. Preflight can count its unbound ports. Only a restart can
+/// also count a bound port, after verifying who holds the listener.
+fn preflight_ports(
+    registry: &Registry,
+    workspace: &Workspace,
+    replacing: bool,
+) -> Result<BTreeSet<u16>> {
     let Some(session) = registry
         .session(&workspace.id)?
-        .filter(|s| s.status == SessionStatus::Ready)
+        .filter(|s| s.status != SessionStatus::Stopped)
     else {
-        return Ok(reusable);
+        return Ok(BTreeSet::new());
     };
-    let ports = session.leased_ports();
-    if ports.is_empty() {
-        return Ok(reusable);
-    }
     let path = registry.runtime_path(workspace);
-    let record = Record::read(&path, &session)?;
-    if record.owner_holds(&path) {
-        let mut busy = Vec::new();
-        for port in ports {
-            if crate::state::ports::claim(port).is_some() {
-                reusable.insert(port);
-            } else {
-                busy.push(port);
-            }
-        }
-        let roots = record.roots();
-        let listeners = crate::process::Listeners::inspect(busy.iter().copied())?;
-        for port in busy {
-            if listeners
-                .owned(port, &roots)
-                .is_ok_and(|pids| !pids.is_empty())
-            {
-                reusable.insert(port);
+    let owner_lock = path.join("owner.lock");
+    if !replacing && owner_lock.exists() {
+        ensure!(
+            Lock::try_acquire(&owner_lock)?.is_some(),
+            "this environment is already running or was interrupted; see `parcela status`"
+        );
+    }
+    let mut reusable = BTreeSet::new();
+    if replacing && session.status == SessionStatus::Ready {
+        let record = Record::read(&path, &session)?;
+        if record.owner_holds(&path) {
+            let roots = record.roots();
+            let busy: Vec<_> = session
+                .leased_ports()
+                .into_iter()
+                .filter(|port| crate::state::ports::claim(*port).is_none())
+                .collect();
+            let listeners = crate::process::Listeners::inspect(busy.iter().copied())?;
+            for port in busy {
+                if listeners
+                    .owned(port, &roots)
+                    .is_ok_and(|pids| !pids.is_empty())
+                {
+                    reusable.insert(port);
+                }
             }
         }
     }

@@ -823,6 +823,18 @@ def rebooted_device_down(f):
 def crashed_tree_up(f):
     app = f.app('crashup')
     before = crash_whole_tree(f, app)
+    status = f.json(app['path'], 'status', '--current')
+    assert status['state'] == 'interrupted' and 'parcela down' in status['diagnostic'], status
+    # A stale lease cannot vouch for the process now listening on its port.
+    with socket.socket() as foreign:
+        foreign.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        foreign.bind(('127.0.0.1', app['port']))
+        foreign.listen()
+        blocked = f.cli(app['path'], 'up', '--detach', '--backend-port', str(app['port']))
+        assert blocked.returncode == 1 and 'already in use' in blocked.stderr, blocked.stderr
+        assert f.session(app)['token'] == before['token']
+        with socket.create_connection(('127.0.0.1', app['port']), timeout=2):
+            pass
     retry = f.cli(app['path'], 'up', '--detach', '--backend-port', str(app['port']), '--readiness-timeout', '10')
     assert retry.returncode == 0, retry.stderr
     after = f.session(app)

@@ -30,11 +30,16 @@ pub(crate) fn allocate(
     // The host's `ports.backend`, read where the run starts.
     let range = crate::state::host::Host::current()?.backend_ports();
     let sessions = registry.sessions()?;
+    // A crashed checkout retains its own leases until the owner lock is acquired
+    // and shutdown completes. Those slots still have to pass the normal bind probe.
     let mut unavailable: BTreeSet<_> = sessions
         .iter()
-        .filter(|session| session.status != SessionStatus::Stopped)
+        .filter(|session| {
+            session.status != SessionStatus::Stopped && session.environment_id != workspace.id
+        })
         .flat_map(Session::leased_ports)
         .collect();
+    reusable.retain(|p| !unavailable.contains(p));
     let mut probes = Vec::new();
     if let Some(requested) = port {
         ensure!(
@@ -60,6 +65,7 @@ pub(crate) fn allocate(
         unavailable.insert(router.front_door.https);
     }
     reusable.retain(|p| range.contains(p) && router.is_none_or(|r| !r.listens_on(*p)));
+    unavailable.extend(&reusable);
     let mut automatic = |preferred: Option<u16>| -> Result<u16> {
         // These ports are already in unavailable, so a slot can only be counted once.
         if let Some(port) = reusable.pop_first() {
