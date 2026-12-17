@@ -835,8 +835,11 @@ mod tests {
         app.write_all(b"first").unwrap();
         upstream.checked = Instant::now() - CLIENT_CHECK;
         let mut buffer = [0; 5];
-        assert_eq!(upstream.read(&mut buffer).unwrap(), 5);
+        upstream.read_exact(&mut buffer).unwrap();
         assert_eq!(&buffer, b"first");
+        // A parallel test may temporarily inherit the socket across fork.
+        // Shut down explicitly so EOF is visible before the next app byte.
+        client.shutdown(std::net::Shutdown::Both).unwrap();
         drop(client);
         app.write_all(b"second").unwrap();
         upstream.checked = Instant::now() - CLIENT_CHECK;
