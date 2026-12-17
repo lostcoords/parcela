@@ -13,7 +13,7 @@ use std::{
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 22] = [
+pub const KEYS: [&str; 24] = [
     "sharing.domains",
     "sharing.previews",
     "sharing.domain_port",
@@ -34,8 +34,10 @@ pub const KEYS: [&str; 22] = [
     "env.command",
     "github.repository",
     "github.reviewers",
+    "github.preview_authors",
     "github.cli",
     "github.token_file",
+    "github.review_image",
 ];
 
 /// Where backend ports come from unless `ports.backend` says otherwise. Below every OS
@@ -71,6 +73,8 @@ pub struct Host {
 pub struct Github {
     pub repository: Option<String>,
     pub reviewers: Vec<NonZeroU64>,
+    pub preview_authors: Vec<NonZeroU64>,
+    pub review_image: Option<PathBuf>,
     pub cli: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
 }
@@ -86,6 +90,12 @@ impl Github {
         ensure!(
             self.repository.is_none() || self.pin().is_some(),
             "github.repository requires 'owner/repo#123' with the numeric repository ID"
+        );
+        ensure!(
+            self.review_image
+                .as_ref()
+                .is_none_or(|path| path.is_absolute() && path.file_name().is_some()),
+            "github.review_image requires an absolute path to a private directory"
         );
         ensure!(
             self.cli.as_ref().is_none_or(|path| path.is_absolute()),
@@ -319,8 +329,10 @@ impl Host {
             "env.command" => json!(self.env.command),
             "github.repository" => json!(self.github.repository),
             "github.reviewers" => json!(self.github.reviewers),
+            "github.preview_authors" => json!(self.github.preview_authors),
             "github.cli" => json!(self.github.cli),
             "github.token_file" => json!(self.github.token_file),
+            "github.review_image" => json!(self.github.review_image),
             _ => bail!(unknown(key)),
         })
     }
@@ -398,15 +410,26 @@ impl Host {
                 self.github.repository = Some(value.to_owned());
                 self.github.validate()?;
             }
-            "github.reviewers" => {
-                self.github.reviewers = value
+            "github.reviewers" | "github.preview_authors" => {
+                let ids = value
                     .split(',')
                     .map(|id| id.trim().parse())
                     .collect::<Result<_, _>>()
-                    .context("github.reviewers requires comma-separated numeric GitHub user IDs")?;
+                    .with_context(|| {
+                        format!("{key} requires comma-separated numeric GitHub user IDs")
+                    })?;
+                if key == "github.reviewers" {
+                    self.github.reviewers = ids;
+                } else {
+                    self.github.preview_authors = ids;
+                }
             }
             "github.token_file" => {
                 self.github.token_file = Some(value.into());
+                self.github.validate()?;
+            }
+            "github.review_image" => {
+                self.github.review_image = Some(value.into());
                 self.github.validate()?;
             }
             "github.cli" => {
@@ -478,8 +501,10 @@ impl Host {
             "env.command" => self.env.command = None,
             "github.repository" => self.github.repository = None,
             "github.reviewers" => self.github.reviewers.clear(),
+            "github.preview_authors" => self.github.preview_authors.clear(),
             "github.cli" => self.github.cli = None,
             "github.token_file" => self.github.token_file = None,
+            "github.review_image" => self.github.review_image = None,
             _ => bail!(unknown(key)),
         }
         Ok(())
@@ -649,8 +674,10 @@ mod tests {
             ("env.command", "mise env --json"),
             ("github.repository", "org/demo#123"),
             ("github.reviewers", "12, 34"),
+            ("github.preview_authors", "12, 34"),
             ("github.cli", "/opt/bin/gh"),
             ("github.token_file", "/home/alice/private/inbox"),
+            ("github.review_image", "/home/alice/private/guest"),
         ] {
             host.set(key, value).unwrap();
         }
@@ -686,8 +713,10 @@ mod tests {
                 ["env.command", "mise env --json"],
                 ["github.repository", "org/demo#123"],
                 ["github.reviewers", [12, 34]],
+                ["github.preview_authors", [12, 34]],
                 ["github.cli", "/opt/bin/gh"],
                 ["github.token_file", "/home/alice/private/inbox"],
+                ["github.review_image", "/home/alice/private/guest"],
             ])
         );
         assert_eq!(parsed.backend_ports(), 30000..=30999);
@@ -699,6 +728,8 @@ mod tests {
     fn rejects_bad_keys_and_values() {
         let mut host = Host::default();
         assert!(host.set("sharing.funnel", "true").is_err());
+        assert!(host.set("github.review_image", "relative").is_err());
+        assert!(host.set("github.preview_authors", "1,0").is_err());
         assert!(
             host.set("sharing.domains", "a.example.com,localhost")
                 .is_err()

@@ -1,0 +1,138 @@
+//! A GitHub approval is necessary, but never starts a guest on its own.
+use super::{Github, Host, INVALID, Result, Value, fetch, github, guest, json, source};
+
+const CHANGED: &str = "Review changed or ineligible. Refresh and inspect the current commit.";
+const APPROVAL: &str = "Your latest GitHub review must approve this exact commit.";
+
+#[derive(PartialEq, Eq)]
+struct Approval {
+    pull_id: u64,
+    review_id: u64,
+    author: u64,
+    reviewer: u64,
+    number: u64,
+    head: String,
+    base: String,
+    base_sha: String,
+}
+
+fn id(value: &Value) -> Result<u64> {
+    value.as_u64().filter(|n| *n > 0).ok_or(INVALID)
+}
+
+fn authorize(config: &Github, number: u64, head: &str) -> Result<Approval> {
+    let (repo, repo_id) = config.pin().ok_or(INVALID)?;
+    let listing = fetch(config)?;
+    let reviewer = id(&listing["reviewer"])?;
+    let row = listing["pulls"]
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .find(|row| row["number"] == number)
+        .ok_or(CHANGED)?;
+    let base = listing["default_branch"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(INVALID)?;
+    if row["draft"] != false
+        || row["source"] != "same"
+        || row["head_sha"] != head
+        || row["base"] != base
+    {
+        return Err(CHANGED);
+    }
+    let rest = |endpoint: &str| -> Result<Value> {
+        serde_json::from_slice(&github(config, &[endpoint], 2 * 1024 * 1024)?).map_err(|_| INVALID)
+    };
+    let endpoint = format!("repos/{repo}/pulls/{number}");
+    let pull = rest(&endpoint)?;
+    let author = id(&pull["user"]["id"])?;
+    if pull["number"] != number
+        || pull["state"] != "open"
+        || pull["draft"] != false
+        || pull["base"]["repo"]["id"] != repo_id
+        || pull["base"]["ref"] != base
+        || pull["base"]["sha"] != row["base_sha"]
+        || pull["head"]["repo"]["id"] != repo_id
+        || pull["head"]["sha"] != head
+        || author == reviewer
+        || !config.preview_authors.iter().any(|v| v.get() == author)
+    {
+        return Err(CHANGED);
+    }
+
+    // GitHub returns reviews chronologically. Refuse even a possibly
+    // truncated page: a later review can supersede an approval.
+    let reviews = rest(&format!("{endpoint}/reviews?per_page=100"))?;
+    let reviews = reviews
+        .as_array()
+        .filter(|r| r.len() < 100)
+        .ok_or(APPROVAL)?;
+    let review = reviews
+        .iter()
+        .rev()
+        .find(|r| r["user"]["id"] == reviewer)
+        .ok_or(APPROVAL)?;
+    if review["state"] != "APPROVED" || review["commit_id"] != head {
+        return Err(APPROVAL);
+    }
+    Ok(Approval {
+        pull_id: id(&pull["id"])?,
+        review_id: id(&review["id"])?,
+        author,
+        reviewer,
+        number,
+        head: head.to_owned(),
+        base: base.to_owned(),
+        base_sha: row["base_sha"].as_str().ok_or(INVALID)?.to_owned(),
+    })
+}
+
+pub(super) struct Plan {
+    approved: Approval,
+    source: source::Bundle,
+    image: guest::Image,
+}
+
+impl Plan {
+    pub(super) fn prepare(config: &Github, number: u64, head: &str) -> Result<Self> {
+        let approved = authorize(config, number, head)?;
+        let source = source::fetch(config, head)?;
+        let image = guest::inspect(config)?;
+        let plan = Self {
+            approved,
+            source,
+            image,
+        };
+        plan.recheck(config)?;
+        Ok(plan)
+    }
+
+    pub(super) fn summary(&self) -> Value {
+        let a = &self.approved;
+        json!({"number":a.number,"head_sha":a.head,"base_sha":a.base_sha,"base":a.base,
+            "author":a.author,"reviewer":a.reviewer,"review_id":a.review_id,
+            "files":self.source.files,"tree":self.source.tree,"source_sha256":self.source.sha256,
+            "kernel_sha256":self.image.kernel,"image_sha256":self.image.initrd})
+    }
+
+    fn recheck(&self, config: &Github) -> Result<()> {
+        if authorize(config, self.approved.number, &self.approved.head)? != self.approved {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+
+    pub(super) fn capture(self, config: &Github) -> Result<Vec<u8>> {
+        let check = || {
+            self.recheck(config)?;
+            if &Host::current().map_err(|_| CHANGED)?.github != config {
+                return Err(CHANGED);
+            }
+            Ok(())
+        };
+        let frame = guest::capture(config, &self.image, &self.source.bytes, check)?;
+        check()?;
+        Ok(frame)
+    }
+}

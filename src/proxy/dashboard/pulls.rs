@@ -1,5 +1,10 @@
 //! Explicit, read-only GitHub inbox. A single query binds the authenticated
 //! viewer, repository, permissions and pull requests to the same response.
+mod admission;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod admission_tests;
+mod guest;
+mod source;
 use crate::{
     process,
     state::host::{Github, Host},
@@ -12,14 +17,14 @@ use std::{
     path::Path,
     process::Command,
     thread::JoinHandle,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
 
 const QUERY: &str = r#"query($owner: String!, $repo: String!) {
     viewer { databaseId }
     repository(owner: $owner, name: $repo) {
-        databaseId nameWithOwner viewerPermission
+        databaseId nameWithOwner viewerPermission defaultBranchRef { name }
         pullRequests(first: 20, states: [OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) {
             nodes {
                 number title author { login } isDraft baseRefName baseRefOid headRefOid
@@ -116,7 +121,9 @@ fn inspect(config: &Github, response: &[u8]) -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({"repository":slug,"pulls":rows}))
+    Ok(
+        json!({"repository":slug,"pulls":rows,"reviewer":data["viewer"]["databaseId"],"default_branch":repo["defaultBranchRef"]["name"]}),
+    )
 }
 
 const TOKEN_ERROR: &str = "Check github.token_file. Use a private fine-grained token file (600) in a private directory (700).";
@@ -146,6 +153,23 @@ fn token(path: &Path) -> Result<String> {
 fn fetch(config: &Github) -> Result<Value> {
     let (slug, _) = config.pin().ok_or(INVALID)?;
     let (owner, repo) = slug.split_once('/').ok_or(INVALID)?;
+    let bytes = github(
+        config,
+        &[
+            "graphql",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("repo={repo}"),
+            "-f",
+            &format!("query={QUERY}"),
+        ],
+        256 * 1024,
+    )?;
+    inspect(config, &bytes)
+}
+
+fn github(config: &Github, args: &[&str], limit: usize) -> Result<Vec<u8>> {
     let program = config
         .cli
         .as_deref()
@@ -156,7 +180,7 @@ fn fetch(config: &Github) -> Result<Value> {
                 .find(|path| path.is_file())
         })
         .ok_or("Install GitHub CLI or set github.cli to its absolute path.")?;
-    // Only an explicit refresh opens the credential. No inherited gh login,
+    // Only explicit inbox actions open the credential. No inherited gh login,
     // keyring, checkout settings, pager, proxy or VCS configuration.
     let credential = token(config.token_file.as_deref().ok_or(TOKEN_ERROR)?)?;
     let home = tempfile::Builder::new()
@@ -174,29 +198,35 @@ fn fetch(config: &Github) -> Result<Value> {
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
-    command
-        .args(["api", "--hostname", "github.com", "graphql"])
-        .args([
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("repo={repo}"),
-            "-f",
-            &format!("query={QUERY}"),
-        ]);
+    command.args(["api", "--hostname", "github.com"]).args(args);
     let output =
-        process::capture(&mut command, Duration::from_secs(12), 256 * 1024).map_err(|_| FAILED)?;
+        process::capture(&mut command, Duration::from_secs(12), limit).map_err(|_| FAILED)?;
     if !output.status.success() {
         return Err(FAILED);
     }
-    inspect(config, &output.stdout)
+    Ok(output.stdout)
+}
+
+enum Outcome {
+    Listing(Value),
+    Preview(Box<admission::Plan>),
+    Frame(Vec<u8>),
 }
 
 struct Pending {
     id: Uuid,
     session: String,
+    revision: Uuid,
     started: Instant,
-    worker: JoinHandle<Result<Value>>,
+    worker: JoinHandle<Result<Outcome>>,
+}
+
+struct Ticket {
+    id: Uuid,
+    session: String,
+    issued: Instant,
+    wall: SystemTime,
+    plan: Box<admission::Plan>,
 }
 
 #[derive(Default)]
@@ -204,16 +234,44 @@ pub(super) struct Inbox {
     policy: Github,
     revision: Uuid,
     pending: Option<Pending>,
+    ticket: Option<Ticket>,
 }
 
 fn reply(code: u16, value: Value) -> Reply {
     (code, "application/json", value.to_string().into_bytes())
 }
 
+fn expired() -> Reply {
+    reply(404, json!({"error":"Request expired. Inspect again."}))
+}
+
 impl Inbox {
+    // Never detach a running guest to make room for a new request, even
+    // when configuration changes or the dashboard tab goes away.
+    pub(super) fn expire(&mut self) {
+        let ttl = Duration::from_secs(60);
+        if self.ticket.as_ref().is_some_and(|t| {
+            t.issued.elapsed() >= ttl || !t.wall.elapsed().is_ok_and(|elapsed| elapsed < ttl)
+        }) {
+            self.ticket = None;
+        }
+        if self.pending.as_ref().is_some_and(|j| {
+            j.worker.is_finished()
+                && (j.revision != self.revision || j.started.elapsed() >= Duration::from_secs(240))
+        }) {
+            self.pending = None;
+        }
+    }
+
+    fn reset(&mut self, policy: Github) {
+        self.policy = policy;
+        self.revision = Uuid::new_v4();
+        self.ticket = None;
+    }
+
     pub(super) fn respond(&mut self, method: &str, route: &str, session: &str) -> Reply {
         let Ok(host) = Host::current() else {
-            *self = Self::default();
+            self.reset(Github::default());
             return reply(500, json!({"error":"Check your Parcela configuration."}));
         };
         self.handle(method, route, session, host.github)
@@ -221,25 +279,21 @@ impl Inbox {
 
     fn handle(&mut self, method: &str, route: &str, session: &str, policy: Github) -> Reply {
         if self.policy != policy {
-            self.policy = policy;
-            self.revision = Uuid::new_v4();
-            self.pending = None;
+            self.reset(policy);
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.started.elapsed() > Duration::from_secs(30))
-        {
-            self.pending = None;
-        }
+        self.expire();
         let policy = &self.policy;
         let pin = policy
             .pin()
             .filter(|_| !policy.reviewers.is_empty() && policy.token_file.is_some());
+        let previews = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && pin.is_some()
+            && !policy.preview_authors.is_empty()
+            && policy.review_image.is_some();
         if method == "GET" && route.is_empty() {
             return reply(
                 200,
-                json!({"repository":pin.map(|(slug,_)|slug),"revision":self.revision}),
+                json!({"repository":pin.map(|(slug,_)|slug),"revision":self.revision,"previews":previews}),
             );
         }
         if pin.is_none() {
@@ -248,48 +302,110 @@ impl Inbox {
                 json!({"error":"Configure github.repository, github.reviewers and github.token_file first."}),
             );
         }
-        if method == "POST" && route.is_empty() {
-            if self
-                .pending
-                .as_ref()
-                .is_some_and(|p| !p.worker.is_finished())
-            {
-                return reply(
-                    409,
-                    json!({"error":"GitHub refresh in progress. Try again shortly."}),
-                );
-            }
-            let config = policy.clone();
-            let Ok(worker) = std::thread::Builder::new()
-                .name("parcela-inbox".into())
-                .spawn(move || fetch(&config))
-            else {
-                return reply(500, json!({"error":FAILED}));
-            };
-            let id = Uuid::new_v4();
-            self.pending = Some(Pending {
-                id,
-                session: session.to_owned(),
-                started: Instant::now(),
-                worker,
-            });
-            return reply(202, json!({"job":id}));
+        if method == "GET" {
+            return self.poll(route, session);
         }
-        if method == "GET"
-            && let Some(job) = self.pending.as_ref()
-            && job.session == session
-            && route.strip_prefix("?job=") == Some(job.id.to_string().as_str())
+        if method != "POST" {
+            return expired();
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| !p.worker.is_finished())
         {
-            if !job.worker.is_finished() {
-                return reply(202, json!({"job":job.id}));
-            }
-            let job = self.pending.take().unwrap();
-            return match job.worker.join().unwrap_or(Err(FAILED)) {
-                Ok(data) => reply(200, data),
-                Err(message) => reply(409, json!({"error":message})),
-            };
+            return reply(
+                409,
+                json!({"error":"A review request is in progress. Try again shortly."}),
+            );
         }
-        reply(404, json!({"error":"Refresh expired. Try again."}))
+        let config = policy.clone();
+        if route.is_empty() {
+            return self.start(session, move || fetch(&config).map(Outcome::Listing));
+        }
+        if !previews {
+            return expired();
+        }
+        if let Some((number, head)) = route
+            .strip_prefix("?inspect=")
+            .and_then(|s| s.split_once("&head="))
+        {
+            let Some(number) = number.parse::<u64>().ok().filter(|n| *n > 0) else {
+                return expired();
+            };
+            if head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return expired();
+            }
+            let head = head.to_owned();
+            return self.start(session, move || {
+                admission::Plan::prepare(&config, number, &head)
+                    .map(|plan| Outcome::Preview(Box::new(plan)))
+            });
+        }
+        if let Some(ticket) = self.ticket.as_ref().filter(|t| t.session == session) {
+            if route == format!("?cancel={}", ticket.id) {
+                self.ticket = None;
+                return reply(200, json!({}));
+            }
+            if route == format!("?capture={}", ticket.id) {
+                let plan = self.ticket.take().unwrap().plan;
+                return self.start(session, move || plan.capture(&config).map(Outcome::Frame));
+            }
+        }
+        expired()
+    }
+
+    fn start(
+        &mut self,
+        session: &str,
+        work: impl FnOnce() -> Result<Outcome> + Send + 'static,
+    ) -> Reply {
+        self.ticket = None;
+        let Ok(worker) = std::thread::Builder::new()
+            .name("parcela-inbox".into())
+            .spawn(work)
+        else {
+            return reply(500, json!({"error":FAILED}));
+        };
+        let id = Uuid::new_v4();
+        self.pending = Some(Pending {
+            id,
+            session: session.to_owned(),
+            revision: self.revision,
+            started: Instant::now(),
+            worker,
+        });
+        reply(202, json!({"job":id}))
+    }
+
+    fn poll(&mut self, route: &str, session: &str) -> Reply {
+        let Some(job) = self.pending.as_ref().filter(|j| {
+            j.session == session && j.revision == self.revision && route == format!("?job={}", j.id)
+        }) else {
+            return expired();
+        };
+        if !job.worker.is_finished() {
+            return reply(202, json!({"job":job.id}));
+        }
+        let job = self.pending.take().unwrap();
+        match job.worker.join().unwrap_or(Err(FAILED)) {
+            Ok(Outcome::Listing(data)) => reply(200, data),
+            Ok(Outcome::Frame(bytes)) => (200, "application/octet-stream", bytes),
+            Ok(Outcome::Preview(plan)) => {
+                let id = Uuid::new_v4();
+                let mut data = plan.summary();
+                data["ticket"] = json!(id);
+                data["repository"] = json!(self.policy.pin().map(|(slug, _)| slug));
+                self.ticket = Some(Ticket {
+                    id,
+                    session: job.session,
+                    issued: Instant::now(),
+                    wall: SystemTime::now(),
+                    plan,
+                });
+                reply(200, data)
+            }
+            Err(message) => reply(409, json!({"error":message})),
+        }
     }
 }
 

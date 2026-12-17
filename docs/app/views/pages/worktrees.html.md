@@ -87,13 +87,30 @@ parcela config set github.token_file "$HOME/.config/parcela/inbox/github.token"
 parcela ui
 ```
 
-Choose **Refresh** under **Pull requests**. Parcela passes the token only to a dedicated [GitHub CLI invocation](https://cli.github.com/manual/gh_help_environment) with an empty profile. Missing or rejected credentials stop the refresh. Parcela requests up to 20 recently updated open requests and verifies the repository ID, reviewer ID and reviewer permissions. The list clears after five minutes. Anyone with that dashboard session sees the same inbox. The inbox never checks out or runs a change.
+Choose **Refresh** under **Pull requests**. Parcela passes the token only to a dedicated [GitHub CLI invocation](https://cli.github.com/manual/gh_help_environment) with an empty profile. Missing or rejected credentials stop the refresh. Parcela requests up to 20 recently updated open requests and verifies the repository ID, reviewer ID and reviewer permissions. The list clears after five minutes. Anyone with that dashboard session sees the same inbox. Refresh only reads metadata. Neither opening a pull request nor approving it starts a VM.
 
 To disable the inbox, use `parcela config unset github.token_file` and revoke the token on GitHub. A private file still allows other programs running as your OS user to read it. Keep untrusted code in a separate guest without access to your credentials.
 
 Read the diff on GitHub before running a branch. A linked worktree shares repository state. Startup hooks, dependency installers and services run with your account’s access. Even `--no-share` only changes network publishing. For code you do not trust, use a disposable VM with no personal credentials or host mounts. Parcela does not automatically start pull requests.
 
 For a trusted preview, [set a time limit](/docs/cli#time-limits-for-previews) with `parcela create review --up --ttl 30m --no-share`. The local widget shows the stop time. Expand **Addresses** to copy a service root or the current page path without its query string or fragment. Check the path itself for sensitive information before sharing.
+
+### Capture an offline PR preview
+
+The experimental screenshot option starts **one disposable VM** after two actions. First approve the exact commit on GitHub. Then inspect and confirm it in the private dashboard. Anyone who controls a signed-in local dashboard session can use the configured reviewer's existing approvals. Keep that session private.
+
+This currently targets Arch Linux x86-64 with KVM, Bubblewrap and QEMU. Use the [trusted image build and smoke test](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/README.md#build-a-private-review-image) before enabling it. Allow **Contents** read access on the repository token so the proxy can verify the source. Get the author's numeric ID with `gh api users/LOGIN --jq .id`.
+
+```sh
+parcela config set github.preview_authors 765
+parcela config set github.review_image "$HOME/.local/share/parcela/review-v1"
+```
+
+1. Open **Pull requests** and refresh. Choose **Inspect preview** for a non-draft PR in the pinned repository targeting its default branch. Forks, self-approvals and PRs with 100 or more reviews are ineligible.
+2. Compare the commit, base, reviewer and image hashes with what you reviewed. Choose **Capture in VM** within 60 seconds. Cancel or wait to discard the ticket. A push, base change or dismissed approval invalidates it.
+3. Inspect the untrusted screenshot. The VM has already stopped. To run again, inspect again. To disable capture, run `parcela config unset github.review_image`.
+
+The app needs a root `parcela.yaml` that starts an HTTP service offline on the assigned port. Dependencies must already be in the image or source. There is no package download, host checkout, Docker socket, secret injection, interactive session or share URL. See [how capture works](/docs/architecture#offline-pull-request-capture).
 
 ## Clean up
 

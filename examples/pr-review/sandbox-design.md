@@ -4,7 +4,7 @@ Design proposal · 17 December 2026
 
 A developer should be able to ask an agent to fix checkout, inspect its preview, close the laptop and give a second agent the same task tomorrow. The branch, pending edits, test data and review history should survive. A running VM need not survive.
 
-**Current support.** Parcela runs trusted local commands and serves worktrees today. The optional GitHub inbox reads metadata. [The VM check](README.md#exercise-a-disposable-preview) boots a synthetic fixture and checks it from inside the guest. Nothing here authorizes an incoming PR to execute. The [private guest channel](route.md) and [cold handoff](handoff.md) are tested experiments with synthetic identities. Production routing, disk retention and scheduling are proposals.
+**Current support.** Parcela runs trusted local commands and serves worktrees today. The GitHub inbox reads metadata by default. A separate [offline screenshot option](README.md#build-a-private-review-image) runs a pinned, approved revision after local confirmation. [The VM check](README.md#exercise-a-disposable-preview) boots a synthetic fixture and checks it from inside the guest. The synthetic check cannot authorize an incoming PR. The [private guest channel](route.md) and [cold handoff](handoff.md) are tested experiments with synthetic identities. Production routing, disk retention and scheduling are proposals.
 
 ## Choose where work runs
 

@@ -227,6 +227,7 @@ impl Server {
             .name("parcela-dashboard".into())
             .spawn(move || {
                 while !serving.load(Ordering::Relaxed) {
+                    jobs.inbox.expire();
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             // BSD sockets inherit the listener's non-blocking mode, which would

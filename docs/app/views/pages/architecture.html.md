@@ -99,7 +99,7 @@ The shared proxy also owns a dashboard at `parcela-dashboard.localhost`, on its 
 
 An inventory worker reads the registry and probes live owners outside the route-renewal loop. Owner probes share a short budget; missed replies appear as unknown. A separate worker serves a cached, allowlisted browser response with a timestamp. It omits saved sessions, owner credentials, commands, and environment variables. Checkout discovery remains read-only. The CLI overview and dashboard share the inventory collector.
 
-The dashboard never frames an app, and Parcela never relaxes an app's CSP. Its page and CSS are built from `lostcoords-ui` while developing Parcela, compiled into the binary, and served only on its own origin, so app pages load none of it; they get only the self-contained badge script. The dashboard's own name and full control of `/_parcela/*` exist only on the loopback HTTPS server. Domain names get a read-only part of that path while `badge` is on, and LAN names a smaller one behind the device gate; with `badge` off the path is the app's own on both, except `/_parcela/certificate` and `/_parcela/ca.crt` on LAN names. Tailscale still reaches app backends directly.
+The dashboard never frames an app, and Parcela never relaxes an app's CSP. Its page and CSS are built from `lostcoords-ui` while developing Parcela, compiled into the binary, and served only on its own origin, so app pages load none of it; they get only the self-contained badge script. The dashboard's own name and full control of `/_parcela/*` exist only on the loopback HTTPS server. Domain names get a read-only part of that path while `badge` is on, and LAN names a smaller one behind the device gate; with `badge` off the path is the app's own on both, except `/_parcela/certificate` and `/_parcela/ca.crt` on LAN names. Tailscale Serve reaches Caddy through a private Unix socket.
 
 Only the dashboard's own name lists devices and decides about them, at `/_parcela/devices`, with the same-origin and `X-Parcela-Action` rule below.
 
@@ -112,6 +112,30 @@ The proxy holds session hashes in memory. Sessions expire after 12 hours or on p
 These checks protect the dashboard and local debug endpoints. Ordinary app and backend requests still reach their services from other accounts on the computer. An approved local app's own scripts have its project permissions.
 
 While nothing serves a loopback name, page loads get a `503` page from the same socket. Authorized users can see the environment's state, start or restart it, and open its logs. The page reloads once the app answers. Other requests get a plain `503`.
+
+## Offline pull request capture
+
+The optional [review flow](/docs/worktrees#capture-an-offline-pr-preview) belongs to the private dashboard. No guest listener is published on the host.
+
+```mermaid
+flowchart TD
+  D["Local dashboard · HTTPS 1443"] -->|Inspect and confirm| P["Account proxy"]
+  P <-->|Read metadata and objects| H["GitHub API · HTTPS 443"]
+  P -->|Sealed boot image and verified files| V["Disposable QEMU guest · no NIC"]
+  subgraph Guest
+    V --> A["Parcela and app · user 1501"]
+    V --> B["Chromium · user 1502"]
+    B -->|HTTP 127.0.0.1 port 32500| A
+  end
+  B -->|RGBA over virtio| P
+  P -->|One 960 × 600 frame| D
+```
+
+GitHub authenticates the reviewer and maps the commit to a root tree. Parcela recomputes the Git IDs of each tree and file, then hashes a canonical file bundle with SHA-256. It rejects symlinks, submodules, truncated trees, more than 512 files, files over 2 MiB or source over 16 MiB. A ticket binds that bundle, the base and head, review ID, kernel and initrd digests to one dashboard session. The proxy checks the review again after transfer, before launch and before returning pixels.
+
+The Linux launcher seals the boot inputs in memory and starts QEMU under Bubblewrap with isolated namespaces, a private temporary directory and KVM access. The guest has two virtual CPUs and 4 GiB of RAM. QEMU also needs host memory for boot image copies and overhead. Only one job runs per proxy. A 65-second timeout limits QEMU runtime. A parent-death signal and private PID namespace tear down the guest on proxy failure. A reboot loses the RAM filesystems, jobs and tickets. There is no persistent guest disk to reconnect.
+
+The guest drops privileges before interpreting project paths. Chromium visits the app on guest loopback and sends fixed-size pixels. The host never decodes guest image formats or serves guest scripts on the dashboard origin. The screenshot can still misrepresent what ran. Always inspect the diff.
 
 ## The badge on app pages
 

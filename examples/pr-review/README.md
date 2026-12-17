@@ -1,6 +1,6 @@
 # Reviewing a pull request opened by an agent
 
-An agent opens PR #42. A reviewer wants to try the change without handing the branch a terminal on their laptop. The first step is to identify the exact change. This example does that offline. It never fetches source, creates a checkout, grants approval or starts services.
+An agent opens PR #42. A reviewer wants to try the change without handing the branch a terminal on their laptop. The first step is to identify the exact change. The [offline exercise](#inspect-a-captured-request) checks identity without starting services. The [dashboard capture](#build-a-private-review-image) can run an approved revision in an offline VM.
 
 See the [sandbox design and compatibility review](sandbox-design.md) for worktree placement, agent handoff, URL routing and Tower capacity estimates.
 
@@ -11,9 +11,42 @@ The checks use trusted synthetic inputs. The dashboard can read PR metadata with
 | Question | Evidence | Remaining limit |
 | --- | --- | --- |
 | Can a single VM run several worktrees? | [Capacity measurements](capacity.md) compare a shared guest with separate guests and measure concurrent SQLite writes during JS and CSS rebuilds. | The database uses RAM storage. Test the intended stack before sizing a pool. |
-| Can two reviewers reach the right VM on identical ports? | [Guest route](route.md) checks separate channels, scoped grants and active stream revocation. | Synthetic identities and fixed text. The [offline Chromium check](route.md#check-the-text-viewer-in-chromium) uses simulated responses separately from the VM channel. |
+| Can two reviewers reach the right VM on identical ports? | [Guest route](route.md) checks separate channels, scoped grants and active stream revocation. | Synthetic identities and fixed text. The [connected Chromium check](route.md#connect-chromium-to-real-guests) exercises both guests and revokes one channel. |
 | Can an agent continue after the VM is gone? | [Cold handoff](handoff.md) restores the working tree, untracked files, test output and data in a fresh guest. | A cooperative controller owns the temporary disks. No hosted agent or durable reaper. |
 
+
+## Build a private review image
+
+The dashboard offers experimental, opt-in **screenshots** on Arch Linux x86-64. Normal inbox refresh is metadata only. No webhook, comment or PR event can start a guest. See the [account setup](../../docs/app/views/pages/worktrees.html.md#capture-an-offline-pr-preview). Use an isolated review machine with an up-to-date kernel, microcode, Chromium and QEMU. Running untrusted code can expose bugs in the hypervisor or kernel.
+
+Use a trusted checkout and the build tools listed under [Exercise a disposable preview](#exercise-a-disposable-preview), plus Bubblewrap, GNU timeout, Arch Chromium, Liberation fonts and signed Python and lsof packages matching the signed bootstrap. Keep the detached package signatures beside the downloads. Check the origin of the bootstrap and packages independently. The build uses the local kernel, Caddy, Chromium libraries, fonts and a locally compiled Parcela. It requires KVM access and unprivileged user namespaces. Run as your ordinary account.
+
+```sh
+install -d -m700 "$HOME/.local/share/parcela"
+image="$HOME/.local/share/parcela/review-v1"
+scripts/build-review-image "$image" \
+  /path/to/archlinux-bootstrap-x86_64.tar.zst \
+  /path/to/lsof-VERSION-x86_64.pkg.tar.zst \
+  /path/to/python-VERSION-x86_64.pkg.tar.zst
+scripts/check-review-capture "$image"
+```
+
+Save both SHA-256 digests separately and compare them at confirmation. The builder requires a new directory every time. Rebuild and switch the configured path when the kernel, browser, service runtime or Parcela changes. Do not build from the branch under review. The check kills the actual VM launcher during boot and runs a synthetic GitHub approval through to a JavaScript-rendered screenshot. It does not contact GitHub or run an incoming PR.
+
+The first image is intentionally small in scope. The repository must start its HTTP app offline via a root `parcela.yaml` and the assigned port. There is no Git checkout or history. For example, a self-contained static project can use:
+
+```yaml
+version: 1
+project: review
+services:
+  web:
+    http: {healthcheck: /}
+    command: caddy file-server --root . --listen 127.0.0.1:$PORT
+```
+
+One VM uses 2 vCPUs, 4 GiB guest RAM and a 256 MiB temporary home shared across the two guest users. Budget extra memory for the host, emulation and boot image copies. The emulator has an 8 GiB address-space ceiling. This is not a host-wide memory reservation. The app runs as a separate user from Chromium. Neither has a network interface beyond loopback. No persistent disk, browser debugging port, HTTP gateway or preview URL exists. The only data returned to the dashboard is a 960 × 600 RGBA frame.
+
+The proxy verifies the [review history](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request) and [Git tree](https://docs.github.com/en/rest/git/trees#get-a-tree). Source transfer allows 1,024 entries, 512 files, 16 MiB total, 2 MiB per file, 64 source requests and 32 raw blob reads. Unsupported inputs fail closed. Revocation during capture prevents release on recheck. It does not interrupt a running VM immediately. The host deadline and parent-death signal bound its lifetime. Separate [fixture cleanup checks](guardian.md) exercise the synthetic runners below.
 
 ## Inspect a captured request
 
@@ -52,7 +85,7 @@ Use an unprivileged account on x86_64 Linux with KVM, a readable kernel (`KERNEL
 
 This is a regression test for the guest lifecycle. It provides no authenticated reviewer session, hostile-code containment guarantee, remote checkout, browser gateway or recovery after a host crash. The test deliberately uses only trusted fixture code.
 
-## Proposed reviewer experience
+## Proposed interactive reviewer experience
 
 1. **Inbox.** The signed-in local dashboard lists open requests for explicitly connected repositories. Show the repository, PR number, author, base, short commit IDs and a link to the diff. An agent may request review but cannot approve its own run. Keep the inbox out of injected widgets and shared domains.
 2. **Review.** A designated maintainer selects a commit. Show changes to startup commands, hooks, dependencies and data requirements, alongside the proposed VM image, network rules, resource budget and expiry. Warn on changes to those inputs. Reject forks initially. Treat same-repository code as untrusted too.
