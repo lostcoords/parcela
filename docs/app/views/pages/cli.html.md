@@ -561,7 +561,7 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 | `telemetry` | `false` turns off anonymous usage data, like `parcela telemetry disable`. |
 | `updates` | `false` turns off release checks, like `PARCELA_NO_UPDATE=1`. |
 | `github.repository` | Pin one [dashboard inbox](/docs/worktrees#reviewing-an-agents-pull-request) to `OWNER/REPO#NUMERIC_ID`. Unset to disable it. |
-| `github.reviewers` | Comma-separated numeric GitHub account IDs allowed to refresh the inbox. The active account also needs Maintain or Admin access. |
+| `github.reviewers` | Comma-separated numeric IDs allowed to own the configured token. Its owner needs Maintain or Admin access. Any signed-in local dashboard session can request a refresh. |
 | `github.token_file` | Absolute path to a private file holding a fine-grained token for the reviewer. Required for the inbox. See [credential setup](/docs/worktrees#reviewing-an-agents-pull-request). |
 | `github.cli` | Absolute path to a trusted GitHub CLI executable if `gh` is outside the standard locations. |
 | `worktrees.directory` | Where `create` puts new checkouts, as `<directory>/<repository>-<NAME>`. An absolute path or one under `~/`. |
