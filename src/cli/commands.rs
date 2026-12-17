@@ -236,20 +236,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             })?;
             Ok(0)
         }
-        Command::Create {
-            name,
-            directory,
-            revision,
-            from,
-        } => super::environments::create(
-            &state,
-            &cli.path,
-            &name,
-            directory.as_deref(),
-            revision.as_deref(),
-            from.as_deref(),
-            out,
-        ),
+        Command::Create(options) => super::environments::create(&state, &cli.path, options, out),
         Command::Snapshot { name } => {
             let (registry, workspace) = reader()?;
             let (_, manifest) = project(&workspace.source)?;

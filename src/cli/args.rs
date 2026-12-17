@@ -150,6 +150,27 @@ pub struct StartOptions {
     pub launch_file: Option<PathBuf>,
 }
 
+#[derive(clap::Args)]
+pub struct Create {
+    /// Preview environment name
+    pub name: String,
+    /// New checkout directory (default: a sibling named <repository>-<name>)
+    #[arg(long)]
+    pub directory: Option<PathBuf>,
+    /// Source revision (default: Git HEAD or jj @). Git is detached unless a branch is selected
+    #[arg(long)]
+    pub revision: Option<String>,
+    /// Check out an existing local Git branch
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["revision", "new_branch"])]
+    pub branch: Option<String>,
+    /// Create a new Git branch from HEAD or --revision
+    #[arg(long, value_name = "NAME")]
+    pub new_branch: Option<String>,
+    /// Restore a named data snapshot before the first start
+    #[arg(long)]
+    pub from: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Create a parcela.yaml
@@ -164,19 +185,7 @@ pub enum Command {
     /// Reserve names for this checkout without running the project
     Register(Naming),
     /// Create a worktree or jj workspace without starting it
-    Create {
-        /// Preview environment name
-        name: String,
-        /// New checkout directory (default: a sibling named <repository>-<name>)
-        #[arg(long)]
-        directory: Option<PathBuf>,
-        /// Source revision (default: Git HEAD or jj @); Git worktrees are detached
-        #[arg(long)]
-        revision: Option<String>,
-        /// Restore a named data snapshot before the first start
-        #[arg(long)]
-        from: Option<String>,
-    },
+    Create(Create),
     /// Save a stopped environment's data
     Snapshot {
         /// New immutable snapshot name

@@ -204,6 +204,137 @@ fn snapshots_clone_declared_data_and_sqlite_wal_without_copying_secrets_or_overw
     assert_eq!(value(f.target(id, &["status"]))["state"], "ready");
 }
 
+fn git_output(path: &Path, args: &[&str]) -> String {
+    let result = success(Command::new("git").arg("-C").arg(path).args(args));
+    String::from_utf8(result.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn git_create_attaches_an_existing_or_new_branch_and_defaults_to_detached() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(false);
+    let head = git_output(&f.source, &["rev-parse", "HEAD"]);
+    let branch = git_output(&f.source, &["branch", "--show-current"]);
+    git_output(&f.source, &["branch", "topic/existing"]);
+    let hooks = f.source.join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(&hook, "#!/bin/sh\nexit 77\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git_output(
+        &f.source,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    // Leave the earlier revision reachable through the local branch.
+    git_output(
+        &f.source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "later",
+        ],
+    );
+    let later = git_output(&f.source, &["rev-parse", "HEAD"]);
+
+    for (args, expected, revision) in [
+        (
+            vec![
+                "create",
+                "new",
+                "--new-branch",
+                "topic/new",
+                "--revision",
+                "HEAD~1",
+            ],
+            Some("topic/new"),
+            &head,
+        ),
+        (
+            vec!["create", "existing", "--branch", "topic/existing"],
+            Some("topic/existing"),
+            &head,
+        ),
+        (
+            vec!["create", "fresh", "--new-branch", "topic/fresh"],
+            Some("topic/fresh"),
+            &later,
+        ),
+        (
+            vec!["create", "review", "--revision", "topic/existing"],
+            None,
+            &head,
+        ),
+        (vec!["create", "detached"], None, &later),
+    ] {
+        let made = f.value(&args);
+        let root = Path::new(made["checkout"]["root"].as_str().unwrap());
+        assert_eq!(made["checkout"]["source"], made["workspace"]["source"]);
+        assert_eq!(made["checkout"]["source"], made["checkout"]["root"]);
+        assert_eq!(made["checkout"]["branch"].as_str(), expected);
+        assert_eq!(made["checkout"]["revision"], *revision);
+        assert_eq!(
+            git_output(root, &["branch", "--show-current"]),
+            expected.unwrap_or_default()
+        );
+        assert_eq!(made["state"], "stopped");
+    }
+    assert_eq!(git_output(&f.source, &["branch", "--show-current"]), branch);
+    assert_eq!(git_output(&f.source, &["rev-parse", "HEAD"]), later);
+}
+
+#[test]
+fn git_branch_requests_never_reset_branches_or_guess_from_tags_or_remotes() {
+    let f = Fixture::new(false);
+    let current = git_output(&f.source, &["branch", "--show-current"]);
+    git_output(&f.source, &["update-ref", "refs/tags/tagged", "HEAD"]);
+    git_output(
+        &f.source,
+        &["update-ref", "refs/remotes/origin/other", "HEAD"],
+    );
+    let refs = git_output(&f.source, &["show-ref"]);
+    for args in [
+        vec!["--branch", &current],
+        vec!["--branch", "tagged"],
+        vec!["--branch", "other"],
+        vec!["--branch", "origin/other"],
+        vec!["--new-branch", &current],
+        vec!["--new-branch", "bad..ref"],
+        vec!["--new-branch", "@{-1}"],
+        vec!["--new-branch=-B"],
+        vec!["--new-branch", "fresh", "--revision", "missing"],
+        vec!["--branch", "fresh", "--revision", "HEAD"],
+        vec!["--branch", "fresh", "--new-branch", "another"],
+    ] {
+        let output = f.run(&[&["create", "trial"][..], &args].concat());
+        assert!(!output.status.success(), "{args:?}");
+        assert!(!f.source.parent().unwrap().join("source-trial").exists());
+    }
+    assert_eq!(git_output(&f.source, &["show-ref"]), refs);
+    assert!(!f.state.join("registry.sqlite3").exists());
+}
+
+#[test]
+fn git_branch_options_refuse_colocated_jj_workspaces() {
+    let f = Fixture::new(true);
+    for flag in ["--branch", "--new-branch"] {
+        let output = f.run(&["create", "trial", flag, "feature"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("without jj"),
+            "{output:?}"
+        );
+        assert!(!f.source.parent().unwrap().join("source-trial").exists());
+    }
+}
+
 #[test]
 fn invalid_creation_inputs_have_no_checkout_or_process_effects() {
     let f = Fixture::new(false);

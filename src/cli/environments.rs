@@ -1,6 +1,7 @@
-use super::{commands::project, output::Output};
+use super::{args::Create, commands::project, output::Output};
 use anyhow::{Context, Result, ensure};
 use parcela::{
+    project::checkout::{self, StartPoint},
     project::config::Manifest,
     project::snapshots::{self, Snapshot},
     project::startup,
@@ -9,15 +10,15 @@ use parcela::{
 use serde_json::json;
 use std::path::Path;
 
-pub fn create(
-    state: &Path,
-    path: &Path,
-    name: &str,
-    directory: Option<&Path>,
-    revision: Option<&str>,
-    from: Option<&str>,
-    out: Output,
-) -> Result<i32> {
+pub fn create(state: &Path, path: &Path, options: Create, out: Output) -> Result<i32> {
+    let name = options.name.as_str();
+    let from = options.from.as_deref();
+    let revision = options.revision.as_deref();
+    let start = match (options.branch.as_deref(), options.new_branch.as_deref()) {
+        (Some(branch), _) => StartPoint::Branch(branch),
+        (_, Some(branch)) => StartPoint::NewBranch { branch, revision },
+        _ => StartPoint::Revision(revision),
+    };
     let (source, manifest) = project(path)?;
     manifest.hostname(false, name)?;
     if let Some(registry) = Registry::open(state, false)? {
@@ -32,13 +33,7 @@ pub fn create(
     let snapshot = from
         .map(|name| Snapshot::open(state, &manifest, name))
         .transpose()?;
-    let default = parcela::project::checkout::default_destination(&source, name)?;
-    let parent = default
-        .parent()
-        .context("checkout needs a parent directory")?;
-    std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    let checkout =
-        parcela::project::checkout::create(&source, directory.unwrap_or(&default), name, revision)?;
+    let checkout = checkout::create(&source, options.directory.as_deref(), name, start)?;
     let (workspace, registry, created_manifest) = (|| -> Result<_> {
         let created_manifest = Manifest::load(&checkout.source.join("parcela.yaml"))?;
         ensure!(

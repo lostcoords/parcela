@@ -14,6 +14,8 @@ pub struct CreatedCheckout {
     pub source: PathBuf,
     pub vcs: &'static str,
     pub revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// The shared CLI and dashboard default. Reviewing it must not create any directories.
@@ -53,86 +55,81 @@ pub(crate) fn default_revision(source: &Path) -> Result<&'static str> {
     )
 }
 
-/// Create a new checkout without moving branches, starting services, or copying ignored files.
+pub enum StartPoint<'a> {
+    Revision(Option<&'a str>),
+    Branch(&'a str),
+    NewBranch {
+        branch: &'a str,
+        revision: Option<&'a str>,
+    },
+}
+
+/// Create a checkout without moving existing branches, running services, or copying ignored files.
 pub fn create(
     source: &Path,
-    destination: &Path,
+    directory: Option<&Path>,
     name: &str,
-    revision: Option<&str>,
+    start: StartPoint<'_>,
 ) -> Result<CreatedCheckout> {
     config::dns_label(name)?;
     let source = source.canonicalize()?;
     let repository = repository(&source)?;
     let jj = repository.join(".jj").symlink_metadata().is_ok();
-    if jj {
+    let (mut command, revision, branch) = if jj {
         ensure!(
             repository.join(".jj").is_dir(),
             "invalid jj metadata; no Git fallback performed"
         );
-    }
-    let parent = destination
-        .parent()
-        .context("checkout destination needs a parent directory")?
-        .canonicalize()?;
-    let destination = parent.join(
-        destination
-            .file_name()
-            .context("checkout destination needs a name")?,
-    );
-    ensure!(
-        destination
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-        "checkout destination already exists or cannot be inspected: {}",
-        destination.display()
-    );
-    ensure!(
-        !destination.starts_with(repository),
-        "create the checkout outside the source repository"
-    );
-    if jj {
+        let StartPoint::Revision(revision) = start else {
+            anyhow::bail!("--branch and --new-branch require a Git repository without jj");
+        };
         ensure!(
             !discovery::discover(&source)?
                 .iter()
                 .any(|checkout| checkout.name.as_deref() == Some(name)),
             "jj workspace {name} already exists"
         );
-    }
-    let mut command = Command::new(if jj { "jj" } else { "git" });
-    let pinned;
-    if jj {
-        command
-            .arg("--repository")
-            .arg(repository)
-            .args([
-                "workspace",
-                "add",
-                "--name",
-                name,
-                "--revision",
-                revision.unwrap_or("@"),
-            ])
-            .arg(&destination);
+        let mut command = Command::new("jj");
+        command.arg("--repository").arg(repository).args([
+            "workspace",
+            "add",
+            "--name",
+            name,
+            "--revision",
+            revision.unwrap_or("@"),
+        ]);
+        (command, None, None)
     } else {
-        pinned = capture(Command::new("git").arg("-C").arg(repository).args([
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{}^{{commit}}", revision.unwrap_or("HEAD")),
-        ]))?;
-        command
-            .arg("-C")
-            .arg(repository)
-            .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "worktree",
-                "add",
-                "--detach",
-            ])
-            .arg(&destination)
-            .arg(pinned.trim());
-    }
+        let mut command = git(repository);
+        command.args(["worktree", "add", "--no-guess-remote"]);
+        let (target, branch) = match start {
+            StartPoint::Revision(revision) => {
+                command.arg("--detach");
+                (git_commit(repository, revision)?, None)
+            }
+            StartPoint::Branch(branch) => {
+                check_branch(repository, branch)?;
+                capture(git(repository).args([
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ]))
+                .with_context(|| {
+                    format!("no local Git branch {branch:?}; use --new-branch to create one")
+                })?;
+                (branch.into(), Some(branch.to_owned()))
+            }
+            StartPoint::NewBranch { branch, revision } => {
+                check_branch(repository, branch)?;
+                command.args(["-b", branch]);
+                (git_commit(repository, revision)?, Some(branch.to_owned()))
+            }
+        };
+        (command, Some(target), branch)
+    };
+    let destination = destination(&source, repository, directory, name)?;
+    command.arg(&destination).args(revision);
     capture(&mut command).with_context(|| {
         format!(
             "create checkout {}; a partial checkout, if any, was retained",
@@ -140,7 +137,12 @@ pub fn create(
         )
     })?;
     let root = destination.canonicalize()?;
-    let source = root.join(source.strip_prefix(repository)?);
+    let relative = source.strip_prefix(repository)?;
+    let source = if relative.as_os_str().is_empty() {
+        root.clone()
+    } else {
+        root.join(relative)
+    };
     let revision = if jj {
         capture(Command::new("jj").arg("--repository").arg(&root).args([
             "--ignore-working-copy",
@@ -165,7 +167,75 @@ pub fn create(
         source,
         vcs: if jj { "jj" } else { "git" },
         revision: revision.trim().into(),
+        branch,
     })
+}
+
+fn git(repository: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repository)
+        .args(["-c", "core.hooksPath=/dev/null"]);
+    command
+}
+
+fn check_branch(repository: &Path, branch: &str) -> Result<()> {
+    // Git can expand checkout shorthand such as @{-1}. Require a literal local name.
+    let checked = capture(git(repository).args(["check-ref-format", "--branch", branch]))?;
+    ensure!(
+        checked.trim_end() == branch,
+        "expected a literal Git branch name"
+    );
+    Ok(())
+}
+
+fn git_commit(repository: &Path, revision: Option<&str>) -> Result<String> {
+    let pinned = capture(git(repository).args([
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{}^{{commit}}", revision.unwrap_or("HEAD")),
+    ]))?;
+    Ok(pinned.trim().to_owned())
+}
+
+fn destination(
+    source: &Path,
+    repository: &Path,
+    directory: Option<&Path>,
+    name: &str,
+) -> Result<PathBuf> {
+    let default = default_destination(source, name)?;
+    let path = directory.unwrap_or(&default);
+    let parent = path
+        .parent()
+        .context("checkout destination needs a parent directory")?;
+    // The dashboard passes the reviewed default explicitly. Custom parents must already exist.
+    if path == default {
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    let parent = if parent == Path::new("") {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let destination = parent.canonicalize()?.join(
+        path.file_name()
+            .context("checkout destination needs a name")?,
+    );
+    ensure!(
+        destination
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        "checkout destination already exists or cannot be inspected: {}",
+        destination.display()
+    );
+    ensure!(
+        !destination.starts_with(repository),
+        "create the checkout outside the source repository"
+    );
+    Ok(destination)
 }
 
 fn capture(command: &mut Command) -> Result<String> {
