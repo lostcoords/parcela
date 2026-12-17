@@ -389,3 +389,65 @@ fn primary_override_is_explicit_and_inspection_never_registers() {
     register(&linked, &state, &["--primary"]);
     assert_eq!(registered(&state)[0].role, Role::Primary);
 }
+
+#[test]
+fn discovery_finds_a_nested_app_in_its_sibling_without_following_symlinks() {
+    let t = TempDir::new().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let main = root.join("main");
+    let app = main.join("apps/web");
+    source(&app);
+    git(&main, &["init", "--initial-branch", "main"]);
+    git(&main, &["add", "."]);
+    git(
+        &main,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-m",
+            "app",
+        ],
+    );
+    let state = root.join("state");
+    let created = Command::new(env!("CARGO_BIN_EXE_parcela"))
+        .env("GIT_DIR", root.join("foreign.git"))
+        .env("GIT_INDEX_FILE", root.join("foreign-index"))
+        .env("PARCELA_CONFIG", root.join("config.yaml"))
+        .arg("--state-dir")
+        .arg(&state)
+        .arg("-C")
+        .arg(&app)
+        .args(["create", "signup", "--new-branch", "feature/signup"])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    assert!(!root.join("foreign-index").exists());
+    let nested = root.join("main-signup/apps/web");
+    let inventory = || {
+        let output = cli(&nested, &state, &["--json", "status"]);
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let rows = inventory();
+    assert_eq!(rows["workspaces"][0]["git"]["branch"], "feature/signup");
+    assert_eq!(
+        rows["unregistered"][0]["workspace"]["source"],
+        app.to_str().unwrap()
+    );
+    assert_eq!(rows["unregistered"][0]["git"]["branch"], "main");
+    let outside = root.join("outside");
+    fs::rename(&app, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &app).unwrap();
+    assert_eq!(inventory()["unregistered"], serde_json::json!([]));
+}

@@ -7,7 +7,7 @@ use crate::{
     state::registry::{Registry, Role},
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 #[derive(Clone, Default)]
 pub struct Request {
@@ -122,7 +122,7 @@ fn infer(source: &Path) -> Result<Identity> {
         );
     }
     let output = process::capture(
-        Command::new("git").arg("-C").arg(root).args([
+        super::git(root).args([
             "rev-parse",
             "--path-format=absolute",
             "--git-dir",

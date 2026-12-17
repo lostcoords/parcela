@@ -1,4 +1,5 @@
 //! Explicit VCS checkout creation. Discovery remains read-only.
+use super::git;
 use crate::{process, project::config, project::discovery};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -155,12 +156,7 @@ pub fn create(
             "commit_id",
         ]))?
     } else {
-        capture(
-            Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(["rev-parse", "HEAD"]),
-        )?
+        capture(git(&root).args(["rev-parse", "HEAD"]))?
     };
     Ok(CreatedCheckout {
         root,
@@ -169,15 +165,6 @@ pub fn create(
         revision: revision.trim().into(),
         branch,
     })
-}
-
-fn git(repository: &Path) -> Command {
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(repository)
-        .args(["-c", "core.hooksPath=/dev/null"]);
-    command
 }
 
 fn check_branch(repository: &Path, branch: &str) -> Result<()> {

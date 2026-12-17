@@ -12,7 +12,7 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -123,11 +123,14 @@ fn collect_checkouts(
     // Different clones can use the same project ID. Deduplicate by worktree roots, so
     // one worktree list serves every linked checkout and registered Git summary.
     let mut checkouts = BTreeMap::new();
+    let mut inspected = BTreeSet::new();
     let mut unregistered = Vec::new();
     let mut scan = |source: &Path, project: Option<&str>| {
         let root = discovery::root(source);
-        if checkouts.contains_key(root.unwrap_or(source))
-            || (project.is_none() && root.is_none_or(|root| root.join(".jj").is_dir()))
+        if inspected.contains(source)
+            || (project.is_none()
+                && root
+                    .is_none_or(|root| root.join(".jj").is_dir() || checkouts.contains_key(root)))
         {
             return;
         }
@@ -140,11 +143,27 @@ fn collect_checkouts(
                 return;
             }
         };
+        // A monorepo may have a different parcela.yaml for each subdirectory.
+        // Project the same relative path into each sibling, never a symlink
+        // pointing at another checkout or outside the repository.
+        let relative = source
+            .strip_prefix(root.unwrap_or(source))
+            .expect("ancestor");
         for checkout in inventory {
-            let Ok(source) = checkout.source.canonicalize() else {
+            let Ok(root) = checkout.source.canonicalize() else {
                 continue;
             };
-            checkouts.insert(source.clone(), checkout.git);
+            checkouts.insert(root.clone(), checkout.git);
+            let source = if relative.as_os_str().is_empty() {
+                root
+            } else {
+                root.join(relative)
+            };
+            if !inspected.insert(source.clone())
+                || !source.canonicalize().is_ok_and(|p| p == source)
+            {
+                continue;
+            }
             if let Some(project) = project
                 && !workspaces
                     .iter()

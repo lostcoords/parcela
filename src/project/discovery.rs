@@ -71,7 +71,11 @@ pub fn discover(source: &Path) -> Result<Vec<Checkout>> {
         }]);
     };
     let jj = root.join(".jj").is_dir();
-    let mut command = Command::new(if jj { "jj" } else { "git" });
+    let mut command = if jj {
+        Command::new("jj")
+    } else {
+        super::git(root)
+    };
     if jj {
         command.arg("--repository").arg(root).args([
             "--ignore-working-copy",
@@ -84,20 +88,7 @@ pub fn discover(source: &Path) -> Result<Vec<Checkout>> {
             "name ++ \"\\0\" ++ root ++ \"\\0\"",
         ]);
     } else {
-        command
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_COMMON_DIR")
-            .args([
-                "--no-optional-locks",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-            ])
-            .arg("-C")
-            .arg(root)
-            .args(["worktree", "list", "--porcelain", "-z"]);
+        command.args(["worktree", "list", "--porcelain", "-z"]);
     }
     let output = process::capture(&mut command, Duration::from_secs(3), 512000)?;
     ensure!(
