@@ -75,6 +75,23 @@ fn a_file_with_every_field_becomes_the_runtime_shape() {
 }
 
 #[test]
+fn task_command_lists_need_a_program_and_literal_string_arguments() {
+    let with = |command: &str| SHOP.replace("bin/rails test", command);
+    for command in ["[]", "['']", "['   ', test]"] {
+        assert!(error(&with(command)).contains("task test needs a program"));
+    }
+    assert!(error(&with(r#"[bin/rails, "a\0b"]"#)).contains("task test command contains NUL"));
+    assert!(error(&with("[bin/rails, 42]")).contains("list of strings"));
+    let manifest = Manifest::parse(&with("[bin/rails, test, '']")).unwrap();
+    let saved = serde_json::to_value(manifest).unwrap();
+    assert_eq!(
+        saved["tasks"]["test"]["command"],
+        json!(["bin/rails", "test", ""])
+    );
+    serde_json::from_value::<Manifest>(saved).unwrap();
+}
+
+#[test]
 fn hooks_run_after_their_dependencies_and_before_everything_else() {
     let manifest = Manifest::parse(SHOP).unwrap();
     let endpoints = [("web", 21000), ("api", 21001)].map(|(service, port)| Endpoint {

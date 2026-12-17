@@ -1,6 +1,6 @@
 # Configuration
 
-Parcela reads `parcela.yaml` from the root of your checkout. Commands look for it in the current directory, or `--path`, and then in each parent directory. Every field has one spelling and one shape. The format is version 1. Unknown keys are errors except top-level `x-` keys. [Configure your app](/docs/frameworks#services-and-setup) covers the setup workflow.
+Parcela reads `parcela.yaml` from the root of your checkout. Commands look for it in the current directory, or `--path`, and then in each parent directory. The format is version 1. Unknown keys are errors except top-level `x-` keys. [Configure your app](/docs/frameworks#services-and-setup) covers the setup workflow.
 
 ## version and project
 
@@ -242,12 +242,12 @@ Names use ASCII letters, digits and underscores, and do not start with a digit. 
 
 ## tasks
 
-Commands you run with `parcela task NAME`. They get the environment's variables:
+Run `parcela task NAME` from a registered checkout. Each task starts at the checkout root with the environment's variables. Task names are DNS labels.
 
 ```yaml
 tasks:
   test:
-    command: bin/rails test
+    command: [bin/rails, test]
     timeout_seconds: 600
   psql:
     command: psql "$DATABASE_URL"
@@ -255,10 +255,28 @@ tasks:
 
 | Field | Meaning |
 |---|---|
-| `command` | Required. A shell command, run from the checkout root. |
-| `timeout_seconds` | Parcela stops the task after this many seconds and exits 124. |
+| `command` | Required. Use a list to run a program directly or a string to run a shell script. |
+| `timeout_seconds` | Optional positive integer. Parcela stops the task after this many seconds and exits 124. |
 
-Task names are DNS labels. Arguments after `--` are appended. `parcela task test -- test/models` runs `bin/rails test test/models`. `timeout_seconds` must be a positive integer when set.
+Use a **list** to accept arguments after `--`. The first item names the program. Each remaining item is a literal argument. Quote numbers and booleans in YAML to keep them as strings. With the example above, `parcela task test -- "test/two words.rb"` gives `bin/rails` exactly two arguments, `test` and `test/two words.rb`. Parcela never expands wildcards or variables inside the list.
+
+Use a **string** for a fixed shell command. For example, `parcela task psql` lets `/bin/sh` expand `"$DATABASE_URL"`. Passing extra arguments to a string fails before the script runs. If you previously forwarded arguments to `command: bin/rails test`, change it to `command: [bin/rails, test]`.
+
+For a longer script that needs arguments, use an executable file such as `command: [bin/check]` or call the shell explicitly.
+
+```yaml
+tasks:
+  check:
+    command:
+      - /bin/sh
+      - -c
+      - |
+        bin/prepare || exit 1
+        exec bin/test "$@"
+      - check
+```
+
+The final `check` supplies the shell's `$0`. The arguments in `parcela task check -- "two words" ""` reach `bin/test` through `"$@"`, including the empty second argument.
 
 ## Editor support
 

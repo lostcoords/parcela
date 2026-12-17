@@ -99,15 +99,86 @@ fn watcher_lifecycle_needs_no_proxy_ports_or_url() {
 }
 
 #[test]
-fn block_tasks_append_arguments_to_the_last_command_and_preserve_exit_status() {
+fn shell_tasks_reject_arguments_before_running_any_statement() {
     let env = Environment::new(&format!(
-        "{WATCHER}  print:\n    command: |\n      # Print each argument separately\n      printf '# <%s>\\n'\n  fail:\n    command: |\n      false\n"
+        "{WATCHER}  comment:
+    command: 'touch side-effect # ignored'
+  trailing:
+    command: |
+      false;
+  compound:
+    command: touch side-effect && true
+  simple:
+    command: touch side-effect
+"
     ));
-    env.success(&["up", "--detach"]);
-    let task = env.run(&["task", "print", "--", "two words", "a # b", "$HOME"]);
+    env.success(&["register"]);
+    for name in ["trailing", "comment", "compound", "simple"] {
+        // After a trailing semicolon, appending "$@" used to run the supplied
+        // arguments as a new command and hide the failure.
+        let task = env.run(&["task", name, "--", "touch", "side-effect"]);
+        assert!(!env.path().join("side-effect").exists(), "{name}");
+        assert_eq!(task.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&task.stderr).contains("command: ["),
+            "{task:?}"
+        );
+    }
+    assert_eq!(env.run(&["task", "trailing"]).status.code(), Some(1));
+}
+
+#[test]
+fn literal_task_arguments_and_explicit_shell_parameters_keep_their_boundaries() {
+    let env = Environment::new(&format!(
+        r#"{WATCHER}  print:
+    command: [printf, '<%s>\n', '$HOME', '*', '']
+  script:
+    command:
+      - /bin/sh
+      - -c
+      - |
+        printf '%s\n' "$PARCELA_ENVIRONMENT_NAME" # project environment
+        printf '<%s>\n' "$@";
+        exit 23
+      - script
+"#
+    ));
+    env.success(&["register"]);
+    let run = |name| {
+        env.run(&[
+            "task",
+            name,
+            "--",
+            "two words",
+            "",
+            "'\"",
+            "$HOME",
+            "--flag",
+            "$(touch side-effect)",
+            "a\nb",
+        ])
+    };
+    let expected = "<two words>\n<>\n<'\">\n<$HOME>\n<--flag>\n<$(touch side-effect)>\n<a\nb>\n";
+    let task = run("print");
     assert!(task.status.success(), "{task:?}");
-    assert_eq!(task.stdout, b"# <two words>\n# <a # b>\n# <$HOME>\n");
-    assert_eq!(env.run(&["task", "fail"]).status.code(), Some(1));
+    assert_eq!(
+        task.stdout,
+        format!("<$HOME>\n<*>\n<>\n{expected}").as_bytes()
+    );
+    let task = run("script");
+    assert_eq!(task.status.code(), Some(23), "{task:?}");
+    assert_eq!(task.stdout, format!("primary\n{expected}").as_bytes());
+    assert!(!env.path().join("side-effect").exists());
+}
+
+#[test]
+fn literal_tasks_obey_the_same_timeout_as_scripts() {
+    let env = Environment::new(&format!(
+        "{WATCHER}  pause:\n    command: [sleep]\n    timeout_seconds: 1\n"
+    ));
+    env.success(&["register"]);
+    let result = env.run(&["task", "pause", "--", "10"]);
+    assert_eq!(result.status.code(), Some(124), "{result:?}");
 }
 
 #[test]

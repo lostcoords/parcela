@@ -42,7 +42,7 @@ services:
     command: python3 -c 'import time; print("service-set-worker", flush=True); time.sleep(600)'
 tasks:
   probe:
-    command: python3 -c 'import json,sys;print(json.dumps(sys.argv[1:]))'
+    command: [python3, -c, 'import json,sys;print(json.dumps(sys.argv[1:]))']
     timeout_seconds: 5
 env:
   API_ORIGIN: '${{PARCELA_SERVICE_BACKEND_URL}}'

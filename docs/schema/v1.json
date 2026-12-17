@@ -255,8 +255,8 @@
       "additionalProperties": false,
       "properties": {
         "command": {
-          "description": "A shell command, run from the checkout root. Arguments after `--` are appended.",
-          "type": "string"
+          "$ref": "#/$defs/TaskCommand",
+          "description": "A shell script or a program and literal arguments, run from the checkout root."
         },
         "timeout_seconds": {
           "description": "Stop the task after this many seconds and exit 124.",
@@ -272,12 +272,28 @@
         "command"
       ],
       "type": "object"
+    },
+    "TaskCommand": {
+      "anyOf": [
+        {
+          "description": "A script run verbatim with /bin/sh. Cannot accept extra arguments.",
+          "type": "string"
+        },
+        {
+          "description": "Program followed by fixed arguments. Arguments after -- are appended literally.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      ]
     }
   },
   "$id": "https://parcela.run/schema/v1.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "`parcela.yaml` as written. Every field has one spelling and one shape.\nReference: https://parcela.run/docs/configuration/",
+  "description": "`parcela.yaml` as written.\nReference: https://parcela.run/docs/configuration/",
   "patternProperties": {
     "^x-": {}
   },

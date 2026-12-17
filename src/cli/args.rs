@@ -318,7 +318,7 @@ pub enum Command {
     Task {
         /// Task name
         name: String,
-        /// Task arguments
+        /// Extra arguments for a task with a command list
         #[arg(last = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },

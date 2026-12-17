@@ -39,7 +39,7 @@ The CLI accepts only standard input, output, and error as inherited descriptors.
 6. Wait for hooks to complete, services to start, and explicit readiness checks to pass. For HTTP services, confirm that listeners belong to the graph and readiness paths return 2xx.
 7. Publish the environment's HTTP routes, if any. A detached start returns when its owner reports readiness.
 
-The owner holds `owner.lock`, serves its control socket, and saves `owner.json` before any process starts. Each command in the graph runs under `bash -c`, or `sh -c` without bash, in a separate process group. Each process writes its own log. `parcela task` and `hooks.teardown` run outside the graph under `/bin/sh -c`, with the latest run's variables, or those of no run yet.
+The owner holds `owner.lock`, serves its control socket, and saves `owner.json` before any process starts. Each command in the graph runs under `bash -c`, or `sh -c` without bash, in a separate process group. Each process writes its own log. Tasks and `hooks.teardown` run outside the graph with the latest run's variables, or those of no run yet. Task command lists launch the program directly. Task strings and teardown hooks run under `/bin/sh -c`.
 
 A dependency is ready after its readiness check passes, after it starts if it has no check, or after it exits 0 if it is a hook. Setup enters the graph only until it has succeeded. Ordinary services do not restart automatically. Sharing publishers can restart up to 10 times after failure.
 

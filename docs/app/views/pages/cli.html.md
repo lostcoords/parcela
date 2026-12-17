@@ -304,7 +304,9 @@ Forgets a stopped environment and releases names and ports. Refuses a running en
 parcela task NAME [-- ARGS...]
 ```
 
-Runs a configured task with the environment's variables. The environment must be registered, through `create` or `up`, and may be stopped. Arguments after `--` are appended to the task command. Output and exit status pass through, except a timeout exits 124.
+Runs a [configured task](/docs/configuration#tasks) with the environment's variables. Register the checkout with `register`, `create` or `up` first. Tasks work while the environment is stopped.
+
+Only a command list accepts arguments after `--`. For example, with `command: [bin/rails, test]`, run `parcela task test -- test/models`. A shell command string rejects extra arguments before running. The task's output and exit status pass through. A timeout exits 124.
 
 ## run
 

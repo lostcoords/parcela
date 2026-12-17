@@ -2,7 +2,7 @@
 use super::variables::{command_env, for_command, prepare_directory};
 use crate::{
     process::{OwnedChild, Signals, exit_code},
-    project::config::Manifest,
+    project::config::{Manifest, TaskCommand},
     state::private::{self, Lock},
     state::registry::{Registry, Workspace},
 };
@@ -30,23 +30,29 @@ pub fn task(
             format!("unknown task {name}; parcela.yaml has {}", names.join(", "))
         }
     })?;
+    // Never splice arguments or "$@" into shell source. A trailing separator
+    // would turn the first argument into a new command.
+    let mut command = match &task.command {
+        TaskCommand::Shell(script) => {
+            ensure!(
+                args.is_empty(),
+                "task {name} cannot accept arguments with a shell command. Set a list such as `command: [bin/test]` in parcela.yaml. See https://parcela.run/docs/configuration#tasks"
+            );
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg(script).arg(name);
+            command
+        }
+        TaskCommand::Argv(argv) => {
+            let (program, fixed) = argv.split_first().context("task needs a program")?;
+            let mut command = Command::new(program);
+            command.args(fixed).args(args);
+            command
+        }
+    };
     let path = prepare_directory(registry, workspace)?;
     let _lock = Lock::acquire(&path.join("task.lock"))?;
     let env = for_command(registry, manifest, workspace, &path)?;
-    // A YAML block typically ends in a newline. Appending "$@" after it would run
-    // the first argument as a separate command and mask the task's exit code.
-    let script = if args.is_empty() {
-        task.command.clone()
-    } else {
-        format!("{} \"$@\"", task.command.trim_end())
-    };
-    let mut command = Command::new("/bin/sh");
-    command
-        .arg("-c")
-        .arg(script)
-        .arg(name)
-        .args(args)
-        .current_dir(&workspace.source);
+    command.current_dir(&workspace.source);
     command_env(&mut command, &env);
     let signals = Signals::new()?;
     let mut child = OwnedChild::spawn(&mut command)?;

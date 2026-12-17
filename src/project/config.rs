@@ -155,11 +155,24 @@ pub struct Hook {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Task {
-    /// A shell command, run from the checkout root. Arguments after `--` are appended.
-    pub command: String,
+    /// A shell script or a program and literal arguments, run from the checkout root.
+    pub command: TaskCommand,
     /// Stop the task after this many seconds and exit 124.
     #[cfg_attr(test, schemars(range(min = 1)))]
     pub timeout_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(
+    untagged,
+    expecting = "a task command string or a list of strings starting with a program"
+)]
+pub enum TaskCommand {
+    /// A script run verbatim with /bin/sh. Cannot accept extra arguments.
+    Shell(String),
+    /// Program followed by fixed arguments. Arguments after -- are appended literally.
+    Argv(#[cfg_attr(test, schemars(length(min = 1)))] Vec<String>),
 }
 
 /// Literal paths under PARCELA_DATA_DIR. Nothing is included by default.
@@ -244,7 +257,7 @@ fn default_readiness_timeout() -> u64 {
     READINESS_TIMEOUT_SECONDS
 }
 
-/// `parcela.yaml` as written. Every field has one spelling and one shape.
+/// `parcela.yaml` as written.
 /// Reference: https://parcela.run/docs/configuration/
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -743,10 +756,23 @@ impl Manifest {
         }
         for (name, task) in &self.tasks {
             dns_label(name).with_context(|| format!("invalid task name {name:?}"))?;
-            ensure!(
-                !task.command.trim().is_empty() && !task.command.contains('\0'),
-                "task {name} needs a command"
-            );
+            match &task.command {
+                TaskCommand::Shell(script) => ensure!(
+                    !script.trim().is_empty() && !script.contains('\0'),
+                    "task {name} needs a command"
+                ),
+                TaskCommand::Argv(argv) => {
+                    ensure!(
+                        argv.first()
+                            .is_some_and(|program| !program.trim().is_empty()),
+                        "task {name} needs a program as its first command item"
+                    );
+                    ensure!(
+                        !argv.iter().any(|arg| arg.contains('\0')),
+                        "task {name} command contains NUL"
+                    );
+                }
+            }
             ensure!(
                 task.timeout_seconds != Some(0),
                 "task {name} timeout must be positive"

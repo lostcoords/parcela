@@ -120,7 +120,7 @@ parcela --workspace "$ENVIRONMENT_ID" down
 - `down` stops the services and keeps source and data. Do not stop other environments as cleanup. A refused stop is not a successful one.
 - `down --all` stops the project's environments and `--all-projects` every one; use them only when asked.
 - `rm` forgets a stopped environment and frees its URLs; `rm --prune` does so for every one whose checkout is gone. Both keep the runtime directory unless given `--data`, but `hooks.teardown`, if declared, runs first and may delete data; read it before `rm`. `rm --orphans` lists runtime directories no environment owns, and `rm --orphans --data` deletes them. Use them, and `--data` above all, only on an explicit cleanup request.
-- Before `task NAME -- ARGS`, read that task's command and effects in `parcela.yaml`. Run only the requested task.
+- Before `task NAME -- ARGS`, read that task's command and effects in `parcela.yaml`. Extra arguments require a command list such as `command: [bin/rails, test]`. Shell strings take no extra arguments. Run only the requested task.
 
 ## CLI updates
 
