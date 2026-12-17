@@ -11,7 +11,7 @@ const path = require('node:path');
   try {
     const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
     await context.addInitScript(() => {
-      Object.defineProperty(navigator, 'clipboard', { value: { async writeText() {} } });
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { async writeText() {} } });
     });
     // Verify every real Caddy response with the disposable CA, without modifying system trust.
     let failStatus = false;
@@ -146,6 +146,10 @@ const path = require('node:path');
     assert.equal(new URL(await service.getAttribute('href')).origin, new URL(application.url()).origin);
     const newWorktree = panel.getByRole('link', { name: 'New worktree' });
     assert.equal(new URL(await newWorktree.getAttribute('href')).origin, origin);
+    const creationTab = context.waitForEvent('page');
+    await newWorktree.click();
+    const creation = await creationTab;
+    creation.on('pageerror', error => errors.push(error.message));
     if (artifacts) await panel.screenshot({ path: path.join(artifacts, 'widget.png') });
     await filter.fill('primary');
     assert.equal(await panel.locator('.environment').count(), 1);
@@ -197,7 +201,24 @@ const path = require('node:path');
     const webUrl = data.environments[0].services.find(service => service.name === 'web').url;
     await page.goto(`${webUrl}/strict`);
     assert.equal(await page.locator('#parcela-switcher').count(), 0);
+    // The widget navigates to the trusted dashboard. Only that page can create a checkout.
+    const name = creation.getByRole('textbox', { name: 'Worktree name' });
+    const reviewPlan = creation.getByRole('button', { name: 'Review', exact: true });
+    await name.fill('review');
+    await reviewPlan.click();
+    await creation.getByText('An environment already has this name.').waitFor();
+    await name.fill('browser-trial');
+    await reviewPlan.click();
+    await creation.locator('#review-destination').filter({ hasText: 'preview-browser-trial' }).waitFor();
+    assert.equal(await creation.locator('#review-revision').innerText(), '@');
+    if (artifacts) await creation.screenshot({ path: path.join(artifacts, 'worktree-review.png') });
+    await creation.getByRole('button', { name: 'Create worktree' }).click();
+    await creation.locator('[role=status]').filter({ hasNotText: /Creating worktree|Check these details/ }).waitFor();
+    assert.equal(await creation.locator('[role=status]').innerText(), 'Created browser-trial. Services are stopped.');
+    await creation.getByRole('link', { name: 'View environments' }).click();
+    await creation.locator('#stopped-list [data-slot=list-row]').filter({ hasText: 'browser-trial' }).waitFor({ state: 'attached' });
+    await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_switch', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_switch', 'worktree_review_and_create', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

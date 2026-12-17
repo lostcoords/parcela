@@ -7,7 +7,7 @@ class DashboardBuildTest < ActiveSupport::TestCase
   test "the committed dashboard matches its sources" do
     Dir.mktmpdir do |dir|
       assert system({ "DASHBOARD_OUT" => dir }, ROOT.join("scripts/build-dashboard").to_s)
-      %w[index.html logs.html login.html ui.css].each do |file|
+      %w[index.html logs.html login.html worktree.html ui.css].each do |file|
         assert_equal ROOT.join("src/proxy/dashboard", file).read, File.read(File.join(dir, file)), "Run scripts/build-dashboard"
       end
     end

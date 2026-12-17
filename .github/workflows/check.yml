@@ -22,6 +22,19 @@ jobs:
       - name: Install jj and Caddy
         run: scripts/ci-tools
       - run: scripts/check
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Enable dashboard and widget browser checks
+        if: runner.os == 'Linux'
+        working-directory: docs
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          echo "PARCELA_PLAYWRIGHT_MODULE=$PWD/node_modules/playwright" >> "$GITHUB_ENV"
       - name: Live suites against real Caddy
         run: scripts/check-live --jobs 4 ${{ matrix.os == 'macos-latest' && 'core docs-example service-sets ports recovery upgrades' || '' }}
         env:
