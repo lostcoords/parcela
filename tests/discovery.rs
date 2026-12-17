@@ -188,8 +188,7 @@ fn ls_shows_unregistered_jj_workspaces_without_snapshotting_or_registering() {
     assert_eq!(before, operation(&source));
 }
 
-#[test]
-fn ls_names_an_unregistered_git_worktree_after_its_directory() {
+fn detached_worktree() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
     let temp = TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let source = root.join("source");
@@ -216,6 +215,54 @@ fn ls_names_an_unregistered_git_worktree_after_its_directory() {
         &source,
         &["worktree", "add", "--detach", sibling.to_str().unwrap()],
     );
+    (temp, source, sibling)
+}
+
+#[test]
+fn moved_git_worktree_requires_an_explicit_reconnect() {
+    let (temp, source, sibling) = detached_worktree();
+    let state = temp.path().join("state");
+    let register = |path: &Path, args: &[&str]| -> Value {
+        let result = output(
+            Command::new(env!("CARGO_BIN_EXE_parcela"))
+                .arg("--state-dir")
+                .arg(&state)
+                .arg("--path")
+                .arg(path)
+                .arg("register")
+                .args(args),
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let registered = register(&sibling, &[]);
+    let moved = source.with_file_name("renamed");
+    git(
+        &source,
+        &[
+            "worktree",
+            "move",
+            sibling.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(ls(&source, &state)["workspaces"][0]["source_exists"], false);
+    if fs::metadata(&moved).unwrap().created().is_err() {
+        return;
+    }
+    let updated = register(&moved, &["--reconnect", registered["id"].as_str().unwrap()]);
+    assert_eq!(registered["hostname"], updated["hostname"]);
+    assert_eq!(registered["id"], updated["id"]);
+    assert_eq!(updated["source"], json!(moved));
+    let inventory = ls(&moved, &state);
+    assert_eq!(inventory["workspaces"][0]["current"], true);
+    assert_eq!(inventory["workspaces"][0]["source_exists"], true);
+    assert_eq!(inventory["unregistered"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn ls_names_an_unregistered_git_worktree_after_its_directory() {
+    let (temp, source, sibling) = detached_worktree();
+    let root = temp.path();
     let head = git(&source, &["rev-parse", "HEAD"]);
     let state = root.join("state");
     let listing = ls(&sibling, &state);
