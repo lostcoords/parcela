@@ -88,11 +88,19 @@ fn check_private_file(path: &Path, file: File) -> Result<File> {
 }
 /// The kernel releases this lock on exit/crash. Never signal a persisted PID.
 pub struct Lock {
-    _file: File,
+    file: File,
+}
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // A concurrent fork briefly duplicates even close-on-exec files.
+        // Unlock the open file description when the owner releases it,
+        // without waiting for an unrelated child to exec.
+        let _ = self.file.unlock();
+    }
 }
 impl Lock {
     pub fn identity(&self) -> Result<Identity> {
-        Ok(Identity::from_metadata(&self._file.metadata()?))
+        Ok(Identity::from_metadata(&self.file.metadata()?))
     }
     pub fn acquire(path: &Path) -> Result<Self> {
         Self::try_acquire(path)?.with_context(|| {
@@ -106,7 +114,7 @@ impl Lock {
         let file = file(path)?;
         // SAFETY: fd is held by file; flock does not retain a pointer.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(Some(Self { _file: file }));
+            return Ok(Some(Self { file }));
         }
         let error = std::io::Error::last_os_error();
         if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -227,6 +235,7 @@ impl Identity {
         // SAFETY: the file owns the descriptor throughout the nonblocking lock probe.
         let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
         if result == 0 {
+            file.unlock()?;
             return Ok(false);
         }
         let error = std::io::Error::last_os_error();
@@ -250,5 +259,24 @@ impl Identity {
         );
         fs::remove_file(path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_temporary_descriptor_copy_cannot_extend_a_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.lock");
+        let owner = Lock::acquire(&path).unwrap();
+        let copy = owner.file.try_clone().unwrap();
+        assert!(Lock::try_acquire(&path).unwrap().is_none());
+        drop(owner);
+        let next = Lock::acquire(&path).unwrap();
+        drop(copy);
+        assert!(Lock::try_acquire(&path).unwrap().is_none());
+        drop(next);
     }
 }
