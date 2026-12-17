@@ -160,3 +160,6 @@ impl Plan {
         )
     }
 }
+
+#[cfg(test)]
+mod check;
