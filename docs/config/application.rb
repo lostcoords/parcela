@@ -6,6 +6,8 @@ require "action_controller/railtie"
 require "action_view/railtie"
 
 Bundler.require(*Rails.groups)
+# A shared run serves the same live Rails app without the source editor.
+require "tensaku" if Rails.env.development? && ENV["PARCELA_SHARE_HOSTS"].to_s.empty?
 
 require "kiln/content"
 require_relative "../lib/downloads"

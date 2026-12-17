@@ -17,5 +17,5 @@ gem "commonmarker", "~> 2.9"
 gem "rouge"
 
 group :development do
-  gem "tensaku", "~> 0.3.5"
+  gem "tensaku", "~> 0.3.5", require: false
 end
