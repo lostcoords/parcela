@@ -16,7 +16,7 @@ const HELP: &str = "{about}
 
 {usage-heading} {usage}
 
-  First run     parcela init → review parcela.yaml → parcela up -d
+  First run     parcela init → review parcela.yaml → parcela up -d --no-share
   Finish        parcela down
 
 Commands:
@@ -183,6 +183,9 @@ pub enum Command {
         /// Print the setup prompt for a coding agent without inspecting the project
         #[arg(long, conflicts_with_all = ["command", "name"])]
         prompt: bool,
+        /// Print the proposed YAML without writing files (also when piped)
+        #[arg(long, conflicts_with = "prompt")]
+        dry_run: bool,
         /// Project name
         #[arg(long)]
         name: Option<String>,

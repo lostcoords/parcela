@@ -141,7 +141,9 @@ pub fn bare(global: Global) -> Result<i32> {
         );
     }
     let hint = match parcela::project::config::find_manifest_root(&global.path)? {
-        None => "No parcela.yaml here. Create one with `parcela init`, then run `parcela up`.",
+        None => {
+            "No parcela.yaml here. Preview with `parcela init --dry-run`, then create it with `parcela init`."
+        }
         Some(source) => {
             Manifest::load(&source.join("parcela.yaml"))?;
             let registered = Registry::open(&state_dir(global.state_dir.clone())?, false)?
@@ -158,7 +160,7 @@ pub fn bare(global: Global) -> Result<i32> {
                     &Default::default(),
                 );
             }
-            "Not started yet. Run `parcela up`."
+            "Not started yet. Run `parcela up --no-share` for a local start."
         }
     };
     out.emit(&serde_json::json!({"hint": hint}), |_| {
@@ -303,14 +305,24 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             let (_, manifest) = project(&workspace.source)?;
             super::environments::restore(&registry, &manifest, &workspace, &name, out)
         }
-        Command::Init { name, command, .. } => {
+        Command::Init {
+            name,
+            command,
+            dry_run,
+            ..
+        } => {
             let front_door = FrontDoor::load(&state)?;
             super::init::run(
                 &cli.path,
                 name.as_deref(),
                 command.as_deref(),
                 front_door,
-                out,
+                dry_run,
+                if dry_run && !cli.json {
+                    Output::Human
+                } else {
+                    out
+                },
             )?;
             Ok(0)
         }

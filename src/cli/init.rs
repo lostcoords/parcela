@@ -107,13 +107,19 @@ pub fn run(
     name: Option<&str>,
     command: Option<&str>,
     front_door: FrontDoor,
+    dry_run: bool,
     out: Output,
 ) -> Result<()> {
     let directory = directory
         .canonicalize()
         .with_context(|| format!("resolve {}", directory.display()))?;
+    anyhow::ensure!(
+        directory.is_dir(),
+        "{} is not a directory",
+        directory.display()
+    );
     let path = directory.join("parcela.yaml");
-    if fs::symlink_metadata(&path).is_ok() {
+    if path.is_symlink() || path.try_exists()? {
         bail!(
             "{} already exists; edit it, or check it with `parcela doctor`",
             path.display()
@@ -148,27 +154,33 @@ pub fn run(
         "the generated parcela.yaml would be invalid; choose another --name or --command",
     )?;
     let url = front_door.url(&manifest.hostname(true, "primary")?);
+    let mut result = serde_json::json!({
+        "project": manifest.project.name,
+        "url": url,
+        "services": {"web": suggestion.command},
+        "notes": [DATA_NOTE],
+    });
+    if dry_run {
+        result["dry_run"] = true.into();
+        result["path"] = serde_json::json!(path);
+        result["yaml"] = serde_json::json!(text);
+        return out.emit(&result, |_| text);
+    }
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
         .with_context(|| format!("create {}", path.display()))?;
     file.write_all(text.as_bytes())?;
-    let result = serde_json::json!({
-        "created": path,
-        "project": manifest.project.name,
-        "url": url,
-        "services": {"web": suggestion.command},
-        "notes": [DATA_NOTE],
-    });
+    result["created"] = serde_json::json!(path);
     out.emit(&result, |style| {
         format!(
-            "{} Created {}\n  web  {}\n  url  {}\n\n{DATA_NOTE}\n\nNext, run {}\n",
+            "{} Created {}\n  web  {}\n  url  {}\n\n{DATA_NOTE}\n\nReview the file and data bindings before running {}\n",
             style.ok(),
             path.display(),
             suggestion.command,
             style.url(&url),
-            style.bold("parcela up"),
+            style.bold("parcela up --detach --no-share"),
         )
     })
 }

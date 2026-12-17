@@ -33,6 +33,8 @@ Check PostgreSQL, Redis, queues, uploads, local ports and external APIs.
 Prefer one local PostgreSQL server with a database per environment when
 compatible. Check the actual connection target before any data changes.
 
+If parcela.yaml is missing, preview the suggested configuration with
+parcela init --dry-run. Review it before writing. Preserve existing files.
 Reuse the project's commands. Create or update parcela.yaml and any
 small project scripts needed. Bind HTTP services to 127.0.0.1:$PORT.
 Separate runtime files with PARCELA_DATA_DIR. Use PARCELA_ENVIRONMENT_ID
@@ -42,7 +44,8 @@ data on teardown by default.
 Ask before creating worktrees, provisioning or migrating databases,
 seeding, starting workers with external effects or changing trust or
 sharing. Never use production data. Preview the plan with parcela context.
-Run parcela doctor and parcela sharing.
+Run parcela doctor and parcela sharing. A domain prefix changes routing
+only. Check who can reach a shared URL before enabling it.
 With approval, start locally using parcela up --detach --no-share.
 Verify two checkouts have different URLs and independent data using
 a disposable test record. Stop one and check the other still works.
@@ -62,26 +65,27 @@ For example, a web process and its worker often need the **same database within 
 
    With Homebrew, use `brew install lostcoords/tap/parcela` instead. For a nightly build, add `sh -s -- --nightly` to the installer command. For a source build, use `cargo install --git https://github.com/lostcoords/parcela --locked` and install [Caddy](https://caddyserver.com/docs/install) separately.
 
-2. From your project root, create the configuration.
+2. From your project root, preview the configuration.
 
    ```sh
-   parcela init
+   parcela init --dry-run
    ```
 
-   Review the generated `parcela.yaml`. Parcela can suggest commands for Vite, Next.js, Rails and Django. If it cannot detect a command, supply one with `parcela init --command 'your command here'`. Each HTTP service must listen on `127.0.0.1:$PORT` and answer its `http.healthcheck` path with a 2xx response.
+   This prints the proposed `parcela.yaml` without writing files or running your project. Review it, then run `parcela init` to create the file. If the file already exists, review it directly. Parcela can suggest commands for Vite, Next.js, Rails and Django. If it cannot detect a command, supply one with `parcela init --command 'your command here'`. Each HTTP service must listen on `127.0.0.1:$PORT` and answer its `http.healthcheck` path with a 2xx response.
 
 3. Check the configuration and tools.
 
    ```sh
    parcela doctor
+   parcela sharing
    ```
 
    Fix any failed checks before starting. [Configure your app](/docs/frameworks) covers workers, databases, and setup hooks. Separate URLs do not separate data.
 
-4. Start the environment.
+4. Start locally. The `--no-share` flag disables network sharing for this run, even if your account has saved sharing defaults. Other users of this machine can still reach loopback services.
 
    ```sh
-   parcela up --detach
+   parcela up --detach --no-share
    ```
 
    Open the HTTPS URL in the output. The first `up` in a terminal offers to trust the local certificate authority behind your system's password prompt. Scripts and agents never change trust. If your browser warns, run `parcela trust` in a terminal, then restart the browser. For a command-line check without system trust, use `curl --cacert "$(parcela trust --print)" "$(parcela url)"`.
@@ -101,7 +105,7 @@ For example, a web process and its worker often need the **same database within 
 | --- | --- |
 | Check this environment | `parcela status --current` |
 | Read one service's output | `parcela logs web --tail 50` |
-| Apply configuration changes | `parcela restart --detach` |
+| Apply configuration changes locally | `parcela restart --detach --no-share` |
 | Run a configured task | `parcela task test` |
 | Print an API URL | `parcela url api` |
 | List checkouts | `parcela status` |

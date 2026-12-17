@@ -43,6 +43,7 @@ pub fn main() {
                 | args::Command::Sharing(_)
                 | args::Command::Rm { dry_run: true, .. }
                 | args::Command::Init { prompt: true, .. }
+                | args::Command::Init { dry_run: true, .. }
         )
     ))
     .then(|| telemetry::begin(args.global.state_dir.clone()));

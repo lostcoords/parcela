@@ -156,7 +156,7 @@ fn missing_manifest_and_unstarted_checkout_point_to_the_next_command() {
     bare.arg("--path").arg(&root).arg("--state-dir").arg(&state);
     assert_eq!(
         common::on_terminal(bare).1,
-        "No parcela.yaml here. Create one with `parcela init`, then run `parcela up`.\nSee `parcela --help` for every command.\n"
+        "No parcela.yaml here. Preview with `parcela init --dry-run`, then create it with `parcela init`.\nSee `parcela --help` for every command.\n"
     );
     let app = checkout(
         &root,
@@ -166,7 +166,7 @@ fn missing_manifest_and_unstarted_checkout_point_to_the_next_command() {
     let bare = cli(&app, &state, &[]);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bare.stdout).unwrap(),
-        serde_json::json!({"hint": "Not started yet. Run `parcela up`."})
+        serde_json::json!({"hint": "Not started yet. Run `parcela up --no-share` for a local start."})
     );
     for command in ["status", "url"] {
         let output = cli(
