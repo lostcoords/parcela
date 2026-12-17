@@ -53,20 +53,24 @@ def verify(root):
         for path, message in samples:
             cli(path, "task", "add", "--", message)
         cli(primary, "restart", "--detach", "--no-share")
-        names = set()
-        for path, message in samples:
+
+        def check(path, *messages):
             env_id = json.loads(cli(path, "status", "--current"))["workspace"]["id"]
             name = "shop_" + env_id
-            names.add(name)
             url = cli(path, "url").strip()
             body = run("curl", "-q", "-fsS", "--max-time", "10", "--cacert",
                        state / "proxy/data/pki/authorities/local/root.crt",
                        "--resolve", f"{urlparse(url).hostname}:{https}:127.0.0.1", url)
-            if body != cli(path, "task", "show") or body.splitlines() != [name, message]:
+            if body != cli(path, "task", "show") or body.splitlines() != [name, *messages]:
                 raise RuntimeError(f"Unexpected response from {url}: {body!r}")
-            print(url, name, message, sep="  ")
-        if len(names) != 2:
+            print(url, name, *messages, sep="  ")
+            return name
+
+        if len({check(path, message) for path, message in samples}) != 2:
             raise RuntimeError("Expected two distinct databases")
+        cli(primary, "down")
+        cli(preview, "task", "add", "--", "after primary stopped")
+        check(preview, samples[1][1], "after primary stopped")
     finally:
         try:
             if (state / "registry.sqlite3").exists():

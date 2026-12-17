@@ -9,7 +9,7 @@ PATH="$PWD/target/debug:$PATH" python3 examples/shared-postgres/verify.py
 
 The script creates a temporary Git repository and a private PostgreSQL cluster. PostgreSQL listens only on a Unix socket in the temporary directory. The script starts the primary checkout, then runs `parcela create review --new-branch feature/review --up --no-share` with an explicit destination. It writes a different message through `parcela task add` in each checkout and restarts the primary app. Both HTTPS responses must agree with `parcela task show` and contain only that checkout's message.
 
-You'll see two local URLs, database names and messages. The script checks TLS with the temporary proxy's CA, stops the services and removes its temporary files on success. It prints the temporary directory on failure. It does not install certificates or use your existing PostgreSQL credentials.
+The script then stops the primary checkout and verifies another write and HTTPS read in the review checkout. You'll see two local URLs, database names and messages. The script checks TLS with the temporary proxy's CA, stops the services and removes its temporary files on success. It prints the temporary directory on failure. It does not install certificates or use your existing PostgreSQL credentials.
 
 ## Use the pattern in your project
 
