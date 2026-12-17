@@ -180,12 +180,7 @@ def lan_pairing(live, source, cases):
 
 def run(caddy, **_):
     with Live('sharing', caddy) as live:
-        # Its own host settings, since this suite turns the badge off and on.
-        os.environ['PARCELA_CONFIG'] = str(live.root / 'config.toml')
-        try:
-            return sharing(live)
-        finally:
-            del os.environ['PARCELA_CONFIG']
+        return sharing(live)
 
 
 def sharing(live):

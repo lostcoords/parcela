@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+# Child CLIs use disposable state and must never inherit a real sharing profile.
+unset PARCELA_DOMAIN PARCELA_DOMAIN_PORT PARCELA_LAN PARCELA_TAILSCALE PARCELA_HTTPS_PORT PARCELA_STATE_DIR
+export PARCELA_CONFIG=/dev/null PARCELA_NO_TRUST=1
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked

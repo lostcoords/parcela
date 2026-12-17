@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'target') / 'debug/parcela'
@@ -71,10 +72,25 @@ class Live:
         self.proxy = None
 
     def __enter__(self):
+        # Every child, including old releases and direct subprocess calls, gets
+        # this fixture's settings. Parallel suites run in separate processes.
+        self.environment = patch.dict(os.environ, {
+            'PARCELA_CONFIG': str(self.root / 'config.yaml'),
+            'PARCELA_STATE_DIR': str(self.state),
+            'PARCELA_NO_TRUST': '1',
+            'DO_NOT_TRACK': '1',
+        })
+        self.environment.start()
+        for key in ('PARCELA_LAN', 'PARCELA_TAILSCALE', 'PARCELA_DOMAIN',
+                    'PARCELA_DOMAIN_PORT', 'PARCELA_HTTPS_PORT'):
+            os.environ.pop(key, None)
         return self
 
     def __exit__(self, failure, *_):
-        self.close()
+        try:
+            self.close()
+        finally:
+            self.environment.stop()
         if failure is None:
             shutil.rmtree(self.root, ignore_errors=True)
 

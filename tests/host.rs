@@ -318,7 +318,10 @@ fn a_busy_configured_proxy_port_points_to_the_setting_that_wins() {
 fn an_automatic_endpoint_cannot_take_the_explicit_default_port() {
     let temp = TempDir::new().unwrap();
     let config = temp.path().join("config.yaml");
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    // Keep the fixture below ephemeral ports used concurrently by the OS and other tests.
+    let listener = (18000..19000)
+        .find_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
+        .unwrap();
     let port = listener.local_addr().unwrap().port();
     fs::write(&config, format!("ports:\n  backend: {port}-{port}\n")).unwrap();
     fs::write(
