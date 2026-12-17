@@ -666,3 +666,25 @@ fn preview_role_persists_across_detach_restart_and_login() {
         serde_json::json!(["https://review-restart.dev.test"])
     );
 }
+
+#[test]
+fn incompatible_proxy_refuses_a_serve_restart_before_shutdown() {
+    if parcela::process::on_path("caddy").is_none() {
+        return;
+    }
+    let fixture = Fixture::new(WEB, "");
+    let started = fixture.success(&["up", "--detach", "--no-share"]);
+    let path = fixture.0.path().join("state/proxy/router.json");
+    let mut router: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let original = router["protocol"].clone();
+    router["protocol"] = (parcela::proxy::router::PROTOCOL + 1).into();
+    parcela::state::private::write_json(&path, &router).unwrap();
+    let attempt = fixture.run(&["restart", "--detach", "--tailscale"]);
+    router["protocol"] = original;
+    parcela::state::private::write_json(&path, &router).unwrap();
+    assert!(!attempt.status.success());
+    let error = String::from_utf8_lossy(&attempt.stderr);
+    assert!(error.contains("Tailscale leases"), "{error}");
+    let status = fixture.success(&["status", "--current"]);
+    assert_eq!(status["live"]["owner_pid"], started["live"]["owner_pid"]);
+}

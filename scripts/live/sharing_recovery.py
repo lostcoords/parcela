@@ -45,7 +45,7 @@ class LocalAPI(BaseHTTPRequestHandler):
         if self.path.startswith('/localapi/v0/status'):
             self.reply({'CurrentTailnet': {'MagicDNSSuffix': 'example.ts.net', 'MagicDNSEnabled': True},
                         'BackendState': 'Running', 'CertDomains': [TAIL],
-                        'Self': {'ID': 'node-fixture', 'DNSName': TAIL + '.', 'Capabilities': ['https://tailscale.com/cap/https']}})
+                        'Self': {'ID': self.server.node, 'DNSName': TAIL + '.', 'Capabilities': ['https://tailscale.com/cap/https']}})
         elif self.path == '/localapi/v0/serve-config':
             self.reply(self.server.config)
         elif self.path.startswith('/localapi/v0/watch-ipn-bus'):
@@ -128,7 +128,7 @@ def resolve(name):
     return True
 
 
-def check(live, source, mode, revoked):
+def check(live, source, mode, revoked, daemon):
     owner = live.spawn(source, 'up', '--primary', '--lan-ip', IP, '--tailscale')
 
     def ready():
@@ -179,7 +179,15 @@ def check(live, source, mode, revoked):
 
     if mode == 'recovered':
         crash_owner()
-        recovered = live.json(source, 'up', '--detach')
+        denied = live.cli(source, 'up', '--detach', check=False)
+        assert denied.returncode and 'different sharing settings' in denied.stderr, denied
+        flags = ('up', '--detach', '--lan-ip', IP, '--tailscale')
+        daemon.node = 'different-node'
+        denied = live.cli(source, *flags, check=False)
+        assert denied.returncode and 'Tailscale node changed' in denied.stderr, denied
+        assert withdrawn(path)
+        daemon.node = 'node-fixture'
+        recovered = live.json(source, *flags)
         assert recovered['recovered'] and recovered['live']['state'] == 'ready', recovered
         wait_for(lambda: visit(paired)[0] == 200, [live.proxy])
         assert mappings() == expected and resolve('shop.local')
@@ -275,6 +283,7 @@ def main():
         raise SystemExit('run with scripts/check-sharing in a private namespace')
     assert not shutil.which('dns-sd'), 'this test requires the Linux Avahi publisher'
     with socketserver.ThreadingUnixStreamServer('/run/tailscale/tailscaled.sock', LocalAPI) as server:
+        server.node = "node-fixture"
         server.config = OTHER
         threading.Thread(target=server.serve_forever, daemon=True).start()
         unrelated = subprocess.Popen(['avahi-publish', '-a', '-R', 'other.local', IP])
@@ -284,7 +293,7 @@ def main():
             source = live.checkout('shop', MANIFEST)
             revoked = None
             for mode in ('normal', 'recovered', 'interrupted'):
-                revoked = check(live, source, mode, revoked)
+                revoked = check(live, source, mode, revoked, server)
             check_expiry(live)
             check_caddy_recovery(live)
         unrelated.terminate()
