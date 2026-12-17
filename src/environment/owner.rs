@@ -93,7 +93,7 @@ pub(super) struct Owner<'a> {
     pub(super) supervisor: Supervisor,
     pub(super) control: control::Server,
     pub(super) signals: Signals,
-    /// Whether this generation runs `hooks.setup`, so readiness marks it done.
+    /// Whether this generation still needs to record a successful setup.
     pub(super) setup: bool,
     /// Set once every service answered; an adopted run that was ready starts set.
     pub(super) ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -137,6 +137,18 @@ impl Owner<'_> {
                 return Ok(0);
             }
             self.advance()?;
+            // A later prestart or service failure must not repeat a successful seed.
+            if self.setup
+                && self
+                    .record
+                    .children
+                    .get("setup")
+                    .and_then(|child| child.exit)
+                    == Some(0)
+            {
+                private::write_bytes(&self.path.join(SETUP_DONE), b"")?;
+                self.setup = false;
+            }
             if let Some(failure) = self.supervisor.failure(!became_ready) {
                 anyhow::bail!(failure);
             }
@@ -275,9 +287,6 @@ impl Owner<'_> {
                         &self.path.join("last-successful.json"),
                         &self.record.manifest,
                     )?;
-                    if self.setup {
-                        private::write_bytes(&self.path.join(SETUP_DONE), b"")?;
-                    }
                 }
             }
             // The routes come back by themselves once the new proxy runs: its token differs.

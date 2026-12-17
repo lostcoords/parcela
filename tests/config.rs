@@ -231,6 +231,14 @@ fn every_rule_has_one_error() {
             "service db needs a command",
         ),
         (
+            format!("{minimal}  jobs: {{command: worker, healthcheck: '  '}}\n"),
+            "service jobs: healthcheck needs a command",
+        ),
+        (
+            format!("{minimal}  jobs: {{command: worker, healthcheck: \"test\\0\"}}\n"),
+            "service jobs: healthcheck needs a command",
+        ),
+        (
             format!(
                 "{minimal}  db: {{command: postgres, compose: {{file: compose.yml, services: [db]}}}}\n"
             ),

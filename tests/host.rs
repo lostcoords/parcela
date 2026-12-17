@@ -275,3 +275,56 @@ fn devices_are_approved_and_revoked_from_the_cli() {
     assert_eq!(usage.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&usage.stderr).contains("<ID>"));
 }
+
+#[test]
+fn a_busy_configured_proxy_port_points_to_the_setting_that_wins() {
+    let temp = TempDir::new().unwrap();
+    let config = temp.path().join("config.yaml");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fs::write(&config, format!("proxy:\n  port: {port}\n")).unwrap();
+    let report = cli(&config, &temp.path().join("state"), &["doctor", "--json"]);
+    let json: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let proxy = json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["name"] == "proxy")
+        .unwrap();
+    assert_eq!(proxy["ok"], false);
+    assert_eq!(proxy["fix"], "parcela config set proxy.port N");
+}
+
+#[test]
+fn an_automatic_endpoint_cannot_take_the_explicit_default_port() {
+    let temp = TempDir::new().unwrap();
+    let config = temp.path().join("config.yaml");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fs::write(&config, format!("ports:\n  backend: {port}-{port}\n")).unwrap();
+    fs::write(
+        temp.path().join("parcela.yaml"),
+        "version: 1
+project: example
+services:
+  api: {command: unused, http: {subdomain: api, healthcheck: /}}
+  web: {command: unused, http: {healthcheck: /}}
+",
+    )
+    .unwrap();
+    drop(listener);
+    // Only the requested port is in range. The automatic allocation must report
+    // exhaustion, never claim that port and then blame another process for using it.
+    let error = stderr(&cli(
+        &config,
+        &temp.path().join("state"),
+        &[
+            "--path",
+            temp.path().to_str().unwrap(),
+            "up",
+            "--backend-port",
+            &port.to_string(),
+        ],
+    ));
+    assert!(error.contains("no free backend port"), "{error}");
+}

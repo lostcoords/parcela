@@ -209,7 +209,7 @@ hooks:
 
 `setup` and `prestart` take a `command` and an optional `depends_on`. On `up`, Parcela starts the hooks' `depends_on` services, waits until they are ready, runs `setup` if it is due, then `prestart`, then starts every other service. A hook that exits nonzero stops `up` with its exit code and output, and no other service starts. `parcela logs setup` shows a hook's output again, until the next run.
 
-A failed setup is retried on the next start. A successful setup is skipped unless `--setup` is given.
+A failed setup is retried on the next start. Once setup exits successfully, the next start skips it even if prestart or a service failed. Use `--setup` to run it again.
 
 ## ports
 

@@ -689,11 +689,16 @@ impl Manifest {
                 !process.command.trim().is_empty() && !process.command.contains('\0'),
                 "service {name} needs a command"
             );
-            if let Some(stop) = &process.stop {
-                ensure!(
-                    !stop.trim().is_empty() && !stop.contains('\0'),
-                    "service {name}: stop needs a command"
-                );
+            for (field, command) in [
+                ("healthcheck", &process.healthcheck),
+                ("stop", &process.stop),
+            ] {
+                if let Some(command) = command {
+                    ensure!(
+                        !command.trim().is_empty() && !command.contains('\0'),
+                        "service {name}: {field} needs a command"
+                    );
+                }
             }
             if let Some(dir) = &process.working_dir {
                 ensure!(

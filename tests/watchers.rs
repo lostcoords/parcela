@@ -99,6 +99,18 @@ fn watcher_lifecycle_needs_no_proxy_ports_or_url() {
 }
 
 #[test]
+fn block_tasks_append_arguments_to_the_last_command_and_preserve_exit_status() {
+    let env = Environment::new(&format!(
+        "{WATCHER}  print:\n    command: |\n      # Print each argument separately\n      printf '# <%s>\\n'\n  fail:\n    command: |\n      false\n"
+    ));
+    env.success(&["up", "--detach"]);
+    let task = env.run(&["task", "print", "--", "two words", "a # b", "$HOME"]);
+    assert!(task.status.success(), "{task:?}");
+    assert_eq!(task.stdout, b"# <two words>\n# <a # b>\n# <$HOME>\n");
+    assert_eq!(env.run(&["task", "fail"]).status.code(), Some(1));
+}
+
+#[test]
 fn watcher_readiness_waits_for_hooks_and_command_healthchecks() {
     let env = Environment::new(
         "version: 1\nproject: checks\nreadiness_timeout_seconds: 1\nhooks:\n  prestart:\n    command: sleep 0.2; touch prepared\nservices:\n  build:\n    command: exec sleep 300\n    healthcheck: test -f missing\n",
@@ -308,6 +320,51 @@ fn invalid_http_to_watcher_restart_preserves_the_running_generation_and_setup() 
         fs::read_to_string(env.path().join("setup-count")).unwrap(),
         "setup\n"
     );
+}
+
+#[test]
+fn successful_setup_is_not_repeated_after_a_prestart_failure() {
+    let env = Environment::new(
+        "version: 1
+project: retry
+hooks:
+  setup:
+    command: echo seed >> setup-count
+  prestart:
+    command: test -f prepared
+services:
+  worker:
+    command: exec sleep 300
+",
+    );
+    let failed = env.run(&["up", "--detach"]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("hooks.prestart failed"));
+    fs::write(env.path().join("prepared"), "").unwrap();
+    env.success(&["up", "--detach"]);
+    assert_eq!(
+        fs::read_to_string(env.path().join("setup-count")).unwrap(),
+        "seed\n"
+    );
+}
+
+#[test]
+fn a_worker_that_exits_before_its_probe_passes_does_not_make_the_run_ready() {
+    let env = Environment::new(
+        "version: 1
+project: checked
+readiness_timeout_seconds: 4
+services:
+  worker:
+    command: exit 0
+    healthcheck: exit 1
+  sibling:
+    command: exec sleep 300
+",
+    );
+    let failed = env.run(&["up", "--detach"]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("worker exited with code 0"));
 }
 
 #[test]

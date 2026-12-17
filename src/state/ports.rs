@@ -33,6 +33,8 @@ pub(crate) fn allocate(
         .iter()
         .filter(|session| session.status != SessionStatus::Stopped)
         .flat_map(Session::leased_ports)
+        // An earlier service in name order must not take the default's explicit port.
+        .chain(port)
         .chain(router.map(|router| router.front_door.https))
         .collect();
     let mut endpoints = Vec::new();

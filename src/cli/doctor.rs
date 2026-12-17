@@ -194,7 +194,7 @@ fn proxy(state: &Path) -> Check {
                     "not running, and port {port} is in use by {}",
                     parcela::process::port_holder(port)
                 ),
-                "parcela proxy start --port <n>",
+                "parcela config set proxy.port N",
             ),
         },
         Ok(Status::Unhealthy(error)) => Check::fail(

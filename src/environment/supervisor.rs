@@ -594,7 +594,7 @@ impl Supervisor {
             .zip(&self.slots)
             .filter_map(|(node, slot)| {
                 let ready = match &slot.state {
-                    State::Exited(Some(0)) => true,
+                    State::Exited(Some(0)) => node.probe.is_none() || slot.healthy,
                     State::Running(_) => {
                         node.kind != Kind::Hook && (node.probe.is_none() || slot.healthy)
                     }
@@ -651,7 +651,8 @@ impl Supervisor {
                 _ if !starting || matches!(node.program, Program::Argv(_)) => None,
                 // A one-shot process, like an asset build, may finish during startup.
                 (Kind::Service, State::Exited(Some(0) | None))
-                    if !matches!(node.probe, Some(Probe::Http { .. })) =>
+                    if node.probe.is_none()
+                        || (matches!(node.probe, Some(Probe::Exec(_))) && slot.healthy) =>
                 {
                     None
                 }

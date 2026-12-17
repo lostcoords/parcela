@@ -33,11 +33,17 @@ pub fn task(
     let path = prepare_directory(registry, workspace)?;
     let _lock = Lock::acquire(&path.join("task.lock"))?;
     let env = for_command(registry, manifest, workspace, &path)?;
-    // Extra arguments follow the command, like `parcela task test -- spec/models`.
+    // A YAML block typically ends in a newline. Appending "$@" after it would run
+    // the first argument as a separate command and mask the task's exit code.
+    let script = if args.is_empty() {
+        task.command.clone()
+    } else {
+        format!("{} \"$@\"", task.command.trim_end())
+    };
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
-        .arg(format!("{} \"$@\"", task.command))
+        .arg(script)
         .arg(name)
         .args(args)
         .current_dir(&workspace.source);

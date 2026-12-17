@@ -111,7 +111,7 @@ Registers the checkout on first use and starts the configured services. If HTTP 
 | `--domain-port N` | The loopback port for `--domain`, 1480 by default, minimum 1024. Also set by `PARCELA_DOMAIN_PORT`. |
 | `--no-share` | Disables all sharing for this run, including host defaults and environment variables. Use `restart --no-share` for an already shared run. |
 
-`hooks.prestart` runs on every new start after setup. A hook failure, an HTTP service exit, or a nonzero process exit before first readiness stops startup. A non-HTTP process may finish with code 0.
+`hooks.prestart` runs on every new start after setup. A hook failure, an HTTP service exit, or a nonzero process exit before first readiness stops startup. A non-HTTP process may finish with code 0. If it declares a healthcheck, the check must pass before the process exits.
 
 After readiness, ordinary services are not restarted automatically. Exits are reported. If an HTTP service stops listening for longer than the readiness timeout, `readiness_timeout_seconds` in `parcela.yaml` (60 seconds by default), the environment stops. Sharing publishers have a separate retry policy.
 
