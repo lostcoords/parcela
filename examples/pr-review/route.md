@@ -36,7 +36,29 @@ The test starts sandboxed headless Chromium under an unprivileged user with priv
 
 Two reviewers see their own text, get denied when opening each other's addresses and keep separate cookie jars. The controller drops guest cookies, redirects and headers. A third fixture returns a script and the controller closes that channel without delivering the script. The driver explicitly closes the revoked browser context, verifies a fresh one cannot reopen its address and checks the other reviewer still has access.
 
-This exercises a fixed text viewer and the controller policy. It does not test a browser connected to a VM, a real HTTP gateway, TLS, or the safety of rendering arbitrary HTML. Revocation cannot erase content a reviewer has already saved.
+### Connect Chromium to real guests
+
+Run this combined check with the VM and browser prerequisites above. The last argument defaults to the repository’s trusted `docs/node_modules` directory.
+
+```sh
+scripts/check-review-vm-browser /path/to/archlinux-bootstrap-x86_64.tar.zst \
+  /path/to/python-3.14.10-1-x86_64.pkg.tar.zst docs/node_modules
+```
+
+```mermaid
+flowchart LR
+  A["Reviewer A tab"] --> Driver["Trusted Playwright driver"]
+  B["Reviewer B tab"] --> Driver
+  Driver -->|"Anonymous pipes"| Broker["Host review controller"]
+  Broker -->|"Private channel A"| VM1["Guest A, port 32500"]
+  Broker -->|"Private channel B"| VM2["Guest B, port 32500"]
+```
+
+The browser and guest harness run in separate PID and mount namespaces. Chromium runs with its sandbox enabled and all network interfaces down. Playwright intercepts navigation to temporary `.invalid` origins. The driver sends only the test session, origin and path to the controller. Only fixed text or a denial comes back. The KVM guests each receive exactly two approved reads, verified independently on their serial consoles. Both reject unexpected request headers. A third, synthetic channel supplies the script rejection case.
+
+Revocation closes the affected channel. The driver closes that browser context and confirms that reopening its origin fails while the second guest still answers. The coordinator ties both process trees to its lifetime. The VM guardian bounds guest lifetime and discards private staging. No browser port, DNS record, account, external credential or host CA is needed.
+
+These tests use synthetic reviewer identities, a trusted driver and fixed text. They do not exercise a production HTTP gateway, browser TLS, or the safety of rendering arbitrary HTML. Host mount namespaces have private temporary directories, but the visible host filesystem is not a hardened guest image. Revocation cannot erase content a reviewer has already saved.
 
 ## What remains before exposing reviews
 

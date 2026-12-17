@@ -209,7 +209,7 @@ def reviewer(channel, owner, review, duration=12):
         process.join(2)
 
 
-def main(root, kernel):
+def inspect_review(root):
     assert os.getuid() != 0 and root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077
     if not __debug__:
         raise SystemExit('Checks require Python assertions')
@@ -218,7 +218,11 @@ def main(root, kernel):
         sys.executable, '-I', example / 'inspect_pr.py', '--repo-id', '123', '--author-id', '765',
         '--number', '42', '--base', 'main',
     ], input=(example / 'request.json').read_bytes())
-    review = json.loads(inspection)['identity']
+    return json.loads(inspection)['identity']
+
+
+def main(root, kernel):
+    review = inspect_review(root)
     with (guest(root, kernel, 'a') as one, guest(root, kernel, 'b') as two,
           reviewer(one, 'alice', review) as a, reviewer(two, 'bob', review, duration=3) as b):
         for change in [dict(owner='bob'), dict(reviewer=b.grant.reviewer), dict(run=b.grant.run),

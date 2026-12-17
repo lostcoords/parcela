@@ -25,6 +25,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', 'unsafe=1')
             self.send_header('Content-Length', str(len(page)))
             self.end_headers()
+            print('FIXTURE SERVED', sys.argv[1], flush=True)
             self.wfile.write(page)
             return
 

@@ -6,7 +6,9 @@ const { chromium } = require('playwright')
 const input = createInterface({ input: process.stdin })
 const lines = input[Symbol.asyncIterator]()
 async function receive() {
-  return JSON.parse((await lines.next()).value)
+  const { value, done } = await lines.next()
+  if (done) throw new Error('Reviewer channel closed')
+  return JSON.parse(value)
 }
 
 async function session(browser, reviewer) {
