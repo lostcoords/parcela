@@ -5,3 +5,19 @@ ignore-dev-dependencies = true
 
 [private]
 ignore = true
+
+# Keep exceptions local to the runtime crates that require them.
+[libloading]
+accepted = ["ISC"]
+
+[ring]
+accepted = ["ISC"]
+
+[rustls-webpki]
+accepted = ["ISC"]
+
+[untrusted]
+accepted = ["ISC"]
+
+[webpki-roots]
+accepted = ["CDLA-Permissive-2.0"]
