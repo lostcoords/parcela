@@ -466,7 +466,18 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
             });
         }
     }
-    withdraw_conflicts(&mut routes);
+    if routes.iter().any(|r| !r.domains.is_empty()) {
+        let policy = crate::state::host::Host::current()
+            .and_then(|host| crate::share::DomainPolicy::read(&host.sharing));
+        // Removed bindings cannot compete with a live route for the same
+        // authority. Local, LAN and temporary Serve routes are independent.
+        for route in &mut routes {
+            route
+                .domains
+                .retain(|domain| policy.as_ref().is_ok_and(|p| p.allows(domain)));
+        }
+        withdraw_conflicts(&mut routes);
+    }
     Ok(routes)
 }
 
@@ -719,8 +730,6 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
     let mut wildcards = Vec::new();
     // Separate servers prevent a front proxy on one port from reaching another port's names.
     let mut direct = service::Listener::default();
-    let policy =
-        std::cell::LazyCell::new(|| crate::state::host::Host::current().map(|h| h.sharing));
     let mut domains_by_port = std::collections::BTreeMap::<u16, Vec<Value>>::new();
     for Route {
         session,
@@ -883,12 +892,6 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
             }
             for domain in domains {
                 if domain.paired && router.protocol < 12 {
-                    continue;
-                }
-                if !policy
-                    .as_ref()
-                    .is_ok_and(|settings| domain.matches_policy(settings))
-                {
                     continue;
                 }
                 let host = domain.host(&endpoint.hostname);

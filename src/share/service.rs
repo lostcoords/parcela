@@ -143,12 +143,20 @@ pub(crate) fn verify(
     let key = PrivateKeyDer::from_pem_slice(key)?;
     let pair = rustls::sign::CertifiedKey::from_der(certificates, key, &crypto)?;
     pair.keys_match()?;
-    Ok(fingerprint(pair.end_entity_cert()?.as_ref()))
+    Ok(fingerprint(&pair.cert))
 }
-pub(crate) fn fingerprint(leaf: &[u8]) -> String {
+
+// Keep the complete ordered chain in the identity. Intermediates can
+// rotate without changing the key or the leaf certificate. DER is length
+// delimited, so changes to PEM wrapping do not trigger reloads.
+pub(crate) fn fingerprint(chain: &[CertificateDer<'_>]) -> String {
+    let mut hash = Sha256::new();
+    for certificate in chain {
+        hash.update(certificate.as_ref());
+    }
     format!(
         "service-{}",
-        Sha256::digest(leaf)
+        hash.finalize()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
@@ -158,6 +166,47 @@ pub(crate) fn fingerprint(leaf: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn binding_changes_withdraw_old_claims_without_a_bridge_fallback() {
+        use crate::share::{Domain, DomainPolicy};
+        let binding = Binding {
+            version: 1,
+            uid: 1111,
+            service: "svc:alice".into(),
+            domain: "alice.example.org".into(),
+            tls_port: 24443,
+            certificate: "/etc/cert.pem".into(),
+            private_key: "/etc/key.pem".into(),
+        };
+        let path = PathBuf::from("/etc/parcela/services/alice.json");
+        let mut route = Domain {
+            name: binding.domain.clone(),
+            port: binding.tls_port,
+            service: Some(binding.clone()),
+            binding_path: Some(path.clone()),
+            prefix: None,
+            paired: false,
+        };
+        let enrolled = DomainPolicy(Some((path.clone(), binding)));
+        let bridge = DomainPolicy(None);
+        assert!(enrolled.allows(&route));
+        assert!(!bridge.allows(&route));
+        route.service.as_mut().unwrap().service = "svc:bob".into();
+        assert!(!enrolled.allows(&route));
+        route.service = None;
+        assert!(!bridge.allows(&route));
+        route.binding_path = None;
+        assert!(bridge.allows(&route));
+        assert!(!enrolled.allows(&route));
+        let settings = crate::state::host::Sharing {
+            service: Some("/tmp/missing-binding.json".into()),
+            ..Default::default()
+        };
+        assert!(!route.matches_policy(&settings));
+        route.prefix = Some("alice".into());
+        assert!(!bridge.allows(&route));
+    }
+
     #[test]
     fn operator_policy_is_account_specific() {
         let mut b = Binding {

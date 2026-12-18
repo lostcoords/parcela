@@ -91,7 +91,7 @@ pub(super) fn verify_loaded(config: &Value) -> Result<()> {
     )
 }
 
-/// Check the leaf that Caddy actually selected. This is deliberately a local
+/// Check the chain that Caddy actually presented. This is deliberately a local
 /// TLS probe. It says nothing about remote reachability or Service grants.
 fn probe(config: &Value, roots: rustls::RootCertStore) -> Result<()> {
     use std::{
@@ -133,22 +133,28 @@ fn probe(config: &Value, roots: rustls::RootCertStore) -> Result<()> {
         tcp.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
         tls.complete_io(&mut tcp)?;
     }
-    let cert = tls
+    let chain = tls
         .peer_certificates()
-        .and_then(|c| c.first())
+        .filter(|chain| !chain.is_empty())
         .context("missing Service certificate")?;
     ensure!(
-        policy["certificate_selection"]["any_tag"][0]
-            == crate::share::service::fingerprint(cert.as_ref()),
+        policy["certificate_selection"]["any_tag"][0] == crate::share::service::fingerprint(chain),
         "unexpected Service certificate after reload"
     );
     Ok(())
 }
 
-pub(super) fn protect(route: &mut Value, host: &str) {
+fn authority(route: &mut Value, host: &str) {
     // Caddy host matching ignores the port. Only the published authority
     // (with an optional explicit 443) is meaningful on this ingress.
-    route["match"][0]["vars"] = json!({"{http.request.port}":["","443"]});
+    // Match the complete authority, since the port placeholder is also empty
+    // for malformed authorities such as "shop.example.com:".
+    let authority = format!(r"(?i)^{}(:443)?$", host.replace('.', r"\."));
+    route["match"][0]["vars_regexp"] = json!({"{http.request.hostport}":{"pattern":authority}});
+}
+
+pub(super) fn protect(route: &mut Value, host: &str) {
+    authority(route, host);
     let handlers = route["handle"].as_array_mut().expect("domain handlers");
     for handler in handlers.iter_mut() {
         if handler["headers"]["request"]["set"]["X-Parcela-Access"] == json!(["domain-device"]) {
@@ -160,7 +166,7 @@ pub(super) fn protect(route: &mut Value, host: &str) {
     req["set"]["Host"] = json!([host]);
     req["set"]["X-Forwarded-Host"] = json!([host]);
     req["set"]["X-Forwarded-Proto"] = json!(["https"]);
-    req["delete"] = json!(["X-Forwarded-For"]);
+    req["delete"] = json!(super::CLIENT_ADDRESS_HEADERS);
     handlers.insert(
         0,
         json!({"handler":"headers","request":{"delete":[
@@ -306,9 +312,11 @@ mod tests {
             route["handle"][1]["upstreams"] =
                 json!([{"dial":upstream.local_addr().unwrap().to_string()}]);
             listener.add(&binding, host).unwrap().push(route);
-            listener.add(&binding,preview).unwrap().push(json!({
+            let mut second = json!({
                 "match":[{"host":[preview]}],"handle":[{"handler":"static_response","status_code":204}],"terminal":true
-            }));
+            });
+            authority(&mut second, preview);
+            listener.add(&binding, preview).unwrap().push(second);
             let mut config = json!({"admin":{"listen":format!("unix/{}",admin.display()),"config":{"persist":false}},"apps":{"http":{"servers":{}}}});
             listener.configure(&mut config, &binding, tag);
             config
@@ -349,6 +357,12 @@ mod tests {
                     "Tailscale-User-Login: bad",
                     "-H",
                     "X-Forwarded-For: bad",
+                    "-H",
+                    "True-Client-IP: bad",
+                    "-H",
+                    "CF-Connecting-IP: bad",
+                    "-H",
+                    "Fastly-Client-IP: bad",
                     "-w",
                     "%{http_code}",
                     &format!("https://{name}/"),
@@ -367,6 +381,9 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e:#}: {}", fs::read_to_string(&log).unwrap()));
         assert_eq!(probe(preview, preview).stdout, b"204");
         assert_eq!(probe(preview, host).stdout, b"421");
+        assert_eq!(probe(&format!("{preview}:443"), preview).stdout, b"204");
+        assert_eq!(probe(&preview.to_ascii_uppercase(), preview).stdout, b"204");
+        assert_ne!(probe(&format!("{preview}:"), preview).stdout, b"204");
         assert_eq!(probe("shop.bob.example.org", host).stdout, b"421");
         assert!(
             !probe("shop.bob.example.org", "shop.bob.example.org")
@@ -374,12 +391,30 @@ mod tests {
                 .success()
         );
 
+        // An issuer chain can change at the same path with the leaf unchanged.
+        // Include the disposable CA so the test checks what Caddy sends over TLS.
+        let extended = [chain.as_slice(), &fs::read(root.join("ca.pem")).unwrap()].concat();
+        let extended_tag = verify(&extended, &key, &binding.domain, &roots).unwrap();
+        assert_ne!(tag, extended_tag);
+        let extended_config = render(&extended_tag);
+        fs::write(&binding.certificate, extended).unwrap();
+        let (status, body) = crate::http::admin(
+            &admin,
+            "POST",
+            "/load",
+            &serde_json::to_vec(&extended_config).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        super::probe(&extended_config, roots.clone()).unwrap();
+        assert!(super::probe(&config, roots.clone()).is_err());
+
         // A partially delivered pair cannot be published. The old certificate
         // is still live until the matching second file arrives.
         fs::rename(root.join("new.key"), &binding.private_key).unwrap();
         let replacement = fs::read(&binding.private_key).unwrap();
         assert!(verify(&chain, &replacement, &binding.domain, &roots).is_err());
-        super::probe(&config, roots.clone()).unwrap();
+        super::probe(&extended_config, roots.clone()).unwrap();
         fs::rename(root.join("new.pem"), &binding.certificate).unwrap();
         let next_tag = verify(
             &fs::read(&binding.certificate).unwrap(),

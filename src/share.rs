@@ -168,8 +168,8 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-/// Names under the person's own domain, `notes.dev.example.com`. Caddy answers them in plain HTTP
-/// on loopback only; the person's front proxy holds the certificate and the public listener.
+/// A loopback route under a custom suffix. The front proxy owns TLS for
+/// HTTP bridges. A Service carries raw TLS to the account listener.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Domain {
@@ -186,19 +186,37 @@ pub struct Domain {
     pub paired: bool,
 }
 
-impl Domain {
-    pub(crate) fn matches_policy(&self, settings: &crate::state::host::Sharing) -> bool {
-        self.binding_path == settings.service
-            && match (&self.service, &self.binding_path) {
-                (None, None) => true,
-                (Some(saved), Some(path)) => {
-                    self.port == saved.tls_port
-                        && self.name == saved.domain
-                        && self.prefix.is_none()
-                        && service::Binding::read(path).is_ok_and(|active| &active == saved)
+/// Resolve the operator file once per reconciliation so all routes see
+/// the same binding, even when an operator changes it during a reload.
+/// Failure to read a configured binding never enables HTTP delivery.
+pub(crate) struct DomainPolicy(Option<(std::path::PathBuf, service::Binding)>);
+
+impl DomainPolicy {
+    pub(crate) fn read(settings: &crate::state::host::Sharing) -> Result<Self> {
+        Ok(Self(match &settings.service {
+            Some(path) => Some((path.clone(), service::Binding::read(path)?)),
+            None => None,
+        }))
+    }
+
+    pub(crate) fn allows(&self, domain: &Domain) -> bool {
+        domain.prefix.is_none()
+            && match (&self.0, &domain.binding_path, &domain.service) {
+                (None, None, None) => true,
+                (Some((path, active)), Some(saved_path), Some(saved)) => {
+                    saved_path == path
+                        && saved == active
+                        && domain.port == saved.tls_port
+                        && domain.name == saved.domain
                 }
                 _ => false,
             }
+    }
+}
+
+impl Domain {
+    pub(crate) fn matches_policy(&self, settings: &crate::state::host::Sharing) -> bool {
+        DomainPolicy::read(settings).is_ok_and(|policy| policy.allows(self))
     }
     /// Keep the entire name inside the front proxy's one-label wildcard.
     pub fn host(&self, hostname: &str) -> String {
@@ -282,9 +300,10 @@ impl Share {
             tailnet.check_daemon(sharing.tailscale_socket.as_deref())?;
         }
         ensure!(
-            self.domains.iter().all(|domain| domain.prefix.is_none()
-                && domain.matches_policy(sharing)
-                && (domain.paired == paired || (restarting && paired))),
+            self.domains
+                .iter()
+                .all(|domain| domain.matches_policy(sharing)
+                    && (domain.paired == paired || (restarting && paired))),
             "domain naming or pairing changed since this run started. Run `parcela restart` with your intended sharing options"
         );
         Ok(())
