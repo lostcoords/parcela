@@ -1,6 +1,6 @@
 # Shared machines
 
-An account here means a Linux or macOS user. Parcela needs no signup or hosted control server. Each user runs the CLI, Caddy and a local dashboard on this computer. By default, settings live in `~/.config/parcela/config.yaml` and the registry, logs and certificates live under `~/.local/state/parcela/`. [Usage telemetry](/docs/telemetry) is separate and can be disabled.
+An account here means a Linux or macOS user. Parcela needs no signup or hosted control server. Each account has its own [Parcela server](/docs/cli#server) for Caddy and the local dashboard. `parcela ui` or `parcela up` with HTTP services starts it on demand. You don’t need to install another service or create another account. By default, settings live in `~/.config/parcela/config.yaml` and the registry, logs and certificates live under `~/.local/state/parcela/`. [Usage telemetry](/docs/telemetry) is separate and can be disabled.
 
 Two people can run Parcela on one computer if they trust each other and the programs each person runs. Give each account its own proxy port. Keep the default private state directories separate.
 
@@ -14,7 +14,7 @@ Check which executable each shell selects before switching versions.
 type -a parcela
 mise which parcela
 parcela --version
-parcela proxy status
+parcela server status
 ```
 
 A copy in `~/.local/bin` can take precedence over the system shim. Check both interactive shells and automated commands. To try a development build, use a separate state directory and a free HTTPS port. The repository’s `scripts/check-live updates` tests upgrades with disposable state. A proxy refresh briefly interrupts routing and signs browsers out.
@@ -26,6 +26,16 @@ Run `parcela ui` as the account that owns the proxy and open the private link in
 An unsigned browser can load the sign-in page. It needs a session to see the inventory, approve devices, read logs or start and stop environments. To use the debug menu in a local app, choose **Allow access** and confirm the hostname on the signed-in dashboard. Approve only trusted apps. Scripts on that origin can then control the project's environments and see logs and opened files.
 
 Loopback is shared by the whole computer. Other accounts can reach the app itself and its backend ports. Disabling the badge or using `--no-share` does not isolate them. Processes running as you can use the CLI directly. For independent trust boundaries, run each account's apps inside a separate machine or VM with private networking.
+
+## Who runs a pull request review?
+
+For solo reviews, use your own account. The [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request) and [offline captures](/docs/worktrees#capture-an-offline-pr-preview) run through that account’s dashboard. Opening a pull request on GitHub does not start a preview.
+
+For a trusted team working on the same checkouts, one OS account can own the projects. Everyone who can run Parcela commands as that account can run project code with its permissions. Give people who only need to try the app its shared URL. Keep the dashboard private.
+
+For unattended work on Linux, the [optional Ansible example](https://github.com/lostcoords/parcela/tree/main/examples/team-server) prepares a dedicated non-login `parcela` account. Give it its own port. Keep personal checkouts and SSH keys out of that account.
+
+Parcela does not yet provision a Tailscale node, broker remote sign-ins or run reviews automatically. You can already [select a separately managed Tailscale daemon](#use-a-dedicated-tailscale-node).
 
 ## Pick one port per account
 
@@ -42,7 +52,7 @@ parcela url
 
 For a project named `shop`, the first account gets `https://shop.localhost:1443` and the second gets `https://shop.localhost:2443`. Use different browser profiles if you test both from one account. Cookies for the same hostname can cross ports.
 
-Use `parcela proxy status` in each account to check the listener. Changing `proxy.port` moves a running proxy. Restart affected environments to refresh their URLs. The [relay](/docs/cli#relay) uses machine-wide ports 443 and 80 when available. Leave it off for this setup.
+Use `parcela server status` in each account to check the listener. Changing `proxy.port` moves a running proxy. Restart affected environments to refresh their URLs. The [relay](/docs/cli#relay) uses machine-wide ports 443 and 80 when available. Leave it off for this setup.
 
 ## How the listeners fit together
 

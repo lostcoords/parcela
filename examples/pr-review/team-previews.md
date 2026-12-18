@@ -5,7 +5,7 @@ her running app. Bob visiting her link does not give him Alice's shell, create
 a second checkout or transfer ownership of the environment.
 
 A GitHub review belongs to the team. The proposed design gives that work to
-a dedicated Linux account called `parcela-review`. All three accounts use
+a [dedicated Linux account](../team-server) called `parcela`. All three accounts use
 one installed Parcela executable. **Team review hosting is a proposal.**
 Version 0.12 supports [manual dashboard review](README.md#build-a-private-review-image)
 under the dashboard owner's OS account.
@@ -55,7 +55,7 @@ flowchart TD
   Edge -->|"*.alice.example.com"| Alice["Alice · 127.0.0.1 port 1480"]
   Edge -->|"*.bob.example.com"| Bob["Bob · 127.0.0.1 port 1481"]
   Edge -->|"review.example.com"| Gate["Review UI · private Unix socket"]
-  Gate -->|"Authenticated reviewer"| Queue["parcela-review · approval queue"]
+  Gate -->|"Authenticated reviewer"| Queue["parcela · approval queue"]
   Queue -->|"Read PR and publish checks"| GitHub["GitHub App"]
   Queue -->|"Approved revision only"| VM["Disposable VM · app and browser"]
   Gate -->|"Authorized frames and input"| VM
