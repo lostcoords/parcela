@@ -14,7 +14,7 @@ Bing Webmaster returned 25 dated observations for [git worktree](2026-12-17-bing
 | local https | No exact history. Related results included restaurants and weather. | Keep HTTPS as a concrete benefit in the title. |
 | localhost https | No exact history. Related results included localhost IP addresses. | Answer certificate and port problems in troubleshooting. |
 
-For November 17 through December 14, Google Search Console accepted the six tracked canonical URLs. The visible page-query rows leaned toward the product name and included unrelated searches for Parcel. Those rows cannot establish demand for worktree tooling. Bing had crawl dates but no traffic rows. Aggregate site evidence is in PARC-25. Keep exports, identifiers and credentials out of this folder.
+For November 17 through December 14, Google Search Console accepted the six tracked canonical URLs. The visible page-query rows leaned toward the product name and included unrelated searches for Parcel. Those rows cannot establish demand for worktree tooling. Bing had crawl dates but no traffic rows. Keep exports, identifiers and credentials out of this folder.
 
 ## What to test next
 

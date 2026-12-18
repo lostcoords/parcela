@@ -1,69 +1,43 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 - 2026-12-18
 
-- Review generated YAML with `init --dry-run`. Inferred preview names use the first available suffix when they collide.
-- Limit a preview with `--ttl 30m`. The local widget shows the deadline, explains who can reach each address and copies page links without queries or fragments.
-- Require browser approval on domain routes with `sharing.pair_domains`.
-- Review open pull requests on demand in the private dashboard with a pinned GitHub repository and allowlisted reviewer IDs.
-- The shared PostgreSQL example tests isolated roles, repeatable seed data and restarts. The Rails example uses a private socket.
+Manage worktrees, routes and service health from the local dashboard. Open a stopped local URL to review the worktree before starting it. Visiting a link never runs project commands.
 
-- Relay installation and removal check the original account and proxy port. Linux now stops an HTTPS-only relay when another service occupies port 80.
+### Before upgrading
 
-- Shared widgets list siblings that publish the same service under the same domain. `sharing.tailscale_socket` selects an existing personal Tailscale daemon.
+- Stop existing Tailscale shares before upgrading. Start them again with the new proxy to use the readiness and expiry checks on Unix socket targets.
+- Saved sharing defaults now apply to primary checkouts only. Enable `sharing.previews` to include previews. Explicit sharing flags replace the saved set. A plain restart keeps the current sharing settings.
+- Use a separate wildcard domain and loopback port per account on shared machines. If you tried the unreleased `sharing.domain_prefix` option, stop those runs and remove it from your account configuration first.
+- Run `parcela ui` to sign in. Each link works once and expires after five minutes. Dashboard sessions end after 12 hours or a proxy restart. Approve only trusted local apps. Their scripts can read project logs and control environments.
+- `parcela init` now requires `--command` for an unknown server or custom JavaScript script. Only recognized Vite and Next.js scripts receive server flags automatically. Review the result with `--dry-run`.
+- Use an argument list such as `command: [bin/rails, test]` for tasks that accept extra arguments. Shell strings still work without extra arguments.
+- `parcela ls` is an alias for `status`. Use `relay install` and `relay uninstall` for the optional system relay. The hidden `proxy install` and `proxy uninstall` aliases have been removed.
+- `parcela context` reports a startup plan. Unregistered checkouts have no environment ID or runtime directory.
 
-### Breaking changes
+### Worktrees and services
 
-- The GitHub inbox now requires `github.token_file` with a dedicated fine-grained token. A regular GitHub CLI login alone cannot activate it.
+- Create a branch and start it with `parcela create signup --new-branch feature/signup --up`. Use `--branch` for an existing local branch. Without `--up`, creation leaves the checkout stopped. Inferred names get the first available suffix.
+- Reserve names with `register`, reconnect a moved checkout with `register --reconnect ENV`, and inspect cleanup, Git changes and retained data with `rm --dry-run`.
+- Inspect branches, logs, health checks and active routes in the dashboard. Change account preferences, review browser access requests and deny pending requests. Switch between worktrees at the same path in the widget without passing on a query or fragment.
+- Restart one eligible service with `parcela restart SERVICE`. Use `parcela wait` to follow readiness for one run.
+- Set a preview lifetime with `--ttl 30m`, review idle private previews with `status --idle 2h`, or cap simultaneous runs with `limits.environments`.
+- Use `parcela init --prompt` to get setup instructions for a coding agent. New examples cover shared PostgreSQL with a database per worktree, isolated queues, SQLite snapshots and file uploads.
 
-- Saved sharing defaults apply only to primary checkouts unless `sharing.previews` is enabled. Explicit transports replace the saved set. A plain restart keeps the running environment's sharing settings.
-- On shared hosts, give each account its own wildcard domain and loopback port. If you tried the unreleased `sharing.domain_prefix` setting, stop those runs before upgrading and remove that key from your account YAML. Parcela rejects the old setting to prevent accidental publication at a shorter name.
-- Stop existing Tailscale runs before upgrading. Direct Serve requires Unix socket targets and a refreshed proxy to enforce readiness and expiry.
+### Sharing and review
 
-- The previously hidden `context` command now reports a startup plan. Unregistered checkouts have no environment ID or runtime directory.
+- `parcela sharing` shows which settings apply. Require browser approval on domain routes with `sharing.pair_domains`, or select a personal Tailscale daemon with `sharing.tailscale_socket`.
+- With the optional front proxy fallback, `parcela bookmark HOST` lets the operator confirm a stopped worktree from a terminal. It requires the existing registration and matching saved domain settings.
+- The optional GitHub inbox requires a pinned repository, allowlisted reviewer IDs and a dedicated fine-grained read token in `github.token_file`. The CLI does not reuse a personal GitHub login.
+- Experimental offline PR previews on Linux x86-64 require KVM, QEMU, a trusted review image and explicit confirmation of an approved revision. An optional GitHub App reports preview availability. Its check does not approve code or certify tests.
 
-- For custom JavaScript dev scripts, pass `parcela init --command CMD`. Parcela only appends server flags to recognized Vite and Next.js scripts.
-- `parcela task NAME -- ARGS` requires a command list such as `command: [bin/rails, test]`. Arguments pass directly to the executable. Shell commands still work without extra arguments.
-- `parcela init` requires `--command` if it cannot detect a development server. It no longer serves the whole checkout as a fallback.
-- `parcela ls` is now an alias for `parcela status`. Both show the current project first. Use `parcela relay install` and `parcela relay uninstall` for the optional system relay. The hidden `proxy install` and `proxy uninstall` aliases have been removed.
+### Fixes
 
-- Run `parcela ui` to sign in to the local dashboard. Each private link works once and expires in five minutes. Sign in again after a proxy restart or 12 hours. Approve app controls separately and only for trusted apps. Scripts on an approved page can read project logs and control its environments. Local app ports remain reachable by other accounts on the computer.
-
-### Added
-
-- `parcela restart SERVICE` replaces one eligible service using the live run's settings. The dashboard and approved local widget offer the same action in Logs.
-- `parcela status --idle 2h` reviews private previews. `parcela -w ENV down --idle 2h` checks again before stopping the selected run.
-- The optional `limits.environments` setting caps simultaneous runs per state directory. The default remains unlimited.
-- The signed-in dashboard can open a GitHub comparison for a branch matching its local origin tracking ref.
-
-- Click a documentation heading to open or share its section URL.
-- The local dashboard can review and create a new branch or attach a free local branch.
-- `parcela register --reconnect ENV` preserves names and data after a verified directory move. Cleanup previews include Git change counts and commits ahead of the local upstream ref.
-- `parcela wait` reports readiness for one run. `parcela context` previews the process graph and port budget before registration.
-- The Redis worker example exercises queue and upload isolation, SQLite snapshots, fixture restore and shared cache reuse.
-
-- `parcela init --prompt` prints the same setup instructions as the homepage copy button. The project guide includes a shared PostgreSQL server with a database per worktree.
-- `parcela create signup --new-branch feature/signup --up` starts a Git worktree and waits for readiness. Use `--branch` for an existing local branch. Plain `create` still leaves the environment stopped.
-- Local status, the dashboard and the approved widget show Git branches and commits. Nested apps resolve inside sibling worktrees.
-- `parcela rm --dry-run` previews released names, retained paths, teardown and Compose cleanup. A replacement project's commands are skipped.
-- The local app menu lists each service's addresses and lets you compare the same path in another worktree without forwarding the query or fragment.
-- The local app menu can filter worktrees, open individual services and hand off a new worktree to the dashboard for confirmation. The new checkout starts stopped.
-- The dashboard explains failed health checks and links to the affected service’s logs. It shows the last successful check when known for this run.
-
-- `parcela sharing` previews the effective sharing settings and where they came from. `parcela doctor` explains the proxy port selection and suggests a free port on conflict.
-- `parcela register` reserves a checkout's name without starting any processes or running project hooks.
-
-### Fixed
-
-- A worker that fails immediately can no longer report ready on the same supervisor tick that launched it.
-- Kiln picks up the generated CSS on a fresh production build.
-- Recovery remembers a successful setup hook even if the owner crashes before recording completion. Setup with an unknown outcome still retries, so keep seeds safe to repeat.
-- `parcela -w ENV` now works outside a project. Bare `parcela` reports an invalid manifest instead of suggesting initialization.
-
-- A failed domain listener no longer takes other routes down. Status withholds unavailable URLs while the proxy retries.
-- Restart checks the tool environment before stopping a working app. Recovery can use saved tool variables and reclaim owned ports in a full range. An interrupted shutdown blocks snapshots until `down` completes.
-- Readiness checks refresh listener ownership after reloads. Named ports skip sockets still in TIME_WAIT.
-- Switching processes or environments in a log viewer ignores late replies from the previous selection.
+- A failed domain listener leaves other routes available. The proxy retries while status withholds unavailable URLs.
+- Recovery remembers completed setup hooks, validates saved process identities and reports next steps after an interruption. For eligible pre-reboot runs, status gives an explicit command to release stale reservations.
+- Restart checks the tool environment before stopping a working app. Readiness verifies listener ownership again after a reload. Named ports skip sockets still in TIME_WAIT.
+- `parcela doctor` identifies the executable, installation method and proxy version. Switching between builds of the same version keeps the proxy and dashboard sessions. Use `parcela proxy refresh` to switch explicitly.
+- Relay installation and removal verify the original account and port. On Linux, an HTTPS-only relay stops when another service occupies port 80.
 
 ## 0.11.0 - 2026-12-05
 
