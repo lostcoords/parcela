@@ -46,7 +46,9 @@ def run(caddy, **_):
             assert live.json(source, 'context')['ports'] == ports
             human = live.human(source, 'status', '--current')
             assert f"{ports['db']}" in human and 'PARCELA_PORT_VITE_HMR' in human, human
-            assert 'PARCELA_PORT_DB' in live.human(source, 'context')
+            context = live.human(source, 'context')
+            for variable, number in expected.items():
+                assert any(line.split()[1:] == [number, variable] for line in context.splitlines()), context
             with socket.socket() as probe:
                 assert probe.connect_ex(('127.0.0.1', ports['db'])) == 0, 'the stand-in database listens on its leased port'
             endpoints = {endpoint['backend_port'] for endpoint in session['endpoints']} or {session['backend_port']}

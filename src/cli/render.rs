@@ -199,6 +199,11 @@ pub fn context(value: &Value, style: &Style) -> String {
         "  ports     at least {} of {} configured backend ports per run\n",
         value["minimum_backend_ports"], value["backend_range_size"]
     ));
+    let assigned = ports(&value["ports"]);
+    if !assigned.is_empty() {
+        text.push_str("  Latest run (ports may change on restart)\n");
+        text.push_str(&assigned);
+    }
     if let Some(limit) = value["environment_limit"].as_u64() {
         text.push_str(&format!(
             "  capacity  {} of {limit} environment slots in use\n",
