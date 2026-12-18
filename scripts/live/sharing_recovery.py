@@ -355,6 +355,8 @@ def check_interfaces():
 def main():
     if os.getpid() != 1 or os.environ.get('CARGO_TARGET_DIR') != '/tmp':
         raise SystemExit('run with scripts/check-sharing in a private namespace')
+    from live import devices
+    devices.check(devices.CLIENT, IP, False)
     assert not shutil.which('dns-sd'), 'this test requires the Linux Avahi publisher'
     with socketserver.ThreadingUnixStreamServer('/run/tailscale/tailscaled.sock', LocalAPI) as server:
         server.node = "node-fixture"

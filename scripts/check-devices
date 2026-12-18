@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Explicit two-device check. Never part of the default test run."""
+import argparse
+import ipaddress
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+
+from live.common import ROOT
+from live.devices import CLIENT, check
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Share a disposable marker page and test from a trusted SSH client.")
+    parser.add_argument('client', help='SSH host with Python 3, trusted host key and noninteractive authentication')
+    parser.add_argument('--lan-ip', type=ipaddress.IPv4Address, help='publish a paired .local name on this host address')
+    parser.add_argument('--tailscale', action='store_true', help='publish via foreground Serve to permitted tailnet users')
+    args = parser.parse_args()
+    if not args.lan_ip and not args.tailscale:
+        parser.error('select --lan-ip ADDRESS and/or --tailscale explicitly')
+    if not sys.platform.startswith('linux') or os.geteuid() == 0:
+        parser.error('run on Linux as an ordinary user')
+    if args.lan_ip and not shutil.which('avahi-resolve'):
+        parser.error('install avahi-resolve to verify withdrawal')
+    if not shutil.which('caddy') or (args.tailscale and not shutil.which('tailscale')):
+        parser.error('missing Caddy or the requested Tailscale CLI')
+    # The peer receives a fixed program. All request data travels on stdin.
+    ssh = ['ssh', '-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
+           '-oConnectTimeout=5', '-oClearAllForwardings=yes', '-oForwardAgent=no', '--', args.client]
+    subprocess.run(ssh + ['python3 -I -c "import ssl"'], check=True, timeout=12)
+    subprocess.run(['cargo', 'build', '--locked'], cwd=ROOT, check=True)
+    check(ssh + [shlex.join(CLIENT)], str(args.lan_ip) if args.lan_ip else None, args.tailscale)
+
+
+if __name__ == '__main__':
+    main()

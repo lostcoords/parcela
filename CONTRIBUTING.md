@@ -2,7 +2,7 @@
 
 Parcela's Rust CLI supervises local development processes. Caddy handles HTTPS and routing. Read [Architecture](https://parcela.run/docs/architecture) before changing lifecycle, routing, state, or process ownership.
 
-For proposed changes to LAN and Tailscale routing, see the [multi-user sharing specification](https://github.com/lostcoords/parcela/blob/main/specs/sharing.md). It covers account ownership, enrollment, migration and acceptance tests.
+For the contract governing LAN and Tailscale routing, see the [multi-user sharing specification](https://github.com/lostcoords/parcela/blob/main/specs/sharing.md). It covers account ownership, enrollment, migration and acceptance tests.
 
 ## Build and check code
 
@@ -41,7 +41,11 @@ The `sharing` suite serves a run at `<name>.<domain>` on a loopback port and che
 
 On Linux, `scripts/check-sharing` tests LAN pairing, device revocation and cleanup after a normal stop, owner recovery and a stop while interrupted. It runs Avahi, D-Bus and Caddy inside private network, mount, user and PID namespaces. Set `PARCELA_UPGRADE_BINARY` to the absolute path of an older local binary to also exercise a LAN share across the upgrade. The real Tailscale CLI talks to a local test server that removes each foreground Serve mapping when its client disconnects. This checks client lifetimes and preserves unrelated mappings. Actual tailnet access and daemon cleanup still need an authorized test tailnet.
 
-Install Caddy, `lsof`, `ip`, `dbus-daemon`, `avahi-daemon`, `avahi-publish`, `avahi-resolve` and the `tailscale` CLI. The script requires unprivileged user namespaces with subordinate UID and GID ranges. It needs no running host daemons or sudo.
+Install Caddy, `lsof`, `ip`, `dbus-daemon`, `avahi-daemon`, `avahi-publish`, `avahi-resolve` and the `tailscale` CLI. For the peer check, enable .local resolution through Avahi, such as `nss-mdns`. The script requires unprivileged user namespaces with subordinate UID and GID ranges. It needs no running host daemons or sudo.
+
+To verify a real second device after authorization, run `scripts/check-devices CLIENT --lan-ip ADDRESS` from Linux. Use the server’s private IPv4 address and a trusted SSH host on the same LAN with Python 3 and working .local resolution. The client reads a disposable CA over SSH for this check only. Parcela verifies the browser request, approves it, checks the marker page, revokes access and verifies that the name disappears from the host’s Avahi daemon.
+
+Use `--tailscale` instead or alongside `--lan-ip` only when authorized to publish a temporary page on the default Tailscale node. The tailnet policy controls access to this page. The check compares Serve configuration before and after the run. It does not provision a Tailscale Service. Each run uses a fresh state directory and a three-minute preview lifetime. No credentials or trust settings are installed on the client.
 
 For relay and trust changes, `scripts/check-relay-vm` boots a networkless, diskless Arch Linux guest. See the script header for the signed inputs and tools. Append the signed Avahi and libdaemon packages to exercise the shared LAN relay with two accounts, browser approvals, crash recovery and removal. It checks password refusal, explicit CA trust and removal, systemd activation, busy ports, ownership checks and uninstall. The first terminal run disables automatic trust. It cannot prove browser trust or macOS behavior.
 
