@@ -65,6 +65,8 @@ Sharing belongs to the new generation. Flags and environment variables can overr
 
 If the owner dies, services may survive. The next lifecycle operation acquires the ownership lock and compares recorded PIDs, start times and boot identity with live processes. Parcela adopts matching processes and reuses the saved context for that generation. A missing version manager need not prevent shutdown. Parcela never signals a bare PID from disk. A small check-to-signal PID reuse race remains possible.
 
+Status probes use the recorded generation, owner and process birth identities, lock, socket and pending stop commands to recommend a [recovery action](/docs/cli#status). They leave leases and login restoration intact. A missed reply from a live supervisor does not establish that it has exited.
+
 ## Proxy and route leases
 
 On the development machine, a browser opens a name such as `https://shop.localhost:1443`. Caddy terminates TLS and picks a route by hostname and request type. The arrows follow requests to a ready service with the badge enabled. Responses travel back along the same path.
@@ -87,7 +89,7 @@ The proxy does not start at login or reboot. The next `up` starts it. By default
 
 ## CLI updates and proxy refresh
 
-Normal foreground CLI commands reconcile an older running proxy with the current executable. This is local maintenance even for an overview command; it never starts a deliberately stopped proxy. Background owners, shutdown commands, and explicit diagnostic commands skip this step, so an old owner cannot replace a newer proxy after the CLI on disk is upgraded.
+Foreground `up`, full `restart`, `run` and `ui` reconcile an older running proxy with the current executable. Reading status, URLs or logs leaves the proxy and dashboard sessions alone. Maintenance never starts a deliberately stopped proxy. Background owners, shutdown commands, and explicit diagnostic commands skip this step, so an old owner cannot replace a newer proxy after the CLI on disk is upgraded.
 
 Refresh holds the existing start lock across stop and launch. Concurrent foreground commands converge on one replacement; an explicit stop that wins the lock stays stopped. Refresh verifies Caddy before withdrawing routes and preserves the running front door, state, and private CA. Existing environment owners rebind to the new router token and republish routes. An owner still running an older release renders routes with its own code whenever it publishes: when it rebinds, and when its readiness or listeners change. The proxy notices each such load and replaces it with its own rendering within one sync, so until those owners restart, each of their publishes is briefly served as they rendered it. Restart environments after upgrading. App processes and hooks are not restarted. A proxy with a newer protocol or release version is preserved.
 
@@ -103,7 +105,7 @@ The dashboard never frames an app, and Parcela never relaxes an app's CSP. Its p
 
 Only an authenticated dashboard session can read or change account preferences at `/api/settings`. A save requires the dashboard origin, an action header and the revision of the settings the user saw. The CLI and dashboard share an edit lock. Changes are limited to the widget, update checks, anonymous usage reporting and the environment limit. Credential files, commands and filesystem paths stay outside this API.
 
-Only the dashboard's own name lists devices and decides about them, at `/_parcela/devices`, with the same-origin and `X-Parcela-Action` rule below.
+Only the dashboard's own name lists devices and decides about them, at `/_parcela/devices`, with the same-origin and `X-Parcela-Action` rule below. An unapproved request expires 15 minutes after it arrives. Denial removes that request. The waiting page marks each poll so that a proxied check cannot create a replacement request after denial or expiry.
 
 Every loopback app route also sends `/_parcela/*` to the dashboard socket, with Caddy setting `X-Parcela-Environment`, `X-Parcela-Hostname` and `X-Parcela-Access: local`. Caddy always sets them, and the dashboard name deletes them, so a client cannot claim an environment; the dashboard refuses app requests without `local` or `shared` access. That path serves the debug menu script; its own environment's opened URLs, the opened files and the page assets beside them, never dotfiles; the inventory and process logs of registered environments; and start, stop and restart, which the proxy runs as background `parcela --workspace ID` CLI commands. A checkout Parcela discovered but nobody started can only be started: the proxy runs `parcela up --detach` in it, which registers it, and names it until then by the hostname `up` would give it. They ignore the share variables in the proxy's environment, but the host's `sharing` settings apply, as for any `up`. Actions also require a same-origin request with `X-Parcela-Action`, so a cross-site page cannot trigger them. An app page lists, manages, and reads the logs of its own project's environments only, so a script on one project's page cannot stop another project; `/_parcela/` on `parcela-dashboard.localhost`, whose environment headers Caddy deletes, manages every one. `parcela browse` writes those requests to `opens.json` in the runtime directory under a lock, keeping the last 20.
 

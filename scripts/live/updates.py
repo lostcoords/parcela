@@ -62,11 +62,14 @@ def run(caddy, **_):
         try:
             old_proxy = proxy()
             mark_old()
-            clients = [subprocess.Popen(live.argv(live.root, 'status'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+            for args in [(), ('status',), ('ls',), ('url',), ('logs', '--tail', '1')]:
+                live.cli(source, *args)
+                assert proxy()['pid'] == old_proxy['pid'], args
+            clients = [subprocess.Popen(live.argv(live.root, 'ui'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
             replies = [client.communicate(timeout=45) for client in clients]
-            assert all(client.returncode == 0 for client in clients), replies
-            assert all('workspaces' in json.loads(stdout) for stdout, _ in replies), replies
-            assert sum(stderr.count('updating the proxy from') for _, stderr in replies) == 1, replies
+            assert all(client.returncode == 0 for client in clients)
+            assert all('url' in json.loads(stdout) for stdout, _ in replies)
+            assert sum(stderr.count('updating the proxy from') for _, stderr in replies) == 1
             refreshed = proxy()
             assert refreshed['pid'] != old_proxy['pid']
             assert refreshed['front_door'] == old_proxy['front_door']
@@ -79,7 +82,7 @@ def run(caddy, **_):
                 newer['version'] = version
                 newer['protocol'] = protocol
                 record.write_text(json.dumps(newer))
-                live.json(live.root, 'status')
+                live.cli(live.root, 'ui', check=False)
                 assert proxy()['pid'] == refreshed['pid']
             record.write_text(saved)
 
@@ -124,7 +127,7 @@ shutil.copyfile(source, output)
             bad.chmod(0o755)
             saved = mark_old()
             current_pid = proxy()['pid']
-            refused = subprocess.run(live.argv(live.root, 'status'), env={**os.environ, 'PATH': f'{tools}:{os.environ["PATH"]}'}, capture_output=True, text=True, timeout=10)
+            refused = subprocess.run(live.argv(live.root, 'ui'), env={**os.environ, 'PATH': f'{tools}:{os.environ["PATH"]}'}, capture_output=True, text=True, timeout=10)
             assert 'automatic proxy refresh failed' in refused.stderr, refused.stderr
             assert proxy()['pid'] == current_pid
             record.write_text(saved)

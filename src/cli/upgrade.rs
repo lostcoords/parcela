@@ -268,7 +268,18 @@ pub(super) fn prepare(args: &Args) -> Result<()> {
         Ok(None) => (),
         Err(error) => parcela::paint::Paint::note(&format!("update check skipped: {error:#}")),
     }
-    if let Err(error) = proxy::refresh(&state) {
+    // Observing another installation must not replace its proxy and invalidate
+    // dashboard sessions. Refresh only when starting a run or opening the dashboard.
+    if matches!(
+        args.command,
+        Some(
+            CliCommand::Ui
+                | CliCommand::Up { .. }
+                | CliCommand::Restart { .. }
+                | CliCommand::Run { .. }
+        )
+    ) && let Err(error) = proxy::refresh(&state)
+    {
         parcela::paint::Paint::note(&format!("automatic proxy refresh failed: {error:#}"));
     }
     Ok(())

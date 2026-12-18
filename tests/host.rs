@@ -263,7 +263,11 @@ fn devices_are_approved_and_revoked_from_the_cli() {
         serde_json::from_str(&stdout(&run(&["devices", "approve", first]))).unwrap();
     assert_eq!(approved["standing"], "approved");
     assert_eq!(listed(&run)["devices"][1]["standing"], "pending");
-    assert!(!run(&["devices", "deny", second]).status.success());
+    assert!(!run(&["devices", "deny", first]).status.success());
+    stdout(&run(&["devices", "deny", second]));
+    assert_eq!(listed(&run)["devices"].as_array().unwrap().len(), 1);
+    assert!(!run(&["devices", "approve", second]).status.success());
+    assert_eq!(answer(&state, &ask("api-shop.local")).unwrap().status, 403);
     let error = stderr(&run(&["devices", "approve", "missing"]));
     assert!(error.contains("no device missing"), "{error}");
     stdout(&run(&["devices", "revoke", first]));

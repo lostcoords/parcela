@@ -327,16 +327,16 @@ fn addresses(row: &Value, hostname: &str) -> Vec<Address> {
 
 /// The dashboard uses the widget's publication checks. Never present a missing
 /// publisher, an unverified address from an old owner, or a raw backend URL.
-pub(super) fn shared_urls(row: &Value, name: &str) -> Vec<String> {
+pub(super) fn shared_urls(row: &Value, name: &str) -> (Vec<String>, BTreeMap<String, String>) {
     let endpoint = &row["live"]["endpoints"][name];
     if endpoint["shared"].as_array().is_none_or(Vec::is_empty) {
-        return Vec::new();
+        return Default::default();
     }
     service_addresses(row, name, endpoint)
         .into_iter()
         .skip(1) // The first address is always local.
-        .filter_map(|address| address.url)
-        .collect()
+        .filter_map(|address| address.url.map(|url| (url.clone(), (url, address.label))))
+        .unzip()
 }
 
 fn service_addresses(row: &Value, name: &str, endpoint: &Value) -> Vec<Address> {
@@ -415,6 +415,8 @@ struct Listed {
     source_exists: Option<bool>,
     role: String,
     state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<String>,
     current: bool,
     /// Whether this page may start, stop and read the logs of the environment.
     manageable: bool,
@@ -444,6 +446,7 @@ impl Listed {
             source_exists: row["source_exists"].as_bool(),
             role: string(&row["workspace"]["role"]),
             state: string(&row["state"]),
+            recovery: row["recovery"].as_str().map(str::to_owned),
             current,
             addresses: if current {
                 addresses(row, request.hostname)
@@ -518,6 +521,7 @@ impl Listed {
         let string = |field: &Value| field.as_str().unwrap_or_default().to_owned();
         Self {
             key: None,
+            recovery: None,
             git: None,
             expires_at_unix_ms: None,
             source_exists: None,

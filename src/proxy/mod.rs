@@ -153,7 +153,7 @@ pub fn ensure_running(state: &Path, host: &str) -> Result<Router> {
 /// The start lock covers the whole replacement, including concurrent refreshes and explicit stops.
 /// Stopped proxies stay stopped; environment owners rebind their existing processes afterward.
 pub fn refresh(state: &Path) -> Result<Option<Router>> {
-    // Every foreground command gets here; a current proxy costs one admin round trip, no lock.
+    // A current proxy costs one admin round trip, no lock.
     match status(state)? {
         Status::Stopped => return Ok(None),
         Status::Running(router) if router.version == VERSION && router.protocol == PROTOCOL => {

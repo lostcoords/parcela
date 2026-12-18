@@ -669,14 +669,16 @@
       }));
       location.assign(target.href);
     };
-    // Parcela lost its supervisor: Start takes back whatever is still running.
-    const adrift = environment => environment.state === 'interrupted' || environment.state === 'unknown';
+    const recoveryLabels = { exited: 'exited', adopt: 'disconnected', finish_stop: 'cleanup needed', inspect: 'check ownership' };
     const row = environment => {
       const running = environment.action?.state === 'running';
       const ready = environment.state === 'ready';
-      const stopped = environment.state === 'stopped' || environment.state === 'not started';
+      const recovery = environment.state === 'interrupted' ? environment.recovery || 'inspect' : null;
+      const checking = environment.state === 'unknown';
+      const stopped = environment.state === 'stopped' || environment.state === 'not started' || recovery === 'exited';
+      const label = checking ? 'checking' : recoveryLabels[recovery] || environment.state;
       const status = running ? `${environment.action.name === 'stop' ? 'stopping' : 'starting'}…`
-        : failures.get(environment.key) || (environment.action?.state === 'failed' ? `${environment.action.name} failed: ${environment.action.message || 'see logs'}` : environment.state);
+        : failures.get(environment.key) || (environment.action?.state === 'failed' ? `${environment.action.name} failed: ${environment.action.message || 'see logs'}` : label);
       const failed = failures.has(environment.key) || environment.action?.state === 'failed' || environment.state === 'unhealthy';
       const dot = failed ? 'failed' : running || (!ready && !stopped) ? 'busy' : ready ? 'ready' : '';
       const button = (name, label, onclick, danger) => Object.assign(iconButton(name, label, onclick, danger), { disabled: running });
@@ -684,11 +686,14 @@
       if (ready && environment.url && !environment.current) buttons.push(iconLink('external', 'Open', sameEntry(destination(environment))));
       // An app page manages its own project's environments, the dashboard's page every one.
       // Start on a checkout nobody started runs `parcela up` there, which registers it.
-      if (environment.key && environment.manageable) {
-        if (environment.source_exists === false) {
+      if (environment.key && environment.manageable && !checking && recovery !== 'inspect') {
+        if (recovery) {
+          if (environment.source_exists !== false && (recovery === 'adopt' || recovery === 'exited'))
+            buttons.push(button('start', recovery === 'adopt' ? 'Resume' : 'Start', () => act(environment, 'start')));
+          buttons.push(button('stop', recovery === 'adopt' ? 'Stop' : 'Finish stopping', () => act(environment, 'stop'), true));
+        } else if (environment.source_exists === false) {
           if (!stopped) buttons.push(button('stop', 'Stop', () => act(environment, 'stop'), true));
         } else if (stopped) buttons.push(button('start', 'Start', () => act(environment, 'start')));
-        else if (adrift(environment)) buttons.push(button('start', 'Start', () => act(environment, 'start')), button('stop', 'Stop', () => act(environment, 'stop'), true));
         else buttons.push(button('restart', 'Restart', () => act(environment, 'restart')), button('stop', 'Stop', () => act(environment, 'stop'), true));
         if (environment.processes.length) buttons.push(button('terminal', 'Logs', () => view.onLogs?.(environment.key)));
       }

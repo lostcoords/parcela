@@ -235,6 +235,17 @@ In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL t
 
 Process states are `pending`, `running`, `stopping`, `restarting`, `completed`, `exited`, and `skipped`. `completed` means exit code 0. `skipped` means a dependency stopped before the process could start. The JSON response includes a `diagnostic` field for failures.
 
+For an interrupted run, `status --json` includes a `recovery` recommendation. Status checks never execute startup or shutdown commands. Any action verifies ownership again.
+
+| Dashboard | Recovery | What to do |
+| --- | --- | --- |
+| Exited | `exited` | All recorded processes exited and no stop commands are due. Start again or choose **Finish stopping** to release the reservation. |
+| Disconnected | `adopt` | Services survived the supervisor. **Resume** runs `up` to reconnect to them. If they exit first, it can start a fresh run. |
+| Cleanup needed | `finish_stop` | Choose **Finish stopping** or run `parcela down`. This can run outstanding project stop commands. |
+| Check ownership | `inspect` | Check the owner log and run `parcela status` in the checkout before making changes. |
+
+A missed status reply alone shows **checking**. Parcela retries automatically. The dashboard withholds start and stop actions while ownership is uncertain.
+
 ### Review idle previews
 
 ```sh
@@ -279,13 +290,13 @@ A session lasts up to 12 hours and ends when the proxy restarts. Local apps need
 
 Choose **Theme** in the sidebar or the phone menu to follow your system appearance, use light or dark mode, or switch to neutral **Graphite**. This preference stays in your browser and also applies to logs and worktree creation.
 
-**Environments** lists running and stopped checkouts. Filter by project, state or shared access. Select a count to filter the current search. A missing checkout can count as both stopped and needing attention. Press `/` to search by worktree, branch, service, hostname or backend port. Select a project in the sidebar to filter the table. Choose **Missing checkout** to find registrations whose source directories are gone. The star pins a row in this browser. Expand a worktree to see its ports, local and shared links, processes, logs and expiry time. Start, stop and restart act on the selected environment. Status refreshes every two seconds. Apps open at their own URLs.
+**Environments** lists running and stopped checkouts. Filter by project, state or shared access. Select a count to filter the current search. **Issues** narrows the list to failed actions, unhealthy services and runs that need investigation. **Inactive** includes stopped, never started and fully exited runs. A missing checkout on an inactive run stays there and also appears under **Missing checkout**. Press `/` to search by worktree, branch, service, hostname or backend port. Select a project in the sidebar to filter the table. Choose **Missing checkout** to find registrations whose source directories are gone. The star pins a row in this browser. Expand a worktree to see its ports, local and shared links, processes, logs and expiry time. Start, stop and restart act on the selected environment. Status refreshes every two seconds. Apps open at their own URLs.
 
-**Routes** lists each ready service with its project, worktree, backend port when known and links you can open or copy. Search by port or hostname, or filter by **Shared** or **Local only**. A service can be ready while another in its worktree is starting. On wide screens, **Environments** also shows up to five live services matching your filters. On phones, open **Menu** to switch views and use **Filters** beside search to change project, state or sort order.
+**Routes** lists each ready HTTP service with a published route with its project, worktree, backend port when known and links you can open or copy. Search by port or hostname, or filter by **Shared** or **Local only**. A service can be ready while another in its worktree is starting. On wide screens, **Environments** also shows up to five live services matching your filters. On phones, open **Menu** to switch views and use **Filters** beside search to change project, state or sort order.
 
 **Projects** groups worktrees and counts ready and shared environments. Choose **View** to inspect a project or **New worktree** to select a source checkout and review a Git or jj worktree before creating it. New worktrees start stopped.
 
-**Pull requests** opens the optional [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request). **Devices** handles pairing requests and revocations.
+**Pull requests** opens the optional [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request). **Browser access** lets you [approve, deny or revoke access](#devices) to LAN and protected domain links.
 
 **Settings** can change widget injection, anonymous usage reporting, update checks and the maximum number of simultaneous environments. The limit applies to new starts. Lowering it leaves running processes alone. Save rewrites the YAML file using the same writer as the CLI and removes comments. If another edit wins, choose **Reset** to load the current values. Managed files may be read-only. Change [network access, trust and trusted paths](#config) in the terminal.
 
@@ -460,19 +471,20 @@ Use `parcela doctor` to see the source behind the HTTPS port. The following exam
 ## devices
 
 ```text
-parcela devices [list | approve ID | revoke ID | revoke --all]
+parcela devices [list | approve ID | deny ID | revoke ID | revoke --all]
 ```
 
-Manages browser approvals for LAN shares and [paired domains](/docs/shared-machines#choose-who-can-open-the-app). A browser that opens a protected name without approval gets a page saying it waits for approval on this machine, with its device id, and Parcela lists it as pending. The page asks again every 3 seconds without reloading, or reloads every 3 seconds when scripts are off, and opens the app once the device is approved. Requests that are not page loads, such as images or `fetch`, get a plain `403` and ask for nothing.
+Manages browser approvals for LAN shares and [paired domains](/docs/shared-machines#choose-who-can-open-the-app). A browser that opens a protected name without approval gets a page saying it waits for approval on this machine, with its device id, and Parcela lists it as pending. The waiting page checks every three seconds and opens the app on approval. Denial or expiry ends polling. With scripts off, reload manually. Pending requests expire after 15 minutes, including requests from earlier versions. Requests that are not page loads, such as images or `fetch`, get a plain `403` and ask for nothing.
 
 | Subcommand | Effect |
 | --- | --- |
-| `list` | The default. Lists pending and paired devices with their id, host, address and browser. JSON is `{devices}`, each with `id`, `standing` (`pending` or `approved`), `host`, `address`, `user_agent`, `requested_at_unix_ms` and `decided_at_unix_ms`. |
+| `list` | The default. Lists pending and paired devices with their id, host, address and browser. JSON is `{devices}`, each with `id`, `standing` (`pending` or `approved`), `host`, `address`, `user_agent`, `scope`, `requested_at_unix_ms`, `pending_until_unix_ms`, `expires_at_unix_ms` and `decided_at_unix_ms`. |
 | `approve ID` | Lets the browser open the requested host. |
+| `deny ID` | Declines this pending request. The browser can ask again by reloading. |
 | `revoke ID` | Forgets the device, pending or approved. Its next page load asks again. |
 | `revoke --all` | Forgets every device. |
 
-The dashboard at `parcela-dashboard.localhost` shows the same list under **Browser approvals**, with Approve for a pending device and Revoke for an approved one. Only the dashboard's own name decides, with the same same-origin rule as its other actions. LAN names never reach the dashboard, so a device cannot approve itself.
+The dashboard at `parcela-dashboard.localhost` shows the same list under **Browser access**. Compare the displayed code and hostname with the waiting browser. Choose **Approve** or **Deny** for a pending request and **Revoke** for an approved browser. Only the dashboard's own name decides, with the same same-origin rule as its other actions. LAN names never reach the dashboard, so a device cannot approve itself.
 
 A paired domain uses a separate `__Host-parcela_device` cookie for each host. Parcela checks it against the current run and expires it after 12 hours. Restarting the environment or revoking approval ends access on the next request. The front proxy supplies the certificate.
 
@@ -480,7 +492,7 @@ On the LAN, approval is per device and `.local` name: browsers keep no cookie ac
 
 The LAN waiting page offers the root certificate as a one-tap download and links to `/_parcela/certificate`, which every `.local` name serves before pairing: the certificate's SHA-256 fingerprint, which should match `parcela trust --fingerprint` on this machine, and install steps for iPhone, Android and desktop browsers. `/_parcela/ca.crt` downloads the certificate in DER as `application/x-x509-ca-cert`; the private key is never served. Both are HTTPS only: plain `http://` on the LAN is redirected to HTTPS before any route, so the first visit shows the browser's warning. Read [what trusting the certificate authority allows](/docs/faq#what-does-trusting-the-certificate-authority-allow) first. Certificate trust on a phone is not verified working yet: after the root was installed on an iPhone, Brave on iOS still showed the `.local` page as not trusted. The cause has not been investigated.
 
-An approved device is as trusted as this machine. Its requests reach the app as loopback requests: Caddy removes `X-Forwarded-For`, `Forwarded`, `X-Real-IP` and similar headers that would name the device, whether Caddy added them or the device sent them, and keeps `X-Forwarded-Proto` and `X-Forwarded-Host`, so the app still sees HTTPS on the `.local` name. Tools that answer only local requests, such as Rails' web-console, should therefore answer an approved device; that has not been tested. Approve only devices you would let use this computer. Apps need no change and learn nothing about pairing. Unapproved devices never reach the app. Tailscale and `--domain` shares are not gated and still pass the real client address.
+An approved device is as trusted as this machine. Its requests reach the app as loopback requests: Caddy removes `X-Forwarded-For`, `Forwarded`, `X-Real-IP` and similar headers that would name the device, whether Caddy added them or the device sent them, and keeps `X-Forwarded-Proto` and `X-Forwarded-Host`, so the app still sees HTTPS on the `.local` name. Tools that answer only local requests, such as Rails' web-console, should therefore answer an approved device; that has not been tested. Approve only devices you would let use this computer. Apps need no change and learn nothing about pairing. Unapproved devices never reach the app. Tailscale Serve and ordinary domain links bypass this gate. Enable `sharing.pair_domains` for browser approval on domain links.
 
 Verified live through the [LAN redirect](#relay) on port 443: an iPhone (Brave on iOS) got the waiting page, was approved here and reached the app, and another host on the LAN got the waiting page.
 
@@ -546,7 +558,7 @@ For shell-installer installations, downloads and runs the installer. Installs th
 
 Bare `parcela`, `up`, `restart`, `run`, `status`, `ls`, `logs`, `url`, `open` and `ui` check for a stable release at most once a day when stdin, stdout and stderr are all terminals. Shell-installer installations offer **Update now? [Y/n]**. Accepting installs the release, refreshes the running proxy, and resumes the original command with the new CLI. Declining continues the command and suppresses another prompt for a day. Offline release checks do not block the command.
 
-Other commands, piped commands, `--json` and background owners never check for updates or prompt. The same commands, `--json` included, refresh an older running proxy; other commands never touch it. `PARCELA_NO_UPDATE=1` or `parcela config set updates false` disables automatic release checks. It does not disable local proxy maintenance after an update.
+Other commands, piped commands, `--json` and background owners never check for updates or prompt. Foreground `up`, full `restart`, `run` and `ui` refresh an older running proxy, including with `--json`. Reading status, URLs and logs preserves dashboard sessions. `PARCELA_NO_UPDATE=1` or `parcela config set updates false` disables automatic release checks. It does not disable local proxy maintenance after an update.
 
 For Homebrew or Cargo installations, Parcela shows an update notice, and `upgrade` exits 1 with the matching package-manager command without replacing the installation. After that update, the next of the commands above refreshes an older running proxy. Builds outside known installation paths skip automatic release checks.
 

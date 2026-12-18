@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import time
 
 from live.common import BINARY, FIXTURES, ROOT, Live, free_port, wait_for
 
@@ -179,10 +180,21 @@ services:
         cases.append('http_failure_and_recovery_private_to_dashboard')
         if module:
             assert not calls.exists()
+            # No LAN listener. Seed the disposable proxy's queue, then decide over real HTTPS.
+            now = int(time.time() * 1000)
+            pending = [dict(id=code, standing='pending', host=host, user_agent='Fixture browser',
+                            address='192.0.2.1', requested_at_unix_ms=now, token_sha256=code * 8,
+                            expires_at_unix_ms=expiry)
+                       for code, host, expiry in [('11111111', 'store.local', None),
+                                                  ('22222222', 'store.example.test', now + 43200000)]]
+            with (live.state / 'proxy/devices.json').open('x') as queue:
+                os.fchmod(queue.fileno(), 0o600)
+                json.dump({'devices': pending}, queue)
             browser = subprocess.run(['node', str(ROOT / 'scripts/live/dashboard-browser.cjs'), module, origin,
                                       str(live.state / 'proxy/data/pki/authorities/local/root.crt')],
                                      input=live.json(live.root, 'ui')['url'], capture_output=True, text=True, timeout=180)
             assert browser.returncode == 0, browser.stdout + browser.stderr
+            assert live.json(live.root, 'devices')['devices'] == []
             assert calls.read_text().splitlines() == ['refresh']
             cases.append(json.loads(browser.stdout))
         def review():
@@ -205,6 +217,7 @@ services:
         owner = next(row for row in live.json(preview, 'status')['workspaces'] if row['current'])['live']['owner_pid']
         os.kill(owner, signal.SIGKILL)
         wait_for(lambda: review()['state'] == 'interrupted')
+        assert review()['recovery'] == 'adopt'
         assert act('start') == 202
         wait_for(lambda: review()['state'] == 'ready' and pids() == running)
         cases.append('start_takes_back_an_interrupted_run')

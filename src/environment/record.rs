@@ -148,14 +148,13 @@ impl Record {
     /// The owner is gone and the held lock matches. A changed device number is allowed only
     /// after every recorded process's boot ended, with the lock inode still unchanged.
     pub fn abandoned(&self, lock: &private::Lock) -> Result<bool> {
-        let actual = lock.identity()?;
-        if self.owner.alive() {
-            return Ok(false);
-        }
-        if actual == self.lock {
+        Ok(!self.owner.alive() && self.matches_lock(&lock.identity()?)?)
+    }
+    pub(super) fn matches_lock(&self, actual: &private::Identity) -> Result<bool> {
+        if *actual == self.lock {
             return Ok(true);
         }
-        if !self.lock.same_inode(&actual) || !self.owner.previous_boot()? {
+        if !self.lock.same_inode(actual) || !self.owner.previous_boot()? {
             return Ok(false);
         }
         for identity in self
@@ -169,6 +168,17 @@ impl Record {
             }
         }
         Ok(true)
+    }
+    /// Some services manage resources outside the process tree, even after their child exits.
+    pub(super) fn owes_stop_commands(&self) -> bool {
+        self.children.iter().any(|(name, child)| {
+            !child.stopped
+                && self
+                    .manifest
+                    .processes
+                    .get(name)
+                    .is_some_and(|process| process.stop.is_some())
+        })
     }
     /// No recorded child or descendant is alive.
     pub fn quiescent(&self) -> bool {

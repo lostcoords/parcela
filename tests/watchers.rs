@@ -239,6 +239,15 @@ fn watcher_owner_recovery_adopts_the_same_process_without_a_proxy() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let status = env.success(&["status", "--current"]);
+    assert_eq!(status["state"], "interrupted");
+    assert_eq!(status["recovery"], "adopt");
+    assert!(
+        status["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains("parcela up")
+    );
     let recovered = env.success(&["up", "--detach"]);
     assert_eq!(recovered["session"]["token"], started["session"]["token"]);
     assert_eq!(
@@ -497,6 +506,7 @@ services:
         assert!(!blocked.status.success());
         assert!(String::from_utf8_lossy(&blocked.stderr).contains("parcela down"));
         assert_eq!(status["state"], "interrupted");
+        assert_eq!(status["recovery"], "finish_stop");
         let error = status["diagnostic"].as_str().unwrap();
         assert!(
             error.contains("services.build.stop failed with exit code 4"),

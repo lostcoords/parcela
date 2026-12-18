@@ -1,6 +1,7 @@
 //! Client-side local lifecycle commands. Effects go through the live owner, never saved PIDs.
 use crate::{
     environment::control::{self, Action, LiveState, LiveStatus},
+    environment::recovery::{Advice, can_adopt},
     process::{OwnedChild, Signals},
     proxy::frontdoor::FrontDoor,
     state::private,
@@ -28,21 +29,19 @@ fn status_and_services(
     let mut live = None;
     let mut services = None;
     let mut error = None;
+    let mut recovery = None;
     let mut state = "stopped";
     if let Some(session) = &recorded
         && session.status != SessionStatus::Stopped
     {
         state = "unknown";
-        match control::request_with_timeout(
-            &registry.runtime_path(workspace),
-            session,
-            Action::Status,
-            timeout,
-        )
-        .and_then(|mut value| {
-            services = value.get_mut("services").map(Value::take);
-            Ok(serde_json::from_value::<LiveStatus>(value)?)
-        }) {
+        let path = registry.runtime_path(workspace);
+        match control::request_with_timeout(&path, session, Action::Status, timeout).and_then(
+            |mut value| {
+                services = value.get_mut("services").map(Value::take);
+                Ok(serde_json::from_value::<LiveStatus>(value)?)
+            },
+        ) {
             Ok(value) => {
                 state = match value.state {
                     LiveState::Ready => "ready",
@@ -55,32 +54,25 @@ fn status_and_services(
             Err(failure) => {
                 // An empty process tree can still owe stop commands. Only the registry's
                 // stopped state releases leases and permits a snapshot or restore.
-                match crate::environment::record::Record::read(
-                    &registry.runtime_path(workspace),
-                    session,
-                ) {
-                    Ok(record)
-                        if session.status == SessionStatus::Interrupted
-                            || !record.owner.alive() =>
-                    {
-                        state = "interrupted";
-                        let reason = record.diagnostic.as_deref().unwrap_or(
-                            "the owner exited before the environment was marked stopped",
-                        );
-                        error = Some(format!(
-                            "{reason}. Run `parcela down` in this checkout to finish stopping it."
-                        ));
-                    }
-                    _ => error = Some(format!("{failure:#}")),
+                if let Ok(record) = crate::environment::record::Record::read(&path, session)
+                    && let Some(advice) = Advice::interrupted(&path, session, &record)
+                        .unwrap_or(Some(Advice::Inspect))
+                {
+                    state = "interrupted";
+                    recovery = Some(advice);
+                    error = Some(advice.diagnostic(&record));
+                } else {
+                    error = Some(format!("{failure:#}"));
                 }
             }
         }
     }
-    Ok((
-        json!({"workspace": workspace, "url": optional_url(registry, workspace)?, "source_exists": registry.check_source(workspace).is_ok(), "recorded_session": recorded,
-        "state": state, "live_health_verified": live.is_some(), "live": live, "diagnostic": error}),
-        services,
-    ))
+    let mut status = json!({"workspace": workspace, "url": optional_url(registry, workspace)?, "source_exists": registry.check_source(workspace).is_ok(), "recorded_session": recorded,
+        "state": state, "live_health_verified": live.is_some(), "live": live, "diagnostic": error});
+    if let Some(advice) = recovery {
+        status["recovery"] = json!(advice);
+    }
+    Ok((status, services))
 }
 
 /// One environment's status plus `processes`: every service, hook and worker of the run with its
@@ -529,12 +521,7 @@ pub fn orphaned(registry: &Registry, workspace: &Workspace) -> Result<Option<Ses
     let Some(session) = registry.session(&workspace.id)? else {
         return Ok(None);
     };
-    if session.kind != "up"
-        || !matches!(
-            session.status,
-            SessionStatus::Starting | SessionStatus::Ready
-        )
-    {
+    if !can_adopt(&session) {
         return Ok(None);
     }
     let Ok(record) =

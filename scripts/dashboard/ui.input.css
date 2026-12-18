@@ -90,7 +90,11 @@
 .inspector a:hover,.reference:hover { text-decoration:underline; }
 #projects-empty,.blank,#no-matches { padding:36px 24px; border-radius:var(--radius); border:1px dashed var(--border); text-align:center; color:var(--muted-foreground); }
 #no-matches p,.blank p { margin:8px auto 18px; max-width:54ch; }
-[data-view=devices] p { margin:18px 0; }
+[data-view=devices]>p { margin:18px 0; }
+#devices [data-device] { min-width:0; overflow-wrap:anywhere; }
+#devices [data-slot=list-item-subtitle] { white-space:normal; }
+#devices [data-slot=controls] { gap:10px; }
+#device-result { font-size:14px; }
 #preferences { max-width:1150px; font-size:14px; }
 #preferences p { color:var(--muted-foreground); margin-top:6px; }
 #preferences fieldset, #preferences dl { border:1px solid var(--border); padding:18px; border-radius:var(--radius); margin:18px 0 30px; }

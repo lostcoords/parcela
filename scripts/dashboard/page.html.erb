@@ -1,4 +1,4 @@
-<% sections = { "environments" => ["Environments", "server-stack"], "routes" => ["Routes", "arrows-pointing-out"], "projects" => ["Projects", "folder"], "reviews" => ["Pull requests", "arrows-right-left"], "devices" => ["Devices", "computer-desktop"], "settings" => ["Settings", "cog-6-tooth"] } %>
+<% sections = { "environments" => ["Environments", "server-stack"], "routes" => ["Routes", "arrows-pointing-out"], "projects" => ["Projects", "folder"], "reviews" => ["Pull requests", "arrows-right-left"], "devices" => ["Browser access", "computer-desktop"], "settings" => ["Settings", "cog-6-tooth"] } %>
 <div class="console">
   <aside class="rail">
     <div class="brand-row"><a class="brand" href="#/environments"><img src="/_parcela/badge.png" alt="" width="28" height="25">Parcela</a>
@@ -38,7 +38,7 @@
       <div class="workspace">
         <div class="inventory">
           <div id="overview" hidden>
-            <% { "" => ["All", "squares-2x2"], "ready" => ["Ready", "check-circle"], "attention" => ["Attention", "exclamation-circle"], "stopped" => ["Stopped", "stop-circle"] }.each do |state,(label,icon)| %>
+            <% { "" => ["All", "squares-2x2"], "ready" => ["Ready", "check-circle"], "attention" => ["Issues", "exclamation-circle"], "stopped" => ["Inactive", "stop-circle"] }.each do |state,(label,icon)| %>
               <button type="button" data-filter="<%= state %>" aria-controls="environments stopped-list" aria-pressed="false">
                 <span><%= lc_icon icon, class: "size-4" %><%= label %></span><strong></strong>
               </button>
@@ -49,7 +49,7 @@
             <%= lc_icon_button "Filters", icon: "adjustments-horizontal", id: "filters", size: :sm, shape: :square, variant: :outline, "aria-expanded": "false", "aria-controls": "options" %>
             <div id="options">
               <%= lc_select [["All projects", ""]], size: :sm, id: "scope", "aria-label": "Filter by project" %>
-              <%= lc_select [["All states", ""], ["Ready", "ready"], ["Needs attention", "attention"], ["Starting", "starting"], ["Stopped", "stopped"], ["Missing checkout", "missing"], ["Shared", "shared"], ["Pinned", "pinned"]], size: :sm, id: "state", "aria-label": "Filter by state" %>
+              <%= lc_select [["All states", ""], ["Ready", "ready"], ["Issues", "attention"], ["Starting", "starting"], ["Inactive", "stopped"], ["Missing checkout", "missing"], ["Shared", "shared"], ["Pinned", "pinned"]], size: :sm, id: "state", "aria-label": "Filter by state" %>
               <%= lc_select [["Priority", "priority"], ["Worktree A–Z", "name"], ["Project A–Z", "project"], ["Newest first", "started"]], size: :sm, id: "sort", "aria-label": "Sort environments" %>
             </div>
           </div>
@@ -82,6 +82,7 @@
       </div>
     </section>
     <section data-view="routes" hidden>
+      <p class="text-small text-muted-foreground mb-4">Each route connects an HTTPS address to a running service. Local links open on this machine. Shared links show how others can reach it.</p>
       <div class="route-filters">
         <%= lc_input type: :search, size: :sm, id: "route-query", placeholder: "Search by host, port or worktree…", autocomplete: "off", "aria-label": "Search routes" %>
         <%= lc_select [["All routes", ""], ["Shared", "shared"], ["Local only", "local"]], size: :sm, id: "route-scope", "aria-label": "Filter routes" %>
@@ -117,9 +118,10 @@
     </section>
     </section>
     <section data-view="devices" hidden>
-      <p class="text-muted-foreground text-small">Manage browsers that request access to paired previews. Revoking a browser ends its access.</p>
+      <p class="text-muted-foreground text-small">Approve only browsers you trust. Match the code and hostname on the waiting page. The browser gets access to that app, including local developer tools. Requests expire after 15 minutes.</p>
+      <p id="device-result" role="status" aria-live="polite" hidden></p>
       <div id="devices" class="grid gap-section" hidden></div>
-      <p id="devices-empty" class="blank">No browsers have requested access.</p>
+      <p id="devices-empty" class="blank">No waiting requests or approved browsers.</p>
     </section>
     <section data-view="settings" hidden>
       <p id="settings-note" role="status" aria-live="polite"></p>
@@ -197,6 +199,7 @@
   </li></template>
 <% end %>
 <template id="problem"><span class="text-small text-destructive [overflow-wrap:anywhere]"></span></template>
+<template id="inactive-note"><span class="text-small text-muted-foreground"></span></template>
 <template id="note"><span class="text-small text-warning"></span></template>
 <template id="empty"><%= lc_text "", tone: :muted %></template>
 <% %w[default success warning destructive].each do |tone| %>
@@ -209,5 +212,6 @@
 <template id="start"><%= lc_icon_button "Start", icon: "play", size: :sm, shape: :square, class: "text-success" %></template>
 <template id="restart"><%= lc_icon_button "Restart", icon: "arrow-path", size: :sm, shape: :square %></template>
 <template id="stop"><%= lc_icon_button "Stop", icon: "stop", size: :sm, shape: :square %></template>
+<template id="deny"><%= lc_button "Deny", variant: :outline, size: :sm %></template>
 <template id="approve"><%= lc_button "Approve", size: :sm %></template>
 <template id="revoke"><%= lc_button "Revoke", variant: :outline, tone: :destructive, size: :sm %></template>

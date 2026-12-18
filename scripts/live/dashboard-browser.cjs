@@ -207,7 +207,9 @@ async function checkReviewPreview(page) {
       }
       const response = await new Promise((resolve, reject) => {
         const proxy = https.request(request.url(), {
-          method: request.method(), ca,
+          // Caddy reloads and service replacements can close idle pooled sockets.
+          // Never replay a failed write. Give each browser request its own connection.
+          method: request.method(), ca, agent: false,
           lookup: (_hostname, options, callback) => options.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4),
           headers: {
             ...request.headers(),
@@ -218,7 +220,7 @@ async function checkReviewPreview(page) {
           response.on('data', chunk => chunks.push(chunk));
           response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
         });
-        proxy.on('error', reject);
+        proxy.on('error', error => reject(new Error(`${request.method()} ${new URL(request.url()).pathname}: ${error.code}`)));
         proxy.end(request.postDataBuffer());
       });
       if (fake && fake[new URL(request.url()).pathname]) response.body = Buffer.from(JSON.stringify(fake[new URL(request.url()).pathname](JSON.parse(response.body))));
@@ -237,7 +239,7 @@ async function checkReviewPreview(page) {
     await page.goto(fs.readFileSync(0, 'utf8'));
     await page.waitForURL(origin + '/');
     await page.locator('[data-filter=ready] strong').filter({ hasText: /^2$/ }).waitFor();
-    const rows = page.locator('[data-slot=list-row]');
+    const rows = page.locator('[data-environment]');
     assert.equal(await rows.count(), 2);
     const theme = page.locator('#theme');
     const surface = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -365,6 +367,22 @@ async function checkReviewPreview(page) {
     await page.getByText('Settings saved.', {exact:true}).waitFor();
     await visit('devices');
     await page.locator('[data-view=devices]').waitFor();
+    const lan = page.locator('[data-device="11111111"]');
+    const domainRequest = page.locator('[data-device="22222222"]');
+    await lan.getByText(/LAN hostname/).waitFor();
+    await domainRequest.getByText(/This domain run/).waitFor();
+    await page.setViewportSize({ width: 360, height: 740 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (artifacts) await page.screenshot({ path: path.join(artifacts, 'browser-access.png'), fullPage:true });
+    await lan.getByRole('button', { name:'Deny' }).click();
+    await lan.waitFor({ state: 'detached' });
+    await page.getByText('Request denied for store.local.').waitFor();
+    await domainRequest.getByRole('button', { name:'Approve' }).click();
+    await domainRequest.getByRole('button', { name:'Revoke' }).waitFor();
+    assert.equal(await domainRequest.getByRole('button', { name:'Deny' }).count(), 0);
+    await domainRequest.getByRole('button', { name:'Revoke' }).click();
+    await page.locator('#devices-empty').waitFor();
+    await page.setViewportSize({ width: 1360, height: 900 });
     await visit('environments');
     // Intercept the browser handoff. No network request leaves the fixture.
     const handoff = await context.newPage();
@@ -444,7 +462,7 @@ async function checkReviewPreview(page) {
     await start.waitFor();
     assert.equal(focused.url(), origin + '/#worktree=' + deep.hostname);
     assert.equal(await focused.locator('#filter').inputValue(), deep.hostname);
-    assert.equal(await focused.locator('[data-slot=list-row]').count(), 1);
+    assert.equal(await focused.locator('[data-environment]').count(), 1);
     if (artifacts) await focused.screenshot({ path: path.join(artifacts, 'start-worktree.png') });
     await start.click();
     await idle.getByRole('heading', { name: 'Local application' }).waitFor({ timeout: 30000 });
@@ -460,7 +478,8 @@ async function checkReviewPreview(page) {
     // Only a healthy sibling contributes routes while this checkout starts.
     fake = { '/api/status': data => named(data, row => ({ ...row, state: 'starting',
       services: [{ ...row.services[0], state: 'ready', shared: ['https://demo.example.test'] },
-        { name: 'pending', state: 'starting', url: 'https://pending.localhost' }] })) };
+        { name: 'pending', state: 'starting', url: 'https://pending.localhost' },
+        { name: 'unpublished', state: 'ready', published: false, url: 'https://unpublished.localhost' }] })) };
     await visit('routes');
     await page.locator('#route-query').fill('review');
     await page.locator('#route-scope').selectOption('shared');
@@ -490,12 +509,24 @@ async function checkReviewPreview(page) {
     await review.getByText(/Checkout missing/).waitFor();
     assert.equal(await review.locator('[data-control=restart]').count(), 0);
     assert.equal(await review.locator('[data-control=stop]').count(), 1);
-    fake = { '/api/status': data => named(data, row => ({ ...row, state: 'interrupted', processes: [] })) };
-    await page.getByText('Parcela lost track of this run. Start takes it back.', { exact: true }).waitFor();
-    assert.deepEqual(await review.locator('[data-control]').evaluateAll(nodes => nodes.map(node => node.dataset.control)), ['start', 'stop']);
+    for (const [recovery, label, controls] of [
+      ['adopt', 'disconnected', ['Resume', 'Stop']],
+      ['finish_stop', 'cleanup needed', ['Finish stopping']],
+      ['inspect', 'check ownership', []],
+      [null, 'checking', []],
+      ['exited', 'exited', ['Start', 'Finish stopping']],
+    ]) {
+      fake = { '/api/status': data => named(data, row => ({ ...row, recovery, state: recovery ? 'interrupted' : 'unknown', processes: [] })) };
+      await page.locator('#refresh').click();
+      await review.locator('[data-state]').getByText(label, {exact:true}).waitFor({state:'attached'});
+      assert.deepEqual(await review.locator('[data-control]').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))), controls);
+      assert.equal(await page.locator('[data-filter=attention] strong').innerText(), recovery === 'exited' ? '0' : '1');
+    }
+    assert.equal(await page.locator('#stopped-list [data-environment]').count(), 1);
     fake = { '/api/status': data => named(data, row => ({ ...row, state:'stopped', source_exists:false, processes:[] })) };
     await page.locator('#stopped-count').filter({hasText:/1 missing/}).waitFor();
     assert.equal(await page.locator('#environments [data-environment]').count(), 1);
+    assert.equal(await page.locator('[data-filter=attention] strong').innerText(), '0');
     await page.locator('#state').selectOption('missing');
     await page.locator('#stopped-list').getByText(/Checkout missing/).waitFor();
     assert.equal(await page.locator('#stopped-list [data-control=start]').count(), 0);
@@ -723,6 +754,6 @@ async function checkReviewPreview(page) {
     await checkReviewPreview(creation);
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_appearance', 'route_search', 'service_readiness', 'mobile_navigation', 'wide_layout', 'dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'interactive_vm_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['browser_deny_approve_revoke', 'recovery_guidance', 'dashboard_appearance', 'route_search', 'service_readiness', 'mobile_navigation', 'wide_layout', 'dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'interactive_vm_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -7,9 +7,17 @@
   const $ = id => document.getElementById(id);
   const STALE_MS = 15000;
   const TONES = { ready: 'success', stopped: 'default', 'not started': 'default', failed: 'destructive', unhealthy: 'destructive' };
-  const NOTES = {
-    interrupted: 'Parcela lost track of this run. Start takes it back.',
-    unknown: 'Parcela can’t reach this run. Start takes it back.',
+  // An interrupted generation can have living services or unfinished cleanup.
+  // Only the owner-side probe can tell which. Never infer it from a blank process list.
+  const recoveryOf = env => env.state === 'interrupted' ? env.recovery || 'inspect' : null;
+  const healthNote = env => {
+    switch (recoveryOf(env)) {
+      case 'adopt': return 'The supervisor exited. Resume to reconnect to surviving services, or stop the run.';
+      case 'finish_stop': return 'The previous run needs cleanup. Finish stopping it before starting again.';
+      case 'inspect': return 'Ownership could not be verified. Check parcela status in this checkout.';
+      case 'exited': return 'No processes remain. Start a fresh run or finish stopping to release the reservation.';
+    }
+    if (env.state === 'unknown') return 'The supervisor did not respond. Parcela is checking again automatically.';
   };
   let environments = [];
   let checked = null;
@@ -32,7 +40,7 @@
     return node;
   };
   const acting = environment => environment.action?.state === 'running';
-  const resting = environment => environment.state === 'stopped' || environment.state === 'not started';
+  const resting = environment => environment.state === 'stopped' || environment.state === 'not started' || recoveryOf(environment) === 'exited';
   // The reason, without the path to a log the Logs button already opens.
   const failure = environment => refused[environment.id]
     || (environment.action?.state === 'failed'
@@ -41,8 +49,10 @@
   const quiet = environment => resting(environment) && !acting(environment) && !failure(environment);
   // What needs a person first, then what is changing, then what is running.
   const rank = environment => {
-    if (failure(environment) || NOTES[environment.state] || ['unhealthy','failed'].includes(environment.state) || environment.source_exists === false) return 0;
-    if (acting(environment) || environment.state !== 'ready') return 1;
+    if (acting(environment)) return 1;
+    if (failure(environment) || ['unhealthy','failed','unknown'].includes(environment.state)
+        || (!resting(environment) && (recoveryOf(environment) || environment.source_exists === false))) return 0;
+    if (environment.state !== 'ready') return 1;
     return 2;
   };
   const compare = (a, b) => rank(a) - rank(b)
@@ -97,7 +107,7 @@
   const openers = environment => {
     if (environment.state !== 'ready') return [];
     const several = environment.services.length > 1;
-    return environment.services.map(service => {
+    return environment.services.filter(service => service.published && service.state === 'ready').map(service => {
       const label = several ? `Open ${service.name}` : 'Open';
       const node = named(clone('open-service'), label, `open:${service.name}`);
       node.href = service.url;
@@ -128,7 +138,8 @@
 
   const controls = environment => {
     const nodes = [];
-    if (!environment.id || !environment.manageable) return nodes;
+    const recovery = recoveryOf(environment);
+    if (!environment.id || !environment.manageable || environment.state === 'unknown' || recovery === 'inspect') return nodes;
     const button = (name, label) => {
       const node = named(clone(name), label, name);
       node.disabled = acting(environment);
@@ -150,16 +161,25 @@
       logs.href = logsAt(environment);
       nodes.push(logs);
     }
-    if (environment.source_exists === false) {
+    if (recovery) {
+      if (environment.source_exists !== false && ['exited','adopt'].includes(recovery))
+        nodes.push(button('start', recovery === 'adopt' ? 'Resume' : 'Start'));
+      nodes.push(button('stop', recovery === 'adopt' ? 'Stop' : 'Finish stopping'));
+    } else if (environment.source_exists === false) {
       if (!resting(environment)) nodes.push(button('stop', 'Stop'));
     } else if (resting(environment)) nodes.push(button('start', 'Start'));
-    else if (NOTES[environment.state]) nodes.push(button('start', 'Start'), button('stop', 'Stop'));
     else nodes.push(button('restart', 'Restart'), button('stop', 'Stop'));
     return nodes;
   };
 
   const status = environment => {
     if (acting(environment)) return badge(environment.action.name === 'stop' ? 'stopping' : 'starting', 'warning');
+    const recovery = recoveryOf(environment);
+    if (recovery === 'exited') return badge('exited', 'default');
+    if (recovery === 'adopt') return badge('disconnected', 'warning');
+    if (recovery === 'finish_stop') return badge('cleanup needed', 'warning');
+    if (recovery) return badge('check ownership', 'warning');
+    if (environment.state === 'unknown') return badge('checking', 'warning');
     return badge(environment.state, TONES[environment.state] || 'warning');
   };
 
@@ -181,14 +201,15 @@
       case '': return true;
       case 'pinned': return pinned.has(env.id);
       case 'shared': return shared(env);
-      case 'stopped': return resting(env);
+      case 'stopped': return quiet(env);
+      case 'ready': return rank(env) === 2;
       case 'attention': return rank(env) === 0;
       case 'missing': return env.source_exists === false;
       case 'starting': return env.state === 'starting' || (acting(env) && env.action.name !== 'stop');
       default: return env.state === filter;
     }
   };
-  const canCreate = env => env.id && env.state !== 'not started' && env.manageable && !NOTES[env.state] && env.source_exists !== false && (env.git || env.vcs === 'jj' || env.vcs === 'git');
+  const canCreate = env => env.id && env.state !== 'not started' && env.manageable && !recoveryOf(env) && env.state !== 'unknown' && env.source_exists !== false && (env.git || env.vcs === 'jj' || env.vcs === 'git');
   const createURL = env => '/worktrees/new?environment=' + encodeURIComponent(env.id)
     + (env.vcs === 'jj' ? '' : '&git=1');
   const sources = project => environments.filter(env => canCreate(env) && (!project || env.project === project));
@@ -301,9 +322,9 @@
       : environment.source_exists === false ? 'Checkout missing. Check whether it was moved or removed.'
       : requestedHost && environment.manageable && resting(environment)
         ? 'Start this checkout to open ' + requestedHost + ' in the original tab.'
-      : NOTES[environment.state];
+      : healthNote(environment);
     if (message || note) {
-      const text = clone(message ? 'problem' : 'note');
+      const text = clone(message ? 'problem' : recoveryOf(environment) === 'exited' && environment.source_exists !== false ? 'inactive-note' : 'note');
       text.textContent = message || note;
       node.querySelector('[data-slot=list-item-text]').append(text);
     }
@@ -364,7 +385,7 @@
   // A service can be ready while a sibling is still starting. Use each probe,
   // never infer a live route from a saved URL or the environment's state.
   const endpoints = rows => rows.flatMap(env => env.services
-    .filter(service => service.state === 'ready')
+    .filter(service => service.state === 'ready' && service.published)
     .map(service => ({ env, service })));
   const routeCard = ({ env, service }, inspecting = false) => {
     const card = clone('route');
@@ -379,7 +400,7 @@
     const branches = card.querySelector('.branches');
     for (const url of [service.url, ...(service.shared || [])]) {
       const branch = address(url);
-      branch.prepend(element('small', url === service.url ? 'Local' : 'Shared'));
+      branch.prepend(element('small', url === service.url ? 'Local' : service.access?.[url] || 'Shared'));
       branches.append(branch);
     }
     return card;
@@ -395,7 +416,7 @@
       [env.name, env.project, ...searchable(service)].join(' ').toLowerCase().includes(term));
     $('route-list').replaceChildren(...routes.map(route => routeCard(route)));
     $('routes-empty').hidden = routes.length > 0 || !checked;
-    $('routes-empty').textContent = all.length ? 'No live routes match these filters.' : 'Ready services will appear here.';
+    $('routes-empty').textContent = all.length ? 'No live routes match these filters.' : 'No published routes. Start an environment with an HTTP service to see its links.';
     $('summary').textContent = checked ? routes.length + ' of ' + all.length + ' live services' : '';
   };
   $('route-query').oninput = $('route-scope').onchange = drawRoutes;
@@ -445,7 +466,7 @@
       routes: '',
       projects: groups.length + (groups.length === 1 ? ' project' : ' projects') + ' · ' + environments.length + ' environments',
       reviews: 'Inspect and review changes on this machine',
-      devices: 'Access to paired previews',
+      devices: 'LAN and protected domain links',
       settings: 'Preferences for this machine',
     };
     $('summary').textContent = checked ? summary[view] : '';
@@ -522,7 +543,7 @@
     $('clear').hidden = !environments.length;
     $('stopped').hidden = !stopped.length;
     const missing = stopped.filter(env => env.source_exists === false).length;
-    $('stopped-count').textContent = stopped.length + ' stopped' + (missing ? ' · ' + missing + ' missing' : '');
+    $('stopped-count').textContent = stopped.length + ' inactive' + (missing ? ' · ' + missing + ' missing' : '');
     $('stopped').open = Boolean(term || project || state) || !active.length || showStopped;
     if (focused) {
       const selector = selected.dataset.control ? '[data-control="'+CSS.escape(selected.dataset.control)+'"]' :
@@ -532,45 +553,66 @@
   };
   // Devices that asked to open paired shares: approving one lets it in, from here or `parcela devices`.
   let devices = [];
-  let deviceProblem = null;
-  const STANDING = { pending: ['waiting', 'warning'], approved: ['paired', 'success'] };
+  const deciding = new Set();
+  const deviceNotice = message => {
+    $('device-result').textContent = message;
+    $('device-result').hidden = !message;
+  };
   const decide = async (device, decision) => {
-    deviceProblem = null;
+    if (deciding.has(device.id)) return;
+    deciding.add(device.id);
+    deviceNotice('');
+    drawDevices();
     try {
       const response = await request(`/_parcela/devices/${encodeURIComponent(device.id)}/${decision}`, { method: 'POST', headers: { 'X-Parcela-Action': '1' } });
-      if (!response.ok) deviceProblem = (await response.text()).trim();
+      const result = { approve: 'Access approved', deny: 'Request denied', revoke: 'Access revoked' };
+      deviceNotice(response.ok ? result[decision] + ' for ' + device.host + '.'
+        : response.status === 404 ? 'That request expired or changed. Check the list again.'
+        : 'Could not update browser access. Refresh and try again.');
     } catch {
-      deviceProblem = 'Could not reach Parcela.';
+      deviceNotice('Could not reach Parcela. Check the list before trying again.');
+    } finally {
+      await refresh();
+      deciding.delete(device.id);
+      drawDevices();
     }
-    refresh();
+  };
+  const deviceRow = device => {
+    const node = clone('row');
+    node.dataset.device = device.id;
+    const pending = device.standing === 'pending';
+    const when = ms => new Date(ms).toLocaleString();
+    const scope = device.scope === 'domain' ? 'This domain run' : 'LAN hostname';
+    const until = pending ? device.pending_until_unix_ms : device.expires_at_unix_ms;
+    node.querySelector('[data-slot=list-item-title]').textContent = device.host + ' · ' + device.id;
+    const info = node.querySelector('[data-slot=list-item-subtitle]');
+    info.textContent = [scope, device.address, (pending ? 'Requested ' : 'Approved ') +
+      when(device.decided_at_unix_ms || device.requested_at_unix_ms),
+      until ? 'Expires ' + when(until) : 'Applies across runs'].filter(Boolean).join(' · ');
+    if (device.user_agent) {
+      info.append(element('br'), document.createTextNode(device.user_agent));
+    }
+    for (const decision of pending ? ['deny','approve'] : ['revoke']) {
+      const button = clone(decision);
+      button.disabled = deciding.has(device.id);
+      button.addEventListener('click', () => decide(device, decision));
+      node.querySelector('[data-slot=controls]').append(button);
+    }
+    return node;
   };
   const drawDevices = () => {
-    const signature = JSON.stringify([devices, deviceProblem]);
+    const signature = JSON.stringify([devices, ...deciding]);
     if (signature === drawnDevices) return;
     drawnDevices = signature;
-    const order = { pending: 0, approved: 1 };
-    const rows = [...devices].sort((a, b) => order[a.standing] - order[b.standing] || b.requested_at_unix_ms - a.requested_at_unix_ms).map(device => {
-      const node = clone('row');
-      node.dataset.device = device.id;
-      node.querySelector('[data-slot=list-item-title]').textContent = device.user_agent || 'Unknown device';
-      node.querySelector('[data-slot=list-item-subtitle]').textContent = [device.host, device.address, device.id].filter(Boolean).join(' · ');
-      const [label, tone] = STANDING[device.standing] || [device.standing, 'default'];
-      const buttons = (device.standing === 'pending' ? ['approve'] : ['revoke']).map(decision => {
-        const button = clone(decision);
-        button.addEventListener('click', () => decide(device, decision));
-        return button;
-      });
-      node.querySelector('[data-slot=controls]').append(badge(label, tone), ...buttons);
-      return node;
-    });
-    const section = clone('project');
-    section.querySelector('h2').textContent = 'Browser approvals';
-    section.querySelector('ul').append(...rows);
-    const nodes = [section];
-    if (deviceProblem) {
-      const text = clone('problem');
-      text.textContent = deviceProblem;
-      nodes.push(text);
+    const nodes = [];
+    for (const [standing, title] of [['pending', 'Waiting for approval'], ['approved', 'Approved browsers']]) {
+      const group = devices.filter(device => device.standing === standing)
+        .sort((a,b) => b.requested_at_unix_ms - a.requested_at_unix_ms);
+      if (!group.length) continue;
+      const section = clone('project');
+      section.querySelector('h2').textContent = title + ' · ' + group.length;
+      section.querySelector('ul').append(...group.map(deviceRow));
+      nodes.push(section);
     }
     $('devices').replaceChildren(...nodes);
     $('devices').hidden = !devices.length;
@@ -1081,6 +1123,7 @@
         forgetSettings();
         environments = [];
         devices = [];
+        deviceNotice('');
         problem = 'Run parcela ui in a terminal and open its private link to sign in.';
       } else problem = 'Could not reach Parcela. Retrying.';
     }

@@ -119,6 +119,8 @@ def run(caddy, **_):
             # This build reads the old state, talks to the old owners, and replaces the old proxy.
             began = time.monotonic()
             first = {row['workspace']['label']: row['state'] for row in live.json(live.root, 'ls')['workspaces']}
+            assert proxy.poll() is None, 'listing environments replaced the proxy'
+            live.json(live.root, 'proxy', 'refresh')
             gaps = []
             def all_answer():
                 codes = [live.fetch(app['host'])[0] for app in apps.values()]

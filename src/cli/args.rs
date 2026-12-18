@@ -517,6 +517,11 @@ pub enum DevicesCommand {
         /// Device id, from `parcela devices`
         id: String,
     },
+    /// Dismiss a pending request. The browser can ask again
+    Deny {
+        /// Device id, from `parcela devices`
+        id: String,
+    },
     /// Forget a device; it must ask again
     Revoke {
         /// Device id, from `parcela devices`

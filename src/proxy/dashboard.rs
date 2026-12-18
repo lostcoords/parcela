@@ -60,6 +60,8 @@ struct Environment {
     #[serde(skip_serializing_if = "Option::is_none")]
     source_exists: Option<bool>,
     state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<String>,
     url: Option<String>,
     services: Vec<Service>,
     processes: Vec<Process>,
@@ -69,7 +71,10 @@ struct Service {
     name: String,
     url: String,
     state: String,
+    published: bool,
     shared: Vec<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    access: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     backend_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,11 +93,15 @@ impl Service {
             "ready" => "unhealthy",
             state => state,
         };
+        let (shared, access) = environment::shared_urls(row, name);
         Some(Self {
             name: name.to_owned(),
             url: url.to_owned(),
             state: state.to_owned(),
-            shared: environment::shared_urls(row, name),
+            published: row["live"]["route_published"] == true
+                && row["live"]["router_owned"] == true,
+            shared,
+            access,
             backend_port: endpoint["backend_port"]
                 .as_u64()
                 .and_then(|n| n.try_into().ok()),
@@ -172,6 +181,7 @@ impl Environment {
                 .map(str::to_owned),
             source_exists: row["source_exists"].as_bool(),
             state: string(&row["state"]),
+            recovery: row["recovery"].as_str().map(str::to_owned),
             url: row["url"]
                 .as_str()
                 .filter(|url| environment::origin(url))
@@ -388,6 +398,7 @@ fn serve(
     let mut domain_cookie = None;
     let mut user_agent = "";
     let mut fetch_dest = None;
+    let mut pairing_poll = false;
     let mut client = "";
     let mut authorization = None;
     for line in lines.take_while(|line| !line.is_empty()) {
@@ -427,6 +438,7 @@ fn serve(
             }
             "user-agent" => user_agent = value.trim(),
             "sec-fetch-dest" => fetch_dest = Some(value.trim()),
+            "parcela-pairing" => pairing_poll |= value.trim() == "poll",
             "x-parcela-client" => client = value.trim(),
             "x-parcela-access" => {
                 ensure!(access.is_none(), "duplicate dashboard access");
@@ -560,8 +572,9 @@ fn serve(
                 } else {
                     cookie
                 },
-                navigation: fetch_dest == Some("document")
-                    || (domain_scope.is_none() && fetch_dest.is_none()),
+                navigation: !pairing_poll
+                    && (fetch_dest == Some("document")
+                        || (domain_scope.is_none() && fetch_dest.is_none())),
                 user_agent,
                 address: client,
             },
@@ -761,7 +774,7 @@ mod tests {
         let public = serde_json::to_value(Environment::from_row(&row)).unwrap();
         assert_eq!(
             public,
-            json!({"id":"id", "project":"demo", "name":"auth", "state":"ready", "url":"https://auth-demo.localhost:1443", "services":[{"name":"web", "url":"https://auth-demo.localhost:1443","state":"unknown","shared":[]}], "processes":[{"name":"web", "state":"running", "pid":42}]})
+            json!({"id":"id", "project":"demo", "name":"auth", "state":"ready", "url":"https://auth-demo.localhost:1443", "services":[{"name":"web", "url":"https://auth-demo.localhost:1443","state":"unknown","published":false,"shared":[]}], "processes":[{"name":"web", "state":"running", "pid":42}]})
         );
     }
 
@@ -798,6 +811,16 @@ mod tests {
         assert_eq!(data["services"][0]["state"], "unhealthy");
         assert_eq!(data["services"][1]["state"], "ready");
         assert_eq!(data["services"][1]["backend_port"], 6124);
+        assert_eq!(data["services"][1]["published"], true);
+        assert_eq!(
+            data["services"][1]["access"]["https://shop.example"],
+            "Domain"
+        );
+        row["live"]["route_published"] = json!(false);
+        let withdrawn = snapshot(&row);
+        assert_eq!(withdrawn["services"][1]["published"], false);
+        assert!(withdrawn["services"][1].get("access").is_none());
+        row["live"]["route_published"] = json!(true);
         assert_eq!(
             data["services"][1]["shared"],
             json!(["https://shop.example"])
@@ -1067,6 +1090,43 @@ mod tests {
         assert!(status.starts_with("HTTP/1.1 200"));
         assert!(!status.contains("Access-Control-Allow-Origin"));
         assert!(response("GET /widget.js HTTP/1.1\r\nHost: parcela-dashboard.localhost:1443\r\nOrigin: https://demo.localhost:1443\r\n\r\n").starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn denied_device_poll_cannot_create_another_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = &directory.path().join("private");
+        private::directory(state).unwrap();
+        let gate = "GET /_parcela/device HTTP/1.1\r\nHost: shop.local\r\nX-Parcela-Access: device\r\nX-Parcela-Hostname: shop.local\r\n";
+        let waiting = response_in(state, &format!("{gate}Sec-Fetch-Dest: document\r\n\r\n"));
+        let cookie = waiting
+            .split("Set-Cookie: ")
+            .nth(1)
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let id = &crate::proxy::devices::list(state).unwrap()[0].id;
+        let dashboard = "parcela-dashboard.localhost:1443";
+        let decide = |decision: &str, origin: &str| {
+            authorized(
+                state,
+                &format!(
+                    "POST /_parcela/devices/{id}/{decision} HTTP/1.1\r\nHost: {dashboard}\r\nOrigin: https://{origin}\r\nX-Parcela-Action: 1\r\n\r\n"
+                ),
+            )
+        };
+        assert!(decide("deny", "other.localhost").starts_with("HTTP/1.1 403"));
+        assert!(decide("deny", dashboard).starts_with("HTTP/1.1 200"));
+        assert!(!decide("approve", dashboard).starts_with("HTTP/1.1 200"));
+        // The forward_auth subrequest is GET even when the browser polled with HEAD.
+        let poll = response_in(
+            state,
+            &format!("{gate}Cookie: {cookie}\r\nParcela-Pairing: poll\r\n\r\n"),
+        );
+        assert!(poll.starts_with("HTTP/1.1 403"));
+        assert!(!poll.contains("Set-Cookie:"));
+        assert!(crate::proxy::devices::list(state).unwrap().is_empty());
     }
 
     #[test]

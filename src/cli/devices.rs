@@ -17,11 +17,13 @@ pub(super) fn run(state: &Path, command: DevicesCommand, out: Output) -> Result<
             return Ok(0);
         }
         DevicesCommand::Approve { id } => (id, Decision::Approve),
+        DevicesCommand::Deny { id } => (id, Decision::Deny),
         DevicesCommand::Revoke { id, .. } => (id.unwrap_or_default(), Decision::Revoke),
     };
     let device = devices::decide(state, &id, decision)?;
     let verb = match decision {
         Decision::Approve => "Approved",
+        Decision::Deny => "Denied",
         Decision::Revoke => "Forgot",
     };
     out.emit(&device.public(), |style| {
@@ -39,7 +41,8 @@ fn list(state: &Path, out: Output) -> Result<i32> {
         if listed.is_empty() {
             return format!(
                 "No devices\n{}\n",
-                style.dim("A device asks here when it opens a run shared with `parcela up --lan`.")
+                style
+                    .dim("A browser asks for approval when it opens a LAN or paired domain share.")
             );
         }
         let rows: Vec<Vec<String>> = listed

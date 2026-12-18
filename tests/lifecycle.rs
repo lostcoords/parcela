@@ -73,6 +73,7 @@ fn unavailable_owner_is_unknown_and_inspection_creates_no_runtime() {
     let (_temp, registry, workspace, _session) = fixture();
     let status = lifecycle::status(&registry, &workspace).unwrap();
     assert_eq!(status["state"], "unknown");
+    assert!(status.get("recovery").is_none());
     assert_eq!(status["live_health_verified"], false);
     assert!(lifecycle::down(&registry, &workspace).is_err());
     assert!(!registry.runtime_path(&workspace).exists());
@@ -303,6 +304,8 @@ fn an_interrupted_stop_finishes_by_stopping_recorded_survivors() {
     registry
         .session_status(&session, SessionStatus::Stopping)
         .unwrap();
+    let status = lifecycle::status(&registry, &workspace).unwrap();
+    assert_eq!(status["recovery"], "finish_stop");
     // The survivor is signaled through its recorded identity, never through a bare pid.
     assert_eq!(
         lifecycle::down(&registry, &workspace).unwrap()["state"],
@@ -572,6 +575,74 @@ fn unfinished_open_owner_request_is_rejected_within_a_bounded_wait() {
 }
 
 #[test]
+fn interrupted_status_only_recommends_actions_supported_by_the_record() {
+    use parcela::environment::record::{Phase, Record};
+
+    let (_temp, registry, workspace, session) = fixture();
+    let path = registry.runtime_path(&workspace);
+    private::directory(&path).unwrap();
+    let lock_path = path.join("owner.lock");
+    let lock = private::Lock::acquire(&lock_path).unwrap();
+    let control = Server::bind(&path).unwrap();
+    let current = process::Identity::read(std::process::id())
+        .unwrap()
+        .unwrap();
+    let mut old = serde_json::to_value(&current).unwrap();
+    old["boot"] = serde_json::json!("previous-boot");
+    let old: process::Identity = serde_json::from_value(old).unwrap();
+    let mut record = Record {
+        session,
+        phase: Phase::Running,
+        owner: old.clone(),
+        lock: lock.identity().unwrap(),
+        control: private::Identity::read(&control_socket(&path)).unwrap(),
+        children: web(&old),
+        processes: vec![old],
+        manifest: Manifest::parse(
+            "version: 1\nproject: app\nservices: {web: {command: bin/web, stop: 'touch unexpected', http: {healthcheck: /}}}\n",
+        )
+        .unwrap(),
+        diagnostic: None,
+        expires_at_unix_ms: None,
+        share: Default::default(),
+    };
+    drop(control);
+    let check = |record: &Record, expected: &str| {
+        record.save(&path).unwrap();
+        let status = lifecycle::status(&registry, &workspace).unwrap();
+        assert_eq!(status["state"], "interrupted");
+        assert_eq!(status["recovery"], expected);
+        assert!(!workspace.source.join("unexpected").exists());
+    };
+    check(&record, "inspect");
+    drop(lock);
+    check(&record, "finish_stop");
+    record.children.get_mut("web").unwrap().stopped = true;
+    check(&record, "exited");
+    record.diagnostic = Some("shutdown incomplete".into());
+    check(&record, "finish_stop");
+    record.diagnostic = None;
+    record.children.get_mut("web").unwrap().identity = None;
+    check(&record, "inspect");
+    record.children = web(&current);
+    check(&record, "adopt");
+    record.expires_at_unix_ms = Some(1);
+    check(&record, "finish_stop");
+    record.expires_at_unix_ms = None;
+    record.share.domains.push(parcela::share::Domain {
+        name: "example.test".into(),
+        prefix: Some("obsolete".into()),
+        port: 443,
+        paired: false,
+    });
+    check(&record, "inspect");
+    fs::remove_file(&lock_path).unwrap();
+    record.share.domains.clear();
+    check(&record, "inspect");
+    assert!(!lock_path.exists());
+}
+
+#[test]
 fn rebooted_runs_converge_after_device_renumbering_but_not_replaced_locks() {
     use parcela::environment::record::{Phase, Record};
     use serde_json::json;
@@ -644,6 +715,29 @@ fn rebooted_runs_converge_after_device_renumbering_but_not_replaced_locks() {
         };
         record.save(&path).unwrap();
         drop(lock);
+        let saved = fs::read(path.join("owner.json")).unwrap();
+        let status = lifecycle::status(&registry, &workspace).unwrap();
+        assert_eq!(status["state"], "interrupted", "{case}");
+        assert_eq!(status["recorded_session"]["status"], "ready");
+        let expected = if matches!(case, "down" | "up") {
+            "exited"
+        } else {
+            "inspect"
+        };
+        assert_eq!(status["recovery"], expected, "{case}");
+        if case == "replaced-lock" {
+            assert!(
+                status["diagnostic"]
+                    .as_str()
+                    .unwrap()
+                    .contains("lock file changed")
+            );
+        }
+        assert_eq!(fs::read(path.join("owner.json")).unwrap(), saved);
+        assert_eq!(
+            registry.session(&workspace.id).unwrap().unwrap().status,
+            SessionStatus::Ready
+        );
         let result = if case == "up" {
             let lock = private::Lock::acquire(&path.join("owner.lock")).unwrap();
             parcela::environment::recovery::converge_crashed_session(
@@ -743,10 +837,10 @@ fn down_stops_what_survives_a_crashed_owner_by_recorded_identity() {
     }
     supervisor.wait().unwrap();
     assert!(!supervisor_identity.alive() && survivor.alive());
-    assert_eq!(
-        lifecycle::status(&registry, &workspace).unwrap()["state"],
-        "interrupted"
-    );
+    let status = lifecycle::status(&registry, &workspace).unwrap();
+    assert_eq!(status["state"], "interrupted");
+    assert_eq!(status["recovery"], "finish_stop");
+    assert!(survivor.alive());
     assert!(
         registry
             .begin_session(

@@ -17,6 +17,7 @@ pub const DOMAIN_COOKIE: &str = "__Host-parcela_device";
 const DOMAIN_MAX_AGE: u32 = 12 * 60 * 60;
 /// Older pending requests make room for new ones, so an unpaired device cannot grow the store.
 const MAX_PENDING: usize = 20;
+const PENDING_MINUTES: u128 = 15;
 const COOKIE_MAX_AGE: u32 = 400 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,12 +45,27 @@ pub struct Device {
 }
 
 impl Device {
+    // Derive this separately from the domain cookie's lifetime, including for older stores.
+    fn pending_until_unix_ms(&self) -> Option<u128> {
+        (self.standing == Standing::Pending).then(|| {
+            self.requested_at_unix_ms
+                .saturating_add(PENDING_MINUTES * 60 * 1000)
+        })
+    }
+
+    fn active_at(&self, now: u128) -> bool {
+        self.pending_until_unix_ms().is_none_or(|until| now < until)
+            && self.expires_at_unix_ms.is_none_or(|until| now < until)
+    }
+
     /// Everything but the token's hash, for the CLI and the dashboard.
     pub fn public(&self) -> Value {
         json!({
             "id": self.id,
             "standing": self.standing,
             "host": self.host,
+            "scope": if self.expires_at_unix_ms.is_some() { "domain" } else { "lan" },
+            "pending_until_unix_ms": self.pending_until_unix_ms(),
             "user_agent": self.user_agent,
             "address": self.address,
             "expires_at_unix_ms": self.expires_at_unix_ms,
@@ -82,9 +98,7 @@ fn load(state: &Path) -> Result<Store> {
     let mut store: Store = private::read_json(&path)
         .with_context(|| format!("unreadable device list {}", path.display()))?;
     let now = crate::proxy::opens::now_unix_ms();
-    store
-        .devices
-        .retain(|d| d.expires_at_unix_ms.is_none_or(|expiry| now < expiry));
+    store.devices.retain(|device| device.active_at(now));
     Ok(store)
 }
 
@@ -107,6 +121,8 @@ pub fn list(state: &Path) -> Result<Vec<Device>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Approve,
+    /// Dismisses a pending request without blocking a later request.
+    Deny,
     /// Forgets the device; its next page load asks again.
     Revoke,
 }
@@ -115,6 +131,7 @@ impl Decision {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "approve" => Some(Self::Approve),
+            "deny" => Some(Self::Deny),
             "revoke" => Some(Self::Revoke),
             _ => None,
         }
@@ -128,8 +145,11 @@ pub fn decide(state: &Path, id: &str, decision: Decision) -> Result<Device> {
     let Some(index) = store.devices.iter().position(|device| device.id == id) else {
         bail!("no device {id}; `parcela devices` lists them");
     };
+    if decision != Decision::Revoke && store.devices[index].standing != Standing::Pending {
+        bail!("device {id} is already approved. Use `parcela devices revoke {id}` to forget it");
+    }
     let decided = match decision {
-        Decision::Revoke => store.devices.remove(index),
+        Decision::Deny | Decision::Revoke => store.devices.remove(index),
         Decision::Approve => {
             let device = &mut store.devices[index];
             device.standing = Standing::Approved;
@@ -292,37 +312,44 @@ pub fn answer(state: &Path, ask: &Ask) -> Result<Answer> {
         },
         Gate::Wait { device, token } => {
             let nonce = Uuid::new_v4().simple().to_string();
+            let mut headers = Vec::new();
+            if let Some(token) = token {
+                headers.push((
+                    "Set-Cookie",
+                    format!(
+                        "{cookie}={token}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Lax"
+                    ),
+                ));
+            }
+            headers.push((PAIRING_HEADER, "pending".to_owned()));
+            let instructions = if ask.domain_scope.is_some() {
+                String::new()
+            } else {
+                banner(&machine)
+            };
             Answer {
-            status: 403,
-            headers: token
-                .map(|token| {
-                    (
-                        "Set-Cookie",
-                        format!(
-                            "{cookie}={token}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Lax"
-                        ),
-                    )
-                })
-                .into_iter()
-                .chain([(PAIRING_HEADER, "pending".to_owned())])
-                .collect(),
-            mime: "text/html; charset=utf-8",
-            body: page(
-                &format!("Pair with {machine}"),
-                &if ask.domain_scope.is_some() { String::new() } else { banner(&machine) },
-                "Pair this device",
-                &format!(
-                    "<p>Waiting for approval on {machine}. Open the Parcela dashboard there and approve device <strong>{device}</strong>. This page continues by itself.</p>",
-                    machine = escape(&machine)
+                status: 403,
+                headers,
+                mime: "text/html; charset=utf-8",
+                body: page(
+                    &format!("Pair with {machine}"),
+                    &instructions,
+                    "Pair this device",
+                    &format!(
+                        "<p id=pairing role=status>Waiting for approval on {machine}. \
+                         Open the Parcela dashboard there and approve device <strong>{device}</strong>. \
+                         Requests expire after {PENDING_MINUTES} minutes.</p>\
+                         <noscript>Reload this page after approval.</noscript>",
+                        machine = escape(&machine)
+                    ),
+                    Some(&nonce),
                 ),
-                Some(&nonce),
-            ),
-            nonce: Some(nonce),
-        }
+                nonce: Some(nonce),
+            }
         }
         Gate::Refuse => Answer {
             status: 403,
-            headers: Vec::new(),
+            headers: vec![(PAIRING_HEADER, "refused".to_owned())],
             mime: "text/plain",
             body: if ask.domain_scope.is_some() {
                 b"Device approval required. Open the app in a browser to pair it.\n".to_vec()
@@ -355,11 +382,30 @@ fn escape(text: &str) -> String {
 }
 
 const CERTIFICATE_PATH: &str = "/_parcela/certificate";
-/// Tells the waiting page's script that the device still waits; anything else is worth a reload.
+/// An app can return its own 403 after approval. Only the gate sets this header.
 const PAIRING_HEADER: &str = "Parcela-Pairing";
-/// Asks again every 3s without reloading, so the certificate steps stay open while the person
-/// reads them. Without scripts the page reloads itself instead.
-const WAITING_SCRIPT: &str = "setInterval(()=>fetch(location.href,{method:'HEAD',cache:'no-store'}).then(r=>{if(r.headers.get('Parcela-Pairing')!=='pending')location.reload()},()=>{}),3000)";
+/// Poll sequentially so a late response cannot reload a dismissed request.
+const WAITING_SCRIPT: &str = r"
+async function checkPairing() {
+    try {
+        const response = await fetch(location.href, {
+            method: 'HEAD', cache: 'no-store', headers: { 'Parcela-Pairing': 'poll' }
+        });
+        const pairing = response.headers.get('Parcela-Pairing');
+        if (pairing === 'refused') {
+            document.getElementById('pairing').textContent =
+                'Request denied or expired. Reload this page to ask again.';
+            return;
+        }
+        if (pairing !== 'pending') {
+            location.reload();
+            return;
+        }
+    } catch {}
+    setTimeout(checkPairing, 3000);
+}
+setTimeout(checkPairing, 3000);
+";
 
 /// The policy of the pairing and certificate pages: inline styles, and the waiting page's one
 /// script, by its nonce.
@@ -386,13 +432,11 @@ fn banner(machine: &str) -> String {
 /// `body` is HTML; callers escape what they put in it.
 /// With `nonce`, the page waits for approval and carries `WAITING_SCRIPT` under it.
 fn page(title: &str, banner: &str, heading: &str, body: &str, nonce: Option<&str>) -> Vec<u8> {
-    let refresh = nonce.map_or_else(String::new, |nonce| {
-        format!(
-            "<noscript><meta http-equiv=\"refresh\" content=\"3\"></noscript><script nonce=\"{nonce}\">{WAITING_SCRIPT}</script>"
-        )
+    let script = nonce.map_or_else(String::new, |nonce| {
+        format!("<script nonce=\"{nonce}\">{WAITING_SCRIPT}</script>")
     });
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{refresh}<title>{title}</title><style>p{{margin:0}}a{{color:#8cc8ff}}</style></head><body style=\"margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif;background:#16212b;color:#e8edf2\"><main style=\"max-width:32rem;padding:24px;display:grid;gap:12px\">{banner}<h1 style=\"font-size:1.25rem;margin:0\">{heading}</h1>{body}</main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>p{{margin:0}}a{{color:#8cc8ff}}</style></head><body style=\"margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif;background:#16212b;color:#e8edf2\"><main style=\"max-width:32rem;padding:24px;display:grid;gap:12px\">{banner}<h1 style=\"font-size:1.25rem;margin:0\">{heading}</h1>{body}</main>{script}</body></html>",
         title = escape(title),
         heading = escape(heading),
     )
@@ -609,6 +653,76 @@ mod tests {
     }
 
     #[test]
+    fn denying_a_request_stops_polling_until_the_browser_asks_again() {
+        assert_eq!(Decision::parse("deny"), Some(Decision::Deny));
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path();
+        let mut request = ask("shop.local", None, true);
+        let waiting = answer(state, &request).unwrap();
+        let body = String::from_utf8(waiting.body).unwrap();
+        assert!(body.contains("Request denied or expired"));
+        assert!(!body.contains("http-equiv=\"refresh\""));
+        request.cookie = cookie_token(&waiting.headers[0].1);
+        request.navigation = false;
+        let pending = list(state).unwrap().remove(0);
+        let poll = answer(state, &request).unwrap();
+        assert_eq!(poll.headers, [(PAIRING_HEADER, "pending".to_owned())]);
+        assert_eq!(decide(state, &pending.id, Decision::Deny).unwrap(), pending);
+        assert!(decide(state, &pending.id, Decision::Approve).is_err());
+        let refused = answer(state, &request).unwrap();
+        assert_eq!(refused.status, 403);
+        assert_eq!(refused.headers, [(PAIRING_HEADER, "refused".to_owned())]);
+        assert!(list(state).unwrap().is_empty());
+
+        request.navigation = true;
+        let retry = answer(state, &request).unwrap();
+        assert_ne!(cookie_token(&retry.headers[0].1), request.cookie);
+        let next = list(state).unwrap().remove(0);
+        assert_ne!(next.id, pending.id);
+        decide(state, &next.id, Decision::Revoke).unwrap();
+        assert!(list(state).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_pending_requests_expire_after_fifteen_minutes_in_both_scopes() {
+        for (host, scope, name, cookie) in [
+            ("shop.local", None, "lan", COOKIE),
+            ("shop.dev.test", Some("shop:1"), "domain", DOMAIN_COOKIE),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let state = directory.path();
+            let mut request = ask(host, None, true);
+            request.domain_scope = scope;
+            let waiting = answer(state, &request).unwrap();
+            request.cookie = named_cookie(&waiting.headers[0].1, cookie);
+            request.navigation = false;
+            let mut store = load(state).unwrap();
+            let device = &mut store.devices[0];
+            let id = device.id.clone();
+            let deadline = device.requested_at_unix_ms + 900_000;
+            assert_eq!(device.public()["scope"], name);
+            assert_eq!(device.public()["pending_until_unix_ms"], json!(deadline));
+            assert!(device.active_at(deadline - 1));
+            assert!(!device.active_at(deadline));
+
+            // Existing stores have only the request time and optional domain expiry.
+            device.requested_at_unix_ms -= 900_000;
+            private::write_json(&file(state), &store).unwrap();
+            assert!(list(state).unwrap().is_empty());
+            assert!(decide(state, &id, Decision::Approve).is_err());
+            assert!(decide(state, &id, Decision::Deny).is_err());
+            let refused = answer(state, &request).unwrap();
+            assert_eq!(refused.status, 403);
+            assert_eq!(refused.headers, [(PAIRING_HEADER, "refused".to_owned())]);
+
+            store.devices[0].standing = Standing::Approved;
+            private::write_json(&file(state), &store).unwrap();
+            assert!(list(state).unwrap()[0].public()["pending_until_unix_ms"].is_null());
+            assert_eq!(answer(state, &request).unwrap().status, 200);
+        }
+    }
+
+    #[test]
     fn decisions_persist_in_the_state_directory() {
         let directory = tempfile::tempdir().unwrap();
         let state = directory.path();
@@ -622,7 +736,10 @@ mod tests {
         let token = cookie_token(cookie.split(';').next().unwrap()).unwrap();
         let id = list(state).unwrap()[0].id.clone();
         assert!(decide(state, "nope", Decision::Approve).is_err());
-        decide(state, &id, Decision::Approve).unwrap();
+        let approved = decide(state, &id, Decision::Approve).unwrap();
+        assert!(decide(state, &id, Decision::Approve).is_err());
+        assert!(decide(state, &id, Decision::Deny).is_err());
+        assert_eq!(list(state).unwrap(), [approved]);
         let allowed = super::answer(state, &ask("shop.local", Some(token), false)).unwrap();
         assert_eq!((allowed.status, allowed.headers), (200, Vec::new()));
         decide(state, &id, Decision::Revoke).unwrap();

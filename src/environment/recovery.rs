@@ -10,7 +10,7 @@ use crate::{
     environment::lifecycle::current_session,
     environment::record::{Phase, Record},
     environment::supervisor::{self, Supervisor},
-    process::Signals,
+    process::{Identity, Signals},
     project::config::Manifest,
     proxy::router,
     state::private::{self, Lock},
@@ -19,9 +19,132 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use std::{
+    os::unix::fs::FileTypeExt,
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
+
+/// Advice for an unreachable run. Only a lifecycle command may take the owner lock, finish
+/// outstanding stop commands, or release leases. It must verify the evidence again.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Advice {
+    Exited,
+    Adopt,
+    FinishStop,
+    #[serde(rename = "inspect")]
+    ChangedLock,
+    Inspect,
+}
+
+pub(super) fn can_adopt(session: &Session) -> bool {
+    session.kind == "up"
+        && matches!(
+            session.status,
+            SessionStatus::Starting | SessionStatus::Ready
+        )
+}
+
+impl Advice {
+    /// A missed reply from a live owner is unknown, not an interruption. Unlike a best-effort
+    /// liveness probe, an identity read error cannot establish that a process exited.
+    pub(super) fn interrupted(
+        path: &Path,
+        session: &Session,
+        record: &Record,
+    ) -> Result<Option<Self>> {
+        if Identity::read(record.owner.pid)?.as_ref() == Some(&record.owner) {
+            return Ok((session.status == SessionStatus::Interrupted).then_some(Self::Inspect));
+        }
+        Self::after_owner_exit(path, session, record).map(Some)
+    }
+
+    fn after_owner_exit(path: &Path, session: &Session, record: &Record) -> Result<Self> {
+        private::existing_directory(path)?;
+        let lock = path.join("owner.lock");
+        let current = private::Identity::read(&lock)?;
+        if !record.lock.same_inode(&current) {
+            return Ok(Self::ChangedLock);
+        }
+        if !record.matches_lock(&current)? || current.locked(&lock)? {
+            return Ok(Self::Inspect);
+        }
+        let socket = crate::state::sockets::environment(path)?.control;
+        match std::fs::symlink_metadata(&socket) {
+            Ok(meta) if meta.file_type().is_socket() && record.control.matches(&socket) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Ok(Self::Inspect),
+        }
+        if record.session.kind != session.kind
+            || record
+                .children
+                .values()
+                .any(|child| child.identity.is_none() && child.exit.is_none())
+        {
+            return Ok(Self::Inspect);
+        }
+        if session.status == SessionStatus::Interrupted
+            || record.phase == Phase::Interrupted
+            || record.diagnostic.is_some()
+            || record.expired()
+        {
+            return Ok(Self::FinishStop);
+        }
+        // A lock on a renumbered device passed matches_lock only if every identity came
+        // from an earlier boot. There is no need to probe the process tree again.
+        if current == record.lock
+            && let Some(advice) = Self::survivors(session, record)?
+        {
+            return Ok(advice);
+        }
+        Ok(if record.owes_stop_commands() {
+            Self::FinishStop
+        } else {
+            Self::Exited
+        })
+    }
+
+    fn survivors(session: &Session, record: &Record) -> Result<Option<Self>> {
+        // Supervisor::adopt can only take over a recorded child. A surviving descendant
+        // with no live parent in the graph still needs an explicit stop.
+        for child in record.children.values() {
+            let Some(identity) = &child.identity else {
+                continue;
+            };
+            if Identity::read(identity.pid)?.as_ref() == Some(identity) {
+                if child.exit.is_some()
+                    || !can_adopt(session)
+                    || !matches!(record.phase, Phase::Starting | Phase::Running)
+                {
+                    return Ok(Some(Self::FinishStop));
+                }
+                // Checking a saved Tailscale daemon invokes a binary. Inventory never does that.
+                if record.share.tailscale.is_some() || record.share.check_recovery().is_err() {
+                    return Ok(Some(Self::Inspect));
+                }
+                return Ok(Some(Self::Adopt));
+            }
+        }
+        for identity in &record.processes {
+            if Identity::read(identity.pid)?.as_ref() == Some(identity) {
+                return Ok(Some(Self::FinishStop));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn diagnostic(self, record: &Record) -> String {
+        match self {
+            Self::Exited => "The owner and all recorded processes exited. Run `parcela up` to start again or `parcela down` to release the run.".into(),
+            Self::Adopt => "The owner exited while services were running. Run `parcela up` to take back control or `parcela down` to stop them.".into(),
+            Self::FinishStop => format!("{}. Run `parcela down` to finish stopping it.",
+                record.diagnostic.as_deref().unwrap_or("The previous run needs cleanup")),
+            Self::ChangedLock => "The owner lock file changed after launch. Parcela cannot verify ownership. Check for restored or moved state before attempting recovery.".into(),
+            Self::Inspect => "Parcela could not verify that this run can be recovered safely. Check the owner log.".into(),
+        }
+    }
+}
 
 /// The graph of a recorded run, for an owner that takes it over.
 fn recorded_graph(
@@ -283,15 +406,7 @@ fn finish_stop_commands(
     record: &mut Record,
     path: &std::path::Path,
 ) -> Result<()> {
-    let owed = record.children.iter().any(|(name, child)| {
-        !child.stopped
-            && record
-                .manifest
-                .processes
-                .get(name)
-                .is_some_and(|process| process.stop.is_some())
-    });
-    if !owed {
+    if !record.owes_stop_commands() {
         return Ok(());
     }
     // A retry runs each command as parcela.yaml has it now, so fixing a failing one is enough.
