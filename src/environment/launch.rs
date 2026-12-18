@@ -32,6 +32,8 @@ pub enum Launch<'a> {
 /// Inputs pinned by the CLI before replacing a generation or handing off to a detached owner.
 /// Port selection and listener ownership are checked again when the owner starts.
 pub struct Plan<'a> {
+    /// A reviewed stop must still be the latest run when we own the launch locks.
+    pub predecessor: Option<&'a crate::state::registry::Session>,
     pub launch: Launch<'a>,
     pub expires_at_unix_ms: Option<u64>,
     /// Held by the foreground launcher through registration, or by the
@@ -52,6 +54,7 @@ pub fn run(
 ) -> Result<i32> {
     preflight(registry, manifest, workspace, &plan, false)?;
     let Plan {
+        predecessor,
         launch,
         expires_at_unix_ms,
         restart_slot,
@@ -74,7 +77,11 @@ pub fn run(
     };
     let path = prepare_directory(registry, workspace)?;
     let owner_lock = Lock::acquire(&path.join("owner.lock"))?;
-    converge_crashed_session(registry, workspace, &owner_lock)?;
+    if let Some(expected) = predecessor {
+        super::lifecycle::check_stopped(registry, workspace, expected)?;
+    } else {
+        converge_crashed_session(registry, workspace, &owner_lock)?;
+    }
     let (endpoints, ports, probes) = crate::state::ports::allocate(
         registry,
         manifest,

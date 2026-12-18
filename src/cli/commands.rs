@@ -382,6 +382,7 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             readiness_timeout,
             &argv,
         ),
+        Command::Bookmark { host } => super::bookmark::run(&state, &host, out),
         Command::Sharing { naming, sharing } => super::sharing::preview(
             &state,
             &cli.path,

@@ -53,7 +53,7 @@ You can stop a local worktree overnight and open the same page tomorrow. `parcel
 
 An app that already has permission to manage its project can also show **Start** directly. Starting from the dashboard keeps those permissions with the dashboard. In either case, starting a worktree runs its configured commands as your OS user and applies your [account sharing defaults](#preview-sharing).
 
-This works on the machine running the proxy. A shared domain, LAN address or tailnet URL stops working when you stop the environment. A visitor cannot use that address to run your code. To release a local name permanently, [remove its registration](#clean-up).
+This works on the machine running the proxy. For a saved domain, use the [shared bookmark flow](/docs/shared-machines#reopen-a-stopped-shared-bookmark) from the account that runs the app. A LAN address or tailnet URL stops working when you stop the environment. A visitor cannot use that address to run your code. To release a local name permanently, [remove its registration](#clean-up).
 
 ### Reproduce a test dataset
 

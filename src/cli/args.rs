@@ -23,7 +23,7 @@ Commands:
   Run           init  up  restart  down  task  run
   Inspect       context  status  wait  logs  url  open  ui  doctor
   Worktrees     create  register  rm  snapshot  restore
-  Share         sharing  devices  browse
+  Share         sharing  devices  browse  bookmark
   Local setup   config  proxy  trust  relay  autostart
   Tools         upgrade  telemetry  completion  skill
 
@@ -309,6 +309,12 @@ pub enum Command {
         /// List data directories no registered environment owns
         #[arg(long, conflicts_with_all = ["workspace", "prune"])]
         orphans: bool,
+    },
+    /// Review a stopped shared host and confirm startup in this terminal
+    Bookmark {
+        /// Bare hostname, without a URL path. JSON output only previews the run
+        #[arg(conflicts_with_all = ["path", "workspace"])]
+        host: String,
     },
     /// Preview sharing for a new run without starting anything
     Sharing {

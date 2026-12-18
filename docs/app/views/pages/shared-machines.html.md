@@ -131,6 +131,30 @@ For regular use, Bob can save the domain with `parcela config add sharing.domain
 
 The front proxy selects a destination. It does not sign in the visitor. A free loopback port can also be claimed by another local user. Use this arrangement only with trusted accounts. For untrusted code, isolate the process, its network and its data.
 
+## Reopen a stopped shared bookmark
+
+If your bookmark points at a stopped project, leave the original tab open. Sign in to the machine that runs the project as the account that shared it. Run [`parcela bookmark`](/docs/cli#bookmark) in that terminal.
+
+```sh
+parcela bookmark shop.alice.example.com
+```
+
+Check the checkout and every host that will be shared. After you confirm and the worktree starts, reload the original tab to return to the same page. A visitor gets no start control, even with an approved browser. Keep the path, query and fragment in the original tab.
+
+A hostname does not identify the checkout that originally held it. If the name changed hands before you opened the prompt, you will see its current registration. Cancel if the path or ID is unfamiliar. Changes to the target during confirmation invalidate the prompt.
+
+The previous run must have stopped cleanly and used domain sharing only. The domains, port and browser approval policy must match this account’s [saved settings](/docs/cli#config). The command refuses sharing overrides from the environment. It also checks that the registered checkout and service names still match the launch configuration. Use a normal `parcela up` to review a different setup.
+
+### Optional instructions at the front proxy
+
+For Caddy, import `examples/shared-domain/Caddyfile` from the Parcela repository once at the top level. In a **dedicated wildcard site**, keep the existing TLS and network access policy. Replace only the reverse proxy directive with the following import, using the account’s port.
+
+```caddyfile
+import parcela_domain 127.0.0.1:1480
+```
+
+The snippet returns the same plain instructions and HTTP 503 for unknown and stopped names, including when the last upstream listener exits. It preserves application 404 and 502 responses. This assumes the new Parcela domain router on the upstream port. A gateway failure can also mean the proxy is down. The instructions never grant access to the project.
+
 ## Use a dedicated Tailscale node
 
 For occasional device testing, use `--tailscale` without configuring a domain. It uses the system daemon by default. If you already operate a Tailscale daemon for your account, point Parcela to its Unix socket. The socket's immediate directory must belong to you and be private (mode 0700). Use the actual absolute path.

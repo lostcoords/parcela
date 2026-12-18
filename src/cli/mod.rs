@@ -1,5 +1,6 @@
 mod args;
 mod autostart;
+mod bookmark;
 mod commands;
 mod config;
 mod devices;
@@ -40,6 +41,7 @@ pub fn main() {
             args::Command::Status { idle: Some(_), .. }
                 | args::Command::Context(_)
                 | args::Command::Wait { .. }
+                | args::Command::Bookmark { .. }
                 | args::Command::Sharing { .. }
                 | args::Command::Rm { dry_run: true, .. }
                 | args::Command::Init { prompt: true, .. }

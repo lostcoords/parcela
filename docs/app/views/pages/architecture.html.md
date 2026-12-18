@@ -179,6 +179,8 @@ Domain sharing records the domains, pairing policy and one loopback port with th
 
 Publishers belong to the process graph and stop with the run. Foreground Tailscale serve entries disappear when their owning process exits, including after SIGKILL. Parcela never uses Funnel.
 
+For [shared bookmarks](/docs/shared-machines#reopen-a-stopped-shared-bookmark), the domain router strips the reserved `X-Parcela-Route` response header from upstream apps and marks its own unmatched 404 responses. An optional Caddy front proxy snippet can show static instructions on a marked miss or a failed upstream connection. The page sends no request to a dashboard. A separate OS login authorizes access to the CLI. Its confirmation code exists only for one prompt. The CLI compares the reviewed checkout, launch configuration, account settings and previous session with a fresh inspection, then pins that session through the launch and ownership locks.
+
 ## Durable state and sockets
 
 The state directory follows this precedence:

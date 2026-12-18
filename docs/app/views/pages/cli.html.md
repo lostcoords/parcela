@@ -125,6 +125,16 @@ A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn repla
 
 Use `--no-share` to disable all three for one run. A worker-only project ignores account sharing defaults and rejects explicit requests to share. See the [preview examples](/docs/worktrees#preview-sharing).
 
+## bookmark
+
+```sh
+parcela bookmark shop.alice.example.com
+```
+
+Sign in to the machine that runs the project, using SSH with an interactive terminal if needed. Enter only the hostname from the [shared bookmark](/docs/shared-machines#reopen-a-stopped-shared-bookmark). Check the account, checkout, worktree ID, shared hosts and browser approval setting. Type the displayed code within 60 seconds to start this checkout in the background. Press Enter to cancel. JSON output and noninteractive sessions only show the plan.
+
+Parcela verifies the last stopped run, registration and settings again before startup. Use ordinary `up` after changing the launch configuration, using temporary sharing flags or running Compose or a timed preview. As with `up`, review the current checkout first. The worktree can contain edits since the previous run.
+
 ## up
 
 ```text

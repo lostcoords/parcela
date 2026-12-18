@@ -36,6 +36,7 @@ pub(super) fn literal(
         &manifest,
         &workspace,
         Plan {
+            predecessor: None,
             launch: Launch::Command(argv),
             expires_at_unix_ms: None,
             restart_slot: None,
@@ -261,7 +262,12 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
     } else {
         None
     };
+    let (predecessor, tools) = match snapshot {
+        Some(snapshot) => (snapshot.predecessor, snapshot.tools),
+        None => (None, variables::checkout_tools(&workspace.source)?),
+    };
     let mut plan = Plan {
+        predecessor: predecessor.as_ref(),
         launch,
         expires_at_unix_ms,
         restart_slot: None,
@@ -269,10 +275,7 @@ pub(super) fn start(state: &Path, path: &Path, mut start: Start, out: Output) ->
         backend_port: start.backend_port,
         timeout: readiness_timeout,
         share: &start.share,
-        tools: match snapshot {
-            Some(snapshot) => snapshot.tools,
-            None => variables::checkout_tools(&workspace.source)?,
-        },
+        tools,
     };
     if start.restart || start.detach {
         launch::preflight(&registry, &manifest, &workspace, &plan, start.restart)?;
@@ -317,7 +320,14 @@ pub(super) fn start_created(
     if !no_share {
         parcela::state::host::Host::current()?.share(&mut share, &manifest, workspace.role);
     }
-    start_pinned(registry, workspace, &manifest, &share, expires_at_unix_ms)
+    start_pinned(
+        registry,
+        workspace,
+        &manifest,
+        &share,
+        expires_at_unix_ms,
+        None,
+    )
 }
 
 /// Reuse the same detached startup path for a new checkout and login
@@ -328,9 +338,11 @@ pub(super) fn start_pinned(
     manifest: &Manifest,
     share: &Share,
     expires_at_unix_ms: Option<u64>,
+    predecessor: Option<&parcela::state::registry::Session>,
 ) -> Result<serde_json::Value> {
     share.validate()?;
     let plan = Plan {
+        predecessor,
         launch: Launch::Up,
         expires_at_unix_ms,
         restart_slot: None,

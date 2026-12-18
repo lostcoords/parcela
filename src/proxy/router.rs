@@ -767,6 +767,8 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                     // Strip the private cookie even after a restart without
                     // pairing. Protect every path, including assets and upgrades.
                     let handlers = route["handle"].as_array_mut().expect("domain handlers");
+                    // Only our own unmatched route may signal a miss to the front proxy.
+                    handlers[0]["headers"]["response"]["delete"] = json!(["X-Parcela-Route"]);
                     handlers[0]["headers"]["request"]["replace"] = json!({"Cookie":[{
                         "search_regexp":format!("(^|;\\s*){}=[^;]*", super::devices::DOMAIN_COOKIE),
                         "replace":""
@@ -815,7 +817,7 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
             "listener_wrappers":wrappers, "tls_connection_policies":[{}], "automatic_https":{"disable_redirects":true}, "routes":lan_routes});
     }
     for (port, mut domain_routes) in domains_by_port {
-        domain_routes.push(json!({"handle":[{"handler":"static_response", "status_code":404, "body":"No shared Parcela route\n"}], "terminal":true}));
+        domain_routes.push(json!({"handle":[{"handler":"static_response","headers":{"X-Parcela-Route":["missing"]},"status_code":404, "body":"No shared Parcela route\n"}], "terminal":true}));
         // The front proxy is the client here, so its X-Forwarded-Proto and -Host reach the app,
         // which then builds https:// links to the name the browser asked for.
         servers[format!("domain-{port}")] = json!({"listen":[format!("127.0.0.1:{port}")], "protocols":["h1"],

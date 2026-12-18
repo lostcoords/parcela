@@ -65,7 +65,7 @@ fn restore(registry: &Registry, pending: &autostart::Pending) -> Result<()> {
         lifecycle::recover_detached(registry, workspace)?;
     } else {
         parcela::project::compose::resolve(&mut manifest, &workspace.source)?;
-        super::start::start_pinned(registry, workspace, &manifest, &request, None)?;
+        super::start::start_pinned(registry, workspace, &manifest, &request, None, None)?;
     }
     Ok(())
 }

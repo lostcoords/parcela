@@ -1761,3 +1761,19 @@ server.serve_forever()
     assert!(request(a, "second.dev.example.com").ends_with("|404"));
     assert!(request(b, "first.dev.example.com").ends_with("|404"));
 }
+
+#[test]
+fn shared_bookmarks_require_confirmation_in_the_correct_account() {
+    if !["caddy", "python3"].iter().all(|program| on_path(program)) {
+        eprintln!("skipped: needs caddy and python3 on PATH");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let result = Command::new("python3")
+        .arg(root.join("tests/fixtures/bookmark.py"))
+        .arg(env!("CARGO_BIN_EXE_parcela"))
+        .arg(root.join("examples/shared-domain/Caddyfile"))
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", stderr(&result));
+}

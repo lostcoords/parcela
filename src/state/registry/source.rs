@@ -111,6 +111,17 @@ impl Registry {
         check(&self.connection, workspace)
     }
 
+    /// A bookmark cannot rely on a directory name alone, including legacy registrations.
+    pub fn verified_source(&self, workspace: &Workspace) -> Result<String> {
+        let expected = saved(&self.connection, workspace)?
+            .context("register the checkout before opening a bookmark")?;
+        ensure!(
+            identity(&workspace.source)? == expected,
+            "checkout identity changed"
+        );
+        Ok(expected)
+    }
+
     /// Only an explicit request can bind an existing registration to a new path.
     pub fn reconnect(
         &mut self,

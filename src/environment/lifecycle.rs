@@ -292,6 +292,19 @@ fn owner_log(runtime: &std::path::Path) -> Result<(std::path::PathBuf, std::fs::
     Ok((path, log))
 }
 
+pub(super) fn check_stopped(
+    registry: &Registry,
+    workspace: &Workspace,
+    expected: &Session,
+) -> Result<()> {
+    ensure!(
+        expected.environment_id == workspace.id
+            && current_session(registry, expected)?.status == SessionStatus::Stopped,
+        "the reviewed run changed; check parcela status"
+    );
+    registry.check_source(workspace)
+}
+
 pub fn detached(
     registry: &Registry,
     workspace: &Workspace,
@@ -299,6 +312,7 @@ pub fn detached(
     plan: super::launch::Plan<'_>,
 ) -> Result<Value> {
     let super::launch::Plan {
+        predecessor,
         restart_slot: _restart_slot,
         expires_at_unix_ms,
         force_setup,
@@ -311,7 +325,9 @@ pub fn detached(
     let path = registry.runtime_path(workspace);
     private::directory(&path)?;
     let _launch = private::Lock::acquire(&path.join("launch.lock"))?;
-    if let Some(owner) = private::Lock::try_acquire(&path.join("owner.lock"))? {
+    if predecessor.is_none()
+        && let Some(owner) = private::Lock::try_acquire(&path.join("owner.lock"))?
+    {
         let mut writer =
             Registry::open(registry.state_path(), true)?.context("registry missing")?;
         crate::environment::recovery::converge_crashed_session(&mut writer, workspace, &owner)?;
@@ -323,6 +339,9 @@ pub fn detached(
             .is_none_or(|session| session.status == SessionStatus::Stopped),
         "this environment is already running or was interrupted; see `parcela status`"
     );
+    if let Some(expected) = predecessor {
+        check_stopped(registry, workspace, expected)?;
+    }
     let (log_path, log) = owner_log(&path)?;
     let mut command = crate::process::reexec()?;
     command
