@@ -35,6 +35,8 @@ pub(super) enum Advice {
     FinishStop,
     #[serde(rename = "inspect")]
     ChangedLock,
+    #[serde(rename = "inspect")]
+    ReleaseStale,
     Inspect,
 }
 
@@ -65,6 +67,12 @@ impl Advice {
         let lock = path.join("owner.lock");
         let current = private::Identity::read(&lock)?;
         if !record.lock.same_inode(&current) {
+            if releasable(path, session, record, &current).is_ok()
+                && !current.locked(&lock)?
+                && !operation_busy(path)?
+            {
+                return Ok(Self::ReleaseStale);
+            }
             return Ok(Self::ChangedLock);
         }
         if !record.matches_lock(&current)? || current.locked(&lock)? {
@@ -140,10 +148,111 @@ impl Advice {
             Self::Adopt => "The owner exited while services were running. Run `parcela up` to take back control or `parcela down` to stop them.".into(),
             Self::FinishStop => format!("{}. Run `parcela down` to finish stopping it.",
                 record.diagnostic.as_deref().unwrap_or("The previous run needs cleanup")),
+            Self::ReleaseStale => format!("The owner lock file changed since the previous boot. To release only this reservation, run `parcela -w {} down --release-stale {}`. No project commands will run.", record.session.environment_id, record.session.generation),
             Self::ChangedLock => "The owner lock file changed after launch. Parcela cannot verify ownership. Check for restored or moved state before attempting recovery.".into(),
             Self::Inspect => "Parcela could not verify that this run can be recovered safely. Check the owner log.".into(),
         }
     }
+}
+
+const OPERATIONS: [&str; 3] = ["restart.lock", "launch.lock", "task.lock"];
+
+fn operation_busy(path: &Path) -> Result<bool> {
+    for name in OPERATIONS {
+        let lock = path.join(name);
+        match std::fs::symlink_metadata(&lock) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        if private::Identity::read(&lock)?.locked(&lock)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// This check is shared by passive status and the locked, explicit release. No part
+/// of normal shutdown or adoption can use it to bypass a replaced ownership lock.
+fn releasable(
+    path: &Path,
+    session: &Session,
+    record: &Record,
+    lock: &private::Identity,
+) -> Result<()> {
+    ensure!(
+        session.status == SessionStatus::Ready
+            && record.phase == Phase::Running
+            && session.kind == "up"
+            && record.session.kind == session.kind
+            && record.session.ports == session.ports
+            && record.diagnostic.is_none(),
+        "expected an uninterrupted, previously ready run with matching reservations"
+    );
+    ensure!(
+        !record.lock.same_inode(lock),
+        "owner lock is unchanged; use ordinary recovery"
+    );
+    ensure!(
+        record.share == Default::default(),
+        "shared runs require separate cleanup"
+    );
+    ensure!(
+        !record.owes_stop_commands()
+            && record
+                .manifest
+                .processes
+                .keys()
+                .all(|name| record.children.contains_key(name)),
+        "incomplete service records or outstanding stop commands"
+    );
+    ensure!(
+        record.previous_boot()?,
+        "cannot verify every process belongs to the same earlier boot"
+    );
+    let socket = crate::state::sockets::environment(path)?.control;
+    ensure!(
+        matches!(std::fs::symlink_metadata(socket), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        "cannot verify the control socket is absent"
+    );
+    Ok(())
+}
+
+/// Retire only the reviewed generation. Never contact the control socket, signal
+/// a process, invoke project code, rewrite owner evidence or fall back to down.
+pub fn release_stale(
+    registry: &Registry,
+    workspace: &Workspace,
+    generation: i64,
+) -> Result<serde_json::Value> {
+    let session = registry
+        .session(&workspace.id)?
+        .context("no recorded run")?;
+    ensure!(
+        generation > 0 && session.generation == generation,
+        "run changed; check parcela status"
+    );
+    let path = registry.runtime_path(workspace);
+    private::existing_directory(&path)?;
+    let [restart, launch, task] = OPERATIONS;
+    let _restart = Lock::acquire(&path.join(restart))?;
+    let _launch = Lock::acquire(&path.join(launch))?;
+    let owner_path = path.join("owner.lock");
+    let owner = Lock::acquire_existing(&owner_path)?;
+    let _task = Lock::acquire(&path.join(task))?;
+    let mut writer = Registry::open(registry.state_path(), true)?.context("registry missing")?;
+    let current = current_session(&writer, &session)?;
+    let record = Record::read(&path, &current)?;
+    let lock = owner.identity()?;
+    releasable(&path, &current, &record, &lock)?;
+    ensure!(
+        lock.matches(&owner_path),
+        "ownership lock changed during recovery"
+    );
+    writer.session_status(&current, SessionStatus::Stopped)?;
+    Ok(
+        json!({"environment_id":workspace.id, "generation":generation, "state":"stopped", "released_stale":true}),
+    )
 }
 
 /// The graph of a recorded run, for an owner that takes it over.

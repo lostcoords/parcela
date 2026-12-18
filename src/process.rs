@@ -508,8 +508,27 @@ impl Identity {
     pub fn alive(&self) -> bool {
         Self::read(self.pid).is_ok_and(|current| current.as_ref() == Some(self))
     }
-    pub(crate) fn previous_boot(&self) -> Result<bool> {
-        Ok(self.boot != boot_id()?)
+    /// A changed lock needs positive boot evidence. A missing or corrupt ID cannot
+    /// establish that even a single recorded process is gone.
+    pub(crate) fn previous_boot<'a>(
+        &'a self,
+        others: impl Iterator<Item = &'a Self>,
+    ) -> Result<bool> {
+        let parse = |id: &str| -> Result<uuid::Uuid> {
+            let boot = uuid::Uuid::parse_str(id)?;
+            ensure!(id.len() == 36 && !boot.is_nil(), "invalid boot identity");
+            Ok(boot)
+        };
+        let saved = parse(&self.boot)?;
+        if saved == parse(&boot_id()?)? {
+            return Ok(false);
+        }
+        for process in std::iter::once(self).chain(others) {
+            if process.pid == 0 || process.birth == 0 || parse(&process.boot)? != saved {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 #[cfg(target_os = "linux")]

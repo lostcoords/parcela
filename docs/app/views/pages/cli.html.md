@@ -246,6 +246,18 @@ For an interrupted run, `status --json` includes a `recovery` recommendation. St
 
 A missed status reply alone shows **checking**. Parcela retries automatically. The dashboard withholds start and stop actions while ownership is uncertain.
 
+### Release a reservation after a reboot
+
+If the owner lock was replaced, ordinary recovery refuses to take control. For an unshared run that was ready before reboot, `parcela status` may offer a command like this one.
+
+```sh
+parcela -w WORKSPACE_UUID down --release-stale RUN
+```
+
+Use the exact workspace ID and run number from the diagnostic after checking which worktree they refer to. Parcela verifies the evidence again and releases only the run slot and port reservations. It keeps the registration, checkout, data and owner record. It sends no signals and runs no project commands. Run `parcela up` separately when you want to start again.
+
+If the command is absent, check the owner log. Never remove a lock or socket to force recovery.
+
 ### Review idle previews
 
 ```sh

@@ -236,7 +236,12 @@ pub fn name(workspace: &Value) -> String {
 }
 
 pub fn down(value: &Value, label: &str, style: &Style) -> String {
-    if value["already_stopped"] == true {
+    if value["released_stale"] == true {
+        format!(
+            "{} Released the previous run’s reservation for {label}\n",
+            style.ok()
+        )
+    } else if value["already_stopped"] == true {
         format!("{} {label} is not running\n", style.ok())
     } else {
         format!("{} Stopped {label}\n", style.ok())

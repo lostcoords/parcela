@@ -463,9 +463,17 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             };
             super::inventory::down_all(&state, project.as_deref(), out)
         }
-        Command::Down { .. } => {
+        Command::Down { release_stale, .. } => {
+            if release_stale.is_some() {
+                ensure!(
+                    cli.workspace
+                        .as_deref()
+                        .is_some_and(|w| uuid::Uuid::parse_str(w).is_ok()),
+                    "use the exact workspace ID and run number from parcela status"
+                );
+            }
             let (registry, workspace) = reader()?;
-            super::lifecycle::down(&registry, &workspace, out)
+            super::lifecycle::down(&registry, &workspace, release_stale, out)
         }
         Command::Ui => super::lifecycle::ui(&state, out),
         Command::Wait { timeout } => {

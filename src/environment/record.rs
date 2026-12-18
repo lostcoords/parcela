@@ -154,20 +154,22 @@ impl Record {
         if *actual == self.lock {
             return Ok(true);
         }
-        if !self.lock.same_inode(actual) || !self.owner.previous_boot()? {
-            return Ok(false);
-        }
-        for identity in self
+        Ok(self.lock.same_inode(actual) && self.previous_boot()?)
+    }
+    pub(super) fn previous_boot(&self) -> Result<bool> {
+        if self
             .children
             .values()
-            .filter_map(|child| child.identity.as_ref())
-            .chain(self.processes.iter())
+            .any(|child| child.identity.is_none() && child.exit.is_none())
         {
-            if !identity.previous_boot()? {
-                return Ok(false);
-            }
+            return Ok(false);
         }
-        Ok(true)
+        self.owner.previous_boot(
+            self.children
+                .values()
+                .filter_map(|child| child.identity.as_ref())
+                .chain(&self.processes),
+        )
     }
     /// Some services manage resources outside the process tree, even after their child exits.
     pub(super) fn owes_stop_commands(&self) -> bool {

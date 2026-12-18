@@ -64,8 +64,18 @@ pub(super) fn restart_service(
     Ok(code)
 }
 
-pub(super) fn down(registry: &Registry, workspace: &Workspace, out: Output) -> Result<i32> {
-    let result = lifecycle::down(registry, workspace)?;
+pub(super) fn down(
+    registry: &Registry,
+    workspace: &Workspace,
+    release_stale: Option<i64>,
+    out: Output,
+) -> Result<i32> {
+    let result = match release_stale {
+        Some(generation) => {
+            parcela::environment::recovery::release_stale(registry, workspace, generation)?
+        }
+        None => lifecycle::down(registry, workspace)?,
+    };
     let name = render::name(&serde_json::to_value(workspace)?);
     out.emit(&result, |style| render::down(&result, &name, style))?;
     Ok(0)

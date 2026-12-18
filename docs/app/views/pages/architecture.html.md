@@ -67,6 +67,8 @@ If the owner dies, services may survive. The next lifecycle operation acquires t
 
 Status probes use the recorded generation, owner and process birth identities, lock, socket and pending stop commands to recommend a [recovery action](/docs/cli#status). They leave leases and login restoration intact. A missed reply from a live supervisor does not establish that it has exited.
 
+A different ownership lock inode blocks adoption and automatic cleanup. [Explicit release](/docs/cli#release-a-reservation-after-a-reboot) is limited to a previously ready, unshared run. Parcela locks restart, launch, ownership and tasks, verifies the saved session and requires the owner, children and descendants to belong to one earlier boot. A control socket, missing process evidence or outstanding stop command blocks release. The registry marks the matching generation stopped and frees its port reservations in one transaction. The owner record stays intact.
+
 ## Proxy and route leases
 
 On the development machine, a browser opens a name such as `https://shop.localhost:1443`. Caddy terminates TLS and picks a route by hostname and request type. The arrows follow requests to a ready service with the badge enabled. Responses travel back along the same path.

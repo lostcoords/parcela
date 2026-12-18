@@ -111,7 +111,12 @@ impl Lock {
         })
     }
     pub fn try_acquire(path: &Path) -> Result<Option<Self>> {
-        let file = file(path)?;
+        Self::try_lock(file(path)?)
+    }
+    pub(crate) fn acquire_existing(path: &Path) -> Result<Self> {
+        Self::try_lock(open_private(path, false)?)?.context("ownership lock is busy")
+    }
+    fn try_lock(file: File) -> Result<Option<Self>> {
         // SAFETY: fd is held by file; flock does not retain a pointer.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(Some(Self { file }));

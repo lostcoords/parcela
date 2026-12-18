@@ -588,7 +588,7 @@ fn interrupted_status_only_recommends_actions_supported_by_the_record() {
         .unwrap()
         .unwrap();
     let mut old = serde_json::to_value(&current).unwrap();
-    old["boot"] = serde_json::json!("previous-boot");
+    old["boot"] = serde_json::json!(Uuid::new_v4());
     let old: process::Identity = serde_json::from_value(old).unwrap();
     let mut record = Record {
         session,
@@ -685,7 +685,7 @@ fn rebooted_runs_converge_after_device_renumbering_but_not_replaced_locks() {
             .unwrap()
             .unwrap();
         let mut old = serde_json::to_value(&current).unwrap();
-        old["boot"] = json!("previous-boot");
+        old["boot"] = json!(Uuid::new_v4());
         let old: process::Identity = serde_json::from_value(old).unwrap();
         let mut dead = Command::new("sleep").arg("60").spawn().unwrap();
         let dead_identity = process::Identity::read(dead.id()).unwrap().unwrap();
@@ -771,6 +771,154 @@ fn rebooted_runs_converge_after_device_renumbering_but_not_replaced_locks() {
         if replacement.is_some() {
             assert!(socket.exists(), "replacement socket must be preserved");
         }
+    }
+}
+
+#[test]
+fn release_stale_is_a_generation_bound_registry_change_only() {
+    use parcela::environment::record::{Phase, Record};
+    use serde_json::json;
+    for case in [
+        "release",
+        "wrong-generation",
+        "unchanged-lock",
+        "owner.lock",
+        "task.lock",
+        "restart.lock",
+        "launch.lock",
+        "missing-lock",
+        "socket",
+        "owner",
+        "child",
+        "descendant",
+        "blank",
+        "different-boot",
+        "unknown-child",
+        "missing-child",
+        "stop",
+        "named-port",
+        "kind",
+        "shared",
+        "token",
+        "stopping",
+    ] {
+        let (_temp, mut registry, workspace, session) = fixture();
+        registry
+            .session_status(&session, SessionStatus::Ready)
+            .unwrap();
+        let path = registry.runtime_path(&workspace);
+        private::directory(&path).unwrap();
+        let lock_path = path.join("owner.lock");
+        let lock = private::Lock::acquire(&lock_path).unwrap();
+        let control = Server::bind(&path).unwrap();
+        let socket = control_socket(&path);
+        let current = process::Identity::read(std::process::id())
+            .unwrap()
+            .unwrap();
+        let from_boot = |boot: &str| {
+            let mut id = serde_json::to_value(&current).unwrap();
+            id["boot"] = json!(boot);
+            serde_json::from_value::<process::Identity>(id).unwrap()
+        };
+        let old = from_boot(&Uuid::new_v4().to_string());
+        let mut record = Record {
+            session: session.clone(), phase: Phase::Running, owner: old.clone(),
+            lock: lock.identity().unwrap(), control: private::Identity::read(&socket).unwrap(),
+            children: web(&old), processes: vec![old],
+            manifest: Manifest::parse("version: 1\nproject: app\nservices: {web: {command: bin/web, http: {healthcheck: /}}}\n").unwrap(),
+            diagnostic: None, expires_at_unix_ms: None, share: Default::default(),
+        };
+        drop(control);
+        if case != "unchanged-lock" {
+            fs::rename(&lock_path, path.join("original.lock")).unwrap();
+            if case != "missing-lock" {
+                drop(private::Lock::acquire(&lock_path).unwrap());
+            }
+        }
+        drop(lock);
+        let _busy = case
+            .ends_with(".lock")
+            .then(|| private::Lock::acquire(&path.join(case)).unwrap());
+        let _listener = (case == "socket").then(|| UnixListener::bind(&socket).unwrap());
+        match case {
+            "owner" => record.owner = current.clone(),
+            "child" => record.children = web(&current),
+            "descendant" => record.processes.push(current.clone()),
+            "blank" => record.processes.push(from_boot("")),
+            "different-boot" => record.processes.push(from_boot(&Uuid::new_v4().to_string())),
+            "unknown-child" => record.children.get_mut("web").unwrap().identity = None,
+            "missing-child" => record.children.clear(),
+            "stop" => record.manifest = Manifest::parse("version: 1\nproject: app\nservices: {web: {command: bin/web, stop: 'touch unexpected', http: {healthcheck: /}}}\n").unwrap(),
+            "named-port" => {record.session.ports.insert("db".into(),32002);},
+            "kind" => record.session.kind = "run".into(),
+            "shared" => record.share.lan = Some(std::net::Ipv4Addr::LOCALHOST),
+            "token" => record.session.token = Uuid::new_v4().to_string(),
+            "stopping" => registry.session_status(&session, SessionStatus::Stopping).unwrap(),
+            _ => {}
+        }
+        record.save(&path).unwrap();
+        let saved = fs::read(path.join("owner.json")).unwrap();
+        let before = registry.session(&workspace.id).unwrap().unwrap().status;
+        let status = lifecycle::status(&registry, &workspace).unwrap();
+        assert_eq!(
+            status["diagnostic"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("--release-stale"),
+            matches!(case, "release" | "wrong-generation"),
+            "{case}: {}",
+            status["diagnostic"]
+        );
+        assert_eq!(
+            registry.session(&workspace.id).unwrap().unwrap().status,
+            before
+        );
+        let generation = session.generation + i64::from(case == "wrong-generation");
+        let run = || {
+            Command::new(env!("CARGO_BIN_EXE_parcela"))
+                .arg("--state-dir")
+                .arg(registry.state_path())
+                .args([
+                    "--json",
+                    "-w",
+                    &workspace.id,
+                    "down",
+                    "--release-stale",
+                    &generation.to_string(),
+                ])
+                .env("PARCELA_NO_TRUST", "1")
+                .env("PARCELA_CONFIG", "/dev/null")
+                .output()
+                .unwrap()
+        };
+        let result = run();
+        assert_eq!(
+            result.status.success(),
+            case == "release",
+            "{case}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        if case == "release" {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["released_stale"],
+                true
+            );
+            assert!(!run().status.success(), "cannot replay a release");
+        }
+        assert_eq!(
+            registry.session(&workspace.id).unwrap().unwrap().status,
+            if case == "release" {
+                SessionStatus::Stopped
+            } else {
+                before
+            },
+            "{case}"
+        );
+        assert_eq!(fs::read(path.join("owner.json")).unwrap(), saved);
+        assert_eq!(socket.exists(), case == "socket");
+        assert_eq!(lock_path.exists(), case != "missing-lock");
+        assert!(!workspace.source.join("unexpected").exists());
+        assert!(current.alive());
     }
 }
 

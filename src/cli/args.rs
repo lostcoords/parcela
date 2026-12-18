@@ -230,6 +230,9 @@ pub enum Command {
     /// Stop the environment
     #[command(visible_alias = "stop")]
     Down {
+        /// Release a run left behind after reboot. Use the exact command from status
+        #[arg(long, value_name = "RUN", conflicts_with_all = ["idle", "all", "all_projects"])]
+        release_stale: Option<i64>,
         /// Stop one explicitly selected preview only after rechecking recorded inactivity
         #[arg(long, value_name = "AGE", value_parser = super::idle::interval, conflicts_with_all = ["all", "all_projects"])]
         idle: Option<u64>,
