@@ -24,7 +24,7 @@ parcela create billing --new-branch feature/billing --up --no-share
 parcela status
 ```
 
-`signup` determines the preview URL. The branch can have a longer name, including slashes. Each command starts the services in the background and waits for readiness. Leave off `--up --no-share` to review the checkout before running anything. To share a run under your configured domain, check `parcela sharing` and leave off `--no-share`.
+`signup` determines the preview URL. The branch can have a longer name, including slashes. Each command starts the services in the background and waits for readiness. Leave off `--up --no-share` to review the checkout before running anything. To share a preview, [check the settings](/docs/cli#sharing) with `parcela sharing --name signup`. Replace `--no-share` with an explicit sharing flag, for example `--domain dev.example.com` on a [configured host](/docs/shared-machines#route-a-shared-domain).
 
 | Goal | Command |
 | --- | --- |
@@ -86,11 +86,45 @@ This opens GitHub in your browser. Parcela never fetches, pushes or submits a pu
 
 ### Reviewing an agent’s pull request
 
-The private dashboard can list open pull requests from one repository. Install GitHub CLI and get the repository and reviewer IDs with `gh api repos/OWNER/REPO --jq .id` and `gh api user --jq .id` using your normal GitHub login. The reviewer needs Maintain or Admin access.
+Read the diff before running a branch. A linked worktree shares repository state and runs hooks and services with your OS permissions. `--no-share` only controls network publishing. If you trust the revision, [start a local worktree](#run-several-agents-at-once) and optionally [limit its lifetime](/docs/cli#time-limits-for-previews). For other revisions, use an isolated VM without host mounts or personal credentials.
 
-Create a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) for that reviewer. Select only the repository you want to review. Grant **Pull requests** read-only and keep the required **Metadata** access. Choose a short expiration. Parcela checks the token format and reviewer identity. Check the actual grants on GitHub.
+Parcela can list the 20 most recently updated open PRs in one repository. Choose credentials for the tasks you need.
 
-Save the token as a single line in a private file outside your checkouts. Use a directory you own with mode 0700 and a regular file with mode 0600 or 0400. Keep the token out of shell history, project environments and YAML. Configure the file path and substitute your own repository and numeric IDs.
+| Goal | Credential | Repository permission |
+| --- | --- | --- |
+| [List PRs on Linux](#list-pull-requests-with-a-github-app) | GitHub App | Pull requests read |
+| [List PRs as a reviewer](#connect-a-reviewer) | Fine-grained reviewer token | Pull requests read |
+| [Inspect and launch a VM](#capture-an-offline-pr-preview) | Reviewer token and explicit confirmation | Pull requests and Contents read |
+| [Publish a preview check](#report-preview-status-on-github) | GitHub App | Checks read and write |
+
+Keep the required Metadata read permission. Pin the repository using its numeric ID, available from `gh api repos/OWNER/REPO --jq .id`. Store keys, tokens and JSON files outside all checkouts in a private directory you own (mode `0700`). Use regular files with mode `0600` or `0400`. Other programs running as your OS user can still read them.
+
+### List pull requests with a GitHub App
+
+[Register a private App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app) and install it only on the selected repository. Disable webhooks. Grant **Pull requests** read access. Save the App’s unencrypted RSA key in the private directory. Anyone with the key can act as the App on its installations. On the Linux host, create `$HOME/.config/parcela/checks/checks.json` with your App ID, installation ID, exact repository and absolute key path.
+
+```json
+{
+  "repository": "owner/repo#123",
+  "app_id": 45,
+  "installation_id": 67,
+  "key_file": "/home/alice/.config/parcela/checks/app.pem"
+}
+```
+
+```sh
+parcela config set github.repository 'owner/repo#123'
+parcela config set github.inbox_file "$HOME/.config/parcela/checks/checks.json"
+parcela server inbox
+```
+
+`parcela server inbox` uses the App, fetches once and exits. It does not poll, approve a revision, start code or publish a check. Run `parcela config unset github.inbox_file` to disable this connection.
+
+### Connect a reviewer
+
+Install GitHub CLI. The reviewer needs Maintain or Admin access. Get their numeric ID with `gh api user --jq .id` while signed in as that reviewer.
+
+Create a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) for that repository only. Grant **Pull requests** read access. For VM previews, also grant **Contents** read access. Choose a short expiration and check the actual grants on GitHub. Save just the token on one line. Keep it out of shell history, project environments and YAML.
 
 ```sh
 parcela config set github.repository 'owner/repo#123'
@@ -99,19 +133,15 @@ parcela config set github.token_file "$HOME/.config/parcela/inbox/github.token"
 parcela ui
 ```
 
-Choose **Refresh** under **Pull requests**. Parcela passes the token only to a dedicated [GitHub CLI invocation](https://cli.github.com/manual/gh_help_environment) with an empty profile. Missing or rejected credentials stop the refresh. Parcela requests up to 20 recently updated open requests and verifies the repository ID, reviewer ID and reviewer permissions. The list clears after five minutes. Anyone with that dashboard session sees the same inbox. Refresh only reads metadata. Neither opening a pull request nor approving it starts a VM.
+Choose **Pull requests** then **Refresh**. When `github.token_file` is set the dashboard uses the reviewer token through a dedicated [GitHub CLI invocation](https://cli.github.com/manual/gh_help_environment) with an empty profile. A failed token check stops the refresh. Without that setting, the dashboard uses the configured App. The list clears after five minutes. Keep the dashboard private because all signed-in sessions can use the configured credentials.
 
-To disable the inbox, use `parcela config unset github.token_file` and revoke the token on GitHub. A private file still allows other programs running as your OS user to read it. Keep untrusted code in a separate guest without access to your credentials.
-
-Read the diff on GitHub before running a branch. A linked worktree shares repository state. Startup hooks, dependency installers and services run with your account’s access. Even `--no-share` only changes network publishing. For code you do not trust, use a disposable VM with no personal credentials or host mounts. Parcela does not automatically start pull requests.
-
-For a trusted preview, [set a time limit](/docs/cli#time-limits-for-previews) with `parcela create review --up --ttl 30m --no-share`. The local widget shows the stop time. Expand **Addresses** to copy a service root or the current page path without its query string or fragment. Check the path itself for sensitive information before sharing.
+To disconnect the reviewer, run `parcela config unset github.token_file` and revoke the token on GitHub. If an App inbox is configured it remains available.
 
 ### Capture an offline PR preview
 
-Both experimental preview modes start **one disposable VM** after two actions. First approve the exact commit on GitHub. Then inspect and confirm it in the private dashboard. Anyone who controls a signed-in local dashboard session can use the configured reviewer's existing approvals. Keep that session private.
+Both experimental modes run **one disposable VM** per preview. The configured reviewer must approve the exact commit on GitHub, then someone must inspect and confirm it in the private dashboard. Anyone who controls a signed-in local dashboard session can use the configured reviewer's existing approvals. Keep that session private.
 
-This currently targets Arch Linux x86-64 with KVM, Bubblewrap, Python 3.11+ and QEMU. Use the [trusted image build and smoke test](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/README.md#build-a-private-review-image) before enabling it. Allow **Contents** read access on the repository token so the proxy can verify the source. Get the author's numeric ID with `gh api users/LOGIN --jq .id`.
+This currently targets Arch Linux x86-64 with KVM, Bubblewrap, Python 3.11+ and QEMU. Use the [trusted image build and smoke test](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/README.md#build-a-private-review-image) before enabling it. [Connect a reviewer](#connect-a-reviewer) with **Contents** read access so Parcela can verify the source. Get the author's numeric ID with `gh api users/LOGIN --jq .id`.
 
 ```sh
 parcela config set github.preview_authors 765
@@ -130,9 +160,9 @@ The app needs a root `parcela.yaml` that starts an HTTP service offline on the a
 
 ### Report preview status on GitHub
 
-To show teammates when a private preview starts and ends, [configure a GitHub App](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/README.md#report-preview-status-on-github) for one repository. Give it **Checks** write access and keep the reviewer token read-only. Enable reporting on the review host with `parcela config set github.checks_file "$HOME/.config/parcela/checks/checks.json"`.
+To show teammates when a private preview starts and ends, [configure a GitHub App](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/README.md#report-preview-status-on-github) for one repository. Give it **Checks** read and write access and keep the reviewer token read-only. If the same App reads the inbox, the two settings can point to the same JSON file. Each requires its own opt-in. Enable reporting on the review host with `parcela config set github.checks_file "$HOME/.config/parcela/checks/checks.json"`.
 
-After you confirm a launch and Parcela verifies the approval again, the App creates a **Parcela preview** check on that commit. The check contains no private links or screenshots. Normal completion is neutral. Reporting can fail independently of the VM, so keep this check optional. To stop reporting future launches, run `parcela config unset github.checks_file`.
+After you confirm a launch and Parcela verifies the approval again, the App creates a **Parcela preview** check on that commit. It updates the check in place without posting a PR comment. The check contains no private links or screenshots. Normal completion is neutral. Reporting can fail independently of the VM, so keep this check optional. To stop reporting future launches, run `parcela config unset github.checks_file`.
 
 ## Clean up
 
@@ -268,7 +298,9 @@ $ parcela up --detach --domain dev.example.com
 
 If two accounts use the same machine, [assign each a wildcard domain and port](/docs/shared-machines#route-a-shared-domain). For example, Alice's preview API could be `api-review-hello.alice.example.com`.
 
-Every environment's name becomes one label under your domain, so one wildcard certificate covers all of them. Parcela answers these names in plain HTTP on `127.0.0.1:1480` only (`--domain-port N` changes the port). Parcela never opens the port to other machines and never holds the certificate or DNS credentials. Your own HTTPS proxy does that, so it decides who can reach the names. For example, with a Caddy that has a DNS provider module, listening on this machine's tailnet address:
+Point `*.dev.example.com` at the address of your front proxy. Each new environment gets a single label under this wildcard. Your proxy handles TLS and access policy. Parcela serves plain HTTP on loopback port 1480 by default. Use `--domain-port N` to change it.
+
+Here’s a front Caddy configuration for a tailnet address with a DNS provider module. Substitute your own address, zone and provider.
 
 ```text
 *.dev.example.com {
@@ -280,7 +312,9 @@ Every environment's name becomes one label under your domain, so one wildcard ce
 }
 ```
 
-Point a wildcard DNS record, `*.dev.example.com`, at the address the proxy listens on. A tailnet address in public DNS is still reachable only from your tailnet. Configure the proxy once: new environments need no change there. Parcela trusts `X-Forwarded-Proto` and `X-Forwarded-Host` from loopback, so the app sees `https` and the name the browser asked for. `PARCELA_DOMAIN=dev.example.com` in the environment works like `--domain`. Repeat `--domain`, or separate names with commas, for a machine behind more than one front proxy; every domain uses the same loopback port. To share the primary checkout of each project in your account under a domain, run [`parcela config add sharing.domains dev.example.com`](/docs/cli#config). The domain belongs to the machine, not the project, so `parcela.yaml` never names one. Use `--no-share` for a local-only run.
+Parcela trusts `X-Forwarded-Proto` and `X-Forwarded-Host` from loopback, so the app sees the original scheme and hostname. [Check who can reach the app](/docs/shared-machines#choose-who-can-open-the-app) before sharing.
+
+`PARCELA_DOMAIN=dev.example.com` works like `--domain dev.example.com`. Repeat the flag or separate domains with commas to use several domains on the same port. For your account’s primary checkouts, save a default with [`parcela config add sharing.domains dev.example.com`](/docs/cli#config). Keep domains out of `parcela.yaml`. Use `--no-share` for a local run.
 
 ### Let the dev server accept the names
 

@@ -1,23 +1,30 @@
 # Shared machines
 
-An account here means a Linux or macOS user. Parcela needs no signup or hosted control server. Each account has its own [Parcela server](/docs/cli#server) for Caddy and the local dashboard. `parcela ui` or `parcela up` with HTTP services starts it on demand. You don’t need to install another service or create another account. By default, settings live in `~/.config/parcela/config.yaml` and the registry, logs and certificates live under `~/.local/state/parcela/`. [Usage telemetry](/docs/telemetry) is separate and can be disabled.
+Install the CLI once. Each Linux or macOS user can run `parcela ui` or start a web project to launch their own local server. Give each user a [free HTTPS port](#pick-one-port-per-account). You need no additional user, hosted account or system-wide Parcela daemon.
 
-Two people can run Parcela on one computer if they trust each other and the programs each person runs. Give each account its own proxy port. Keep the default private state directories separate.
+| Scope | What runs there | When it starts |
+| --- | --- | --- |
+| Machine | A shared CLI installation. An optional front proxy handles shared domains. | The operator installs the CLI and manages any front proxy separately. |
+| OS user | One Parcela server, its Caddy instance and private dashboard | On demand for `parcela ui`, HTTP environments or `parcela server start` |
+| Checkout | A supervisor for the project’s services and hooks | When you start that environment |
+
+App ports on loopback are reachable by other local users. Use this arrangement with trusted colleagues. For untrusted project code, use a separate machine or a VM with private networking.
 
 ## Share one CLI
 
-A single read-only executable can serve all accounts. Keep each account’s configuration, state directory and proxy separate. On a machine managed with mise, pin the release in the system configuration. Apply updates through the same configuration. Parcela skips update prompts for mise installations.
+Keep the executable read-only for ordinary users. On a machine managed with mise, pin the release in the system configuration and update it there. Parcela skips automatic updates for mise installations.
 
-Check which executable each shell selects before switching versions.
+Check each account’s shell. A personal copy in `~/.local/bin` can take precedence over the system installation.
 
 ```sh
-type -a parcela
-mise which parcela
+type -a parcela caddy
 parcela --version
-parcela server status
+parcela server
 ```
 
-A copy in `~/.local/bin` can take precedence over the system shim. Check both interactive shells and automated commands. To try a development build, use a separate state directory and a free HTTPS port. The repository’s `scripts/check-live updates` tests upgrades with disposable state. A proxy refresh briefly interrupts routing and signs browsers out.
+`parcela server` prints this user’s status and exits with code 1 if the server is stopped or unhealthy. It starts nothing. Keep settings in each user’s `~/.config/parcela/config.yaml` and leave the registry, logs and certificates in their own `~/.local/state/parcela/`. A [server refresh](/docs/cli#server) briefly interrupts routing and signs browsers out.
+
+The standard installer looks for a supported Caddy and installs one if needed. On managed machines, set `proxy.caddy` to the shared executable’s absolute path if a personal copy comes first. Restart that account’s server to apply it. The operator’s front Caddy has a separate configuration.
 
 ## Decide who can use the dashboard
 
@@ -25,17 +32,15 @@ Run `parcela ui` as the account that owns the proxy and open the private link in
 
 An unsigned browser can load the sign-in page. It needs a session to see the inventory, approve devices, read logs or start and stop environments. To use the debug menu in a local app, choose **Allow access** and confirm the hostname on the signed-in dashboard. Approve only trusted apps. Scripts on that origin can then control the project's environments and see logs and opened files.
 
-Loopback is shared by the whole computer. Other accounts can reach the app itself and its backend ports. Disabling the badge or using `--no-share` does not isolate them. Processes running as you can use the CLI directly. For independent trust boundaries, run each account's apps inside a separate machine or VM with private networking.
+Give a colleague the [app URL](/docs/worktrees#share-with-another-device). Anyone who can run the CLI as your user can already control your projects and run their code. Keep dashboard access for people you trust with those permissions.
 
 ## Who runs a pull request review?
 
-For solo reviews, use your own account. The [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request) and [offline captures](/docs/worktrees#capture-an-offline-pr-preview) run through that account’s dashboard. Opening a pull request on GitHub does not start a preview.
+Use your own account for manual reviews. The [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request) and any [offline VM previews](/docs/worktrees#capture-an-offline-pr-preview) belong to that account. Creating or approving a PR on GitHub starts nothing on the host.
 
-For a trusted team working on the same checkouts, one OS account can own the projects. Everyone who can run Parcela commands as that account can run project code with its permissions. Give people who only need to try the app its shared URL. Keep the dashboard private.
+For team-owned work, choose **one** account. If your team already shares a trusted development account, you can use it. For unattended work on Linux, the [Ansible example](https://github.com/lostcoords/parcela/tree/main/examples/team-server) prepares a dedicated non-login `parcela` account instead. It creates a private home and starts no services. Give it its own port and keep personal credentials out of it.
 
-For unattended work on Linux, the [optional Ansible example](https://github.com/lostcoords/parcela/tree/main/examples/team-server) prepares a dedicated non-login `parcela` account. Give it its own port. Keep personal checkouts and SSH keys out of that account.
-
-Parcela does not yet provision a Tailscale node, broker remote sign-ins or run reviews automatically. You can already [select a separately managed Tailscale daemon](#use-a-dedicated-tailscale-node).
+The [team preview proposal](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/team-previews.md) describes a future review service. Today Parcela supports an on-demand GitHub App inbox. It does not provision a tailnet node, accept remote sign-ins or launch PRs automatically.
 
 ## Pick one port per account
 
@@ -56,7 +61,7 @@ Use `parcela server status` in each account to check the listener. Changing `pro
 
 ## How the listeners fit together
 
-The relay and a front proxy serve different addresses. A front proxy bound to the machine’s tailnet IP can use port 443 while a local relay listens on loopback 443. A wildcard bind on all addresses can conflict with both. The relay forwards TCP to one account. It cannot select an account by hostname.
+Parcela’s optional relay passes connections to one local account. For shared domains, an operator runs a separate HTTPS front proxy, such as Caddy, for the entire machine. A front proxy bound to the machine’s tailnet IP can use port 443 while a local relay listens on loopback 443. A wildcard bind on all addresses can conflict with both. Only the front proxy selects an account by hostname.
 
 | Browser address | First listener | Next hop |
 | --- | --- | --- |
@@ -95,20 +100,26 @@ Pairing applies to domain routes only. A LAN share has its own approval. Direct 
 
 ## Route a shared domain
 
-Give the front proxy one destination for each wildcard. If only Alice publishes under `*.dev.example.com`, keep `shop.dev.example.com`. Bob can still work locally. For both accounts to publish a project named `shop`, give Bob a separate wildcard or assign one zone to each person.
+Configure DNS and certificates once per wildcard. New worktrees need no DNS changes. If only Alice shares apps, one zone such as `*.dev.example.com` is enough. If Alice and Bob both want to publish `shop`, use two zones.
 
 | Account | Primary | Review worktree | Domain listener |
 | --- | --- | --- | --- |
 | Alice | `shop.alice.example.com` | `review-shop.alice.example.com` | `127.0.0.1:1480` |
 | Bob | `shop.bob.example.com` | `review-shop.bob.example.com` | `127.0.0.1:1481` |
 
-A browser request has one hostname. Both accounts cannot own the same hostname on the same listener. A certificate for `*.example.com` also won't cover a second label such as `shop.alice.example.com`. Configure DNS and TLS for each wildcard before enabling a route.
+### Set up the machine once
+
+1. In DNS, point `*.alice.example.com` and `*.bob.example.com` at the front proxy’s reachable address, for example the machine’s tailnet IP. Make sure clients can resolve the names.
+2. Configure the front proxy to terminate HTTPS for both wildcards. A certificate for `*.example.com` alone cannot cover `shop.alice.example.com`. Bind the listener to the intended interface and restrict access.
+3. Send each wildcard to its account's loopback **HTTP** port, preserving the original Host header. The account’s Caddy selects the worktree and service from that header.
+
+Parcela handles step 3 on the receiving side. DNS, public certificates and the front proxy stay under the operator’s control.
 
 ```mermaid
 flowchart LR
     Phone["Authorized browser"] -->|"HTTPS 443"| Front["Operator's Caddy on tailnet IP"]
-    Front -->|"*.alice.example.com"| First["HTTP 127.0.0.1:1480"]
-    Front -->|"*.bob.example.com"| Second["HTTP 127.0.0.1:1481"]
+    Front -->|"*.alice.example.com"| First["Alice’s Caddy · HTTP 127.0.0.1:1480"]
+    Front -->|"*.bob.example.com"| Second["Bob’s Caddy · HTTP 127.0.0.1:1481"]
     First -->|"shop"| A["Alice's web on 20001"]
     First -->|"review-shop"| R["Alice's preview on 20002"]
     Second -->|"shop"| B["Bob's web on 30001"]
@@ -130,7 +141,9 @@ handle {
 }
 ```
 
-Each account chooses its own zone. Alice can use `parcela up --detach --domain alice.example.com`. Bob runs the following in his own checkout.
+### Publish a checkout
+
+Each account uses its assigned zone. Alice can use `parcela up --detach --domain alice.example.com`. Bob runs the following in his own checkout.
 
 ```sh
 parcela sharing --domain bob.example.com --domain-port 1481
@@ -139,7 +152,7 @@ parcela up --detach --domain bob.example.com --domain-port 1481
 
 For regular use, Bob can save the domain with `parcela config add sharing.domains bob.example.com` and then `parcela config set sharing.domain_port 1481`. This applies to **all primary projects** in his account. Previews still need a sharing flag unless he enables `sharing.previews`. For a private run, use `--no-share`.
 
-The front proxy selects a destination. It does not sign in the visitor. A free loopback port can also be claimed by another local user. Use this arrangement only with trusted accounts. For untrusted code, isolate the process, its network and its data.
+For each published service, Parcela adds a route after readiness checks pass. `parcela down` withdraws that route. DNS and the front proxy stay in place. A free loopback port can be claimed by another local user, so restrict access at the front proxy too. See [domain troubleshooting](/docs/troubleshooting#local-https-works-but-the-shared-domain-is-unavailable) for missing routes.
 
 ## Reopen a stopped shared bookmark
 
@@ -166,6 +179,8 @@ import parcela_domain 127.0.0.1:1480
 The snippet returns the same plain instructions and HTTP 503 for unknown and stopped names, including when the last upstream listener exits. It preserves application 404 and 502 responses. This assumes the new Parcela domain router on the upstream port. A gateway failure can also mean the proxy is down. The instructions never grant access to the project.
 
 ## Use a dedicated Tailscale node
+
+[Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) can replace the front proxy for links under the node’s tailnet DNS name. A separate node gives each account its own address. For custom wildcard domains you still need DNS, a matching certificate and a listener that handles HTTPS. A TCP redirect alone cannot select an account by hostname on a shared IP.
 
 For occasional device testing, use `--tailscale` without configuring a domain. It uses the system daemon by default. If you already operate a Tailscale daemon for your account, point Parcela to its Unix socket. The socket's immediate directory must belong to you and be private (mode 0700). Use the actual absolute path.
 

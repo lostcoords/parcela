@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  Deployable dev environments for your AI agents.
+  One local HTTPS environment per Git worktree or jj workspace.
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
   <a href="https://parcela.run/docs/faq">FAQ</a>
 </p>
 
-Parcela runs a checkout's web servers, workers, and other services at named HTTPS URLs. Each jj workspace or Git worktree gets its own processes and ports, so several agents can test the app in parallel.
+Parcela starts your app, API and workers together. Keep your main checkout at `https://shop.localhost:1443` and test an agent’s branch at `https://signup-shop.localhost:1443`. Each checkout gets separate processes, ports and logs.
 
 Parcela is experimental and supports macOS and Linux. It supervises native processes and uses [Caddy](https://caddyserver.com) for TLS and routing.
 
@@ -43,14 +43,14 @@ Review the generated `parcela.yaml` and [configure separate data](https://parcel
 
 ```sh
 parcela doctor
-parcela up --detach
+parcela up --detach --no-share
 ```
 
-Open the URL in the output, such as `https://shop.localhost:1443`. The first terminal `up` offers CA trust behind the system password prompt. Scripts and agents never change system trust.
+Open the URL in the output. `--no-share` keeps this run on the machine even if you saved sharing defaults. The first terminal `up` offers CA trust behind the system password prompt. Scripts and agents never change system trust.
 
 `parcela logs` shows process output. `parcela down` stops the environment and retains source and data.
 
-For Homebrew and source builds, see [Get started](https://parcela.run/docs/getting-started#install-it-by-hand). Upgrades are in the [FAQ](https://parcela.run/docs/faq#upgrade-parcela). The [getting started guide](https://parcela.run/docs/getting-started) also has a setup prompt for coding agents.
+For [other installation methods](https://parcela.run/docs/getting-started#install-it-by-hand) and [upgrades](https://parcela.run/docs/faq#upgrade-parcela), see the guides.
 
 ## Describe the whole stack
 
@@ -73,11 +73,17 @@ hooks:
 
 Each HTTP service receives a leased port through `PORT`. Routes open after readiness checks pass. Setup runs until it succeeds once in each environment. Your configuration decides how to install dependencies and separate databases, queues, and uploads.
 
-The primary checkout uses `https://shop.localhost:1443`. A `signup` checkout uses `https://signup-shop.localhost:1443`. Additional HTTP services add their configured prefix. Sharing with another device requires `--lan`, `--tailscale` or `--domain` for that run, or a sharing default set with `parcela config`. Saved defaults apply to primary checkouts. Previews stay local unless you explicitly request sharing or enable `sharing.previews`. Check `parcela sharing --name signup` before starting.
+## Manage and share environments
+
+Run `parcela ui` for a private dashboard link. From there you can create worktrees, inspect routes, follow logs and restart a service. Use `parcela server` to check your account’s local server without starting it.
+
+On a [shared machine](docs/app/views/pages/shared-machines.html.md), install the CLI once and choose a different HTTPS port per user. Each user runs a separate server on demand. Other local users can reach app and backend ports.
+
+To let someone try an app, [share the app URL](https://parcela.run/docs/worktrees#share-with-another-device). Keep your dashboard link private. `parcela sharing` previews the next start. Saved sharing defaults apply to primary checkouts unless you include previews.
 
 ## Give an agent its own environment
 
-From the configured project, create and start a named checkout:
+From a trusted project, create and start a named checkout.
 
 ```sh
 parcela create experiment --up --no-share
@@ -89,16 +95,15 @@ In Git, add `--new-branch feature/experiment` to work on a new branch or `--bran
 
 With [declared data](https://parcela.run/docs/configuration#data), `snapshot` and `create --from` reproduce a stopped environment's dataset from explicitly declared files, with consistent SQLite backups. See [worktrees and agents](https://parcela.run/docs/worktrees#reproduce-a-test-dataset).
 
+For pull requests, use the [GitHub inbox and offline VM preview](https://parcela.run/docs/worktrees#reviewing-an-agents-pull-request). A worktree runs code as your OS user. Only start one from a revision you trust.
+
 Parcela sends anonymous command telemetry unless disabled. Run `parcela telemetry disable` to turn it off. [Telemetry](https://parcela.run/docs/telemetry) lists the fields and controls.
 
 ## Documentation
 
-Start with the [documentation index](https://parcela.run/docs).
-
 - [Get started](https://parcela.run/docs/getting-started) with your app, or [build the tutorial app](https://parcela.run/docs/tutorial).
 - [Configure a project](https://parcela.run/docs/frameworks#services-and-setup) and [run parallel worktrees](https://parcela.run/docs/worktrees).
 - Look up [CLI commands](https://parcela.run/docs/cli) and [configuration fields](https://parcela.run/docs/configuration).
-- On a [shared computer](docs/app/views/pages/shared-machines.html.md), keep one server per account. Check it with `parcela server` or open a sign-in link from `parcela ui`. Local apps and backend ports are still reachable by other users.
 - Read [environment boundaries](https://parcela.run/docs/worktrees#names-and-isolation) and the [FAQ](https://parcela.run/docs/faq).
 - [Contribute](CONTRIBUTING.md), inspect the [architecture](https://parcela.run/docs/architecture), or read the [changelog](CHANGELOG.md).
 

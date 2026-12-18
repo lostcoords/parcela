@@ -1,10 +1,12 @@
 # Architecture
 
-Parcela turns one checkout's configuration into a supervised environment. It owns identity, process lifecycle, and reservations. A dedicated Caddy instance owns TLS and HTTP routing. The project owns commands, preparation, and data policy.
+Parcela runs on the machine where you start it. The project defines commands, dependencies and data policy. Parcela manages the processes and their addresses. Caddy handles TLS and routing.
 
 ## Ownership
 
-Each running environment has its own owner. HTTP environments using the same state directory share one [Parcela server](/docs/cli#server) and its Caddy process. Here is a detached run with one HTTP service.
+Each running environment has its own supervisor, called its **owner**. HTTP environments using the same state directory share one [Parcela server](/docs/cli#server) and its Caddy process. The first HTTP environment or `parcela ui` starts that server under the calling OS user.
+
+A machine can share the CLI executable and run a separate server per user. Dashboard actions run with that user’s permissions. Each server has its own registry, TLS keys and loopback listener. An optional [front proxy](/docs/shared-machines#route-a-shared-domain) routes external requests to the right account by hostname.
 
 ![The environment owner runs the services and updates routes. The shared proxy supervises Caddy.](../diagrams/ownership.mmd)
 
@@ -123,7 +125,9 @@ The browser checks the route with `HEAD /_parcela/unavailable`. Caddy answers th
 
 ## Offline pull request capture
 
-The optional [review flow](/docs/worktrees#capture-an-offline-pr-preview) belongs to the private dashboard. No guest listener is published on the host.
+The [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request) reads one pinned repository on demand. A GitHub App can list pull requests. A separate reviewer token identifies the human whose approval Parcela checks before launch. Publishing a check uses optional GitHub App write access.
+
+The [VM preview](/docs/worktrees#capture-an-offline-pr-preview) starts from a signed-in local dashboard after explicit confirmation. GitHub receives no dashboard credential or preview URL. No guest listener is published on the host.
 
 ```mermaid
 flowchart TD
@@ -175,7 +179,9 @@ mDNS publishers use `dns-sd` on macOS or `avahi-publish` on Linux. Tailscale sha
 
 With `sharing.pair_domains` enabled, Caddy asks the gate before forwarding a domain request, including a widget request or a WebSocket upgrade. Parcela binds a separate cookie to the host, environment ID and run generation. An approved browser gets read-only widget controls. The app still enforces its own permissions.
 
-Domain sharing records the domains, pairing policy and one loopback port with the run. The front proxy can route [each account’s wildcard](/docs/shared-machines#route-a-shared-domain) to a separate port. Caddy adds a plain-HTTP server on `127.0.0.1` at that port for `<name>.<domain>` under each domain, trusting forwarded headers from loopback. Any local process can therefore send those headers; the domain listener is no stronger a boundary than loopback itself. The person's own proxy terminates TLS in front of it, so Parcela never holds a public certificate or DNS credentials. Each domain port has its own route table. The proxy loads local HTTPS first. If Caddy rejects a new listener it keeps the existing listeners, tries the new ones individually and retries failed requests after five seconds. The owner keeps the requested domains for recovery. When two runs claim the same hostname on the same domain port, the proxy withdraws that domain for both until the collision clears. Owners check the loaded hosts against their own generation’s lease before reporting published URLs in `shared`. Missing or conflicting routes appear under `live.unavailable_domains` in the CLI and in the current checkout’s `doctor` report.
+Domain sharing records the domains, browser approval policy and loopback port with the run. The operator's [front proxy](/docs/shared-machines#route-a-shared-domain) terminates shared HTTPS and forwards the original hostname to the account's Caddy on `127.0.0.1`. Parcela holds no DNS credentials or public certificates. Caddy trusts forwarded headers from loopback, where any local process can send them.
+
+Each domain port has a separate route table. The server loads local HTTPS first. If Caddy rejects a new listener, the server preserves the working listeners, isolates failures and retries after five seconds. Two runs claiming the same hostname and domain port both lose the route until the collision clears. Owners verify the loaded host and lease before reporting a URL in `shared`. Missing or conflicting routes appear in `live.unavailable_domains` and `parcela doctor`.
 
 Publishers belong to the process graph and stop with the run. Foreground Tailscale serve entries disappear when their owning process exits, including after SIGKILL. Parcela never uses Funnel.
 

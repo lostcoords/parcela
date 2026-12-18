@@ -310,25 +310,32 @@ Starts the [server](#server) if needed and prints a private, one-use dashboard s
 
 A session lasts up to 12 hours and ends when the proxy restarts. Local apps need separate approval. Choose **Allow access** in the app, then confirm its hostname on the dashboard. This lets scripts on that origin use its project controls. See [Shared machines](/docs/shared-machines#decide-who-can-use-the-dashboard).
 
-Choose **Theme** in the sidebar or the phone menu to follow your system appearance, use light or dark mode, or switch to neutral **Graphite**. This preference stays in your browser and also applies to logs and worktree creation.
+### Dashboard views
 
-**Environments** lists running and stopped checkouts. Filter by project, state or shared access. Select a count to filter the current search. **Issues** narrows the list to failed actions, unhealthy services and runs that need investigation. **Inactive** includes stopped, never started and fully exited runs. A missing checkout on an inactive run stays there and also appears under **Missing checkout**. Press `/` to search by worktree, branch, service, hostname or backend port. Select a project in the sidebar to filter the table. Choose **Missing checkout** to find registrations whose source directories are gone. The star pins a row in this browser. Expand a worktree to see its ports, local and shared links, processes, logs and expiry time. Start, stop and restart act on the selected environment. Status refreshes every two seconds. Apps open at their own URLs.
+| View | What you can do |
+| --- | --- |
+| **Environments** | Search worktrees, branches, services, hosts and backend ports with `/`. Expand a row to see URLs, processes, logs and expiry. Start, stop or restart the selected environment. |
+| **Routes** | Find ready HTTP services by hostname or port. Filter by **Shared** or **Local only**, then open or copy a link. A service can be ready while its siblings are still starting. |
+| **Projects** | Compare ready and shared counts. Choose **New worktree** to review a Git worktree or jj workspace before creating it. The new checkout starts stopped. |
+| **Pull requests** | Refresh the [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request) and inspect eligible PRs. |
+| **Browser access** | [Approve, deny or revoke access](#devices) to shared LAN and protected domain URLs. |
+| **Settings** | Change the widget, usage reporting, update checks or the limit on simultaneous environments. Network access, trust and trusted paths stay in the [CLI](#config). |
 
-**Routes** lists each ready HTTP service with a published route with its project, worktree, backend port when known and links you can open or copy. Search by port or hostname, or filter by **Shared** or **Local only**. A service can be ready while another in its worktree is starting. On wide screens, **Environments** also shows up to five live services matching your filters. On phones, open **Menu** to switch views and use **Filters** beside search to change project, state or sort order.
+**Environments** refreshes every two seconds. Select a count to filter the current search. **Issues** includes failed actions, unhealthy services and runs that need investigation. **Inactive** includes stopped, never started and fully exited runs. Use **Missing checkout** to find registrations whose source directories are gone. A star pins a row in this browser.
 
-**Projects** groups worktrees and counts ready and shared environments. Choose **View** to inspect a project or **New worktree** to select a source checkout and review a Git or jj worktree before creating it. New worktrees start stopped.
+On phones, open **Menu** to switch views and **Filters** to change project, state or sort order. **Theme** sets the appearance for this browser, including logs and worktree creation.
 
-**Pull requests** opens the optional [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request). **Browser access** lets you [approve, deny or revoke access](#devices) to LAN and protected domain links.
-
-**Settings** can change widget injection, anonymous usage reporting, update checks and the maximum number of simultaneous environments. The limit applies to new starts. Lowering it leaves running processes alone. Save rewrites the YAML file using the same writer as the CLI and removes comments. If another edit wins, choose **Reset** to load the current values. Managed files may be read-only. Change [network access, trust and trusted paths](#config) in the terminal.
+Saving **Settings** rewrites the account YAML and removes comments. Managed files may be read-only. If the file changed, choose **Reset** to reload it. Lowering the environment limit leaves running processes alone.
 
 When a registered `.localhost` app is stopped, open a [saved URL](/docs/worktrees#start-a-worktree-from-a-bookmark) and choose **Open in dashboard** to start it. If the app already has permission, you can also start it directly. The original tab reloads when the app is ready. Visiting a URL alone never starts the worktree.
 
-Pages on `.localhost`, domain and LAN names get Parcela's debug menu without any change to the app: the proxy adds its script to each top-level page load. `parcela config set badge false` turns that off. Everything else, including assets, API calls, frames and `curl`, reaches the app unchanged. See [The badge on app pages](/docs/architecture) for what a tagged response changes.
+### App widget
+
+Parcela adds the debug menu to top-level page loads on `.localhost`, domain and LAN names. `parcela config set badge false` turns that off. Everything else, including assets, API calls, frames and `curl`, reaches the app unchanged. See [The badge on app pages](/docs/architecture#the-badge-on-app-pages) for what a tagged response changes.
 
 A CSP that allows neither same-origin scripts nor a nonce blocks the menu; Parcela never relaxes it. One that blocks same-origin images shows the word `parcela` in place of the icon. One that blocks same-origin `fetch` leaves the badge without data. An app that compresses even when asked not to passes through without the badge. If the extra script upsets a framework's hydration, turn the badge off.
 
-With `badge` off, an app can still include the script itself, from its own host:
+With `badge` off, a local `.localhost` app can still include this script from its own host.
 
 <code>&lt;script defer src="/_parcela/widget.js"&gt;&lt;/script&gt;</code>
 
@@ -460,6 +467,7 @@ parcela run -- sh -c 'exec python3 -m http.server "$PORT" --bind 127.0.0.1'
 
 ```text
 parcela server [status]
+parcela server inbox
 parcela server start [--port N]
 parcela server stop
 parcela server restart [--port N]
@@ -467,7 +475,7 @@ parcela server run [--port N]
 parcela server refresh
 ```
 
-One server runs the dashboard and supervises Caddy for all environments in your OS account. `parcela ui` and `parcela up` with HTTP services start it on demand. Watcher-only environments need no server.
+One background server runs the dashboard and supervises Caddy for all environments in this account’s state directory. `parcela ui` and `parcela up` with HTTP services start it on demand. Watcher-only environments need no server. See [Shared machines](/docs/shared-machines) for installation and routing across accounts.
 
 `parcela server` alone reads status without starting or refreshing anything. Status shows the account UID, state directory and, when running, the dashboard address. Only `parcela ui` issues a sign-in link. Older scripts can still use `parcela proxy` as an alias.
 
@@ -478,6 +486,7 @@ One server runs the dashboard and supervises Caddy for all environments in your 
 | `restart` | Replaces the proxy, including after an upgrade. Briefly interrupts URLs. Takes `--port` like `start`. |
 | `run` | Runs in the foreground for diagnostics. Use the normal background server for ongoing work. A CLI restart or upgrade can replace the foreground process. |
 | `refresh` | Updates a running server to the current build if needed. Leaves a stopped server alone. |
+| `inbox` | On Linux, fetch up to 20 recently updated open PRs once with the [GitHub App](/docs/worktrees#list-pull-requests-with-a-github-app) configured in `github.inbox_file`. Always uses the App, even when the dashboard has a reviewer token. |
 | `status` | Shows the port, PIDs, version and log path. Exits 1 if stopped or unhealthy. |
 
 The port is the host's [`proxy.port`](#config), else the port saved by `server start --port`, else `PARCELA_HTTPS_PORT`, else 1443. Port 443 omits the port from URLs and requires permission to bind it; [`relay`](#relay) is the usual way to get URLs without a port. The proxy redirects plain HTTP on its listener to HTTPS.
@@ -612,9 +621,10 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 | `sharing.tailscale` | `true` shares primary checkouts through `tailscale serve`, like `--tailscale`. Never uses Funnel. |
 | `telemetry` | `false` turns off anonymous usage data, like `parcela telemetry disable`. |
 | `updates` | `false` turns off release checks, like `PARCELA_NO_UPDATE=1`. |
-| `github.repository` | Pin one [dashboard inbox](/docs/worktrees#reviewing-an-agents-pull-request) to `OWNER/REPO#NUMERIC_ID`. Unset to disable it. |
+| `github.repository` | Pin one [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request) to `OWNER/REPO#NUMERIC_ID`. Unset to disable it. |
 | `github.reviewers` | Comma-separated numeric IDs allowed to own the configured token. Its owner needs Maintain or Admin access. Any signed-in local dashboard session can request a refresh. |
-| `github.token_file` | Absolute path to a private file holding a fine-grained token for the reviewer. Required for the inbox. See [credential setup](/docs/worktrees#reviewing-an-agents-pull-request). |
+| `github.token_file` | Absolute path to a [reviewer token file](/docs/worktrees#connect-a-reviewer). Required for VM previews. Takes precedence over the App for dashboard refreshes. |
+| `github.inbox_file` | Absolute path to a private [GitHub App JSON file](/docs/worktrees#list-pull-requests-with-a-github-app). Enables `parcela server inbox` and dashboard listing on Linux. May share the file used for checks. |
 | `github.checks_file` | Absolute path to a private JSON file configuring an optional [GitHub App check](/docs/worktrees#report-preview-status-on-github). Unset by default. |
 | `github.preview_authors` | Comma-separated numeric GitHub author IDs eligible for [offline capture](/docs/worktrees#capture-an-offline-pr-preview). Empty by default. |
 | `github.review_image` | Absolute path to the private kernel and initrd directory. Unset by default. Both this and an author list are required for capture. |

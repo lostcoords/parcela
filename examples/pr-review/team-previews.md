@@ -41,6 +41,11 @@ URL. Use the app's own authentication for named users and roles.
 [Shared machines](https://parcela.run/docs/shared-machines) covers pairing
 and the private dashboard.
 
+The [App inbox](README.md#list-pull-requests-on-linux) can already fetch a
+snapshot on demand. It cannot establish the identity of a human reviewer.
+Background polling, a persistent queue and remote reviewer sign-in remain
+future work.
+
 ## Proposed team review service
 
 Use the existing Tailscale node and front Caddy on a trusted team host.

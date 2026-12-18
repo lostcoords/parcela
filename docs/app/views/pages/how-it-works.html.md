@@ -4,11 +4,13 @@ Run `parcela up --detach` in the main checkout of a web project named `shop`. By
 
 ## Where Parcela runs
 
-Everything needed to run a project lives on the computer that runs the CLI. You need no Parcela account. `parcela ui` gives your browser a private link to that computer’s dashboard. The link expires after five minutes and works once. On a [shared machine](/docs/shared-machines), each operating system user keeps a separate registry and proxy.
+The first HTTP environment starts a background server under your OS user. `parcela ui` can start it too and gives you a private dashboard link. `parcela server` reports its status without starting it. You need no Parcela account.
+
+A [shared machine](/docs/shared-machines) can have one installation of the CLI and a server per user. For team URLs, a separate [front proxy](/docs/shared-machines#route-a-shared-domain) can route HTTPS requests to the right user’s server.
 
 ## The pieces
 
-Each running environment has one supervisor, called its **owner**. It holds `owner.lock`, runs your hooks and services, and checks readiness. HTTP environments in the same state directory share a proxy process. It supervises Caddy, renews routes and serves the dashboard.
+Each running environment has one supervisor, called its **owner**. It holds `owner.lock`, runs your hooks and services, and checks readiness. The account’s server supervises Caddy, renews HTTP routes and serves the dashboard. Stopping one environment leaves the others running.
 
 ![The CLI starts an owner for this checkout. The owner runs services and publishes routes to the shared Caddy process.](../diagrams/ownership.mmd)
 
@@ -61,7 +63,7 @@ Sharing is off by default. Choose a flag for the run or set a default with `parc
 ## Lifecycle
 
 1. **Register.** `parcela up` finds `parcela.yaml` and reserves names for the checkout. A ready environment is reused.
-2. **Prepare.** For HTTP services, Parcela starts the shared proxy if needed. The owner leases ports and starts the services required by hooks. It runs `setup` when due, then `prestart`.
+2. **Prepare.** For HTTP services, Parcela starts your account’s server if needed. The owner leases ports and starts the services required by hooks. It runs `setup` when due, then `prestart`.
 3. **Serve.** The owner starts the remaining services in dependency order and waits for readiness checks. It verifies the app owns its listener before publishing routes. A detached start prints the URLs once ready.
 4. **Stop.** `parcela down` withdraws routes and stops dependents first. The owner runs each configured stop command, sends SIGTERM to the process group, then sends SIGKILL after 10 seconds if needed. It marks the session stopped when shutdown succeeds. Source and runtime data stay in place.
 

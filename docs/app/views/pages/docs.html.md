@@ -7,7 +7,9 @@ Run each checkout at its own HTTPS URL. Start with the task you need.
 | [Get started](/docs/getting-started) | Install Parcela and run your existing app. |
 | [Configure your app](/docs/frameworks) | Declare services, separate data, and connect your framework. |
 | [Worktrees and agents](/docs/worktrees) | Run parallel checkouts and share one with another device. |
-| [Shared machines](/docs/shared-machines) | Give two accounts separate ports and check who can use the dashboard. |
+| [Dashboard](/docs/cli#ui) | Find a route, inspect logs or create a worktree in your browser. |
+| [GitHub reviews](/docs/worktrees#reviewing-an-agents-pull-request) | Connect a repository and inspect an approved revision in a disposable VM. |
+| [Shared machines](/docs/shared-machines) | Share one installation, assign ports and route wildcard domains. |
 | [Troubleshooting](/docs/troubleshooting) | Diagnose startup, routing, and certificate problems. |
 
 ## Reference
@@ -16,7 +18,7 @@ Run each checkout at its own HTTPS URL. Start with the task you need.
 
 ## Example and internals
 
-The [tutorial](/docs/tutorial) builds a page, API, worker, and second environment. [How it works](/docs/how-it-works) draws the pieces and how a request reaches your app; [architecture](/docs/architecture) explains process ownership and recovery. [Contributing](/docs/contributing) covers development and verification.
+The [tutorial](/docs/tutorial) builds a page, API, worker, and second environment. [How it works](/docs/how-it-works) follows a request to your app. [Architecture](/docs/architecture) explains process ownership and recovery. [Contributing](/docs/contributing) covers development and verification.
 
 ## Read the docs from a tool
 

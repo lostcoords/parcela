@@ -8,7 +8,7 @@ See [who owns a preview](team-previews.md) for personal sharing, browser approva
 
 ## What the offline checks cover
 
-The checks use trusted synthetic inputs. The dashboard can read PR metadata with a separately configured reviewer token. There is no path from that inbox to these test runners.
+The checks use trusted synthetic inputs. The dashboard can list PRs with a GitHub App or a reviewer token. Only the reviewer flow can request a preview. There is no path from that inbox to these test runners.
 
 | Question | Evidence | Remaining limit |
 | --- | --- | --- |
@@ -16,6 +16,25 @@ The checks use trusted synthetic inputs. The dashboard can read PR metadata with
 | Can two reviewers reach the right VM on identical ports? | [Guest route](route.md) checks separate channels, scoped grants and active stream revocation. | Synthetic identities and fixed text. The [connected Chromium check](route.md#connect-chromium-to-real-guests) exercises both guests and revokes one channel. |
 | Can an agent continue after the VM is gone? | [Cold handoff](handoff.md) restores the working tree, untracked files, test output and data in a fresh guest. | A cooperative controller owns the temporary disks. No hosted agent or durable reaper. |
 
+
+## List pull requests on Linux
+
+The [App inbox](../../docs/app/views/pages/worktrees.html.md#list-pull-requests-with-a-github-app)
+needs only **Pull requests** read and automatic Metadata read. Use the same JSON
+format as the checks example below. An installation with both permissions can
+use one file for both settings. Each operation requests a separate token for
+one repository and just the permission it uses.
+
+```sh
+parcela config set github.repository 'owner/repo#123'
+parcela config set github.inbox_file "$HOME/.config/parcela/checks/checks.json"
+parcela server inbox
+```
+
+The command reads up to 20 open PRs once. It never starts a guest or writes
+a check. Dashboard refresh uses the App when no reviewer token is configured.
+Keep the private key outside projects. A private key can issue new tokens for
+any installation of that App.
 
 ## Report preview status on GitHub
 

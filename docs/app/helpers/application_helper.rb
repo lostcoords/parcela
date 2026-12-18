@@ -46,7 +46,10 @@ module ApplicationHelper
     render_diagrams(fragment)
     # Use Kiln's IDs so permalinks, the page outline and search stay in sync.
     fragment.css("h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]").each do |heading|
-      next if heading.at_css("a") || heading["id"].blank?
+      next if heading["id"].blank?
+
+      heading["data-lc-anchor-target"] = ""
+      next if heading.at_css("a")
 
       link = fragment.document.create_element("a", href: "##{heading['id']}", class: "heading-link")
       link.add_child(heading.children)

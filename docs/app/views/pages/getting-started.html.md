@@ -5,7 +5,7 @@ Set up Parcela so `parcela up` starts your app. Open it at a local HTTPS URL suc
 
 Start with a project you can already run locally on macOS or Linux. Use the agent prompt below, or [follow the manual steps](#install-it-by-hand).
 
-On a [shared computer](/docs/shared-machines), choose a separate proxy port per account. Run `parcela sharing` before starting the app to see which networks will have access.
+You need no Parcela account or server installation. On a [shared computer](/docs/shared-machines), check for an existing CLI with `parcela --version` and choose a separate HTTPS port for your user.
 
 No project handy? [Try the example app in five minutes](/docs/tutorial). Run two checkouts on local HTTPS, read a different SQLite greeting in each, then remove both.
 
@@ -58,7 +58,7 @@ For example, a web process and its worker often need the **same database within 
 
 ## Install it by hand
 
-1. Install Parcela. The installer also installs Caddy when needed and writes to `~/.local/bin` without `sudo`.
+1. If Parcela is already installed, skip to step 2. The installer writes to `~/.local/bin` without `sudo` and installs Caddy when needed.
 
    ```sh
    curl -fsSL https://parcela.run/install.sh | sh
@@ -91,19 +91,22 @@ For example, a web process and its worker often need the **same database within 
 
    Open the HTTPS URL in the output. The first `up` in a terminal offers to trust the local certificate authority behind your system's password prompt. Scripts and agents never change trust. If your browser warns, run `parcela trust` in a terminal, then restart the browser. For a command-line check without system trust, use `curl --cacert "$(parcela trust --print)" "$(parcela url)"`.
 
-5. Read the output and stop the environment when finished.
+5. Run `parcela ui` to get a private [dashboard link](/docs/cli#ui). Open it within five minutes. Expand your worktree under **Environments** to see its services and logs.
+
+6. To inspect logs and stop the environment from the terminal, run these commands.
 
    ```sh
    parcela logs
    parcela down
    ```
 
-   `down` stops the processes and keeps your source and data.
+   `down` stops this checkout’s processes and keeps your source and data. The local server stays available for the dashboard and other worktrees.
 
 ## Everyday commands
 
 | Goal | Command |
 | --- | --- |
+| Check the local HTTPS server | `parcela server` |
 | Check this environment | `parcela status --current` |
 | Read one service's output | `parcela logs web --tail 50` |
 | Apply configuration changes locally | `parcela restart --detach --no-share` |

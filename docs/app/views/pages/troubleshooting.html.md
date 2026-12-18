@@ -1,12 +1,21 @@
 
 # Troubleshooting
 
-Check tools and configuration, then inspect the selected environment:
+Check your account’s server, tools and current environment. A stopped server is normal before your first HTTP project.
 
 ```sh
+parcela server
 parcela doctor
 parcela status --current
 ```
+
+## The dashboard will not open
+
+Run `parcela ui` as the user who owns the projects. Open the new link on that machine within five minutes. Each link works once and a server restart ends existing sessions. If the wrong projects appear, compare the UID, state directory and port from `parcela server` with the [account setup](/docs/shared-machines#share-one-cli).
+
+## The GitHub inbox is empty
+
+Check the numeric repository ID and [configured credentials](/docs/worktrees#reviewing-an-agents-pull-request). `parcela server inbox` uses the GitHub App. The dashboard uses the reviewer token if configured, even if that token has expired. Refresh the dashboard after changing credentials. A successful inbox fetch alone gives no permission to start a VM.
 
 ## The browser warns about the certificate
 
@@ -115,7 +124,7 @@ After replacing the CLI, inspect the running version with `parcela server`. Run 
 
 If automatic refresh fails, Parcela prints the reason. Check that Caddy 2 is available on PATH. Missing prerequisites leave the working proxy alone; unknown or unverifiable ownership is never taken over. `parcela server restart` remains available for an explicit restart.
 
-If the message says the proxy is newer, another Parcela on this machine is newer than the one you ran. Run `parcela upgrade`.
+If the proxy is newer than your CLI, check `type -a parcela`. A personal copy can shadow a newer shared installation. [Upgrade through the same installation method](/docs/faq#upgrade-parcela).
 
 ## The state is `interrupted` or `unknown`
 

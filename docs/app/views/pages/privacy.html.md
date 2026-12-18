@@ -8,9 +8,15 @@ Run `parcela sharing` to check your defaults. Start with `parcela up --no-share`
 
 Visitors who can open a domain can use the app with whatever access the app grants. Enable [browser approval](/docs/shared-machines#choose-who-can-open-the-app) to limit domain access. The local dashboard has its own sign-in.
 
-The optional [pull request inbox](/docs/worktrees#reviewing-an-agents-pull-request) uses an explicit fine-grained token from a private file. Parcela passes it to the GitHub CLI for explicit inbox requests and the associated verification steps. A dashboard refresh sends the configured repository name to GitHub and displays PR titles, authors, branch and commit details. Results clear after five minutes.
+## Optional GitHub access
 
-If you enable [offline capture](/docs/worktrees#capture-an-offline-pr-preview), inspection requests review history and source objects from GitHub. The proxy keeps the verified bundle in memory for confirmation. Only project files enter the guest. The private dashboard receives a screenshot or a sequence of frames. The guest app sees the clicks and keys you send to an interactive preview. Never enter passwords or real customer data. Parcela sends GitHub review checks during interaction. The app can display anything in its frame. Treat it as sensitive. Dismissing it cannot erase copies you or a browser extension saved. Host swap and crash reporting follow your OS settings.
+The [pull request inbox](/docs/worktrees#reviewing-an-agents-pull-request) sends the configured repository name to GitHub. A manual refresh lists PR titles, authors, branches and commits. The dashboard clears the list after five minutes. On Linux, `parcela server inbox` uses the configured GitHub App. For a dashboard refresh, a reviewer token takes precedence when configured. Parcela passes that token to a separate GitHub CLI invocation.
+
+[VM preview](/docs/worktrees#capture-an-offline-pr-preview) inspection requests review history and source objects from GitHub. The server keeps the verified bundle in memory for confirmation. Only project files enter the guest. The private dashboard receives a screenshot or a sequence of frames. The host rechecks GitHub approval during interaction.
+
+The guest app sees the clicks and keys you send. Never enter passwords or real customer data. Treat the frames as sensitive. Dismissing a preview cannot erase copies you or a browser extension saved. Host swap and crash reporting follow your OS settings.
+
+If you enable [check reporting](/docs/worktrees#report-preview-status-on-github), a GitHub App publishes preview status on the reviewed commit. The check excludes private dashboard links and screenshots.
 
 ## CLI telemetry
 

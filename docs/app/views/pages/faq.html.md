@@ -6,7 +6,7 @@ Parcela stores its registry, logs, certificates, and environment data in a priva
 
 `parcela init` writes `parcela.yaml` in your checkout. Your configured commands and hooks can write other files or change external services.
 
-The shared proxy listens on `127.0.0.1:1443` by default. Backends use loopback ports leased from 20000 through 29999, or the host's `ports.backend`. LAN and tailnet access require a sharing flag or a host setting from `parcela config`, and a LAN device must also be [approved](/docs/cli#devices). System services require `parcela relay install`.
+Your account’s server starts on demand and runs Caddy on `127.0.0.1:1443` by default. Backends use loopback ports leased from 20000 through 29999, or the host's `ports.backend`. LAN and tailnet access require a sharing flag or a host setting from `parcela config`, and a LAN device must also be [approved](/docs/cli#devices). [Login startup](/docs/cli#autostart) is optional. Only [relay installation](/docs/cli#relay) adds a system service.
 
 Other users on the same computer can reach your app and backend ports. Dashboard access requires a private link from `parcela ui`. See [Shared machines](/docs/shared-machines) for the limits of this protection.
 

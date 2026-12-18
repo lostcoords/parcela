@@ -25,7 +25,7 @@ Parcela collects anonymous usage data: commands, exit codes and versions, never 
 Turn it off with `parcela telemetry disable` or DO_NOT_TRACK=1. https://parcela.run/docs/telemetry
 ```
 
-After that, each command sends one event when it finishes. A background `curl` posts it to `https://parcela.run/api/telemetry` and gives up after 3 seconds; Parcela never waits for it, and a failed or blocked request changes nothing. Builds from source in debug mode, including `cargo test`, never send. `parcela context`, `parcela wait`, `parcela status --idle`, `parcela sharing`, `parcela rm --dry-run`, `parcela init --prompt`, `parcela telemetry`, `--help`, `--version` and Parcela's own internal re-runs are not reported.
+After that, eligible commands send one event when they finish. A background `curl` posts it to `https://parcela.run/api/telemetry` and gives up after 3 seconds; Parcela never waits for it, and a failed or blocked request changes nothing. Builds from source in debug mode, including `cargo test`, never send. `parcela server`, `parcela server status`, `parcela server inbox`, `parcela server run`, `parcela context`, `parcela wait`, `parcela status --idle`, `parcela sharing`, `parcela bookmark`, `parcela rm --dry-run`, `parcela init --prompt`, `parcela telemetry`, `--help`, `--version` and Parcela's own internal re-runs are not reported.
 
 ## What an event contains
 
