@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 - 2026-12-18
 
 - Use `parcela server` to check this account’s local HTTPS server, state directory and dashboard. It starts automatically for HTTP environments and `parcela ui`. Existing `parcela proxy` commands still work.
+- List open pull requests on Linux with `parcela server inbox` or refresh the dashboard using a repository-scoped GitHub App. Set `github.inbox_file` only after updating the CLI and server. Older versions reject the new key.
+- Documentation now covers wildcard DNS, account routing and the optional Linux account setup. Heading links stay visible below the header.
 
 ## 0.12.0 - 2026-12-18
 
