@@ -60,6 +60,7 @@ jobs:
           cache: npm
           cache-dependency-path: docs/package-lock.json
       - run: npm ci
+      - run: bin/rails tailwindcss:build
       - run: bin/rails test
       - run: npm test
       # Kiln writes target/docs and checks every link, anchor and importmap module; cards.mjs

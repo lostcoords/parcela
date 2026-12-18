@@ -52,6 +52,7 @@ The root route `/` is the landing page. `/docs` is the documentation index. Othe
 After upgrading lostcoords-ui, run `bin/rails g lostcoords_ui:agents` and include the updated `AGENTS.md` with the lockfile. The Rails suite checks its version. The browser test opens built files in Chromium with the clipboard mocked. Set `PARCELA_CHROMIUM_EXECUTABLE` to use an installed Chromium instead of downloading one.
 
 ```sh
+bin/rails tailwindcss:build
 bin/rails test
 npm test
 RAILS_ENV=production bin/rails kiln:build
