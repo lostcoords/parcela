@@ -1,7 +1,9 @@
 """A compose service: two copies of one project run the same Compose file side by side."""
+import errno
 import json
 import os
 import shutil
+import socket
 import subprocess
 import urllib.request
 import uuid
@@ -121,11 +123,26 @@ def run(caddy, **_):
             assert docker('compose', '-p', f'{project}-beta', 'ps', '--format', '{{.State}}').split() == ['running']
             cases.append('down-stops-only-its-own-containers-and-keeps-their-volumes')
 
+            # The Docker proxy may leave the old port in TIME_WAIT. Parcela
+            # cannot promise that port to a program using a plain socket.
+            with socket.socket() as probe:
+                try:
+                    probe.bind(('0.0.0.0', ports['primary']))
+                    reusable = True
+                except OSError as error:
+                    if error.errno != errno.EADDRINUSE:
+                        raise
+                    reusable = False
             live.cli(alpha, 'up', '--detach', timeout=180)
             port = live.json(alpha, 'status', '--current')['recorded_session']['ports']['files']
-            assert port == ports['primary'], (port, ports)
+            if reusable:
+                assert port == ports['primary'], (port, ports)
+            assert port != ports['beta']
+            published = docker('compose', '-p', f'{project}-primary', 'port', 'files', '8080').strip()
+            assert published == f'127.0.0.1:{port}', published
+            assert live.request(f'site-{project}.localhost', path='/').decode().strip() == 'primary'
             wait_for(lambda: urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=5).read().decode().strip() == 'primary')
-            cases.append('up-again-reuses-the-port-and-the-containers')
+            cases.append('up-again-reuses-an-available-port-and-publishes-the-current-lease')
 
             live.cli(beta, 'down', timeout=60)
             removed = json.loads(live.cli(beta, 'rm', timeout=60).stdout)
