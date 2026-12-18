@@ -12,37 +12,59 @@
 <div class="console">
   <aside class="rail">
     <div class="brand-row"><a class="brand" href="#/environments"><img src="/_parcela/badge.png" alt="" width="28" height="25">Parcela</a>
+      <button class="lc-button lc-button--ghost lc-button--sm" data-slot="button" type="button" aria-controls="navigation" aria-expanded="false" id="menu"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" data-icon="inline-start" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/></svg>Menu</button>
       <button type="button" id="find" title="Search environments" aria-label="Search environments"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"/></svg><kbd>/</kbd></button>
     </div>
-    <nav class="lc-nav-list lc-nav-list--fill lc-nav-list--sm w-full" aria-label="Dashboard" data-slot="nav-list" data-controller="lc-nav"><span aria-hidden="true" data-slot="nav-list-indicator"></span><ul role="list">
-        <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="environments" href="#/environments"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 0 1-3-3m3 3a3 3 0 1 0 0 6h13.5a3 3 0 1 0 0-6m-16.5-3a3 3 0 0 1 3-3h13.5a3 3 0 0 1 3 3m-19.5 0a4.5 4.5 0 0 1 .9-2.7L5.737 5.1a3.375 3.375 0 0 1 2.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 0 1 .9 2.7m0 0a3 3 0 0 1-3 3m0 3h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Zm-3 6h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Z"/></svg><span data-slot="nav-list-label">Environments</span></a></li>
-        <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="projects" href="#/projects"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"/></svg><span data-slot="nav-list-label">Projects</span></a></li>
-        <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="reviews" href="#/reviews"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5"/></svg><span data-slot="nav-list-label">Pull requests</span></a></li>
-        <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="devices" href="#/devices"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 0 1-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0 1 15 18.257V17.25m6-12V15a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 15V5.25m18 0A2.25 2.25 0 0 0 18.75 3H5.25A2.25 2.25 0 0 0 3 5.25m18 0V12a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 12V5.25"/></svg><span data-slot="nav-list-label">Devices</span></a></li>
-        <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="settings" href="#/settings"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg><span data-slot="nav-list-label">Settings</span></a></li>
-</ul></nav>    <section id="project-index" hidden>
-      <div class="index-heading"><a href="#/projects">Projects</a><span id="project-count"></span></div>
-      <ul id="shortcuts" aria-label="Filter environments by project"></ul>
-    </section>
-    <a class="manual" href="https://parcela.run/docs" target="_blank" rel="noreferrer"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25"/></svg>Documentation<svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-3" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/></svg></a>
+    <div id="navigation">
+      <nav class="lc-nav-list lc-nav-list--fill lc-nav-list--sm w-full" aria-label="Dashboard" data-slot="nav-list" data-controller="lc-nav"><span aria-hidden="true" data-slot="nav-list-indicator"></span><ul role="list">
+          <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="environments" href="#/environments"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 0 1-3-3m3 3a3 3 0 1 0 0 6h13.5a3 3 0 1 0 0-6m-16.5-3a3 3 0 0 1 3-3h13.5a3 3 0 0 1 3 3m-19.5 0a4.5 4.5 0 0 1 .9-2.7L5.737 5.1a3.375 3.375 0 0 1 2.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 0 1 .9 2.7m0 0a3 3 0 0 1-3 3m0 3h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Zm-3 6h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Z"/></svg><span data-slot="nav-list-label">Environments</span></a></li>
+          <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="routes" href="#/routes"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/></svg><span data-slot="nav-list-label">Routes</span></a></li>
+          <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="projects" href="#/projects"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"/></svg><span data-slot="nav-list-label">Projects</span></a></li>
+          <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="reviews" href="#/reviews"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5"/></svg><span data-slot="nav-list-label">Pull requests</span></a></li>
+          <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="devices" href="#/devices"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 0 1-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0 1 15 18.257V17.25m6-12V15a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 15V5.25m18 0A2.25 2.25 0 0 0 18.75 3H5.25A2.25 2.25 0 0 0 3 5.25m18 0V12a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 12V5.25"/></svg><span data-slot="nav-list-label">Devices</span></a></li>
+          <li data-slot="nav-list-item"><a data-slot="nav-list-link" data-page="settings" href="#/settings"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg><span data-slot="nav-list-label">Settings</span></a></li>
+</ul></nav>      <section id="project-index" hidden>
+        <div class="index-heading"><a href="#/projects">Projects</a><span id="project-count"></span></div>
+        <ul id="shortcuts" aria-label="Filter environments by project"></ul>
+      </section>
+      <a class="manual" href="https://parcela.run/docs" target="_blank" rel="noreferrer"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25"/></svg>Documentation<svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-3" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/></svg></a>
+    </div>
   </aside>
   <main>
     <header class="flex flex-wrap items-center gap-3">
       <div>
-        <h1 class="lc-heading" id="title">Environments</h1>
+        <h1 class="lc-heading lc-heading--compact lc-heading--sm-heading" id="title">Environments</h1>
         <p class="text-small text-muted-foreground" id="summary"></p>
       </div>
       <div class="ml-auto flex items-center gap-2">
         <button class="lc-icon-button lc-icon-button--ghost lc-icon-button--sm lc-icon-button--square" data-slot="icon-button" type="button" aria-label="Refresh dashboard" id="refresh"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"/></svg></button>
-        <button class="lc-button lc-button--outline lc-button--sm" data-slot="button" type="button" id="create" hidden="hidden"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" data-icon="inline-start" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>New worktree</button>
+        <button class="lc-button lc-button--primary lc-button--sm" data-slot="button" type="button" id="create" hidden="hidden"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" data-icon="inline-start" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>New worktree</button>
       </div>
     </header>
     <p class="lc-text lc-text--small lc-text--muted" id="health" role="status" aria-live="polite">Connecting to Parcela…</p>
     <section data-view="environments">
-      <div class="toolbar">
-        <input class="lc-input lc-input--outline lc-input--sm" type="search" data-slot="input" id="filter" placeholder="Search…" autocomplete="off" aria-label="Filter environments">
-        <span class="lc-select lc-select--sm" data-slot="select-wrapper"><select data-slot="select" id="scope" aria-label="Filter by project"><option value="">All projects</option></select></span>
-        <span class="lc-select lc-select--sm" data-slot="select-wrapper"><select data-slot="select" id="state" aria-label="Filter by state"><option value="">All states</option>
+      <div class="workspace">
+        <div class="inventory">
+          <div id="overview" hidden>
+              <button type="button" data-filter="" aria-controls="environments stopped-list" aria-pressed="false">
+                <span><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z"/></svg>All</span><strong></strong>
+              </button>
+              <button type="button" data-filter="ready" aria-controls="environments stopped-list" aria-pressed="false">
+                <span><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>Ready</span><strong></strong>
+              </button>
+              <button type="button" data-filter="attention" aria-controls="environments stopped-list" aria-pressed="false">
+                <span><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z"/></svg>Attention</span><strong></strong>
+              </button>
+              <button type="button" data-filter="stopped" aria-controls="environments stopped-list" aria-pressed="false">
+                <span><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M9 9.563C9 9.252 9.252 9 9.563 9h4.874c.311 0 .563.252.563.563v4.874c0 .311-.252.563-.563.563H9.564A.562.562 0 0 1 9 14.437V9.564Z"/></svg>Stopped</span><strong></strong>
+              </button>
+          </div>
+          <div class="toolbar">
+            <input class="lc-input lc-input--outline lc-input--sm" type="search" data-slot="input" id="filter" placeholder="Search worktrees…" autocomplete="off" aria-label="Filter environments">
+            <button class="lc-icon-button lc-icon-button--outline lc-icon-button--sm lc-icon-button--square" data-slot="icon-button" type="button" aria-label="Filters" aria-expanded="false" aria-controls="options" id="filters"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75"/></svg></button>
+            <div id="options">
+              <span class="lc-select lc-select--sm" data-slot="select-wrapper"><select data-slot="select" id="scope" aria-label="Filter by project"><option value="">All projects</option></select></span>
+              <span class="lc-select lc-select--sm" data-slot="select-wrapper"><select data-slot="select" id="state" aria-label="Filter by state"><option value="">All states</option>
 <option value="ready">Ready</option>
 <option value="attention">Needs attention</option>
 <option value="starting">Starting</option>
@@ -50,29 +72,50 @@
 <option value="missing">Missing checkout</option>
 <option value="shared">Shared</option>
 <option value="pinned">Pinned</option></select></span>
-        <span class="lc-select lc-select--sm" data-slot="select-wrapper"><select data-slot="select" id="sort" aria-label="Sort environments"><option value="priority">Priority</option>
+              <span class="lc-select lc-select--sm" data-slot="select-wrapper"><select data-slot="select" id="sort" aria-label="Sort environments"><option value="priority">Priority</option>
 <option value="name">Worktree A–Z</option>
 <option value="project">Project A–Z</option>
 <option value="started">Newest first</option></select></span>
+            </div>
+          </div>
+            <div class="records" id="environments" hidden>
+              <table class="lc-table lc-table--padding-sm" data-slot="table" aria-label="Active environments">
+                <thead><tr><th scope="col">Worktree</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Services</th><th scope="col">Actions</th></tr></thead>
+                <tbody></tbody>
+</table>            </div>
+            
+              <details id="stopped" class="group" hidden>
+                <summary class="flex cursor-pointer list-none items-center gap-2 rounded text-small font-semibold text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                  <span class="transition-transform group-open:rotate-90"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span>
+                  <span id="stopped-count"></span>
+                </summary>
+            <div class="records" id="stopped-list" hidden>
+              <table class="lc-table lc-table--padding-sm" data-slot="table" aria-label="Stopped environments">
+                <thead><tr><th scope="col">Worktree</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Services</th><th scope="col">Actions</th></tr></thead>
+                <tbody></tbody>
+</table>            </div>
+            </details>
+          <div id="no-matches" hidden><p></p><button class="lc-button lc-button--outline lc-button--sm" data-slot="button" type="button" id="clear">Clear filters</button></div>
+        </div>
+        <aside id="live" aria-label="Live routes" hidden>
+          <div class="live-heading">
+            <h2 class="lc-heading lc-heading--subheading">Live routes</h2>
+            <a href="#/routes">View all <svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3"/></svg></a>
+          </div>
+          <div id="live-list"></div>
+          <p id="live-empty" class="text-small text-muted-foreground" hidden>No ready services in this view.</p>
+        </aside>
       </div>
-        <div class="records" id="environments" hidden>
-          <table class="lc-table lc-table--padding-sm" data-slot="table" aria-label="Active environments">
-            <thead><tr><th scope="col">Worktree</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Services</th><th scope="col">Actions</th></tr></thead>
-            <tbody></tbody>
-</table>        </div>
-        
-          <details id="stopped" class="group" hidden>
-            <summary class="flex cursor-pointer list-none items-center gap-2 rounded text-small font-semibold text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-              <span class="transition-transform group-open:rotate-90"><svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-4" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span>
-              <span id="stopped-count"></span>
-            </summary>
-        <div class="records" id="stopped-list" hidden>
-          <table class="lc-table lc-table--padding-sm" data-slot="table" aria-label="Stopped environments">
-            <thead><tr><th scope="col">Worktree</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Services</th><th scope="col">Actions</th></tr></thead>
-            <tbody></tbody>
-</table>        </div>
-        </details>
-      <div id="no-matches" hidden><p></p><button class="lc-button lc-button--outline lc-button--sm" data-slot="button" type="button" id="clear">Clear filters</button></div>
+    </section>
+    <section data-view="routes" hidden>
+      <div class="route-filters">
+        <input class="lc-input lc-input--outline lc-input--sm" type="search" data-slot="input" id="route-query" placeholder="Search by host, port or worktree…" autocomplete="off" aria-label="Search routes">
+        <span class="lc-select lc-select--sm" data-slot="select-wrapper"><select data-slot="select" id="route-scope" aria-label="Filter routes"><option value="">All routes</option>
+<option value="shared">Shared</option>
+<option value="local">Local only</option></select></span>
+      </div>
+      <div id="route-list"></div>
+      <p id="routes-empty" class="blank" hidden></p>
     </section>
     <section data-view="projects" hidden>
       <div class="records">
@@ -85,7 +128,7 @@
     <section data-view="reviews" hidden>
       <p id="reporting" class="text-small text-muted-foreground mb-4" hidden>GitHub App reporting is configured. Launching a preview sends status updates to GitHub Checks. Reading PRs still requires a separate reviewer credential.</p>
       <div id="connect" class="blank">
-        <h2 class="lc-heading">Connect a GitHub repository</h2>
+        <h2 class="lc-heading lc-heading--compact">Connect a GitHub repository</h2>
         <p>Configure a repository and a read-only reviewer token on this machine. Refresh the inbox to inspect an approved commit before running it.</p>
         <a class="lc-button lc-button--outline lc-button--sm" data-slot="button" target="_blank" rel="noreferrer" href="https://parcela.run/docs/worktrees#reviewing-an-agents-pull-request">Review setup</a>
       </div>
@@ -106,7 +149,8 @@
     <section data-view="settings" hidden>
       <p id="settings-note" role="status" aria-live="polite"></p>
       <div id="preferences" hidden>
-        <h2 class="lc-heading">Account defaults</h2>
+        <section>
+        <h2 class="lc-heading lc-heading--compact">Account defaults</h2>
         <p>Settings apply to your OS account. Saving rewrites the YAML file and removes comments.</p>
         <fieldset id="fields" disabled>
           <label class="lc-choice" data-slot="switch"><span data-slot="choice-control"><input type="hidden" name="badge" value="0" /><input class="lc-switch" type="checkbox" role="switch" name="badge" value="1" data-slot="switch-input" id="badge" aria-labelledby="badge-label" aria-describedby="badge-hint"></span><span data-slot="choice-body"><span id="badge-label" data-slot="choice-label">Show the Parcela widget</span><span id="badge-hint" data-slot="field-description">Add controls to supported HTML pages.</span></span></label>
@@ -119,12 +163,15 @@
             <button class="lc-button lc-button--outline lc-button--sm" data-slot="button" type="button" id="reset">Reset</button>
           </div>
         </fieldset>
-        <h2 class="lc-heading">Proxy and sharing</h2>
+        </section>
+        <section>
+        <h2 class="lc-heading lc-heading--compact">Proxy and sharing</h2>
         <p>Change network access and trust from the terminal on this machine.</p>
         <dl id="network"></dl>
-        <h2 class="lc-heading">GitHub</h2>
+        <h2 class="lc-heading lc-heading--compact">GitHub</h2>
         <p>Manage credentials and trusted review images outside the browser.</p>
         <dl id="integration"></dl>
+        </section>
         <a class="reference" href="https://parcela.run/docs/cli#config" target="_blank" rel="noreferrer">Configuration reference ↗</a>
       </div>
     </section>
@@ -139,6 +186,14 @@
   <span class="lc-select lc-select--md" data-slot="select-wrapper"><select data-slot="select" id="source"></select></span>
   <button class="lc-button lc-button--primary lc-button--sm" data-slot="button" type="button" id="continue">Continue</button>
 </dialog>
+<template id="route"><article class="route">
+  <header>
+    <svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" xmlns="http://www.w3.org/2000/svg" class="lc-icon size-5" data-slot="icon" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21.75 17.25v-.228a4.5 4.5 0 0 0-.12-1.03l-2.268-9.64a3.375 3.375 0 0 0-3.285-2.602H7.923a3.375 3.375 0 0 0-3.285 2.602l-2.268 9.64a4.5 4.5 0 0 0-.12 1.03v.228m19.5 0a3 3 0 0 1-3 3H5.25a3 3 0 0 1-3-3m19.5 0a3 3 0 0 0-3-3H5.25a3 3 0 0 0-3 3m16.5 0h.008v.008h-.008v-.008Zm-3 0h.008v.008h-.008v-.008Z"/></svg>
+    <div><h3></h3><p></p></div>
+    <code></code>
+  </header>
+  <div class="branches"></div>
+</article></template>
 <template id="entry"><table><tbody><tr data-slot="list-row">
   <th scope="row">
     <div data-slot="list-item-text">

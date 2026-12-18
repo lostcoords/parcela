@@ -1,56 +1,89 @@
-<% sections = { "environments" => ["Environments", "server-stack"], "projects" => ["Projects", "folder"], "reviews" => ["Pull requests", "arrows-right-left"], "devices" => ["Devices", "computer-desktop"], "settings" => ["Settings", "cog-6-tooth"] } %>
+<% sections = { "environments" => ["Environments", "server-stack"], "routes" => ["Routes", "arrows-pointing-out"], "projects" => ["Projects", "folder"], "reviews" => ["Pull requests", "arrows-right-left"], "devices" => ["Devices", "computer-desktop"], "settings" => ["Settings", "cog-6-tooth"] } %>
 <div class="console">
   <aside class="rail">
     <div class="brand-row"><a class="brand" href="#/environments"><img src="/_parcela/badge.png" alt="" width="28" height="25">Parcela</a>
+      <%= lc_button "Menu", icon: "bars-3", id: "menu", variant: :ghost, size: :sm, "aria-controls": "navigation", "aria-expanded": "false" %>
       <button type="button" id="find" title="Search environments" aria-label="Search environments"><%= lc_icon "magnifying-glass", class: "size-4" %><kbd>/</kbd></button>
     </div>
-    <%= lc_nav_list label: "Dashboard", size: :sm, class: "w-full" do |nav| %>
-      <% sections.each do |id,(label,icon)| %>
-        <%= nav.link label, "#/#{id}", icon: icon, current: false, data: { page: id } %>
+    <div id="navigation">
+      <%= lc_nav_list label: "Dashboard", size: :sm, class: "w-full" do |nav| %>
+        <% sections.each do |id,(label,icon)| %>
+          <%= nav.link label, "#/#{id}", icon: icon, current: false, data: { page: id } %>
+        <% end %>
       <% end %>
-    <% end %>
-    <section id="project-index" hidden>
-      <div class="index-heading"><a href="#/projects">Projects</a><span id="project-count"></span></div>
-      <ul id="shortcuts" aria-label="Filter environments by project"></ul>
-    </section>
-    <a class="manual" href="https://parcela.run/docs" target="_blank" rel="noreferrer"><%= lc_icon "book-open", class: "size-4" %>Documentation<%= lc_icon "arrow-top-right-on-square", class: "size-3" %></a>
+      <section id="project-index" hidden>
+        <div class="index-heading"><a href="#/projects">Projects</a><span id="project-count"></span></div>
+        <ul id="shortcuts" aria-label="Filter environments by project"></ul>
+      </section>
+      <a class="manual" href="https://parcela.run/docs" target="_blank" rel="noreferrer"><%= lc_icon "book-open", class: "size-4" %>Documentation<%= lc_icon "arrow-top-right-on-square", class: "size-3" %></a>
+    </div>
   </aside>
   <main>
     <header class="flex flex-wrap items-center gap-3">
       <div>
-        <%= lc_heading "Environments", level: 1, id: "title" %>
+        <%= lc_heading "Environments", level: 1, id: "title", size: :compact, size_from: { sm: :heading } %>
         <p class="text-small text-muted-foreground" id="summary"></p>
       </div>
       <div class="ml-auto flex items-center gap-2">
         <%= lc_icon_button "Refresh dashboard", icon: "arrow-path", id: "refresh", size: :sm, shape: :square %>
-        <%= lc_button "New worktree", id: "create", icon: "plus", variant: :outline, size: :sm, hidden: true %>
+        <%= lc_button "New worktree", id: "create", icon: "plus", variant: :primary, size: :sm, hidden: true %>
       </div>
     </header>
     <%= lc_text "Connecting to Parcela…", size: :small, tone: :muted, id: "health", role: "status", "aria-live": "polite" %>
     <section data-view="environments">
-      <div class="toolbar">
-        <%= lc_input type: :search, size: :sm, id: "filter", placeholder: "Search…", autocomplete: "off", "aria-label": "Filter environments" %>
-        <%= lc_select [["All projects", ""]], size: :sm, id: "scope", "aria-label": "Filter by project" %>
-        <%= lc_select [["All states", ""], ["Ready", "ready"], ["Needs attention", "attention"], ["Starting", "starting"], ["Stopped", "stopped"], ["Missing checkout", "missing"], ["Shared", "shared"], ["Pinned", "pinned"]], size: :sm, id: "state", "aria-label": "Filter by state" %>
-        <%= lc_select [["Priority", "priority"], ["Worktree A–Z", "name"], ["Project A–Z", "project"], ["Newest first", "started"]], size: :sm, id: "sort", "aria-label": "Sort environments" %>
-      </div>
-      <% ["environments","stopped-list"].each_with_index do |id, i| %>
-        <% if i == 1 %>
-          <details id="stopped" class="group" hidden>
-            <summary class="flex cursor-pointer list-none items-center gap-2 rounded text-small font-semibold text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-              <span class="transition-transform group-open:rotate-90"><%= lc_icon "chevron-right", class: "size-4" %></span>
-              <span id="stopped-count"></span>
-            </summary>
-        <% end %>
-        <div class="records" id="<%= id %>" hidden>
-          <%= lc_table label: i.zero? ? "Active environments" : "Stopped environments", scroll: false, padding: :sm do %>
-            <thead><tr><% ["Worktree","Project","Status","Services","Actions"].each do |name| %><th scope="col"><%= name %></th><% end %></tr></thead>
-            <tbody></tbody>
+      <div class="workspace">
+        <div class="inventory">
+          <div id="overview" hidden>
+            <% { "" => ["All", "squares-2x2"], "ready" => ["Ready", "check-circle"], "attention" => ["Attention", "exclamation-circle"], "stopped" => ["Stopped", "stop-circle"] }.each do |state,(label,icon)| %>
+              <button type="button" data-filter="<%= state %>" aria-controls="environments stopped-list" aria-pressed="false">
+                <span><%= lc_icon icon, class: "size-4" %><%= label %></span><strong></strong>
+              </button>
+            <% end %>
+          </div>
+          <div class="toolbar">
+            <%= lc_input type: :search, size: :sm, id: "filter", placeholder: "Search worktrees…", autocomplete: "off", "aria-label": "Filter environments" %>
+            <%= lc_icon_button "Filters", icon: "adjustments-horizontal", id: "filters", size: :sm, shape: :square, variant: :outline, "aria-expanded": "false", "aria-controls": "options" %>
+            <div id="options">
+              <%= lc_select [["All projects", ""]], size: :sm, id: "scope", "aria-label": "Filter by project" %>
+              <%= lc_select [["All states", ""], ["Ready", "ready"], ["Needs attention", "attention"], ["Starting", "starting"], ["Stopped", "stopped"], ["Missing checkout", "missing"], ["Shared", "shared"], ["Pinned", "pinned"]], size: :sm, id: "state", "aria-label": "Filter by state" %>
+              <%= lc_select [["Priority", "priority"], ["Worktree A–Z", "name"], ["Project A–Z", "project"], ["Newest first", "started"]], size: :sm, id: "sort", "aria-label": "Sort environments" %>
+            </div>
+          </div>
+          <% ["environments","stopped-list"].each_with_index do |id, i| %>
+            <% if i == 1 %>
+              <details id="stopped" class="group" hidden>
+                <summary class="flex cursor-pointer list-none items-center gap-2 rounded text-small font-semibold text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                  <span class="transition-transform group-open:rotate-90"><%= lc_icon "chevron-right", class: "size-4" %></span>
+                  <span id="stopped-count"></span>
+                </summary>
+            <% end %>
+            <div class="records" id="<%= id %>" hidden>
+              <%= lc_table label: i.zero? ? "Active environments" : "Stopped environments", scroll: false, padding: :sm do %>
+                <thead><tr><% ["Worktree","Project","Status","Services","Actions"].each do |name| %><th scope="col"><%= name %></th><% end %></tr></thead>
+                <tbody></tbody>
+              <% end %>
+            </div>
+            <% if i == 1 %></details><% end %>
           <% end %>
+          <div id="no-matches" hidden><p></p><%= lc_button "Clear filters", id: "clear", variant: :outline, size: :sm %></div>
         </div>
-        <% if i == 1 %></details><% end %>
-      <% end %>
-      <div id="no-matches" hidden><p></p><%= lc_button "Clear filters", id: "clear", variant: :outline, size: :sm %></div>
+        <aside id="live" aria-label="Live routes" hidden>
+          <div class="live-heading">
+            <%= lc_heading "Live routes", level: 2, size: :subheading %>
+            <a href="#/routes">View all <%= lc_icon "arrow-right", class: "size-4" %></a>
+          </div>
+          <div id="live-list"></div>
+          <p id="live-empty" class="text-small text-muted-foreground" hidden>No ready services in this view.</p>
+        </aside>
+      </div>
+    </section>
+    <section data-view="routes" hidden>
+      <div class="route-filters">
+        <%= lc_input type: :search, size: :sm, id: "route-query", placeholder: "Search by host, port or worktree…", autocomplete: "off", "aria-label": "Search routes" %>
+        <%= lc_select [["All routes", ""], ["Shared", "shared"], ["Local only", "local"]], size: :sm, id: "route-scope", "aria-label": "Filter routes" %>
+      </div>
+      <div id="route-list"></div>
+      <p id="routes-empty" class="blank" hidden></p>
     </section>
     <section data-view="projects" hidden>
       <div class="records">
@@ -64,7 +97,7 @@
     <section data-view="reviews" hidden>
       <p id="reporting" class="text-small text-muted-foreground mb-4" hidden>GitHub App reporting is configured. Launching a preview sends status updates to GitHub Checks. Reading PRs still requires a separate reviewer credential.</p>
       <div id="connect" class="blank">
-        <%= lc_heading "Connect a GitHub repository", level: 2 %>
+        <%= lc_heading "Connect a GitHub repository", level: 2, size: :compact %>
         <p>Configure a repository and a read-only reviewer token on this machine. Refresh the inbox to inspect an approved commit before running it.</p>
         <%= lc_button_link_to "Review setup", "https://parcela.run/docs/worktrees#reviewing-an-agents-pull-request", variant: :outline, size: :sm, target: "_blank", rel: "noreferrer" %>
       </div>
@@ -87,7 +120,8 @@
     <section data-view="settings" hidden>
       <p id="settings-note" role="status" aria-live="polite"></p>
       <div id="preferences" hidden>
-        <%= lc_heading "Account defaults", level: 2 %>
+        <section>
+        <%= lc_heading "Account defaults", level: 2, size: :compact %>
         <p>Settings apply to your OS account. Saving rewrites the YAML file and removes comments.</p>
         <fieldset id="fields" disabled>
           <%= lc_switch "Show the Parcela widget", id: "badge", name: "badge", hint: "Add controls to supported HTML pages." %>
@@ -100,12 +134,15 @@
             <%= lc_button "Reset", id: "reset", variant: :outline, size: :sm %>
           </div>
         </fieldset>
-        <%= lc_heading "Proxy and sharing", level: 2 %>
+        </section>
+        <section>
+        <%= lc_heading "Proxy and sharing", level: 2, size: :compact %>
         <p>Change network access and trust from the terminal on this machine.</p>
         <dl id="network"></dl>
-        <%= lc_heading "GitHub", level: 2 %>
+        <%= lc_heading "GitHub", level: 2, size: :compact %>
         <p>Manage credentials and trusted review images outside the browser.</p>
         <dl id="integration"></dl>
+        </section>
         <a class="reference" href="https://parcela.run/docs/cli#config" target="_blank" rel="noreferrer">Configuration reference ↗</a>
       </div>
     </section>
@@ -120,6 +157,14 @@
   <%= lc_select [], id: "source" %>
   <%= lc_button "Continue", id: "continue", size: :sm %>
 </dialog>
+<template id="route"><article class="route">
+  <header>
+    <%= lc_icon "server", class: "size-5" %>
+    <div><h3></h3><p></p></div>
+    <code></code>
+  </header>
+  <div class="branches"></div>
+</article></template>
 <template id="entry"><table><tbody><tr data-slot="list-row">
   <th scope="row">
     <div data-slot="list-item-text">

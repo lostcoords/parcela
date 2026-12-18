@@ -239,25 +239,24 @@
     metadata.append(...facts([['Checkout', [env.vcs, env.role].filter(Boolean).join(' ') || 'Unregistered'], ['Revision', env.revision],
       ['Started', date(env.started_at_unix_ms)], ['Expires', date(env.expires_at_unix_ms)]]));
     cell.append(metadata);
-    for (const service of env.services) {
-      const item = element('div');
-      item.append(element('strong', service.name), badge(service.state || env.state, TONES[service.state] || 'default'));
-      if (service.backend_port) item.append(element('code', '127.0.0.1:' + service.backend_port));
-      item.append(address(service.url));
-      for (const url of service.shared || []) item.append(address(url));
-      cell.append(item);
-    }
+    const grid = element('section');
+    grid.className = 'inspection';
+    for (const service of env.services) grid.append(routeCard({ env, service }, true));
+    const processes = element('div');
+    processes.className = 'processes';
     for (const process of env.processes) {
       const item = element('div');
       item.append(element('strong', process.name), element('span', process.state));
-      if (process.pid) item.append(element('code', 'PID ' + process.pid));
+      item.append(process.pid ? element('code', 'PID ' + process.pid) : element('span'));
       if (logsAt(env)) {
         const link = element('a', 'View logs');
         link.href = '/logs?' + new URLSearchParams({environment:env.id, process:process.name});
         item.append(link);
       }
-      cell.append(item);
+      processes.append(item);
     }
+    if (env.processes.length) grid.append(processes);
+    if (grid.childElementCount) cell.append(grid);
     return tr;
   };
   const row = environment => {
@@ -362,6 +361,67 @@
   if (requestedHost) $('filter').value = requestedHost;
   let view = 'environments';
   let groupSignature;
+  // A service can be ready while a sibling is still starting. Use each probe,
+  // never infer a live route from a saved URL or the environment's state.
+  const endpoints = rows => rows.flatMap(env => env.services
+    .filter(service => service.state === 'ready')
+    .map(service => ({ env, service })));
+  const routeCard = ({ env, service }, inspecting = false) => {
+    const card = clone('route');
+    card.querySelector('h3').textContent = service.name;
+    if (inspecting) {
+      card.querySelector('p').replaceWith(badge(service.state || env.state, TONES[service.state] || 'default'));
+      card.querySelector('header div').className = 'service-state';
+    } else card.querySelector('p').textContent = env.project + ' / ' + env.name;
+    const port = card.querySelector('code');
+    if (service.backend_port) port.textContent = (inspecting ? '127.0.0.1:' : ':') + service.backend_port;
+    else port.remove();
+    const branches = card.querySelector('.branches');
+    for (const url of [service.url, ...(service.shared || [])]) {
+      const branch = address(url);
+      branch.prepend(element('small', url === service.url ? 'Local' : 'Shared'));
+      branches.append(branch);
+    }
+    return card;
+  };
+  const searchable = s => [s.name, s.url, s.backend_port, ...(s.shared || [])];
+  const drawRoutes = () => {
+    const all = endpoints(environments).sort((a,b) =>
+      a.env.project.localeCompare(b.env.project) || compare(a.env,b.env));
+    const scope = $('route-scope').value;
+    const term = $('route-query').value.toLowerCase().trim();
+    const routes = all.filter(({ env, service }) =>
+      (!scope || Boolean(service.shared?.length) === (scope === 'shared')) &&
+      [env.name, env.project, ...searchable(service)].join(' ').toLowerCase().includes(term));
+    $('route-list').replaceChildren(...routes.map(route => routeCard(route)));
+    $('routes-empty').hidden = routes.length > 0 || !checked;
+    $('routes-empty').textContent = all.length ? 'No live routes match these filters.' : 'Ready services will appear here.';
+    $('summary').textContent = checked ? routes.length + ' of ' + all.length + ' live services' : '';
+  };
+  $('route-query').oninput = $('route-scope').onchange = drawRoutes;
+  const wide = matchMedia('(min-width: 1480px)');
+  wide.onchange = () => { drawn = null; draw(); };
+  const overview = [...document.querySelectorAll('[data-filter]')];
+  for (const button of overview) button.onclick = () => {
+    $('state').value = button.dataset.filter === $('state').value ? '' : button.dataset.filter;
+    $('state').dispatchEvent(new Event('change'));
+  };
+  const toggle = (id, open) => $(id).setAttribute('aria-expanded', String(open));
+  for (const id of ['menu', 'filters']) {
+    const button = $(id);
+    button.onclick = () => toggle(id, button.getAttribute('aria-expanded') !== 'true');
+    const group = $(button.getAttribute('aria-controls'));
+    group.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && button.offsetWidth) {
+        toggle(id, false);
+        button.focus();
+      }
+    });
+  }
+  $('navigation').addEventListener('click', event => {
+    if (event.target.closest('a,button')) toggle('menu', false);
+  });
+
   const draw = () => {
     const groups = grouped();
     const names = groups.map(([name]) => name);
@@ -380,10 +440,9 @@
     if (signature === drawn) return;
     drawn = signature;
     $('create').hidden = !['projects','environments'].includes(view) || !sources(view === 'projects' ? '' : project).length;
-    const ready = environments.filter(environment => environment.state === 'ready').length;
     const summary = {
-      environments: [ready + ' ready', environments.filter(quiet).length + ' stopped',
-        groups.length + (groups.length === 1 ? ' project' : ' projects')].join(' · '),
+      environments: '',
+      routes: '',
       projects: groups.length + (groups.length === 1 ? ' project' : ' projects') + ' · ' + environments.length + ' environments',
       reviews: 'Inspect and review changes on this machine',
       devices: 'Access to paired previews',
@@ -406,16 +465,36 @@
       return item;
     }));
     if (selectedProject) [...$('shortcuts').querySelectorAll('button')].find(el => el.value === selectedProject)?.focus({preventScroll:true});
+    if (view !== 'projects') $('project-rows').replaceChildren();
     if (view === 'projects') {
       $('project-rows').replaceChildren(...groups.map(projectRow));
       $('projects-empty').hidden = groups.length > 0 || !checked;
     }
-    const rows = environments.filter(env => {
+    if (view === 'routes') drawRoutes();
+    else $('route-list').replaceChildren();
+    if (view !== 'environments') {
+      $('live-list').replaceChildren();
+      for (const id of ['environments','stopped-list']) $(id).querySelector('tbody').replaceChildren();
+      return;
+    }
+    const scope = environments.filter(env => {
       if (requestedHost) return env.id && env.state !== 'not started' && env.services.some(s => new URL(s.url).hostname === requestedHost);
-      return (!project || env.project === project) && memberOf(env,state) &&
-        [env.project,env.name,env.state,env.git,env.vcs,...env.services.flatMap(s=>[s.name,s.url,...(s.shared||[])])]
+      return (!project || env.project === project) &&
+        [env.project,env.name,env.state,env.git,env.vcs,...env.services.flatMap(searchable)]
           .join(' ').toLowerCase().includes(term);
     });
+    $('overview').hidden = !checked || !environments.length;
+    for (const button of overview) {
+      const key = button.dataset.filter;
+      button.setAttribute('aria-pressed', String(state === key));
+      const count = scope.filter(env => memberOf(env, key)).length;
+      button.toggleAttribute('data-empty', count === 0);
+      button.querySelector('strong').textContent = count;
+    }
+    const rows = scope.filter(env => requestedHost || memberOf(env, state));
+    const filtering = Boolean(project || state || order !== 'priority');
+    $('filters').toggleAttribute('data-active', filtering);
+    $('filters').setAttribute('aria-label', filtering ? 'Filters applied' : 'Filters');
     const priority = (a,b) => {
       if (order === 'name') return a.name.localeCompare(b.name);
       if (order === 'started') return (b.started_at_unix_ms || 0) - (a.started_at_unix_ms || 0);
@@ -428,12 +507,16 @@
     };
     const selected = document.activeElement;
     const focused = selected?.closest('[data-environment]')?.dataset.environment;
-    const active = rows.filter(env => !quiet(env));
-    const stopped = rows.filter(quiet);
+    const active = rows.filter(env => !quiet(env)).sort(priority);
+    const stopped = rows.filter(quiet).sort(priority);
     for (const [id, members] of [['environments',active],['stopped-list',stopped]]) {
-      $(id).querySelector('tbody').replaceChildren(...members.sort(priority).flatMap(row));
+      $(id).querySelector('tbody').replaceChildren(...members.flatMap(row));
       $(id).hidden = !members.length;
     }
+    const live = wide.matches ? endpoints(active) : [];
+    $('live').hidden = !wide.matches;
+    $('live-empty').hidden = !checked || Boolean(live.length);
+    $('live-list').replaceChildren(...live.slice(0, 5).map(route => routeCard(route)));
     $('no-matches').hidden = Boolean(rows.length || !checked);
     $('no-matches').querySelector('p').textContent = environments.length ? 'No environments match.' : 'Run parcela up in a project to add your first environment.';
     $('clear').hidden = !environments.length;
@@ -914,6 +997,7 @@
   const navigate = () => {
     const pages = [...document.querySelectorAll('[data-page]')];
     const selected = pages.find(link => link.hash === location.hash) || pages[0];
+    if (view !== selected.dataset.page) window.scrollTo(0, 0);
     view = selected.dataset.page;
     for (const page of pages) {
       if (page === selected) page.setAttribute('aria-current', 'page');
@@ -935,7 +1019,8 @@
   });
   const find = () => {
     const focus = () => { $('filter').focus(); $('filter').select(); };
-    if (view === 'environments') focus();
+    if (view === 'routes') { $('route-query').focus(); $('route-query').select(); }
+    else if (view === 'environments') focus();
     else {
       window.addEventListener('hashchange', focus, {once:true});
       location.hash = '/environments';

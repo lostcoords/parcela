@@ -236,12 +236,50 @@ async function checkReviewPreview(page) {
     await page.getByText('Run parcela ui', { exact: false }).waitFor();
     await page.goto(fs.readFileSync(0, 'utf8'));
     await page.waitForURL(origin + '/');
-    await page.getByText('2 ready', { exact: false }).waitFor();
+    await page.locator('[data-filter=ready] strong').filter({ hasText: /^2$/ }).waitFor();
     const rows = page.locator('[data-slot=list-row]');
     assert.equal(await rows.count(), 2);
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
     assert.equal(await page.locator('iframe').count(), 0);
     const visit = name => page.locator('[data-page=' + name + ']').click();
+    await page.locator('[data-filter=stopped]').click();
+    assert.equal(await rows.count(), 0);
+    await page.locator('[data-filter=""]').click();
+    assert.equal(await rows.count(), 2);
+    await page.setViewportSize({ width: 1920, height: 960 });
+    const firstRoute = page.locator('#live-list .route').first();
+    await firstRoute.waitFor();
+    const port = (await firstRoute.locator('code').innerText()).slice(1);
+    assert.match(port, /^\d+$/);
+    const href = await firstRoute.locator('a').first().getAttribute('href');
+    assert.ok(await page.evaluate(() => document.querySelector('#live').getBoundingClientRect().left >
+      document.querySelector('#environments').getBoundingClientRect().right));
+    if (artifacts) await page.screenshot({ path: path.join(artifacts, 'dashboard-wide.png') });
+    await page.locator('#filter').fill(port);
+    assert.equal(await rows.count(), 1);
+    await page.locator('#filter').fill('');
+    await page.locator('#live a[href="#/routes"]').click();
+    await page.keyboard.press('/');
+    await page.locator('#route-query').fill(port);
+    const routes = page.locator('#route-list .route');
+    assert.equal(await routes.count(), 1);
+    await routes.first().locator('button').first().click();
+    assert.equal(await page.evaluate(() => window.copied), href);
+    await page.locator('#route-query').fill('no such service');
+    await page.locator('#routes-empty').waitFor();
+    await page.locator('#route-query').fill('');
+    await page.setViewportSize({ width: 320, height: 680 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator('#menu').click();
+    await visit('environments');
+    await page.locator('#filters').click();
+    await page.locator('#state').selectOption('ready');
+    assert.equal(await page.locator('[data-filter=ready]').getAttribute('aria-pressed'), 'true');
+    await page.locator('#filters').click();
+    await page.locator('[data-filter=""]').click();
+    assert.equal(await page.locator('#state').inputValue(), '');
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.locator('#live').waitFor({ state: 'hidden' });
     await rows.first().locator('.inspect').click();
     await page.locator('.inspector').getByText(/PID /).first().waitFor();
     if (artifacts) await page.screenshot({ path: path.join(artifacts,'service-details.png'), fullPage:true });
@@ -379,6 +417,22 @@ async function checkReviewPreview(page) {
     await review.getByRole('link', { name: 'Open web', exact: true }).waitFor({ timeout: 30000 });
     // What a failure and a lost supervisor look like. Both are real in dashboard.py.
     const named = (data, change) => ({ ...data, environments: data.environments.map(row => row.name === 'review' ? change(row) : row) });
+    // Only a healthy sibling contributes routes while this checkout starts.
+    fake = { '/api/status': data => named(data, row => ({ ...row, state: 'starting',
+      services: [{ ...row.services[0], state: 'ready', shared: ['https://demo.example.test'] },
+        { name: 'pending', state: 'starting', url: 'https://pending.localhost' }] })) };
+    await visit('routes');
+    await page.locator('#route-query').fill('review');
+    await page.locator('#route-scope').selectOption('shared');
+    await page.locator('#route-list a[href="https://demo.example.test"]').waitFor();
+    assert.equal(await routes.count(), 1);
+    await page.locator('#route-scope').selectOption('local');
+    assert.equal(await routes.count(), 0);
+    await page.locator('#route-scope').selectOption('');
+    assert.equal(await routes.count(), 1);
+    assert.equal(await page.locator('#route-list a[href="https://pending.localhost"]').count(), 0);
+    await page.locator('#route-query').fill('');
+    await visit('environments');
     fake = { '/api/status': data => named(data, row => ({ ...row, state: 'unhealthy',
       services: row.services.map(service => service.name === 'blocked'
         ? { ...service, failure: { kind: 'http', status: 503, last_success_unix_ms: 1700000000000 } } : service),
@@ -629,6 +683,6 @@ async function checkReviewPreview(page) {
     await checkReviewPreview(creation);
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'interactive_vm_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['route_search', 'service_readiness', 'mobile_navigation', 'wide_layout', 'dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'interactive_vm_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
