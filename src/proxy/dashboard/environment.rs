@@ -297,7 +297,7 @@ impl Address {
 }
 
 /// Accept only an HTTPS origin, even when an old owner's reply contains an unexpected URL.
-fn origin(value: &str) -> bool {
+pub(super) fn origin(value: &str) -> bool {
     let Some(authority) = value.strip_prefix("https://") else {
         return false;
     };
@@ -322,6 +322,25 @@ fn addresses(row: &Value, hostname: &str) -> Vec<Address> {
     else {
         return Vec::new();
     };
+    service_addresses(row, name, endpoint)
+}
+
+/// The dashboard uses the widget's publication checks. Never present a missing
+/// publisher, an unverified address from an old owner, or a raw backend URL.
+pub(super) fn shared_urls(row: &Value, name: &str) -> Vec<String> {
+    let endpoint = &row["live"]["endpoints"][name];
+    if endpoint["shared"].as_array().is_none_or(Vec::is_empty) {
+        return Vec::new();
+    }
+    service_addresses(row, name, endpoint)
+        .into_iter()
+        .skip(1) // The first address is always local.
+        .filter_map(|address| address.url)
+        .collect()
+}
+
+fn service_addresses(row: &Value, name: &str, endpoint: &Value) -> Vec<Address> {
+    let live = &row["live"];
     let Some(local) = endpoint["public_url"].as_str().filter(|url| origin(url)) else {
         return Vec::new();
     };

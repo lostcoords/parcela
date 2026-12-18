@@ -112,6 +112,7 @@ pub fn run(
         (None, None) => registry.begin_processes(workspace, &ports)?,
         _ => anyhow::bail!("HTTP routing configuration is incomplete"),
     };
+    let started_at_unix_ms = crate::proxy::opens::now_unix_ms().try_into().ok();
     drop(restart_slot);
     // owner.json is saved before any process starts, so recovery always knows what ran.
     let launched = (|| -> Result<_> {
@@ -212,6 +213,7 @@ pub fn run(
     );
     let health = Health::start(&record);
     let result = Owner {
+        started_at_unix_ms,
         replacement: None,
         registry,
         health,

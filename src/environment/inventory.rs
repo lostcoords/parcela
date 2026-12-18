@@ -199,19 +199,23 @@ fn collect_checkouts(
         }
     }
     for row in rows.iter_mut().chain(&mut unregistered) {
-        add_git(row, &checkouts);
+        add_vcs(row, &checkouts);
     }
     unregistered
 }
 
-fn add_git(row: &mut Value, checkouts: &BTreeMap<PathBuf, Option<discovery::GitHead>>) {
+fn add_vcs(row: &mut Value, checkouts: &BTreeMap<PathBuf, Option<discovery::GitHead>>) {
     if row["source_exists"] != false
         && let Some(source) = row["workspace"]["source"].as_str()
         && let Some(root) = discovery::root(Path::new(source))
-        && !root.join(".jj").is_dir()
-        && let Some(Some(git)) = checkouts.get(root)
     {
-        row["git"] = json!(git);
+        let jj = root.join(".jj").is_dir();
+        if !jj && let Some(Some(git)) = checkouts.get(root) {
+            row["git"] = json!(git);
+        }
+        if row["workspace"]["vcs"].is_null() {
+            row["workspace"]["vcs"] = json!(if jj { "jj" } else { "git" });
+        }
     }
 }
 

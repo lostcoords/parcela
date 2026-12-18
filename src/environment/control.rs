@@ -69,6 +69,9 @@ pub struct LiveStatus {
     pub listener_pids: Vec<u32>,
     pub endpoints: std::collections::BTreeMap<String, EndpointHealth>,
     pub checked_at_unix_ms: u128,
+    /// Original generation launch time, absent on older or recovered owners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_unix_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_unix_ms: Option<u64>,
 }

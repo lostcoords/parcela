@@ -87,6 +87,7 @@ fn revoke(registry: &Registry) {
 
 /// The owner of one running generation: its evidence record, process graph and control socket.
 pub(super) struct Owner<'a> {
+    pub(super) started_at_unix_ms: Option<u64>,
     pub(super) registry: &'a mut Registry,
     pub(super) workspace: &'a Workspace,
     pub(super) path: &'a std::path::Path,
@@ -461,15 +462,7 @@ impl Owner<'_> {
 
     /// The run's live state with each process, as a status request gets it.
     fn status(&self) -> Result<serde_json::Value> {
-        let mut live = live_status(
-            self.registry,
-            &self.record.session,
-            &self.supervisor,
-            &self.record.manifest,
-            &self.record.share,
-            &self.health,
-            self.record.expires_at_unix_ms,
-        )?;
+        let mut live = live_status(self)?;
         live["services"] = self.supervisor.list()["services"].take();
         if self.replacement.is_some() && self.record.phase != Phase::Stopping {
             live["state"] = json!("starting");
@@ -576,15 +569,13 @@ fn stop_accepted(session: &Session) -> serde_json::Value {
     json!({"stop_accepted":true,"operation_id":session.token,"generation":session.generation})
 }
 
-fn live_status(
-    registry: &Registry,
-    session: &Session,
-    supervisor: &Supervisor,
-    manifest: &Manifest,
-    share: &Share,
-    health: &Health,
-    expires_at_unix_ms: Option<u64>,
-) -> Result<serde_json::Value> {
+fn live_status(owner: &Owner<'_>) -> Result<serde_json::Value> {
+    let registry = &*owner.registry;
+    let session = &owner.record.session;
+    let manifest = &owner.record.manifest;
+    let supervisor = &owner.supervisor;
+    let health = &owner.health;
+    let share = &owner.record.share;
     let current = current_session(registry, session)?;
     let current_router = if manifest.services.is_empty() {
         None
@@ -691,7 +682,8 @@ fn live_status(
         owner_pid: std::process::id(),
         listener_pids: listeners,
         endpoints,
-        expires_at_unix_ms,
+        started_at_unix_ms: owner.started_at_unix_ms,
+        expires_at_unix_ms: owner.record.expires_at_unix_ms,
         checked_at_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis(),

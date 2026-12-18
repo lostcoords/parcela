@@ -203,6 +203,8 @@ pub fn recover(
     });
     let health = Health::start(&record);
     let result = Owner {
+        // Adoption must not reset the displayed uptime of an existing run.
+        started_at_unix_ms: None,
         replacement: None,
         registry,
         health,

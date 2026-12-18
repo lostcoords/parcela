@@ -115,8 +115,19 @@ services:
         assert {env['name'] for env in data['environments']} == {'primary', 'review'}, data
         assert all(len(env['services']) == 2 and len(env['processes']) == 2 for env in data['environments']), data
         assert not any(key in json.dumps(data) for key in ['recorded_session', 'router_token', 'environment_id', 'command', '"source"']), data
-        assert next(env for env in data['environments'] if env['name'] == 'primary')['git'].startswith('feature/account-settings · ')
-        assert 'git' not in next(env for env in data['environments'] if env['name'] == 'review')
+        registered = {env['name']: env for env in data['environments']}
+        main = registered['primary']
+        assert main['vcs'] == 'git' and main['role'] == 'primary'
+        assert main['branch'] == 'feature/account-settings'
+        assert len(main['revision']) == 8 and main['git'] == main['branch'] + ' · ' + main['revision']
+        assert registered['review']['vcs'] == 'jj' and 'git' not in registered['review']
+        assert all(0 < env['started_at_unix_ms'] <= data['checked_at_unix_ms'] for env in registered.values())
+        for env, started in zip([main, registered['review']], sessions):
+            ports = {ep['service']: ep['backend_port'] for ep in started['session']['endpoints']}
+            for service in env['services']:
+                assert service['state'] == 'ready' and service['backend_port'] == ports[service['name']]
+                assert bool(service['shared']) == (env is main)
+                assert all(url.endswith('.dashboard.example.test') for url in service['shared'])
         assert fetch()[0] == 200
         assert b'id="environments"' in fetch()[2]
         assert fetch('/workspace')[0] == 404
@@ -147,6 +158,8 @@ services:
         unhealthy = wait_for(lambda: (row := main_row())['state'] == 'unhealthy' and row)
         assert all(process['pid'] for process in unhealthy['processes']), unhealthy
         services = {service['name']: service for service in unhealthy['services']}
+        assert services['blocked']['state'] == 'unhealthy' and services['web']['state'] == 'ready'
+        assert services['blocked']['shared'] == []
         failure = services['blocked']['failure']
         assert failure['kind'] == 'http' and failure['status'] == 503, failure
         assert 0 < failure['last_success_unix_ms'] <= snapshot()['checked_at_unix_ms']
@@ -157,7 +170,9 @@ services:
         shared = json.loads(response.read())
         domain.close()
         assert any(row['state'] == 'unhealthy' for row in shared['environments']), shared
-        assert all(field not in json.dumps(shared) for field in ('failure', 'last_success_unix_ms', 'failed_http_status', 'feature/account-settings', 'source_exists', 'git'))
+        private_fields = ('failure', 'last_success_unix_ms', 'failed_http_status', 'feature/account-settings',
+                          'source_exists', 'git', 'backend_port', 'started_at_unix_ms', 'revision', 'vcs')
+        assert all(field not in json.dumps(shared) for field in private_fields)
         marker.unlink()
         restored = wait_for(lambda: (row := main_row())['state'] == 'ready' and row)
         assert all('failure' not in service for service in restored['services'])

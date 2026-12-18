@@ -41,6 +41,18 @@ struct Environment {
     project: String,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vcs: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at_unix_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at_unix_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     git: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     compare_branch: Option<String>,
@@ -55,9 +67,39 @@ struct Environment {
 struct Service {
     name: String,
     url: String,
+    state: String,
+    shared: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure: Option<CheckFailure>,
 }
+impl Service {
+    fn from_row(row: &Value, name: &str, url: &Value) -> Option<Self> {
+        let url = url.as_str().filter(|url| environment::origin(url))?;
+        let endpoint = &row["live"]["endpoints"][name];
+        // Service readiness is distinct from route publication. A sibling
+        // can still be starting after this service is ready.
+        let ready = endpoint["listener_owned"] == true && endpoint["http_ready"] == true;
+        let state = match row["state"].as_str()? {
+            "ready" | "starting" | "unhealthy" if ready => "ready",
+            "ready" if endpoint.is_null() => "unknown",
+            "ready" => "unhealthy",
+            state => state,
+        };
+        Some(Self {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            state: state.to_owned(),
+            shared: environment::shared_urls(row, name),
+            backend_port: endpoint["backend_port"]
+                .as_u64()
+                .and_then(|n| n.try_into().ok()),
+            failure: CheckFailure::for_service(row, name),
+        })
+    }
+}
+
 /// Only check categories, numeric status codes and times belong in the browser.
 /// Health paths, error messages and response bodies may contain credentials.
 #[derive(Serialize)]
@@ -113,6 +155,15 @@ impl Environment {
             id: environment::handle(row).map(str::to_owned),
             project: string(&row["workspace"]["project_id"]),
             name: string(&row["workspace"]["label"]),
+            role: row["workspace"]["role"].as_str().map(str::to_owned),
+            vcs: row["workspace"]["vcs"].as_str().map(str::to_owned),
+            branch: row["git"]["branch"].as_str().map(str::to_owned),
+            revision: row["git"]["head"]
+                .as_str()
+                .and_then(|sha| sha.get(..8))
+                .map(str::to_owned),
+            started_at_unix_ms: row["live"]["started_at_unix_ms"].as_u64(),
+            expires_at_unix_ms: row["live"]["expires_at_unix_ms"].as_u64(),
             git: crate::project::discovery::git_label(row),
             compare_branch: row["git"]["head"]
                 .as_str()
@@ -120,18 +171,15 @@ impl Environment {
                 .map(str::to_owned),
             source_exists: row["source_exists"].as_bool(),
             state: string(&row["state"]),
-            url: row["url"].as_str().map(str::to_owned),
+            url: row["url"]
+                .as_str()
+                .filter(|url| environment::origin(url))
+                .map(str::to_owned),
             services: row["urls"]
                 .as_object()
                 .into_iter()
                 .flatten()
-                .filter_map(|(name, url)| {
-                    Some(Service {
-                        name: name.clone(),
-                        url: url.as_str()?.to_owned(),
-                        failure: CheckFailure::for_service(row, name),
-                    })
-                })
+                .filter_map(|(name, url)| Service::from_row(row, name, url))
                 .collect(),
             processes: row["processes"]
                 .as_array()
@@ -694,8 +742,55 @@ mod tests {
         let public = serde_json::to_value(Environment::from_row(&row)).unwrap();
         assert_eq!(
             public,
-            json!({"id":"id", "project":"demo", "name":"auth", "state":"ready", "url":"https://auth-demo.localhost:1443", "services":[{"name":"web", "url":"https://auth-demo.localhost:1443"}], "processes":[{"name":"web", "state":"running", "pid":42}]})
+            json!({"id":"id", "project":"demo", "name":"auth", "state":"ready", "url":"https://auth-demo.localhost:1443", "services":[{"name":"web", "url":"https://auth-demo.localhost:1443","state":"unknown","shared":[]}], "processes":[{"name":"web", "state":"running", "pid":42}]})
         );
+    }
+
+    #[test]
+    fn dashboard_reports_only_verified_ports_and_shared_origins() {
+        let mut row = json!({
+            "workspace":{"role":"preview","vcs":"git"},
+            "git":{"branch":"feat/branch","head":"aabbccdd12345678"},
+            "recorded_session":{"backend_port":12345,"token":"secret"},
+            "state":"unhealthy",
+            "url":"https://shop.localhost:1443/?token=secret",
+            "urls":{"api":"https://api-shop.localhost:1443","web":"https://shop.localhost:1443",
+                "secret":"https://user:password@hidden.example"},
+            "live":{
+                "started_at_unix_ms":1000,"expires_at_unix_ms":9000,
+                "router_owned":true,"route_published":true,
+                "endpoints":{
+                    "api":{"listener_owned":true,"http_ready":false,"backend_port":6123},
+                    "web":{"public_url":"https://shop.localhost:1443",
+                        "listener_owned":true,"http_ready":true,"backend_port":6124,
+                        "shared":["https://shop.example","https://shop.local:1443","https://shop.example/?key=secret"],
+                        "shared_kinds":{"https://shop.example":"domain","https://shop.local:1443":"lan",
+                            "https://shop.example/?key=secret":"domain"}}
+                }
+            }
+        });
+        let snapshot = |row: &Value| serde_json::to_value(Environment::from_row(row)).unwrap();
+        let data = snapshot(&row);
+        assert!(!data.to_string().contains("secret"));
+        assert_eq!(data["branch"], "feat/branch");
+        assert_eq!(data["revision"], "aabbccdd");
+        assert_eq!(data["started_at_unix_ms"], 1000);
+        assert_eq!(data["expires_at_unix_ms"], 9000);
+        assert_eq!(data["services"][0]["state"], "unhealthy");
+        assert_eq!(data["services"][1]["state"], "ready");
+        assert_eq!(data["services"][1]["backend_port"], 6124);
+        assert_eq!(
+            data["services"][1]["shared"],
+            json!(["https://shop.example"])
+        );
+
+        row["state"] = json!("stopped");
+        row["live"] = Value::Null;
+        let data = snapshot(&row);
+        assert_eq!(data["services"][1]["state"], "stopped");
+        assert_eq!(data["services"][1]["shared"], json!([]));
+        assert!(data["services"][1].get("backend_port").is_none());
+        assert!(data.get("started_at_unix_ms").is_none());
     }
 
     #[test]
