@@ -365,8 +365,10 @@ mod tests {
         let bytes = capture(&cfg, &expected, &data, || Ok(())).unwrap();
         assert!(
             bytes
-                .chunks_exact(4)
-                .all(|pixel| pixel == [20, 100, 150, 255])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == [20, 100, 150, 255])
         );
     }
 }

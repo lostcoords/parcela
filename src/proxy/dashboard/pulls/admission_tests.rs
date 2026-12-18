@@ -434,8 +434,10 @@ fn approved_guest_screenshot() {
     assert_eq!(bytes.len(), guest::FRAME);
     assert!(
         bytes
-            .chunks_exact(4)
-            .all(|pixel| pixel == [20, 100, 150, 255])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [20, 100, 150, 255])
     );
     // Exercise an ordinary stop, then a new launch revoked by the reviewer.
     // Both use the same commit, but each must update only its own check.
