@@ -2,6 +2,8 @@
 
 Parcela's Rust CLI supervises local development processes. Caddy handles HTTPS and routing. Read [Architecture](https://parcela.run/docs/architecture) before changing lifecycle, routing, state, or process ownership.
 
+For proposed changes to LAN and Tailscale routing, see the [multi-user sharing specification](specs/sharing.md). It covers account ownership, enrollment, migration and acceptance tests.
+
 ## Build and check code
 
 Use Rust and Cargo. Live suites also need Caddy on `PATH`.

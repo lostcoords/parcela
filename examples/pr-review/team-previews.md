@@ -48,11 +48,14 @@ future work.
 
 ## Proposed team review service
 
-Use the existing Tailscale node and front Caddy on a trusted team host.
-A network grant to TCP 443 covers all the hostnames served there. Check
-the reviewer's identity inside the review service before returning any
-project information. Give the service its own tailnet destination only
-if a separate network policy or a separate runner is needed.
+Give the team viewer its own Tailscale Service when its audience differs
+from the developers sharing personal apps. The [sharing proposal](../../specs/sharing.md)
+uses the existing node and a separate destination for the viewer.
+Check the reviewer's identity and repository access before returning any
+project information.
+
+The diagram below shows the alternative for a trusted team with one shared
+IP and front Caddy. A network grant to TCP 443 covers every hostname there.
 
 ```mermaid
 flowchart TD
