@@ -61,7 +61,7 @@ flowchart LR
   Gate -->|"Private channel C"| PR["PR 42 VM, one allowed web service"]
 ```
 
-All ports and names in this diagram are illustrative. Tower currently sends its wildcard to one loopback listener. A coordinated infrastructure change is required to add another wildcard, its certificate and a second destination. The examples below use reserved domains.
+All ports and names in this diagram are illustrative. Each account wildcard needs its own DNS record, certificate coverage and loopback destination. The [team review proposal](team-previews.md) uses one trusted viewer origin for guest frames. The examples below use reserved domains.
 
 | Browser host | Controller-owned lookup | Guest destination |
 | --- | --- | --- |
