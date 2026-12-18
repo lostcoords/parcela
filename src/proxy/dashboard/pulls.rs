@@ -3,6 +3,7 @@
 mod admission;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod admission_tests;
+mod checks;
 mod guest;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod interactive;
@@ -340,7 +341,7 @@ impl Inbox {
         if method == "GET" && route.is_empty() {
             return reply(
                 200,
-                json!({"repository":pin.map(|(slug,_)|slug),"revision":self.revision,"previews":previews}),
+                json!({"repository":pin.map(|(slug,_)|slug),"revision":self.revision,"previews":previews,"checks":policy.checks_file.is_some()}),
             );
         }
         if pin.is_none() {

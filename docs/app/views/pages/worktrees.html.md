@@ -128,6 +128,12 @@ In an interactive preview, click the image to focus the guest. Scroll, type prin
 
 The app needs a root `parcela.yaml` that starts an HTTP service offline on the assigned port. Dependencies must already be in the image or source. There is no package download, host checkout, Docker socket, secret injection, host clipboard access or share URL. See [how capture works](/docs/architecture#offline-pull-request-capture).
 
+### Report preview status on GitHub
+
+To show teammates when a private preview starts and ends, [configure a GitHub App](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/README.md#report-preview-status-on-github) for one repository. Give it **Checks** write access and keep the reviewer token read-only. Enable reporting on the review host with `parcela config set github.checks_file "$HOME/.config/parcela/checks/checks.json"`.
+
+After you confirm a launch and Parcela verifies the approval again, the App creates a **Parcela preview** check on that commit. The check contains no private links or screenshots. Normal completion is neutral. Reporting can fail independently of the VM, so keep this check optional. To stop reporting future launches, run `parcela config unset github.checks_file`.
+
 ## Clean up
 
 Stop the environment, then check what Parcela would remove.

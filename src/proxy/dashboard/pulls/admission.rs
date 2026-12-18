@@ -1,5 +1,7 @@
 //! A GitHub approval is necessary, but never starts a guest on its own.
-use super::{Github, Host, INVALID, Result, Value, fetch, github, guest, json, source};
+use super::{
+    Github, Host, INVALID, Result, Value, checks::Report, fetch, github, guest, json, source,
+};
 
 const CHANGED: &str = "Review changed or ineligible. Refresh and inspect the current commit.";
 const APPROVAL: &str = "Your latest GitHub review must approve this exact commit.";
@@ -132,10 +134,14 @@ impl Plan {
     }
 
     pub(super) fn capture(self, config: &Github) -> Result<Vec<u8>> {
+        let report = Report::default();
         let frame = guest::capture(config, &self.image, &self.source.bytes, || {
-            self.current(config)
+            self.current(config)?;
+            report.begin(config, &self.approved.head);
+            Ok(())
         })?;
         self.current(config)?;
+        report.captured();
         Ok(frame)
     }
 
@@ -150,13 +156,18 @@ impl Plan {
             self.current(config)?;
             controller.active()
         };
+        let report = Report::default();
         guest::launch(
             config,
             &self.image,
             &self.source.bytes,
-            check,
+            || {
+                check()?;
+                report.begin(config, &self.approved.head);
+                Ok(())
+            },
             true,
-            |command| controller.run(command, check),
+            |command| controller.run(command, check, &report),
         )
     }
 }

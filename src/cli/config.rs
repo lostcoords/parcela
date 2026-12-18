@@ -137,6 +137,7 @@ fn default(key: &str) -> String {
         | "github.reviewers"
         | "github.preview_authors"
         | "github.review_image"
+        | "github.checks_file"
         | "github.token_file" => "none",
         "github.cli" => "system gh",
         _ => "-",

@@ -15,6 +15,54 @@ The checks use trusted synthetic inputs. The dashboard can read PR metadata with
 | Can an agent continue after the VM is gone? | [Cold handoff](handoff.md) restores the working tree, untracked files, test output and data in a fresh guest. | A cooperative controller owns the temporary disks. No hosted agent or durable reaper. |
 
 
+## Report preview status on GitHub
+
+An optional GitHub App publishes a **Parcela preview** check on the reviewed commit.
+This tells collaborators when a private review starts and ends. It never links to
+the dashboard, attaches a screenshot, posts comments or accepts remote commands.
+
+1. [Register a private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app).
+   Disable webhooks. Grant just **Checks** read and write plus automatic Metadata read.
+   Leave the callback URL empty. Install only on the selected repository.
+2. On the Linux review host, keep the App's unencrypted RSA private key and a
+   separate JSON file outside all checkouts. Use mode 0700 for the directory
+   and 0600 or 0400 for each file. Keep the reviewer token read-only.
+   Anyone with the App key can act as the App on its installations.
+3. Copy the App ID from the App settings and the installation ID from its
+   installation URL. Match the account's `github.repository` exactly. An example
+   `checks.json` looks like this.
+
+```json
+{
+  "repository": "owner/repo#123",
+  "app_id": 45,
+  "installation_id": 67,
+  "key_file": "/home/alice/.config/parcela/checks/app.pem"
+}
+```
+
+4. Enable reporting with `parcela config set github.checks_file "$HOME/.config/parcela/checks/checks.json"`.
+   The host uses `/usr/bin/python3` and `/usr/bin/openssl`. Keep the separate
+   [dashboard review configuration](../../docs/app/views/pages/worktrees.html.md#capture-an-offline-pr-preview)
+   in place. Listing PRs, inspecting a preview and approving on GitHub never publish a check.
+
+After explicit launch confirmation and final admission, a background worker
+creates a [check run](https://docs.github.com/en/rest/checks/runs#create-a-check-run).
+It updates the same check when an interactive frame is available and when the
+session ends. A captured screenshot or a normally ended session concludes
+**neutral**. A failed preview reports **failure**. The worker requests an
+[installation token](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
+limited to the pinned repository and Checks write permission for each update.
+It attempts immediate token revocation after each request.
+
+Delivery is best effort. One reporter runs at a time. A rapid second launch may
+skip reporting while the previous check finishes. Network failures or an abrupt
+proxy exit can leave a check missing or stale. Keep this informational check out
+of required merge gates. A green build still needs its own tests.
+
+Use `parcela config unset github.checks_file` to disable reporting for future
+launches. To revoke the App's access immediately, uninstall it in GitHub.
+
 ## Build a private review image
 
 The dashboard offers experimental, opt-in **screenshots and interactive previews** on Arch Linux x86-64. Normal inbox refresh is metadata only. No webhook, comment or PR event can start a guest. See the [account setup](../../docs/app/views/pages/worktrees.html.md#capture-an-offline-pr-preview). Use an isolated review machine with an up-to-date kernel, microcode, Chromium and QEMU. Running untrusted code can expose bugs in the hypervisor or kernel.

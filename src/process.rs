@@ -204,6 +204,17 @@ pub fn capture(
     timeout: Duration,
     limit: usize,
 ) -> Result<std::process::Output> {
+    capture_with_input(command, timeout, limit, Stdio::null())
+}
+
+/// Hand a validated private file directly to a bounded child, without
+/// revealing its contents in a command line or environment variable.
+pub(crate) fn capture_with_input(
+    command: &mut Command,
+    timeout: Duration,
+    limit: usize,
+    input: Stdio,
+) -> Result<std::process::Output> {
     use std::{io::Read, os::fd::AsRawFd};
     let program = std::path::Path::new(command.get_program())
         .file_name()
@@ -212,7 +223,7 @@ pub fn capture(
         .into_owned();
     command
         .process_group(0)
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = OwnedChild {

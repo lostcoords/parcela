@@ -74,6 +74,7 @@ cat "$dir/$kind.json"
             cli: Some(cli),
             token_file: Some(token),
             review_image: Some(image),
+            checks_file: None,
         };
         let this = Self {
             home,

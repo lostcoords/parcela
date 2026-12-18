@@ -1,6 +1,8 @@
 //! One dashboard session, one worker and one outstanding frame. No guest
 //! listener, URL, HTML, browser protocol or input strings cross this boundary.
-use super::{Github, Reply, Result, Uuid, admission::Plan, expired, guest, json, reply};
+use super::{
+    Github, Reply, Result, Uuid, admission::Plan, checks::Report, expired, guest, json, reply,
+};
 use crate::process::OwnedChild;
 use std::{
     io::{Read, Write},
@@ -226,7 +228,12 @@ impl Controller {
         }
     }
 
-    pub(super) fn run(&self, cmd: &mut Command, check: impl Fn() -> Result<()>) -> Result<()> {
+    pub(super) fn run(
+        &self,
+        cmd: &mut Command,
+        check: impl Fn() -> Result<()>,
+        report: &Report,
+    ) -> Result<()> {
         self.active()?;
         let (mut channel, peer) = UnixStream::pair().map_err(|_| FAILED)?;
         channel.set_read_timeout(Some(TICK)).map_err(|_| FAILED)?;
@@ -241,7 +248,7 @@ impl Controller {
         // Only this monitor owns the unreaped child and may signal it.
         let stop = self.stop.clone();
         let expiry = self.deadline;
-        thread::scope(|scope| {
+        let result = thread::scope(|scope| {
             let (done, monitor) = mpsc::channel::<()>();
             scope.spawn(move || {
                 while !stop.load(Ordering::Acquire) && boottime().is_ok_and(|now| now < expiry) {
@@ -256,13 +263,22 @@ impl Controller {
                 }
                 child.kill_now();
             });
-            let result = self.drive(&mut channel, check);
+            let result = self.drive(&mut channel, check, report);
             drop(done);
             result
-        })
+        });
+        if result == Err(CLOSED) {
+            report.ended();
+        }
+        result
     }
 
-    fn drive(&self, channel: &mut UnixStream, check: impl Fn() -> Result<()>) -> Result<()> {
+    fn drive(
+        &self,
+        channel: &mut UnixStream,
+        check: impl Fn() -> Result<()>,
+        report: &Report,
+    ) -> Result<()> {
         let mut first = true;
         loop {
             let limit = boottime()? + Duration::from_secs(if first { 65 } else { 30 });
@@ -292,6 +308,9 @@ impl Controller {
             check()?;
             self.active()?;
             self.send.try_send(Ok(frame)).map_err(|_| CLOSED)?;
+            if first {
+                report.ready();
+            }
             let checked = boottime()?;
             let idle = checked + IDLE;
             loop {

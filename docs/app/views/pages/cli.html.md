@@ -563,6 +563,7 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 | `github.repository` | Pin one [dashboard inbox](/docs/worktrees#reviewing-an-agents-pull-request) to `OWNER/REPO#NUMERIC_ID`. Unset to disable it. |
 | `github.reviewers` | Comma-separated numeric IDs allowed to own the configured token. Its owner needs Maintain or Admin access. Any signed-in local dashboard session can request a refresh. |
 | `github.token_file` | Absolute path to a private file holding a fine-grained token for the reviewer. Required for the inbox. See [credential setup](/docs/worktrees#reviewing-an-agents-pull-request). |
+| `github.checks_file` | Absolute path to a private JSON file configuring an optional [GitHub App check](/docs/worktrees#report-preview-status-on-github). Unset by default. |
 | `github.preview_authors` | Comma-separated numeric GitHub author IDs eligible for [offline capture](/docs/worktrees#capture-an-offline-pr-preview). Empty by default. |
 | `github.review_image` | Absolute path to the private kernel and initrd directory. Unset by default. Both this and an author list are required for capture. |
 | `github.cli` | Absolute path to a trusted GitHub CLI executable if `gh` is outside the standard locations. |

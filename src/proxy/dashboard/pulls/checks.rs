@@ -1,0 +1,198 @@
+//! Best-effort GitHub App checks. A launch emits at most three events,
+//! independent of the guest's lifetime and the number of browser inputs.
+use super::Github;
+use crate::{process, state::private};
+use serde::Deserialize;
+use std::{
+    cell::OnceCell,
+    io::Read,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    time::Duration,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct App {
+    repository: String,
+    app_id: NonZeroU64,
+    installation_id: NonZeroU64,
+    key_file: PathBuf,
+}
+
+impl App {
+    fn load(path: &Path, pin: &str) -> Option<Self> {
+        let file = private::credential(path).ok()?;
+        if file.metadata().ok()?.len() > 4096 {
+            return None;
+        }
+        let app: Self = serde_json::from_reader(file.take(4097)).ok()?;
+        (app.repository == pin && app.key_file.is_absolute()).then_some(app)
+    }
+
+    fn publish(&self, head: &str, event: &str, run: Option<NonZeroU64>) -> Option<NonZeroU64> {
+        let key = private::credential(&self.key_file).ok()?;
+        if key.metadata().ok()?.len() > 16384 {
+            return None;
+        }
+        // The installation token and JWT never leave the isolated helper.
+        let mut cmd = Command::new("/usr/bin/python3");
+        cmd.current_dir("/").env_clear().args([
+            "-IB",
+            "-c",
+            include_str!("checks.py"),
+            &self.app_id.to_string(),
+            &self.installation_id.to_string(),
+            &self.repository,
+            head,
+            event,
+        ]);
+        if let Some(id) = run {
+            cmd.arg(id.to_string());
+        }
+        let output =
+            process::capture_with_input(&mut cmd, Duration::from_secs(20), 512, key.into()).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        std::str::from_utf8(&output.stdout)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
+// The worker owns the check ID. A browser can neither choose it nor send
+// free-form titles, actions or external links.
+fn lifecycle(
+    events: Receiver<&'static str>,
+    mut publish: impl FnMut(&str, Option<NonZeroU64>) -> Option<NonZeroU64>,
+) -> Option<()> {
+    let id = publish("starting", None)?;
+    let mut event = events
+        .recv_timeout(Duration::from_secs(360))
+        .unwrap_or("failed");
+    if event == "ready" {
+        // Even a lost intermediate update should not prevent finalization.
+        let _ = publish(event, Some(id));
+        event = events
+            .recv_timeout(Duration::from_secs(310))
+            .unwrap_or("failed");
+    }
+    publish(event, Some(id))?;
+    Some(())
+}
+
+#[derive(Default)]
+pub(super) struct Report(OnceCell<SyncSender<&'static str>>);
+
+impl Report {
+    pub(super) fn begin(&self, config: &Github, head: &str) {
+        let (Some(path), Some(pin)) = (&config.checks_file, &config.repository) else {
+            return;
+        };
+        // Bound the backlog even if many failed starts overlap a GitHub outage.
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (sender, events) = mpsc::sync_channel(2);
+        let (path, pin, head) = (path.clone(), pin.clone(), head.to_owned());
+        let worker = std::thread::Builder::new().name("parcela-check".into()).spawn(move || {
+            let sent = App::load(&path, &pin).and_then(|app| {
+                lifecycle(events, |event, id| app.publish(&head, event, id))
+            });
+            if sent.is_none() {
+                eprintln!("parcela: GitHub check unavailable. Check the App configuration and network.");
+            }
+            BUSY.store(false, Ordering::Release);
+        });
+        if worker.is_err() {
+            BUSY.store(false, Ordering::Release);
+        } else {
+            let _ = self.0.set(sender);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(super) fn ready(&self) {
+        self.notify("ready");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(super) fn ended(&self) {
+        self.notify("ended");
+    }
+
+    pub(super) fn captured(&self) {
+        self.notify("captured");
+    }
+
+    // Dropping without a terminal event reports a failed preview.
+    fn notify(&self, event: &'static str) {
+        if let Some(sender) = self.0.get() {
+            let _ = sender.try_send(event);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_must_be_private_and_pinned() {
+        let dir = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join("app.json");
+        let valid =
+            br#"{"repository":"a/b#1","app_id":2,"installation_id":3,"key_file":"/test/app.pem"}"#;
+        private::write_bytes(&path, valid).unwrap();
+        assert!(App::load(&path, "a/b#1").is_some());
+        assert!(App::load(&path, "a/b#4").is_none());
+        assert!(App::load(&path, "x/y#1").is_none());
+        std::fs::hard_link(&path, dir.path().join("alias")).unwrap();
+        assert!(App::load(&path, "a/b#1").is_none());
+    }
+
+    #[test]
+    fn no_credential_needed_when_reporting_disabled() {
+        let report = Report::default();
+        report.begin(&Github::default(), "unused");
+        report.captured();
+        assert!(report.0.get().is_none());
+    }
+
+    #[test]
+    fn lifecycle_only_updates_the_original_check_and_survives_lost_ready() {
+        for (input, expected) in [
+            (vec!["ready", "ended"], vec!["starting", "ready", "ended"]),
+            (vec!["captured"], vec!["starting", "captured"]),
+            (vec!["ready"], vec!["starting", "ready", "failed"]),
+            (vec![], vec!["starting", "failed"]),
+        ] {
+            let (tx, rx) = mpsc::sync_channel(2);
+            for event in input {
+                tx.try_send(event).unwrap();
+            }
+            drop(tx);
+            let mut sent = Vec::new();
+            let id = NonZeroU64::new(53);
+            lifecycle(rx, |event, run| {
+                assert_eq!(run, if sent.is_empty() { None } else { id });
+                sent.push(event.to_owned());
+                if event == "ready" { None } else { id }
+            })
+            .unwrap();
+            assert_eq!(sent, expected);
+        }
+    }
+}
