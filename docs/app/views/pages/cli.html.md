@@ -277,7 +277,7 @@ Prints a private, one-use sign-in link for the running proxy. Open it in your br
 
 A session lasts up to 12 hours and ends when the proxy restarts. Local apps need separate approval. Choose **Allow access** in the app, then confirm its hostname on the dashboard. This lets scripts on that origin use its project controls. See [Shared machines](/docs/shared-machines#decide-who-can-use-the-dashboard).
 
-**Environments** lists running and stopped checkouts. Filter by project, state or shared access. Search for a worktree, branch, service or hostname. The star pins a row in this browser. Expand a worktree to see its ports, local and shared links, processes, logs and expiry time. Start, stop and restart act on the selected environment. Status refreshes every two seconds. Apps open at their own URLs.
+**Environments** lists running and stopped checkouts. Filter by project, state or shared access. Press `/` to search for a worktree, branch, service or hostname. Select a project in the sidebar to filter the table. Choose **Missing checkout** to find registrations whose source directories are gone. The star pins a row in this browser. Expand a worktree to see its ports, local and shared links, processes, logs and expiry time. Start, stop and restart act on the selected environment. Status refreshes every two seconds. Apps open at their own URLs.
 
 **Projects** groups worktrees and counts ready and shared environments. Choose **View** to inspect a project or **New worktree** to select a source checkout and review a Git or jj worktree before creating it. New worktrees start stopped.
 

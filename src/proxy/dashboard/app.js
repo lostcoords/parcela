@@ -182,12 +182,13 @@
       case 'pinned': return pinned.has(env.id);
       case 'shared': return shared(env);
       case 'stopped': return resting(env);
-      case 'attention': return rank(env) === 0 || env.source_exists === false;
+      case 'attention': return rank(env) === 0;
+      case 'missing': return env.source_exists === false;
       case 'starting': return env.state === 'starting' || (acting(env) && env.action.name !== 'stop');
       default: return env.state === filter;
     }
   };
-  const canCreate = env => env.id && env.manageable && !NOTES[env.state] && env.source_exists !== false && (env.git || env.vcs === 'jj' || env.vcs === 'git');
+  const canCreate = env => env.id && env.state !== 'not started' && env.manageable && !NOTES[env.state] && env.source_exists !== false && (env.git || env.vcs === 'jj' || env.vcs === 'git');
   const createURL = env => '/worktrees/new?environment=' + encodeURIComponent(env.id)
     + (env.vcs === 'jj' ? '' : '&git=1');
   const sources = project => environments.filter(env => canCreate(env) && (!project || env.project === project));
@@ -235,7 +236,7 @@
     cell.colSpan = 5;
     const metadata = element('dl');
     const date = ms => ms ? new Date(ms).toLocaleString() : null;
-    metadata.append(...facts([['Checkout', [env.vcs, env.role].filter(Boolean).join(' ') || 'Unregistered'],
+    metadata.append(...facts([['Checkout', [env.vcs, env.role].filter(Boolean).join(' ') || 'Unregistered'], ['Revision', env.revision],
       ['Started', date(env.started_at_unix_ms)], ['Expires', date(env.expires_at_unix_ms)]]));
     cell.append(metadata);
     for (const service of env.services) {
@@ -284,7 +285,7 @@
     };
     if (environment.id) inspect.after(pin);
     const subtitle = environment.git || (environment.state === 'not started'
-      ? 'Run parcela up to register' : environment.url?.replace(/^https:\/\//, ''));
+      ? 'Unregistered checkout' : environment.url?.replace(/^https:\/\//, ''));
     node.querySelector('[data-slot=list-item-subtitle]').textContent = subtitle || environment.vcs || '';
     node.querySelector('[data-project]').textContent = environment.project;
     node.querySelector('[data-state]').append(status(environment));
@@ -380,8 +381,31 @@
     drawn = signature;
     $('create').hidden = !['projects','environments'].includes(view) || !sources(view === 'projects' ? '' : project).length;
     const ready = environments.filter(environment => environment.state === 'ready').length;
-    $('summary').replaceChildren(...(checked && view === 'environments'
-      ? [badge(ready + ' ready',ready?'success':'default')] : []));
+    const summary = {
+      environments: [ready + ' ready', environments.filter(quiet).length + ' stopped',
+        groups.length + (groups.length === 1 ? ' project' : ' projects')].join(' · '),
+      projects: groups.length + (groups.length === 1 ? ' project' : ' projects') + ' · ' + environments.length + ' environments',
+      reviews: 'Inspect and review changes on this machine',
+      devices: 'Access to paired previews',
+      settings: 'Preferences for this machine',
+    };
+    $('summary').textContent = checked ? summary[view] : '';
+    $('project-index').hidden = !groups.length;
+    $('project-count').textContent = groups.length;
+    const selectedProject = document.activeElement?.closest('#shortcuts button')?.value;
+    $('shortcuts').replaceChildren(...groups.map(([name,members]) => {
+      const item = clone('shortcut');
+      const button = item.querySelector('button');
+      button.value = name;
+      button.setAttribute('aria-pressed', String(view === 'environments' && name === project));
+      button.title = name;
+      button.onclick = () => resetFilters(view === 'environments' && name === project ? '' : name);
+      item.querySelector('.project-name').textContent = name;
+      item.querySelector('.project-total').textContent = members.length;
+      if (members.some(env => env.state === 'ready')) item.querySelector('.project-dot').classList.add('running');
+      return item;
+    }));
+    if (selectedProject) [...$('shortcuts').querySelectorAll('button')].find(el => el.value === selectedProject)?.focus({preventScroll:true});
     if (view === 'projects') {
       $('project-rows').replaceChildren(...groups.map(projectRow));
       $('projects-empty').hidden = groups.length > 0 || !checked;
@@ -396,15 +420,16 @@
       if (order === 'name') return a.name.localeCompare(b.name);
       if (order === 'started') return (b.started_at_unix_ms || 0) - (a.started_at_unix_ms || 0);
       if (order === 'priority') {
-        const first = Number(pinned.has(b.id)) - Number(pinned.has(a.id)) || rank(a) - rank(b);
+        const first = Number(pinned.has(b.id)) - Number(pinned.has(a.id))
+          || Number(a.source_exists === false) - Number(b.source_exists === false) || rank(a) - rank(b);
         if (first) return first;
       }
       return a.project.localeCompare(b.project) || compare(a,b);
     };
     const selected = document.activeElement;
     const focused = selected?.closest('[data-environment]')?.dataset.environment;
-    const active = rows.filter(env => !quiet(env) || env.source_exists === false);
-    const stopped = rows.filter(env => quiet(env) && env.source_exists !== false);
+    const active = rows.filter(env => !quiet(env));
+    const stopped = rows.filter(quiet);
     for (const [id, members] of [['environments',active],['stopped-list',stopped]]) {
       $(id).querySelector('tbody').replaceChildren(...members.sort(priority).flatMap(row));
       $(id).hidden = !members.length;
@@ -413,7 +438,8 @@
     $('no-matches').querySelector('p').textContent = environments.length ? 'No environments match.' : 'Run parcela up in a project to add your first environment.';
     $('clear').hidden = !environments.length;
     $('stopped').hidden = !stopped.length;
-    $('stopped-count').textContent = stopped.length + ' stopped';
+    const missing = stopped.filter(env => env.source_exists === false).length;
+    $('stopped-count').textContent = stopped.length + ' stopped' + (missing ? ' · ' + missing + ' missing' : '');
     $('stopped').open = Boolean(term || project || state) || !active.length || showStopped;
     if (focused) {
       const selector = selected.dataset.control ? '[data-control="'+CSS.escape(selected.dataset.control)+'"]' :
@@ -906,6 +932,21 @@
     forgetSettings();
     if (view === 'settings') loadSettings();
     refresh();
+  });
+  const find = () => {
+    const focus = () => { $('filter').focus(); $('filter').select(); };
+    if (view === 'environments') focus();
+    else {
+      window.addEventListener('hashchange', focus, {once:true});
+      location.hash = '/environments';
+    }
+  };
+  $('find').onclick = find;
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.target.closest('input,textarea,select,canvas,dialog,[contenteditable]')) return;
+    if (event.key !== '/' || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    find();
   });
   $('clear').onclick = () => resetFilters();
   for (const key of ['scope','sort','state']) $(key).onchange = () => {

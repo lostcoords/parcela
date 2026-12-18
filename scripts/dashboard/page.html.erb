@@ -1,30 +1,38 @@
 <% sections = { "environments" => ["Environments", "server-stack"], "projects" => ["Projects", "folder"], "reviews" => ["Pull requests", "arrows-right-left"], "devices" => ["Devices", "computer-desktop"], "settings" => ["Settings", "cog-6-tooth"] } %>
 <div class="console">
   <aside class="rail">
-    <a class="brand" href="#/environments"><img src="/_parcela/badge.png" alt="" width="28" height="25">Parcela</a>
-    <%= lc_nav_list label: "Dashboard", class: "w-full" do |nav| %>
+    <div class="brand-row"><a class="brand" href="#/environments"><img src="/_parcela/badge.png" alt="" width="28" height="25">Parcela</a>
+      <button type="button" id="find" title="Search environments" aria-label="Search environments"><%= lc_icon "magnifying-glass", class: "size-4" %><kbd>/</kbd></button>
+    </div>
+    <%= lc_nav_list label: "Dashboard", size: :sm, class: "w-full" do |nav| %>
       <% sections.each do |id,(label,icon)| %>
         <%= nav.link label, "#/#{id}", icon: icon, current: false, data: { page: id } %>
       <% end %>
     <% end %>
+    <section id="project-index" hidden>
+      <div class="index-heading"><a href="#/projects">Projects</a><span id="project-count"></span></div>
+      <ul id="shortcuts" aria-label="Filter environments by project"></ul>
+    </section>
     <a class="manual" href="https://parcela.run/docs" target="_blank" rel="noreferrer"><%= lc_icon "book-open", class: "size-4" %>Documentation<%= lc_icon "arrow-top-right-on-square", class: "size-3" %></a>
   </aside>
   <main>
     <header class="flex flex-wrap items-center gap-3">
-      <%= lc_heading "Environments", level: 1, id: "title" %>
-      <span id="summary"></span>
+      <div>
+        <%= lc_heading "Environments", level: 1, id: "title" %>
+        <p class="text-small text-muted-foreground" id="summary"></p>
+      </div>
       <div class="ml-auto flex items-center gap-2">
         <%= lc_icon_button "Refresh dashboard", icon: "arrow-path", id: "refresh", size: :sm, shape: :square %>
-        <%= lc_button "New worktree", id: "create", icon: "plus", size: :sm, hidden: true %>
+        <%= lc_button "New worktree", id: "create", icon: "plus", variant: :outline, size: :sm, hidden: true %>
       </div>
     </header>
     <%= lc_text "Connecting to Parcela…", size: :small, tone: :muted, id: "health", role: "status", "aria-live": "polite" %>
     <section data-view="environments">
       <div class="toolbar">
-        <%= lc_input type: :search, id: "filter", placeholder: "Search…", autocomplete: "off", "aria-label": "Filter environments" %>
-        <%= lc_select [["All projects", ""]], id: "scope", "aria-label": "Filter by project" %>
-        <%= lc_select [["All states", ""], ["Ready", "ready"], ["Needs attention", "attention"], ["Starting", "starting"], ["Stopped", "stopped"], ["Shared", "shared"], ["Pinned", "pinned"]], id: "state", "aria-label": "Filter by state" %>
-        <%= lc_select [["Priority", "priority"], ["Worktree A–Z", "name"], ["Project A–Z", "project"], ["Newest first", "started"]], id: "sort", "aria-label": "Sort environments" %>
+        <%= lc_input type: :search, size: :sm, id: "filter", placeholder: "Search…", autocomplete: "off", "aria-label": "Filter environments" %>
+        <%= lc_select [["All projects", ""]], size: :sm, id: "scope", "aria-label": "Filter by project" %>
+        <%= lc_select [["All states", ""], ["Ready", "ready"], ["Needs attention", "attention"], ["Starting", "starting"], ["Stopped", "stopped"], ["Missing checkout", "missing"], ["Shared", "shared"], ["Pinned", "pinned"]], size: :sm, id: "state", "aria-label": "Filter by state" %>
+        <%= lc_select [["Priority", "priority"], ["Worktree A–Z", "name"], ["Project A–Z", "project"], ["Newest first", "started"]], size: :sm, id: "sort", "aria-label": "Sort environments" %>
       </div>
       <% ["environments","stopped-list"].each_with_index do |id, i| %>
         <% if i == 1 %>
@@ -124,9 +132,10 @@
   <td data-services></td>
   <td><div data-slot="controls"></div></td>
 </tr></tbody></table></template>
+<template id="shortcut"><li><button type="button"><span class="project-dot"></span><span class="project-name"></span><span class="project-total"></span></button></li></template>
 <template id="pin"><%= lc_icon_button "Pin", icon: "star", size: :sm, shape: :square %></template>
 <template id="copy"><%= lc_icon_button "Copy URL", icon: "document-duplicate", size: :sm, shape: :square %></template>
-<template id="project-action"><%= lc_button "View", size: :sm, variant: :outline %></template>
+<template id="project-action"><%= lc_button "View", size: :sm, variant: :ghost %></template>
 
 
 
@@ -142,13 +151,13 @@
 <template id="note"><span class="text-small text-warning"></span></template>
 <template id="empty"><%= lc_text "", tone: :muted %></template>
 <% %w[default success warning destructive].each do |tone| %>
-  <template id="badge-<%= tone %>"><%= lc_badge "state", tone: tone.to_sym %></template>
+  <template id="badge-<%= tone %>"><%= lc_badge "state", shape: :square, tone: tone.to_sym %></template>
 <% end %>
-<template id="open-service"><%= lc_button_link_to("#", variant: :outline, size: :sm, target: "_blank", rel: "noopener", class: "text-small") { tag.span("service", data: { slot: "service" }) } %></template>
+<template id="open-service"><a class="service-url" target="_blank" rel="noopener noreferrer"><span data-slot="service"></span><%= lc_icon "arrow-top-right-on-square", class: "size-3" %></a></template>
 <template id="compare"><%= lc_icon_button "Compare on GitHub", icon: "arrows-right-left", size: :sm, shape: :square %></template>
 <template id="worktree"><%= lc_icon_button_link_to "New worktree", "#", icon: "plus", size: :sm, shape: :square %></template>
 <template id="logs"><%= lc_icon_button_link_to "Logs", "#", icon: "command-line", size: :sm, shape: :square %></template>
-<template id="start"><%= lc_icon_button "Start", icon: "play", size: :sm, shape: :square, class: "text-(--parcela-brand)" %></template>
+<template id="start"><%= lc_icon_button "Start", icon: "play", size: :sm, shape: :square, class: "text-success" %></template>
 <template id="restart"><%= lc_icon_button "Restart", icon: "arrow-path", size: :sm, shape: :square %></template>
 <template id="stop"><%= lc_icon_button "Stop", icon: "stop", size: :sm, shape: :square %></template>
 <template id="approve"><%= lc_button "Approve", size: :sm %></template>

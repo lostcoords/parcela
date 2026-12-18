@@ -251,6 +251,13 @@ async function checkReviewPreview(page) {
     assert.equal(await rows.count(), 1);
     await rows.first().locator('[data-pin]').click();
     await page.locator('#clear').click();
+    await page.keyboard.press('/');
+    assert.equal(await page.locator('#filter').evaluate(node=>node===document.activeElement), true);
+    const shortcut = page.locator('#shortcuts button').filter({ hasText:'dashboard-demo' });
+    await shortcut.click();
+    assert.equal(await page.locator('#scope').inputValue(), 'dashboard-demo');
+    await shortcut.click();
+    assert.equal(await page.locator('#scope').inputValue(), '');
     await visit('projects');
     await page.locator('#project-rows').getByText('New worktree').click();
     await page.locator('#chooser').waitFor();
@@ -392,6 +399,13 @@ async function checkReviewPreview(page) {
     fake = { '/api/status': data => named(data, row => ({ ...row, state: 'interrupted', processes: [] })) };
     await page.getByText('Parcela lost track of this run. Start takes it back.', { exact: true }).waitFor();
     assert.deepEqual(await review.locator('[data-control]').evaluateAll(nodes => nodes.map(node => node.dataset.control)), ['start', 'stop']);
+    fake = { '/api/status': data => named(data, row => ({ ...row, state:'stopped', source_exists:false, processes:[] })) };
+    await page.locator('#stopped-count').filter({hasText:/1 missing/}).waitFor();
+    assert.equal(await page.locator('#environments [data-environment]').count(), 1);
+    await page.locator('#state').selectOption('missing');
+    await page.locator('#stopped-list').getByText(/Checkout missing/).waitFor();
+    assert.equal(await page.locator('#stopped-list [data-control=start]').count(), 0);
+    await page.locator('#state').selectOption('');
     fake = { '/api/status': data => named(data, row => ({ ...row, id: null, state: 'not started', processes: [] })) };
     await page.locator('#stopped-list').getByText('not started', { exact: true }).waitFor({ state: 'attached' });
     assert.equal(await page.locator('#stopped-list [data-slot=list-row]').filter({ hasText: 'review' }).locator('[data-control]').count(), 0);
