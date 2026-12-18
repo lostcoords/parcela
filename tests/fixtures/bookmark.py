@@ -17,13 +17,14 @@ from concurrent.futures import ThreadPoolExecutor
 cli, snippet = sys.argv[1:]
 app = """
 import http.server, os
+from loopback import Server
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(404 if self.path == "/404" else 502 if self.path == "/502" else 200)
         self.send_header("X-Parcela-Route", "missing")
         self.end_headers()
         self.wfile.write((os.getcwd().split("/")[-1] + self.path).encode())
-http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+Server(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 """
 manifest = """version: 1
 project: shop
@@ -97,6 +98,7 @@ class Account:
         self.config = root / f"{name}.yaml"
         self.settings = f"proxy: {{port: {https}}}\nsharing: {{domains: [{self.zone}], domain_port: {port}}}\n"
         self.config.write_text(self.settings)
+        (self.path / "loopback.py").write_bytes(Path(__file__).with_name("loopback.py").read_bytes())
         (self.path / "app.py").write_text(app)
         (self.path / "parcela.yaml").write_text(manifest)
         self.options = dict(cwd=self.path, env=dict(
@@ -105,13 +107,11 @@ class Account:
         stack.callback(self.run, "proxy", "stop")
 
     def start(self):
-        # Allow the CLI to report its own 20s proxy startup deadline, then
-        # register cleanup only once the checkout actually exists.
-        self.run("up", "-d", timeout=45)
+        self.run("up", "-d")
         stack.callback(self.run, "down")
 
-    def run(self, *args, success=True, timeout=20):
-        result = subprocess.run([cli, "--json", *args], **self.options, capture_output=True, timeout=timeout)
+    def run(self, *args, success=True):
+        result = subprocess.run([cli, "--json", *args], **self.options, capture_output=True, timeout=20)
         assert (result.returncode == 0) == success, (args, result.stderr)
         if success:
             return json.loads(result.stdout)

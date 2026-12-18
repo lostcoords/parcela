@@ -1,4 +1,6 @@
 //! The background proxy, driven through the CLI against real Caddy on explicit high ports.
+mod fixtures;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -383,11 +385,12 @@ fn parallel_ups_in_two_checkouts_start_one_proxy_and_both_urls_answer() {
     let proxy = Proxy::new();
     let root = proxy._t.path().canonicalize().unwrap();
     let port = free_port();
-    let manifest = "version: 1\nproject: notes\nservices: {web: {command: python3 -m http.server $PORT --bind 127.0.0.1, http: {healthcheck: /}}}\n";
+    let manifest = "version: 1\nproject: notes\nservices: {web: {command: python3 loopback.py, http: {healthcheck: /}}}\n";
     let primary = root.join("notes");
     let preview = root.join("notes-preview");
     for path in [&primary, &preview] {
         fs::create_dir(path).unwrap();
+        fixtures::write_loopback(path);
         fs::write(path.join("parcela.yaml"), manifest).unwrap();
     }
     let environments = Environments {
@@ -493,14 +496,16 @@ fn domain_names_answer_on_loopback_http_for_a_front_proxy_until_down() {
     let checkout = proxy._t.path().canonicalize().unwrap().join("notes");
     fs::create_dir(&checkout).unwrap();
     // Answers with the forwarded headers and the hosts Parcela told it to allow.
+    fixtures::write_loopback(&checkout);
     fs::write(
         checkout.join("echo.py"),
         "import http.server, os, sys\n\
+         from loopback import Server\n\
          class H(http.server.BaseHTTPRequestHandler):\n\
          \x20   def do_GET(self):\n\
          \x20       body = '|'.join([self.headers.get('X-Forwarded-Proto', ''), self.headers.get('X-Forwarded-Host', ''), os.environ['PARCELA_SHARE_HOSTS']]).encode()\n\
          \x20       self.send_response(200); self.end_headers(); self.wfile.write(body)\n\
-         http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
+         Server(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
     )
     .unwrap();
     fs::write(
@@ -654,9 +659,11 @@ fn browser_offers_stay_local_and_page_actions_preserve_each_runs_sharing() {
     fs::create_dir(&checkout).unwrap();
     let https = free_port();
     let domain_port = free_port();
+    fixtures::write_loopback(&checkout);
     fs::write(
         checkout.join("mailer.py"),
         "import http.server, os, subprocess, sys\n\
+         from loopback import Server\n\
          class H(http.server.BaseHTTPRequestHandler):\n\
          \x20   def do_GET(self):\n\
          \x20       if self.path == '/send':\n\
@@ -665,7 +672,7 @@ fn browser_offers_stay_local_and_page_actions_preserve_each_runs_sharing() {
          \x20           open('mail/plain.html', 'w').write('plain text')\n\
          \x20           subprocess.run([os.environ['BROWSER'], 'file://' + os.path.abspath('mail/rich.html'), os.environ['PARCELA_URL'] + '/welcome?x=1'], check=True)\n\
          \x20       self.send_response(200); self.end_headers(); self.wfile.write(b'sent')\n\
-         http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
+         Server(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
     )
     .unwrap();
     fs::write(checkout.join("secret"), "secret").unwrap();
@@ -1098,9 +1105,10 @@ fn open_hands_the_running_url_to_the_browser_and_refuses_a_stopped_one() {
     let port = free_port().to_string();
     let app = root.join("notes");
     fs::create_dir(&app).unwrap();
+    fixtures::write_loopback(&app);
     fs::write(
         app.join("parcela.yaml"),
-        "version: 1\nproject: notes\nservices: {web: {command: python3 -m http.server $PORT --bind 127.0.0.1, http: {healthcheck: /}}}\n",
+        "version: 1\nproject: notes\nservices: {web: {command: python3 loopback.py, http: {healthcheck: /}}}\n",
     )
     .unwrap();
     let _environments = Environments {
@@ -1315,9 +1323,11 @@ fn page_loads_get_the_badge_and_nothing_else_is_touched() {
     let https = free_port();
     let domain_port = free_port();
     let config = proxy._t.path().join("host.yaml");
+    fixtures::write_loopback(&checkout);
     fs::write(
         checkout.join("app.py"),
         "import http.server, sys\n\
+         from loopback import Server\n\
          class H(http.server.BaseHTTPRequestHandler):\n\
          \x20   def do_GET(self):\n\
          \x20       html = self.path != '/data'\n\
@@ -1330,7 +1340,7 @@ fn page_loads_get_the_badge_and_nothing_else_is_touched() {
          \x20       self.send_header('X-Saw-Encoding', self.headers.get('Accept-Encoding', 'none'))\n\
          \x20       self.send_header('X-Saw-Upstream', self.headers.get('X-Parcela-Upstream', 'none'))\n\
          \x20       self.end_headers(); self.wfile.write(body)\n\
-         http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
+         Server(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
     )
     .unwrap();
     fs::write(
@@ -1478,9 +1488,10 @@ fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else
     let checkout = proxy._t.path().canonicalize().unwrap().join("idle");
     fs::create_dir(&checkout).unwrap();
     let https = free_port();
+    fixtures::write_loopback(&checkout);
     fs::write(
         checkout.join("parcela.yaml"),
-        "version: 1\nproject: idle\nservices: {web: {command: python3 -m http.server $PORT --bind 127.0.0.1, http: {healthcheck: /}}}\n",
+        "version: 1\nproject: idle\nservices: {web: {command: python3 loopback.py, http: {healthcheck: /}}}\n",
     )
     .unwrap();
     let _environments = Environments {
@@ -1660,8 +1671,13 @@ fn domain_ports_are_isolated_and_a_late_conflict_recovers_without_restart() {
         fs::write(path.join("index.html"), name).unwrap();
         // The second app takes its domain listener after preflight but before
         // route publication. Release it on request, without restarting the app.
-        fs::write(path.join("app.py"), format!(r#"import http.server, os, pathlib, socket, threading, time
-server = http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ['PORT'])),http.server.SimpleHTTPRequestHandler)
+        fixtures::write_loopback(path);
+        fs::write(
+            path.join("app.py"),
+            format!(
+                r#"import http.server, os, pathlib, socket, threading, time
+from loopback import Server
+server = Server(('127.0.0.1', int(os.environ['PORT'])),http.server.SimpleHTTPRequestHandler)
 if '{name}' == 'second':
     busy = socket.socket()
     busy.bind(('127.0.0.1',{port}))
@@ -1673,7 +1689,10 @@ if '{name}' == 'second':
         pathlib.Path('released').touch()
     threading.Thread(target=release, daemon=True).start()
 server.serve_forever()
-"#)).unwrap();
+"#
+            ),
+        )
+        .unwrap();
         let up = run(
             path,
             &[

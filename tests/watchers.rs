@@ -1,3 +1,5 @@
+mod fixtures;
+
 use serde_json::Value;
 use std::{
     fs,
@@ -286,7 +288,8 @@ fn watcher_sessions_coexist_with_http_and_refuse_a_newer_running_proxy() {
     let env = Environment::new(WATCHER);
     let web = env.path().join("web");
     fs::create_dir(&web).unwrap();
-    fs::write(web.join("parcela.yaml"), "version: 1\nproject: web\nservices:\n  web:\n    command: python3 -m http.server $PORT --bind 127.0.0.1\n    http: {healthcheck: /}\n").unwrap();
+    fixtures::write_loopback(&web);
+    fs::write(web.join("parcela.yaml"), "version: 1\nproject: web\nservices:\n  web:\n    command: python3 loopback.py\n    http: {healthcheck: /}\n").unwrap();
     let ports: Vec<_> = (30000..32767)
         .filter_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
         .take(2)
@@ -372,8 +375,9 @@ fn invalid_http_to_watcher_restart_preserves_the_running_generation_and_setup() 
     if parcela::process::on_path("caddy").is_none() {
         return;
     }
-    let config = "version: 1\nproject: watcher\nhooks:\n  setup: {command: 'echo setup >> setup-count'}\nservices:\n  web:\n    command: python3 -m http.server $PORT --bind 127.0.0.1\n    http: {healthcheck: /}\n";
+    let config = "version: 1\nproject: watcher\nhooks:\n  setup: {command: 'echo setup >> setup-count'}\nservices:\n  web:\n    command: python3 loopback.py\n    http: {healthcheck: /}\n";
     let env = Environment::new(config);
+    fixtures::write_loopback(env.path());
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()

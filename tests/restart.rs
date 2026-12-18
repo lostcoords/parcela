@@ -1,3 +1,5 @@
+mod fixtures;
+
 use parcela::process::{Identity, signal_verified};
 use serde_json::Value;
 use std::{
@@ -14,11 +16,11 @@ hooks:
   setup: {command: 'echo done >> setups'}
 services:
   web:
-    command: exec python3 -m http.server $PORT --bind 127.0.0.1
+    command: exec python3 loopback.py
     http: {healthcheck: /}
 "#;
 const API: &str = r#"  api:
-    command: exec python3 -m http.server $PORT --bind 127.0.0.1
+    command: exec python3 loopback.py
     http: {healthcheck: /, subdomain: api}
 "#;
 
@@ -27,6 +29,7 @@ struct Fixture(TempDir);
 impl Fixture {
     fn new(project: &str, config: &str) -> Self {
         let dir = TempDir::new().unwrap();
+        fixtures::write_loopback(dir.path());
         fs::write(dir.path().join("parcela.yaml"), project).unwrap();
         let proxy = available().local_addr().unwrap().port();
         fs::write(

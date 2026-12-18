@@ -1,3 +1,5 @@
+mod fixtures;
+
 use serde_json::Value;
 use std::{
     fs,
@@ -774,9 +776,10 @@ fn create_up_reuses_the_preview_policy_for_new_and_registered_worktrees() {
         return;
     }
     let f = Fixture::new(true);
+    fixtures::write_loopback(&f.source);
     fs::write(
         f.source.join("parcela.yaml"),
-        "version: 1\nproject: shop\nservices:\n  web:\n    command: exec python3 -m http.server $PORT --bind 127.0.0.1\n    http: {healthcheck: /}\n",
+        "version: 1\nproject: shop\nservices:\n  web:\n    command: exec python3 loopback.py\n    http: {healthcheck: /}\n",
     ).unwrap();
     let config = f.state.with_file_name("config.yaml");
     let port = || std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
