@@ -367,12 +367,29 @@ fn service_addresses(row: &Value, name: &str, endpoint: &Value) -> Vec<Address> 
         .filter_map(Value::as_str)
         .filter(|url| origin(url))
     {
+        let direct = endpoint["routes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| {
+                r["transport"] == "domain_tls"
+                    && r["authority"].as_str() == url.strip_prefix("https://")
+            });
         let (label, issue) = match endpoint["shared_kinds"][url].as_str() {
+            Some("domain") if direct => ("Tailnet Service", proxy_issue),
+            Some("paired_domain") if direct => ("Paired Service", proxy_issue),
             Some("lan") => (
                 "Paired LAN",
                 proxy_issue
                     .or_else(|| {
-                        (live["lan_published"] != true).then_some("LAN listener unavailable")
+                        // A sibling's mDNS conflict does not invalidate this service.
+                        let unavailable = live["unavailable_lan"]
+                            .as_object()
+                            .filter(|failures| !failures.is_empty())
+                            .map_or(live["lan_published"] != true, |failures| {
+                                failures.contains_key(name)
+                            });
+                        unavailable.then_some("LAN listener unavailable")
                     })
                     .or_else(|| publisher_issue("lan")),
             ),
@@ -1121,6 +1138,12 @@ mod tests {
             ])
         );
         own["live"]["lan_published"] = json!(false);
+        own["live"]["unavailable_lan"] = json!({"api": "mdns_conflict"});
+        assert_eq!(
+            listed(&own)["addresses"][1]["url"],
+            "https://shop.local:1443"
+        );
+        own["live"]["unavailable_lan"] = Value::Null;
         own["processes"][1]["state"] = json!("restarting");
         let failed = listed(&own);
         for index in [1, 2] {

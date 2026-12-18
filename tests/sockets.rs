@@ -61,7 +61,7 @@ fn long_state_directories_bind_short_private_sockets() {
     );
     assert_eq!(
         admin,
-        environment.control.with_file_name("proxy-admin.sock")
+        environment.control.with_file_name("account-admin.sock")
     );
 
     let server = Server::bind(&runtime).unwrap();

@@ -123,7 +123,7 @@ Use `parcela sharing --name review` to check preview defaults before registratio
 
 A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. The port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. Positive flags and environment variables together select the complete set of transports. For example, `--lan` alone skips a saved domain. On a new run, a port alone selects only eligible saved domains. On an active restart, it can move an existing domain listener and cannot add a domain. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
 
-Use `--no-share` to disable all three for one run. A worker-only project ignores account sharing defaults and rejects explicit requests to share. See the [preview examples](/docs/worktrees#preview-sharing).
+Use `--no-share` on its own to disable all three for one run. Combining it with explicit sharing options is an error. A worker-only project ignores account sharing defaults and rejects explicit requests to share. See the [preview examples](/docs/worktrees#preview-sharing).
 
 ## bookmark
 
@@ -468,12 +468,15 @@ parcela run -- sh -c 'exec python3 -m http.server "$PORT" --bind 127.0.0.1'
 ```text
 parcela server [status]
 parcela server inbox
+parcela server reviews --config FILE
 parcela server start [--port N]
 parcela server stop
 parcela server restart [--port N]
 parcela server run [--port N]
 parcela server refresh
 ```
+
+The experimental `server reviews` command starts an independent Linux x86-64 [team viewer](/docs/shared-machines#who-runs-a-pull-request-review). Its private socket requires separate ingress and GitHub App login.
 
 One background server runs the dashboard and supervises Caddy for all environments in this account’s state directory. `parcela ui` and `parcela up` with HTTP services start it on demand. Watcher-only environments need no server. See [Shared machines](/docs/shared-machines) for installation and routing across accounts.
 
@@ -537,6 +540,8 @@ Verified live through the [LAN redirect](#relay) on port 443: an iPhone (Brave o
 
 ```text
 parcela relay [status | install [--lan [--interface NAME]] | uninstall]
+parcela relay install --shared-lan FILE
+parcela relay uninstall --shared-lan
 ```
 
 The optional relay makes local URLs work without a port. Only `parcela relay install` sets it up. The system service forwards loopback port 443, and port 80 when free, to one user’s proxy. That proxy still runs Caddy as the user and handles TLS. Use `parcela relay` to check whether it is installed.
@@ -545,6 +550,8 @@ The optional relay makes local URLs work without a port. Only `parcela relay ins
 | --- | --- |
 | `status` | Shows whether the relay is installed, whether it takes port 80, and the port it forwards to, as installed. JSON adds `proxy_port`, this state directory's proxy port, and `lan`, the installed LAN redirect's `interface`, `target` port and `http`, read from its rules file, or `null`. |
 | `install` | Installs the relay after a password prompt. Refuses an occupied 443. On macOS it is a launchd daemon running `nc`; on Linux, systemd socket units running `systemd-socket-proxyd`. |
+| `install --shared-lan FILE` | Install the optional Linux [shared LAN relay](/docs/shared-machines#share-on-the-lan). |
+| `uninstall --shared-lan` | Remove the shared LAN relay independently of the loopback relay. |
 | `install --lan` | Installs the LAN redirect instead, after a password prompt. macOS only. `--interface` picks the interface; the default holds the detected LAN address. |
 | `uninstall` | Removes the relay and the LAN redirect. |
 
@@ -615,6 +622,9 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 | `sharing.previews` | Apply saved sharing defaults to preview checkouts too. Defaults to `false`. Explicit flags and environment requests still work on previews. |
 | `sharing.tailscale_socket` | Absolute Unix socket path of an existing [personal daemon](/docs/shared-machines#use-a-dedicated-tailscale-node). Selecting a daemon leaves sharing off. |
 | `sharing.pair_domains` | Require [browser approval](/docs/shared-machines#choose-who-can-open-the-app) for every domain share, including explicit domains. Defaults to `false`. Restart affected runs after changes. |
+| `sharing.service` | Absolute path to the operator’s [Tailscale Service binding](/docs/shared-machines#use-a-tailscale-service). Selects TLS delivery for one domain. Does not enable sharing. |
+| `sharing.lan_alias` | Account name suffix for LAN links, such as `alice` for `shop-alice.local`. |
+| `sharing.lan_relay` | Require an enrolled Linux shared LAN relay and matching alias. Defaults to `false`. |
 | `sharing.domain_port` | The loopback port for `sharing.domains`, 1480 by default, minimum 1024. Requires `sharing.domains`. |
 | `sharing.lan` | `true` shares primary checkouts at `.local` names, like `--lan`. |
 | `sharing.lan_ip` | The LAN address when LAN sharing is on, like `--lan-ip`. It does not turn LAN sharing on. |

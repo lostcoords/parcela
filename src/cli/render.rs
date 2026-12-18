@@ -19,6 +19,20 @@ pub fn unavailable_domains(row: &Value) -> String {
 
 fn unavailable_shares(row: &Value) -> String {
     let mut notice = unavailable_domains(row);
+    for route in row["live"]["endpoints"]
+        .as_object()
+        .into_iter()
+        .flat_map(|e| e.values())
+        .flat_map(|e| e["routes"].as_array().into_iter().flatten())
+    {
+        if let Some(reason) = route["reason"].as_str() {
+            notice.push_str(&format!(
+                "  {} · {}. Run parcela doctor for details.\n",
+                cell(&route["authority"]),
+                reason.replace('_', " ")
+            ));
+        }
+    }
     if row["live"]["tailscale_published"] == false {
         notice
             .push_str("  Tailscale routes unavailable. Check publisher status and the proxy log\n");

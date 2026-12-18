@@ -146,7 +146,39 @@ pub fn ensure_running(state: &Path, host: &str) -> Result<Router> {
             crate::paint::Paint::note(&started_hint(router, host, trusted(state) == Some(true)))
         }
     }
+    ensure!(
+        started.router().protocol == PROTOCOL,
+        "incompatible owner protocol. Stop older HTTP environments, then run `parcela server refresh`"
+    );
     Ok(started.router().clone())
+}
+
+/// The old owner protocol sends Caddy JSON. Never strand those owners
+/// by replacing their admin socket while a generation is still running.
+pub fn check_upgrade(state: &Path) -> Result<()> {
+    let directory = router::proxy_dir(state);
+    let Ok(evidence) = private::read_json::<ProxyEvidence>(&directory.join("owner.json")) else {
+        return Ok(());
+    };
+    if evidence.router.protocol >= 15 {
+        return Ok(());
+    }
+    if let Some(registry) = crate::state::registry::Registry::open(state, false)? {
+        for session in registry.sessions()? {
+            if session.router_token.is_none() {
+                continue;
+            }
+            let path = state.join("environments").join(&session.environment_id);
+            if crate::environment::record::Record::read(&path, &session)
+                .is_ok_and(|record| record.owner_holds(&path))
+            {
+                bail!(
+                    "older HTTP owners are still running. Run `parcela down` in each active checkout, then `parcela server refresh` and start them again with the intended sharing flags"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Replace an older running proxy with this executable on its existing front door.
@@ -192,6 +224,7 @@ fn refresh_proxy(state: &Path, explicit: bool) -> Result<Option<Router>> {
     {
         return Ok(None);
     }
+    check_upgrade(state)?;
     // Check the replacement binary before withdrawing working routes.
     let backend = crate::process::version(&crate::state::host::caddy(), "version")?;
     ensure!(

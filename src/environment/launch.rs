@@ -256,6 +256,10 @@ pub fn validate_request(
     request: &share::Request,
 ) -> Result<()> {
     ensure!(
+        request.service.is_none() || !manifest.services.values().any(|s| s.wildcard),
+        "nested tenant names require an external domain bridge"
+    );
+    ensure!(
         matches!(launch, Launch::Up) || manifest.services.len() == 1,
         "literal run supports one HTTP service; use up for a service set"
     );
@@ -331,6 +335,10 @@ pub fn preflight(
     let default = endpoints
         .iter()
         .find(|endpoint| Some(endpoint.service.as_str()) == manifest.default_service.as_deref());
+    ensure!(
+        request.service.is_none() || !manifest.services.values().any(|s| s.wildcard),
+        "nested tenant names require an external domain bridge"
+    );
     ensure!(
         matches!(launch, Launch::Up) || !request.any(),
         "sharing needs up; run starts no publishers"

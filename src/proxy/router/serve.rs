@@ -101,7 +101,7 @@ fn only_reclaim_dead_listeners_with_matching_ownership() {
     let dir = temp.path().join("private");
     fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
     private::directory(&dir).unwrap();
-    let admin = dir.join("proxy-admin.sock");
+    let admin = dir.join("account-admin.sock");
     let path = dir.join("1234567890abcdef12345678");
     let moved = dir.join("moved");
     let bind = || {

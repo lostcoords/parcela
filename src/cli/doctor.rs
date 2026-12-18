@@ -381,8 +381,53 @@ pub fn run(probes: Probes<'_>, out: Output) -> Result<bool> {
     });
     let status = current_status(probes.path, probes.state).unwrap_or_default();
     let missing = super::render::unavailable_domains(&status);
-    if !missing.is_empty() {
+    if !missing.is_empty()
+        && !status["live"]["unavailable_domains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|d| d["service"].is_object())
+    {
         checks.push(Check::fail("domain", missing.trim(), "check for a conflicting shared hostname or domain port, then restart with a distinct name or --domain-port and update your front proxy"));
+    }
+    for route in status["live"]["endpoints"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .flat_map(|e| e["routes"].as_array().into_iter().flatten())
+    {
+        if let Some(code) = route["reason"].as_str() {
+            let fix = match code {
+                "binding_changed" => {
+                    "Ask the operator to check enrollment. Restart with the intended sharing flags."
+                }
+                "renewal_pending" => {
+                    "The previous certificate is still serving. Ask the operator to check the renewed chain and matching key before expiry."
+                }
+                "certificate_invalid" => {
+                    "Ask the operator to check the wildcard, trust chain, key permissions and expiration."
+                }
+                "interface_missing" => {
+                    "Reconnect to the selected network or restart with --lan-ip."
+                }
+                "relay_missing" => {
+                    "Ask the host administrator to check parcela relay status and the account mapping."
+                }
+                "mdns_conflict" | "alias_conflict" | "route_conflict" => {
+                    "Choose a distinct hostname or coordinate a new account alias with the operator."
+                }
+                "port_in_use" => {
+                    "Ask the operator to check the listener assignment. Do not take over another listener."
+                }
+                "lease_expired" => "Check the environment owner and parcela server status.",
+                _ => "Inspect the publisher process and proxy log.",
+            };
+            checks.push(Check::fail(
+                "sharing",
+                format!("{}: {code}", super::output::cell(&route["authority"])),
+                fix,
+            ));
+        }
     }
     let exe = std::env::current_exe()?;
     let method = super::upgrade::install_method();

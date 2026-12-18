@@ -4,6 +4,7 @@ import http.client
 import json
 from pathlib import Path
 import socket
+import ssl
 import os
 import shutil
 import signal
@@ -156,6 +157,7 @@ def check(live, source, mode, revoked, daemon):
     assert '100.100.1.2' in headers['X-Forwarded-For'], headers
     assert headers['Cookie'] == 'theme=blue; app=kept', headers
     wait_for(lambda: resolve('shop.local'), [live.proxy, owner])
+    wait_for(lambda: live.json(source,'status','--current')['live']['lan_published'], [live.proxy, owner])
 
     def visit(cookie=''):
         return lan_fetch(live, IP, 'shop.local', cookie)
@@ -295,6 +297,61 @@ def check_caddy_recovery(live):
     print('PASS Serve reclaims its private socket after Caddy SIGKILL, app PID unchanged')
 
 
+def check_interfaces():
+    second = '192.168.6.10'
+    with Live('lan-interfaces', 'caddy') as live:
+        live.cli(live.root, 'config', 'set', 'sharing.lan_alias', 'alice')
+        live.start_proxy()
+        shop = live.checkout('shop', MANIFEST)
+        photo = live.checkout('photo', MANIFEST.replace('project: shop', 'project: photo'))
+
+        def active(source):
+            return live.json(source, 'status', '--current')['live']['lan_published']
+
+        for source, ip, name in ((shop, IP, 'shop-alice.local'), (photo, second, 'photo-alice.local')):
+            data = live.json(source, 'up', '--detach', '--lan-ip', ip)
+            live.ports.extend(item['backend_port'] for item in data['session']['endpoints'])
+            wait_for(lambda: active(source), [live.proxy])
+            assert lan_fetch(live, ip, name, path='/_parcela/ca.crt')[0] == 200
+            assert lan_fetch(live, ip, name, 'Sec-Fetch-Dest: image\r\n')[0] == 403
+
+        for ip, other in ((second, 'shop-alice.local'), (IP, 'photo-alice.local')):
+            for path in ('/', '/_parcela/ca.crt'):
+                try:
+                    assert lan_fetch(live, ip, other, path=path)[0] == 404
+                except (ConnectionResetError, ssl.SSLError):
+                    pass  # Caddy can reject the SNI during TLS negotiation.
+        assert resolve('shop-alice.local')
+        conflict = live.checkout('busy', MANIFEST.replace('project: shop', 'project: busy'))
+        with subprocess.Popen(['avahi-publish', '-a', '-R', 'busy-alice.local', second]) as rival:
+            try:
+                wait_for(lambda: subprocess.run(['avahi-resolve', '-4', '-n', 'busy-alice.local'],
+                                                capture_output=True, timeout=8).returncode == 0, [rival])
+                live.cli(conflict, 'up', '--detach', '--lan-ip', IP)
+                def rejected():
+                    current = live.json(conflict, 'status', '--current')['live']
+                    return current.get('unavailable_lan', {}).get('web') == 'mdns_conflict'
+                wait_for(rejected, [live.proxy, rival])
+                assert not active(conflict) and active(shop) and active(photo)
+                assert lan_fetch(live, IP, 'busy-alice.local', path='/_parcela/ca.crt')[0] == 503
+                live.cli(conflict, 'down')
+                print('PASS mDNS conflict leaves the unrelated LAN listeners available')
+            finally:
+                rival.terminate()
+        subprocess.run(['ip', 'link', 'set', 'fixture', 'multicast', 'off'], check=True)
+        wait_for(lambda: active(shop) is False, [live.proxy])
+        assert active(photo) and live.request('shop.localhost')
+        subprocess.run(['ip', 'link', 'set', 'fixture', 'multicast', 'on'], check=True)
+        wait_for(lambda: active(shop), [live.proxy])
+        # Moving the same address to another interface must withdraw the first binding.
+        subprocess.run(['ip', 'addr', 'del', IP + '/24', 'dev', 'fixture'], check=True)
+        subprocess.run(['ip', 'addr', 'add', IP + '/24', 'dev', 'fixture2'], check=True)
+        wait_for(lambda: active(shop) is False, [live.proxy])
+        assert active(photo) and live.request('shop.localhost')
+        wait_for(lambda: not resolve('shop-alice.local'), [live.proxy])
+        print('PASS per-account alias, scoped app and certificate routes, interface replacement')
+
+
 def main():
     if os.getpid() != 1 or os.environ.get('CARGO_TARGET_DIR') != '/tmp':
         raise SystemExit('run with scripts/check-sharing in a private namespace')
@@ -315,6 +372,7 @@ def main():
             check_caddy_recovery(live)
         unrelated.terminate()
         unrelated.wait(timeout=5)
+        check_interfaces()
 
 
 if __name__ == '__main__':

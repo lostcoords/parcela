@@ -40,7 +40,7 @@ Use your own account for manual reviews. The [GitHub inbox](/docs/worktrees#revi
 
 For team-owned work, choose **one** account. If your team already shares a trusted development account, you can use it. For unattended work on Linux, the [Ansible example](https://github.com/lostcoords/parcela/tree/main/examples/team-server) prepares a dedicated non-login `parcela` account instead. It creates a private home and starts no services. Give it its own port and keep personal credentials out of it.
 
-The [team preview proposal](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/team-previews.md) describes a future review service. Today Parcela supports an on-demand GitHub App inbox. It does not provision a tailnet node, accept remote sign-ins or launch PRs automatically.
+For a private team repository, the experimental [team viewer](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/team-previews.md) on Linux x86-64 runs separately with `parcela server reviews --config FILE`. Route only the configured viewer origin to its private socket and preserve the original Host. Each reviewer signs in with GitHub. Keep the local Parcela dashboard private. An operator must separately configure the GitHub App, trusted guest image and network access.
 
 ## Pick one port per account
 
@@ -84,7 +84,7 @@ Discuss system trust with everyone who uses the machine before accepting a passw
 
 ## Choose who can open the app
 
-The front proxy decides who can reach a domain. Once through, visitors can use the app, including any writes the app permits. The shared widget has read-only controls. A visitor gets no dashboard session.
+The front proxy or Tailscale Service grant decides who can reach a domain. Once through, visitors can use the app, including any writes the app permits. The shared widget has read-only controls. A visitor gets no dashboard session.
 
 To require your approval for each browser on each domain host, run these commands in the account that owns the environment. A plain restart keeps the active domains and applies the stricter gate.
 
@@ -97,6 +97,64 @@ parcela devices
 Have the visitor open the page. Check the ID on their waiting screen with them before running `parcela devices approve ID`. Use `parcela devices deny ID` to decline a request or `parcela devices revoke ID` to remove existing access. Pending requests expire after 15 minutes. The browser can ask again by opening the link. Approval lasts up to 12 hours and ends when the environment restarts. API calls without approval receive a 403. Use application authentication for accounts and permissions inside the app.
 
 Pairing applies to domain routes only. A LAN share has its own approval. Direct backend ports, local URLs and Tailscale Serve bypass domain approval. Use `parcela restart --detach --no-share` to withdraw all shared URLs for this run.
+
+## Use a Tailscale Service
+
+For a temporary link, use `parcela up --detach --tailscale`. This uses the node’s hostname and a free HTTPS port. For stable names like `shop.alice.example.com` and `gallery-shop.alice.example.com`, enroll one [Tailscale Service](https://tailscale.com/docs/features/tailscale-services) for Alice. All her published domains on this Service share a network audience. Give Bob his own Service and grant.
+
+### Operator setup
+
+1. Define the Service for TCP 443, authorize the host and grant access only to the intended viewers. Point the DNS-only wildcard `*.alice.example.com` at the Service IP.
+2. Configure [raw TCP forwarding](https://tailscale.com/docs/reference/tailscale-cli/serve) to `127.0.0.1:24443`. The account’s Caddy terminates TLS. Never forward to the local dashboard port. Use a different port for each account.
+3. Issue a publicly trusted certificate for exactly `*.alice.example.com`. Keep DNS credentials with the operator. Deliver a PEM chain and matching unencrypted key. Use a private primary group for Alice alone. Root owns each file and its parent directories. Use real paths without symlinks, no group or other write permissions, and mode `0640` for the key with Alice’s private group.
+4. Place the following binding in `/etc/parcela/services/alice.json`, using Alice’s actual UID and assigned values. Automate certificate renewal and verify it from an allowed client.
+
+```json
+{
+  "version": 1,
+  "uid": 1001,
+  "service": "svc:parcela-alice",
+  "domain": "alice.example.com",
+  "tls_port": 24443,
+  "certificate": "/etc/parcela/certs/alice/fullchain.pem",
+  "private_key": "/etc/parcela/certs/alice/key.pem"
+}
+```
+
+### Publish via the Service
+
+For an existing bridge, stop its shares and remove the old wildcard handler before switching. Clear `sharing.domain_port` and any conflicting defaults. Run the following as Alice.
+
+```sh
+parcela config set sharing.service /etc/parcela/services/alice.json
+parcela config set sharing.pair_domains true
+parcela sharing --domain alice.example.com
+parcela up --detach --domain alice.example.com
+```
+
+The binding alone enables no sharing. This mode supports one suffix and one label per endpoint. For nested tenants use a front proxy. The operator's Service and wildcard stay in place after `down`. A local status check cannot prove remote reachability. Verify an allowed client, a denied client and the retired IP before relying on new grants.
+
+## Share on the LAN
+
+Linux LAN publication requires Avahi and `libavahi-client.so.3`. On macOS, Parcela uses Bonjour. Use `parcela config set sharing.lan_alias alice` to distinguish `shop-alice.local` from Bob’s `shop-bob.local`. Start with `parcela up --detach --lan`. Use `--lan-ip` to select a private address. Direct LAN sharing uses your account's HTTPS port. Each browser needs approval. Existing hostname-only grants require pairing again. Verify the CA fingerprint independently before trusting a device certificate.
+
+For portless LAN on Linux with systemd, an administrator can install a shared TLS dispatcher. Replace the interface, address, aliases and UIDs with real assignments. Use unique aliases of up to 20 lowercase ASCII letters or digits, starting with a letter. Save this example as a root-owned, readable `/etc/parcela/lan.json` under protected directories.
+
+```json
+{
+  "version": 1,
+  "interface": "enp1s0",
+  "address": "192.168.1.40",
+  "accounts": [
+    { "uid": 1001, "alias": "alice" },
+    { "uid": 1002, "alias": "bob" }
+  ]
+}
+```
+
+The operator runs `parcela relay install --shared-lan /etc/parcela/lan.json`. Check `parcela relay status`. This installs a separate unprivileged dispatcher and systemd listener on the chosen LAN address at TCP 443. Each account keeps its own TLS keys. Reinstall when updating the dispatcher binary. Remove it separately with `parcela relay uninstall --shared-lan`.
+
+With the alias already set, each account opts in with `parcela config set sharing.lan_relay true`. Restart the intended run with `parcela restart --detach --lan`. If the relay is unavailable, Parcela does not open a different LAN port. A machine without this relay can use the explicit port. The macOS `relay install --lan` redirect still serves one account.
 
 ## Route a shared domain
 

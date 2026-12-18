@@ -2,7 +2,7 @@
 
 Downloads the two latest releases older than this build (or the tags in PARCELA_UPGRADE_FROM),
 starts environments and the proxy with each, then drives them with this build: the old owners must
-answer it, the proxy must be replaced without touching them, and down, restart and up must work.
+answer it. Compatible upgrades preserve owners. Older writers require a controlled stop before refresh.
 """
 import hashlib
 import json
@@ -12,6 +12,7 @@ import platform
 import re
 import shutil
 import subprocess
+import socket
 import tarfile
 import time
 import urllib.request
@@ -120,7 +121,30 @@ def run(caddy, **_):
             began = time.monotonic()
             first = {row['workspace']['label']: row['state'] for row in live.json(live.root, 'ls')['workspaces']}
             assert proxy.poll() is None, 'listing environments replaced the proxy'
+            protocol = json.loads((live.state / 'proxy/router.json').read_text())['protocol']
+            migration = protocol < 15
+            if migration:
+                # Refuse a partial takeover before changing any running app or socket.
+                refused = live.cli(live.root, 'proxy', 'refresh', check=False)
+                assert refused.returncode and 'older HTTP owners' in refused.stderr, refused
+                for app in apps.values():
+                    assert live.request(app['host'])['pid'] == app['pid']
+                for app in apps.values():
+                    live.json(app['source'], 'down')
             live.json(live.root, 'proxy', 'refresh')
+            if migration:
+                for app in apps.values():
+                    started = live.json(app['source'], 'up', '--detach', '--no-share')
+                    assert started['session']['generation'] > app['generation']
+                    live.ports.extend(endpoint['backend_port'] for endpoint in started['session']['endpoints'])
+                    wait_for(lambda: live.request(app['host']))
+                    app['pid'] = live.request(app['host'])['pid']
+                if ip:
+                    with socket.socket() as probe:
+                        probe.settimeout(1)
+                        assert probe.connect_ex((ip, live.https)), 'legacy LAN route must stay withdrawn'
+                ip = None
+                began = time.monotonic()
             gaps = []
             def all_answer():
                 codes = [live.fetch(app['host'])[0] for app in apps.values()]
@@ -186,7 +210,7 @@ def run(caddy, **_):
                        if (runtime / 'data/setup-runs').exists()), 'setup never ran again'
             live.cli(live.root, 'proxy', 'stop')
             assert ca.read_bytes() == original_root, 'the upgrade replaced the private CA'
-            report[tag] = {'previous': previous, 'ca_preserved': True, 'old_owners_answered': 2, 'proxy_replaced': True, 'apps_kept_running': True,
+            report[tag] = {'previous': previous, 'ca_preserved': True, 'old_owners_answered': 2, 'proxy_replaced': True, 'apps_kept_running': not migration, 'controlled_restart': migration,
                            'down_restart_up': True, 'lan_gated_in': ip and round(served['gated'] - served['lan'], 2)}
     assert report, 'no earlier release to upgrade from'
     return report

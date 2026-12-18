@@ -177,6 +177,7 @@ pub fn run(state: &Path, command: ServerCommand, out: Output) -> Result<i32> {
             report_started(state, &started, out)
         }
         ServerCommand::Restart { listen } => {
+            proxy::check_upgrade(state)?;
             Registry::open(state, true)?.context("cannot create the registry")?;
             // A proxy this Parcela cannot read still holds the saved port until it stops.
             let running = match proxy::status(state)? {
@@ -223,10 +224,29 @@ pub fn run(state: &Path, command: ServerCommand, out: Output) -> Result<i32> {
 
 /// `parcela relay [status|install|uninstall]`: the system relay from 443 and 80 to the proxy.
 pub fn relay(state: &Path, command: RelayCommand, out: Output) -> Result<i32> {
+    use parcela::proxy::relay::shared;
     match command {
+        RelayCommand::Install {
+            shared_lan: Some(path),
+            ..
+        } => {
+            shared::install(&path)?;
+            out.emit(&json!({"shared_lan": shared::status()}), |_| {
+                "Shared LAN relay installed. Restart the selected LAN shares.\n".to_owned()
+            })?;
+            Ok(0)
+        }
+        RelayCommand::Uninstall { shared_lan: true } => {
+            shared::uninstall()?;
+            out.emit(&json!({"shared_lan": null}), |_| {
+                "Shared LAN relay removed.\n".to_owned()
+            })?;
+            Ok(0)
+        }
         RelayCommand::Install {
             lan: true,
             interface,
+            ..
         } => {
             Registry::open(state, true)?.context("cannot create the registry")?;
             let redirect = parcela::proxy::relay::install_lan(
@@ -250,7 +270,7 @@ pub fn relay(state: &Path, command: RelayCommand, out: Output) -> Result<i32> {
             let front_door = parcela::proxy::relay::install(state, FrontDoor::load(state)?)?;
             switch(state, front_door, out)
         }
-        RelayCommand::Uninstall => {
+        RelayCommand::Uninstall { shared_lan: false } => {
             let front_door = parcela::proxy::relay::uninstall(FrontDoor::load(state)?)?;
             switch(state, front_door, out)
         }
@@ -260,6 +280,7 @@ pub fn relay(state: &Path, command: RelayCommand, out: Output) -> Result<i32> {
             let relayed = parcela::proxy::relay::target().filter(|_| installed);
             let target = relayed.unwrap_or(front_door.https);
             let lan = parcela::proxy::relay::lan();
+            let shared_lan = shared::status();
             let report = json!({
                 "installed": installed,
                 "http": http,
@@ -267,6 +288,7 @@ pub fn relay(state: &Path, command: RelayCommand, out: Output) -> Result<i32> {
                 "target": target,
                 "proxy_port": front_door.https,
                 "lan": lan,
+                "shared_lan":shared_lan,
             });
             out.emit(&report, |style| {
                 let ports = if http { ":443 and :80" } else { ":443" };
@@ -308,7 +330,13 @@ pub fn relay(state: &Path, command: RelayCommand, out: Output) -> Result<i32> {
                     ),
                     _ => format!("{} Relaying {ports} to :{target}\n", style.ok()),
                 };
-                relay + &lan
+                let shared = shared_lan.map_or_else(String::new, |s| {
+                    format!(
+                        "Shared LAN relay: {}\n",
+                        s["detail"].as_str().unwrap_or("unknown")
+                    )
+                });
+                relay + &lan + &shared
             })?;
             Ok(0)
         }

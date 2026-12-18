@@ -32,6 +32,8 @@ pub enum LiveState {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EndpointHealth {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<crate::share::status::Report>,
     pub hostname: String,
     pub public_url: String,
     pub backend_port: u16,
@@ -59,6 +61,8 @@ pub struct LiveStatus {
     /// Present only on LAN runs. Caddy can lose the interface while mDNS is still running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_published: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unavailable_lan: std::collections::BTreeMap<String, String>,
     /// Only on Serve runs. The proxy owns each private Serve socket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale_published: Option<bool>,

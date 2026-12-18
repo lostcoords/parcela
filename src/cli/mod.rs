@@ -22,6 +22,14 @@ mod wait;
 use clap::{CommandFactory, FromArgMatches};
 
 pub fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__lan-publisher")) {
+        let input = std::env::args_os().nth(2).unwrap_or_default();
+        if let Err(e) = parcela::share::lan::publish(&input.to_string_lossy()) {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Keep clap's value sources so the sharing preview can explain flags vs environment.
     let matches = args::Args::command().get_matches();
     let args = args::Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());

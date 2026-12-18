@@ -41,7 +41,7 @@ pub fn injector(state: &Path) -> Result<PathBuf> {
 }
 
 pub fn proxy_admin(state: &Path) -> Result<PathBuf> {
-    Ok(directory(state)?.join("proxy-admin.sock"))
+    Ok(directory(state)?.join("account-admin.sock"))
 }
 
 /// `runtime` is the registry's `<state>/environments/<environment-id>` directory.

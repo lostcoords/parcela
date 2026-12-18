@@ -184,7 +184,7 @@ services:
             now = int(time.time() * 1000)
             pending = [dict(id=code, standing='pending', host=host, user_agent='Fixture browser',
                             address='192.0.2.1', requested_at_unix_ms=now, token_sha256=code * 8,
-                            expires_at_unix_ms=expiry)
+                            lan_scope=None if expiry else "fixture:web:direct", expires_at_unix_ms=expiry)
                        for code, host, expiry in [('11111111', 'store.local', None),
                                                   ('22222222', 'store.example.test', now + 43200000)]]
             with (live.state / 'proxy/devices.json').open('x') as queue:

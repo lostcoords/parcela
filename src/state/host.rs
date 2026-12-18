@@ -14,12 +14,15 @@ use std::{
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 26] = [
+pub const KEYS: [&str; 29] = [
     "sharing.domains",
     "sharing.previews",
     "sharing.domain_port",
+    "sharing.service",
     "sharing.pair_domains",
     "sharing.lan",
+    "sharing.lan_alias",
+    "sharing.lan_relay",
     "sharing.lan_ip",
     "sharing.tailscale",
     "sharing.tailscale_socket",
@@ -153,9 +156,12 @@ pub struct Sharing {
     /// Extend saved sharing defaults to preview worktrees.
     pub previews: Option<bool>,
     pub domain_port: Option<u16>,
+    pub service: Option<PathBuf>,
     pub pair_domains: Option<bool>,
     /// Also serve `.local` names on the LAN.
     pub lan: Option<bool>,
+    pub lan_alias: Option<String>,
+    pub lan_relay: Option<bool>,
     /// The LAN address when LAN sharing is on, instead of the detected one.
     pub lan_ip: Option<Ipv4Addr>,
     /// Also serve on the tailnet with `tailscale serve`.
@@ -187,11 +193,28 @@ pub struct Ports {
 
 impl Sharing {
     pub fn validate(&self) -> Result<()> {
+        if let Some(path) = &self.service {
+            ensure!(
+                path.is_absolute(),
+                "sharing.service requires an absolute operator binding path"
+            );
+            ensure!(
+                self.domain_port.is_none() && self.domains.len() <= 1,
+                "sharing.service takes one domain and no sharing.domain_port"
+            );
+        }
         if let Some(socket) = &self.tailscale_socket {
             crate::share::validate_socket_path(socket)?;
         }
         for domain in &self.domains {
             crate::share::domain_name(domain)?;
+        }
+        ensure!(
+            self.lan_relay != Some(true) || self.lan_alias.is_some(),
+            "sharing.lan_relay requires sharing.lan_alias"
+        );
+        if let Some(alias) = &self.lan_alias {
+            crate::share::lan::validate_alias(alias)?;
         }
         ensure!(
             self.domain_port.is_none() || !self.domains.is_empty(),
@@ -338,8 +361,11 @@ impl Host {
         Ok(match key {
             "sharing.previews" => json!(sharing.previews),
             "sharing.domains" => json!(sharing.domains),
+            "sharing.service" => json!(sharing.service),
             "sharing.domain_port" => json!(sharing.domain_port),
             "sharing.pair_domains" => json!(sharing.pair_domains),
+            "sharing.lan_alias" => json!(sharing.lan_alias),
+            "sharing.lan_relay" => json!(sharing.lan_relay),
             "sharing.lan" => json!(sharing.lan),
             "sharing.lan_ip" => json!(sharing.lan_ip),
             "sharing.tailscale" => json!(sharing.tailscale),
@@ -380,6 +406,7 @@ impl Host {
                 ensure!(!domains.is_empty(), "{key}: name at least one domain");
                 sharing.domains = domains;
             }
+            "sharing.service" => sharing.service = Some(value.into()),
             "sharing.domain_port" => {
                 let port = value
                     .parse::<u16>()
@@ -388,6 +415,11 @@ impl Host {
                     .with_context(|| format!("{key} {value}: use a port between 1024 and 65535"))?;
                 sharing.domain_port = Some(port);
             }
+            "sharing.lan_alias" => {
+                crate::share::lan::validate_alias(value)?;
+                sharing.lan_alias = Some(value.into());
+            }
+            "sharing.lan_relay" => sharing.lan_relay = Some(boolean(key, value)?),
             "sharing.lan" => sharing.lan = Some(boolean(key, value)?),
             "sharing.previews" => sharing.previews = Some(boolean(key, value)?),
             "sharing.pair_domains" => sharing.pair_domains = Some(boolean(key, value)?),
@@ -519,9 +551,18 @@ impl Host {
         let sharing = &mut self.sharing;
         match key {
             "sharing.domains" => (sharing.domains, sharing.domain_port) = (Vec::new(), None),
+            "sharing.service" => {
+                ensure!(
+                    sharing.domains.is_empty(),
+                    "clear sharing.domains before removing the Service binding"
+                );
+                sharing.service = None;
+            }
             "sharing.domain_port" => sharing.domain_port = None,
             "sharing.previews" => sharing.previews = None,
             "sharing.pair_domains" => sharing.pair_domains = None,
+            "sharing.lan_alias" => sharing.lan_alias = None,
+            "sharing.lan_relay" => sharing.lan_relay = None,
             "sharing.lan" => sharing.lan = None,
             "sharing.lan_ip" => sharing.lan_ip = None,
             "sharing.tailscale" => sharing.tailscale = None,
@@ -576,6 +617,7 @@ impl Host {
         }
         if !request.domains.is_empty() {
             request.domain_port = request.domain_port.or(sharing.domain_port);
+            request.service.clone_from(&sharing.service);
             request.pair_domains = sharing.pair_domains == Some(true);
         }
         if request.tailscale {
@@ -584,6 +626,8 @@ impl Host {
                 .clone_from(&sharing.tailscale_socket);
         }
         if request.lan || request.lan_ip.is_some() {
+            request.lan_alias.clone_from(&sharing.lan_alias);
+            request.lan_relay = sharing.lan_relay.unwrap_or(false);
             request.lan_ip = request.lan_ip.or(sharing.lan_ip);
         }
         defaults
@@ -695,6 +739,8 @@ mod tests {
             ("sharing.domain_port", "1481"),
             ("sharing.pair_domains", "true"),
             ("sharing.lan", "yes"),
+            ("sharing.lan_alias", "alice"),
+            ("sharing.lan_relay", "yes"),
             ("sharing.lan_ip", "192.168.1.20"),
             ("sharing.tailscale", "false"),
             (
@@ -734,8 +780,11 @@ mod tests {
                 ["sharing.domains", ["tower.example.com", "mb.example.org"]],
                 ["sharing.previews", true],
                 ["sharing.domain_port", 1481],
+                ["sharing.service", null],
                 ["sharing.pair_domains", true],
                 ["sharing.lan", true],
+                ["sharing.lan_alias", "alice"],
+                ["sharing.lan_relay", true],
                 ["sharing.lan_ip", "192.168.1.20"],
                 ["sharing.tailscale", false],
                 [

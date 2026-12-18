@@ -630,6 +630,8 @@ fn interrupted_status_only_recommends_actions_supported_by_the_record() {
     check(&record, "finish_stop");
     record.expires_at_unix_ms = None;
     record.share.domains.push(parcela::share::Domain {
+        binding_path: None,
+        service: None,
         name: "example.test".into(),
         prefix: Some("obsolete".into()),
         port: 443,

@@ -5,5 +5,6 @@ flowchart TD
     Owner -->|"leases ports"| Registry["SQLite registry"]
     Owner -->|"runs"| Services["Hooks and services"]
     Services -->|"project writes"| Data["PARCELA_DATA_DIR"]
-    Owner -->|"routes via admin socket"| Caddy["Caddy"]
-    Proxy -->|"supervises"| Caddy
+    Owner -->|"private refresh socket"| Proxy
+    Proxy -->|"verifies generation"| Registry
+    Proxy -->|"private admin socket"| Caddy["Account Caddy"]

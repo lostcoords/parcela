@@ -78,6 +78,8 @@ struct Service {
     shared: Vec<String>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     access: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    routes: Vec<crate::share::status::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
     backend_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +107,42 @@ impl Service {
                 && row["live"]["router_owned"] == true,
             shared,
             access,
+            routes: endpoint["routes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| {
+                    serde_json::from_value::<crate::share::status::Report>(r.clone()).ok()
+                })
+                .filter(|r| {
+                    environment::origin(&format!("https://{}", r.authority))
+                        && matches!(
+                            r.transport.as_str(),
+                            "lan_direct" | "lan_relay" | "serve" | "domain_http" | "domain_tls"
+                        )
+                        && matches!(r.approval.as_str(), "required" | "network")
+                        && r.reachability == "unverified"
+                        && matches!(r.state.as_str(), "unavailable" | "published")
+                        && r.reason.as_deref().is_none_or(|code| {
+                            matches!(
+                                code,
+                                "binding_changed"
+                                    | "certificate_invalid"
+                                    | "renewal_pending"
+                                    | "port_in_use"
+                                    | "lease_expired"
+                                    | "mdns_conflict"
+                                    | "publisher_failed"
+                                    | "interface_missing"
+                                    | "alias_conflict"
+                                    | "relay_missing"
+                                    | "listener_unavailable"
+                                    | "publication_pending"
+                                    | "route_conflict"
+                            )
+                        })
+                })
+                .collect(),
             backend_port: endpoint["backend_port"]
                 .as_u64()
                 .and_then(|n| n.try_into().ok()),
@@ -570,6 +608,7 @@ fn serve(
             &crate::proxy::devices::Ask {
                 host: hostname.context("missing device hostname")?,
                 domain_scope,
+                lan_scope: environment.filter(|_| domain_scope.is_none()),
                 cookie: if domain_scope.is_some() {
                     domain_cookie
                 } else {
@@ -1100,7 +1139,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = &directory.path().join("private");
         private::directory(state).unwrap();
-        let gate = "GET /_parcela/device HTTP/1.1\r\nHost: shop.local\r\nX-Parcela-Access: device\r\nX-Parcela-Hostname: shop.local\r\n";
+        let gate = "GET /_parcela/device HTTP/1.1\r\nHost: shop.local\r\nX-Parcela-Access: device\r\nX-Parcela-Environment: env1:web:direct\r\nX-Parcela-Hostname: shop.local\r\n";
         let waiting = response_in(state, &format!("{gate}Sec-Fetch-Dest: document\r\n\r\n"));
         let cookie = waiting
             .split("Set-Cookie: ")
@@ -1137,7 +1176,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = &directory.path().join("private");
         private::directory(state).unwrap();
-        let gate = "GET /_parcela/device HTTP/1.1\r\nHost: shop.local\r\nX-Parcela-Access: device\r\nX-Parcela-Hostname: shop.local\r\nX-Parcela-Client: 192.168.1.30\r\nUser-Agent: Phone\r\nSec-Fetch-Dest: document\r\n\r\n";
+        let gate = "GET /_parcela/device HTTP/1.1\r\nHost: shop.local\r\nX-Parcela-Access: device\r\nX-Parcela-Environment: env1:web:direct\r\nX-Parcela-Hostname: shop.local\r\nX-Parcela-Client: 192.168.1.30\r\nUser-Agent: Phone\r\nSec-Fetch-Dest: document\r\n\r\n";
         let waiting = response_in(state, gate);
         assert!(waiting.starts_with("HTTP/1.1 403"), "{waiting}");
         assert!(waiting.contains("Set-Cookie: parcela_device="), "{waiting}");

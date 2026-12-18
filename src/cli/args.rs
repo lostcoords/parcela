@@ -113,7 +113,7 @@ pub struct Sharing {
     /// Also serve on your tailnet with tailscale serve
     #[arg(long, hide_env_values = true, env = "PARCELA_TAILSCALE", value_parser = clap::builder::FalseyValueParser::new())]
     pub tailscale: bool,
-    /// Also serve at <name>.<DOMAIN> through your own HTTPS proxy, which forwards to --domain-port; repeatable
+    /// Serve at <name>.<DOMAIN> using the enrolled Service or a loopback HTTP bridge
     #[arg(
         long = "domain",
         hide_env_values = true,
@@ -348,7 +348,7 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<DevicesCommand>,
     },
-    /// Forward local ports 443 and 80 to one user’s proxy
+    /// Manage the local relay and optional LAN entry points
     Relay {
         #[command(subcommand)]
         command: Option<RelayCommand>,
@@ -558,6 +558,9 @@ pub enum RelayCommand {
     Status,
     /// Install the relay
     Install {
+        /// Install a separate multi-account Linux relay from an operator-owned map
+        #[arg(long, conflicts_with_all = ["lan", "interface"], value_name = "FILE")]
+        shared_lan: Option<PathBuf>,
         /// Install the LAN redirect instead: 443 and 80 on the LAN interface go to the proxy's
         /// LAN listener, so shared `.local` URLs need no port
         #[arg(long)]
@@ -566,8 +569,12 @@ pub enum RelayCommand {
         #[arg(long, requires = "lan", value_name = "NAME")]
         interface: Option<String>,
     },
-    /// Remove the relay and the LAN redirect
-    Uninstall,
+    /// Remove the local relay and macOS LAN redirect
+    Uninstall {
+        /// Remove only the multi-account Linux LAN relay
+        #[arg(long)]
+        shared_lan: bool,
+    },
 }
 
 #[derive(clap::Args)]

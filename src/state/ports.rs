@@ -29,7 +29,8 @@ pub(crate) fn allocate(
     mut reusable: BTreeSet<u16>,
 ) -> Result<Allocation> {
     // The host's `ports.backend`, read where the run starts.
-    let range = crate::state::host::Host::current()?.backend_ports();
+    let host = crate::state::host::Host::current()?;
+    let range = host.backend_ports();
     let sessions = registry.sessions()?;
     // A crashed checkout retains its own leases until the owner lock is acquired
     // and shutdown completes. Those slots still have to pass the normal bind probe.
@@ -40,6 +41,11 @@ pub(crate) fn allocate(
         })
         .flat_map(Session::leased_ports)
         .collect();
+    if let Some(path) = &host.sharing.service
+        && let Ok(service) = crate::share::service::Binding::read(path)
+    {
+        unavailable.insert(service.tls_port);
+    }
     reusable.retain(|p| !unavailable.contains(p));
     let mut probes = Vec::new();
     if let Some(requested) = port {

@@ -45,7 +45,11 @@ fn view(host: &Host, door: FrontDoor, state: &Path, editable: bool) -> Value {
         "sharing":{
             "domains":sharing.domains,
             "domain_port":sharing.domain_port.unwrap_or(crate::share::DOMAIN_PORT),
+            "service":sharing.service.is_some(),
             "lan":sharing.lan.unwrap_or(false),
+            "lan_alias":sharing.lan_alias,
+            "lan_relay":sharing.lan_relay.unwrap_or(false),
+            "lan_ip":sharing.lan_ip,
             "tailscale":sharing.tailscale.unwrap_or(false),
             "previews":sharing.previews.unwrap_or(false),
             "pair_domains":sharing.pair_domains.unwrap_or(false),

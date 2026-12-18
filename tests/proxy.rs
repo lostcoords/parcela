@@ -1280,32 +1280,36 @@ fn proxy_start_waits_for_a_transient_status_probe_to_release_the_owner_lock() {
 
 #[test]
 fn proxy_does_not_retain_an_unrelated_listener_inherited_from_its_caller() {
-    use std::{os::fd::AsRawFd, process::Stdio};
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
     let Some(caddy) = caddy() else {
         return;
     };
     let proxy = Proxy::new();
-    let foreign = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let foreign_port = foreign.local_addr().unwrap().port();
+    let foreign_port = free_port();
+    let foreign = TcpListener::bind(("127.0.0.1", foreign_port)).unwrap();
     let port = free_port().to_string();
     let fd = foreign.as_raw_fd();
-    // SAFETY: the test owns fd. This reproduces a descriptor inherited across a concurrent spawn.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    assert!(flags >= 0);
-    assert_eq!(
-        unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) },
-        0
-    );
-    let child = Command::new(env!("CARGO_BIN_EXE_parcela"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_parcela"));
+    command
         .arg("--state-dir")
         .arg(&proxy.state)
         .args(["proxy", "start", "--port", &port, "--caddy"])
         .arg(caddy)
         .env("PARCELA_NO_TRUST", "1")
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, flags) }, 0);
+        .stderr(Stdio::piped());
+    // Only this child should inherit the listener. Changing the parent's
+    // descriptor would let other concurrently spawning tests inherit it.
+    // SAFETY: fd stays open through spawn. fcntl is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn();
     drop(foreign);
     let started = child.unwrap().wait_with_output().unwrap();
     assert!(started.status.success(), "{}", stderr(&started));

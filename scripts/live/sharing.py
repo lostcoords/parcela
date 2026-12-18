@@ -1,10 +1,9 @@
 """Domain sharing: a run served at <name>.<domain> on a loopback port for the person's own proxy.
-LAN sharing behind device pairing, with a stand-in for dns-sd so no name is published.
+LAN sharing behind device pairing, only on the private network created by scripts/check-sharing.
 
 Tailscale sharing publishes to other devices, so it is not run here.
 """
 import http.client
-import ipaddress
 import json
 import os
 import re
@@ -40,13 +39,8 @@ def get(port, host, headers=None):
 
 
 def lan_address():
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        try:
-            probe.connect(('192.0.2.1', 9))
-        except OSError:
-            return None
-        address = probe.getsockname()[0]
-    return address if ipaddress.ip_address(address).is_private and not address.startswith('127.') else None
+    # Never select an actual workstation interface during regular live tests.
+    return '192.168.5.10' if os.environ.get('PARCELA_TEST_ISOLATED_LAN') == '1' else None
 
 
 def lan_fetch(live, ip, host, headers='', path='/', method='GET'):
@@ -70,18 +64,9 @@ def lan_fetch(live, ip, host, headers='', path='/', method='GET'):
 def lan_pairing(live, source, cases):
     ip = lan_address()
     if ip is None:
-        cases.append('lan-pairing-skipped-without-a-private-address')
+        cases.append('lan-pairing-requires-scripts-check-sharing')
         return
-    bin_dir = live.root / 'bin'
-    bin_dir.mkdir()
-    (bin_dir / 'dns-sd').write_text('#!/bin/sh\nexec sleep 86400\n')
-    (bin_dir / 'dns-sd').chmod(0o755)
-    path = os.environ['PATH']
-    os.environ['PATH'] = f'{bin_dir}:{path}'
-    try:
-        live.cli(source, 'up', '--detach', '--lan-ip', ip, timeout=60)
-    finally:
-        os.environ['PATH'] = path
+    live.cli(source, 'up', '--detach', '--lan-ip', ip, timeout=60)
     root = live.state / 'proxy/data/pki/authorities/local/root.crt'
     code, head, body = wait_for(lambda: (lambda answer: answer[0] == 200 and answer)(
         lan_fetch(live, ip, 'shop.local', path='/_parcela/ca.crt')), [live.proxy])

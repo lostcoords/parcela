@@ -162,6 +162,18 @@ pub fn bare(global: Global) -> Result<i32> {
 }
 
 pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
+    // Clap conflicts also count environment defaults. Only explicit flags
+    // are contradictory. --no-share must still suppress inherited sharing.
+    if let Some(("sharing" | "up" | "restart" | "create", args)) = matches.subcommand()
+        && args.get_flag("no_share")
+    {
+        ensure!(
+            !["lan", "lan_ip", "tailscale", "domains", "domain_port"]
+                .iter()
+                .any(|id| args.value_source(id) == Some(clap::parser::ValueSource::CommandLine)),
+            "--no-share cannot be combined with explicit sharing options"
+        );
+    }
     let out = Output::detect(cli.json);
     let instructions = match cli.command {
         Command::Skill => Some(include_str!("../../.agents/skills/parcela/SKILL.md")),

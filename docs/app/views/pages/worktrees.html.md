@@ -330,7 +330,7 @@ The publishers show up in `parcela status --current` and `parcela logs` as `parc
 
 ### Stop sharing
 
-Run `parcela down` in the shared checkout. This stops the environment and its mDNS or Tailscale publishers. To keep the app running locally, start it again with `parcela up --detach --no-share`. This overrides sharing flags, environment variables and host sharing defaults.
+Run `parcela down` in the shared checkout. This stops the environment and its mDNS or Tailscale publishers. To keep the app running locally, start it again with `parcela up --detach --no-share`. This overrides environment variables and host sharing defaults. Omit other sharing flags when using `--no-share`.
 
 Check `parcela status`. For Tailscale, also check `tailscale serve status` to confirm the run's ports are gone. Parcela leaves unrelated serve configuration alone.
 

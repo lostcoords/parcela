@@ -240,6 +240,7 @@ fn devices_are_approved_and_revoked_from_the_cli() {
     };
     assert_eq!(listed(&run)["devices"], serde_json::json!([]));
     let ask = |host| Ask {
+        lan_scope: Some("env:web:direct"),
         host,
         navigation: true,
         user_agent: "Phone",

@@ -221,9 +221,17 @@ async function checkReviewPreview(page) {
           response.on('data', chunk => chunks.push(chunk));
           response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
         });
-        proxy.on('error', error => reject(new Error(`${request.method()} ${new URL(request.url()).pathname}: ${error.code}`)));
+        proxy.on('error', error => {
+          // A reload can interrupt a live poll. Deliver that network failure to
+          // the browser so the dashboard must recover without a harness retry.
+          const path = new URL(request.url()).pathname;
+          if (error.code === 'ECONNRESET' && request.method() === 'GET' && path === '/api/status') {
+            resolve(null);
+          } else reject(new Error(`${request.method()} ${path}: ${error.code}`));
+        });
         proxy.end(request.postDataBuffer());
       });
+      if (!response) return route.abort('connectionreset');
       if (fake && fake[new URL(request.url()).pathname]) response.body = Buffer.from(JSON.stringify(fake[new URL(request.url()).pathname](JSON.parse(response.body))));
       delete response.headers['content-length'];
       delete response.headers['transfer-encoding'];

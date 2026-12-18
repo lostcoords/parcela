@@ -1,7 +1,7 @@
 //! `parcela server run`: the background process that owns Caddy, the dashboard and the badge
 //! injector, and renews route leases every second until a signal arrives.
 use super::router::{
-    PROTOCOL, RENEW, Router, VERSION, current, initial_configuration, proxy_dir, socket, sync,
+    PROTOCOL, RENEW, Router, VERSION, current, initial_configuration, proxy_dir, reconcile, socket,
     verify,
 };
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    io::Write,
     net::TcpListener,
     path::Path,
     process::Command,
@@ -36,6 +37,7 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
     // Read-only status probes briefly acquire this same lock before a daemon owns it.
     let _lifetime = Lock::wait(&directory.join("owner.lock"))?;
     let _update = Lock::wait(&directory.join("updates.lock"))?;
+    super::check_upgrade(state)?;
     let admin_socket = socket(state)?;
     crate::state::sockets::prepare(&admin_socket)?;
     let mut recovered = None;
@@ -54,6 +56,9 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
                 std::os::unix::net::UnixStream::connect(&admin_socket).is_err(),
                 "unknown live admin socket preserved"
             );
+            if let Some(lan) = &evidence.lan {
+                lan.clean()?;
+            }
             super::router::serve::clean(&evidence.serve, &admin_socket)?;
             evidence.socket.remove_socket(&admin_socket)?;
         }
@@ -68,6 +73,11 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
         protocol: PROTOCOL,
     };
     let config = initial_configuration(registry, &router)?;
+    let notify = super::router::notify_socket(state)?;
+    let (requests, notify_id) =
+        super::dashboard::listen(&notify, &directory.join("route-refresh.json"))?;
+    requests.set_nonblocking(true)?;
+    let acknowledgement = Uuid::parse_str(&router.token)?;
     let _dashboard = crate::proxy::dashboard::Server::start(state, &router)?;
     let _injector = crate::proxy::inject::Server::start(state)?;
     let config_path = directory.join("caddy.json");
@@ -143,6 +153,7 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
                 .context("proxy birth identity unavailable")?,
             child: identity.clone(),
             socket: private::Identity::read(&admin_socket)?,
+            lan: None,
             serve: Default::default(),
             router: router.clone(),
         },
@@ -156,13 +167,6 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
         front_door.describe()
     ));
     let mut refresh = Instant::now();
-    let loaded = directory.join("loaded.json");
-    let modified = || {
-        std::fs::metadata(&loaded)
-            .and_then(|file| file.modified())
-            .ok()
-    };
-    let mut synced = None;
     let result = loop {
         if !identity.alive() {
             break Err(anyhow::anyhow!(
@@ -180,19 +184,26 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
                 signals.received() as i32,
             );
         }
-        // An owner still running an older Parcela republishes its own rendering when it rebinds
-        // after a proxy upgrade; this proxy's rendering replaces it as soon as it lands.
-        if Instant::now() >= refresh || modified() != synced {
-            if let Err(error) = sync(registry, &router) {
-                crate::paint::Paint::note(&format!(
+        // Coalesce concurrent updates. A late owner cannot inject old state:
+        // all targets are read from the registry and verified at reconciliation.
+        let pending: Vec<_> = requests.incoming().take(64).map_while(Result::ok).collect();
+        if Instant::now() >= refresh || !pending.is_empty() {
+            match reconcile(registry, &router) {
+                Ok(()) => {
+                    for mut stream in pending {
+                        let _ = stream.write_all(acknowledgement.as_bytes());
+                    }
+                }
+                Err(error) => crate::paint::Paint::note(&format!(
                     "route lease renewal failed; routes expire: {error:#}"
-                ));
+                )),
             }
-            synced = modified();
             refresh = Instant::now() + RENEW;
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(50));
     };
+    drop(requests);
+    let _ = notify_id.remove_socket(&notify);
     // Caddy normally unlinks its socket itself; no delete/recovery of unknown sockets.
     result
 }
@@ -204,6 +215,8 @@ pub(crate) struct ProxyEvidence {
     pub daemon: crate::process::Identity,
     pub child: crate::process::Identity,
     pub socket: private::Identity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan: Option<super::router::lan::Relay>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub serve: super::router::serve::Listeners,
     pub router: Router,
@@ -245,7 +258,12 @@ pub(crate) fn stop_caddy(
 ) -> Result<()> {
     ensure!(caddy.alive(), "owned Caddy identity unavailable");
     verify(state, router)?;
-    let (status, _) = http::admin(&socket(state)?, "POST", "/stop", &[])?;
+    let (status, _) = http::admin(
+        &super::router::recorded_socket(state, router)?,
+        "POST",
+        "/stop",
+        &[],
+    )?;
     ensure!(status == 200, "owned Caddy rejected stop");
     let deadline = Instant::now() + Duration::from_secs(10);
     while caddy.alive() {

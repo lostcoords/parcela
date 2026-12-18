@@ -403,6 +403,19 @@
       branch.prepend(element('small', url === service.url ? 'Local' : service.access?.[url] || 'Shared'));
       branches.append(branch);
     }
+    const selected = service.routes || [];
+    const uid = selected[0]?.account_uid;
+    if (!inspecting && Number.isInteger(uid)) card.querySelector('p').append(' · UID ' + uid);
+    for (const route of selected.filter(item => item.state === 'unavailable')) {
+      branches.append(element('small', route.authority + ' · ' + (route.reason || 'unavailable').replaceAll('_', ' ')));
+    }
+    if (selected.some(item => item.reason === 'renewal_pending')) {
+      branches.append(element('small', 'Certificate renewal pending · previous certificate still in use'));
+    }
+    if (selected.some(item => item.approval === 'required') && selected.some(item => item.approval === 'network')) {
+      branches.append(element('small', 'A second link allows access without browser approval.'));
+    }
+    if (service.shared?.length) branches.append(element('small', 'Published locally · remote access unverified'));
     return card;
   };
   const searchable = s => [s.name, s.url, s.backend_port, ...(s.shared || [])];
@@ -582,13 +595,16 @@
     node.dataset.device = device.id;
     const pending = device.standing === 'pending';
     const when = ms => new Date(ms).toLocaleString();
-    const scope = device.scope === 'domain' ? 'This domain run' : 'LAN hostname';
+    const scope = device.scope === 'domain' ? ['This domain run', device.account].filter(Boolean).join(' · ')
+      : ['LAN hostname', device.account, device.lan_scope?.split(':')[1]].filter(Boolean).join(' · ');
     const until = pending ? device.pending_until_unix_ms : device.expires_at_unix_ms;
     node.querySelector('[data-slot=list-item-title]').textContent = device.host + ' · ' + device.id;
     const info = node.querySelector('[data-slot=list-item-subtitle]');
     info.textContent = [scope, device.address, (pending ? 'Requested ' : 'Approved ') +
       when(device.decided_at_unix_ms || device.requested_at_unix_ms),
-      until ? 'Expires ' + when(until) : 'Applies across runs'].filter(Boolean).join(' · ');
+      until ? (pending ? 'Request expires ' : 'Expires ') + when(until) : '',
+      device.scope === 'domain' ? 'Approval ends at restart or after 12 hours.' : 'Approval lasts across runs of this checkout.',
+      pending ? '' : 'Revocation blocks new requests. Existing connections may stay open.'].filter(Boolean).join(' · ');
     if (device.user_agent) {
       info.append(element('br'), document.createTextNode(device.user_agent));
     }
@@ -977,9 +993,11 @@
       ['HTTPS listener', '127.0.0.1:' + data.proxy_port],
       ['Backend ports', data.backend_ports], ['Relay', present(data.relay)],
       ['Trust prompt', data.trust ? 'Enabled' : 'Off'],
-      ['Domains', sharing.domains.join(', ') || 'None'], ['Domain port', sharing.domain_port],
+      ['Domains', sharing.domains.join(', ') || 'None'], sharing.service ? ['Domain ingress', 'Tailscale Service'] : ['Domain port', sharing.domain_port],
       ['Browser pairing', present(sharing.pair_domains)], ['Share previews', present(sharing.previews)],
-      ['LAN', present(sharing.lan)], ['Tailscale', present(sharing.tailscale)],
+      ['LAN', present(sharing.lan)], ['Tailscale Serve', present(sharing.tailscale)],
+      ['LAN names', sharing.lan_alias ? '*-' + sharing.lan_alias + '.local' : '*.local'],
+      ['LAN address', sharing.lan_ip || 'Automatic'], ['Shared LAN relay', present(sharing.lan_relay)],
     ]));
     $('integration').replaceChildren(...facts([
       ['Repository', github.repository || 'None'], ['Reviewers', github.reviewers],

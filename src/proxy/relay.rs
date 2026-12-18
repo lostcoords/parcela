@@ -670,3 +670,5 @@ mod tests {
         assert!(!redirect(true).reaches(ip, 1443, &elsewhere));
     }
 }
+
+pub mod shared;

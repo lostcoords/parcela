@@ -192,7 +192,7 @@ impl Pending {
 }
 
 /// Restore exactly the recorded transports, without adding new account
-/// defaults. Re-detect the LAN address because interfaces can change at boot.
+/// defaults. Require the same LAN binding after login.
 fn restore(share: &Share, sharing: &Sharing, role: Role) -> Result<Request> {
     // Login has no fresh opt-in. Previously shared previews, including those
     // started with one-off flags, must wait for an explicit restart.
@@ -203,9 +203,7 @@ fn restore(share: &Share, sharing: &Sharing, role: Role) -> Result<Request> {
         "preview was shared but sharing.previews is off. Run `parcela restart` with your intended sharing options"
     );
     share.check_restore(sharing)?;
-    let mut request = share.saved_request();
-    request.lan_ip = share.lan.and(sharing.lan_ip);
-    Ok(request)
+    Ok(share.saved_request())
 }
 
 /// The environments to start again: those whose last run was neither stopped with `down` nor is
@@ -299,14 +297,19 @@ mod tests {
         );
         let share = Share {
             lan: Some("192.168.1.20".parse().unwrap()),
+            lan_interface: Some("fixture".into()),
             domains: vec![
                 Domain {
+                    service: None,
+                    binding_path: None,
                     prefix: None,
                     paired: false,
                     name: "tower.example.com".into(),
                     port: 1480,
                 },
                 Domain {
+                    service: None,
+                    binding_path: None,
                     prefix: None,
                     paired: false,
                     name: "dev.example.org".into(),
@@ -332,6 +335,8 @@ mod tests {
     fn autostart_rejects_legacy_prefixes_and_pairing_changes() {
         let mut share = Share {
             domains: vec![crate::share::Domain {
+                service: None,
+                binding_path: None,
                 prefix: Some("alice".into()),
                 paired: true,
                 name: "tower.example.com".into(),

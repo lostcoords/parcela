@@ -1,6 +1,10 @@
 flowchart TD
     subgraph Host["Host"]
-        Local["Caddy on LAN IP"] -->|"Approved device, HTTP"| App["App on loopback"]
+        Local["Account LAN listener"] -->|"Approved device, HTTP"| App["App on loopback"]
+        Relay["Shared LAN relay"] -->|"Encrypted, per-account socket"| Local
+        VIP["Account Tailscale Service"] -->|"Raw TCP to loopback 24443"| TLS["Domain TLS listener"]
+        TLS -->|"Pairing enabled"| Gate
+        TLS -->|"Without pairing"| App
         Front["Your front proxy"] -->|"HTTP :1480"| Route["Caddy domain route"]
         Route -->|"Default"| App
         Route -->|"Pairing enabled"| Gate["Browser approval per host and run"]
@@ -9,5 +13,7 @@ flowchart TD
         Check -->|"HTTP"| App
     end
     LAN["LAN device"] -->|"HTTPS :1443"| Local
+    LAN -->|"Optional Linux relay, HTTPS 443"| Relay
+    Peer["Tailnet device"] -->|"Wildcard, HTTPS 443"| VIP
     Domain["Domain visitor"] -->|"HTTPS"| Front
-    Peer["Tailnet device"] -->|"HTTPS"| Serve
+    Peer -->|"Temporary HTTPS port"| Serve

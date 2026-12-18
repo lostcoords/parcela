@@ -53,7 +53,7 @@ cancels affected jobs. Duplicate polls preserve the current room only while
 the PR, base, head and eligibility remain unchanged.
 
 Give the team viewer its own Tailscale Service when its audience differs
-from the developers sharing personal apps. The [sharing proposal](../../specs/sharing.md)
+from the developers sharing personal apps. The [sharing specification](../../specs/sharing.md)
 uses the existing node and a separate destination for the viewer.
 Check the reviewer's identity and repository access before returning any
 project information.

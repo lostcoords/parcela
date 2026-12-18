@@ -390,6 +390,11 @@ impl Owner<'_> {
                         .div_ceil(1000);
                     eprintln!("  Preview expires in {remaining}s");
                 }
+                if self.record.share.lan.is_some() && active.lan_names.len() != endpoints.len() {
+                    crate::paint::Paint::note(
+                        "LAN discovery pending. Check parcela status after the name is confirmed. For conflicts, choose another sharing.lan_alias.",
+                    );
+                }
                 if self.record.share.tailscale.is_some() && active.tailscale.is_none() {
                     crate::paint::Paint::note("Tailscale routes unavailable. Check the proxy log");
                 }
@@ -548,6 +553,7 @@ impl Owner<'_> {
                 self.record.manifest.shutdown_timeout_seconds
             );
         }
+        self.record.share.forget_claims(self.registry.state_path());
         // A stop can adopt an already completed hook or reap one during shutdown.
         self.remember_setup()?;
         // Its processes are gone, but what the stop command manages may still run.
@@ -600,20 +606,33 @@ fn live_status(owner: &Owner<'_>) -> Result<serde_json::Value> {
     if requested_tailscale && !supervisor.serve_running(all.len()) {
         share.tailscale = None;
     }
-    let lan_published = share.lan.map(|ip| {
-        router_owned
-            && route_published
-            && current_router.as_ref().is_some_and(|router| {
-                router::listening(
-                    registry.state_path(),
-                    "lan",
-                    &format!("{ip}:{}", router.front_door.https),
-                )
-            })
-    });
+    let lan_published = owner
+        .record
+        .share
+        .lan
+        .map(|_| share.lan_names.len() == all.len());
+    let requested = &owner.record.share;
+    let unavailable_lan = requested
+        .lan_names
+        .iter()
+        .filter(|(service, _)| !share.lan_names.contains_key(*service))
+        .map(|(service, host)| {
+            (
+                service.to_owned(),
+                requested
+                    .lan_failure(registry.state_path(), host, router_owned && route_published)
+                    .to_owned(),
+            )
+        })
+        .collect();
     let mut endpoints = BTreeMap::new();
     let mut listeners = Vec::new();
-    let snapshot = Listeners::inspect(all.iter().map(|endpoint| endpoint.backend_port))?;
+    let snapshot = Listeners::inspect(
+        all.iter()
+            .map(|endpoint| endpoint.backend_port)
+            .chain(unavailable_domains.iter().map(|domain| domain.port)),
+    )?;
+    let issues = share.domain_diagnostics(&unavailable_domains, registry.state_path(), &snapshot);
     for endpoint in all {
         let pids = snapshot.owned(endpoint.backend_port, &roots)?;
         let port = endpoint.backend_port;
@@ -637,9 +656,17 @@ fn live_status(owner: &Owner<'_>) -> Result<serde_json::Value> {
         };
         listeners.extend(&pids);
         let routes = share.routes(&endpoint);
+        let reports = owner.record.share.reports(
+            &endpoint,
+            &routes,
+            router_owned && route_published,
+            registry.state_path(),
+            &issues,
+        );
         endpoints.insert(
             endpoint.service.clone(),
             EndpointHealth {
+                routes: reports,
                 shared: routes.iter().map(|(url, _)| url.clone()).collect(),
                 shared_kinds: routes.into_iter().collect(),
                 hostname: endpoint.hostname,
@@ -677,6 +704,7 @@ fn live_status(owner: &Owner<'_>) -> Result<serde_json::Value> {
         router_owned,
         route_published,
         lan_published,
+        unavailable_lan,
         tailscale_published: requested_tailscale.then_some(share.tailscale.is_some()),
         unavailable_domains,
         owner_pid: std::process::id(),

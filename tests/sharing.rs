@@ -108,11 +108,11 @@ fn explains_the_winner_for_each_setting_without_starting_services() {
 }
 
 #[test]
-fn no_share_wins_over_flags_settings_and_malformed_environment_values() {
+fn no_share_wins_over_settings_and_malformed_environment_values() {
     let cli = Preview::new(WEB, "sharing: {domains: [home.example.org], lan: true}");
     let report = cli
         .run(
-            &["--tailscale", "--lan", "--no-share"],
+            &["--no-share"],
             &[
                 ("PARCELA_DOMAIN", "SECRET"),
                 ("PARCELA_DOMAIN_PORT", "SECRET"),
@@ -125,6 +125,38 @@ fn no_share_wins_over_flags_settings_and_malformed_environment_values() {
     assert_eq!(report["domains"], json!([]));
     assert_eq!(report["domain_port"], Value::Null);
     assert_eq!(report["sources"]["domains"], "--no-share");
+}
+
+#[test]
+fn no_share_rejects_conflicting_flags_but_never_requires_service_enrollment() {
+    let cli = Preview::new(
+        WEB,
+        "sharing: {service: /not-installed/account.json, domains: [alice.example.org]}",
+    );
+    assert!(cli.run(&[], &[]).is_err());
+    for flag in [
+        "--lan",
+        "--tailscale",
+        "--domain=alice.example.org",
+        "--domain-port=1480",
+        "--lan-ip=192.168.0.1",
+    ] {
+        assert!(
+            cli.run(&["--no-share", flag], &[])
+                .unwrap_err()
+                .contains("--no-share")
+        );
+    }
+    let local = cli
+        .run(
+            &["--no-share"],
+            &[("PARCELA_LAN", "1"), ("PARCELA_TAILSCALE", "1")],
+        )
+        .unwrap();
+    assert_eq!(local["domains"], json!([]));
+    assert!(local["service"].is_null());
+    assert_eq!(local["tailscale"], false);
+    assert_eq!(local["lan"], false);
 }
 
 #[test]

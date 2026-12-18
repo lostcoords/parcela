@@ -1,6 +1,8 @@
 //! The proxy's routes: the Caddy configuration for running environments, its private admin
 //! socket, and the per-second route leases that expire routes when nobody renews them.
+pub(crate) mod lan;
 pub(crate) mod serve;
+mod service;
 use crate::{
     http,
     proxy::devices::COOKIE,
@@ -27,7 +29,7 @@ pub const VERSION: &str = env!("PARCELA_VERSION");
 /// What a proxy and the commands that load routes into it must agree on: the proxy's own behavior
 /// and the shape of its Caddy configuration. Releases share a running proxy while this matches.
 /// Bump it only when that changes.
-pub const PROTOCOL: u32 = 14;
+pub const PROTOCOL: u32 = 15;
 /// Paths on app hosts that Parcela answers for that environment instead of the app.
 pub const ENVIRONMENT_PATHS: &str = "/_parcela/*";
 
@@ -83,9 +85,27 @@ pub fn current(state: &Path) -> Result<Router> {
     verify(state, &router)?;
     Ok(router)
 }
+/// Protocol 14 owners send complete configurations to proxy-admin.sock.
+/// Only use the old address to inspect or stop a previous server.
+pub(super) fn recorded_socket(state: &Path, router: &Router) -> Result<PathBuf> {
+    let path = socket(state)?;
+    if router.protocol < 15 && !path.try_exists()? {
+        return Ok(path.with_file_name("proxy-admin.sock"));
+    }
+    Ok(path)
+}
+
+pub(super) fn notify_socket(state: &Path) -> Result<PathBuf> {
+    Ok(socket(state)?.with_file_name("route-refresh.sock"))
+}
+
 pub(super) fn verify(state: &Path, router: &Router) -> Result<()> {
-    let (status, bytes) =
-        http::admin(&socket(state)?, "GET", &format!("/id/{}", router.id()), &[])?;
+    let (status, bytes) = http::admin(
+        &recorded_socket(state, router)?,
+        "GET",
+        &format!("/id/{}", router.id()),
+        &[],
+    )?;
     ensure!(
         status == 200,
         "Caddy ownership token does not match; refusing configuration takeover"
@@ -97,7 +117,30 @@ pub(super) fn verify(state: &Path, router: &Router) -> Result<()> {
     );
     Ok(())
 }
+/// The owner already published its generation in the registry. A connection
+/// requests reconciliation, never sends configuration or arbitrary targets.
+/// The token in the acknowledgement fences a restart during the request.
 pub fn sync(registry: &Registry, router: &Router) -> Result<()> {
+    use std::{io::Read, os::unix::net::UnixStream};
+    ensure!(
+        router.protocol == PROTOCOL,
+        "restart incompatible Parcela server"
+    );
+    let path = notify_socket(registry.state_path())?;
+    crate::state::sockets::verify(&path)?;
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reply = [0; 16];
+    stream.read_exact(&mut reply)?;
+    ensure!(
+        Uuid::from_bytes(reply) == Uuid::parse_str(&router.token)?,
+        "server changed during publication"
+    );
+    Ok(())
+}
+
+/// Only the account server renders, loads and leases routes.
+pub(super) fn reconcile(registry: &Registry, router: &Router) -> Result<()> {
     let state = registry.state_path();
     let _lock = Lock::wait(&proxy_dir(state).join("updates.lock"))?;
     verify(state, router)?;
@@ -108,7 +151,7 @@ pub fn sync(registry: &Registry, router: &Router) -> Result<()> {
     let mut config = render(registry, router, &routes)?;
     let cached: Option<Value> = private::read_json(&proxy_dir(state).join("loaded.json")).ok();
     // A failed optional listener must not withdraw unrelated routes. Back off briefly
-    // before retrying an identical rejection. Owners and the proxy serialize on updates.lock.
+    // before retrying an identical rejection. Only this server retries.
     if let Ok(failed) = FAILED_SHARE.lock()
         && let Some((at, desired, fallback)) = failed.as_ref()
         && at.elapsed() < Duration::from_secs(5)
@@ -133,6 +176,7 @@ pub fn sync(registry: &Registry, router: &Router) -> Result<()> {
             "proxy recovery evidence changed"
         );
         evidence.socket = private::Identity::read(&socket(state)?)?;
+        evidence.lan = lan::capture(&routes, &config);
         evidence.serve = serve::capture(state, &routes, &config)?;
         private::write_json(&proxy_dir(state).join("owner.json"), &evidence)?;
     }
@@ -147,6 +191,12 @@ fn load_available(
     error: anyhow::Error,
 ) -> Result<Value> {
     let desired = config.clone();
+    // Certificates belong only to the matching Service. A rejected pair
+    // must not poison the recovery load for the other listeners.
+    let direct = config["apps"]["tls"]["certificates"].take();
+    if let Some(tls) = config["apps"]["tls"].as_object_mut() {
+        tls.remove("certificates");
+    }
     let servers = config["apps"]["http"]["servers"].as_object_mut().unwrap();
     ensure!(servers.len() > 1, error);
     // Keep every existing listener, updating its routes even during a failure.
@@ -154,9 +204,10 @@ fn load_available(
     let mut additions = Vec::new();
     servers.retain(|name, server| {
         if name == "https"
-            || cached.is_some_and(|old| {
-                old["apps"]["http"]["servers"][name]["listen"] == server["listen"]
-            })
+            || (!name.starts_with("service-")
+                && cached.is_some_and(|old| {
+                    old["apps"]["http"]["servers"][name]["listen"] == server["listen"]
+                }))
         {
             return true;
         }
@@ -164,17 +215,28 @@ fn load_available(
         false
     });
     ensure!(!additions.is_empty(), error);
-    if cached != Some(&config) {
-        load(state, &config)?;
-    }
+    // A post-load TLS probe may have failed after Caddy already applied
+    // the candidate. Always restore the fallback, even when it was cached.
+    load(state, &config)?;
     if additions.len() > 1 {
         for (name, server) in additions {
+            if name.starts_with("service-") {
+                config["apps"]["tls"]["certificates"] = direct.clone();
+            }
             config["apps"]["http"]["servers"][&name] = server;
             if load(state, &config).is_err() {
+                if name.starts_with("service-")
+                    && let Some(tls) = config["apps"]["tls"].as_object_mut()
+                {
+                    tls.remove("certificates");
+                }
                 config["apps"]["http"]["servers"]
                     .as_object_mut()
                     .unwrap()
                     .remove(&name);
+                // The HTTP load may have succeeded before the TLS probe failed.
+                // Keep the running listeners identical to the recorded fallback.
+                load(state, &config)?;
             }
         }
     }
@@ -207,7 +269,7 @@ fn load(state: &Path, config: &Value) -> Result<()> {
         "Caddy rejected owned route update: {}",
         String::from_utf8_lossy(&response)
     );
-    Ok(())
+    service::verify_loaded(config)
 }
 
 /// Whether the loaded proxy configuration's `server` already listens on `address`.
@@ -221,10 +283,39 @@ pub fn listening(state: &Path, server: &str, address: &str) -> bool {
         };
         // Older proxies used a single domain server.
         contains(server)
+            || (server == "lan"
+                && address
+                    .split_once(':')
+                    .is_some_and(|(ip, _)| contains(&format!("lan-{ip}"))))
             || (server == "domain"
                 && address
                     .strip_prefix("127.0.0.1:")
                     .is_some_and(|port| contains(&format!("domain-{port}"))))
+    })
+}
+
+/// Enrollment is distinct from an active route. Start probing mDNS only
+/// after Caddy accepted this listener. The final handler stays closed until
+/// the foreground publisher owns its per-name lock.
+pub(crate) fn lan_enrolled(state: &Path, ip: Ipv4Addr, run: Uuid, host: &str) -> bool {
+    lan_loaded(state, ip, run, host, false)
+}
+
+pub(crate) fn lan_loaded(state: &Path, ip: Ipv4Addr, run: Uuid, host: &str, active: bool) -> bool {
+    let id = format!("lan-{run}-{host}");
+    private::read_json::<Value>(&proxy_dir(state).join("loaded.json")).is_ok_and(|config| {
+        config["apps"]["http"]["servers"][format!("lan-{ip}")]["routes"]
+            .as_array()
+            .is_some_and(|routes| {
+                routes.iter().any(|r| {
+                    r["@id"] == id
+                        && r["match"][0]["file"]["root"].as_str().is_some_and(|dir| {
+                            let second = crate::proxy::opens::now_unix_ms() / 1000;
+                            Path::new(dir).join(second.to_string()).is_file()
+                        })
+                        && (!active || r["handle"][0]["handler"] == "reverse_proxy")
+                })
+            })
     })
 }
 
@@ -244,16 +335,21 @@ pub(crate) fn serve_published(state: &Path, tailnet: &crate::share::Tailnet) -> 
 /// hosts whose Caddy routes use this generation's private lease directory.
 pub(crate) fn domain_hosts(
     state: &Path,
-    port: u16,
+    domain: &crate::share::Domain,
     session: &Session,
 ) -> std::collections::BTreeSet<String> {
     let Ok(config) = private::read_json::<Value>(&proxy_dir(state).join("loaded.json")) else {
         return Default::default();
     };
     let servers = &config["apps"]["http"]["servers"];
-    let server = servers
-        .get(format!("domain-{port}"))
-        .unwrap_or(&servers["domain"]);
+    let port = domain.port;
+    let server = if domain.service.is_some() {
+        &servers[format!("service-{port}")]
+    } else {
+        servers
+            .get(format!("domain-{port}"))
+            .unwrap_or(&servers["domain"])
+    };
     let address = format!("127.0.0.1:{port}");
     if !server["listen"]
         .as_array()
@@ -296,7 +392,7 @@ struct Route {
     session: Session,
     dials: Vec<(Endpoint, std::net::SocketAddr)>,
     /// The LAN address of a run started with `--lan`.
-    lan: Option<Ipv4Addr>,
+    lan: Option<crate::share::Share>,
     tailnet: Option<crate::share::Tailnet>,
     /// The front proxy's domains of a run started with `--domain`.
     domains: Vec<crate::share::Domain>,
@@ -333,7 +429,7 @@ fn routes(registry: &Registry, router: &Router) -> Result<Vec<Route>> {
                 session,
                 record.roots(),
                 endpoints,
-                record.share.lan,
+                record.share.lan.map(|_| record.share.clone()),
                 record.share.tailscale.clone(),
                 record.share.domains.clone(),
                 wildcard,
@@ -608,11 +704,23 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
     }
     let mut tailnet_servers = std::collections::BTreeMap::new();
     let bound = std::cell::LazyCell::new(|| serve::current(state));
-    let mut lan_routes = Vec::new();
-    let mut lan_listen = std::collections::BTreeSet::new();
+    let mut lan_servers = std::collections::BTreeMap::new();
+    let mut lan_claims = std::collections::BTreeMap::new();
+    for route in ready {
+        if let Some(share) = &route.lan {
+            for (endpoint, _) in &route.dials {
+                *lan_claims
+                    .entry((share.lan, share.lan_host(endpoint)))
+                    .or_insert(0) += 1;
+            }
+        }
+    }
     let mut lan_hosts = Vec::new();
     let mut wildcards = Vec::new();
     // Separate servers prevent a front proxy on one port from reaching another port's names.
+    let mut direct = service::Listener::default();
+    let policy =
+        std::cell::LazyCell::new(|| crate::state::host::Host::current().map(|h| h.sharing));
     let mut domains_by_port = std::collections::BTreeMap::<u16, Vec<Value>>::new();
     for Route {
         session,
@@ -685,22 +793,54 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                 routes.push(page_load(&matched));
             }
             routes.push(json!({"@id": format!("run-{}-{}", session.token, endpoint.service), "match":[{"host":matched, "file":leased}], "handle":handle, "terminal": true}));
-            // A proxy without the device gate serves no LAN name rather than serve it ungated.
-            if let Some(ip) =
-                lan_address.filter(|ip| router.protocol >= 10 && crate::share::present(*ip))
+            if let Some(share) = lan_address
+                && let (Some(ip), Some(run)) = (share.lan, share.lan_run)
+                && let Some(listener) = share.lan_listener(state, router.front_door.https)
+                && let Some(host) = share.lan_names.get(&endpoint.service)
+                && lan_claims.get(&(Some(ip), host.clone())) == Some(&1)
+                && router.protocol >= PROTOCOL
             {
-                let host = crate::share::local_host(&endpoint.hostname);
-                lan_listen.insert(format!("{ip}:{}", router.front_door.https));
-                // Approved devices get the badge too, read-only: see `lan_badge`.
-                if badge {
-                    lan_routes.push(json!({"match":[{"host":[host], "path":LAN_BADGE_PATHS, "file":leased}],
-                        "handle":[paired(&dashboard, &host), lan_badge(&dashboard, session, &host)], "terminal": true}));
-                    lan_routes.push(json!({"match":[{"host":[host], "method":["GET"], "header":{"Sec-Fetch-Dest":["document"]}, "file":leased}],
-                        "handle":[paired(&dashboard, &host), lan_page_load(&injector, address, session)], "terminal": true}));
+                let (bound, lan_routes) = lan_servers
+                    .entry(ip)
+                    .or_insert_with(|| (listener.clone(), Vec::new()));
+                if *bound == listener {
+                    let begin = lan_routes.len();
+                    let id = format!("lan-{run}-{host}");
+                    if share.lan_claimed(state, host) {
+                        let mut gate = paired(&dashboard, host);
+                        let headers = &mut gate["headers"]["request"];
+                        let mode = if share.lan_relay { "relay" } else { "direct" };
+                        headers["set"]["X-Parcela-Environment"] = json!([format!(
+                            "{}:{}:{mode}",
+                            session.environment_id, endpoint.service
+                        )]);
+                        headers["delete"] = json!(["X-Parcela-Action"]);
+                        if share.lan_relay {
+                            headers["set"]["X-Parcela-Client"] = json!(["unavailable"]);
+                        }
+                        let mut cert = certificate(&dashboard, std::slice::from_ref(host));
+                        cert["match"][0]["file"] = leased.clone();
+                        lan_routes.push(cert);
+                        let cookies = json!({"handler":"headers","response":{"replace":{"Set-Cookie":[{"search_regexp":"(?i)^\\s*(?:__host-)?parcela_device=.*$","replace":""}]},"deferred":true}});
+                        if badge {
+                            lan_routes.push(json!({"match":[{"host":[host], "path":LAN_BADGE_PATHS, "file":leased}],
+                                "handle":[gate,lan_badge(&dashboard,session,host)],"terminal":true}));
+                            lan_routes.push(json!({"match":[{"host":[host],"method":["GET"],"header":{"Sec-Fetch-Dest":["document"]},"file":leased}],
+                                "handle":[gate,cookies,lan_page_load(&injector,address,session)],"terminal":true}));
+                        }
+                        lan_routes.push(json!({"@id":id,"match":[{"host":[host],"file":leased}],
+                            "handle":[gate,cookies,lan_handle(address,session)],"terminal":true}));
+                    } else {
+                        lan_routes.push(json!({"@id":id,"match":[{"host":[host],"file":leased}],
+                            "handle":[{"handler":"static_response","status_code":503}],"terminal":true}));
+                    }
+                    let external = share.lan_port.unwrap_or(router.front_door.https);
+                    for route in &mut lan_routes[begin..] {
+                        route["match"][0]["header"]["Host"] =
+                            json!([host, format!("{host}:{external}")]);
+                    }
+                    lan_hosts.push(host.clone());
                 }
-                lan_routes.push(json!({"match":[{"host":[host], "file":leased}],
-                    "handle":[paired(&dashboard, &host), lan_handle(address, session)], "terminal": true}));
-                lan_hosts.push(host);
             }
             // Serve targets this private socket, never the backend directly.
             // An unready run has no socket. If Caddy outlives its owner,
@@ -745,12 +885,25 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                 if domain.paired && router.protocol < 12 {
                     continue;
                 }
+                if !policy
+                    .as_ref()
+                    .is_ok_and(|settings| domain.matches_policy(settings))
+                {
+                    continue;
+                }
                 let host = domain.host(&endpoint.hostname);
                 let mut matched = vec![host.clone()];
                 if wildcard.contains(&endpoint.service) {
                     matched.push(format!("*.{host}"));
                 }
-                let domain_routes = domains_by_port.entry(domain.port).or_default();
+                let domain_routes = if let Some(binding) = &domain.service {
+                    if wildcard.contains(&endpoint.service) || router.protocol < 15 {
+                        continue;
+                    }
+                    direct.add(binding, &host)?
+                } else {
+                    domains_by_port.entry(domain.port).or_default()
+                };
                 let first = domain_routes.len();
                 if badge {
                     domain_routes.push(json!({"match":[{"host":matched, "path":[ENVIRONMENT_PATHS], "file":leased}],
@@ -769,12 +922,16 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
                     let handlers = route["handle"].as_array_mut().expect("domain handlers");
                     // Only our own unmatched route may signal a miss to the front proxy.
                     handlers[0]["headers"]["response"]["delete"] = json!(["X-Parcela-Route"]);
+                    handlers[0]["headers"]["response"]["replace"] = json!({"Set-Cookie":[{"search_regexp":r"(?i)^\s*(?:__host-)?parcela_device=.*$","replace":""}]});
                     handlers[0]["headers"]["request"]["replace"] = json!({"Cookie":[{
                         "search_regexp":format!("(^|;\\s*){}=[^;]*", super::devices::DOMAIN_COOKIE),
                         "replace":""
-                    }]});
+                    },without_pairing_cookie()]});
                     if domain.paired {
                         handlers.insert(0, domain_gate(&dashboard, session));
+                    }
+                    if domain.service.is_some() {
+                        service::protect(route, &host);
                     }
                 }
             }
@@ -810,11 +967,14 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
     for (name, server) in tailnet_servers {
         servers[name] = server;
     }
-    if !lan_routes.is_empty() {
-        lan_routes.insert(0, certificate(&dashboard, &lan_hosts));
+    for (ip, (listener, mut lan_routes)) in lan_servers {
+        let allowed: BTreeSet<_> = lan_routes
+            .iter()
+            .filter_map(|r| r["match"][0]["host"][0].as_str().map(str::to_owned))
+            .collect();
         lan_routes.push(json!({"handle":[{"handler":"static_response", "status_code":404, "body":"No shared Parcela route\n"}], "terminal":true}));
-        servers["lan"] = json!({"listen":lan_listen, "protocols":["h1","h2"],
-            "listener_wrappers":wrappers, "tls_connection_policies":[{}], "automatic_https":{"disable_redirects":true}, "routes":lan_routes});
+        servers[format!("lan-{ip}")] = json!({"listen":[listener], "protocols":["h1","h2"],
+            "strict_sni_host":true,"listener_wrappers":wrappers, "tls_connection_policies":[{"match":{"sni":allowed}}], "automatic_https":{"disable_redirects":true}, "routes":lan_routes});
     }
     for (port, mut domain_routes) in domains_by_port {
         domain_routes.push(json!({"handle":[{"handler":"static_response","headers":{"X-Parcela-Route":["missing"]},"status_code":404, "body":"No shared Parcela route\n"}], "terminal":true}));
@@ -839,6 +999,7 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
         let subjects: Vec<_> = hosts.iter().chain(&lan_hosts).chain(&wildcards).collect();
         config["apps"]["tls"] = json!({"automation":{"policies":[{"subjects":subjects, "issuers":[{"module":"internal"}]}]}});
     }
+    direct.install(&mut config, state);
     Ok(config)
 }
 
@@ -910,6 +1071,8 @@ mod tests {
             lan: None,
             tailnet: None,
             domains: vec![crate::share::Domain {
+                service: None,
+                binding_path: None,
                 name: name.into(),
                 port,
                 prefix: None,

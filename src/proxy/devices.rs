@@ -41,6 +41,8 @@ pub struct Device {
     pub decided_at_unix_ms: Option<u128>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at_unix_ms: Option<u128>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lan_scope: Option<String>,
     token_sha256: String,
 }
 
@@ -60,10 +62,14 @@ impl Device {
 
     /// Everything but the token's hash, for the CLI and the dashboard.
     pub fn public(&self) -> Value {
+        // SAFETY: geteuid takes no arguments.
+        let uid = unsafe { libc::geteuid() };
         json!({
             "id": self.id,
             "standing": self.standing,
             "host": self.host,
+            "lan_scope":self.lan_scope,
+            "account":format!("UID {uid}"),
             "scope": if self.expires_at_unix_ms.is_some() { "domain" } else { "lan" },
             "pending_until_unix_ms": self.pending_until_unix_ms(),
             "user_agent": self.user_agent,
@@ -98,7 +104,10 @@ fn load(state: &Path) -> Result<Store> {
     let mut store: Store = private::read_json(&path)
         .with_context(|| format!("unreadable device list {}", path.display()))?;
     let now = crate::proxy::opens::now_unix_ms();
-    store.devices.retain(|device| device.active_at(now));
+    // Old LAN grants were hostname-only. Never transfer one to a new checkout.
+    store.devices.retain(|device| {
+        device.active_at(now) && (device.expires_at_unix_ms.is_some() || device.lan_scope.is_some())
+    });
     Ok(store)
 }
 
@@ -175,6 +184,7 @@ pub struct Ask<'a> {
     pub host: &'a str,
     /// A domain approval only works for one environment generation.
     pub domain_scope: Option<&'a str>,
+    pub lan_scope: Option<&'a str>,
     pub cookie: Option<&'a str>,
     /// A top-level page load, the only request that may ask for approval.
     pub navigation: bool,
@@ -207,9 +217,16 @@ pub fn named_cookie<'a>(header: &'a str, key: &str) -> Option<&'a str> {
 
 /// The gate's answer for `ask`, adding a pending record for an unknown device's page load.
 fn gate(store: &mut Store, ask: &Ask, now: u128) -> Gate {
+    if ask.domain_scope.is_none() && ask.lan_scope.is_none() {
+        return Gate::Refuse;
+    }
     let digest = |token: &str| match ask.domain_scope {
         Some(scope) => hash(&format!("domain:{scope}:{token}")),
-        None => hash(token),
+        None => hash(&format!(
+            "lan:{}:{}:{token}",
+            ask.host,
+            ask.lan_scope.unwrap_or_default()
+        )),
     };
     let known = ask.cookie.map(digest).and_then(|hashed| {
         store
@@ -257,6 +274,10 @@ fn gate(store: &mut Store, ask: &Ask, now: u128) -> Gate {
                 expires_at_unix_ms: ask
                     .domain_scope
                     .map(|_| now + u128::from(DOMAIN_MAX_AGE) * 1000),
+                lan_scope: ask
+                    .lan_scope
+                    .filter(|_| ask.domain_scope.is_none())
+                    .map(str::to_owned),
                 token_sha256: digest(&token),
             });
             Gate::Wait {
@@ -502,6 +523,7 @@ mod tests {
         Ask {
             host,
             domain_scope: None,
+            lan_scope: Some("env1:web:direct"),
             cookie,
             navigation,
             user_agent: "Phone",
@@ -579,14 +601,15 @@ mod tests {
         approve(&mut store, &device);
         let saved = serde_json::to_string(&store).unwrap();
         assert!(!saved.contains(&token), "{saved}");
-        assert!(saved.contains(&hash(&token)), "{saved}");
+        let digest = hash(&format!("lan:shop.local:env1:web:direct:{token}"));
+        assert!(saved.contains(&digest), "{saved}");
+        for scope in ["env2:web:direct", "env1:api:direct", "env1:web:relay"] {
+            let mut another = ask("shop.local", Some(&token), false);
+            another.lan_scope = Some(scope);
+            assert_eq!(gate(&mut store, &another, 2), Gate::Refuse);
+        }
         assert_eq!(token.len(), 64);
-        assert!(
-            !store.devices[0]
-                .public()
-                .to_string()
-                .contains(&hash(&token))
-        );
+        assert!(!store.devices[0].public().to_string().contains(&digest));
         assert!(matches!(
             gate(&mut store, &ask("api-shop.local", Some(&token), true), 2),
             Gate::Wait { token: Some(_), .. }
@@ -595,6 +618,18 @@ mod tests {
             gate(&mut store, &ask("shop.local", Some("forged"), false), 2),
             Gate::Refuse
         );
+    }
+
+    #[test]
+    fn legacy_host_only_grants_are_discarded() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path();
+        answer(state, &ask("shop.local", None, true)).unwrap();
+        let mut store = load(state).unwrap();
+        store.devices[0].lan_scope = None;
+        store.devices[0].standing = Standing::Approved;
+        private::write_json(&file(state), &store).unwrap();
+        assert!(list(state).unwrap().is_empty());
     }
 
     #[test]

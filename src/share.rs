@@ -1,6 +1,9 @@
 //! Opening a run beyond this machine, only when `up` asks: `.local` names on the LAN through
 //! Caddy, `tailscale serve` on the tailnet, and names under the person's own domain for a front
 //! proxy they run. Publishers are processes of the run's graph, so they stop with it.
+pub mod lan;
+pub mod service;
+pub mod status;
 use crate::environment::supervisor::Program;
 use crate::{process::on_path, project::config::Manifest, state::registry::Endpoint};
 use anyhow::{Context, Result, bail, ensure};
@@ -21,6 +24,12 @@ pub struct Request {
     pub lan: bool,
     /// The address for `--lan` instead of the detected one.
     pub lan_ip: Option<Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lan_relay: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_interface: Option<String>,
     pub tailscale: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale_socket: Option<String>,
@@ -30,6 +39,10 @@ pub struct Request {
     pub domains: Vec<String>,
     /// The loopback port for `--domain` instead of [`DOMAIN_PORT`].
     pub domain_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_service: Option<service::Binding>,
     pub pair_domains: bool,
 }
 
@@ -40,6 +53,9 @@ impl Request {
             self.domain_port.is_none() || !self.domains.is_empty(),
             "--domain-port requires --domain or a saved domain enabled for this checkout"
         );
+        if self.service.is_some() || self.pinned_service.is_some() {
+            self.domain_routes()?;
+        }
         if let Some(ip) = self.lan_ip {
             ensure!(
                 private_network(ip),
@@ -62,12 +78,33 @@ impl Request {
 
     /// Construct the exact hostname policy used by both startup and dry runs.
     pub fn domain_routes(&self) -> Result<Vec<Domain>> {
-        Ok(self
-            .domain_names()?
+        let names = self.domain_names()?;
+        let service = self
+            .service
+            .as_deref()
+            .map(service::Binding::read)
+            .transpose()?;
+        if let Some(binding) = &service {
+            ensure!(
+                names.as_slice() == std::slice::from_ref(&binding.domain)
+                    && self.domain_port.is_none(),
+                "sharing.service only accepts --domain {} without --domain-port",
+                binding.domain
+            );
+        }
+        ensure!(
+            self.pinned_service.is_none() || self.pinned_service == service,
+            "Service binding changed. Select sharing explicitly"
+        );
+        Ok(names
             .into_iter()
             .map(|name| Domain {
                 name,
-                port: self.domain_port.unwrap_or(DOMAIN_PORT),
+                port: service
+                    .as_ref()
+                    .map_or(self.domain_port.unwrap_or(DOMAIN_PORT), |b| b.tls_port),
+                service: service.clone(),
+                binding_path: self.service.clone(),
                 prefix: None,
                 paired: self.pair_domains,
             })
@@ -86,11 +123,21 @@ pub struct Share {
     /// The LAN address the `.local` names point at. Caddy also listens there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan: Option<Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lan_relay: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lan_names: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_run: Option<uuid::Uuid>,
     /// The port other devices reach on that address: 443 when the LAN redirect sends it to this
     /// proxy on that address's interface, else the proxy's own port, where Caddy listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_port: Option<u16>,
-    /// The mDNS publisher, `dns-sd` or `avahi-publish`.
+    /// Legacy publisher path. Never replay an unscoped announcement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mdns: Option<String>,
     /// The tailscale binary, selected daemon and published endpoint identity.
@@ -126,6 +173,10 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Domain {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<service::Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_path: Option<std::path::PathBuf>,
     pub name: String,
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +187,19 @@ pub struct Domain {
 }
 
 impl Domain {
+    pub(crate) fn matches_policy(&self, settings: &crate::state::host::Sharing) -> bool {
+        self.binding_path == settings.service
+            && match (&self.service, &self.binding_path) {
+                (None, None) => true,
+                (Some(saved), Some(path)) => {
+                    self.port == saved.tls_port
+                        && self.name == saved.domain
+                        && self.prefix.is_none()
+                        && service::Binding::read(path).is_ok_and(|active| &active == saved)
+                }
+                _ => false,
+            }
+    }
     /// Keep the entire name inside the front proxy's one-label wildcard.
     pub fn host(&self, hostname: &str) -> String {
         let label = hostname.trim_end_matches(".localhost");
@@ -204,12 +268,22 @@ impl Share {
     }
 
     fn check_policy(&self, sharing: &crate::state::host::Sharing, restarting: bool) -> Result<()> {
+        if let Some(ip) = self.lan {
+            ensure!(
+                self.lan_interface.is_some()
+                    && self.lan_alias == sharing.lan_alias
+                    && self.lan_relay == sharing.lan_relay.unwrap_or(false)
+                    && sharing.lan_ip.is_none_or(|configured| configured == ip),
+                "LAN sharing settings changed. Restart with explicit sharing options"
+            );
+        }
         let paired = sharing.pair_domains.unwrap_or(false);
         if let Some(tailnet) = &self.tailscale {
             tailnet.check_daemon(sharing.tailscale_socket.as_deref())?;
         }
         ensure!(
             self.domains.iter().all(|domain| domain.prefix.is_none()
+                && domain.matches_policy(sharing)
                 && (domain.paired == paired || (restarting && paired))),
             "domain naming or pairing changed since this run started. Run `parcela restart` with your intended sharing options"
         );
@@ -223,7 +297,7 @@ impl Share {
                 .is_none_or(|tailnet| tailnet.ingress.is_some()),
             "previous Tailscale run used a direct backend. Run `parcela down`, then start again to enable route leases"
         );
-        if !self.domains.is_empty() || self.tailscale.is_some() {
+        if !self.is_empty() {
             self.check_restore(&crate::state::host::Host::current()?.sharing)?;
         }
         Ok(())
@@ -232,20 +306,19 @@ impl Share {
     /// Reuse the exact approved transports, including grants that are temporarily
     /// unavailable. DNS suffixes and the list of currently live URLs cannot prove this.
     pub fn check_reuse(&self, requested: &Request) -> Result<()> {
-        let names = requested.domain_names()?;
+        let expected = requested.domain_routes()?;
         if let Some(tailnet) = &self.tailscale {
             tailnet.check_daemon(requested.tailscale_socket.as_deref())?;
         }
-        let port = requested.domain_port.unwrap_or(DOMAIN_PORT);
+
         ensure!(
             self.lan.is_some() == (requested.lan || requested.lan_ip.is_some())
+                && requested.lan_alias == self.lan_alias
+                && requested.lan_relay == self.lan_relay
                 && requested.lan_ip.is_none_or(|ip| self.lan == Some(ip))
                 && self.tailscale.is_some() == requested.tailscale
-                && self.domains.len() == names.len()
-                && self.domains.iter().all(|domain| domain.port == port
-                    && domain.prefix.is_none()
-                    && domain.paired == requested.pair_domains
-                    && names.contains(&domain.name)),
+                && self.domains.len() == expected.len()
+                && self.domains.iter().all(|d| expected.contains(d)),
             "the existing run has different sharing settings. Check `parcela status --current` and use `parcela restart --no-share` or restart with the desired sharing flags"
         );
         Ok(())
@@ -266,6 +339,9 @@ impl Share {
         Request {
             lan: self.lan.is_some(),
             lan_ip: self.lan,
+            lan_alias: self.lan_alias.clone(),
+            lan_relay: self.lan_relay,
+            lan_interface: self.lan_interface.clone(),
             tailscale: self.tailscale.is_some(),
             tailscale_socket: self.tailscale.as_ref().and_then(|t| t.socket.clone()),
             tailscale_node_id: self.tailscale.as_ref().and_then(|t| t.node_id.clone()),
@@ -274,7 +350,9 @@ impl Share {
                 .iter()
                 .map(|domain| domain.name.clone())
                 .collect(),
-            domain_port: domain.map(|domain| domain.port),
+            domain_port: domain.filter(|d| d.service.is_none()).map(|d| d.port),
+            service: domain.and_then(|d| d.binding_path.clone()),
+            pinned_service: domain.and_then(|d| d.service.clone()),
             pair_domains: domain.is_some_and(|domain| domain.paired),
         }
     }
@@ -302,17 +380,7 @@ impl Share {
                 private_network(ip),
                 "{ip} is a public address; --lan only serves a private network"
             );
-            let mdns = ["dns-sd", "avahi-publish"]
-                .into_iter()
-                .find_map(on_path)
-                .context("--lan needs dns-sd (macOS) or avahi-publish (Linux) on PATH")?;
-            probe_lan(state, ip, https_port)?;
-            share.lan = Some(ip);
-            share.lan_port = Some(match crate::proxy::relay::lan() {
-                Some(redirect) if redirect.reaches(ip, https_port, &interfaces()) => 443,
-                _ => https_port,
-            });
-            share.mdns = Some(mdns.to_str().context("non-UTF-8 mDNS path")?.into());
+            share.plan_lan(state, request, ip, endpoints, https_port)?;
         }
         if request.tailscale {
             let binary = on_path("tailscale").context(
@@ -321,13 +389,15 @@ impl Share {
             share.tailscale = Some(Tailnet::plan(&binary, request, endpoints)?);
         }
         if !request.domains.is_empty() {
-            let port = request.domain_port.unwrap_or(DOMAIN_PORT);
+            share.domains = request.domain_routes()?;
+            let port = share.domains.first().context("missing domain")?.port;
             ensure!(
                 port != https_port,
                 "--domain-port {port} is the proxy's HTTPS port; pick another"
             );
-            probe_domain(state, port)?;
-            share.domains = request.domain_routes()?;
+            if request.service.is_none() {
+                probe_domain(state, port)?;
+            }
             for domain in &share.domains {
                 for endpoint in endpoints {
                     domain.checked_host(&endpoint.hostname)?;
@@ -351,20 +421,28 @@ impl Share {
         endpoints: &[Endpoint],
     ) -> (Self, Vec<Domain>) {
         let mut active = self.clone();
+        if let Some(ip) = self.lan {
+            active.lan_names.retain(|_, host| {
+                leased
+                    && self.lan_claimed(state, host)
+                    && self.lan_run.is_some_and(|run| {
+                        crate::proxy::router::lan_loaded(state, ip, run, host, true)
+                    })
+            });
+            if active.lan_names.is_empty() {
+                active.lan = None;
+            }
+        }
         if let Some(tailnet) = &self.tailscale
             && !(leased && crate::proxy::router::serve_published(state, tailnet))
         {
             active.tailscale = None;
         }
-        let Some(first) = self.domains.first() else {
-            return (active, Vec::new());
-        };
-        let hosts = if leased {
-            crate::proxy::router::domain_hosts(state, first.port, session)
-        } else {
-            BTreeSet::new()
-        };
         let (published, missing) = active.domains.into_iter().partition(|domain| {
+            if !leased {
+                return false;
+            }
+            let hosts = crate::proxy::router::domain_hosts(state, domain, session);
             endpoints
                 .iter()
                 .all(|endpoint| hosts.contains(&domain.host(&endpoint.hostname)))
@@ -383,8 +461,10 @@ impl Share {
 
     pub(crate) fn routes(&self, endpoint: &Endpoint) -> Vec<(String, RouteKind)> {
         let mut routes = Vec::new();
-        if self.lan.is_some() {
-            let host = local_host(&endpoint.hostname);
+        if self.lan.is_some()
+            && (self.lan_names.contains_key(&endpoint.service) || self.lan_names.is_empty())
+        {
+            let host = self.lan_host(endpoint);
             let url = match self.lan_port {
                 Some(443) => format!("https://{host}"),
                 Some(port) => format!("https://{host}:{port}"),
@@ -418,11 +498,7 @@ impl Share {
     pub fn hosts(&self, endpoints: &[Endpoint]) -> String {
         let mut hosts = Vec::new();
         if self.lan.is_some() {
-            hosts.extend(
-                endpoints
-                    .iter()
-                    .map(|endpoint| local_host(&endpoint.hostname)),
-            );
+            hosts.extend(endpoints.iter().map(|endpoint| self.lan_host(endpoint)));
         }
         if let Some(tailnet) = &self.tailscale {
             hosts.push(tailnet.host.clone());
@@ -443,7 +519,7 @@ impl Share {
         state: &Path,
         manifest: &Manifest,
         endpoints: &[Endpoint],
-        https_port: u16,
+        _https_port: u16,
     ) -> Result<BTreeMap<String, Program>> {
         let mut processes = BTreeMap::new();
         if self.is_empty() {
@@ -457,22 +533,9 @@ impl Share {
             bail!("service {name} cannot be shared: names starting with {PREFIX} are Parcela's");
         }
         for endpoint in endpoints {
-            if let (Some(ip), Some(mdns)) = (self.lan, &self.mdns) {
-                let host = local_host(&endpoint.hostname);
-                let label = host.trim_end_matches(".local");
-                let command = if mdns.ends_with("dns-sd") {
-                    format!(
-                        "{} -P {label} _https._tcp local {} {host} {ip}",
-                        quote(mdns),
-                        self.lan_port.unwrap_or(https_port)
-                    )
-                } else {
-                    format!("{} -a -R {host} {ip}", quote(mdns))
-                };
-                processes.insert(
-                    format!("{PREFIX}lan-{}", endpoint.service),
-                    Program::Shell(command),
-                );
+            if self.lan.is_some() {
+                let program = self.lan_publisher(state, endpoint)?;
+                processes.insert(format!("{PREFIX}lan-{}", endpoint.service), program);
             }
             if let Some(tailnet) = &self.tailscale {
                 let name = format!("{PREFIX}tailscale-{}", endpoint.service);
@@ -699,6 +762,13 @@ pub fn present(ip: Ipv4Addr) -> bool {
 
 /// Every IPv4 address with the name of the interface that holds it.
 pub fn interfaces() -> Vec<(String, Ipv4Addr)> {
+    interface_addresses()
+        .into_iter()
+        .map(|(name, address, _)| (name, address))
+        .collect()
+}
+
+fn interface_addresses() -> Vec<(String, Ipv4Addr, u32)> {
     let mut list = std::ptr::null_mut();
     // SAFETY: getifaddrs fills `list`, which is walked read-only and freed once below.
     if unsafe { libc::getifaddrs(&mut list) } != 0 {
@@ -722,6 +792,7 @@ pub fn interfaces() -> Vec<(String, Ipv4Addr)> {
             found.push((
                 name.to_string_lossy().into_owned(),
                 Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)),
+                interface.ifa_flags,
             ));
         }
         entry = interface.ifa_next;
@@ -853,7 +924,8 @@ mod tests {
         Share {
             lan: Some(Ipv4Addr::new(192, 168, 1, 20)),
             lan_port: Some(1443),
-            mdns: Some("/usr/bin/dns-sd".into()),
+            lan_interface: Some("fixture".into()),
+            lan_run: Some(uuid::Uuid::new_v4()),
             tailscale: Some(Tailnet {
                 binary: "/usr/local/bin/tailscale".into(),
                 socket: None,
@@ -864,18 +936,23 @@ mod tests {
             }),
             domains: vec![
                 Domain {
+                    binding_path: None,
+                    service: None,
                     prefix: None,
                     paired: false,
                     name: "dev.example.com".into(),
                     port: DOMAIN_PORT,
                 },
                 Domain {
+                    binding_path: None,
+                    service: None,
                     prefix: None,
                     paired: false,
                     name: "tower.example.org".into(),
                     port: DOMAIN_PORT,
                 },
             ],
+            ..Share::default()
         }
     }
 
@@ -987,14 +1064,13 @@ mod tests {
             "version: 1\nproject: notes\nservices:\n  web:\n    command: serve\n    http: {healthcheck: /}\n",
         )
         .unwrap();
-        assert_eq!(
-            share
-                .processes(Path::new("/"), &manifest, &[web], 1443)
-                .unwrap()["parcela-lan-web"],
-            Program::Shell(
-                "'/usr/bin/dns-sd' -P notes _https._tcp local 443 notes.local 192.168.1.20".into()
-            )
-        );
+        let programs = share
+            .processes(Path::new("/"), &manifest, &[web], 1443)
+            .unwrap();
+        let Program::Shell(task) = &programs["parcela-lan-web"] else {
+            panic!()
+        };
+        assert!(task.contains("__lan-publisher") && task.contains("notes.local"));
     }
 
     #[test]
@@ -1234,12 +1310,10 @@ esac
                 1443,
             )
             .unwrap();
-        assert_eq!(
-            processes["parcela-lan-web"],
-            Program::Shell(
-                "'/usr/bin/dns-sd' -P notes _https._tcp local 1443 notes.local 192.168.1.20".into()
-            )
-        );
+        let Program::Shell(task) = &processes["parcela-lan-web"] else {
+            panic!()
+        };
+        assert!(task.contains("192.168.1.20") && task.contains("fixture"));
         assert_eq!(
             processes["parcela-tailscale-web"],
             Program::Serve {

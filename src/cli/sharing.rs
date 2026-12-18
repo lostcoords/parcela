@@ -38,7 +38,10 @@ impl Sharing {
             tailscale_node_id: None,
             domains: self.domains,
             domain_port,
+            service: None,
+            pinned_service: None,
             pair_domains: false,
+            ..Request::default()
         })
     }
 }
@@ -75,9 +78,11 @@ pub(super) fn preview(
         &request,
     )?;
     request.validate()?;
-    let routes = request.domain_routes().map_err(|_| anyhow!("invalid sharing domain. Use a DNS name such as dev.example.com, without a URL, port or credentials"))?;
+    request.domain_names().map_err(|_| anyhow!("invalid sharing domain. Use a DNS name such as dev.example.com, without a URL, port or credentials"))?;
+    let routes = request.domain_routes()?;
     let domains: Vec<_> = routes.iter().map(|d| d.name.as_str()).collect();
     let domain_port = routes.first().map(|d| d.port);
+    let service = routes.first().and_then(|d| d.service.as_ref());
     let mut domain_urls = BTreeMap::new();
     if let Some(port) = domain_port {
         let base = manifest.hostname(identity.role == Role::Primary, &identity.label)?;
@@ -130,12 +135,16 @@ pub(super) fn preview(
         "PARCELA_DOMAIN",
         !request.domains.is_empty(),
     );
-    let port_source = source(
-        "domain_port",
-        "--domain-port",
-        "PARCELA_DOMAIN_PORT",
-        host.sharing.domain_port.is_some(),
-    );
+    let port_source = if service.is_some() {
+        "sharing.service".into()
+    } else {
+        source(
+            "domain_port",
+            "--domain-port",
+            "PARCELA_DOMAIN_PORT",
+            host.sharing.domain_port.is_some(),
+        )
+    };
     let ip_source = if matches.contains_id("lan_ip") {
         "--lan-ip"
     } else if request.lan_ip.is_some() {
@@ -149,10 +158,11 @@ pub(super) fn preview(
         "no_share": no_share,
         "domains": domains,
         "domain_urls": domain_urls,
-        "domain_port": domain_port,
+        "domain_port": domain_port, "service":service.map(|b| &b.service),
         "pair_domains": request.pair_domains,
         "lan": lan_enabled,
         "lan_ip": request.lan_ip,
+        "lan_alias":request.lan_alias, "lan_relay":request.lan_relay,
         "tailscale": request.tailscale,
         "tailscale_socket": request.tailscale_socket,
         "sources": {
@@ -176,7 +186,7 @@ pub(super) fn preview(
             None => format!("off ({domains_source})"),
         };
         let domain = if domain_port.is_some() {
-            let access = if request.pair_domains { "Approve each browser with parcela devices" } else { "Anyone allowed by the front proxy can reach the app" };
+            let access = if request.pair_domains { "Approve each browser with parcela devices" } else if service.is_some() { "Anyone allowed by the Service grant can reach the app" } else { "Anyone allowed by the front proxy can reach the app" };
             let mut result = format!("{domain}\n  Access     {access}");
             for (service,urls) in &domain_urls {
                 result.push_str(&format!("\n  {service:<10} {}",urls.join(", ")));
@@ -189,6 +199,7 @@ pub(super) fn preview(
                 None => format!("on ({lan_source}), address detected at startup"),
             }
         } else { format!("off ({lan_source})") };
+        let domain=if request.tailscale && request.pair_domains{format!("{domain}\n  Serve bypasses domain browser approval.")}else{domain};
         let tail = match &request.tailscale_socket {
             Some(path) => format!("on via {path}"),
             None if request.tailscale => "on via system daemon".into(),

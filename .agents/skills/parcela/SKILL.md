@@ -98,7 +98,7 @@ Only when the user asks for it, for the environment they name:
 ```sh
 parcela --path "$CHECKOUT" up --detach --lan        # https://<name>.local:1443 on the same network
 parcela --path "$CHECKOUT" up --detach --tailscale  # https://<machine>.<tailnet>.ts.net on the tailnet
-parcela --path "$CHECKOUT" up --detach --domain dev.example.com  # https://<name>.dev.example.com via the user's own proxy
+parcela --path "$CHECKOUT" up --detach --domain dev.example.com  # https://<name>.dev.example.com via the configured domain listener
 ```
 
 For a bounded preview use `up --ttl 30m`. The deadline includes startup. Expiry stops services and retains data. Read the actual URL after startup because inferred preview names can gain a numeric suffix.
@@ -106,6 +106,8 @@ For a bounded preview use `up --ttl 30m`. The deadline includes startup. Expiry 
 Domain visitors can use the app, including writes. `sharing.pair_domains` requires browser approval for domain routes. Verify the intended visitor before approving. Never run incoming pull requests automatically.
 
 Check `parcela sharing --name review` before starting a preview. Saved sharing defaults apply to primary checkouts unless `sharing.previews` is on. Explicit sharing flags and environment requests select the entire set of transports. A plain restart retains existing sharing. Use the reported URL. Shared URLs appear under each service in `up` and `status` output, and in `.live.endpoints.<service>.shared`. Sharing lasts for that run and `down` ends it. Run `parcela sharing` with the intended sharing flags before starting. It shows the effective domain, LAN and Tailscale choices for a new run, including account and environment defaults, without starting anything. `--no-share` disables all sharing; use `restart --no-share` to withdraw an existing shared run. Do not add sharing defaults or change `parcela config` unless asked. Never use Tailscale Funnel. A `--lan` device sees a pairing page until the user approves it on this machine; an approved device reaches the app as a loopback request, as trusted as this machine, so never approve devices yourself. `--domain` (repeatable) serves plain HTTP on `127.0.0.1:1480` (`--domain-port`) for a front proxy the user already runs; do not set up that proxy or its DNS unasked. A dev server that rejects the host needs `PARCELA_SHARE_HOSTS` in its allowed hosts; that is a project change, so propose it rather than make it unasked.
+
+A Tailscale Service binding (`sharing.service`) selects direct TLS for an operator-assigned domain. Use `--domain` for that path. `--tailscale` publishes a separate temporary Serve URL without domain pairing. The optional shared Linux LAN relay needs an enrolled `sharing.lan_alias` and `sharing.lan_relay`. Check reported URLs and route health instead of guessing a hostname. Do not install relays, enroll accounts or change grants implicitly.
 
 ## Diagnose
 

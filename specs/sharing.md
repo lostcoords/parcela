@@ -1,9 +1,12 @@
 # Sharing worktrees on a multi-user host
 
-**Implementation proposal · 18 December 2026 · PARC-95, PARC-89, PARC-93, PARC-94.**
-New commands, keys and listener types below are contracts for a future release.
-For released behavior, see [shared machines](../docs/app/views/pages/shared-machines.html.md)
-and [architecture](../docs/app/views/pages/architecture.html.md).
+**Implemented in source · 18 December 2026 · PARC-95, PARC-89, PARC-93, PARC-94, PARC-87.**
+
+See [shared machines](../docs/app/views/pages/shared-machines.html.md) for setup,
+[architecture](../docs/app/views/pages/architecture.html.md) for process ownership
+and [team previews](../examples/pr-review/team-previews.md) for reviewer admission.
+The Tower cutover below is a separate operation. Nothing in this change
+provisions a Service, modifies DNS, enables a team viewer or opens a LAN port.
 
 [Routes](#where-requests-go) · [Settings](#configuration-and-consent) ·
 [Tailnet](#account-services-parc-89) · [LAN](#lan-names-and-approvals-parc-93) ·
@@ -20,7 +23,7 @@ operation, DNS change, new certificate for a custom domain or tailnet policy edi
 - **Occasional tailnet sharing** uses the existing `--tailscale` path. One node name, a free HTTPS port per HTTP endpoint.
 - **Stable tailnet URLs** use one Tailscale Service per participating account. One wildcard and one virtual IP cover all that account's explicitly shared apps. Only operators configure these resources.
 - **LAN sharing** uses mDNS and browser approval. Keep the unprivileged port option. Offer an optional shared Linux relay for HTTPS on 443 when accounts share a LAN IP.
-- **Team reviews** have a separate audience and execution boundary. Reserve a separate Service for an authenticated viewer when implemented. A PR never becomes a route on a developer's account by default.
+- **Team reviews** have a separate audience and execution boundary. Reserve a separate Service for the authenticated viewer. A PR never becomes a route on a developer's account by default.
 
 A **Service** here means a Tailscale destination with a virtual IP (TailVIP).
 An app service is a process from `parcela.yaml`. Only HTTP endpoints get URLs.
@@ -283,7 +286,7 @@ ports on platforms without the new relay.
 
 ### Operator contract
 
-Proposed command surface for a root-owned configuration. Installation and
+Commands for a root-owned configuration. Installation and
 removal require explicit operator action through Parcela's relay commands.
 
 ```sh
@@ -403,15 +406,15 @@ sign-in URLs through a shared app.
 | `src/proxy/devices.rs` and `src/proxy/dashboard/` | Scope grants and denials, migrate legacy state and report route health |
 | `src/cli/`, `scripts/check-sharing` and `scripts/check-relay-vm` | CLI and JSON contract, operator diagnostics, isolated integration and failure tests |
 
-**Upgrade gate.** Today owners can submit a complete Caddy configuration. Before
-enabling either new listener type, make the account server the sole writer of
-the new configuration. Owners submit generation-bound route intent. Rotate
-the private Caddy admin socket away from the legacy path and reject incompatible
-owner protocols. Require a controlled restart of affected old owners before
-activation. Do not rely on a later sync to undo a briefly unsafe configuration.
-Old records lacking a delivery type retain their existing meaning. Never
-reinterpret a saved HTTP bridge as consent to new TLS ingress. Protect local
-startup while unsupported shared records wait for an explicit restart.
+**Upgrade gate.** From protocol 15, owners record generation-bound intent
+in the private registry. They request reconciliation through `route-refresh.sock`.
+Only the account server renders and writes the configuration through
+`account-admin.sock`. Older owners could write whole configurations to the
+old socket. With older HTTP owners running, refresh refuses to proceed.
+Run `parcela down` in each affected checkout, run `parcela server refresh`
+once and start each checkout again with its desired sharing selection.
+Old HTTP records never imply consent to TLS ingress. Re-pair browsers that
+only had hostname-based LAN grants.
 
 ## Delivery and verification
 
@@ -453,6 +456,27 @@ Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 sharing and relay suites for A1–A12. Record real two-device and power-cycle
 checks separately from simulated results, including work tracked by PARC-17
 and PARC-18.
+
+### Verification record
+
+- On Arch Linux 7.2.11 with Caddy 2.11.9, exercise paired LAN and domain access,
+  lease expiry, approval revocation, independent accounts and cleanup using
+  `scripts/check-sharing` and `scripts/check-accounts`. The Tailscale 1.104.2
+  CLI talks to a local Serve test peer. No real tailnet policy is involved.
+- `scripts/check-relay-vm` with the optional signed Avahi packages tests
+  installation, two UIDs, TLS over account sockets, approval, Caddy death,
+  withdrawal and removal in an offline Arch VM. The client uses a private
+  virtual interface. Avahi resolution runs in the guest on the server side.
+- The Caddy Service test uses disposable test certificates, exact host and
+  authority checks, a second host and a real reload at unchanged paths.
+  The test trust store is private to the process. This does not verify
+  public issuance, DNS or externally enforced grants.
+- `scripts/check-review-capture` runs the app and Chromium in a real offline
+  guest against simulated GitHub responses. Keep the team viewer disabled
+  until its live GitHub sign-in, revocation and check reporting are verified.
+- **Still requires operator verification.** A10, physical two-device discovery
+  on Linux and macOS, power cycles and external certificate renewal. Passing
+  the automated checks does not complete this runbook.
 
 ### Tower migration runbook
 
