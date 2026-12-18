@@ -45,11 +45,12 @@ pub(crate) fn root(source: &Path) -> Option<&Path> {
 }
 
 pub(crate) fn git_at(source: &Path) -> Option<GitHead> {
-    let root = root(source)?;
+    // Git reports physical worktree paths, including /private/var for /var on macOS.
+    let root = root(source)?.canonicalize().ok()?;
     if root.join(".jj").is_dir() {
         return None;
     }
-    discover(root)
+    discover(&root)
         .ok()?
         .into_iter()
         .find(|checkout| checkout.source == root)?

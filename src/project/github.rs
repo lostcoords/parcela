@@ -119,6 +119,16 @@ mod tests {
         assert!(compare().is_err());
         git(&["update-ref", "refs/remotes/origin/feature/draft", "HEAD"]);
         assert_eq!(compare().unwrap(), "example/review");
+        #[cfg(unix)]
+        {
+            let links = tempfile::tempdir().unwrap();
+            let alias = links.path().join("checkout");
+            std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+            assert_eq!(
+                super::comparison(&alias.join("apps/site"), "feature/draft").unwrap(),
+                "example/review"
+            );
+        }
         assert!(super::comparison(&source, "another").is_err());
         git(&[
             "config",
