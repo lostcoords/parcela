@@ -4,6 +4,21 @@ An account here means a Linux or macOS user. Parcela needs no signup or hosted c
 
 Two people can run Parcela on one computer if they trust each other and the programs each person runs. Give each account its own proxy port. Keep the default private state directories separate.
 
+## Share one CLI
+
+A single read-only executable can serve all accounts. Keep each account’s configuration, state directory and proxy separate. On a machine managed with mise, pin the release in the system configuration. Apply updates through the same configuration. Parcela skips update prompts for mise installations.
+
+Check which executable each shell selects before switching versions.
+
+```sh
+type -a parcela
+mise which parcela
+parcela --version
+parcela proxy status
+```
+
+A copy in `~/.local/bin` can take precedence over the system shim. Check both interactive shells and automated commands. To try a development build, use a separate state directory and a free HTTPS port. The repository’s `scripts/check-live updates` tests upgrades with disposable state. A proxy refresh briefly interrupts routing and signs browsers out.
+
 ## Decide who can use the dashboard
 
 Run `parcela ui` as the account that owns the proxy and open the private link in that account's browser profile. Use a trusted HTTPS connection. The link works once, expires after five minutes and replaces any unused link. Keep it out of chat, screenshots and logs. The dashboard session lasts up to 12 hours and ends when the proxy restarts.

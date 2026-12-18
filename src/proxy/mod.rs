@@ -153,6 +153,16 @@ pub fn ensure_running(state: &Path, host: &str) -> Result<Router> {
 /// The start lock covers the whole replacement, including concurrent refreshes and explicit stops.
 /// Stopped proxies stay stopped; environment owners rebind their existing processes afterward.
 pub fn refresh(state: &Path) -> Result<Option<Router>> {
+    refresh_proxy(state, true)
+}
+
+/// Build metadata does not establish release order. Switching between checkouts
+/// of the same version must not continually replace the proxy and its sessions.
+pub fn refresh_for_command(state: &Path) -> Result<Option<Router>> {
+    refresh_proxy(state, false)
+}
+
+fn refresh_proxy(state: &Path, explicit: bool) -> Result<Option<Router>> {
     // A current proxy costs one admin round trip, no lock.
     match status(state)? {
         Status::Stopped => return Ok(None),
@@ -175,7 +185,11 @@ pub fn refresh(state: &Path) -> Result<Option<Router>> {
     }
     let installed = semver::Version::parse(VERSION)?;
     let running = semver::Version::parse(&router.version)?;
-    if router.protocol > PROTOCOL || running.cmp_precedence(&installed).is_gt() {
+    let order = running.cmp_precedence(&installed);
+    if router.protocol > PROTOCOL
+        || order.is_gt()
+        || (!explicit && order.is_eq() && router.version != VERSION)
+    {
         return Ok(None);
     }
     // Check the replacement binary before withdrawing working routes.

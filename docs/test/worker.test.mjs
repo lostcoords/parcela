@@ -12,6 +12,7 @@ const event = {
 
 test('a CLI event is accepted and anything else is rejected', () => {
   assert.deepEqual(validate(event), event);
+  assert.equal(validate({ ...event, install: 'mise' }).install, 'mise');
   for (const [name, value] of [['path', '/Users/me'], ['command', 'up /Users/me'], ['flags', ['--name=client']], ['version', '1.0.0 /tmp'], ['install_id', 'me@example.com']]) {
     assert.equal(validate({ ...event, [name]: value }), null, `${name}=${JSON.stringify(value)} is rejected`);
   }

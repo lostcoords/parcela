@@ -75,6 +75,18 @@ def run(caddy, **_):
             assert refreshed['front_door'] == old_proxy['front_door']
             app_unchanged()
 
+            # Opening a dashboard from a sibling checkout must not log everybody out.
+            saved = record.read_text()
+            sibling = json.loads(saved)
+            sibling['version'] = sibling['version'].split('+')[0] + '+20000101.0000000'
+            record.write_text(json.dumps(sibling))
+            live.cli(live.root, 'ui')
+            assert proxy()['pid'] == refreshed['pid']
+            live.cli(live.root, 'proxy', 'refresh')
+            assert proxy()['pid'] != refreshed['pid']
+            refreshed = proxy()
+            app_unchanged()
+
             # A newer proxy is never replaced by an older foreground CLI.
             saved = record.read_text()
             newer = json.loads(saved)

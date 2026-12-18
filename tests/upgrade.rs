@@ -64,6 +64,10 @@ fn names_the_package_manager_for_other_installs() {
             "run `brew upgrade parcela`",
         ),
         ("~/.cargo/bin/parcela", "run `cargo install --git"),
+        (
+            "usr/local/share/mise/installs/github-lostcoords-parcela/0.11.0/bin/parcela",
+            "managed by mise",
+        ),
         ("usr/local/bin/parcela", "was not installed by install.sh"),
     ] {
         let output = upgrade(place, &[]);

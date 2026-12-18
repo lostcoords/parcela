@@ -140,6 +140,8 @@ parcela --workspace "$ENVIRONMENT_ID" down
 
 `parcela upgrade` updates an install.sh installation and refreshes an older running proxy automatically. Homebrew and Cargo installations print their own update command; the next regular CLI invocation refreshes an older proxy after that update. App PIDs, data, hooks, the CA, and the front door stay in the same run. URLs briefly disconnect while routes return. Stopped proxies stay stopped. Do not run an extra proxy restart as an upgrade step.
 
+Mise installations use the version selected by mise and skip release prompts. `parcela doctor` identifies the selected executable and running proxy version. Switching between builds of the same version keeps the proxy until an explicit `parcela proxy refresh`, which ends dashboard sessions.
+
 Interactive commands offer stable-release updates at most once a day. Piped commands, `--json`, internal owners, and shutdown commands never check or prompt. `PARCELA_NO_UPDATE=1` disables release checks, while local proxy maintenance still happens. Existing CLIs without this behavior need one explicit upgrade. Do not install or upgrade the CLI unless the user asks.
 
 ## Limits

@@ -180,7 +180,11 @@ fn proxy(state: &Path) -> Check {
                     format!("parcela config set proxy.port {}", front_door.https),
                 );
             }
-            let mut detail = format!("running, {} ({source})", front_door.describe());
+            let mut detail = format!(
+                "running, {} ({source}), Parcela {}",
+                front_door.describe(),
+                router.version
+            );
             if let Some(warning) = parcela::proxy::protocol_warning(&router) {
                 detail.push_str(&format!("; {warning}"));
             }
@@ -380,6 +384,9 @@ pub fn run(probes: Probes<'_>, out: Output) -> Result<bool> {
     if !missing.is_empty() {
         checks.push(Check::fail("domain", missing.trim(), "check for a conflicting shared hostname or domain port, then restart with a distinct name or --domain-port and update your front proxy"));
     }
+    let exe = std::env::current_exe()?;
+    let method = super::upgrade::install_method();
+    let version = parcela::proxy::router::VERSION;
     let ready = checks.iter().all(|check| check.ok);
     let problems = recent_problems(probes.state);
     let mut notes = if headless {
@@ -422,7 +429,7 @@ pub fn run(probes: Probes<'_>, out: Output) -> Result<bool> {
             }
         });
     out.emit(
-        &serde_json::json!({"ready": ready, "checks": checks, "notes": notes, "orphaned_data": orphaned, "recent_problems": problems}),
+        &serde_json::json!({"installation": {"version": version,"method":method, "path":exe.to_string_lossy()}, "ready": ready, "checks": checks, "notes": notes, "orphaned_data": orphaned, "recent_problems": problems}),
         |style| {
             let width = checks
                 .iter()
@@ -430,7 +437,7 @@ pub fn run(probes: Probes<'_>, out: Output) -> Result<bool> {
                 .max()
                 .unwrap_or(0)
                 + 2;
-            let mut text = String::new();
+            let mut text = format!("Parcela {version} ({method}) at {}\n", exe.display());
             for check in &checks {
                 let mark = if check.ok { style.ok() } else { style.bad() };
                 text.push_str(&format!("{mark} {:<width$}{}\n", check.name, check.detail));

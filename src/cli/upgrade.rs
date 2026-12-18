@@ -19,6 +19,7 @@ enum Install {
     Script,
     Homebrew,
     Cargo,
+    Mise,
     Unknown,
 }
 
@@ -26,7 +27,11 @@ enum Install {
 fn classify(exe: &Path, home: &Path, cargo_home: &Path) -> Install {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let exe = real(exe);
-    if exe.components().any(|part| part.as_os_str() == "Cellar") {
+    // Mise can place the executable at the version root or under bin/.
+    // Resolve symlinks first so a PATH shortcut never turns it into a script install.
+    if exe.ancestors().any(|p| p.ends_with("mise/installs")) {
+        Install::Mise
+    } else if exe.components().any(|part| part.as_os_str() == "Cellar") {
         Install::Homebrew
     } else if exe.starts_with(real(&cargo_home.join("bin"))) {
         Install::Cargo
@@ -51,6 +56,7 @@ pub(super) fn install_method() -> &'static str {
         Install::Script => "install.sh",
         Install::Homebrew => "homebrew",
         Install::Cargo => "cargo",
+        Install::Mise => "mise",
         Install::Unknown => "unknown",
     }
 }
@@ -62,6 +68,9 @@ pub(super) fn run(nightly: bool, state: &Path) -> Result<i32> {
     let exe = std::env::current_exe().context("cannot find the running parcela")?;
     match classify(&exe, &home, &cargo_home) {
         Install::Script => {}
+        Install::Mise => bail!(
+            "managed by mise; update the Parcela pin in the mise configuration that owns this installation"
+        ),
         Install::Homebrew => bail!("installed with Homebrew; run `brew upgrade parcela`"),
         Install::Cargo => bail!(
             "installed with cargo; run `cargo install --git https://github.com/lostcoords/parcela --locked --force`"
@@ -144,7 +153,7 @@ fn offer_update(state: &Path) -> Result<Option<semver::Version>> {
         || !std::io::stdin().is_terminal()
         || !std::io::stderr().is_terminal()
         || !std::io::stdout().is_terminal()
-        || install_method() == "unknown"
+        || matches!(install_method(), "unknown" | "mise")
     {
         return Ok(None);
     }
@@ -278,7 +287,7 @@ pub(super) fn prepare(args: &Args) -> Result<()> {
                 | CliCommand::Restart { .. }
                 | CliCommand::Run { .. }
         )
-    ) && let Err(error) = proxy::refresh(&state)
+    ) && let Err(error) = proxy::refresh_for_command(&state)
     {
         parcela::paint::Paint::note(&format!("automatic proxy refresh failed: {error:#}"));
     }
@@ -311,5 +320,13 @@ mod tests {
         std::fs::remove_file(&script).unwrap();
         std::os::unix::fs::symlink(&cellar, &script).unwrap();
         assert_eq!(classify(&script, &home, &cargo), Install::Homebrew);
+        let mise = file(
+            &root
+                .path()
+                .join("share/mise/installs/github-lostcoords-parcela/0.11.0/parcela"),
+        );
+        std::fs::remove_file(&script).unwrap();
+        std::os::unix::fs::symlink(&mise, &script).unwrap();
+        assert_eq!(classify(&script, &home, &cargo), Install::Mise);
     }
 }

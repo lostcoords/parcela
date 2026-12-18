@@ -10,7 +10,8 @@ exec unshare --user --map-auto --map-root-user --net --mount --pid --fork --moun
     /bin/bash -euc '
         mount -t tmpfs -o mode=1777 tmpfs /tmp
         ip link set lo up
-        install -m755 "$1" /tmp/parcela
+        install -Dm755 "$1" /tmp/mise/installs/github-lostcoords-parcela/test/parcela
+        ln -s /tmp/mise/installs/github-lostcoords-parcela/test/parcela /tmp/parcela
         install -m755 "$2" /tmp/caddy
         cd /tmp
         exec env -i PATH=/tmp:/usr/bin:/bin HOME=/tmp python3 -
@@ -78,6 +79,11 @@ services:
     http: {healthcheck: /, subdomain: api}
 ''')
     os.chown(home, uid, uid)
+    # One system-owned binary, independent settings and state per OS user.
+    report = json.loads(account(uid, 'parcela', '--json', 'doctor', check=False).stdout)
+    assert report['installation']['method'] == 'mise'
+    assert report['installation']['path'] == '/tmp/mise/installs/github-lostcoords-parcela/test/parcela'
+    assert account(uid, 'test', '!', '-w', '/tmp/parcela').returncode == 0
     cli(uid, 'config', 'set', 'proxy.port', '32443')
     cli(uid, 'config', 'set', 'ports.backend', '32500-32509' if uid == a else '32510-32519')
     cli(uid, 'config', 'add', 'sharing.domains', f'{zone}.dev.test')

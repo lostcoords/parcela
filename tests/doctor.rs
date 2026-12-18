@@ -45,6 +45,13 @@ fn doctor_reports_a_stable_checklist_with_fixes_and_changes_nothing() {
     let (code, report) = doctor(&path, &state, port);
     assert_eq!(code, Some(1));
     assert_eq!(report["ready"], false);
+    let installation = &report["installation"];
+    assert_eq!(installation["version"], parcela::proxy::router::VERSION);
+    assert_eq!(installation["method"], "unknown");
+    assert_eq!(
+        fs::canonicalize(installation["path"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(env!("CARGO_BIN_EXE_parcela")).unwrap()
+    );
     let names: Vec<&str> = report["checks"]
         .as_array()
         .unwrap()

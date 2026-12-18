@@ -61,7 +61,7 @@ $ PARCELA_TELEMETRY_DEBUG=1 parcela up --detach --name review
 | `duration` | How long the command ran: `<1s`, `1-5s`, `5-30s`, `30s-2m` or `>2m`. |
 | `version`, `channel` | Parcela's version, and `stable` or `nightly`. |
 | `os`, `arch` | The operating system and CPU architecture. |
-| `install` | How Parcela was installed: `install.sh`, `homebrew`, `cargo` or `unknown`. |
+| `install` | How Parcela was installed: `install.sh`, `homebrew`, `cargo`, `mise` or `unknown`. |
 | `ci` | Whether a CI provider's usual variable, such as `CI` or `GITHUB_ACTIONS`, is set. |
 | `terminal`, `json` | Whether the output went to a terminal, and whether `--json` was given. |
 | `install_id` | A random ID created on the second run, so installs can be counted without knowing whose they are. |

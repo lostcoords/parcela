@@ -14,7 +14,7 @@ const fields = {
   channel: (value) => value === 'stable' || value === 'nightly',
   os: (value) => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value),
   arch: (value) => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value),
-  install: (value) => ['install.sh', 'homebrew', 'cargo', 'unknown'].includes(value),
+  install: (value) => ['install.sh', 'homebrew', 'cargo', 'mise', 'unknown'].includes(value),
   ci: (value) => typeof value === 'boolean',
   terminal: (value) => typeof value === 'boolean',
   json: (value) => typeof value === 'boolean',

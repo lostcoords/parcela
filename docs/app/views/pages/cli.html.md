@@ -393,7 +393,7 @@ Opens the default service's URL, or the named service's, in the browser set in `
 parcela doctor
 ```
 
-Checks Caddy, `lsof`, `ps`, configuration, the state directory, and the proxy without changing them. Each failure includes a fix. Exit code 1 means at least one check failed. Watcher-only projects skip Caddy and `lsof`, but check compatibility with any live shared proxy. HTTP protocol differences are warnings, as for `up`; watcher-only starts refuse an incompatible proxy. Browser trust and application readiness are not checked.
+Reports the CLI version, installation method and executable path. Compare them with the running proxy version before switching builds. Checks Caddy, `lsof`, `ps`, configuration, the state directory, and the proxy without changing them. Each failure includes a fix. Exit code 1 means at least one check failed. Watcher-only projects skip Caddy and `lsof`, but check compatibility with any live shared proxy. HTTP protocol differences are warnings, as for `up`; watcher-only starts refuse an incompatible proxy. Browser trust and application readiness are not checked.
 
 It also lists problems from the last day's logs, without failing on them: errors from the proxy's log and what each environment's supervisor reported, such as a process that exited, with how often each happened and the log to read.
 
@@ -572,7 +572,9 @@ Bare `parcela`, `up`, `restart`, `run`, `status`, `ls`, `logs`, `url`, `open` an
 
 Other commands, piped commands, `--json` and background owners never check for updates or prompt. Foreground `up`, full `restart`, `run` and `ui` refresh an older running proxy, including with `--json`. Reading status, URLs and logs preserves dashboard sessions. `PARCELA_NO_UPDATE=1` or `parcela config set updates false` disables automatic release checks. It does not disable local proxy maintenance after an update.
 
-For Homebrew or Cargo installations, Parcela shows an update notice, and `upgrade` exits 1 with the matching package-manager command without replacing the installation. After that update, the next of the commands above refreshes an older running proxy. Builds outside known installation paths skip automatic release checks.
+For Homebrew or Cargo installations, Parcela shows an update notice, and `upgrade` exits 1 with the matching package-manager command without replacing the installation. After that update, the next of the commands above refreshes an older running proxy. [Shared mise installations](/docs/shared-machines#share-one-cli) and builds outside known installation paths skip automatic release checks.
+
+Two builds of the same version can have different revision suffixes. Switching between them keeps the running proxy. To use another build explicitly, run `parcela proxy refresh` with that binary. Refreshing the proxy ends dashboard sessions.
 
 ## config
 
