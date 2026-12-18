@@ -458,6 +458,7 @@ fn serve(
                 | "/logs.js"
                 | "/icon.png"
                 | "/ui.css"
+                | "/theme.js"
                 | "/widget.js"
                 | "/_parcela/"
                 | "/_parcela/widget.js"
@@ -668,6 +669,11 @@ fn serve(
                 200,
                 "text/javascript; charset=utf-8",
                 include_bytes!("dashboard/logs.js").to_vec(),
+            ),
+            "/theme.js" => (
+                200,
+                "text/javascript; charset=utf-8",
+                include_bytes!("dashboard/theme.js").to_vec(),
             ),
             "/app.js" => (
                 200,
@@ -894,8 +900,10 @@ mod tests {
         assert!(page.contains("frame-ancestors 'none'"));
         assert!(!page.contains("frame-src"));
         assert!(!page.contains("<iframe"));
+        assert!(page.find("/theme.js").unwrap() < page.find("/ui.css").unwrap());
         for (path, status) in [
             ("/ui.css", 200),
+            ("/theme.js", 200),
             ("/logs", 200),
             ("/worktrees/new", 200),
             ("/worktree.js", 200),

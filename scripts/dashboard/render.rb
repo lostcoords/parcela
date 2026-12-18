@@ -13,12 +13,13 @@ output = ENV.fetch("DASHBOARD_OUT", "#{root}/src/proxy/dashboard")
   body = ApplicationController.render(inline: File.read("#{root}/scripts/dashboard/#{source}.html.erb"), layout: false)
   File.write("#{output}/#{file}", <<~HTML)
     <!doctype html>
-    <html lang="en" data-theme="dark">
+    <html lang="en" data-theme="system">
     <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>#{login ? "Sign in to Parcela" : "Parcela"}</title>
     <link rel="icon" href="#{login ? "/_parcela/badge.png" : "/icon.png"}">
+    #{'<script src="/theme.js"></script>' unless login}
     <link rel="stylesheet" href="#{login ? "/_parcela/login.css" : "/ui.css"}">
     <script src="/#{script}" defer></script>
     </head>

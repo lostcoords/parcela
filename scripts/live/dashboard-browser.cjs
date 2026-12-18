@@ -239,7 +239,44 @@ async function checkReviewPreview(page) {
     await page.locator('[data-filter=ready] strong').filter({ hasText: /^2$/ }).waitFor();
     const rows = page.locator('[data-slot=list-row]');
     assert.equal(await rows.count(), 2);
-    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+    const theme = page.locator('#theme');
+    const surface = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert.equal(await theme.inputValue(), 'system');
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'system');
+    await page.emulateMedia({ colorScheme: 'light' });
+    const light = await surface();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const dark = await surface();
+    assert.notEqual(light, dark);
+    await theme.selectOption('light');
+    assert.equal(await surface(), light);
+    await theme.selectOption('dark');
+    assert.equal(await surface(), dark);
+    await theme.selectOption('graphite');
+    const graphite = await surface();
+    assert.notEqual(graphite, dark);
+    await page.reload();
+    await rows.first().waitFor();
+    assert.equal(await theme.inputValue(), 'graphite');
+    assert.equal(await surface(), graphite);
+    const another = await context.newPage();
+    await another.goto(origin + '/logs');
+    await another.waitForSelector('html[data-graphite]');
+    await theme.selectOption('system');
+    await another.waitForSelector('html[data-theme=system]:not([data-graphite])');
+    await another.close();
+    assert.equal(await surface(), dark);
+    await theme.selectOption('graphite');
+    const selection = await page.locator('#overview').evaluate(node => {
+      const selected = node.querySelector('[aria-pressed=true]');
+      return {
+        decoration: getComputedStyle(selected, '::after').content,
+        fill: getComputedStyle(selected).backgroundColor,
+        other: getComputedStyle(node.querySelector('[aria-pressed=false]')).backgroundColor
+      };
+    });
+    assert.equal(selection.decoration, 'none');
+    assert.notEqual(selection.fill, selection.other);
     assert.equal(await page.locator('iframe').count(), 0);
     const visit = name => page.locator('[data-page=' + name + ']').click();
     await page.locator('[data-filter=stopped]').click();
@@ -271,6 +308,9 @@ async function checkReviewPreview(page) {
     await page.setViewportSize({ width: 320, height: 680 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.locator('#menu').click();
+    await theme.selectOption('light');
+    assert.equal(await surface(), light);
+    await theme.selectOption('graphite');
     await visit('environments');
     await page.locator('#filters').click();
     await page.locator('#state').selectOption('ready');
@@ -683,6 +723,6 @@ async function checkReviewPreview(page) {
     await checkReviewPreview(creation);
     await creation.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: 'chromium', checks: ['route_search', 'service_readiness', 'mobile_navigation', 'wide_layout', 'dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'interactive_vm_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
+    console.log(JSON.stringify({ browser: 'chromium', checks: ['dashboard_appearance', 'route_search', 'service_readiness', 'mobile_navigation', 'wide_layout', 'dashboard_service_restart', 'widget_service_restart', 'owner_login', 'app_approval', 'filter', 'log_switch_and_retry', 'controls', 'stop_and_start', 'failure_message', 'interrupted_row', 'direct_open', 'injected_badge', 'widget_services', 'widget_filter', 'widget_keyboard', 'widget_phone', 'widget_addresses', 'widget_page_link', 'widget_compare', 'widget_lan', 'widget_paired_domain', 'widget_switch', 'worktree_review_and_create', 'git_branch_review_and_create', 'github_compare', 'github_inbox', 'review_capture_ui', 'interactive_vm_ui', 'failed_service_logs', 'no_frames', 'phone_width', 'lost_connection', 'strict_csp'] }));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

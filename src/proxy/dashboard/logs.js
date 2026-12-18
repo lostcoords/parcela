@@ -8,7 +8,11 @@
   const ESCAPE = String.fromCharCode(27);
   const CODES = new RegExp(`${ESCAPE}\\[([0-9;:]*)([A-Za-z])`);
   const ALL_CODES = new RegExp(`${ESCAPE}\\[[0-9;:]*[A-Za-z]`, 'g');
-  const PALETTE = { 30: '#9a9ca3', 31: '#ef7f68', 32: '#6fc58a', 33: '#dda35a', 34: '#7ba7f0', 35: '#c792ea', 36: '#5fc3d6', 37: '#d6d6d2' };
+  const PALETTE = {
+    30: 'var(--muted-foreground)', 31: 'var(--destructive)', 32: 'var(--success)',
+    33: 'var(--warning)', 34: 'light-dark(#254bb4, #7ba7f0)', 35: 'light-dark(#7937a6, #c792ea)',
+    36: 'light-dark(#006675, #5fc3d6)', 37: 'var(--foreground)',
+  };
   const TONES = { ready: 'success', stopped: 'default', 'not started': 'default', unhealthy: 'destructive' };
   const params = new URLSearchParams(location.search);
   const environment = params.get('environment');

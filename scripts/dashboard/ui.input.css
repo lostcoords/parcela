@@ -16,8 +16,16 @@
   border-right:1px solid var(--border); height:100dvh; position:sticky; top:0; overflow:auto; }
 .brand,.manual,.inspect,[data-slot="controls"],.service-state { display:flex; align-items:center; gap:8px; }
 .brand { margin-inline:8px; font-size:16px; font-weight:650; letter-spacing:-.5px; }
-.manual { margin:auto 10px 0; font-size:13px; color:var(--muted-foreground); }
+.appearance,.appearance label { display:flex; align-items:center; gap:8px; color:var(--muted-foreground); font-size:13px; }
+.appearance { margin:auto 6px 0 10px; justify-content:space-between; }
+.appearance>span { width:116px; }
+.manual { margin:0 10px; font-size:13px; color:var(--muted-foreground); }
 .manual:hover,.reference,.processes a { color:var(--primary); }
+@media (min-width:1100px) and (min-height:640px) {
+  #navigation,#project-index { min-height:0; }
+  #project-index { display:flex; flex-direction:column; }
+  #shortcuts { overflow-y:auto; scrollbar-width:thin; }
+}
 /* Project shortcuts share the main filter and the native keyboard tab order. */
 .brand-row,.index-heading,#find,#shortcuts button { display:flex; gap:8px; align-items:center; }
 .brand-row,.index-heading { justify-content:space-between; }
@@ -100,13 +108,12 @@
 }
 #overview button {
   display:flex; align-items:center; justify-content:space-between; gap:6px;
-  padding:16px clamp(12px,1.2vw,24px); cursor:pointer; position:relative; color:var(--muted-foreground);
+  padding:16px clamp(12px,1.2vw,24px); cursor:pointer; color:var(--muted-foreground);
 }
 #overview button+button { border-left:1px solid var(--border); }
-#overview button:is(:hover,[aria-pressed=true]) { background:var(--card); color:var(--foreground); }
-#overview button[aria-pressed=true]::after {
-  position:absolute; content:""; inset:auto 12px 0; height:2px; background:var(--success);
-}
+#overview button:hover { background:var(--card); color:var(--foreground); }
+#overview button[aria-pressed=true] { background:var(--accent); color:var(--foreground); }
+#overview button[aria-pressed=true] span { font-weight:650; }
 #overview button:focus-visible { outline-offset:-3px; }
 #overview span { display:flex; gap:8px; align-items:center; font-size:14px; }
 #overview strong { color:var(--foreground); font-size:22px; font-weight:550; font-variant-numeric:tabular-nums; }
@@ -222,9 +229,25 @@
   .records tr:not(:hover,:focus-within) [data-pin][aria-pressed=false] { opacity:0; }
 }
 
-/* A single brand accent on the dashboard. The kit owns the surfaces and controls. */
+/* Optional neutral dark palette from the earlier kit, as used by Wariwari.
+   Use the installed kit's gray scale so the component colors stay in sync. */
+html[data-graphite] {
+  --background: color-mix(in oklab, var(--lc-gray-1), var(--lc-gray-2));
+  --muted: color-mix(in oklab, var(--lc-gray-2), var(--lc-gray-3));
+  --popover: var(--muted);
+  --accent: color-mix(in oklab, var(--lc-gray-3), var(--lc-gray-4));
+  --secondary: color-mix(in oklab, var(--lc-gray-4), var(--lc-gray-5));
+  --foreground: color-mix(in oklab, var(--lc-gray-12) 85%, var(--lc-gray-11));
+  --muted-foreground: color-mix(in oklab, var(--lc-gray-11) 85%, var(--lc-gray-12));
+}
+img[src="/_parcela/badge.png"] { filter:invert(1); }
+html[data-theme=dark] img[src="/_parcela/badge.png"] { filter:none; }
+@media (prefers-color-scheme:dark) {
+  html[data-theme=system] img[src="/_parcela/badge.png"] { filter:none; }
+}
+/* Mint needs darker ink on the kit's white surfaces. */
 .console {
-  --success: #64e7c1;
+  --success: light-dark(#006951, #64e7c1);
   --primary: var(--success);
   --primary-foreground: var(--background);
 }

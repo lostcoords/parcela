@@ -15,6 +15,10 @@
         <div class="index-heading"><a href="#/projects">Projects</a><span id="project-count"></span></div>
         <ul id="shortcuts" aria-label="Filter environments by project"></ul>
       </section>
+      <div class="appearance">
+        <label for="theme"><%= lc_icon "swatch", class: "size-4" %>Theme</label>
+        <%= lc_select [["System", "system"], ["Light", "light"], ["Dark", "dark"], ["Graphite", "graphite"]], size: :sm, id: "theme", autocomplete: "off" %>
+      </div>
       <a class="manual" href="https://parcela.run/docs" target="_blank" rel="noreferrer"><%= lc_icon "book-open", class: "size-4" %>Documentation<%= lc_icon "arrow-top-right-on-square", class: "size-3" %></a>
     </div>
   </aside>
