@@ -55,10 +55,12 @@ session ends. A captured screenshot or a normally ended session concludes
 limited to the pinned repository and Checks write permission for each update.
 It attempts immediate token revocation after each request.
 
-Delivery is best effort. One reporter runs at a time. A rapid second launch may
-skip reporting while the previous check finishes. Network failures or an abrupt
-proxy exit can leave a check missing or stale. Keep this informational check out
-of required merge gates. A green build still needs its own tests.
+Delivery is best effort. One reporter handles updates in order. A second launch
+can wait in the queue while the previous check finishes. The guest never waits
+for reporting. If the queue fills, Parcela skips the extra report and logs a
+warning. Network failures or an abrupt proxy exit can leave a check missing
+or stale. Keep this informational check out of required merge gates. A green
+build still needs its own tests.
 
 Use `parcela config unset github.checks_file` to disable reporting for future
 launches. To revoke the App's access immediately, uninstall it in GitHub.
@@ -79,7 +81,20 @@ scripts/build-review-image "$image" \
 scripts/check-review-capture "$image"
 ```
 
-Save both SHA-256 digests separately and compare them at confirmation. The builder requires a new directory every time. Rebuild and switch the configured path when the kernel, browser, service runtime or Parcela changes. Do not build from the branch under review. The check kills the actual VM launcher during boot and runs a synthetic GitHub approval through to a JavaScript-rendered screenshot and a second interactive VM. It verifies a click and typed input by checking pixels, rejects another session and replayed actions, and blocks the next frame after a simulated dismissal. It does not contact GitHub or run an incoming PR.
+Save both SHA-256 digests separately and compare them at confirmation.
+Choose a new directory for each build. Rebuild and switch the configured path
+when the kernel, browser, service runtime or Parcela changes. Always build from
+a trusted checkout.
+
+The capture check uses a synthetic repository and an ephemeral RSA key. It
+requires Python 3 and OpenSSL on the host. It boots real guests, kills a
+launcher during boot, checks pixels after a click and typed input, and tests
+an explicit stop. It rejects another session and replayed actions. A simulated
+dismissal or loss of reviewer access blocks the next frame.
+
+An offline GitHub API fixture verifies that each confirmed launch creates
+one check, updates it in place and revokes the installation token after each
+update. The test makes no GitHub requests and runs no incoming PR.
 
 The first image is intentionally small in scope. The repository must start its HTTP app offline via a root `parcela.yaml` and the assigned port. There is no Git checkout or history. For example, a self-contained static project can use:
 

@@ -122,6 +122,44 @@ cat "$dir/$kind.json"
         private::write_json(&self.home.path().join(format!("{kind}.json")), &value).unwrap();
     }
 
+    fn enable_checks(&mut self) {
+        let key = self.home.path().join("test.pem");
+        let pair = Command::new("/usr/bin/openssl")
+            .args(["genrsa", "2048"])
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(pair.status.success());
+        private::write_bytes(&key, &pair.stdout).unwrap();
+        self.respond(
+            "checks",
+            json!({
+                "repository":"acme/shop#123", "app_id":33, "installation_id":6, "key_file":key
+            }),
+        );
+        self.config.checks_file = Some(self.home.path().join("checks.json"));
+    }
+
+    fn expect_checks(&self, expected: &[&str]) {
+        let log = self.home.path().join("checks.log");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let expected = expected
+            .iter()
+            .map(|event| format!("{event}\nrevoked\n"))
+            .collect::<String>();
+        loop {
+            let got = fs::read_to_string(&log).unwrap_or_default();
+            if got == expected {
+                return;
+            }
+            assert!(
+                expected.starts_with(&got) && Instant::now() < deadline,
+                "expected {expected:?}, got {got:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn pull(&self, head: &str, author: u64) {
         self.respond(
             "pull",
@@ -188,6 +226,45 @@ cat "$dir/$kind.json"
         }
     }
 
+    fn interact(&mut self) -> String {
+        let launch = self.inspect().replace("capture=", "interact=");
+        let (status, data) = self.request("POST", &launch, OWNER);
+        assert_eq!(status, 202);
+        let id = data["job"].as_str().unwrap();
+        assert_eq!(self.request("POST", &format!("?stop={id}"), "other").0, 404);
+        id.to_owned()
+    }
+
+    fn frame(&mut self, job: &str, expected: u16) -> Vec<u8> {
+        let uri = format!("?job={job}");
+        assert_eq!(self.request("GET", &uri, "other").0, 404);
+        let start = Instant::now();
+        loop {
+            let (status, mime, bytes) = self.exchange("GET", &uri, OWNER);
+            if status != 202 {
+                assert_eq!(status, expected);
+                if status == 200 {
+                    assert_eq!(bytes.len(), guest::FRAME);
+                } else {
+                    self.decode((status, mime, bytes.clone()));
+                }
+                assert_eq!(self.request("GET", &uri, OWNER).0, 404);
+                return bytes;
+            }
+            assert!(start.elapsed() < Duration::from_secs(100));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn wait_for_exit(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.inbox.live.is_some() {
+            self.inbox.expire();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     fn inspect(&mut self) -> String {
         let (code, proposal) = self.run(&format!("?inspect=9&head={HEAD}"));
         assert_eq!(code, 200, "{proposal}");
@@ -204,6 +281,27 @@ cat "$dir/$kind.json"
         }
         format!("?capture={}", proposal["ticket"].as_str().unwrap())
     }
+}
+
+#[test]
+fn a_new_launch_while_the_previous_check_finishes_gets_its_own_run() {
+    let mut f = Fixture::new();
+    f.enable_checks();
+    let first = checks::Report::default();
+    first.begin(&f.config, HEAD);
+    f.expect_checks(&["POST 101 in_progress"]);
+    let second = checks::Report::default();
+    second.begin(&f.config, HEAD);
+    second.ready();
+    second.ended();
+    first.captured();
+    f.expect_checks(&[
+        "POST 101 in_progress",
+        "PATCH 101 neutral",
+        "POST 102 in_progress",
+        "PATCH 102 in_progress",
+        "PATCH 102 neutral",
+    ]);
 }
 
 #[test]
@@ -240,6 +338,17 @@ fn a_dismissed_approval_fails_on_capture_and_cannot_be_replayed() {
         f.request("POST", &capture, OWNER).0,
         403 | 404 | 409
     ));
+}
+
+#[test]
+fn losing_maintainer_permissions_invalidates_the_review_ticket() {
+    let mut f = Fixture::new();
+    let ticket = f.inspect();
+    let mut listing: Value = private::read_json(&f.home.path().join("metadata.json")).unwrap();
+    listing["data"]["repository"]["viewerPermission"] = json!("WRITE");
+    f.respond("metadata", listing);
+    assert_eq!(f.run(&ticket).0, 409);
+    assert!(f.inbox.ticket.is_none());
 }
 
 #[test]
@@ -312,6 +421,7 @@ fn approved_guest_screenshot() {
         .open(&policy)
         .unwrap();
     let mut f = Fixture::new();
+    f.enable_checks();
     f.config.review_image = Some(image.into());
     private::write_json(&policy, &json!({"github":f.config})).unwrap();
     assert_eq!(Host::current().unwrap().github, f.config);
@@ -327,36 +437,29 @@ fn approved_guest_screenshot() {
             .chunks_exact(4)
             .all(|pixel| pixel == [20, 100, 150, 255])
     );
-    let launch = f.inspect().replace("capture=", "interact=");
-    let (status, data) = f.request("POST", &launch, OWNER);
+    // Exercise an ordinary stop, then a new launch revoked by the reviewer.
+    // Both use the same commit, but each must update only its own check.
+    let id = f.interact();
+    f.frame(&id, 200);
+    // Stop with a frame outstanding. An EOF caused by cancellation must
+    // still finish the check neutrally and discard the pending frame.
+    let action = format!("?input={id}&seq=1");
+    let (status, _, data) = f.inbox.respond("POST", &action, OWNER, Some("0,0,0"));
     assert_eq!(status, 202);
-    let id = data["job"].as_str().unwrap();
-    assert_eq!(f.request("POST", &format!("?stop={id}"), "other").0, 404);
-    let mut job = id.to_owned();
+    let next = serde_json::from_slice::<Value>(&data).unwrap();
+    assert_eq!(f.request("POST", &format!("?stop={id}"), OWNER).0, 200);
+    f.wait_for_exit();
+    let poll = format!("?job={}", next["job"].as_str().unwrap());
+    assert_eq!(f.request("GET", &poll, OWNER).0, 404);
+
+    let id = f.interact();
+    let mut job = id.clone();
     for (step, pixel) in [[20, 100, 150, 255], [255, 0, 0, 255], [0, 0, 255, 255]]
         .into_iter()
         .enumerate()
     {
-        let uri = format!("?job={job}");
-        assert_eq!(f.request("GET", &uri, "other").0, 404);
-        let start = Instant::now();
-        loop {
-            let (status, _, bytes) = f.exchange("GET", &uri, OWNER);
-            if status != 202 {
-                assert_eq!(
-                    status,
-                    200,
-                    "{}",
-                    String::from_utf8_lossy(&bytes[..bytes.len().min(200)])
-                );
-                assert_eq!(bytes.len(), guest::FRAME);
-                assert_eq!(&bytes[1000000..1000004], pixel.as_slice());
-                break;
-            }
-            assert!(start.elapsed() < Duration::from_secs(100));
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(f.request("GET", &uri, OWNER).0, 404);
+        let bytes = f.frame(&job, 200);
+        assert_eq!(&bytes[1000000..1000004], pixel.as_slice());
         if step == 2 {
             f.review("DISMISSED");
         }
@@ -371,16 +474,35 @@ fn approved_guest_screenshot() {
             .to_owned();
         assert_eq!(f.inbox.respond("POST", &action, OWNER, input).0, 409);
     }
-    let end = Instant::now() + Duration::from_secs(10);
-    loop {
-        let (code, _, _) = f.exchange("GET", &format!("?job={job}"), OWNER);
-        if code != 202 {
-            assert_eq!(code, 409);
-            break;
-        }
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    f.frame(&job, 409);
+    f.wait_for_exit();
+
+    // Losing read access must suppress the very next frame. The App's
+    // distinct credential still closes the existing check on failure.
+    f.review("APPROVED");
+    let id = f.interact();
+    f.frame(&id, 200);
+    fs::remove_file(f.config.token_file.as_ref().unwrap()).unwrap();
+    let action = format!("?input={id}&seq=1");
+    let (status, _, data) = f.inbox.respond("POST", &action, OWNER, Some("0,0,0"));
+    assert_eq!(status, 202);
+    let next = serde_json::from_slice::<Value>(&data).unwrap();
+    f.frame(next["job"].as_str().unwrap(), 409);
+    f.wait_for_exit();
+
+    f.expect_checks(&[
+        "POST 101 in_progress",
+        "PATCH 101 neutral",
+        "POST 102 in_progress",
+        "PATCH 102 in_progress",
+        "PATCH 102 neutral",
+        "POST 103 in_progress",
+        "PATCH 103 in_progress",
+        "PATCH 103 failure",
+        "POST 104 in_progress",
+        "PATCH 104 in_progress",
+        "PATCH 104 failure",
+    ]);
 }
 
 #[test]

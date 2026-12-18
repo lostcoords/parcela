@@ -267,7 +267,9 @@ impl Controller {
             drop(done);
             result
         });
-        if result == Err(CLOSED) {
+        // A requested stop can close the socket while a frame is being
+        // read. Classify that EOF as cancellation, not a guest failure.
+        if result == Err(CLOSED) || self.stop.load(Ordering::Acquire) {
             report.ended();
         }
         result

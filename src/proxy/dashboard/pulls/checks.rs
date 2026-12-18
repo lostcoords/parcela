@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        OnceLock,
         mpsc::{self, Receiver, SyncSender},
     },
     time::Duration,
@@ -42,10 +42,20 @@ impl App {
         }
         // The installation token and JWT never leave the isolated helper.
         let mut cmd = Command::new("/usr/bin/python3");
+        #[cfg(not(test))]
+        let script = include_str!("checks.py");
+        // Test builds can never send a check to GitHub, even if the test
+        // process happens to run under a configured account.
+        #[cfg(test)]
+        let script = concat!(
+            include_str!("checks_fixture.py"),
+            "\n",
+            include_str!("checks.py")
+        );
         cmd.current_dir("/").env_clear().args([
             "-IB",
             "-c",
-            include_str!("checks.py"),
+            script,
             &self.app_id.to_string(),
             &self.installation_id.to_string(),
             &self.repository,
@@ -89,6 +99,42 @@ fn lifecycle(
     Some(())
 }
 
+/// A second preview can launch before the previous terminal PATCH completes.
+/// Serialize launches and bound the backlog during outages. Never wait for
+/// GitHub on the thread that enforces the guest lease.
+struct Launch {
+    path: PathBuf,
+    pin: String,
+    head: String,
+    events: Receiver<&'static str>,
+}
+
+fn reporter() -> Option<&'static SyncSender<Launch>> {
+    static REPORTER: OnceLock<Option<SyncSender<Launch>>> = OnceLock::new();
+    REPORTER
+        .get_or_init(|| {
+            let (sender, launches) = mpsc::sync_channel::<Launch>(1);
+            std::thread::Builder::new()
+                .name("parcela-check".into())
+                .spawn(move || launches.into_iter().for_each(Launch::run))
+                .ok()?;
+            Some(sender)
+        })
+        .as_ref()
+}
+
+impl Launch {
+    fn run(self) {
+        let sent = App::load(&self.path, &self.pin)
+            .and_then(|app| lifecycle(self.events, |event, id| app.publish(&self.head, event, id)));
+        if sent.is_none() {
+            eprintln!(
+                "parcela: GitHub check unavailable. Check the App configuration and network."
+            );
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Report(OnceCell<SyncSender<&'static str>>);
 
@@ -97,26 +143,17 @@ impl Report {
         let (Some(path), Some(pin)) = (&config.checks_file, &config.repository) else {
             return;
         };
-        // Bound the backlog even if many failed starts overlap a GitHub outage.
-        static BUSY: AtomicBool = AtomicBool::new(false);
-        if BUSY.swap(true, Ordering::AcqRel) {
-            return;
-        }
         let (sender, events) = mpsc::sync_channel(2);
-        let (path, pin, head) = (path.clone(), pin.clone(), head.to_owned());
-        let worker = std::thread::Builder::new().name("parcela-check".into()).spawn(move || {
-            let sent = App::load(&path, &pin).and_then(|app| {
-                lifecycle(events, |event, id| app.publish(&head, event, id))
-            });
-            if sent.is_none() {
-                eprintln!("parcela: GitHub check unavailable. Check the App configuration and network.");
-            }
-            BUSY.store(false, Ordering::Release);
-        });
-        if worker.is_err() {
-            BUSY.store(false, Ordering::Release);
-        } else {
+        let launch = Launch {
+            path: path.clone(),
+            pin: pin.clone(),
+            head: head.to_owned(),
+            events,
+        };
+        if reporter().is_some_and(|worker| worker.try_send(launch).is_ok()) {
             let _ = self.0.set(sender);
+        } else {
+            eprintln!("parcela: GitHub check skipped. Reporter busy or unavailable.");
         }
     }
 

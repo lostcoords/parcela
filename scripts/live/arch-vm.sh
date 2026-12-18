@@ -23,10 +23,15 @@ gpg --batch --dearmor -o "$tmp/arch.gpg" /usr/share/pacman/keyrings/archlinux.gp
 for package in "$@"; do
     gpgv --keyring "$tmp/arch.gpg" "$package.sig" "$package"
 done
-bsdtar -xf "$1" -C "$root" --strip-components=1 --no-same-owner --exclude 'root.x86_64/var'
-for package in "${@:2}"; do
-    bsdtar -xf "$package" -C "$root" --no-same-owner
-done
+# Keep host staging private while preserving access to packaged libraries
+# for the guest's unprivileged project and browser users, even under umask 077.
+(
+    umask 022
+    bsdtar -xf "$1" -C "$root" --strip-components=1 --no-same-owner --exclude 'root.x86_64/var'
+    for package in "${@:2}"; do
+        bsdtar -xf "$package" -C "$root" --no-same-owner
+    done
+)
 (
     cd "$base"
     cargo build --locked
