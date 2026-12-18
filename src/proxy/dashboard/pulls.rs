@@ -1,5 +1,5 @@
-//! Explicit, read-only GitHub inbox. A single query binds the authenticated
-//! viewer, repository, permissions and pull requests to the same response.
+//! Explicit GitHub reads. Only a personal query binds a human reviewer to the
+//! repository and PRs. An installation can list PRs but cannot authorize a guest.
 mod admission;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod admission_tests;
@@ -24,10 +24,10 @@ use std::{
 };
 use uuid::Uuid;
 
-const QUERY: &str = r#"query($owner: String!, $repo: String!) {
-    viewer { databaseId }
+const QUERY: &str = r#"query($owner: String!, $repo: String!, $personal: Boolean! = true) {
+    viewer @include(if: $personal) { databaseId }
     repository(owner: $owner, name: $repo) {
-        databaseId nameWithOwner viewerPermission defaultBranchRef { name }
+        databaseId nameWithOwner viewerPermission @include(if: $personal) defaultBranchRef @include(if: $personal) { name }
         pullRequests(first: 20, states: [OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) {
             nodes {
                 number title author { login } isDraft baseRefName baseRefOid headRefOid
@@ -68,6 +68,10 @@ struct Pull {
 }
 
 fn inspect(config: &Github, response: &[u8]) -> Result<Value> {
+    listing(config, response, true)
+}
+
+fn listing(config: &Github, response: &[u8], personal: bool) -> Result<Value> {
     let (slug, id) = config.pin().ok_or(INVALID)?;
     let response: Value = serde_json::from_slice(response).map_err(|_| INVALID)?;
     if response.get("errors").is_some() {
@@ -82,14 +86,15 @@ fn inspect(config: &Github, response: &[u8]) -> Result<Value> {
     {
         return Err("Check the pinned repository name, ID and access.");
     }
-    if !config
-        .reviewers
-        .iter()
-        .any(|viewer| data["viewer"]["databaseId"] == viewer.get())
-        || !matches!(
-            repo["viewerPermission"].as_str(),
-            Some("MAINTAIN" | "ADMIN")
-        )
+    if personal
+        && (!config
+            .reviewers
+            .iter()
+            .any(|viewer| data["viewer"]["databaseId"] == viewer.get())
+            || !matches!(
+                repo["viewerPermission"].as_str(),
+                Some("MAINTAIN" | "ADMIN")
+            ))
     {
         return Err("Use an allowed GitHub account with Maintain or Admin access.");
     }
@@ -124,9 +129,26 @@ fn inspect(config: &Github, response: &[u8]) -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
+    let reviewer = personal.then_some(&data["viewer"]["databaseId"]);
     Ok(
-        json!({"repository":slug,"pulls":rows,"reviewer":data["viewer"]["databaseId"],"default_branch":repo["defaultBranchRef"]["name"]}),
+        json!({"repository":slug,"pulls":rows,"reviewer":reviewer,"default_branch":repo["defaultBranchRef"]["name"]}),
     )
+}
+
+/// One read-only poll. Only the configured App can supply this listing. No
+/// inherited credentials or personal reviewer fallback, even on failure.
+pub fn app_inbox(config: &Github) -> Result<Value> {
+    if !cfg!(target_os = "linux") {
+        return Err("The GitHub App inbox requires Linux.");
+    }
+    let (Some(path), Some(pin), Some(_)) = (&config.inbox_file, &config.repository, config.pin())
+    else {
+        return Err("Set github.repository and github.inbox_file to use the GitHub App inbox.");
+    };
+    let bytes = checks::inbox(path, pin).ok_or(
+        "Could not list pull requests. Check the App file, installation, Pull requests read permission and network.",
+    )?;
+    listing(config, &bytes, false)
 }
 
 const TOKEN_ERROR: &str = "Check github.token_file. Use a private fine-grained token file (600) in a private directory (700).";
@@ -331,23 +353,26 @@ impl Inbox {
         }
         self.expire();
         let policy = &self.policy;
-        let pin = policy
-            .pin()
-            .filter(|_| !policy.reviewers.is_empty() && policy.token_file.is_some());
+        // Never silently switch credentials when the reviewer setup is incomplete.
+        let app =
+            cfg!(target_os = "linux") && policy.token_file.is_none() && policy.inbox_file.is_some();
+        let personal = policy.token_file.is_some() && !policy.reviewers.is_empty();
+        let pin = policy.pin().filter(|_| app || personal);
         let previews = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && personal
             && pin.is_some()
             && !policy.preview_authors.is_empty()
             && policy.review_image.is_some();
         if method == "GET" && route.is_empty() {
             return reply(
                 200,
-                json!({"repository":pin.map(|(slug,_)|slug),"revision":self.revision,"previews":previews,"checks":policy.checks_file.is_some()}),
+                json!({"repository":pin.map(|(slug,_)|slug),"revision":self.revision,"app":app,"previews":previews,"checks":policy.checks_file.is_some()}),
             );
         }
         if pin.is_none() {
             return reply(
                 403,
-                json!({"error":"Configure github.repository, github.reviewers and github.token_file first."}),
+                json!({"error":"Set github.repository and configure a GitHub App inbox or a reviewer token."}),
             );
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -372,7 +397,14 @@ impl Inbox {
         }
         let config = policy.clone();
         if route.is_empty() {
-            return self.start(session, move || fetch(&config).map(Outcome::Listing));
+            return self.start(session, move || {
+                if app {
+                    app_inbox(&config)
+                } else {
+                    fetch(&config)
+                }
+                .map(Outcome::Listing)
+            });
         }
         if !previews {
             return expired();

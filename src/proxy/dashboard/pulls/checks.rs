@@ -1,4 +1,4 @@
-//! Best-effort GitHub App checks. A launch emits at most three events,
+//! Separately scoped GitHub App reads and best-effort checks. A launch emits at most three events,
 //! independent of the guest's lifetime and the number of browser inputs.
 use super::Github;
 use crate::{process, state::private};
@@ -36,6 +36,16 @@ impl App {
     }
 
     fn publish(&self, head: &str, event: &str, run: Option<NonZeroU64>) -> Option<NonZeroU64> {
+        let mut args = vec![head, event];
+        let run = run.map(|id| id.to_string());
+        if let Some(id) = &run {
+            args.push(id);
+        }
+        let bytes = self.call(&args, 512)?;
+        std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
+    }
+
+    fn call(&self, args: &[&str], limit: usize) -> Option<Vec<u8>> {
         let key = private::credential(&self.key_file).ok()?;
         if key.metadata().ok()?.len() > 16384 {
             return None;
@@ -52,30 +62,29 @@ impl App {
             "\n",
             include_str!("checks.py")
         );
-        cmd.current_dir("/").env_clear().args([
-            "-IB",
-            "-c",
-            script,
-            &self.app_id.to_string(),
-            &self.installation_id.to_string(),
-            &self.repository,
-            head,
-            event,
-        ]);
-        if let Some(id) = run {
-            cmd.arg(id.to_string());
-        }
+        cmd.current_dir("/")
+            .env_clear()
+            .args([
+                "-IB",
+                "-c",
+                script,
+                &self.app_id.to_string(),
+                &self.installation_id.to_string(),
+                &self.repository,
+            ])
+            .args(args);
         let output =
-            process::capture_with_input(&mut cmd, Duration::from_secs(20), 512, key.into()).ok()?;
+            process::capture_with_input(&mut cmd, Duration::from_secs(20), limit, key.into())
+                .ok()?;
         if !output.status.success() {
             return None;
         }
-        std::str::from_utf8(&output.stdout)
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        Some(output.stdout)
     }
+}
+
+pub(super) fn inbox(path: &Path, pin: &str) -> Option<Vec<u8>> {
+    App::load(path, pin)?.call(&["inbox", super::QUERY], 256 * 1024)
 }
 
 // The worker owns the check ID. A browser can neither choose it nor send

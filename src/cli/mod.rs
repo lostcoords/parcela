@@ -41,7 +41,11 @@ pub fn main() {
             args::Command::Status { idle: Some(_), .. }
                 | args::Command::Server {
                     command: None
-                        | Some(args::ServerCommand::Status | args::ServerCommand::Run { .. })
+                        | Some(
+                            args::ServerCommand::Inbox
+                                | args::ServerCommand::Status
+                                | args::ServerCommand::Run { .. }
+                        )
                 }
                 | args::Command::Context(_)
                 | args::Command::Wait { .. }

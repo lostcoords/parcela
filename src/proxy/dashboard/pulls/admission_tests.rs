@@ -75,6 +75,7 @@ cat "$dir/$kind.json"
             token_file: Some(token),
             review_image: Some(image),
             checks_file: None,
+            inbox_file: None,
         };
         let this = Self {
             home,
@@ -281,6 +282,50 @@ cat "$dir/$kind.json"
         }
         format!("?capture={}", proposal["ticket"].as_str().unwrap())
     }
+}
+
+#[test]
+fn app_inbox_lists_pulls_without_becoming_a_reviewer() {
+    let mut f = Fixture::new();
+    f.enable_checks();
+    f.config.token_file = None;
+    assert!(
+        app_inbox(&f.config).is_err(),
+        "checks do not grant inbox access"
+    );
+
+    f.config.inbox_file = f.config.checks_file.take();
+    let (code, policy) = f.request("GET", "", OWNER);
+    assert_eq!(code, 200);
+    assert_eq!(policy["repository"], "acme/shop");
+    assert_eq!(policy["app"], true);
+    assert_eq!(policy["previews"], false);
+    assert!(!f.home.path().join("checks.log").exists());
+
+    let (code, listing) = f.run("");
+    assert_eq!(code, 200, "{listing}");
+    assert_eq!(listing["pulls"][0]["number"], 9);
+    assert_eq!(listing["pulls"][0]["head_sha"], HEAD);
+    assert!(listing["reviewer"].is_null());
+    assert!(!listing.to_string().contains("offline-inbox"));
+    assert!(matches!(
+        f.request("POST", &format!("?inspect=9&head={HEAD}"), OWNER)
+            .0,
+        403 | 404
+    ));
+    assert!(f.inbox.ticket.is_none());
+    assert!(!f.home.path().join("calls").exists());
+    f.expect_checks(&["list"]);
+}
+
+#[test]
+fn app_reader_rejects_a_changed_repository_before_listing() {
+    let mut f = Fixture::new();
+    f.enable_checks();
+    f.config.inbox_file = f.config.checks_file.take();
+    f.config.repository = Some("acme/shop#987".into());
+    assert!(app_inbox(&f.config).is_err());
+    assert!(!f.home.path().join("checks.log").exists());
 }
 
 #[test]

@@ -648,7 +648,9 @@
     $('connect').hidden = Boolean(inbox);
     $('pulls-heading').textContent = inbox ? 'Pull requests · ' + repository : 'Pull requests';
     pullButton.disabled = false;
-    clearPulls(inbox ? 'Refresh to see up to 20 recently updated open pull requests.' : '');
+    clearPulls(!inbox ? '' : policy.app
+      ? 'Read-only GitHub App inbox. Refresh to list open pull requests. A reviewer token is required for previews.'
+      : 'Refresh to see up to 20 recently updated open pull requests.');
   };
   const currentInbox = active => active === inbox && active.session === localStorage.getItem('parcela:session');
   const postPull = (query, signal, { input, keepalive = false } = {}) => {
@@ -935,7 +937,7 @@
     pullButton.disabled = true;
     clearPulls('Checking GitHub…');
     try {
-      const response = await pullJob('', () => currentInbox(active), 18000);
+      const response = await pullJob('', () => currentInbox(active), 24000);
       if (!currentInbox(active)) return;
       const data = await response.json();
       if (!currentInbox(active)) return;
@@ -981,7 +983,7 @@
     ]));
     $('integration').replaceChildren(...facts([
       ['Repository', github.repository || 'None'], ['Reviewers', github.reviewers],
-      ['Approved authors', github.preview_authors], ['Review credential', present(github.credential)],
+      ['Approved authors', github.preview_authors], ['Review credential', present(github.credential)], ['GitHub App inbox', present(github.app_inbox)],
       ['VM image', present(github.image)], ['GitHub App checks', present(github.reporting_enabled)],
     ]));
   };

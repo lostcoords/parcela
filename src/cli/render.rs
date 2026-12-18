@@ -315,6 +315,33 @@ pub fn recovered(value: &Value, style: &Style) -> String {
     }
 }
 
+pub fn app_inbox(value: &Value) -> String {
+    let mut text = format!(
+        "{} · Open pull requests (read only)\n",
+        cell(&value["repository"])
+    );
+    let rows = value["pulls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|pr| {
+            vec![
+                format!("#{}", cell(&pr["number"])),
+                if pr["draft"] == true { "draft" } else { "open" }.to_owned(),
+                cell(&pr["source"]),
+                cell(&pr["head_sha"]).chars().take(10).collect(),
+                cell(&pr["title"]),
+            ]
+        })
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        text.push_str("No open pull requests.\n");
+    } else {
+        text.push_str(&table(&["PR", "State", "Source", "Commit", "Title"], &rows));
+    }
+    text
+}
+
 pub fn proxy_status(value: &Value, style: &Style) -> String {
     let listening = cell(&value["listening"]);
     let mut text = if value["running"] == true {

@@ -46,7 +46,7 @@ async function checkReviewPreview(page) {
         return route.fulfill({ status: 202, json: { job: search === capture ? 'render' : 'check' } });
       }
     } else if (!search) {
-      return route.fulfill({ json: { repository, revision: 'stub', checks:true, previews } });
+      return route.fulfill({ json: { repository, revision: 'stub', checks:true, previews, app: !previews } });
     } else if (pending) {
       pending = false;
       return route.fulfill({ status: 202, json: { job: search.slice(5) } });
@@ -67,6 +67,7 @@ async function checkReviewPreview(page) {
   const refresh = page.locator('#pulls-refresh');
   await page.clock.install();
   await page.reload();
+  await page.getByText(/Read-only GitHub App inbox/).waitFor();
   await refresh.click();
   await list.getByText('#9 Preview me').waitFor();
   assert.equal(await inspectButton.count(), 0);

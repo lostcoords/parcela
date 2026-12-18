@@ -1,4 +1,4 @@
-"""No real API or credentials. Exercise the embedded check reporter in isolation."""
+"""No real API or credentials. Exercise the embedded GitHub App helper in isolation."""
 import base64
 import json
 from pathlib import Path
@@ -12,6 +12,8 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).resolve().parents[1] / 'src/proxy/dashboard/pulls/checks.py'
 checks = runpy.run_path(str(SCRIPT))
 publish = checks['publish']
+list_pulls = checks['list_pulls']
+QUERY = 'query Test { repository(owner: "owner", name: "app") { databaseId } }'
 SHA = 'e' * 40
 PIN = 'owner/app#4321'
 
@@ -19,7 +21,9 @@ PIN = 'owner/app#4321'
 class CheckTests(unittest.TestCase):
     def setUp(self):
         self.calls = []
+        self.requested = {'checks': 'write'}
         self.permissions = {'checks': 'write', 'metadata': 'read'}
+        self.revocation_outage = False
         self.repo = {'id': 4321, 'full_name': 'Owner/App'}
         self.result = {'id': 1234, 'head_sha': SHA, 'app': {'id': 33}}
         mock = patch.dict(publish.__globals__, request=self.github, sign=lambda _: 'jwt')
@@ -30,18 +34,71 @@ class CheckTests(unittest.TestCase):
         self.calls.append((token, method, path, data))
         if path == '/app/installations/6/access_tokens':
             self.assertEqual((token, method), ('jwt', 'POST'))
-            self.assertEqual(data, {'repository_ids': [4321], 'permissions': {'checks': 'write'}})
+            self.assertEqual(data, {'repository_ids': [4321], 'permissions': self.requested})
             return {'permissions': self.permissions, 'token': 'installation-token'}
         self.assertEqual(token, 'installation-token')
         if path == '/repos/owner/app' and method == 'GET':
             return self.repo
         if path == '/installation/token' and method == 'DELETE':
+            if self.revocation_outage:
+                raise OSError('revocation unavailable')
             return
+        if path == '/graphql' and method == 'POST':
+            self.assertEqual(data, {'query': QUERY, 'variables': {
+                'owner': 'owner', 'repo': 'app', 'personal': False,
+            }})
+            return {'data': {'repository': {'databaseId': 4321}}}
         self.assertIn((method, path), {
             ('POST', '/repos/owner/app/check-runs'),
             ('PATCH', '/repos/owner/app/check-runs/1234'),
         })
         return self.result
+
+    def test_listing_uses_only_pull_request_read_on_the_pinned_repository(self):
+        self.requested = {'pull_requests': 'read'}
+        self.permissions = {**self.requested, 'metadata': 'read'}
+        result = list_pulls(33, 6, PIN, QUERY)
+        self.assertEqual(result, {'data': {'repository': {'databaseId': 4321}}})
+        self.assertEqual([call[1:3] for call in self.calls], [
+            ('POST', '/app/installations/6/access_tokens'),
+            ('GET', '/repos/owner/app'),
+            ('POST', '/graphql'),
+            ('DELETE', '/installation/token'),
+        ])
+
+    def test_revocation_outage_preserves_the_validated_listing(self):
+        self.requested = {'pull_requests': 'read'}
+        self.permissions = self.requested.copy()
+        self.revocation_outage = True
+        result = list_pulls(33, 6, PIN, QUERY)
+        self.assertEqual(result, {'data': {'repository': {'databaseId': 4321}}})
+        self.assertEqual(self.calls[-1][1:3], ('DELETE', '/installation/token'))
+
+    def test_listing_rejects_missing_or_excess_grants_and_attempts_revocation(self):
+        self.requested = {'pull_requests': 'read'}
+        self.revocation_outage = True
+        for permissions in [{}, {'pull_requests': 'write'}, {'checks': 'write'},
+                            {**self.requested, 'checks': 'write'},
+                            {**self.requested, 'contents': 'read'},
+                            {**self.requested, 'metadata': 'write'}]:
+            with self.subTest(permissions=permissions):
+                self.calls.clear()
+                self.permissions = permissions
+                with self.assertRaises(ValueError):
+                    list_pulls(33, 6, PIN, QUERY)
+                self.assertEqual([call[1:3] for call in self.calls], [
+                    ('POST', '/app/installations/6/access_tokens'),
+                    ('DELETE', '/installation/token'),
+                ])
+
+    def test_listing_stops_on_repository_mismatch_before_graphql(self):
+        self.requested = {'pull_requests': 'read'}
+        self.permissions = self.requested.copy()
+        for changed in [dict(id=89), dict(full_name='owner/another')]:
+            with patch.dict(self.repo, changed), self.assertRaises(ValueError):
+                list_pulls(33, 6, PIN, QUERY)
+            self.assertEqual(self.calls[-1][1:3], ('DELETE', '/installation/token'))
+        self.assertFalse(any(call[2] == '/graphql' for call in self.calls))
 
     def test_one_run_per_launch_no_remote_control(self):
         self.assertEqual(publish(33, 6, PIN, SHA, 'starting'), 1234)

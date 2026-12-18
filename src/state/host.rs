@@ -14,7 +14,7 @@ use std::{
 };
 
 /// Every key `parcela config set` accepts.
-pub const KEYS: [&str; 25] = [
+pub const KEYS: [&str; 26] = [
     "sharing.domains",
     "sharing.previews",
     "sharing.domain_port",
@@ -38,6 +38,7 @@ pub const KEYS: [&str; 25] = [
     "github.preview_authors",
     "github.cli",
     "github.token_file",
+    "github.inbox_file",
     "github.checks_file",
     "github.review_image",
 ];
@@ -79,6 +80,7 @@ pub struct Github {
     pub review_image: Option<PathBuf>,
     pub cli: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
+    pub inbox_file: Option<PathBuf>,
     pub checks_file: Option<PathBuf>,
 }
 
@@ -110,12 +112,16 @@ impl Github {
                 .is_none_or(|path| path.is_absolute() && path.file_name().is_some()),
             "github.token_file requires an absolute path to a private fine-grained token file"
         );
-        ensure!(
-            self.checks_file
-                .as_ref()
-                .is_none_or(|path| path.is_absolute() && path.file_name().is_some()),
-            "github.checks_file requires an absolute path to a private GitHub App configuration"
-        );
+        for (name, file) in [
+            ("inbox_file", &self.inbox_file),
+            ("checks_file", &self.checks_file),
+        ] {
+            ensure!(
+                file.as_ref()
+                    .is_none_or(|path| path.is_absolute() && path.file_name().is_some()),
+                "github.{name} requires an absolute path to a private GitHub App configuration"
+            );
+        }
         Ok(())
     }
 }
@@ -352,6 +358,7 @@ impl Host {
             "github.reviewers" => json!(self.github.reviewers),
             "github.preview_authors" => json!(self.github.preview_authors),
             "github.cli" => json!(self.github.cli),
+            "github.inbox_file" => json!(self.github.inbox_file),
             "github.checks_file" => json!(self.github.checks_file),
             "github.token_file" => json!(self.github.token_file),
             "github.review_image" => json!(self.github.review_image),
@@ -446,6 +453,10 @@ impl Host {
                     self.github.preview_authors = ids;
                 }
             }
+            "github.inbox_file" => {
+                self.github.inbox_file = Some(value.into());
+                self.github.validate()?;
+            }
             "github.checks_file" => {
                 self.github.checks_file = Some(value.into());
                 self.github.validate()?;
@@ -529,6 +540,7 @@ impl Host {
             "github.reviewers" => self.github.reviewers.clear(),
             "github.preview_authors" => self.github.preview_authors.clear(),
             "github.cli" => self.github.cli = None,
+            "github.inbox_file" => self.github.inbox_file = None,
             "github.checks_file" => self.github.checks_file = None,
             "github.token_file" => self.github.token_file = None,
             "github.review_image" => self.github.review_image = None,
@@ -704,6 +716,7 @@ mod tests {
             ("github.preview_authors", "12, 34"),
             ("github.cli", "/opt/bin/gh"),
             ("github.token_file", "/home/alice/private/inbox"),
+            ("github.inbox_file", "/home/alice/private/app.json"),
             ("github.checks_file", "/home/alice/private/app.json"),
             ("github.review_image", "/home/alice/private/guest"),
         ] {
@@ -744,6 +757,7 @@ mod tests {
                 ["github.preview_authors", [12, 34]],
                 ["github.cli", "/opt/bin/gh"],
                 ["github.token_file", "/home/alice/private/inbox"],
+                ["github.inbox_file", "/home/alice/private/app.json"],
                 ["github.checks_file", "/home/alice/private/app.json"],
                 ["github.review_image", "/home/alice/private/guest"],
             ])
@@ -757,6 +771,7 @@ mod tests {
     fn rejects_bad_keys_and_values() {
         let mut host = Host::default();
         assert!(host.set("sharing.funnel", "true").is_err());
+        assert!(host.set("github.inbox_file", "relative").is_err());
         assert!(host.set("github.checks_file", "relative").is_err());
         assert!(host.set("github.review_image", "relative").is_err());
         assert!(host.set("github.preview_authors", "1,0").is_err());

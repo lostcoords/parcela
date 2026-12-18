@@ -55,6 +55,7 @@ fn view(host: &Host, door: FrontDoor, state: &Path, editable: bool) -> Value {
             "reviewers":host.github.reviewers.len(),
             "preview_authors":host.github.preview_authors.len(),
             "credential":host.github.token_file.is_some(),
+            "app_inbox":host.github.inbox_file.is_some(),
             "image":host.github.review_image.is_some(),
             "reporting_enabled":host.github.checks_file.is_some(),
         }

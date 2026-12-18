@@ -133,6 +133,12 @@ pub fn run(state: &Path, command: ServerCommand, out: Output) -> Result<i32> {
             )?;
             Ok(0)
         }
+        ServerCommand::Inbox => {
+            let host = parcela::state::host::Host::current()?;
+            let report = proxy::dashboard::app_inbox(&host.github).map_err(anyhow::Error::msg)?;
+            out.emit(&report, |_| render::app_inbox(&report))?;
+            Ok(0)
+        }
         ServerCommand::Status => {
             let (report, code) = match proxy::status(state)? {
                 Status::Running(router) => (running(state, &router), 0),

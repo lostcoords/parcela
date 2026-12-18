@@ -1,4 +1,4 @@
-"""In Rust tests only, exercise the real signing and publishing code offline."""
+"""In Rust tests only, exercise the real GitHub App code offline."""
 import http.client
 import json
 import os
@@ -16,10 +16,15 @@ class Fixture:
         value = json.loads(body) if body else None
         if path == "/app/installations/6/access_tokens":
             assert method == "POST" and auth.startswith("Bearer ey")
-            assert value == {"repository_ids": [123], "permissions": {"checks": "write"}}
-            self.reply = {"permissions": value["permissions"], "token": "offline"}
+            grants = {
+                "offline-checks": {"checks": "write"},
+                "offline-inbox": {"pull_requests": "read"},
+            }
+            token = next(key for key, grant in grants.items()
+                         if value == {"repository_ids": [123], "permissions": grant})
+            self.reply = {"permissions": value["permissions"], "token": token}
             return
-        assert auth == "Bearer offline"
+        assert auth in ("Bearer offline-checks", "Bearer offline-inbox")
         if path == "/repos/acme/shop":
             assert method == "GET"
             self.reply = {"id": 123, "full_name": "acme/shop"}
@@ -30,6 +35,20 @@ class Fixture:
             with self.log.open("a") as output:
                 output.write("revoked\n")
             return
+        if path == "/graphql":
+            assert auth == "Bearer offline-inbox" and method == "POST"
+            assert value["variables"] == {"owner": "acme", "repo": "shop", "personal": False}
+            assert "pullRequests" in value["query"]
+            # GitHub denies this field to apps without Contents access.
+            assert "defaultBranchRef @include(if: $personal)" in value["query"]
+            self.reply = json.loads(self.log.with_name("metadata.json").read_text())
+            self.reply["data"].pop("viewer")
+            self.reply["data"]["repository"].pop("defaultBranchRef", None)
+            self.reply["data"]["repository"].pop("viewerPermission")
+            with self.log.open("a") as output:
+                output.write("list\n")
+            return
+        assert auth == "Bearer offline-checks"
         head = "b" * 40
         events = self.log.read_text().splitlines() if self.log.exists() else []
         run = 100 + sum(line.startswith("POST ") for line in events)

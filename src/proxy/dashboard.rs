@@ -22,6 +22,7 @@ use std::{
 mod auth;
 mod environment;
 mod pulls;
+pub use pulls::app_inbox;
 mod settings;
 mod worktree;
 pub use auth::login_url;

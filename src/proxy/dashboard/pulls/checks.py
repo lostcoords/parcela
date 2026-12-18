@@ -1,5 +1,6 @@
-"""One bounded, outbound-only GitHub App update. The inherited key is stdin."""
+"""One bounded GitHub App operation with its own scoped token. The inherited key is stdin."""
 import base64
+from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -53,29 +54,52 @@ def request(token, method, path, data=None):
             return None
         if response.status not in (200, 201):
             raise ValueError("request failed")
-        return json.loads(response.read(131072))
+        limit = 262144 if path == "/graphql" else 131072
+        body = response.read(limit + 1)
+        if len(body) > limit:
+            raise ValueError("oversized response")
+        return json.loads(body)
     finally:
         api.close()
 
 
-def publish(app_id, installation, pin, head, event, run=None):
+@contextmanager
+def installation_token(app_id, installation, pin, scope):
     slug, repo_id = pin.split("#")
     repo_id = int(repo_id)
-    conclusion, title = EVENTS[event]
-    if (run is None) != (event == "starting"):
-        raise ValueError("wrong check state")
     grant = request(sign(app_id), "POST", f"/app/installations/{installation}/access_tokens", {
-        "repository_ids": [repo_id], "permissions": {"checks": "write"},
+        "repository_ids": [repo_id], "permissions": scope,
     })
     token = grant["token"]
     try:
-        permissions = grant["permissions"]
-        if (permissions.get("checks") != "write" or permissions.get("metadata", "read") != "read"
-                or permissions.keys() - {"checks", "metadata"}):
+        permissions = dict(grant["permissions"])
+        if permissions.pop("metadata", "read") != "read" or permissions != scope:
             raise ValueError("unexpected permissions")
         repo = request(token, "GET", f"/repos/{slug}")
         if repo["id"] != repo_id or repo["full_name"].lower() != slug.lower():
             raise ValueError("repository changed")
+        yield token, slug
+    finally:
+        # A revocation outage must not lose a newly created check ID.
+        try:
+            request(token, "DELETE", "/installation/token")
+        except Exception:
+            pass
+
+
+def list_pulls(app_id, installation, pin, query):
+    with installation_token(app_id, installation, pin, {"pull_requests": "read"}) as (token, slug):
+        owner, repo = slug.split("/")
+        return request(token, "POST", "/graphql", {
+            "query": query, "variables": {"owner": owner, "repo": repo, "personal": False}
+        })
+
+
+def publish(app_id, installation, pin, head, event, run=None):
+    conclusion, title = EVENTS[event]
+    if (run is None) != (event == "starting"):
+        raise ValueError("wrong check state")
+    with installation_token(app_id, installation, pin, {"checks": "write"}) as (token, slug):
         body = {"status": "in_progress", "output": {
             "title": title, "summary": "This check reports preview availability only. "
             "It does not run tests or approve changes."
@@ -92,18 +116,16 @@ def publish(app_id, installation, pin, head, event, run=None):
                 or (run is not None and check["id"] != run)):
             raise ValueError("unexpected check")
         return int(check["id"])
-    finally:
-        # A revocation outage must not lose a newly created check ID.
-        try:
-            request(token, "DELETE", "/installation/token")
-        except Exception:
-            pass
 
 
 if __name__ == "__main__":
     try:
-        _, app, installation, pin, head, event, *run = sys.argv
-        print(publish(int(app), int(installation), pin, head, event, *(int(n) for n in run)))
+        _, app, installation, pin, action, argument, *run = sys.argv
+        if action == "inbox" and not run:
+            listing = list_pulls(int(app), int(installation), pin, argument)
+            print(json.dumps(listing, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(publish(int(app), int(installation), pin, action, argument, *(int(n) for n in run)))
     except Exception:
         # Never print the token, key, request body or third-party diagnostics.
         sys.exit(1)

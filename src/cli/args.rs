@@ -497,6 +497,8 @@ pub enum ServerCommand {
     },
     /// Refresh a running server after an update
     Refresh,
+    /// List open pull requests once with the configured GitHub App (Linux)
+    Inbox,
     /// Show the server's status (default)
     Status,
     /// Run in the foreground for diagnostics
