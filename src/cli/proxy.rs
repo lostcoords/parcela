@@ -133,6 +133,17 @@ pub fn run(state: &Path, command: ServerCommand, out: Output) -> Result<i32> {
             )?;
             Ok(0)
         }
+        ServerCommand::Reviews { config } => {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                proxy::dashboard::reviews(state, &config)
+            }
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            {
+                let _ = config;
+                anyhow::bail!("Team reviews require Linux x86_64")
+            }
+        }
         ServerCommand::Inbox => {
             let host = parcela::state::host::Host::current()?;
             let report = proxy::dashboard::app_inbox(&host.github).map_err(anyhow::Error::msg)?;

@@ -43,6 +43,7 @@ pub fn main() {
                     command: None
                         | Some(
                             args::ServerCommand::Inbox
+                                | args::ServerCommand::Reviews { .. }
                                 | args::ServerCommand::Status
                                 | args::ServerCommand::Run { .. }
                         )

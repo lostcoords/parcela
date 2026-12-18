@@ -1,0 +1,21 @@
+* { box-sizing: border-box }
+:root { color-scheme:light dark; --muted:light-dark(#52615e,#adb9b6); --border:light-dark(#d0d6d5,#343d3b); --accent:light-dark(#006a53,#63e4c4) }
+body { margin:0; font:15px/1.5 system-ui,sans-serif; background:light-dark(#fff,#121615) }
+header,main { width:min(960px, 92%); margin:auto }
+header { display:flex; align-items:center; gap:10px; padding:16px 0; border-bottom:1px solid var(--border); color:var(--muted) }
+header a { font-weight:700; text-decoration:none; color:CanvasText }
+header button { margin-left:auto }
+main { padding:clamp(20px,5vw,64px) 0 }
+h1 { font-size:clamp(24px,4vw,32px); letter-spacing:-.04em; margin:0; overflow-wrap:anywhere }
+p,small { color:var(--muted) }
+a { color:var(--accent) }
+article { padding:16px 0; display:flex; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--border) }
+article div { flex:1 1 320px; overflow-wrap:anywhere }
+small { display:block }
+button { background:transparent; border:1px solid var(--border); border-radius:6px; padding:7px 13px; font:inherit; font-size:14px; cursor:pointer; margin-right:4px }
+button.primary { background:#63e4c4; color:#122a24; font-weight:600 }
+button:hover { border-color:var(--accent) }
+button:disabled { opacity:.55; cursor:wait }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:16px 0; border-block:1px solid var(--border) }
+canvas { display:block; width:100%; height:auto; margin:16px 0; border:1px solid var(--border) }
+:focus-visible { outline:2px solid var(--accent); outline-offset:3px }

@@ -85,7 +85,7 @@ cat "$dir/$kind.json"
         };
         this.respond("metadata",json!({"data":{
             "viewer":{"databaseId":45},
-            "repository":{"databaseId":123,"nameWithOwner":"acme/shop","viewerPermission":"MAINTAIN",
+            "repository":{"databaseId":123,"nameWithOwner":"acme/shop","isPrivate":true,"viewerPermission":"MAINTAIN",
                 "defaultBranchRef":{"name":"main"},
                 "pullRequests":{"nodes":[{
                     "number":9,"title":"Preview","author":{"login":"dev","databaseId":765},"isDraft":false,
@@ -592,4 +592,50 @@ fn superseded_or_truncated_reviews_do_not_grant_execution() {
         assert_eq!(f.run(&format!("?inspect=9&head={HEAD}")).0, 409);
         assert!(f.inbox.ticket.is_none());
     }
+}
+
+pub(super) fn team_fixture() -> (tempfile::TempDir, Github, Value) {
+    let f = Fixture::new();
+    let cli = f.config.cli.as_ref().unwrap();
+    let shim = fs::read_to_string(cli)
+        .unwrap()
+        .replace("github_pat_offline_fixture", "ghu_fixture")
+        .replace("*viewer*pullRequests*", "*viewer*");
+    private::write_executable(cli, shim.as_bytes()).unwrap();
+    let listing = listing(
+        &f.config,
+        &fs::read(f.home.path().join("metadata.json")).unwrap(),
+        false,
+    )
+    .unwrap();
+    (
+        f.home,
+        Github {
+            token_file: None,
+            ..f.config
+        },
+        listing,
+    )
+}
+
+#[test]
+fn startup_closes_only_a_matching_interrupted_team_check() {
+    let mut f = Fixture::new();
+    f.enable_checks();
+    let dir = f.home.path().join("journal");
+    let receipt = dir.join("101.json");
+    let mut data = json!({"repository":"acme/shop#123","app_id":33,"installation_id":9,"head":HEAD,"check":101});
+    private::write_json(&receipt, &data).unwrap();
+    assert!(checks::reconcile(&dir, &f.config).is_err());
+    assert!(receipt.exists());
+    fs::write(
+        f.home.path().join("checks.log"),
+        "POST 101 in_progress\nrevoked\n",
+    )
+    .unwrap();
+    data["installation_id"] = json!(6);
+    private::write_json(&receipt, &data).unwrap();
+    checks::reconcile(&dir, &f.config).unwrap();
+    f.expect_checks(&["POST 101 in_progress", "PATCH 101 failure"]);
+    assert!(!receipt.exists());
 }

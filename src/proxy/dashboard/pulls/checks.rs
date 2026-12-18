@@ -2,7 +2,7 @@
 //! independent of the guest's lifetime and the number of browser inputs.
 use super::Github;
 use crate::{process, state::private};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     cell::OnceCell,
     io::Read,
@@ -35,11 +35,19 @@ impl App {
         (app.repository == pin && app.key_file.is_absolute()).then_some(app)
     }
 
-    fn publish(&self, head: &str, event: &str, run: Option<NonZeroU64>) -> Option<NonZeroU64> {
+    fn publish(
+        &self,
+        head: &str,
+        event: &str,
+        run: Option<NonZeroU64>,
+        details: Option<&str>,
+    ) -> Option<NonZeroU64> {
         let mut args = vec![head, event];
         let run = run.map(|id| id.to_string());
         if let Some(id) = &run {
             args.push(id);
+        } else if let Some(url) = details {
+            args.push(url)
         }
         let bytes = self.call(&args, 512)?;
         std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
@@ -116,6 +124,7 @@ struct Launch {
     pin: String,
     head: String,
     events: Receiver<&'static str>,
+    team: Option<(TeamCheck, u64)>,
 }
 
 fn reporter() -> Option<&'static SyncSender<Launch>> {
@@ -134,8 +143,37 @@ fn reporter() -> Option<&'static SyncSender<Launch>> {
 
 impl Launch {
     fn run(self) {
-        let sent = App::load(&self.path, &self.pin)
-            .and_then(|app| lifecycle(self.events, |event, id| app.publish(&self.head, event, id)));
+        let sent = App::load(&self.path, &self.pin).and_then(|app| {
+            let details = self.team.as_ref().and_then(|(target, number)| {
+                Some(format!(
+                    "https://{}/{}/pull/{number}",
+                    target.host.as_ref()?,
+                    self.pin.split_once('#')?.0
+                ))
+            });
+            lifecycle(self.events, |event, id| {
+                let result = app.publish(&self.head, event, id, details.as_deref())?;
+                if let Some((team, _)) = &self.team {
+                    let path = team.dir.join(format!("{result}.json"));
+                    if id.is_none() {
+                        let entry = Receipt {
+                            repository: self.pin.clone(),
+                            app_id: app.app_id,
+                            installation_id: app.installation_id,
+                            head: self.head.clone(),
+                            check: result,
+                        };
+                        if private::write_json(&path, &entry).is_err() {
+                            app.publish(&self.head, "failed", Some(result), None);
+                            return None;
+                        }
+                    } else if event != "ready" {
+                        std::fs::remove_file(path).ok()?;
+                    }
+                }
+                Some(result)
+            })
+        });
         if sent.is_none() {
             eprintln!(
                 "parcela: GitHub check unavailable. Check the App configuration and network."
@@ -149,6 +187,9 @@ pub(super) struct Report(OnceCell<SyncSender<&'static str>>);
 
 impl Report {
     pub(super) fn begin(&self, config: &Github, head: &str) {
+        self.launch(config, head, None)
+    }
+    pub(super) fn launch(&self, config: &Github, head: &str, team: Option<(TeamCheck, u64)>) {
         let (Some(path), Some(pin)) = (&config.checks_file, &config.repository) else {
             return;
         };
@@ -158,8 +199,31 @@ impl Report {
             pin: pin.clone(),
             head: head.to_owned(),
             events,
+            team,
         };
-        if reporter().is_some_and(|worker| worker.try_send(launch).is_ok()) {
+        let sent = if launch.team.is_some() {
+            // Independent team rooms must update their own checks while another
+            // room stays active. Never block guest expiry on GitHub requests.
+            static REPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            use std::sync::atomic::Ordering::SeqCst;
+            if REPORTS.fetch_add(1, SeqCst) < 4
+                && std::thread::Builder::new()
+                    .name("parcela-team-check".into())
+                    .spawn(move || {
+                        launch.run();
+                        REPORTS.fetch_sub(1, SeqCst);
+                    })
+                    .is_ok()
+            {
+                true
+            } else {
+                REPORTS.fetch_sub(1, SeqCst);
+                false
+            }
+        } else {
+            reporter().is_some_and(|worker| worker.try_send(launch).is_ok())
+        };
+        if sent {
             let _ = self.0.set(sender);
         } else {
             eprintln!("parcela: GitHub check skipped. Reporter busy or unavailable.");
@@ -241,4 +305,52 @@ mod tests {
             assert_eq!(sent, expected);
         }
     }
+}
+
+#[derive(Clone)]
+pub(super) struct TeamCheck {
+    pub(super) dir: PathBuf,
+    pub(super) host: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    repository: String,
+    app_id: NonZeroU64,
+    installation_id: NonZeroU64,
+    head: String,
+    check: NonZeroU64,
+}
+
+/// Only GitHub check IDs survive a crash. The guest and all session state
+/// disappear with the viewer. Never apply a receipt to a new installation.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn reconcile(dir: &Path, policy: &Github) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    private::directory(dir)?;
+    for item in std::fs::read_dir(dir)? {
+        let file = item?.path();
+        if file.extension().is_none_or(|v| v != "json") {
+            continue;
+        }
+        let entry: Receipt = private::read_json(&file)?;
+        let app = policy
+            .checks_file
+            .as_ref()
+            .and_then(|file| App::load(file, policy.repository.as_ref()?))
+            .context("configure the original GitHub App before recovering unfinished reviews")?;
+        ensure!(
+            app.repository == entry.repository
+                && app.app_id == entry.app_id
+                && app.installation_id == entry.installation_id
+                && file == dir.join(format!("{}.json", entry.check))
+                && entry.head.len() == 40
+                && entry.head.bytes().all(|b| b.is_ascii_hexdigit()),
+            "review journal does not match this GitHub App"
+        );
+        app.publish(&entry.head, "failed", Some(entry.check), None)
+            .context("could not close interrupted review check")?;
+        std::fs::remove_file(file)?;
+    }
+    Ok(())
 }

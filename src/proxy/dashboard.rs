@@ -23,6 +23,8 @@ mod auth;
 mod environment;
 mod pulls;
 pub use pulls::app_inbox;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use pulls::team::reviews;
 mod settings;
 mod worktree;
 pub use auth::login_url;

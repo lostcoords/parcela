@@ -95,7 +95,7 @@ def list_pulls(app_id, installation, pin, query):
         })
 
 
-def publish(app_id, installation, pin, head, event, run=None):
+def publish(app_id, installation, pin, head, event, run=None, details=None):
     conclusion, title = EVENTS[event]
     if (run is None) != (event == "starting"):
         raise ValueError("wrong check state")
@@ -109,6 +109,8 @@ def publish(app_id, installation, pin, head, event, run=None):
         path = f"/repos/{slug}/check-runs"
         if run is None:
             body.update(name="Parcela preview", head_sha=head)
+            if details:
+                body["details_url"] = details
             check = request(token, "POST", path, body)
         else:
             check = request(token, "PATCH", f"{path}/{run}", body)
@@ -125,7 +127,10 @@ if __name__ == "__main__":
             listing = list_pulls(int(app), int(installation), pin, argument)
             print(json.dumps(listing, ensure_ascii=False, separators=(",", ":")))
         else:
-            print(publish(int(app), int(installation), pin, action, argument, *(int(n) for n in run)))
+            if argument == "starting" and len(run) == 1 and run[0].startswith("https://"):
+                print(publish(int(app), int(installation), pin, action, argument, details=run[0]))
+            else:
+                print(publish(int(app), int(installation), pin, action, argument, *(int(n) for n in run)))
     except Exception:
         # Never print the token, key, request body or third-party diagnostics.
         sys.exit(1)

@@ -131,6 +131,12 @@ impl Live {
         self.stop.store(true, Ordering::Release);
     }
 
+    pub(super) fn id(&self) -> Uuid {
+        self.id
+    }
+    pub(super) fn open(&self) -> bool {
+        !self.stop.load(Ordering::Acquire) && !self.worker.is_finished()
+    }
     pub(super) fn owner(&self) -> &str {
         &self.owner
     }
@@ -313,7 +319,7 @@ impl Controller {
             if first {
                 report.ready();
             }
-            let checked = boottime()?;
+            let mut checked = boottime()?;
             let idle = checked + IDLE;
             loop {
                 self.active()?;
@@ -322,19 +328,22 @@ impl Controller {
                 }
                 match self.actions.recv_timeout(TICK) {
                     Ok(packet) => {
-                        // A reviewer may have spent most of the idle lease away.
-                        // Do not send input against a stale approval.
-                        if boottime()?.saturating_sub(checked) >= Duration::from_secs(10) {
-                            check()?;
-                            if boottime()? >= idle {
-                                return Err(CLOSED);
-                            }
+                        // Input can mutate guest state. Revalidate authorization
+                        // even if the last frame was only just issued.
+                        check()?;
+                        if boottime()? >= idle {
+                            return Err(CLOSED);
                         }
                         channel.write_all(&packet).map_err(|_| CLOSED)?;
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CLOSED),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if boottime()?.saturating_sub(checked) >= Duration::from_secs(20) {
+                            check()?;
+                            checked = boottime()?;
+                        }
+                    }
                 }
             }
             first = false;

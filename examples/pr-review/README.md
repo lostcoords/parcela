@@ -4,7 +4,7 @@ An agent opens PR #42. A reviewer wants to try the change without handing the br
 
 See the [sandbox design and compatibility review](sandbox-design.md) for worktree placement, agent handoff, URL routing and Tower capacity estimates.
 
-See [who owns a preview](team-previews.md) for personal sharing, browser approval and the proposed team review service.
+See [who owns a preview](team-previews.md) for personal sharing, browser approval and the experimental team review service.
 
 ## What the offline checks cover
 

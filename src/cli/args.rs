@@ -499,6 +499,12 @@ pub enum ServerCommand {
     Refresh,
     /// List open pull requests once with the configured GitHub App (Linux)
     Inbox,
+    /// Serve an isolated GitHub team viewer on a private socket (Linux x86_64)
+    Reviews {
+        /// Absolute path to the private viewer configuration
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Show the server's status (default)
     Status,
     /// Run in the foreground for diagnostics

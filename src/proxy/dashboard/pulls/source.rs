@@ -46,7 +46,7 @@ struct Entry {
 
 type Request<'a> = dyn FnMut(&[&str], usize) -> Result<Vec<u8>> + 'a;
 
-pub(super) fn fetch(config: &Github, sha: &str) -> Result<Bundle> {
+pub(super) fn fetch(config: &Github, sha: &str, viewer: Option<&super::Viewer>) -> Result<Bundle> {
     let started = Instant::now();
     let mut requests = 0;
     collect(config, sha, &mut |args, limit| {
@@ -54,7 +54,7 @@ pub(super) fn fetch(config: &Github, sha: &str) -> Result<Bundle> {
         if requests > 64 || started.elapsed() >= Duration::from_secs(90) {
             return Err(LIMIT);
         }
-        github(config, args, limit)
+        github(config, viewer, args, limit)
     })
 }
 

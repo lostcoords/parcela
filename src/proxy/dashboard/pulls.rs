@@ -8,6 +8,8 @@ mod guest;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod interactive;
 mod source;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod team;
 use crate::{
     process,
     state::host::{Github, Host},
@@ -27,7 +29,7 @@ use uuid::Uuid;
 const QUERY: &str = r#"query($owner: String!, $repo: String!, $personal: Boolean! = true) {
     viewer @include(if: $personal) { databaseId }
     repository(owner: $owner, name: $repo) {
-        databaseId nameWithOwner viewerPermission @include(if: $personal) defaultBranchRef @include(if: $personal) { name }
+        databaseId nameWithOwner isPrivate @include(if: $personal) viewerPermission @include(if: $personal) defaultBranchRef @include(if: $personal) { name }
         pullRequests(first: 20, states: [OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) {
             nodes {
                 number title author { login } isDraft baseRefName baseRefOid headRefOid
@@ -175,11 +177,38 @@ fn token(path: &Path) -> Result<String> {
     Ok(value.to_owned())
 }
 
+/// An authenticated GitHub App user. Never serialized, logged or accepted as
+/// an alternative to an explicitly configured personal-dashboard token.
+struct Viewer {
+    actor: u64,
+    secret: String,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    check: Option<checks::TeamCheck>,
+    revoked: std::sync::atomic::AtomicBool,
+    expires: SystemTime,
+}
+
+impl Viewer {
+    fn active(&self) -> bool {
+        !self.revoked.load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .expires
+                .duration_since(SystemTime::now())
+                .is_ok_and(|d| d <= Duration::from_secs(900))
+    }
+}
+type Login = std::sync::Arc<Viewer>;
+
 fn fetch(config: &Github) -> Result<Value> {
+    signed_listing(config, None)
+}
+
+fn signed_listing(config: &Github, viewer: Option<&Viewer>) -> Result<Value> {
     let (slug, _) = config.pin().ok_or(INVALID)?;
     let (owner, repo) = slug.split_once('/').ok_or(INVALID)?;
     let bytes = github(
         config,
+        viewer,
         &[
             "graphql",
             "-f",
@@ -191,10 +220,25 @@ fn fetch(config: &Github) -> Result<Value> {
         ],
         256 * 1024,
     )?;
-    inspect(config, &bytes)
+    if viewer.is_some()
+        && serde_json::from_slice::<Value>(&bytes).map_err(|_| INVALID)?["data"]["repository"]["isPrivate"]
+            != true
+    {
+        return Err(INVALID);
+    }
+    let listing = inspect(config, &bytes)?;
+    if viewer.is_some_and(|v| listing["reviewer"] != v.actor) {
+        return Err(INVALID);
+    }
+    Ok(listing)
 }
 
-fn github(config: &Github, args: &[&str], limit: usize) -> Result<Vec<u8>> {
+fn github(
+    config: &Github,
+    viewer: Option<&Viewer>,
+    args: &[&str],
+    limit: usize,
+) -> Result<Vec<u8>> {
     let program = config
         .cli
         .as_deref()
@@ -207,7 +251,11 @@ fn github(config: &Github, args: &[&str], limit: usize) -> Result<Vec<u8>> {
         .ok_or("Install GitHub CLI or set github.cli to its absolute path.")?;
     // Only explicit inbox actions open the credential. No inherited gh login,
     // keyring, checkout settings, pager, proxy or VCS configuration.
-    let credential = token(config.token_file.as_deref().ok_or(TOKEN_ERROR)?)?;
+    let credential = match viewer {
+        Some(v) if v.active() => v.secret.clone(),
+        Some(_) => return Err(FAILED),
+        None => token(config.token_file.as_deref().ok_or(TOKEN_ERROR)?)?,
+    };
     let home = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
@@ -256,6 +304,7 @@ struct Ticket {
 
 #[derive(Default)]
 pub(super) struct Inbox {
+    viewer: Option<Login>,
     policy: Github,
     revision: Uuid,
     pending: Option<Pending>,
@@ -356,7 +405,8 @@ impl Inbox {
         // Never silently switch credentials when the reviewer setup is incomplete.
         let app =
             cfg!(target_os = "linux") && policy.token_file.is_none() && policy.inbox_file.is_some();
-        let personal = policy.token_file.is_some() && !policy.reviewers.is_empty();
+        let personal =
+            (policy.token_file.is_some() || self.viewer.is_some()) && !policy.reviewers.is_empty();
         let pin = policy.pin().filter(|_| app || personal);
         let previews = cfg!(all(target_os = "linux", target_arch = "x86_64"))
             && personal
@@ -420,8 +470,9 @@ impl Inbox {
                 return expired();
             }
             let head = head.to_owned();
+            let viewer = self.viewer.clone();
             return self.start(session, move || {
-                admission::Plan::prepare(&config, number, &head)
+                admission::Plan::prepare(&config, number, &head, viewer)
                     .map(|plan| Outcome::Preview(Box::new(plan)))
             });
         }

@@ -68,7 +68,7 @@ fn load(path: &Path) -> Result<(Pins, Github)> {
 }
 
 fn before(config: &Github, pins: &Pins) -> Result<Approval> {
-    let approval = authorize(config, pins.number.get(), &pins.head)?;
+    let approval = authorize(config, pins.number.get(), &pins.head, None)?;
     if approval.author != pins.author.get()
         || approval.reviewer != pins.reviewer.get()
         || approval.base != pins.base
@@ -77,8 +77,8 @@ fn before(config: &Github, pins: &Pins) -> Result<Approval> {
     {
         return Err(MISMATCH);
     }
-    let source = source::fetch(config, &pins.head)?;
-    if authorize(config, pins.number.get(), &pins.head)? != approval {
+    let source = source::fetch(config, &pins.head, None)?;
+    if authorize(config, pins.number.get(), &pins.head, None)? != approval {
         return Err(CHANGED);
     }
     eprintln!(
@@ -94,7 +94,7 @@ enum Change {
 }
 
 fn after(config: &Github, old: &Approval, change: Change) -> Result<()> {
-    let rejection = authorize(config, old.number, &old.head).err();
+    let rejection = authorize(config, old.number, &old.head, None).err();
     let head = match &change {
         Change::Dismissed if rejection == Some(APPROVAL) => &old.head,
         Change::NewHead(new) if rejection == Some(CHANGED) && sha(new) && new != &old.head => new,
@@ -106,7 +106,8 @@ fn after(config: &Github, old: &Approval, change: Change) -> Result<()> {
     let (repo, repo_id) = config.pin().ok_or(BAD_PINS)?;
     let endpoint = format!("repos/{repo}/pulls/{}", old.number);
     let read = |endpoint: &str| -> Result<Value> {
-        serde_json::from_slice(&github(config, &[endpoint], 2 * 1024 * 1024)?).map_err(|_| INVALID)
+        serde_json::from_slice(&github(config, None, &[endpoint], 2 * 1024 * 1024)?)
+            .map_err(|_| INVALID)
     };
     let pull = read(&endpoint)?;
     if pull["id"] != old.pull_id

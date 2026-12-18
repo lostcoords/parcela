@@ -68,8 +68,9 @@ if __name__ == '__main__':
     binary, = [v['executable'] for v in map(json.loads, build.splitlines())
                if v.get('executable') and v['target']['name'] == 'parcela']
     tests = subprocess.check_output([binary, '--list', '--ignored'], text=True)
-    for name in ('isolated_guest_screenshot', 'approved_guest_screenshot'):
+    for name in ('isolated_guest_screenshot', 'approved_guest_screenshot', 'team_guest'):
         if tests.count('::' + name + ': test') != 1:
             sys.exit('Missing KVM test ' + name)
     crash(binary)
     subprocess.run([binary, '--ignored', 'approved_guest_screenshot'], check=True)
+    subprocess.run([binary, '--ignored', 'team_guest'], check=True)

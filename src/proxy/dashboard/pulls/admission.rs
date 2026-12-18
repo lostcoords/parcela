@@ -1,13 +1,14 @@
 //! A GitHub approval is necessary, but never starts a guest on its own.
 use super::{
-    Github, Host, INVALID, Result, Value, checks::Report, fetch, github, guest, json, source,
+    Github, Host, INVALID, Login, Result, Value, Viewer, checks::Report, github, guest, json,
+    signed_listing, source,
 };
 
 const CHANGED: &str = "Review changed or ineligible. Refresh and inspect the current commit.";
 const APPROVAL: &str = "Your latest GitHub review must approve this exact commit.";
 
-#[derive(PartialEq, Eq)]
-struct Approval {
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Approval {
     pull_id: u64,
     review_id: u64,
     author: u64,
@@ -18,13 +19,26 @@ struct Approval {
     base_sha: String,
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Approval {
+    pub(super) fn valid(&self, policy: &Github, owner: &Viewer) -> bool {
+        authorize(policy, self.number, &self.head, Some(owner))
+            .is_ok_and(|current| current == *self)
+    }
+}
+
 fn id(value: &Value) -> Result<u64> {
     value.as_u64().filter(|n| *n > 0).ok_or(INVALID)
 }
 
-fn authorize(config: &Github, number: u64, head: &str) -> Result<Approval> {
+fn authorize(
+    config: &Github,
+    number: u64,
+    head: &str,
+    viewer: Option<&Viewer>,
+) -> Result<Approval> {
     let (repo, repo_id) = config.pin().ok_or(INVALID)?;
-    let listing = fetch(config)?;
+    let listing = signed_listing(config, viewer)?;
     let reviewer = id(&listing["reviewer"])?;
     let row = listing["pulls"]
         .as_array()
@@ -44,7 +58,8 @@ fn authorize(config: &Github, number: u64, head: &str) -> Result<Approval> {
         return Err(CHANGED);
     }
     let rest = |endpoint: &str| -> Result<Value> {
-        serde_json::from_slice(&github(config, &[endpoint], 2 * 1024 * 1024)?).map_err(|_| INVALID)
+        serde_json::from_slice(&github(config, viewer, &[endpoint], 2 * 1024 * 1024)?)
+            .map_err(|_| INVALID)
     };
     let endpoint = format!("repos/{repo}/pulls/{number}");
     let pull = rest(&endpoint)?;
@@ -91,18 +106,25 @@ fn authorize(config: &Github, number: u64, head: &str) -> Result<Approval> {
 }
 
 pub(super) struct Plan {
-    approved: Approval,
+    pub(super) approved: Approval,
+    viewer: Option<Login>,
     source: source::Bundle,
     image: guest::Image,
 }
 
 impl Plan {
-    pub(super) fn prepare(config: &Github, number: u64, head: &str) -> Result<Self> {
-        let approved = authorize(config, number, head)?;
-        let source = source::fetch(config, head)?;
+    pub(super) fn prepare(
+        config: &Github,
+        number: u64,
+        head: &str,
+        viewer: Option<Login>,
+    ) -> Result<Self> {
+        let approved = authorize(config, number, head, viewer.as_deref())?;
+        let source = source::fetch(config, head, viewer.as_deref())?;
         let image = guest::inspect(config)?;
         let plan = Self {
             approved,
+            viewer,
             source,
             image,
         };
@@ -119,7 +141,13 @@ impl Plan {
     }
 
     fn recheck(&self, config: &Github) -> Result<()> {
-        if authorize(config, self.approved.number, &self.approved.head)? != self.approved {
+        if authorize(
+            config,
+            self.approved.number,
+            &self.approved.head,
+            self.viewer.as_deref(),
+        )? != self.approved
+        {
             return Err(CHANGED);
         }
         Ok(())
@@ -163,7 +191,14 @@ impl Plan {
             &self.source.bytes,
             || {
                 check()?;
-                report.begin(config, &self.approved.head);
+                report.launch(
+                    config,
+                    &self.approved.head,
+                    self.viewer
+                        .as_ref()
+                        .and_then(|v| v.check.clone())
+                        .map(|target| (target, self.approved.number)),
+                );
                 Ok(())
             },
             true,
