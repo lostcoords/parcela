@@ -56,6 +56,7 @@ fn view(host: &Host, door: FrontDoor, state: &Path, editable: bool) -> Value {
             "preview_authors":host.github.preview_authors.len(),
             "credential":host.github.token_file.is_some(),
             "image":host.github.review_image.is_some(),
+            "reporting_enabled":host.github.checks_file.is_some(),
         }
     });
     // Hash only the public projection. Non-visible fields are always preserved

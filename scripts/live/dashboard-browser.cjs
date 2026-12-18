@@ -46,7 +46,7 @@ async function checkReviewPreview(page) {
         return route.fulfill({ status: 202, json: { job: search === capture ? 'render' : 'check' } });
       }
     } else if (!search) {
-      return route.fulfill({ json: { repository, revision: 'stub', previews } });
+      return route.fulfill({ json: { repository, revision: 'stub', checks:true, previews } });
     } else if (pending) {
       pending = false;
       return route.fulfill({ status: 202, json: { job: search.slice(5) } });
@@ -78,6 +78,7 @@ async function checkReviewPreview(page) {
   assert.deepEqual(posts, ['', '']);
   await inspectButton.click();
   await captureButton.waitFor();
+  await list.getByText(/sends its status to GitHub Checks/).waitFor();
   const startButton = button('Start interactive VM');
   assert.equal(await startButton.count(), 0);
   receipt.interactive = true;
@@ -240,6 +241,46 @@ async function checkReviewPreview(page) {
     assert.equal(await rows.count(), 2);
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
     assert.equal(await page.locator('iframe').count(), 0);
+    const visit = name => page.locator('[data-page=' + name + ']').click();
+    await rows.first().locator('.inspect').click();
+    await page.locator('.inspector').getByText(/PID /).first().waitFor();
+    if (artifacts) await page.screenshot({ path: path.join(artifacts,'service-details.png'), fullPage:true });
+    await rows.first().locator('.inspect').click();
+    await rows.first().locator('[data-pin]').click();
+    await page.locator('#state').selectOption('pinned');
+    assert.equal(await rows.count(), 1);
+    await rows.first().locator('[data-pin]').click();
+    await page.locator('#clear').click();
+    await visit('projects');
+    await page.locator('#project-rows').getByText('New worktree').click();
+    await page.locator('#chooser').waitFor();
+    await page.locator('#close').click();
+    await page.locator('#project-rows').getByText('View').click();
+    await page.locator('#scope').waitFor();
+    assert.equal(await page.locator('#scope').inputValue(), 'dashboard-demo');
+    await page.locator('#scope').selectOption('');
+    await visit('settings');
+    const limit = page.locator('#limit');
+    await limit.waitFor();
+    const previousLimit = await limit.inputValue();
+    const otherSettings = await context.newPage();
+    await otherSettings.goto(origin + '/#/settings');
+    await otherSettings.locator('#limit').waitFor();
+    await limit.fill('18');
+    await page.locator('#save').click();
+    await page.getByText('Settings saved.', {exact:true}).waitFor();
+    await otherSettings.locator('#save').click();
+    await otherSettings.getByText(/changed elsewhere/).waitFor();
+    await otherSettings.locator('#reset').click();
+    await otherSettings.waitForFunction(() => document.querySelector('#limit').value === '18');
+    await otherSettings.close();
+    if (artifacts) await page.screenshot({ path: path.join(artifacts,'settings.png'), fullPage:true });
+    await limit.fill(previousLimit);
+    await page.locator('#save').click();
+    await page.getByText('Settings saved.', {exact:true}).waitFor();
+    await visit('devices');
+    await page.locator('[data-view=devices]').waitFor();
+    await visit('environments');
     // Intercept the browser handoff. No network request leaves the fixture.
     const handoff = await context.newPage();
     await context.route('https://github.com/**', route => route.fulfill({ body: 'comparison' }));
@@ -540,7 +581,7 @@ async function checkReviewPreview(page) {
     await creation.getByRole('link', { name: 'View environments' }).click();
     await creation.locator('#stopped-list [data-slot=list-row]').filter({ hasText: 'browser-trial' }).waitFor({ state: 'attached' });
     // A Git row can also open review directly. Only the reviewed branch is created.
-    await creation.getByRole('link', { name: 'New worktree' }).click();
+    await creation.locator('[data-environment]').filter({hasText:'feature/account-settings'}).getByRole('link', { name: 'New worktree' }).click();
     await name.fill('git-trial');
     const mode = creation.getByLabel('Git checkout');
     const branchName = creation.getByLabel('Branch name');
@@ -562,6 +603,7 @@ async function checkReviewPreview(page) {
     await creation.getByRole('searchbox').fill('feature/confirmed');
     await unpublished.getByRole('button', { name: 'Compare on GitHub' }).click();
     await unpublished.getByText('The local origin tracking ref', { exact: false }).waitFor();
+    await creation.locator('[data-page=reviews]').click();
     const pulls = creation.locator('#pulls-list');
     assert.equal(await pulls.locator('li').count(), 0);
     await creation.locator('#pulls-refresh').click();

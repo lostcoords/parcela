@@ -15,6 +15,8 @@ fn main() {
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs/tags");
     println!("cargo:rerun-if-env-changed=GITHUB_REF");
+    // Source bundles built on a second machine have no Git metadata.
+    println!("cargo:rerun-if-env-changed=PARCELA_BUILD_REVISION");
     let version = env!("CARGO_PKG_VERSION");
     let tag = format!("v{version}");
     let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
@@ -35,7 +37,20 @@ fn main() {
         ]) {
             Some(build) if dirty => format!("{version}+{build}.dirty"),
             Some(build) => format!("{version}+{build}"),
-            None => format!("{version}+unknown"),
+            None => {
+                let revision = std::env::var("PARCELA_BUILD_REVISION")
+                    .ok()
+                    .filter(|value| {
+                        value.split_once('.').is_some_and(|(date, hash)| {
+                            date.len() == 8
+                                && date.bytes().all(|c| c.is_ascii_digit())
+                                && (7..=40).contains(&hash.len())
+                                && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                        })
+                    })
+                    .unwrap_or_else(|| "unknown".to_owned());
+                format!("{version}+{revision}")
+            }
         }
     };
     println!("cargo:rustc-env=PARCELA_VERSION={full}");

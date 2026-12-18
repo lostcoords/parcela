@@ -101,6 +101,8 @@ An inventory worker reads the registry and probes live owners outside the route-
 
 The dashboard never frames an app, and Parcela never relaxes an app's CSP. Its page and CSS are built from `lostcoords-ui` while developing Parcela, compiled into the binary, and served only on its own origin, so app pages load none of it; they get only the self-contained badge script. The dashboard's own name and full control of `/_parcela/*` exist only on the loopback HTTPS server. Domain names get a read-only part of that path while `badge` is on, and LAN names a smaller one behind the device gate; with `badge` off the path is the app's own on both, except `/_parcela/certificate` and `/_parcela/ca.crt` on LAN names. Tailscale Serve reaches Caddy through a private Unix socket.
 
+Only an authenticated dashboard session can read or change account preferences at `/api/settings`. A save requires the dashboard origin, an action header and the revision of the settings the user saw. The CLI and dashboard share an edit lock. Changes are limited to the widget, update checks, anonymous usage reporting and the environment limit. Credential files, commands and filesystem paths stay outside this API.
+
 Only the dashboard's own name lists devices and decides about them, at `/_parcela/devices`, with the same-origin and `X-Parcela-Action` rule below.
 
 Every loopback app route also sends `/_parcela/*` to the dashboard socket, with Caddy setting `X-Parcela-Environment`, `X-Parcela-Hostname` and `X-Parcela-Access: local`. Caddy always sets them, and the dashboard name deletes them, so a client cannot claim an environment; the dashboard refuses app requests without `local` or `shared` access. That path serves the debug menu script; its own environment's opened URLs, the opened files and the page assets beside them, never dotfiles; the inventory and process logs of registered environments; and start, stop and restart, which the proxy runs as background `parcela --workspace ID` CLI commands. A checkout Parcela discovered but nobody started can only be started: the proxy runs `parcela up --detach` in it, which registers it, and names it until then by the hostname `up` would give it. They ignore the share variables in the proxy's environment, but the host's `sharing` settings apply, as for any `up`. Actions also require a same-origin request with `X-Parcela-Action`, so a cross-site page cannot trigger them. An app page lists, manages, and reads the logs of its own project's environments only, so a script on one project's page cannot stop another project; `/_parcela/` on `parcela-dashboard.localhost`, whose environment headers Caddy deletes, manages every one. `parcela browse` writes those requests to `opens.json` in the runtime directory under a lock, keeping the last 20.
@@ -123,6 +125,8 @@ The optional [review flow](/docs/worktrees#capture-an-offline-pr-preview) belong
 flowchart TD
   D["Local dashboard · HTTPS 1443"] -->|Inspect and confirm| P["Account proxy"]
   P <-->|Read metadata and objects| H["GitHub API · HTTPS 443"]
+  P -->|Optional status event| R["GitHub App reporter · host only"]
+  R -->|Checks write · HTTPS 443| H
   P -->|Sealed boot image and verified files| V["Disposable QEMU guest · no NIC"]
   subgraph Guest
     V --> A["Parcela and app · user 1501"]

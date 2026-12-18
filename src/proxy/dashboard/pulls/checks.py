@@ -11,7 +11,7 @@ import time
 # A preview does not certify code or run the repository's tests.
 EVENTS = {
     "starting": (None, "Starting an offline preview"),
-    "ready": (None, "Interactive preview opened in the private dashboard"),
+    "ready": (None, "Interactive preview ready in the private dashboard"),
     "captured": ("neutral", "Offline screenshot captured, VM stopped"),
     "ended": ("neutral", "Interactive preview ended"),
     "failed": ("failure", "Preview could not start or was interrupted"),

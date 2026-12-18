@@ -277,7 +277,13 @@ Prints a private, one-use sign-in link for the running proxy. Open it in your br
 
 A session lasts up to 12 hours and ends when the proxy restarts. Local apps need separate approval. Choose **Allow access** in the app, then confirm its hostname on the dashboard. This lets scripts on that origin use its project controls. See [Shared machines](/docs/shared-machines#decide-who-can-use-the-dashboard).
 
-The dashboard groups registered environments by project and discovers unregistered worktrees of known projects. Running environments come first, with those that need attention on top and stopped ones collapsed. Each row shows its URL, state and process count, with Open, Logs, Start, Restart and Stop where they apply; an environment with several services opens each by name. The filter narrows the list and opens the stopped ones. Logs open at `/logs`. Status refreshes in the background; a failed connection or an old timestamp shows a warning. Apps open at their own URLs, never in a frame.
+**Environments** lists running and stopped checkouts. Filter by project, state or shared access. Search for a worktree, branch, service or hostname. The star pins a row in this browser. Expand a worktree to see its ports, local and shared links, processes, logs and expiry time. Start, stop and restart act on the selected environment. Status refreshes every two seconds. Apps open at their own URLs.
+
+**Projects** groups worktrees and counts ready and shared environments. Choose **View** to inspect a project or **New worktree** to select a source checkout and review a Git or jj worktree before creating it. New worktrees start stopped.
+
+**Pull requests** opens the optional [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request). **Devices** handles pairing requests and revocations.
+
+**Settings** can change widget injection, anonymous usage reporting, update checks and the maximum number of simultaneous environments. The limit applies to new starts. Lowering it leaves running processes alone. Save rewrites the YAML file using the same writer as the CLI and removes comments. If another edit wins, choose **Reset** to load the current values. Managed files may be read-only. Change [network access, trust and trusted paths](#config) in the terminal.
 
 When a registered `.localhost` app is stopped, open a [saved URL](/docs/worktrees#start-a-worktree-from-a-bookmark) and choose **Open in dashboard** to start it. If the app already has permission, you can also start it directly. The original tab reloads when the app is ready. Visiting a URL alone never starts the worktree.
 

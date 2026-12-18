@@ -1,22 +1,65 @@
-<%= lc_container(class: "py-8") do %>
-  <%= lc_stack(gap: :section) do %>
-    <%= lc_inline(as: :header, class: "flex-wrap items-center justify-between gap-4") do %>
-      <%= lc_inline(class: "items-center gap-3") do %>
-        <img src="/_parcela/badge.png" alt="" width="30" height="27">
-        <%= lc_heading "Environments", level: 1 %>
-        <span id="summary"></span>
+<% sections = { "environments" => ["Environments", "server-stack"], "projects" => ["Projects", "folder"], "reviews" => ["Pull requests", "arrows-right-left"], "devices" => ["Devices", "computer-desktop"], "settings" => ["Settings", "cog-6-tooth"] } %>
+<div class="console">
+  <aside class="rail">
+    <a class="brand" href="#/environments"><img src="/_parcela/badge.png" alt="" width="28" height="25">Parcela</a>
+    <%= lc_nav_list label: "Dashboard", class: "w-full" do |nav| %>
+      <% sections.each do |id,(label,icon)| %>
+        <%= nav.link label, "#/#{id}", icon: icon, current: false, data: { page: id } %>
       <% end %>
-      <div class="w-full sm:w-72"><%= lc_input type: :search, id: "filter", placeholder: "Filter", autocomplete: "off", "aria-label": "Filter environments" %></div>
     <% end %>
+    <a class="manual" href="https://parcela.run/docs" target="_blank" rel="noreferrer"><%= lc_icon "book-open", class: "size-4" %>Documentation<%= lc_icon "arrow-top-right-on-square", class: "size-3" %></a>
+  </aside>
+  <main>
+    <header class="flex flex-wrap items-center gap-3">
+      <%= lc_heading "Environments", level: 1, id: "title" %>
+      <span id="summary"></span>
+      <div class="ml-auto flex items-center gap-2">
+        <%= lc_icon_button "Refresh dashboard", icon: "arrow-path", id: "refresh", size: :sm, shape: :square %>
+        <%= lc_button "New worktree", id: "create", icon: "plus", size: :sm, hidden: true %>
+      </div>
+    </header>
     <%= lc_text "Connecting to Parcela…", size: :small, tone: :muted, id: "health", role: "status", "aria-live": "polite" %>
-    <div id="environments" class="grid gap-section"></div>
-    <details id="stopped" class="group" hidden>
-      <summary class="flex cursor-pointer list-none items-center gap-2 rounded text-small font-semibold text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-        <span class="transition-transform group-open:rotate-90"><%= lc_icon "chevron-right", class: "size-4" %></span>
-        <span id="stopped-count"></span>
-      </summary>
-      <div id="stopped-list" class="mt-6 grid gap-section"></div>
-    </details>
+    <section data-view="environments">
+      <div class="toolbar">
+        <%= lc_input type: :search, id: "filter", placeholder: "Search…", autocomplete: "off", "aria-label": "Filter environments" %>
+        <%= lc_select [["All projects", ""]], id: "scope", "aria-label": "Filter by project" %>
+        <%= lc_select [["All states", ""], ["Ready", "ready"], ["Needs attention", "attention"], ["Starting", "starting"], ["Stopped", "stopped"], ["Shared", "shared"], ["Pinned", "pinned"]], id: "state", "aria-label": "Filter by state" %>
+        <%= lc_select [["Priority", "priority"], ["Worktree A–Z", "name"], ["Project A–Z", "project"], ["Newest first", "started"]], id: "sort", "aria-label": "Sort environments" %>
+      </div>
+      <% ["environments","stopped-list"].each_with_index do |id, i| %>
+        <% if i == 1 %>
+          <details id="stopped" class="group" hidden>
+            <summary class="flex cursor-pointer list-none items-center gap-2 rounded text-small font-semibold text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+              <span class="transition-transform group-open:rotate-90"><%= lc_icon "chevron-right", class: "size-4" %></span>
+              <span id="stopped-count"></span>
+            </summary>
+        <% end %>
+        <div class="records" id="<%= id %>" hidden>
+          <%= lc_table label: i.zero? ? "Active environments" : "Stopped environments", scroll: false, padding: :sm do %>
+            <thead><tr><% ["Worktree","Project","Status","Services","Actions"].each do |name| %><th scope="col"><%= name %></th><% end %></tr></thead>
+            <tbody></tbody>
+          <% end %>
+        </div>
+        <% if i == 1 %></details><% end %>
+      <% end %>
+      <div id="no-matches" hidden><p></p><%= lc_button "Clear filters", id: "clear", variant: :outline, size: :sm %></div>
+    </section>
+    <section data-view="projects" hidden>
+      <div class="records">
+        <%= lc_table label: "Registered projects", scroll: false, padding: :sm do %>
+          <thead><tr><% ["Project","Worktrees","Ready","Shared","Actions"].each do |name| %><th scope="col"><%= name %></th><% end %></tr></thead>
+          <tbody id="project-rows"></tbody>
+        <% end %>
+      </div>
+      <p id="projects-empty" hidden>Run <code>parcela up</code> in a project to add it.</p>
+    </section>
+    <section data-view="reviews" hidden>
+      <p id="reporting" class="text-small text-muted-foreground mb-4" hidden>GitHub App reporting is configured. Launching a preview sends status updates to GitHub Checks. Reading PRs still requires a separate reviewer credential.</p>
+      <div id="connect" class="blank">
+        <%= lc_heading "Connect a GitHub repository", level: 2 %>
+        <p>Configure a repository and a read-only reviewer token on this machine. Refresh the inbox to inspect an approved commit before running it.</p>
+        <%= lc_button_link_to "Review setup", "https://parcela.run/docs/worktrees#reviewing-an-agents-pull-request", variant: :outline, size: :sm, target: "_blank", rel: "noreferrer" %>
+      </div>
     <section id="pulls" hidden aria-labelledby="pulls-heading">
       <%= lc_stack(gap: :related) do %>
         <%= lc_inline(class: "flex-wrap items-center justify-between gap-2") do %>
@@ -27,9 +70,65 @@
         <div id="pulls-list" class="[overflow-wrap:anywhere]" hidden><%= lc_list_group %></div>
       <% end %>
     </section>
-    <div id="devices" class="grid gap-section" hidden></div>
-  <% end %>
-<% end %>
+    </section>
+    <section data-view="devices" hidden>
+      <p class="text-muted-foreground text-small">Manage browsers that request access to paired previews. Revoking a browser ends its access.</p>
+      <div id="devices" class="grid gap-section" hidden></div>
+      <p id="devices-empty" class="blank">No browsers have requested access.</p>
+    </section>
+    <section data-view="settings" hidden>
+      <p id="settings-note" role="status" aria-live="polite"></p>
+      <div id="preferences" hidden>
+        <%= lc_heading "Account defaults", level: 2 %>
+        <p>Settings apply to your OS account. Saving rewrites the YAML file and removes comments.</p>
+        <fieldset id="fields" disabled>
+          <%= lc_switch "Show the Parcela widget", id: "badge", name: "badge", hint: "Add controls to supported HTML pages." %>
+          <%= lc_switch "Check for updates", id: "updates", name: "updates" %>
+          <%= lc_switch "Send anonymous usage data", id: "telemetry", name: "telemetry" %>
+          <label for="limit">Maximum simultaneous environments</label>
+          <%= lc_input type: :number, id: "limit", min: 1, max: 4294967295, step: 1, placeholder: "Unlimited", class: "max-w-56" %>
+          <div class="flex gap-2">
+            <%= lc_button "Save changes", id: "save", size: :sm %>
+            <%= lc_button "Reset", id: "reset", variant: :outline, size: :sm %>
+          </div>
+        </fieldset>
+        <%= lc_heading "Proxy and sharing", level: 2 %>
+        <p>Change network access and trust from the terminal on this machine.</p>
+        <dl id="network"></dl>
+        <%= lc_heading "GitHub", level: 2 %>
+        <p>Manage credentials and trusted review images outside the browser.</p>
+        <dl id="integration"></dl>
+        <a class="reference" href="https://parcela.run/docs/cli#config" target="_blank" rel="noreferrer">Configuration reference ↗</a>
+      </div>
+    </section>
+  </main>
+</div>
+<dialog id="chooser" aria-labelledby="choose-title">
+  <header class="flex items-center justify-between gap-4">
+    <%= lc_heading "New worktree", level: 2, id: "choose-title" %>
+    <%= lc_icon_button "Close", icon: "x-mark", size: :sm, id: "close" %>
+  </header>
+  <label for="source">Create a worktree from</label>
+  <%= lc_select [], id: "source" %>
+  <%= lc_button "Continue", id: "continue", size: :sm %>
+</dialog>
+<template id="entry"><table><tbody><tr data-slot="list-row">
+  <th scope="row">
+    <div data-slot="list-item-text">
+      <button type="button" class="inspect" aria-expanded="false"><%= lc_icon "chevron-right", class: "size-4" %><span></span></button>
+      <span data-slot="list-item-subtitle"></span>
+    </div>
+  </th>
+  <td data-project></td>
+  <td data-state></td>
+  <td data-services></td>
+  <td><div data-slot="controls"></div></td>
+</tr></tbody></table></template>
+<template id="pin"><%= lc_icon_button "Pin", icon: "star", size: :sm, shape: :square %></template>
+<template id="copy"><%= lc_icon_button "Copy URL", icon: "document-duplicate", size: :sm, shape: :square %></template>
+<template id="project-action"><%= lc_button "View", size: :sm, variant: :outline %></template>
+
+
 
 <template id="project"><%= lc_list_section("Project") { lc_list_group } %></template>
 <% [ [ "row", nil ], [ "row-linked", "#" ] ].each do |id, href| %>
@@ -45,7 +144,6 @@
 <% %w[default success warning destructive].each do |tone| %>
   <template id="badge-<%= tone %>"><%= lc_badge "state", tone: tone.to_sym %></template>
 <% end %>
-<template id="open"><%= lc_icon_button_link_to "Open", "#", icon: "arrow-top-right-on-square", size: :sm, shape: :square, target: "_blank", rel: "noopener" %></template>
 <template id="open-service"><%= lc_button_link_to("#", variant: :outline, size: :sm, target: "_blank", rel: "noopener", class: "text-small") { tag.span("service", data: { slot: "service" }) } %></template>
 <template id="compare"><%= lc_icon_button "Compare on GitHub", icon: "arrows-right-left", size: :sm, shape: :square %></template>
 <template id="worktree"><%= lc_icon_button_link_to "New worktree", "#", icon: "plus", size: :sm, shape: :square %></template>

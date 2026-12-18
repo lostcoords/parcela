@@ -41,7 +41,7 @@
   const quiet = environment => resting(environment) && !acting(environment) && !failure(environment);
   // What needs a person first, then what is changing, then what is running.
   const rank = environment => {
-    if (failure(environment) || NOTES[environment.state] || environment.state === 'unhealthy') return 0;
+    if (failure(environment) || NOTES[environment.state] || ['unhealthy','failed'].includes(environment.state) || environment.source_exists === false) return 0;
     if (acting(environment) || environment.state !== 'ready') return 1;
     return 2;
   };
@@ -99,9 +99,9 @@
     const several = environment.services.length > 1;
     return environment.services.map(service => {
       const label = several ? `Open ${service.name}` : 'Open';
-      const node = named(clone(several ? 'open-service' : 'open'), label, `open:${service.name}`);
+      const node = named(clone('open-service'), label, `open:${service.name}`);
       node.href = service.url;
-      if (several) node.querySelector('[data-slot=service]').textContent = service.name;
+      node.querySelector('[data-slot=service]').textContent = service.name;
       return node;
     });
   };
@@ -127,7 +127,7 @@
   };
 
   const controls = environment => {
-    const nodes = openers(environment);
+    const nodes = [];
     if (!environment.id || !environment.manageable) return nodes;
     const button = (name, label) => {
       const node = named(clone(name), label, name);
@@ -135,9 +135,9 @@
       node.addEventListener('click', () => act(environment, name));
       return node;
     };
-    if (environment.git && environment.source_exists !== false) {
+    if (canCreate(environment)) {
       const worktree = named(clone('worktree'), 'New worktree', 'worktree');
-      worktree.href = '/worktrees/new?environment=' + encodeURIComponent(environment.id) + '&git=1';
+      worktree.href = createURL(environment);
       nodes.push(worktree);
       if (environment.compare_branch) {
         const link = named(clone('compare'), 'Compare on GitHub', 'compare');
@@ -163,19 +163,139 @@
     return badge(environment.state, TONES[environment.state] || 'warning');
   };
 
+  // Local pins affect ordering only. Never use browser storage to grant an action.
+  const expanded = new Set();
+  const pinned = new Set();
+  try {
+    const ids = JSON.parse(localStorage.getItem('parcela:pins'));
+    if (Array.isArray(ids)) ids.forEach(id => pinned.add(id));
+  } catch { /* Ordering is optional. */ }
+  const element = (name, text) => {
+    const node = document.createElement(name);
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  const shared = env => env.services.some(service => service.shared?.length);
+  const memberOf = (env, filter) => {
+    switch (filter) {
+      case '': return true;
+      case 'pinned': return pinned.has(env.id);
+      case 'shared': return shared(env);
+      case 'stopped': return resting(env);
+      case 'attention': return rank(env) === 0 || env.source_exists === false;
+      case 'starting': return env.state === 'starting' || (acting(env) && env.action.name !== 'stop');
+      default: return env.state === filter;
+    }
+  };
+  const canCreate = env => env.id && env.manageable && !NOTES[env.state] && env.source_exists !== false && (env.git || env.vcs === 'jj' || env.vcs === 'git');
+  const createURL = env => '/worktrees/new?environment=' + encodeURIComponent(env.id)
+    + (env.vcs === 'jj' ? '' : '&git=1');
+  const sources = project => environments.filter(env => canCreate(env) && (!project || env.project === project));
+  const choose = project => {
+    const choices = sources(project).sort((a,b) => a.project.localeCompare(b.project) || compare(a,b));
+    if (!choices.length) return;
+    $('source').replaceChildren(...choices.map(env => new Option(
+      [env.project, env.name, env.git || env.vcs].filter(Boolean).join(' · '), env.id)));
+    $('chooser').showModal();
+  };
+  $('create').onclick = () => choose(view === 'projects' ? '' : $('scope').value);
+  $('close').onclick = () => $('chooser').close();
+  $('continue').onclick = () => {
+    const selected = sources().find(env => env.id === $('source').value);
+    $('chooser').close();
+    if (selected) location.assign(createURL(selected));
+    else refresh();
+  };
+
+  const address = url => {
+    const item = element('div');
+    const link = element('a', url.replace(/^https:\/\//, ''));
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    const copy = clone('copy');
+    copy.setAttribute('aria-label', 'Copy ' + url);
+    const result = element('span');
+    result.setAttribute('role', 'status');
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(url);
+        result.textContent = 'Copied';
+      } catch { result.textContent = 'Copy the link manually.'; }
+    };
+    item.append(link, copy, result);
+    return item;
+  };
+  const facts = entries => entries.flatMap(([key,value]) =>
+    value == null ? [] : [element('dt', key), element('dd', value)]);
+  const details = env => {
+    const tr = element('tr');
+    tr.className = 'inspector';
+    const cell = tr.insertCell();
+    cell.colSpan = 5;
+    const metadata = element('dl');
+    const date = ms => ms ? new Date(ms).toLocaleString() : null;
+    metadata.append(...facts([['Checkout', [env.vcs, env.role].filter(Boolean).join(' ') || 'Unregistered'],
+      ['Started', date(env.started_at_unix_ms)], ['Expires', date(env.expires_at_unix_ms)]]));
+    cell.append(metadata);
+    for (const service of env.services) {
+      const item = element('div');
+      item.append(element('strong', service.name), badge(service.state || env.state, TONES[service.state] || 'default'));
+      if (service.backend_port) item.append(element('code', '127.0.0.1:' + service.backend_port));
+      item.append(address(service.url));
+      for (const url of service.shared || []) item.append(address(url));
+      cell.append(item);
+    }
+    for (const process of env.processes) {
+      const item = element('div');
+      item.append(element('strong', process.name), element('span', process.state));
+      if (process.pid) item.append(element('code', 'PID ' + process.pid));
+      if (logsAt(env)) {
+        const link = element('a', 'View logs');
+        link.href = '/logs?' + new URLSearchParams({environment:env.id, process:process.name});
+        item.append(link);
+      }
+      cell.append(item);
+    }
+    return tr;
+  };
   const row = environment => {
-    // A row with logs links its name there, and a click anywhere else in the row follows it.
-    const href = logsAt(environment);
-    const node = clone(href ? 'row-linked' : 'row');
-    node.dataset.environment = environment.id || `${environment.project}/${environment.name}`;
-    const title = node.querySelector('[data-slot=list-item-link]') || node.querySelector('[data-slot=list-item-title]');
-    title.textContent = environment.name;
-    if (href) title.href = href;
-    const processes = environment.processes.length;
-    const subtitle = [environment.git, environment.url?.replace(/^https:\/\//, ''), processes ? `${processes} process${processes === 1 ? '' : 'es'}` : null, environment.state === 'not started' ? 'run parcela up there to register it' : null].filter(Boolean).join(' · ');
-    const line = node.querySelector('[data-slot=list-item-subtitle]');
-    if (subtitle) line.textContent = subtitle;
-    else line.remove();
+    const node = clone('entry').querySelector('tr');
+    const key = environment.id || environment.project + '/' + environment.name;
+    node.dataset.environment = key;
+    const inspect = node.querySelector('.inspect');
+    inspect.querySelector('span').textContent = environment.name;
+    inspect.setAttribute('aria-expanded', String(expanded.has(key)));
+    inspect.onclick = () => {
+      if (!expanded.delete(key)) expanded.add(key);
+      drawn = null;
+      draw();
+    };
+    const pin = clone('pin');
+    pin.setAttribute('aria-pressed', String(pinned.has(key)));
+    pin.setAttribute('aria-label', (pinned.has(key) ? 'Unpin ' : 'Pin ') + environment.name);
+    pin.title = pin.getAttribute('aria-label');
+    pin.dataset.pin = '';
+    pin.onclick = () => {
+      if (!pinned.delete(key)) pinned.add(key);
+      try { localStorage.setItem('parcela:pins', JSON.stringify([...pinned])); } catch { /* Session only. */ }
+      drawn = null;
+      draw();
+    };
+    if (environment.id) inspect.after(pin);
+    const subtitle = environment.git || (environment.state === 'not started'
+      ? 'Run parcela up to register' : environment.url?.replace(/^https:\/\//, ''));
+    node.querySelector('[data-slot=list-item-subtitle]').textContent = subtitle || environment.vcs || '';
+    node.querySelector('[data-project]').textContent = environment.project;
+    node.querySelector('[data-state]').append(status(environment));
+    const services = node.querySelector('[data-services]');
+    const count = environment.processes.length;
+    const links = element('div');
+    links.className = 'service-links';
+    links.append(...openers(environment));
+    if (links.childElementCount) services.append(links);
+    services.append(element('span', count ? count + (count === 1 ? ' process' : ' processes') : '—'));
+    if (shared(environment)) services.append(badge('Shared', 'default'));
     const message = failure(environment);
     const note = acting(environment) ? null
       : environment.source_exists === false ? 'Checkout missing. Check whether it was moved or removed.'
@@ -194,62 +314,113 @@
         node.querySelector('[data-slot=list-item-text]').append(text);
       }
     }
-    node.querySelector('[data-slot=controls]').append(status(environment), ...controls(environment));
-    return node;
+
+    node.querySelector('[data-slot=controls]').append(...controls(environment));
+    return expanded.has(key) ? [node, details(environment)] : [node];
   };
 
-  const projects = rows => {
-    const grouped = new Map();
-    for (const environment of [...rows].sort((a, b) => rank(a) - rank(b) || a.project.localeCompare(b.project))) {
-      if (!grouped.has(environment.project)) grouped.set(environment.project, []);
-      grouped.get(environment.project).push(environment);
+  const resetFilters = (project = '') => {
+    requestedHost = null;
+    $('scope').value = project;
+    $('filter').value = $('state').value = '';
+    if (location.hash !== '#/environments') location.hash = '/environments';
+    draw();
+  };
+  const grouped = () => {
+    const groups = new Map();
+    for (const env of environments) {
+      if (!groups.has(env.project)) groups.set(env.project, []);
+      groups.get(env.project).push(env);
     }
-    return [...grouped].map(([name, members]) => {
-      const node = clone('project');
-      node.querySelector('h2').textContent = name;
-      node.querySelector('ul').append(...members.sort(compare).map(row));
-      return node;
-    });
+    return [...groups].sort(([a],[b]) => a.localeCompare(b));
+  };
+  const projectRow = ([project, members]) => {
+    const tr = element('tr');
+    const name = element('th', project);
+    name.scope = 'row';
+    tr.append(name, element('td', members.length), element('td', members.filter(e=>e.state==='ready').length),
+      element('td', members.filter(shared).length));
+    const actions = element('div');
+    ['worktrees', 'ready', 'shared'].forEach((label, i) => tr.cells[i + 1].dataset.label = label);
+    actions.dataset.slot = 'controls';
+    const show = clone('project-action');
+    show.onclick = () => resetFilters(project);
+    actions.append(show);
+    if (members.some(canCreate)) {
+      const add = clone('project-action');
+      add.textContent = 'New worktree';
+      add.onclick = () => choose(project);
+      actions.append(add);
+    }
+    tr.insertCell().append(actions);
+    return tr;
   };
 
-  // A stopped app can ask us to show a hostname, never to start it.
-  // Resolve against registered service URLs, including secondary services.
+  // Bookmarks select an exact local hostname. Opening one cannot start code.
   let requestedHost = /^#worktree=([a-z0-9.-]+\.localhost)$/.exec(location.hash)?.[1];
   if (requestedHost) $('filter').value = requestedHost;
+  let view = 'environments';
+  let groupSignature;
   const draw = () => {
+    const groups = grouped();
+    const names = groups.map(([name]) => name);
+    const choices = JSON.stringify(names);
+    if (choices !== groupSignature) {
+      groupSignature = choices;
+      const current = $('scope').value;
+      $('scope').replaceChildren(new Option('All projects',''), ...names.map(name=>new Option(name,name)));
+      if (names.includes(current)) $('scope').value = current;
+    }
+    const project = $('scope').value;
+    const state = $('state').value;
+    const order = $('sort').value;
     const term = $('filter').value.trim().toLowerCase();
-    const rows = requestedHost ? environments.filter(environment =>
-      environment.id && environment.state !== 'not started'
-      && environment.services.some(service => new URL(service.url).hostname === requestedHost))
-      : environments.filter(environment => `${environment.project} ${environment.name} ${environment.state} ${environment.git || ''}`.toLowerCase().includes(term));
-    const signature = JSON.stringify([term, rows, refused]);
+    const signature = JSON.stringify([view, term, project, state, order, environments, refused, !!checked, requestedHost]);
     if (signature === drawn) return;
     drawn = signature;
-    const focused = document.activeElement?.closest?.('[data-environment]')?.dataset.environment;
-    const control = document.activeElement?.dataset?.control;
-    const active = rows.filter(environment => !quiet(environment));
-    const stopped = rows.filter(quiet);
-    const nodes = projects(active);
-    if (!rows.length && checked) {
-      const empty = clone('empty');
-      empty.textContent = term ? 'No environments match.' : 'No environments yet. Run `parcela up` in a project.';
-      nodes.push(empty);
-    }
-    $('environments').replaceChildren(...nodes);
-    $('environments').hidden = !nodes.length;
-    $('stopped').hidden = !stopped.length;
-    $('stopped-count').textContent = `${stopped.length} stopped`;
-    $('stopped-list').replaceChildren(...projects(stopped));
-    $('stopped').open = Boolean(term) || !active.length || showStopped;
-    if (focused && control) {
-      for (const node of document.querySelectorAll('[data-environment]')) {
-        if (node.dataset.environment === focused) node.querySelector(`[data-control="${CSS.escape(control)}"]`)?.focus();
-      }
-    }
+    $('create').hidden = !['projects','environments'].includes(view) || !sources(view === 'projects' ? '' : project).length;
     const ready = environments.filter(environment => environment.state === 'ready').length;
-    $('summary').replaceChildren(...(checked ? [badge(`${ready} ready`, ready ? 'success' : 'default')] : []));
+    $('summary').replaceChildren(...(checked && view === 'environments'
+      ? [badge(ready + ' ready',ready?'success':'default')] : []));
+    if (view === 'projects') {
+      $('project-rows').replaceChildren(...groups.map(projectRow));
+      $('projects-empty').hidden = groups.length > 0 || !checked;
+    }
+    const rows = environments.filter(env => {
+      if (requestedHost) return env.id && env.state !== 'not started' && env.services.some(s => new URL(s.url).hostname === requestedHost);
+      return (!project || env.project === project) && memberOf(env,state) &&
+        [env.project,env.name,env.state,env.git,env.vcs,...env.services.flatMap(s=>[s.name,s.url,...(s.shared||[])])]
+          .join(' ').toLowerCase().includes(term);
+    });
+    const priority = (a,b) => {
+      if (order === 'name') return a.name.localeCompare(b.name);
+      if (order === 'started') return (b.started_at_unix_ms || 0) - (a.started_at_unix_ms || 0);
+      if (order === 'priority') {
+        const first = Number(pinned.has(b.id)) - Number(pinned.has(a.id)) || rank(a) - rank(b);
+        if (first) return first;
+      }
+      return a.project.localeCompare(b.project) || compare(a,b);
+    };
+    const selected = document.activeElement;
+    const focused = selected?.closest('[data-environment]')?.dataset.environment;
+    const active = rows.filter(env => !quiet(env) || env.source_exists === false);
+    const stopped = rows.filter(env => quiet(env) && env.source_exists !== false);
+    for (const [id, members] of [['environments',active],['stopped-list',stopped]]) {
+      $(id).querySelector('tbody').replaceChildren(...members.sort(priority).flatMap(row));
+      $(id).hidden = !members.length;
+    }
+    $('no-matches').hidden = Boolean(rows.length || !checked);
+    $('no-matches').querySelector('p').textContent = environments.length ? 'No environments match.' : 'Run parcela up in a project to add your first environment.';
+    $('clear').hidden = !environments.length;
+    $('stopped').hidden = !stopped.length;
+    $('stopped-count').textContent = stopped.length + ' stopped';
+    $('stopped').open = Boolean(term || project || state) || !active.length || showStopped;
+    if (focused) {
+      const selector = selected.dataset.control ? '[data-control="'+CSS.escape(selected.dataset.control)+'"]' :
+        (selected.hasAttribute('data-pin') ? '[data-pin]' : '.inspect');
+      document.querySelector('[data-environment="'+CSS.escape(focused)+'"] '+selector)?.focus({preventScroll:true});
+    }
   };
-
   // Devices that asked to open paired shares: approving one lets it in, from here or `parcela devices`.
   let devices = [];
   let deviceProblem = null;
@@ -294,6 +465,7 @@
     }
     $('devices').replaceChildren(...nodes);
     $('devices').hidden = !devices.length;
+    $('devices-empty').hidden = Boolean(devices.length);
   };
   let drawnDevices = null;
 
@@ -316,10 +488,13 @@
     const session = localStorage.getItem('parcela:session');
     const repository = policy?.repository;
     const previews = policy?.previews === true;
+    const checks = policy?.checks === true;
+    $('reporting').hidden = !(checks && session);
     if (inbox && inbox.session === session && inbox.repository === repository
-        && inbox.revision === policy?.revision && inbox.previews === previews) return;
-    inbox = repository && session ? { session, repository, previews, revision: policy.revision } : null;
+        && inbox.revision === policy?.revision && inbox.previews === previews && inbox.checks === checks) return;
+    inbox = repository && session ? { session, repository, previews, checks, revision: policy.revision } : null;
     $('pulls').hidden = !inbox;
+    $('connect').hidden = Boolean(inbox);
     $('pulls-heading').textContent = inbox ? 'Pull requests · ' + repository : 'Pull requests';
     pullButton.disabled = false;
     clearPulls(inbox ? 'Refresh to see up to 20 recently updated open pull requests.' : '');
@@ -401,6 +576,8 @@
     const controls = document.createElement('div');
     controls.className = 'lc-inline flex-wrap gap-2';
     const status = previewLine('');
+    // Reserve the wrapped hint even when focus shortens it at the bottom of a scrolled page.
+    status.classList.add('preview-hint');
     const ready = () => {
       status.textContent = document.activeElement === canvas
         ? 'Keyboard active · Escape releases focus.'
@@ -568,6 +745,7 @@
       actions.className = 'lc-inline flex-wrap gap-2';
       actions.append(previewButton('approve', 'Capture in VM', () => launch(false)));
       const limits = previewLine('Run untrusted code offline with 2 vCPUs and 4 GiB of memory. Capture takes up to 65 seconds. Confirm within 60 seconds.');
+      if (active.checks) limits.append(' Starting either preview sends its status to GitHub Checks on this commit.');
       if (data.interactive === true) {
         limits.append(' Interactive VMs stop after 5 minutes or 60 seconds idle. Never enter secrets.');
         actions.append(previewButton('approve', 'Start interactive VM', () => launch(true)));
@@ -628,6 +806,125 @@
     if (event.key === 'parcela:session' || !event.key) showInbox(null);
   });
 
+  let prefs;
+  let saving = false;
+  let requestID = 0;
+  const toggles = ['badge', 'telemetry', 'updates'];
+  const note = text => { $('settings-note').textContent = text; };
+  const present = enabled => enabled ? 'Configured' : 'Off';
+  const showSettings = data => {
+    prefs = data;
+    for (const key of toggles) $(key).checked = data[key];
+    $('limit').value = data.environments ?? '';
+    $('fields').disabled = !data.editable;
+    $('preferences').hidden = false;
+    note(data.editable ? '' : 'This account uses read-only configuration.');
+    const {sharing, github} = data;
+    $('network').replaceChildren(...facts([
+      ['HTTPS listener', '127.0.0.1:' + data.proxy_port],
+      ['Backend ports', data.backend_ports], ['Relay', present(data.relay)],
+      ['Trust prompt', data.trust ? 'Enabled' : 'Off'],
+      ['Domains', sharing.domains.join(', ') || 'None'], ['Domain port', sharing.domain_port],
+      ['Browser pairing', present(sharing.pair_domains)], ['Share previews', present(sharing.previews)],
+      ['LAN', present(sharing.lan)], ['Tailscale', present(sharing.tailscale)],
+    ]));
+    $('integration').replaceChildren(...facts([
+      ['Repository', github.repository || 'None'], ['Reviewers', github.reviewers],
+      ['Approved authors', github.preview_authors], ['Review credential', present(github.credential)],
+      ['VM image', present(github.image)], ['GitHub App checks', present(github.reporting_enabled)],
+    ]));
+  };
+  const loadSettings = async () => {
+    if (saving) return;
+    const id = ++requestID;
+    $('preferences').hidden = true;
+    note('Reading account settings…');
+    try {
+      const result = await request('/api/settings', {cache:'no-store',signal:AbortSignal.timeout(5000)});
+      if (!result.ok) throw new Error();
+      const data = await result.json();
+      if (id === requestID) showSettings(data);
+    } catch {
+      if (id === requestID) note('Could not read settings. Check your session and refresh.');
+    }
+  };
+  $('reset').onclick = () => loadSettings();
+  $('save').onclick = async () => {
+    if (!prefs?.editable || saving || !$('limit').reportValidity()) return;
+    const values = {revision:prefs.revision, environments:$('limit').value === '' ? null : $('limit').valueAsNumber};
+    for (const key of toggles) values[key] = $(key).checked;
+    const id = ++requestID;
+    saving = true;
+    $('fields').disabled = true;
+    note('Saving…');
+    try {
+      const result = await request('/api/settings', {
+        method:'POST', signal:AbortSignal.timeout(8000),
+        headers:{'X-Parcela-Action':'1', 'X-Parcela-Settings':JSON.stringify(values)},
+      });
+      const data = await result.json();
+      if (id !== requestID) return;
+      if (result.status === 409) {
+        note('Settings changed elsewhere. Choose Reset to load the latest values before editing.');
+      } else if (!result.ok) note(data.error || 'Could not save settings.');
+      else {
+        showSettings(data);
+        note('Settings saved.');
+      }
+    } catch {
+      if (id === requestID) note('Could not confirm the save. Refresh to check the current values.');
+    } finally {
+      saving = false;
+      $('fields').disabled = !prefs?.editable;
+    }
+  };
+  const forgetSettings = () => {
+    requestID++;
+    prefs = null;
+    $('preferences').hidden = true;
+    $('fields').disabled = true;
+    $('chooser').close();
+  };
+  const navigate = () => {
+    const pages = [...document.querySelectorAll('[data-page]')];
+    const selected = pages.find(link => link.hash === location.hash) || pages[0];
+    view = selected.dataset.page;
+    for (const page of pages) {
+      if (page === selected) page.setAttribute('aria-current', 'page');
+      else page.removeAttribute('aria-current');
+    }
+    for (const section of document.querySelectorAll('[data-view]')) section.hidden = section.dataset.view !== view;
+    $('title').textContent = selected.textContent.trim();
+    document.title = $('title').textContent + ' · Parcela';
+    if (view === 'settings') loadSettings();
+    if (view !== 'reviews' && preview) closePreview();
+    draw();
+  };
+  window.addEventListener('hashchange', navigate);
+  window.addEventListener('storage', event => {
+    if (event.key && event.key !== 'parcela:session') return;
+    forgetSettings();
+    if (view === 'settings') loadSettings();
+    refresh();
+  });
+  $('clear').onclick = () => resetFilters();
+  for (const key of ['scope','sort','state']) $(key).onchange = () => {
+    if (requestedHost) {
+      requestedHost = null;
+      $('filter').value = '';
+      history.replaceState(null, '', location.pathname);
+    }
+    draw();
+  };
+  $('refresh').onclick = async () => {
+    $('refresh').disabled = true;
+    try {
+      await Promise.all([refresh(), view === 'settings' && loadSettings()]);
+    } finally {
+      $('refresh').disabled = false;
+    }
+  };
+
   const health = () => {
     const stale = checked && Date.now() - checked > STALE_MS;
     $('health').textContent = problem || (stale ? 'Status may be out of date.' : '');
@@ -655,6 +952,7 @@
     } catch (error) {
       showInbox(null);
       if (error.message === 'signed out') {
+        forgetSettings();
         environments = [];
         devices = [];
         problem = 'Run parcela ui in a terminal and open its private link to sign in.';
@@ -676,6 +974,7 @@
     showStopped = !$('stopped').open;
     try { localStorage.setItem('parcela:stopped', showStopped ? 'open' : 'closed'); } catch { /* A convenience only. */ }
   });
+  navigate();
   refresh();
   setInterval(refresh, 2000);
 })();

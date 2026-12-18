@@ -36,3 +36,94 @@ html[data-theme="dark"] {
   --input: var(--border);
   --ring: var(--parcela-brand);
 }
+
+/* The dashboard is embedded in the CLI, without Rails or client-side routing libraries. */
+.console { display:grid; grid-template-columns: 212px minmax(0,1fr); min-height:100dvh; }
+.rail { display:flex; flex-direction:column; gap:28px; padding:24px 14px; background:var(--card);
+  border-right:1px solid var(--border); height:100dvh; position:sticky; top:0; overflow:auto; }
+.brand,.manual,.inspect,[data-slot="controls"],.inspector div { display:flex; align-items:center; gap:8px; }
+.brand { margin-inline:10px; font-size:19px; font-weight:650; letter-spacing:-.5px; }
+.manual { margin:auto 10px 0; font-size:13px; color:var(--muted-foreground); }
+.manual:hover,.reference,.inspector a { color:var(--primary); }
+.rail [aria-current="page"] { color:var(--primary); background:var(--accent); }
+.console main { min-width:0; width:min(100%,1480px); margin-inline:auto; padding:32px clamp(20px,3vw,50px); }
+.console main>header { margin-bottom:26px; min-height:36px; }
+#health:not([hidden]),#settings-note:not(:empty) { margin-bottom:16px; color:var(--warning); }
+.toolbar { display:grid; grid-template-columns:minmax(205px,1fr) repeat(3,minmax(130px,168px)); gap:10px; margin-bottom:20px; }
+.toolbar>* { min-width:0; width:100%; }
+.records { border:1px solid var(--border); border-radius:14px; overflow:clip; }
+.records table { width:100%; table-layout:fixed; }
+.records :is(th,td) { text-align:left; vertical-align:middle; white-space:normal; overflow-wrap:anywhere; }
+.records thead th { font-size:12px; background:var(--card); color:var(--muted-foreground); }
+.records thead th:first-child { width:26%; }
+.records thead th:nth-child(4) { width:21%; }
+.records thead th:last-child { width:22%; text-align:right; }
+.records tbody tr:not(.inspector):hover { background:var(--card); }
+.records tbody td { font-size:13px; }
+.records tbody th { font-weight:550; font-size:14px; }
+.records [data-slot="list-item-text"] { display:flex; flex-wrap:wrap; align-items:center; min-width:0; }
+.records [data-slot="list-item-text"]>span { width:100%; font-weight:400; margin-left:23px; }
+.records [data-slot="list-item-subtitle"] { font-size:12px; color:var(--muted-foreground); }
+.inspect { font:inherit; cursor:pointer; text-align:left; min-width:0; max-width:100%; }
+.inspect:hover,.records [data-pin][aria-pressed="true"] { color:var(--primary); }
+.inspect svg { color:var(--muted-foreground); flex:none; }
+.inspect[aria-expanded=true] svg { transform:rotate(90deg); }
+.records [data-pin][aria-pressed=true] svg { fill:currentColor; }
+.records [data-services] { color:var(--muted-foreground); font-size:12px; }
+.records [data-services]>span + span { margin-left:5px; }
+.service-links { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:4px; }
+.service-links a { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.records [data-slot="controls"] { gap:3px; justify-content:flex-end; flex-wrap:wrap; }
+#stopped { margin-top:24px; }
+#stopped-list {margin-top:12px;}
+.inspector td { background:var(--card); }
+.inspector div,.inspector dl { gap:12px; flex-wrap:wrap; margin:3px 0; }
+.inspector dl { display:flex; }
+.inspector :is(dt,code),.inspector div div { color:var(--muted-foreground); }
+.inspector dd { margin-right:10px; }
+.inspector a:hover,.reference:hover { text-decoration:underline; }
+#projects-empty,.blank,#no-matches { padding:36px 24px; border-radius:14px; border:1px dashed var(--border); text-align:center; color:var(--muted-foreground); }
+#no-matches p,.blank p { margin:8px auto 18px; max-width:54ch; }
+[data-view=devices] p { margin:18px 0; }
+#preferences { max-width:700px; font-size:14px; }
+#preferences p { color:var(--muted-foreground); margin-top:6px; }
+#preferences fieldset, #preferences dl { border:1px solid var(--border); padding:22px; border-radius:14px; margin:18px 0 30px; }
+#preferences fieldset { display:grid; gap:16px; }
+#preferences dl { display:grid; grid-template-columns:minmax(120px,2fr) minmax(0,3fr); gap:12px; }
+#preferences dt { color:var(--muted-foreground); }
+#preferences dd { overflow-wrap:anywhere; }
+#chooser { margin:auto; width:min(420px,92vw); background:var(--card); color:var(--foreground); border-radius:18px; border:1px solid var(--border); padding:24px; }
+#chooser[open] { display:grid; gap:18px; }
+#chooser::backdrop { background:rgb(0 0 0 / .56); }
+@media (max-width:1100px) {
+  .console { display:block; }
+  .rail { height:auto; position:static; gap:14px; padding:16px; border:0; border-bottom:1px solid var(--border); }
+  .rail ul { flex-direction:row; display:flex; flex-wrap:wrap; }
+  .rail [data-slot=nav-list-item] { width:auto; }
+  .manual { position:absolute; right:12px; top:21px; }
+}
+@media (max-width:820px) {
+  .toolbar { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .console main { padding:20px 14px; }
+  .console main>header { gap:8px; margin-bottom:18px; }
+  .records :is(table,tbody) { display:block; }
+  .records thead { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+  .records tbody tr { display:flex; flex-wrap:wrap; gap:6px 12px; padding:14px; align-items:center; }
+  .records tbody tr :is(th,td) { display:block; padding:0; border:none; }
+  .records tbody tr :is(th,td:last-child) { width:100%; }
+  .records [data-slot="controls"] { justify-content:flex-start; gap:6px; }
+  .records table { --lc-table-rule: transparent; }
+  .records tbody tr+tr { border-top:1px solid var(--border); }
+  .records [data-services] { width:100%; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .service-links { margin:0; }
+  .inspector td { padding:8px; }
+
+  #project-rows td[data-label]::after { content: " " attr(data-label); color:var(--muted-foreground); }
+  .rail { gap:10px; padding:12px 6px; }
+  .rail [data-slot=nav-list-link] { font-size:13px; }
+  .manual { top:15px; }
+  #preferences :is(fieldset,dl) { padding:14px; }
+}
+
+.preview-hint { min-block-size: 2lh; }
+@media (max-width: 600px) { .preview-hint { min-block-size: 4lh; } }
