@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+dir=${0%/*}
+echo "$1" >> "$dir/calls"
+[ "$1" = "--socket=$dir/tailscaled.sock" ] || exit 31
+shift
+case "$*" in
+  'status --json')
+    read -r id < "$dir/id"
+    printf '{"BackendState":"Running","Self":{"ID":"%s","DNSName":"alice.tail.ts.net.","Capabilities":["https"]}}' "$id" ;;
+  'serve status --json') echo '{"TCP":{"443":{}}}' ;;
+  'serve --https=8443 '*) exit 0 ;;
+  *) exit 32 ;;
+esac

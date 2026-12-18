@@ -1098,13 +1098,14 @@ mod tests {
         let private = dir.path().join("system");
         crate::state::private::directory(&private).unwrap();
         let fake = private.join("tailscale");
-        crate::state::private::write_executable(&fake, br#"#!/bin/sh
-case "$*" in
-  'status --json') echo '{"BackendState":"Running","Self":{"ID":"first","DNSName":"machine.tail.ts.net.","Capabilities":["https"]}}' ;;
-  'serve status --json') echo '{}' ;;
-  *) exit 1 ;;
-esac
-"#).unwrap();
+        std::os::unix::fs::symlink(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/system-tailscale"
+            ),
+            &fake,
+        )
+        .unwrap();
         let mut node = Tailnet::plan(
             &fake,
             &Request::default(),
@@ -1141,23 +1142,12 @@ esac
         let id = private.join("id");
         let log = private.join("calls");
         fs::write(&id, "alice\n").unwrap();
-        crate::state::private::write_executable(
+        std::os::unix::fs::symlink(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/dedicated-tailscale"
+            ),
             &fake,
-            br#"#!/bin/sh
-set -eu
-dir=${0%/*}
-echo "$1" >> "$dir/calls"
-[ "$1" = "--socket=$dir/tailscaled.sock" ] || exit 31
-shift
-case "$*" in
-  'status --json')
-    read -r id < "$dir/id"
-    printf '{"BackendState":"Running","Self":{"ID":"%s","DNSName":"alice.tail.ts.net.","Capabilities":["https"]}}' "$id" ;;
-  'serve status --json') echo '{"TCP":{"443":{}}}' ;;
-  'serve --https=8443 '*) exit 0 ;;
-  *) exit 32 ;;
-esac
-"#,
         )
         .unwrap();
 

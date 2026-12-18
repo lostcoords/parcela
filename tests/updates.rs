@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 struct Fixture {
     _root: TempDir,
+    _exclusive: std::sync::MutexGuard<'static, ()>,
     root: PathBuf,
     home: PathBuf,
     state: PathBuf,
@@ -20,23 +21,17 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        // These tests fork while copying and replacing executables. A parallel
+        // child can inherit a writer on Linux or delay a fake release check
+        // past the real three-second deadline on macOS.
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let exclusive = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let root = tempfile::tempdir().unwrap();
         let path = root.path().to_owned();
         let home = path.join("home");
         let exe = home.join(".local/bin/parcela");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_parcela"), &exe).unwrap();
-        // Another test thread's fork can briefly hold the fresh copy open for writing, and Linux
-        // refuses to run it until that fork execs.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while let Err(error) = Command::new(&exe).arg("--version").output() {
-            assert!(
-                error.kind() == std::io::ErrorKind::ExecutableFileBusy
-                    && std::time::Instant::now() < deadline,
-                "{error}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
         let fake = path.join("fake");
         fs::create_dir(&fake).unwrap();
         executable(
@@ -66,6 +61,7 @@ mv "$HOME/.local/bin/parcela.next" "$HOME/.local/bin/parcela"
         Self {
             state: path.join("state"),
             _root: root,
+            _exclusive: exclusive,
             root: path,
             home,
             exe,
