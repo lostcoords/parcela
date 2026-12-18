@@ -10,24 +10,34 @@
         <% end %>
       </span></span>
     </h1>
-    <p class="section-lead">Test branches side by side, each with its own ports and local HTTPS URL.</p>
+    <p class="section-lead">Parcela runs your app on several branches at once. Each worktree gets its own ports and local HTTPS URL.</p>
     <nav class="hero-actions" aria-label="Get Parcela">
       <%= lc_button_link_to "Get started", "/docs/getting-started", size: :lg, icon: "arrow-right", icon_position: :end, data: { umami_event: "get-started", umami_event_place: "hero" } %>
-      <%= lc_button_link_to ApplicationHelper::REPOSITORY, variant: :ghost, size: :lg, data: { umami_event: "github", umami_event_place: "hero" } do %><%= brand_mark(HomeHelper::GITHUB, class: "size-5") %>GitHub<% end %>
+      <% guide = "/docs/getting-started#install-it-with-your-agent" %>
+      <div class="agent-install" data-controller="home-agent-install" data-home-agent-install-guide-value="<%= guide %>"
+           data-action="lc-copy:error->home-agent-install#open">
+        <%= lc_copy_button "Copy agent prompt", value: agent_prompt, copied_label: "Paste into agent", variant: :outline, size: :lg, block: true,
+            data: { umami_event: "agent-install", umami_event_place: "hero" } %>
+        <noscript><%= link_to "Install with your agent", guide %></noscript>
+      </div>
     </nav>
     <%= install_command "hero-command" %>
-    <% guide = "/docs/getting-started#install-it-with-your-agent" %>
-    <div class="agent-install" data-controller="home-agent-install" data-home-agent-install-guide-value="<%= guide %>"
-         data-action="lc-copy:error->home-agent-install#open">
-      <%= lc_copy_button "Copy setup prompt for your agent", value: agent_prompt, copied_label: "Paste into your coding agent", variant: :ghost, size: :sm,
-          data: { umami_event: "agent-install", umami_event_place: "hero" } %>
-      <noscript><%= link_to "Install with your agent", guide %></noscript>
-    </div>
   </div>
-  <section class="demo" aria-label="Parcela video demo">
-    <div class="video-placeholder">
-      <%= lucide("film") %>
-      <p>Video demo coming soon</p>
+  <figure class="demo video-placeholder">
+    <div class="demo-worktrees">
+      <% HomeHelper::SHOP_PREVIEWS.each do |branch, host| %>
+        <div class="demo-worktree">
+          <div class="demo-address">
+            <%= lucide "lock" %><code><%= host %>.localhost:1443/prints</code>
+          </div>
+          <%= render "home/shop", gallery: branch == "gallery" %>
+          <div class="demo-branch">
+            <%= lucide "git-branch" %><code><%= branch %></code>
+            <span><%= branch == "gallery" ? "New gallery" : "Original list" %></span>
+          </div>
+        </div>
+      <% end %>
     </div>
-  </section>
+    <figcaption><%= lucide("film") %> Video demo coming soon</figcaption>
+  </figure>
 </div>

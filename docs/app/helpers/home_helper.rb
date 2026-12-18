@@ -13,6 +13,7 @@ module HomeHelper
     "arrow-right" => '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
     "check" => '<path d="M20 6 9 17l-5-5"/>',
     "x" => '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    "git-branch" => '<path d="M6 3v12m12-6a9 9 0 0 1-9 9"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>',
     "lock" => '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     "film" => '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>'
   }.freeze
@@ -24,6 +25,7 @@ module HomeHelper
     [ "What happens when I stop an environment?", "parcela down stops the environment's processes and removes its routes. Source and data are retained. LAN and Tailscale sharing stop with that run." ]
   ].freeze
 
+  SHOP_PREVIEWS = { "main" => "shop", "gallery" => "gallery-shop" }.freeze
   WORKTREES = [ [ "gallery", "Claude Code" ], [ "checkout", "Codex" ], [ "search", "Cursor" ] ].freeze
 
   # The Get started prompt that installs Parcela with a coding agent, copied by the hero button.
@@ -40,7 +42,7 @@ module HomeHelper
   end
 
   def brand_mark(path, **attributes)
-    # Each marquee repeats a mark four times. Keep a single path per page.
+    # The hero, stack and terminal use the same marks. Keep a single path per page.
     @brand_paths ||= {}
     drawing = if (id = @brand_paths[path])
       tag.use(href: "##{id}")

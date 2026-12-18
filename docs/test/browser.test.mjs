@@ -35,7 +35,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
 
   async function checkWidths() {
     await page.evaluate(() => document.fonts.ready);
-    for (const width of [1360, 768, 390, 320]) {
+    for (const width of [1920, 1360, 960, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 850 });
       const heading = page.locator('.hero-heading');
       if (await heading.count()) {
@@ -43,7 +43,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
         assert.ok(lines < 2.1, `Hero wraps at ${width}px`);
         const commands = await page.locator('.install-command').all();
         assert.equal(commands.length, 2);
-        for (const sample of await page.locator('.bento article, .service-sample:visible, .snapshot-sample, .branch-preview:visible, .timed-command').all()) {
+        for (const sample of await page.locator('.demo-address, .demo-branch, .terminal:visible .line, .bento article, .service-sample:visible, .snapshot-sample, .branch-preview:visible, .timed-command').all()) {
           assert.ok(await sample.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
             `Example clipped at ${width}px in ${await sample.getAttribute('class')}`);
         }
@@ -94,9 +94,17 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await page.waitForFunction(() => window.copied && window.copied === window.copyEvent);
   assert.equal(await page.evaluate(() => window.copied), 'curl -fsSL https://parcela.run/install.sh | sh');
   assert.equal(await page.evaluate(() => window.copied), await command.locator('code').textContent());
+  const terminal = page.getByRole('tablist', { name: 'Compare startup commands' });
+  const results = page.locator('.terminal:visible .result');
+  await terminal.getByRole('tab', { name: 'With Parcela', exact: true }).press('ArrowLeft');
+  assert.equal(await results.filter({ hasText: 'Port 3000 is already in use' }).count(), 2);
+  await terminal.getByRole('tab', { name: 'Without Parcela' }).press('ArrowRight');
+  assert.equal(await results.filter({ hasText: '.localhost:1443' }).count(), 3);
+
   const worktree = page.getByRole('tablist', { name: 'Example worktree' });
   await worktree.getByRole('tab', { name: 'main' }).press('ArrowRight');
-  await page.getByText('gallery-shop.localhost:1443/prints', { exact: true }).waitFor();
+  await page.locator('.branch-preview:visible').getByText('gallery-shop.localhost:1443/prints', { exact: true }).waitFor();
+  await page.getByText('api-gallery-shop.localhost:1443', { exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Logs', exact: true }).click();
   await page.getByText('Redis connection refused', { exact: false }).waitFor();
   await checkWidths();
@@ -142,7 +150,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   });
 
   await page.goto('https://parcela.run/');
-  const setup = page.getByRole('button', { name: 'Copy setup prompt for your agent' });
+  const setup = page.getByRole('button', { name: 'Copy agent prompt' });
   await setup.click();
   await page.waitForFunction(() => window.copied?.includes('PARCELA_ENVIRONMENT_ID'));
   const copied = await page.evaluate(() => window.copied);

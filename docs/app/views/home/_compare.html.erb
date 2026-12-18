@@ -5,18 +5,18 @@
     results: HomeHelper::WORKTREES.map { |name, _| [true, "https://#{name}-shop.localhost:1443"] } }
 ] %>
 <section class="home-section compare" aria-labelledby="worktrees" data-controller="home-entrance">
-  <div class="section-head center">
-    <%= section_heading "worktrees" do %>Each worktree runs <%= pen_mark "its own copy" %> of the app<% end %>
+  <div class="section-head">
+    <%= section_heading "worktrees" do %>One app, <%= pen_mark "three agents" %><% end %>
     <p class="section-lead">
-      Parcela is an open-source CLI for running the same app in several Git worktrees
-      or jj workspaces. Each checkout gets its own ports and a local HTTPS URL,
-      so agents can test their changes side by side.
+      One agent edits the gallery. Another fixes checkout. A third builds search.
+      Each can start its own copy of the shop without waiting for port 3000.
     </p>
+    <p class="section-lead">Parcela is an open-source CLI for Git worktrees and jj workspaces. Run <code>parcela up</code> in each checkout to start the services in <code>parcela.yaml</code>.</p>
     <div class="section-actions"><%= lc_button_link_to "Run parallel worktrees", "/docs/worktrees", icon: "arrow-right", icon_position: :end %></div>
   </div>
-  <div class="sides">
-    <% sides.each_with_index do |side, s| %>
-      <div class="side <%= side[:key] %>">
+  <%= lc_tabs id: "command-comparison", label: "Compare startup commands", value: "with" do |tabs| %>
+    <% sides.each do |side| %>
+      <% tabs.panel side[:title], value: side[:key] do %>
         <div class="window">
           <div class="window-bar">~/shop · 3 worktrees</div>
           <ol class="terminal">
@@ -24,15 +24,14 @@
               <% ok, result = side[:results][i] %>
               <% color = HomeHelper::AGENT_COLORS[agent] %>
               <li>
-                <span class="line command" style="--delay: <%= s * 1300 + i * 350 %>ms"><%= brand_mark(brand(agent)[:path], style: ("color: #{color}" if color)) %><span class="prompt"><%= name %> <span class="dollar">$</span></span> <%= side[:command] %></span>
-                <span class="line result<%= " fail" unless ok %>" style="--delay: <%= s * 1300 + i * 350 + 380 %>ms"><%= lucide(ok ? "check" : "x", stroke_width: 2.6) %><%= result %></span>
+                <span class="line command" style="--delay: <%= i * 320 %>ms"><%= brand_mark(brand(agent)[:path], style: ("color: #{color}" if color)) %><span class="prompt"><%= name %> <span class="dollar">$</span></span> <%= side[:command] %></span>
+                <span class="line result<%= " fail" unless ok %>" style="--delay: <%= i * 320 + 380 %>ms"><%= lucide(ok ? "check" : "x", stroke_width: 2.6) %><%= result %></span>
               </li>
             <% end %>
           </ol>
         </div>
-        <h3><%= side[:title] %></h3>
-        <p><%= code_text(side[:text]) %></p>
-      </div>
+        <p class="terminal-note"><%= code_text(side[:text]) %></p>
+      <% end %>
     <% end %>
-  </div>
+  <% end %>
 </section>

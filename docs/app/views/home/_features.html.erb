@@ -1,25 +1,28 @@
 <section class="home-section capabilities" aria-labelledby="features">
   <div class="section-head center">
-    <%= section_heading "features" do %>What Parcela sets up for <%= pen_mark "each environment" %><% end %>
+    <%= section_heading "features" do %>Inside <%= pen_mark "each worktree" %><% end %>
   </div>
   <div class="bento">
     <%= lc_card as: :article, padding: :lg, class: "tile wide" do %>
       <%= lc_stack gap: :tight do %>
-        <%= lc_heading "Compare the same page", level: 3 %>
-        <%= lc_text "Switch worktrees from the in-app menu. Try the print shop’s gallery branch.", tone: :muted %>
+        <%= lc_heading "Keep the app and API together", level: 3 %>
+        <%= lc_text "Switch branches in the example to see the local HTTPS names for both services.", tone: :muted %>
       <% end %>
       <%= lc_tabs id: "print-preview", label: "Example worktree" do |tabs| %>
-        <% [["main", "shop"], ["gallery", "gallery-shop"]].each do |branch, host| %>
+        <% HomeHelper::SHOP_PREVIEWS.each do |branch, host| %>
           <% tabs.panel branch do %>
-            <div class="branch-preview">
-              <code><%= lucide("lock") %><%= host %>.localhost:1443/prints</code>
-              <%= render "home/shop", gallery: branch == "gallery" %>
-              <span class="sr-only"><%= branch == "gallery" ? "Prints in a three-column gallery." : "Prints in a single list." %></span>
-            </div>
+            <dl class="branch-preview">
+              <% { "Storefront" => "#{host}.localhost:1443/prints", "API" => "api-#{host}.localhost:1443" }.each do |service, address| %>
+                <div>
+                  <dt><%= service %></dt>
+                  <dd><%= lucide("lock") %><code><%= address %></code></dd>
+                </div>
+              <% end %>
+            </dl>
           <% end %>
         <% end %>
       <% end %>
-      <%= lc_link "Compare worktrees", "/docs/worktrees#run-several-agents-at-once", class: "mt-auto" %>
+      <%= lc_link "How names work", "/docs/how-it-works#names", class: "mt-auto" %>
     <% end %>
 
     <%= lc_card as: :article, padding: :lg, class: "tile" do %>
@@ -49,7 +52,7 @@
     <%= lc_card as: :article, padding: :lg, class: "tile" do %>
       <%= lc_stack gap: :tight do %>
         <%= lc_heading "Start with the same data", level: 3 %>
-        <%= lc_text "Snapshot a stopped environment’s data directory. Restore a copy in a new worktree to reproduce a bug.", tone: :muted %>
+        <%= lc_text "Copy a stopped worktree’s declared files and SQLite data into a fresh checkout to reproduce a bug.", tone: :muted %>
       <% end %>
       <div class="snapshot-sample" aria-hidden="true">
         <code>shop</code><%= lucide("arrow-right") %><code>snapshot</code><%= lucide("arrow-right") %><code>fix</code>

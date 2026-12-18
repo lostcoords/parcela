@@ -107,7 +107,9 @@ class SiteTest < ActiveSupport::TestCase
     page = Nokogiri::HTML5(html(Docs::HOME))
     assert_equal HomeHelper::AGENT_NAMES, page.css(".hero .agent").map { it.text.squish }
     assert_equal 1, page.css('.hero .agent[data-state="current"]').size
-    assert page.at_css(".hero .video-placeholder")
+    assert_includes page.at_css(".hero .video-placeholder").text, "Video demo coming soon"
+    assert_equal %w[main gallery], page.css(".demo-branch code").map(&:text)
+    assert_equal %w[shop.localhost:1443/prints gallery-shop.localhost:1443/prints], page.css(".demo-address code").map(&:text)
     assert_nil page.at_css("#setup")
     assert_equal %w[worktrees sharing features faq install], page.css(".section-heading").map { it["id"] }
     page.css(".section-heading").each do |heading|
@@ -117,7 +119,7 @@ class SiteTest < ActiveSupport::TestCase
     assert_equal 3, page.css(".share .print-shop").size
     assert_includes page.at_css(".share .local").text, "shop.localhost:1443"
     assert_equal 4, page.css(".bento article").size
-    assert_equal %w[shop.localhost:1443/prints gallery-shop.localhost:1443/prints], page.css(".branch-preview code").map(&:text)
+    assert_equal %w[shop.localhost:1443/prints api-shop.localhost:1443 gallery-shop.localhost:1443/prints api-gallery-shop.localhost:1443], page.css(".branch-preview code").map(&:text)
     assert_equal "parcela create review --up --no-share --ttl 1h", page.at_css("#review-example").text
   end
 
