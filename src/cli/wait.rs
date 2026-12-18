@@ -25,16 +25,11 @@ pub(super) fn run(
     // printing one result, even if its read-only worker is still blocked.
     let (send, receive) = mpsc::sync_channel(0);
     thread::spawn(move || {
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let probe = lifecycle::inventory_status(
-                &registry,
-                &workspace,
-                remaining.min(Duration::from_secs(2)),
-            );
+        while Instant::now() < deadline {
+            // The receiver enforces the overall deadline. Shrinking the final
+            // socket timeout can overwrite a confirmed startup with "unknown"
+            // when the last probe has only a few milliseconds left to run.
+            let probe = lifecycle::inventory_status(&registry, &workspace, Duration::from_secs(2));
             if send.send(probe).is_err() {
                 break;
             }
@@ -47,6 +42,7 @@ pub(super) fn run(
             break 124;
         }
         match receive.recv_timeout(remaining) {
+            Ok(_) if Instant::now() >= deadline => break 124,
             Ok(result) => row = result?,
             Err(RecvTimeoutError::Timeout) => break 124,
             Err(RecvTimeoutError::Disconnected) if Instant::now() >= deadline => break 124,
