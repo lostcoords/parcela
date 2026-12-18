@@ -324,7 +324,7 @@ pub fn proxy_status(value: &Value, style: &Style) -> String {
             ""
         };
         format!(
-            "{} Proxy running{already}: {listening}\n  {:<9}{}\n  {:<9}{} (Caddy {})\n  {:<9}Parcela {}\n",
+            "{} Server running{already}: {listening}\n  {:<9}{}\n  {:<9}{} (Caddy {})\n  {:<9}Parcela {}\n",
             style.ok(),
             "urls",
             style.url(&cell(&value["url"])),
@@ -335,18 +335,37 @@ pub fn proxy_status(value: &Value, style: &Style) -> String {
             cell(&value["version"]),
         )
     } else {
-        let mut text = format!("{} Proxy not running ({listening})\n", style.bad());
+        let mut text = format!("{} Server not running ({listening})\n", style.bad());
         if let Some(error) = value["error"].as_str() {
             text.push_str(&format!("  {:<9}{error}\n", "problem"));
         }
-        text.push_str(&format!("  {:<9}{}\n", "log", cell(&value["log"])));
-        text.push_str(&format!(
-            "  Start it with {}\n",
-            style.bold("parcela proxy start")
-        ));
-        return text;
+        text
     };
-    text.push_str(&format!("  {:<9}{}\n", "log", cell(&value["log"])));
+    text.push_str(&format!(
+        "  {:<9}UID {}\n  {:<9}{}\n  {:<9}{}\n",
+        "account",
+        cell(&value["account"]["uid"]),
+        "state",
+        cell(&value["account"]["state_dir"]),
+        "log",
+        cell(&value["log"])
+    ));
+    if value["running"] != true {
+        if value["error"].is_null() {
+            text.push_str("  Starts automatically with HTTP environments or `parcela ui`.\n");
+            text.push_str(&format!(
+                "  Start now with {}\n",
+                style.bold("parcela server start")
+            ));
+        }
+        return text;
+    }
+    text.push_str(&format!(
+        "  {:<9}{} (sign in with {})\n",
+        "dashboard",
+        style.url(&cell(&value["dashboard_url"])),
+        style.bold("parcela ui")
+    ));
     if let Some(warning) = value["version_warning"].as_str() {
         text.push_str(&format!("  {} {warning}\n", style.bad()));
     }
@@ -361,9 +380,9 @@ pub fn proxy_status(value: &Value, style: &Style) -> String {
 
 pub fn proxy_stopped(value: &Value, style: &Style) -> String {
     if value["stopped"] == true {
-        format!("{} Stopped the proxy\n", style.ok())
+        format!("{} Stopped the server\n", style.ok())
     } else {
-        format!("{} The proxy is not running\n", style.ok())
+        format!("{} The server is not running\n", style.ok())
     }
 }
 

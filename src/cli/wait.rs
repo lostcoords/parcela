@@ -130,7 +130,7 @@ fn explain(row: &Value) -> String {
         return format!("{name} {reason}. Check `{cmd} logs {name}`.");
     }
     if row["state"] == "unhealthy" && live["route_published"] == false {
-        return "The proxy route is unavailable. Check `parcela proxy status`.".into();
+        return "The proxy route is unavailable. Check `parcela server status`.".into();
     }
     format!("Startup is still pending. Inspect `{cmd} logs` for hooks and service checks.")
 }

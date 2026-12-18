@@ -82,7 +82,7 @@ parcela --path "$CHECKOUT" url api
 
 - When another process is starting the checkout, `parcela --json --workspace "$ENVIRONMENT_ID" wait --timeout 30` observes that run. Read `diagnostic` on failure. A deadline expires with code 124. Inspect a replacement run before waiting again.
 - If the environment is already `ready`, reuse it unless the user asks for a restart. `up` on a ready environment prints its URLs and exits 0.
-- For HTTP environments, `up` starts the shared HTTPS proxy when none runs. Watcher-only environments need no proxy or certificate trust. The shared proxy serves HTTP environments for this OS user. do not stop or restart it unless asked. `parcela proxy status` reports it.
+- `parcela ui` and `up` with HTTP services start the account’s server on demand. It runs the dashboard and supervises the shared HTTPS proxy. Watcher-only environments need no proxy or certificate trust. Check status with `parcela server`. Do not stop or restart it unless asked.
 - Use the URLs Parcela returns; they carry the proxy port (`:1443` by default). Use declared service names, never an assumed port.
 - `state: ready` means hooks completed, services started, and explicit readiness checks passed. Watcher-only environments have no URL; use process status and logs to verify them. For HTTP verification, request the application path over the returned HTTPS URL with `curl --cacert "$(parcela trust --print)"`. Never disable TLS verification.
 - `parcela trust` changes system trust; run it only when the user asks. Without a terminal, `up` never trusts anything itself. `parcela relay install` adds a system service and `parcela autostart enable` a login service; same rule.
@@ -138,9 +138,9 @@ parcela --workspace "$ENVIRONMENT_ID" down
 
 ## CLI updates
 
-`parcela upgrade` updates an install.sh installation and refreshes an older running proxy automatically. Homebrew and Cargo installations print their own update command; the next regular CLI invocation refreshes an older proxy after that update. App PIDs, data, hooks, the CA, and the front door stay in the same run. URLs briefly disconnect while routes return. Stopped proxies stay stopped. Do not run an extra proxy restart as an upgrade step.
+`parcela upgrade` updates an install.sh installation and refreshes an older running proxy automatically. Homebrew and Cargo installations print their own update command; `parcela server refresh` or the next `up`, full `restart`, `run` or `ui` refreshes an older proxy after that update. App PIDs, data, hooks, the CA, and the front door stay in the same run. URLs briefly disconnect while routes return. Stopped proxies stay stopped. Do not run an extra proxy restart as an upgrade step.
 
-Mise installations use the version selected by mise and skip release prompts. `parcela doctor` identifies the selected executable and running proxy version. Switching between builds of the same version keeps the proxy until an explicit `parcela proxy refresh`, which ends dashboard sessions.
+Mise installations use the version selected by mise and skip release prompts. `parcela doctor` identifies the selected executable and running proxy version. Switching between builds of the same version keeps the proxy until an explicit `parcela server refresh`, which ends dashboard sessions.
 
 Interactive commands offer stable-release updates at most once a day. Piped commands, `--json`, internal owners, and shutdown commands never check or prompt. `PARCELA_NO_UPDATE=1` disables release checks, while local proxy maintenance still happens. Existing CLIs without this behavior need one explicit upgrade. Do not install or upgrade the CLI unless the user asks.
 

@@ -1,4 +1,4 @@
-//! `parcela proxy run`: the background process that owns Caddy, the dashboard and the badge
+//! `parcela server run`: the background process that owns Caddy, the dashboard and the badge
 //! injector, and renews route leases every second until a signal arrives.
 use super::router::{
     PROTOCOL, RENEW, Router, VERSION, current, initial_configuration, proxy_dir, socket, sync,
@@ -197,7 +197,7 @@ pub fn run(registry: &Registry, binary: &str, front_door: FrontDoor) -> Result<i
     result
 }
 
-/// Who owns the running proxy: the `parcela proxy run` process, its Caddy child and admin socket.
+/// Who owns the running proxy: the `parcela server run` process, its Caddy child and admin socket.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProxyEvidence {

@@ -95,7 +95,17 @@ assert conflict.returncode == 1
 check = next(c for c in json.loads(conflict.stdout)['checks'] if c['name'] == 'proxy')
 assert not check['ok'] and '32443' in check['detail'] and 'proxy.port' in check['detail']
 cli(b, 'config', 'set', 'proxy.port', '32444')
+# A fresh dashboard and the first HTTP project share one server per UID.
+cli(b, 'ui')
+before = cli(b, 'server')
 cli(b, 'up', '--detach', '--primary')
+assert before['pid'] == cli(b, 'server', 'status')['pid']
+assert before['pid'] != cli(a, 'server')['pid']
+for uid, port in [(a, 32443), (b, 32444)]:
+    status = cli(uid, 'server')
+    assert status['account']['uid'] == uid
+    assert status['dashboard_url'] == f'https://parcela-dashboard.localhost:{port}'
+print('PASS  each account reuses its own server and private dashboard')
 
 # Trust this disposable wildcard only for the curl calls above. Caddy never
 # obtains a certificate or changes the machine's trust stores.
@@ -269,7 +279,7 @@ cli(b, 'restart', '--detach', '--domain', 'bob.dev.test')
 assert 'parcela_device' not in gated_get(cookie=cookie)
 print('PASS  paired domains protect app and widget, strip credentials and expire on restart')
 cli(b,'down')
-cli(b,'proxy','stop')
+cli(b,'server','stop')
 assert visit('shop.alice') == f'{a}|200'
 assert visit('shop.bob').endswith('|502')
 assert visit('guest') == 'unknown account|404'

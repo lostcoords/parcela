@@ -1,5 +1,5 @@
 //! The shared proxy, from a command's side: start, stop, refresh and revive the detached
-//! `parcela proxy run` (`daemon`), and install or remove its CA's trust. Liveness is the kernel lock the daemon holds on `owner.lock`; effects go to the recorded birth
+//! `parcela server run` (`daemon`), and install or remove its CA's trust. Liveness is the kernel lock the daemon holds on `owner.lock`; effects go to the recorded birth
 //! identity, never a bare PID.
 pub mod daemon;
 pub mod dashboard;
@@ -111,11 +111,11 @@ pub(crate) fn check_session_compatibility(state: &Path, feature: &str) -> Result
         Status::Stopped => Ok(()),
         Status::Running(router) => {
             ensure!(router.protocol == PROTOCOL,
-                "the running proxy cannot read {feature}; run `parcela proxy restart` with this Parcela first");
+                "the running proxy cannot read {feature}; run `parcela server restart` with this Parcela first");
             Ok(())
         }
         Status::Unhealthy(error) => Err(error.context(
-            "the running proxy cannot be verified; inspect `parcela proxy status` before starting services",
+            "the running proxy cannot be verified; inspect `parcela server status` before starting services",
         )),
     }
 }
@@ -234,7 +234,7 @@ pub fn protocol_warning(router: &Router) -> Option<String> {
     match router.protocol.cmp(&PROTOCOL) {
         Ordering::Equal => None,
         Ordering::Less => Some(format!(
-            "the running proxy is from Parcela {}, older than this {VERSION}; run `parcela proxy restart` to update it",
+            "the running proxy is from Parcela {}, older than this {VERSION}; run `parcela server restart` to update it",
             router.version
         )),
         Ordering::Greater => Some(format!(
@@ -259,7 +259,7 @@ pub fn start(state: &Path, caddy: &str, front_door: FrontDoor, explicit: bool) -
 const STOPPED: &str = "stopped";
 
 /// Restart a proxy that died while environments still use it, for example after Caddy crashed or
-/// the system killed it. Returns false, and starts nothing, after a deliberate `parcela proxy stop`.
+/// the system killed it. Returns false, and starts nothing, after a deliberate `parcela server stop`.
 pub fn revive(state: &Path) -> Result<bool> {
     if router::proxy_dir(state).join(STOPPED).exists()
         || matches!(status(state)?, Status::Running(_))
@@ -306,7 +306,7 @@ fn launch_locked(
     }
     match status(state)? {
         Status::Running(router) if explicit && router.front_door != front_door => bail!(
-            "the proxy is already running with {}; switch with `parcela proxy restart --port {}`",
+            "the proxy is already running with {}; switch with `parcela server restart --port {}`",
             router.front_door.describe(),
             front_door.https
         ),
@@ -336,7 +336,7 @@ fn launch_locked(
     command
         .arg("--state-dir")
         .arg(state.canonicalize()?)
-        .args(["proxy", "run", "--caddy", caddy])
+        .args(["server", "run", "--caddy", caddy])
         .current_dir(&directory)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -460,7 +460,7 @@ pub fn certificate_der(state: &Path) -> Result<Vec<u8>> {
     let path = certificate(state);
     let pem = std::fs::read_to_string(&path).with_context(|| {
         format!(
-            "no certificate authority yet at {}; start the proxy with `parcela proxy start`",
+            "no certificate authority yet at {}; start the proxy with `parcela server start`",
             path.display()
         )
     })?;

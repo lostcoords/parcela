@@ -171,12 +171,14 @@ pub(super) fn open(
     Ok(0)
 }
 
-/// The dashboard's URL, from the running proxy.
+/// Start only this account's server on first use and issue a fresh dashboard ticket.
 pub(super) fn ui(state: &Path, out: Output) -> Result<i32> {
-    let router = parcela::proxy::router::current(state)?;
+    let registry = writable(state)?;
+    let router =
+        parcela::proxy::ensure_running(registry.state_path(), parcela::proxy::dashboard::HOST)?;
     ensure!(
         router.protocol == parcela::proxy::router::PROTOCOL,
-        "the running proxy does not provide this dashboard; run `parcela proxy restart` to upgrade it"
+        "the running proxy does not provide this dashboard; run `parcela server restart` to upgrade it"
     );
     let url = parcela::proxy::dashboard::login_url(state, &router)?;
     out.emit(&serde_json::json!({"url": url}), |_| format!("{url}\n"))?;

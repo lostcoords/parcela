@@ -1,6 +1,6 @@
-//! `parcela proxy ...`: the background HTTPS proxy shared by every environment.
+//! `parcela server ...`: the background HTTPS proxy shared by every environment.
 use super::{
-    args::{ProxyCommand, RelayCommand},
+    args::{RelayCommand, ServerCommand},
     output::Output,
     render,
 };
@@ -74,10 +74,18 @@ fn switch(state: &Path, front_door: FrontDoor, out: Output) -> Result<i32> {
     Ok(0)
 }
 
+fn account(state: &Path) -> Value {
+    // SAFETY: getuid takes no arguments and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    json!({"uid": uid, "state_dir": state})
+}
+
 fn running(state: &Path, router: &Router) -> Value {
     let owner = proxy::owner(state);
     json!({
         "running": true,
+        "account": account(state),
+        "dashboard_url": router.url(proxy::dashboard::HOST),
         "front_door": router.front_door,
         "listening": router.front_door.describe(),
         "url": router.url("<name>.localhost"),
@@ -96,6 +104,7 @@ fn stopped(state: &Path) -> Result<Value> {
     let front_door = FrontDoor::load(state)?;
     Ok(json!({
         "running": false,
+        "account": account(state),
         "front_door": front_door,
         "listening": front_door.describe(),
         "url": front_door.url("<name>.localhost"),
@@ -104,27 +113,27 @@ fn stopped(state: &Path) -> Result<Value> {
     }))
 }
 
-pub fn run(state: &Path, command: ProxyCommand, out: Output) -> Result<i32> {
+pub fn run(state: &Path, command: ServerCommand, out: Output) -> Result<i32> {
     match command {
-        ProxyCommand::Run { listen } => {
+        ServerCommand::Run { listen } => {
             let registry = Registry::open(state, true)?.context("cannot create the registry")?;
             let front_door = requested(registry.state_path(), listen.port)?;
             parcela::proxy::daemon::run(&registry, &listen.caddy(), front_door)
         }
-        ProxyCommand::Refresh => {
+        ServerCommand::Refresh => {
             let refreshed = proxy::refresh(state)?;
             out.emit(
                 &json!({"refreshed": refreshed.is_some()}),
                 |_| match refreshed {
                     Some(_) => {
-                        "Updated the running proxy. Application processes keep running.\n".into()
+                        "Updated the running server. Application processes keep running.\n".into()
                     }
-                    None => "No proxy refresh needed.\n".into(),
+                    None => "No server refresh needed.\n".into(),
                 },
             )?;
             Ok(0)
         }
-        ProxyCommand::Status => {
+        ServerCommand::Status => {
             let (report, code) = match proxy::status(state)? {
                 Status::Running(router) => (running(state, &router), 0),
                 Status::Stopped => (stopped(state)?, 1),
@@ -140,7 +149,7 @@ pub fn run(state: &Path, command: ProxyCommand, out: Output) -> Result<i32> {
             out.emit(&report, |style| render::proxy_status(&report, style))?;
             Ok(code)
         }
-        ProxyCommand::Start { listen } => {
+        ServerCommand::Start { listen } => {
             Registry::open(state, true)?.context("cannot create the registry")?;
             let started = proxy::start(
                 state,
@@ -150,7 +159,7 @@ pub fn run(state: &Path, command: ProxyCommand, out: Output) -> Result<i32> {
             )?;
             report_started(state, &started, out)
         }
-        ProxyCommand::Restart { listen } => {
+        ServerCommand::Restart { listen } => {
             Registry::open(state, true)?.context("cannot create the registry")?;
             // A proxy this Parcela cannot read still holds the saved port until it stops.
             let running = match proxy::status(state)? {
@@ -171,7 +180,7 @@ pub fn run(state: &Path, command: ProxyCommand, out: Output) -> Result<i32> {
             let started = proxy::start(state, &listen.caddy(), front_door, true)?;
             report_started(state, &started, out)
         }
-        ProxyCommand::Stop => {
+        ServerCommand::Stop => {
             let stopped = proxy::stop(state)?;
             let running = match Registry::open(state, false)? {
                 Some(registry) => registry
@@ -185,7 +194,7 @@ pub fn run(state: &Path, command: ProxyCommand, out: Output) -> Result<i32> {
             };
             if stopped && running > 0 {
                 parcela::paint::Paint::note(&format!(
-                    "{running} running environment(s) lose their URLs until `parcela proxy start` or the next `parcela up`"
+                    "{running} running environment(s) lose their URLs until `parcela server start` or the next `parcela up`"
                 ));
             }
             let report = json!({"stopped": stopped, "running": false});
@@ -326,7 +335,7 @@ pub fn trust(state: &Path, action: TrustAction, caddy: &str) -> Result<i32> {
     let certificate = proxy::certificate(state);
     let missing = || {
         format!(
-            "no certificate authority yet at {}; start the proxy with `parcela proxy start`",
+            "no certificate authority yet at {}; start the proxy with `parcela server start`",
             certificate.display()
         )
     };

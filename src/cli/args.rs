@@ -24,7 +24,7 @@ Commands:
   Inspect       context  status  wait  logs  url  open  ui  doctor
   Worktrees     create  register  rm  snapshot  restore
   Share         sharing  devices  browse  bookmark
-  Local setup   config  proxy  trust  relay  autostart
+  Local setup   config  server  trust  relay  autostart
   Tools         upgrade  telemetry  completion  skill
 
 Options:
@@ -266,7 +266,7 @@ pub enum Command {
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=86400))]
         timeout: u64,
     },
-    /// Print a private link to the local dashboard (one use, valid for 5 minutes)
+    /// Start the local server if needed and print a one-use dashboard link (5 minutes)
     Ui,
     /// Offer URLs or files to the environment's browsers ($BROWSER)
     Browse {
@@ -329,10 +329,14 @@ pub enum Command {
         #[arg(long, hide = true)]
         caddy: Option<String>,
     },
-    /// Manage the HTTPS proxy
-    Proxy {
+    /// Manage this account's local HTTPS server and dashboard
+    #[command(
+        alias = "proxy",
+        long_about = "Show this account's local server status. HTTP environments and `parcela ui` start the server automatically. Each OS account has its own server and needs a different HTTPS port."
+    )]
+    Server {
         #[command(subcommand)]
-        command: ProxyCommand,
+        command: Option<ServerCommand>,
     },
     /// Start environments left running again at login
     Autostart {
@@ -478,26 +482,24 @@ pub enum TelemetryCommand {
 }
 
 #[derive(Subcommand)]
-pub enum ProxyCommand {
-    /// Start the proxy
+pub enum ServerCommand {
+    /// Start the server in the background
     Start {
         #[command(flatten)]
         listen: Listen,
     },
-    /// Stop the proxy
+    /// Stop routing without stopping applications
     Stop,
-    /// Restart the proxy
+    /// Restart the server and end dashboard sessions
     Restart {
         #[command(flatten)]
         listen: Listen,
     },
-    /// Refresh a running proxy after an update
-    #[command(hide = true)]
+    /// Refresh a running server after an update
     Refresh,
-    /// Show the proxy's status
+    /// Show the server's status (default)
     Status,
-    /// Run the proxy in the foreground
-    #[command(hide = true)]
+    /// Run in the foreground for diagnostics
     Run {
         #[command(flatten)]
         listen: Listen,

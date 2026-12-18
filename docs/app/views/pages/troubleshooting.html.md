@@ -57,7 +57,7 @@ parcela: hooks.setup failed with exit code 1; its output is above
 
 The setup or prestart command exited nonzero, so no other service started and the environment stopped. Its output is printed above the error, prefixed with `setup |`, and `parcela logs setup` shows it again. Fix the cause and run `parcela up` again. A setup that failed runs again on the next `up`. `parcela up --setup` reruns one that already succeeded.
 
-If the hook works from your shell but fails from the dashboard, for example with a gem or package missing for an older Ruby or Node, its processes got the tool versions of the shell that started the proxy. Set [`env.command`](/docs/cli#tool-versions), or run `parcela proxy restart` from a shell in the checkout.
+If the hook works from your shell but fails from the dashboard, for example with a gem or package missing for an older Ruby or Node, its processes got the tool versions of the shell that started the proxy. Set [`env.command`](/docs/cli#tool-versions), or run `parcela server restart` from a shell in the checkout.
 
 ## The URL answers 503
 
@@ -69,7 +69,7 @@ Run `parcela status --current` and look at the `parcela-lan-*` and `parcela-tail
 
 - **A `.local` name does not resolve.** The device must be on the same network, and some guest or office Wi-Fi blocks mDNS. After the laptop changes networks, run `parcela restart --detach --lan`.
 - **The page says the host is not allowed.** The dev server refuses the shared name. Add `PARCELA_SHARE_HOSTS` to its allowed hosts, as shown in [the sharing guide](/docs/worktrees#let-the-dev-server-accept-the-names).
-- **`--tailscale` refuses to start.** Check the CLI, the connection to the chosen daemon, MagicDNS and HTTPS certificates. The client must support `unix:` targets. After changing nodes, verify the new audience before restarting with explicit flags. If the proxy protocol is out of date, stop old Serve runs and use `parcela proxy refresh`.
+- **`--tailscale` refuses to start.** Check the CLI, the connection to the chosen daemon, MagicDNS and HTTPS certificates. The client must support `unix:` targets. After changing nodes, verify the new audience before restarting with explicit flags. If the proxy protocol is out of date, stop old Serve runs and use `parcela server refresh`.
 
 ## The dev server rejects the host
 
@@ -108,12 +108,12 @@ parcela: no logs yet; run parcela up first
 ## The proxy is from another Parcela version
 
 ```text
-parcela: the running proxy is from Parcela <old>, older than this <new>; run `parcela proxy restart` to update it
+parcela: the running proxy is from Parcela <old>, older than this <new>; run `parcela server restart` to update it
 ```
 
-After replacing the CLI, run `parcela status` to refresh a previous proxy. Use `parcela proxy status` to inspect it without refreshing. Check `parcela status --current` in each checkout, then run `parcela ui` for a fresh private sign-in link. Existing apps keep their previous owner until restarted. Use `parcela restart --detach` to move an app to the new owner when ready, repeating any sharing flags you still need. Keep the account’s state directory and CA in place.
+After replacing the CLI, inspect the running version with `parcela server`. Run `parcela server refresh` to update an older proxy. Check `parcela status --current` in each checkout, then run `parcela ui` for a fresh private sign-in link. Existing apps keep their previous owner until restarted. Use `parcela restart --detach` to move an app to the new owner when ready, repeating any sharing flags you still need. Keep the account’s state directory and CA in place.
 
-If automatic refresh fails, Parcela prints the reason. Check that Caddy 2 is available on PATH. Missing prerequisites leave the working proxy alone; unknown or unverifiable ownership is never taken over. `parcela proxy restart` remains available for an explicit restart.
+If automatic refresh fails, Parcela prints the reason. Check that Caddy 2 is available on PATH. Missing prerequisites leave the working proxy alone; unknown or unverifiable ownership is never taken over. `parcela server restart` remains available for an explicit restart.
 
 If the message says the proxy is newer, another Parcela on this machine is newer than the one you ran. Run `parcela upgrade`.
 

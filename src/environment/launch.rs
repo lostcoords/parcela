@@ -70,7 +70,7 @@ pub fn run(
         let router = crate::proxy::ensure_running(registry.state_path(), &workspace.hostname)?;
         ensure!(
             !request.tailscale || router.protocol == router::PROTOCOL,
-            "Tailscale sharing requires the current proxy. Run `parcela proxy restart`"
+            "Tailscale sharing requires the current proxy. Run `parcela server restart`"
         );
         crate::proxy::offer_trust(registry.state_path());
         Some(router)

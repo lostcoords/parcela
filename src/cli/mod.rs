@@ -34,11 +34,15 @@ pub fn main() {
         );
         std::process::exit(1);
     }
-    // Previews must not create even a first-run telemetry record.
+    // Read-only previews and the server process must not create first-run telemetry records.
     let session = (!matches!(
         args.command,
         Some(
             args::Command::Status { idle: Some(_), .. }
+                | args::Command::Server {
+                    command: None
+                        | Some(args::ServerCommand::Status | args::ServerCommand::Run { .. })
+                }
                 | args::Command::Context(_)
                 | args::Command::Wait { .. }
                 | args::Command::Bookmark { .. }

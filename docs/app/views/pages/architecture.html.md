@@ -4,7 +4,7 @@ Parcela turns one checkout's configuration into a supervised environment. It own
 
 ## Ownership
 
-Each running environment has its own owner. HTTP environments using the same state directory share a proxy and a Caddy process. Here is a detached run with one HTTP service.
+Each running environment has its own owner. HTTP environments using the same state directory share one [Parcela server](/docs/cli#server) and its Caddy process. Here is a detached run with one HTTP service.
 
 ![The environment owner runs the services and updates routes. The shared proxy supervises Caddy.](../diagrams/ownership.mmd)
 
@@ -15,7 +15,7 @@ The owner sends route updates over HTTP on Caddy's private Unix socket. Stopping
 | CLI | Finds configuration, selects an environment, and renders text or JSON. |
 | Registry | Stores projects, environments, sessions, names, and port leases in SQLite. |
 | Environment owner | Holds the ownership lock, runs the process graph, records state, and handles lifecycle requests. |
-| Shared proxy process | Supervises Caddy and refreshes routes for running environments. |
+| Parcela server (shared proxy) | Runs the dashboard, supervises Caddy and refreshes routes for running environments. |
 | Caddy | Terminates TLS and routes requests using private configuration, storage, and an admin socket. |
 | Project | Defines commands, dependencies, hooks, and external effects in `parcela.yaml`. |
 
@@ -77,7 +77,7 @@ On the development machine, a browser opens a name such as `https://shop.localho
 
 The dashboard and injector run inside the proxy process and use private Unix sockets. Ordinary app requests go over HTTP to the service's leased port. The HTTPS listener is reachable by other accounts on the same machine. Separate state directories and ports avoid collisions but do not restrict who can connect.
 
-The background `parcela proxy run` process supervises one Caddy instance. Every second it renews a lease file per active route; Caddy matches a route only while the file for the current second exists, so routes expire five seconds after the last renewal even if the proxy process dies. Owners publish and withdraw their routes at once; renewal only keeps them alive.
+The background `parcela server run` process supervises one Caddy instance. Every second it renews a lease file per active route; Caddy matches a route only while the file for the current second exists, so routes expire five seconds after the last renewal even if the proxy process dies. Owners publish and withdraw their routes at once; renewal only keeps them alive.
 
 Listener ownership is checked with `ps` and `lsof`. An owner checks its own process tree and listeners every 200 ms while starting and every 2 seconds once ready, re-entering the starting phase (and withdrawing its routes) when a listener changes. On each route renewal the proxy checks all leased backend ports in one `lsof` call. This catches a replacement process on the same port.
 
@@ -85,7 +85,7 @@ Listener ownership is checked with `ps` and `lsof`. An owner checks its own proc
 
 Status requests do not probe a slow app inline. While someone keeps asking, such as the dashboard every 2 seconds, the owner checks each service's health URL every 2 seconds on its own thread, and a reply reuses a healthy answer up to 3 seconds old. The checks stop 10 seconds after the last request, so an idle app's log stays quiet.
 
-If the proxy dies, environment owners attempt to restart it within about two seconds and republish routes. An explicit `proxy stop` leaves a stopped marker that prevents this recovery. App services keep running while the proxy is stopped.
+If the proxy dies, environment owners attempt to restart it within about two seconds and republish routes. An explicit `server stop` leaves a stopped marker that prevents this recovery. App services keep running while the proxy is stopped.
 
 The proxy does not start at login or reboot. The next `up` starts it. By default it listens only on `127.0.0.1:1443`. A busy listener produces an error naming its owner.
 
@@ -95,7 +95,7 @@ Foreground `up`, full `restart`, `run` and `ui` reconcile an older running proxy
 
 Refresh holds the existing start lock across stop and launch. Concurrent foreground commands converge on one replacement; an explicit stop that wins the lock stays stopped. Refresh verifies Caddy before withdrawing routes and preserves the running front door, state, and private CA. Existing environment owners rebind to the new router token and republish routes. An owner still running an older release renders routes with its own code whenever it publishes: when it rebinds, and when its readiness or listeners change. The proxy notices each such load and replaces it with its own rendering within one sync, so until those owners restart, each of their publishes is briefly served as they rendered it. Restart environments after upgrading. App processes and hooks are not restarted. A proxy with a newer protocol or release version is preserved.
 
-Interactive installed CLIs check GitHub's latest stable release at most once a day. Check results and prompt time live in private `update-check.json`, with a lock preventing concurrent prompts. Accepting a shell-installer update runs the installer and then executes the original arguments with the new binary. The installer invokes a maintenance-only `proxy refresh` command and respects the selected state directory. JSON, pipes, and internal commands never perform a network update check. Release checks can be disabled independently of local proxy maintenance with `PARCELA_NO_UPDATE=1`.
+Interactive installed CLIs check GitHub's latest stable release at most once a day. Check results and prompt time live in private `update-check.json`, with a lock preventing concurrent prompts. Accepting a shell-installer update runs the installer and then executes the original arguments with the new binary. The installer invokes a maintenance-only `server refresh` command and respects the selected state directory. JSON, pipes, and internal commands never perform a network update check. Release checks can be disabled independently of local proxy maintenance with `PARCELA_NO_UPDATE=1`.
 
 ## Browser inventory
 
@@ -229,7 +229,7 @@ The crate is grouped by subsystem. The groups organize the code; they are not st
 | | `inventory` | Collects read-only status of every environment for the CLI overview and the dashboard. |
 | | `autostart` | Installs the per-user login service and finds environments a reboot interrupted. |
 | `proxy` | `mod` | Starts, stops, refreshes and revives the proxy, and installs or removes CA trust. |
-| | `daemon` | `parcela proxy run`: owns Caddy, the dashboard and the injector, and renews route leases. |
+| | `daemon` | `parcela server run`: owns Caddy, the dashboard and the injector, and renews route leases. |
 | | `router` | Builds Caddy configuration and route leases, and loads them over the admin socket. |
 | | `frontdoor`, `relay` | The proxy's HTTPS port, the optional 443/80 relay, and the LAN redirect. |
 | | `devices` | Checks browser approvals for LAN and paired domain routes. |

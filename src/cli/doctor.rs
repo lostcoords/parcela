@@ -230,9 +230,9 @@ fn proxy(state: &Path) -> Check {
         Ok(Status::Unhealthy(error)) => Check::fail(
             "proxy",
             format!("running but not answering: {error:#}"),
-            "parcela proxy restart",
+            "parcela server restart",
         ),
-        Err(error) => Check::fail("proxy", format!("{error:#}"), "parcela proxy start"),
+        Err(error) => Check::fail("proxy", format!("{error:#}"), "parcela server start"),
     }
 }
 
@@ -374,7 +374,7 @@ pub fn run(probes: Probes<'_>, out: Output) -> Result<bool> {
                 "proxy",
                 "no HTTP proxy needed; shared registry is compatible",
             ),
-            Err(error) => Check::fail("proxy", format!("{error:#}"), "parcela proxy status"),
+            Err(error) => Check::fail("proxy", format!("{error:#}"), "parcela server status"),
         }
     } else {
         proxy(probes.state)

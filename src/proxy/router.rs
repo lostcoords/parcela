@@ -68,10 +68,10 @@ pub fn recorded_token(state: &Path) -> Option<String> {
 pub fn current(state: &Path) -> Result<Router> {
     let file = proxy_dir(state).join("router.json");
     let record: Value = private::read_json(&file)
-        .context("the Parcela proxy is not running; start it with `parcela proxy start`")?;
+        .context("the Parcela proxy is not running; start it with `parcela server start`")?;
     let router: Router = serde_json::from_value(record.clone()).map_err(|_| {
         anyhow::anyhow!(
-            "the proxy record {} is from Parcela {}; run `parcela proxy restart`",
+            "the proxy record {} is from Parcela {}; run `parcela server restart`",
             file.display(),
             record["version"]
         )

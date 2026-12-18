@@ -9,8 +9,9 @@ use std::{
 };
 
 pub fn admin(socket: &Path, method: &str, path: &str, body: &[u8]) -> Result<(u16, Vec<u8>)> {
-    let mut stream = UnixStream::connect(socket)
-        .context("connect to Parcela's private Caddy admin socket; start proxy run first")?;
+    let mut stream = UnixStream::connect(socket).context(
+        "connect to Parcela's private Caddy admin socket; start it with `parcela server start`",
+    )?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     exchange(&mut stream, method, path, "localhost", body)

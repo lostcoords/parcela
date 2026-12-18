@@ -45,7 +45,7 @@ If you already use `git worktree add` or `jj workspace add`, keep that workflow.
 
 ### Start a worktree from a bookmark
 
-You can stop a local worktree overnight and open the same page tomorrow. `parcela down` stops its processes and keeps its registered name. Leave the account proxy running. If you stopped the proxy too, run `parcela proxy start` first.
+You can stop a local worktree overnight and open the same page tomorrow. `parcela down` stops its processes and keeps its registered name. Leave the account proxy running. If you stopped the proxy too, run `parcela server start` first.
 
 1. Open the saved local URL, such as `https://signup-shop.localhost:1443/orders/42`. The proxy shows a waiting page. Visiting the link runs no project commands.
 2. Choose **Open in dashboard**. If you need to sign in, run `parcela ui` and open its private link in the same browser profile. Return to the waiting page and open the dashboard again.

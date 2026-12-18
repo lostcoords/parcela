@@ -24,7 +24,7 @@ For example, `parcela status --current --json | jq -r .state` reads the environm
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Success. |
-| `1` | Command failure, failed doctor check, no proxy for `proxy status`, an unset key for `config get`, or an environment that `down --all` or `--all-projects` could not stop. |
+| `1` | Command failure, failed doctor check, stopped or unhealthy server for `server status`, an unset key for `config get`, or an environment that `down --all` or `--all-projects` could not stop. |
 | `2` | Invalid arguments. |
 | `124` | A task exceeded `timeout_seconds` or `wait` reached its deadline. |
 | Other | Exit code from the command executed by `task` or `run`. |
@@ -306,7 +306,7 @@ After selection, JSON reports `ready`, `timed_out`, `state`, `workspace`, `url`,
 parcela ui
 ```
 
-Prints a private, one-use sign-in link for the running proxy. Open it in your browser within five minutes. JSON output is `{url}`. Each call replaces the previous unused link. The command opens no browser. Keep the link private, including the fragment after `#`. The default dashboard address after signing in is `https://parcela-dashboard.localhost:1443`.
+Starts the [server](#server) if needed and prints a private, one-use dashboard sign-in link. Open it in your browser within five minutes. JSON output is `{url}`. Each call replaces the previous unused link. The command opens no browser. Keep the link private, including the fragment after `#`. The default dashboard address after signing in is `https://parcela-dashboard.localhost:1443`.
 
 A session lasts up to 12 hours and ends when the proxy restarts. Local apps need separate approval. Choose **Allow access** in the app, then confirm its hostname on the dashboard. This lets scripts on that origin use its project controls. See [Shared machines](/docs/shared-machines#decide-who-can-use-the-dashboard).
 
@@ -456,25 +456,31 @@ Arguments execute without a shell. Shell expansion requires an explicit shell, f
 parcela run -- sh -c 'exec python3 -m http.server "$PORT" --bind 127.0.0.1'
 ```
 
-## proxy
+## server
 
 ```text
-parcela proxy start [--port N]
-parcela proxy stop
-parcela proxy restart [--port N]
-parcela proxy status
+parcela server [status]
+parcela server start [--port N]
+parcela server stop
+parcela server restart [--port N]
+parcela server run [--port N]
+parcela server refresh
 ```
 
-One background Caddy serves all environments. Owners recover an unexpected proxy exit. An explicit `proxy stop` keeps it stopped until `proxy start` or the next `up`.
+One server runs the dashboard and supervises Caddy for all environments in your OS account. `parcela ui` and `parcela up` with HTTP services start it on demand. Watcher-only environments need no server.
+
+`parcela server` alone reads status without starting or refreshing anything. Status shows the account UID, state directory and, when running, the dashboard address. Only `parcela ui` issues a sign-in link. Older scripts can still use `parcela proxy` as an alias.
 
 | Subcommand | Effect |
 | --- | --- |
 | `start` | Starts the proxy. `--port` chooses and saves its port. An occupied port causes an error naming its owner. A `--port` other than the host's `proxy.port`, or any move while the relay is installed, is refused. |
-| `stop` | Stops routing for every environment. App processes keep running. |
+| `stop` | Stops routing for this account and prevents automatic recovery. App processes keep running. |
 | `restart` | Replaces the proxy, including after an upgrade. Briefly interrupts URLs. Takes `--port` like `start`. |
-| `status` | Shows the port, PIDs, version, and log path. Exits 1 if stopped. |
+| `run` | Runs in the foreground for diagnostics. Use the normal background server for ongoing work. A CLI restart or upgrade can replace the foreground process. |
+| `refresh` | Updates a running server to the current build if needed. Leaves a stopped server alone. |
+| `status` | Shows the port, PIDs, version and log path. Exits 1 if stopped or unhealthy. |
 
-The port is the host's [`proxy.port`](#config), else the port saved by `proxy start --port`, else `PARCELA_HTTPS_PORT`, else 1443. Port 443 omits the port from URLs and requires permission to bind it; [`relay`](#relay) is the usual way to get URLs without a port. The proxy redirects plain HTTP on its listener to HTTPS.
+The port is the host's [`proxy.port`](#config), else the port saved by `server start --port`, else `PARCELA_HTTPS_PORT`, else 1443. Port 443 omits the port from URLs and requires permission to bind it; [`relay`](#relay) is the usual way to get URLs without a port. The proxy redirects plain HTTP on its listener to HTTPS.
 
 ### Which port wins?
 
@@ -483,8 +489,8 @@ Use `parcela doctor` to see the source behind the HTTPS port. The following exam
 | Setup | What to check |
 | --- | --- |
 | Account setting | If `parcela config get proxy.port` prints 2443, that setting takes priority over saved state and the environment. |
-| Saved state | With the account setting unset, a port saved by `parcela proxy start --port 3443` wins. Even `PARCELA_HTTPS_PORT=4443 parcela proxy status` reports 3443. The saved port belongs to that state directory. |
-| Fresh state | Without either setting, `PARCELA_HTTPS_PORT=4443 parcela proxy status` reports 4443. Without the variable it reports 1443. A stopped proxy reports its planned port and exits 1. |
+| Saved state | With the account setting unset, a port saved by `parcela server start --port 3443` wins. Even `PARCELA_HTTPS_PORT=4443 parcela server status` reports 3443. The saved port belongs to that state directory. |
+| Fresh state | Without either setting, `PARCELA_HTTPS_PORT=4443 parcela server status` reports 4443. Without the variable it reports 1443. A stopped proxy reports its planned port and exits 1. |
 | Relay | Run `parcela relay status`. If installed, the relay can forward 443 to the proxy on 2443. The browser URL omits the port. Compare the relay's `target` with this account's `proxy_port` before moving the proxy. |
 | Domain sharing | Run `parcela sharing --domain dev.example.com --domain-port 1481`. A separate front proxy would forward requests to plain HTTP on `127.0.0.1:1481`. The local HTTPS port stays the same. |
 
@@ -582,9 +588,9 @@ Bare `parcela`, `up`, `restart`, `run`, `status`, `ls`, `logs`, `url`, `open` an
 
 Other commands, piped commands, `--json` and background owners never check for updates or prompt. Foreground `up`, full `restart`, `run` and `ui` refresh an older running proxy, including with `--json`. Reading status, URLs and logs preserves dashboard sessions. `PARCELA_NO_UPDATE=1` or `parcela config set updates false` disables automatic release checks. It does not disable local proxy maintenance after an update.
 
-For Homebrew or Cargo installations, Parcela shows an update notice, and `upgrade` exits 1 with the matching package-manager command without replacing the installation. After that update, the next of the commands above refreshes an older running proxy. [Shared mise installations](/docs/shared-machines#share-one-cli) and builds outside known installation paths skip automatic release checks.
+For Homebrew or Cargo installations, Parcela shows an update notice, and `upgrade` exits 1 with the matching package-manager command without replacing the installation. After that update, run `parcela server refresh` or let the next `up`, full `restart`, `run` or `ui` refresh an older running proxy. [Shared mise installations](/docs/shared-machines#share-one-cli) and builds outside known installation paths skip automatic release checks.
 
-Two builds of the same version can have different revision suffixes. Switching between them keeps the running proxy. To use another build explicitly, run `parcela proxy refresh` with that binary. Refreshing the proxy ends dashboard sessions.
+Two builds of the same version can have different revision suffixes. Switching between them keeps the running proxy. To use another build explicitly, run `parcela server refresh` with that binary. Refreshing the proxy ends dashboard sessions.
 
 ## config
 

@@ -139,7 +139,7 @@ Save any data you need before removing state. A configured `hooks.teardown` can 
 5. Stop the proxy.
 
    ```sh
-   parcela proxy stop
+   parcela server stop
    ```
 
 6. Remove the binary with `brew uninstall parcela`, `cargo uninstall parcela`, or `rm ~/.local/bin/parcela`, matching your installation.

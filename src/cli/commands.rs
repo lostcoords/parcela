@@ -198,6 +198,8 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             Command::Init { .. }
                 | Command::Telemetry { .. }
                 | Command::Config { .. }
+                | Command::Server { .. }
+                | Command::Ui
                 | Command::Relay { .. }
                 | Command::Devices { .. }
                 | Command::Autostart { .. }
@@ -332,7 +334,11 @@ pub fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<i32> {
             )?;
             Ok(if ready { 0 } else { 1 })
         }
-        Command::Proxy { command } => super::proxy::run(&state, command, out),
+        Command::Server { command } => super::proxy::run(
+            &state,
+            command.unwrap_or(super::args::ServerCommand::Status),
+            out,
+        ),
         Command::Telemetry { command } => super::telemetry::run(
             &state,
             command.unwrap_or(super::args::TelemetryCommand::Status),

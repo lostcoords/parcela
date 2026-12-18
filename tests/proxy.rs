@@ -90,6 +90,11 @@ impl Drop for Proxy {
 fn the_saved_profile_beats_the_default_and_parcela_https_port_only_replaces_the_default() {
     let t = TempDir::new().unwrap();
     let state = t.path().join("state");
+    let status = cli(&state, &["--json", "server"]);
+    assert_eq!(status.status.code(), Some(1));
+    assert_eq!(json_of(&status)["account"]["state_dir"], json!(state));
+    assert!(json_of(&status).get("dashboard_url").is_none());
+    assert!(!state.exists());
     let status = cli(&state, &["--json", "proxy", "status"]);
     assert_eq!(status.status.code(), Some(1));
     assert_eq!(json_of(&status)["front_door"], json!({"https": 1443}));
@@ -104,7 +109,7 @@ fn the_saved_profile_beats_the_default_and_parcela_https_port_only_replaces_the_
     assert!(!state.exists(), "status creates no state");
     let print = cli(&state, &["trust", "--print"]);
     assert_eq!(print.status.code(), Some(1));
-    assert!(stderr(&print).ends_with("start the proxy with `parcela proxy start`\n"));
+    assert!(stderr(&print).ends_with("start the proxy with `parcela server start`\n"));
     assert!(!state.exists(), "trust --print creates no state");
 
     parcela::proxy::frontdoor::FrontDoor::on(2000)
@@ -141,6 +146,48 @@ fn nonterminal_trust_refuses_before_creating_state_or_starting_a_backend() {
 }
 
 #[test]
+fn ui_starts_a_personal_server_without_a_project_and_status_does_not_issue_a_ticket() {
+    if caddy().is_none() {
+        eprintln!("skipped: caddy is not on PATH");
+        return;
+    }
+    let proxy = Proxy::new();
+    let port = free_port();
+    let ui = || {
+        Command::new(env!("CARGO_BIN_EXE_parcela"))
+            .current_dir(proxy.state.parent().unwrap())
+            .arg("--state-dir")
+            .arg(&proxy.state)
+            .env("PARCELA_HTTPS_PORT", port.to_string())
+            .args(["--json", "ui"])
+            .output()
+            .unwrap()
+    };
+    let first = ui();
+    assert!(first.status.success(), "{}", stderr(&first));
+    let url = format!("https://parcela-dashboard.localhost:{port}");
+    assert!(
+        json_of(&first)["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{url}/_parcela/login#"))
+    );
+    let status = || json_of(&cli(&proxy.state, &["--json", "server"]));
+    let ticket = proxy.state.join("proxy/dashboard-login.json");
+    let original = fs::read(&ticket).unwrap();
+    let report = status();
+    assert_eq!(fs::read(ticket).unwrap(), original);
+    assert_eq!(report["dashboard_url"], url);
+    assert!(!report.to_string().contains("login#"));
+    let second = ui();
+    assert!(second.status.success(), "{}", stderr(&second));
+    assert_ne!(json_of(&first)["url"], json_of(&second)["url"]);
+    assert_eq!(status()["pid"], report["pid"]);
+    assert!(cli(&proxy.state, &["server", "stop"]).status.success());
+    assert_eq!(status()["running"], false);
+}
+
+#[test]
 fn proxy_start_runs_in_the_background_until_proxy_stop() {
     let Some(caddy) = caddy() else {
         eprintln!("skipped: caddy is not on PATH");
@@ -153,7 +200,7 @@ fn proxy_start_runs_in_the_background_until_proxy_stop() {
         &proxy.state,
         &[
             "--json",
-            "proxy",
+            "server",
             "start",
             "--port",
             &port.to_string(),
@@ -182,6 +229,15 @@ fn proxy_start_runs_in_the_background_until_proxy_stop() {
         "Caddy listens on the chosen port"
     );
 
+    let server = cli(&proxy.state, &["--json", "server"]);
+    assert!(server.status.success());
+    let report = json_of(&server);
+    assert_eq!(report["pid"], pid);
+    assert_eq!(
+        report["dashboard_url"],
+        format!("https://parcela-dashboard.localhost:{port}")
+    );
+    assert!(report["account"]["uid"].is_number());
     let status = cli(&proxy.state, &["--json", "proxy", "status"]);
     assert!(status.status.success());
     assert_eq!(json_of(&status)["pid"], pid);
@@ -218,7 +274,7 @@ fn proxy_start_runs_in_the_background_until_proxy_stop() {
     assert_eq!(
         stderr(&conflict),
         format!(
-            "parcela: the proxy is already running with HTTPS on :{port}; switch with `parcela proxy restart --port {other}`\n"
+            "parcela: the proxy is already running with HTTPS on :{port}; switch with `parcela server restart --port {other}`\n"
         )
     );
 
@@ -318,7 +374,7 @@ fn only_a_proxy_on_another_protocol_warns() {
 
     rewrite("0.0.1", Some(parcela::proxy::router::PROTOCOL - 1));
     let warning = format!(
-        "the running proxy is from Parcela 0.0.1, older than this {}; run `parcela proxy restart` to update it",
+        "the running proxy is from Parcela 0.0.1, older than this {}; run `parcela server restart` to update it",
         env!("PARCELA_VERSION")
     );
     let before = status();
@@ -333,7 +389,7 @@ fn only_a_proxy_on_another_protocol_warns() {
         status()["error"]
             .as_str()
             .unwrap()
-            .ends_with("is from Parcela \"0.0.0\"; run `parcela proxy restart`")
+            .ends_with("is from Parcela \"0.0.0\"; run `parcela server restart`")
     );
 
     let restarted = cli(
@@ -449,7 +505,7 @@ fn parallel_ups_in_two_checkouts_start_one_proxy_and_both_urls_answer() {
         .args([
             "-f",
             &format!(
-                "{} proxy run",
+                "{} server run",
                 proxy.state.canonicalize().unwrap().display()
             ),
         ])

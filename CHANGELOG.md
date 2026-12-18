@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Use `parcela server` to check this account’s local HTTPS server, state directory and dashboard. It starts automatically for HTTP environments and `parcela ui`. Existing `parcela proxy` commands still work.
+
 ## 0.12.0 - 2026-12-18
 
 Manage worktrees, routes and service health from the local dashboard. Open a stopped local URL to review the worktree before starting it. Visiting a link never runs project commands.

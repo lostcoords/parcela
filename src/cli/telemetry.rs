@@ -215,7 +215,7 @@ impl Invocation {
             let Some(next) = current.find_subcommand(name) else {
                 break;
             };
-            internal |= next.is_hide_set();
+            internal |= next.is_hide_set() || (current.get_name() == "server" && name == "run");
             names.push(next.get_name().to_owned());
             (current, found) = (next, sub);
         }
@@ -353,6 +353,7 @@ mod tests {
 
     #[test]
     fn hidden_commands_and_flags_are_internal() {
+        assert!(invocation(&["server", "run"]).internal);
         assert!(invocation(&["proxy", "run"]).internal);
         assert!(invocation(&["recover"]).internal);
         assert!(invocation(&["up", "--launch-file", "/tmp/launch.json"]).internal);
