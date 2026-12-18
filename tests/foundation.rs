@@ -298,6 +298,50 @@ fn private_state_and_database_permissions_and_symlinks() {
     assert_eq!(fs::read_to_string(&foreign).unwrap(), "unrelated");
 }
 #[test]
+fn registry_recovers_an_interrupted_write_before_read_only_lookup() {
+    let temp = TempDir::new().unwrap();
+    let source = checkout(temp.path(), "demo");
+    let original = temp.path().join("original");
+    let mut writer = Registry::open(&original, true).unwrap().unwrap();
+    let committed = writer
+        .adopt(&manifest(), &source, Role::Preview, "auth")
+        .unwrap();
+    drop(writer);
+
+    // Copy flushed, uncommitted pages with their rollback journal. This is the on-disk
+    // state a killed owner leaves behind, without racing a process against its commit.
+    let state = temp.path().join("interrupted");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let connection = rusqlite::Connection::open(original.join("registry.sqlite3")).unwrap();
+    connection
+        .execute_batch("BEGIN IMMEDIATE; UPDATE workspaces SET label = 'pending';")
+        .unwrap();
+    connection.cache_flush().unwrap();
+    for name in ["registry.sqlite3", "registry.sqlite3-journal"] {
+        fs::copy(original.join(name), state.join(name)).unwrap();
+    }
+    drop(connection);
+
+    let journal = state.join("registry.sqlite3-journal");
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(Registry::open(&state, false).is_err());
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut reader = Registry::open(&state, false).unwrap().unwrap();
+    assert_eq!(reader.registered(&source).unwrap().label, committed.label);
+    let other = checkout(temp.path(), "other");
+    assert!(
+        reader
+            .adopt(&manifest(), &other, Role::Preview, "other")
+            .is_err()
+    );
+    let mut writer = Registry::open(&state, true).unwrap().unwrap();
+    writer
+        .adopt(&manifest(), &other, Role::Preview, "other")
+        .unwrap();
+}
+
+#[test]
 fn malformed_and_future_state_fail_closed() {
     let temp = TempDir::new().unwrap();
     let state = temp.path().join("state");

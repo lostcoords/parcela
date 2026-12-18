@@ -119,6 +119,58 @@ fn private_directory(path: &Path, create: bool) -> Result<()> {
     Ok(())
 }
 
+fn validate_database_file(metadata: &fs::Metadata) -> Result<()> {
+    ensure!(
+        metadata.is_file(),
+        "registry must be a regular file, not a symlink"
+    );
+    // SAFETY: getuid takes no pointers and has no failure case.
+    ensure!(
+        metadata.uid() == unsafe { libc::getuid() } && metadata.mode() & 0o077 == 0,
+        "registry must be owned by the current user and private (mode 600)"
+    );
+    Ok(())
+}
+
+fn read_schema(connection: &mut Connection) -> rusqlite::Result<(i64, i64)> {
+    // One read transaction, so both values come from the same committed state.
+    let snapshot = connection.transaction()?;
+    let version = snapshot.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let objects = snapshot.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+    snapshot.commit()?;
+    Ok((version, objects))
+}
+
+// A killed writer can leave a hot journal that even the first lookup before `up` must
+// roll back. Let SQLite handle it under its locks, then retry on the original reader.
+fn recover_journal(state: &Path, original: &fs::Metadata) -> Result<()> {
+    private_directory(state, false)?;
+    let state = state.canonicalize()?;
+    let db = state.join("registry.sqlite3");
+    let current = fs::symlink_metadata(&db)?;
+    validate_database_file(&current)?;
+    ensure!(
+        (current.dev(), current.ino(), current.mode())
+            == (original.dev(), original.ino(), original.mode()),
+        "registry changed before journal recovery"
+    );
+    let Some(journal) = metadata_if_present(&state.join("registry.sqlite3-journal"))? else {
+        return Ok(()); // Another opener may have completed recovery already.
+    };
+    validate_database_file(&journal).context("unsafe registry journal")?;
+    ensure!(
+        current.nlink() == 1 && journal.nlink() == 1,
+        "refusing journal recovery through a hard link"
+    );
+    let recovery = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    recovery.busy_timeout(Duration::from_secs(5))?;
+    recovery.pragma_query_value(None, "user_version", |_| Ok(()))?;
+    Ok(())
+}
+
 pub struct Registry {
     connection: Connection,
     state: PathBuf,
@@ -131,9 +183,6 @@ impl Registry {
             return Ok(None);
         }
         private_directory(state, create)?;
-        if !create && metadata_if_present(&db)?.is_none() {
-            return Ok(None);
-        }
         if create {
             match fs::OpenOptions::new()
                 .write(true)
@@ -146,17 +195,11 @@ impl Registry {
                 Err(error) => return Err(error).context("create private registry file"),
             }
         }
-        if let Some(metadata) = metadata_if_present(&db)? {
-            ensure!(
-                metadata.is_file() && !metadata.file_type().is_symlink(),
-                "registry must be a regular file, not a symlink"
-            );
-            // SAFETY: getuid takes no pointers and has no failure case.
-            ensure!(
-                metadata.uid() == unsafe { libc::getuid() } && metadata.mode() & 0o077 == 0,
-                "registry must be owned by the current user and private (mode 600)"
-            );
-        }
+        let Some(metadata) = metadata_if_present(&db)? else {
+            ensure!(!create, "registry disappeared during creation");
+            return Ok(None);
+        };
+        validate_database_file(&metadata)?;
         let flags = if create {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
         } else {
@@ -203,12 +246,15 @@ impl Registry {
             }
             transaction.commit()?;
         } else {
-            // One read transaction, so both values come from the same committed state.
-            let snapshot = connection.transaction()?;
-            let version: i64 = snapshot.pragma_query_value(None, "user_version", |r| r.get(0))?;
-            let objects: i64 =
-                snapshot.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
-            snapshot.commit()?;
+            let (version, objects) = match read_schema(&mut connection) {
+                Err(rusqlite::Error::SqliteFailure(error, _))
+                    if error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
+                {
+                    recover_journal(state, &metadata)?;
+                    read_schema(&mut connection)?
+                }
+                result => result?,
+            };
             // A concurrent first `up` has created the file but not yet committed its schema.
             if version == 0 && objects == 0 {
                 return Ok(None);
