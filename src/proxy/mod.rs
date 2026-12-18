@@ -513,20 +513,23 @@ pub fn trusted(state: &Path) -> Option<bool> {
     }
     let mut command = if cfg!(target_os = "macos") {
         let mut command = Command::new("/usr/bin/security");
-        command.arg("verify-cert").arg("-c");
+        // A local CA needs no issuer lookup over the network.
+        command.args(["verify-cert", "-L", "-c"]);
         command
     } else {
         let mut command = Command::new("openssl");
         command.arg("verify");
         command
     };
-    command
-        .arg(&certificate)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+    verify_trust(command.arg(&certificate))
+}
+
+// This diagnostic runs during startup. A stalled verifier must neither block
+// an environment nor count as evidence that the CA needs to be installed.
+fn verify_trust(command: &mut Command) -> Option<bool> {
+    crate::process::capture(command, Duration::from_secs(2), 8192)
         .ok()
-        .map(|status| status.success())
+        .map(|output| output.status.success())
 }
 
 /// `caddy trust` against this proxy: the same private storage and admin socket (from the
@@ -611,6 +614,13 @@ pub fn offer_trust(state: &Path) {
 #[cfg(test)]
 mod tests {
     use std::{ffi::OsStr, path::Path};
+
+    #[test]
+    fn stalled_trust_verification_leaves_trust_unknown() {
+        let mut verifier = std::process::Command::new("sleep");
+        verifier.arg("5");
+        assert_eq!(super::verify_trust(&mut verifier), None);
+    }
 
     #[test]
     fn trust_runs_caddy_trust_with_the_proxys_private_config_and_storage() {

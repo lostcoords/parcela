@@ -103,10 +103,15 @@ class Account:
             env, PARCELA_CONFIG=str(self.config), PARCELA_STATE_DIR=str(root / f"{name}.state")
         ))
         stack.callback(self.run, "proxy", "stop")
+
+    def start(self):
+        # Allow the CLI to report its own 20s proxy startup deadline, then
+        # register cleanup only once the checkout actually exists.
+        self.run("up", "-d", timeout=45)
         stack.callback(self.run, "down")
 
-    def run(self, *args, success=True):
-        result = subprocess.run([cli, "--json", *args], **self.options, capture_output=True, timeout=20)
+    def run(self, *args, success=True, timeout=20):
+        result = subprocess.run([cli, "--json", *args], **self.options, capture_output=True, timeout=timeout)
         assert (result.returncode == 0) == success, (args, result.stderr)
         if success:
             return json.loads(result.stdout)
@@ -136,8 +141,8 @@ http://*.bob.example.org:{edge_port} {{
     stack.callback(stop, edge)
     alice = Account("alice", a_port, a_tls)
     bob = Account("bob", b_port, b_tls)
-    alice.run("up", "-d")
-    bob.run("up", "-d")
+    alice.start()
+    bob.start()
     assert request(alice.host) == (200, b"alice/orders/42?private=42")
     assert request(bob.host) == (200, b"bob/orders/42?private=42")
     for status in (404, 502):
