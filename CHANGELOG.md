@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.14.0 - 2026-12-18
+
+### Before upgrading
+
+- Run `parcela down` in each running HTTP checkout, upgrade the CLI, then run `parcela server refresh` once per account. Start each checkout again with the intended sharing flags. Use `parcela up --detach --no-share` for local access only. The new server refuses to replace an older server while its HTTP owners are running.
+- Sign in to the dashboard again with `parcela ui`. LAN browsers with older hostname-only approvals must pair again. Linux LAN sharing requires Avahi and `libavahi-client.so.3`.
+- Use `--no-share` without other sharing flags. It still overrides saved defaults and environment variables.
+
+### Changes
+
+- Recover the private SQLite registry after an interrupted owner write. Reading status can now complete a pending rollback.
+- Inspect per-route publication and failure reasons in the dashboard, `parcela status` and `parcela doctor`. The account server now owns all Caddy configuration updates.
+- Set `sharing.lan_alias` to distinguish devices sharing the same project name. Linux operators can install an optional shared LAN relay on port 443.
+- Use a dedicated Tailscale Service for stable per-account names. This optional integration requires operator-managed DNS, grants and certificates. Existing loopback HTTP bridges remain supported.
+- Try the experimental `parcela server reviews` viewer for one private GitHub repository on Linux x86-64. A reviewer signs in and confirms the exact revision before Parcela launches an offline VM. Keep it disabled until you have verified your GitHub App and access policy.
+
 ## 0.13.0 - 2026-12-18
 
 - Use `parcela server` to check this account’s local HTTPS server, state directory and dashboard. It starts automatically for HTTP environments and `parcela ui`. Existing `parcela proxy` commands still work.
