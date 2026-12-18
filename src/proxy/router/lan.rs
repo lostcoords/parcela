@@ -80,10 +80,10 @@ fn reclaim_only_a_dead_matching_relay_socket() {
     };
     relay.clean_at(&path).unwrap();
     assert!(path.exists(), "live listener removed");
-    drop(original);
+    super::close_fixture(original);
     let saved = dir.path().join("original");
     fs::rename(&path, &saved).unwrap();
-    drop(UnixListener::bind(&path).unwrap());
+    super::close_fixture(UnixListener::bind(&path).unwrap());
     relay.clean_at(&path).unwrap();
     assert!(path.exists(), "replacement socket removed");
     relay.clean_at(&saved).unwrap();

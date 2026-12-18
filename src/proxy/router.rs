@@ -1006,6 +1006,28 @@ fn render(registry: &Registry, router: &Router, ready: &[Route]) -> Result<Value
     Ok(config)
 }
 
+/// A concurrent fork can retain a duplicate of this test's listener until
+/// exec. Establish that the kernel actually refuses connections before
+/// testing that a single cleanup pass removes a dead socket.
+#[cfg(test)]
+fn close_fixture(listener: std::os::unix::net::UnixListener) {
+    use std::{io::ErrorKind, os::unix::net::UnixStream};
+    let addr = listener.local_addr().unwrap();
+    let path = addr.as_pathname().unwrap();
+    drop(listener);
+    for _ in 0..50 {
+        match UnixStream::connect(path) {
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => return,
+            Err(e) => panic!("unexpected socket probe error: {e}"),
+            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+    panic!(
+        "test listener still accepting connections: {}",
+        path.display()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

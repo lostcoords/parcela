@@ -116,14 +116,14 @@ fn only_reclaim_dead_listeners_with_matching_ownership() {
     assert!(available(&known, &path));
     clean(&known, &admin).unwrap();
     assert!(path.exists());
-    drop(listener);
+    super::close_fixture(listener);
     fs::rename(&path, &moved).unwrap();
     symlink(&moved, &path).unwrap();
     assert!(!available(&known, &path));
     clean(&known, &admin).unwrap();
     assert!(path.is_symlink());
     fs::remove_file(&path).unwrap();
-    drop(bind());
+    super::close_fixture(bind());
     assert!(!available(&known, &path));
     clean(&known, &admin).unwrap();
     assert!(path.exists());
