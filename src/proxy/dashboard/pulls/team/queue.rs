@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+// An approval is for a specific request from a specific browser. Actor IDs
+// alone cannot distinguish a replacement request after a cancellation.
 struct Request {
+    id: uuid::Uuid,
     login: Login,
     browser: String,
 }
@@ -48,6 +51,13 @@ struct Row {
     pull: Value,
     request: Option<Request>,
     room: Option<Room>,
+}
+
+pub(super) struct Grant {
+    pub run: uuid::Uuid,
+    pub observer: Option<uuid::Uuid>,
+    pub proof: Approval,
+    pub owner: Login,
 }
 
 #[derive(Default)]
@@ -106,6 +116,9 @@ impl Queue {
                 row.request = None
             }
             if let Some(room) = row.room.as_mut() {
+                if room.observer.as_ref().is_some_and(|o| !o.login.active()) {
+                    room.observer = None;
+                }
                 if room.inbox.viewer.as_ref().is_none_or(|v| !v.active()) {
                     if !room.stale() {
                         row.room = None
@@ -131,6 +144,12 @@ impl Queue {
                 let mut row = r.pull.clone();
                 if let Some(room) = &r.room {
                     row["busy"] = json!(true);
+                    if reviewer
+                        && room.owner == browser
+                        && let Some(observer) = &room.observer
+                    {
+                        row["observer"] = json!({"actor":observer.login.actor,"id":observer.id});
+                    }
                     if let Some(live) = &room.inbox.live
                         && let Some(observer) = &room.observer
                         && observer.browser == browser
@@ -138,8 +157,14 @@ impl Queue {
                         row["observe"] = json!(live.id());
                     }
                 }
-                if reviewer {
-                    row["requested"] = json!(r.request.as_ref().map(|r| r.login.actor));
+                if let Some(waiting) = &r.request {
+                    if reviewer {
+                        row["requested"] = json!(waiting.login.actor);
+                    }
+                    if waiting.browser == browser || reviewer {
+                        row["request_id"] = json!(waiting.id);
+                        row["own_request"] = json!(waiting.browser == browser);
+                    }
                 }
                 row
             })
@@ -150,20 +175,27 @@ impl Queue {
         )
     }
 
-    pub fn frame_grant(&self, number: u64, session: &str) -> Option<(uuid::Uuid, Approval, Login)> {
+    pub fn frame_grant(&self, number: u64, session: &str) -> Option<Grant> {
         let room = self.entries.get(&number)?.room.as_ref()?;
         let live = room.inbox.live.as_ref()?;
-        if !live.open()
-            || (session != room.owner
-                && room.observer.as_ref().is_none_or(|o| o.browser != session))
-        {
+        if !live.open() {
             return None;
         }
-        Some((
-            live.id(),
-            room.approval.clone()?,
-            room.inbox.viewer.clone()?,
-        ))
+        let observer = if session == room.owner {
+            None
+        } else {
+            let observer = room
+                .observer
+                .as_ref()
+                .filter(|o| o.browser == session && o.login.active())?;
+            Some(observer.id)
+        };
+        Some(Grant {
+            run: live.id(),
+            observer,
+            proof: room.approval.clone()?,
+            owner: room.inbox.viewer.clone()?,
+        })
     }
 
     pub fn invalidate(&mut self, number: u64, id: uuid::Uuid) {
@@ -196,13 +228,25 @@ impl Queue {
         };
         let head = row.pull["head_sha"].as_str().unwrap_or_default();
         if method == "POST" && query == format!("?request={head}") {
-            if row.request.as_ref().is_some_and(|r| r.browser != session) {
+            if row.request.as_ref().is_some_and(|r| r.browser == session) {
+                return reply(200, json!({}));
+            }
+            if row.request.is_some() {
                 return reply(409, json!({"error":"A request is already waiting."}));
             }
             row.request = Some(Request {
+                id: uuid::Uuid::new_v4(),
                 login: viewer.clone(),
                 browser: session.to_owned(),
             });
+            return reply(200, json!({}));
+        }
+        if method == "POST"
+            && let Some(waiting) = &row.request
+            && ((waiting.browser == session && query == format!("?withdraw={}", waiting.id))
+                || (reviewer && query == format!("?deny={}", waiting.id)))
+        {
+            row.request = None;
             return reply(200, json!({}));
         }
         if method == "GET" && query.starts_with("?observe=") {
@@ -250,15 +294,18 @@ impl Queue {
             && let Some(live) = &room.inbox.live
         {
             if let Some(request) = &row.request
-                && query == format!("?allow={}&run={}", request.login.actor, live.id())
+                && live.open()
+                && room.observer.is_none()
+                && query == format!("?allow={}&run={}", request.id, live.id())
                 && request.login.active()
             {
                 room.observer = row.request.take();
                 return reply(200, json!({}));
             }
-            if query == format!("?deny={}", live.id()) {
+            if let Some(observer) = &room.observer
+                && query == format!("?revoke={}&run={}", observer.id, live.id())
+            {
                 room.observer = None;
-                row.request = None;
                 return reply(200, json!({}));
             }
         }

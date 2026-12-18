@@ -197,7 +197,9 @@ the foreground process. Restart it under the intended configuration.
    slug and current user permission. Forwarded identity headers grant nothing.
 2. Choose **Request access** to ask for read-only frames. The request is
    tied to the signed-in browser and reviewed head. Only one request can wait
-   per PR. A reviewer can deny it or admit one observer from a live VM.
+   per PR. Use **Withdraw request** to cancel. A reviewer can deny a pending
+   request directly in the queue. Approval applies only to the requested browser,
+   even if a replacement signs in with the same GitHub account.
 3. An allowed reviewer with Maintain or Admin access must have approved the
    exact head on GitHub. The author must be separately allowed and distinct
    from that reviewer. Only non-draft, same-repository changes to the default
@@ -211,7 +213,9 @@ the foreground process. Restart it under the intended configuration.
    and app. Only the initiating browser can send numbered inputs. Use
    **Access requests** to approve an observer after verifying their numeric
    GitHub ID. They can retrieve the latest frame, without controlling the
-   guest. **Remove observer** withdraws access and clears pending requests.
+   guest. **Deny request** rejects only the pending browser. **Remove observer**
+   revokes the current grant and leaves a pending request in place. Remove the
+   current observer before admitting another browser.
 5. Choose **Stop VM** or sign out. The VM expires after five minutes or 60
    seconds idle. Approval is checked before frames and periodically while
    waiting. A new revision, changed base, dismissed approval or failed

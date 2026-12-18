@@ -154,17 +154,19 @@ impl Service {
         // are about to leave, never for a pending poll. Do network work
         // outside the queue lock, then recheck the exact run and viewer.
         if result.1 == "application/octet-stream" {
-            let (run, proof, owner) = queue.frame_grant(number, &r.session)?;
+            let grant = queue.frame_grant(number, &r.session)?;
             drop(queue);
-            let valid = proof.valid(gh, &owner);
+            let valid = grant.proof.valid(gh, &grant.owner);
             queue = self.queue.lock().ok()?;
             if !valid {
-                queue.invalidate(number, run);
+                queue.invalidate(number, grant.run);
                 return Some(super::expired().into());
             }
+            let current = queue.frame_grant(number, &r.session)?;
             if !viewer.active()
-                || !owner.active()
-                || queue.frame_grant(number, &r.session)?.0 != run
+                || !grant.owner.active()
+                || current.run != grant.run
+                || current.observer != grant.observer
             {
                 return None;
             }

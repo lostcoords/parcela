@@ -75,6 +75,35 @@ fn unauthenticated_shell_never_exposes_project_data() {
 }
 
 #[test]
+fn pending_access_has_a_stable_identity_until_replaced_or_denied() {
+    let (_tmp, svc, _) = fixture();
+    let owner = grant(&svc, 45);
+    let first = grant(&svc, 45);
+    let second = grant(&svc, 45);
+    let ask = format!("/api/9?request={}", "b".repeat(40));
+    let post = |k: &str, url: &str| send(&svc, k, "POST", url).0;
+    let view = |k: &str| send(&svc, k, "GET", "/api").1["pulls"][0].clone();
+    assert_eq!(post(&first, &ask), 200);
+    let original = view(&owner);
+    let id = original["request_id"].as_str().unwrap();
+    assert_eq!(original["own_request"], false);
+    assert_eq!(post(&first, &ask), 200);
+    assert_eq!(view(&first)["request_id"], id);
+    assert_eq!(view(&first)["own_request"], true);
+    assert_eq!(post(&second, &ask), 409);
+    let withdraw = format!("/api/9?withdraw={id}");
+    assert_eq!(post(&second, &withdraw), 404);
+    assert_eq!(post(&first, &withdraw), 200);
+    assert_eq!(post(&second, &ask), 200);
+    assert_eq!(post(&owner, &format!("/api/9?deny={id}")), 404);
+    let replacement = view(&owner);
+    let current = replacement["request_id"].as_str().unwrap();
+    assert_ne!(id, current);
+    assert_eq!(post(&owner, &format!("/api/9?deny={current}")), 200);
+    assert!(view(&owner)["requested"].is_null());
+}
+
+#[test]
 fn one_room_per_pull_and_no_transfer_to_a_new_push_or_browser() {
     let (_tmp, svc, mut listing) = fixture();
     let owner = grant(&svc, 45);
@@ -205,8 +234,32 @@ fn team_guest() {
     assert_eq!(&frame[1000000..1000004], &[20, 100, 150, 255]);
     let observe = format!("observe={id}");
     assert_ne!(request(&other, &observe).0, 200);
-    assert_eq!(post(&other, &format!("request={head}")).0, 200);
-    assert_eq!(post(&owner, &format!("allow=45&run={id}")).0, 200);
+    let ask = |k: &str| {
+        assert_eq!(post(k, &format!("request={head}")).0, 200);
+        send(&svc, &owner, "GET", "/api").1["pulls"][0]["request_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let replaced = grant(&svc, 45);
+    let stale = ask(&replaced);
+    assert_eq!(post(&replaced, &format!("withdraw={stale}")).0, 200);
+    let current = ask(&other);
+    assert_ne!(post(&owner, &format!("allow={stale}&run={id}")).0, 200);
+    assert_eq!(post(&owner, &format!("allow={current}&run={id}")).0, 200);
+    assert_eq!(request(&other, &observe).2, frame);
+    let next_request = ask(&replaced);
+    assert_ne!(
+        post(&owner, &format!("allow={next_request}&run={id}")).0,
+        200
+    );
+    assert_eq!(post(&owner, &format!("deny={next_request}")).0, 200);
+    assert_eq!(request(&other, &observe).2, frame);
+    assert_eq!(post(&owner, &format!("revoke={current}&run={id}")).0, 200);
+    assert_ne!(request(&other, &observe).0, 200);
+    let renewed = ask(&other);
+    assert_eq!(post(&owner, &format!("allow={renewed}&run={id}")).0, 200);
+    assert_ne!(post(&owner, &format!("revoke={current}&run={id}")).0, 200);
     assert_eq!(request(&other, &observe).2, frame);
     let action = Request {
         method: "POST".into(),

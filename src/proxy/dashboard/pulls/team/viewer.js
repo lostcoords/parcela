@@ -106,8 +106,17 @@ async function refresh() {
     row.append(info);
     if (!pr.draft && pr.source === 'same') {
       if (pr.observe) row.append(button('View frame', () => observe(base, pr.observe)));
+      else if (pr.own_request) row.append(button('Withdraw request', async () => {
+        await api(base + 'withdraw=' + pr.request_id, 'POST');
+        await refresh();
+      }));
+      else if (pr.requested) row.append(button('Deny request', async () => {
+        await api(base + 'deny=' + pr.request_id, 'POST');
+        await refresh();
+      }));
       else row.append(button('Request access', async () => {
         await api(base + 'request=' + pr.head_sha, 'POST');
+        await refresh();
         statusLine.textContent = 'Access requested. Refresh after the reviewer grants access.';
       }));
       if (data.reviewer && !pr.busy) row.append(button('Inspect approval', () => inspect(base, pr), true));
@@ -184,20 +193,31 @@ function show(image, base, pr) {
     b.onclick = () => op === 8 ? send(op) : send(op,480,300);
     content.append(b);
   }
-  content.append(button('Access requests', async () => {
+  const access = el('div', '');
+  const showAccess = async () => {
     const {pulls} = await api('/api');
-    const who = pulls.find(p => p.number === pr)?.requested;
-    if (!who) { statusLine.textContent = 'No pending request.'; return; }
-    const allow = button('Allow user ' + who + ' to view frames', async () => {
-      await api(base + 'allow=' + who + '&run=' + run.id,'POST');
-      allow.remove();
-      statusLine.textContent = 'Observer admitted for this run.';
+    const row = pulls.find(p => p.number === pr);
+    access.replaceChildren();
+    if (!row) { await refresh(); return; }
+    const decide = (label, query) => button(label, async () => {
+      await api(base + query, 'POST');
+      await showAccess();
     });
-    content.append(allow);
-  }), button('Remove observer', async () => {
-    await api(base + 'deny=' + run.id,'POST');
-    statusLine.textContent = 'Observer removed and pending request cleared.';
-  }));
+    if (row.observer) {
+      const {actor, id} = row.observer;
+      access.append(decide('Remove observer ' + actor, 'revoke=' + id + '&run=' + run.id));
+    }
+    if (row.requested) {
+      if (!row.observer) {
+        access.append(decide('Allow user ' + row.requested + ' to view frames', 'allow=' + row.request_id + '&run=' + run.id));
+      }
+      access.append(decide('Deny request from ' + row.requested, 'deny=' + row.request_id));
+    }
+    statusLine.textContent = row.requested
+      ? (row.observer ? 'Remove the current observer before admitting another browser.' : 'Verify the GitHub user ID before allowing access.')
+      : 'No pending request.';
+  };
+  content.append(button('Access requests', showAccess), access);
   timer = setTimeout(() => perform(refresh),60000);
 }
 window.addEventListener('pagehide', () => {
