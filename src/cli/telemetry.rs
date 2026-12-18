@@ -46,6 +46,7 @@ impl Settings {
     /// Saves the choice in the host config, which supersedes the one older releases kept here.
     pub(super) fn set_enabled(state: &Path, enabled: bool) -> Result<()> {
         let path = parcela::state::host::path()?;
+        let _edit = parcela::state::host::edit_lock(&path)?;
         let mut host = Host::load(&path)?;
         host.telemetry = Some(enabled);
         host.save(&path)?;

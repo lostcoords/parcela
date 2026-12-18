@@ -11,6 +11,10 @@ use std::path::Path;
 
 pub(super) fn run(state: &Path, command: ConfigCommand, out: Output) -> Result<i32> {
     let path = host::path()?;
+    let _edit = match &command {
+        ConfigCommand::List | ConfigCommand::Path | ConfigCommand::Get { .. } => None,
+        _ => Some(host::edit_lock(&path)?),
+    };
     let mut host = Host::load(&path)?;
     let (key, done) = match command {
         ConfigCommand::List => {

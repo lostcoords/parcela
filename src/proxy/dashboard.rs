@@ -22,6 +22,7 @@ use std::{
 mod auth;
 mod environment;
 mod pulls;
+mod settings;
 mod worktree;
 pub use auth::login_url;
 
@@ -381,6 +382,7 @@ fn serve(
     let mut hostname = None;
     let mut acting = false;
     let mut review_input = None;
+    let mut settings_input = None;
     let mut access = None;
     let mut cookie = None;
     let mut domain_cookie = None;
@@ -406,7 +408,11 @@ fn serve(
             "sec-fetch-site" => fetch_site = Some(value.trim()),
             "x-parcela-environment" => environment = Some(value.trim()),
             "x-parcela-hostname" => hostname = Some(value.trim()),
-            "x-parcela-action" => acting = true,
+            "x-parcela-action" => acting = value.trim() == "1",
+            "x-parcela-settings" => {
+                ensure!(settings_input.is_none(), "duplicate preferences");
+                settings_input = Some(value.trim());
+            }
             "x-parcela-input" => {
                 ensure!(review_input.is_none(), "duplicate preview input");
                 review_input = Some(value.trim());
@@ -460,7 +466,9 @@ fn serve(
                 | "/_parcela/unavailable"
                 | "/_parcela/unavailable.js"
         );
-    let private_path = path.starts_with("/_parcela/") || (path == "/api/status" && read);
+    let private_path = path.starts_with("/_parcela/")
+        || (path == "/api/status" && read)
+        || (dashboard && path == "/api/settings");
     let files = if local && private_path && !public {
         sessions.authorize(authority, environment, token, path)
     } else {
@@ -513,7 +521,10 @@ fn serve(
         }
     } else if local && private_path && !public && files.is_none() {
         denied
-    } else if path == "/_parcela/pulls" || target.starts_with("/_parcela/worktrees/") {
+    } else if path == "/api/settings"
+        || path == "/_parcela/pulls"
+        || target.starts_with("/_parcela/worktrees/")
+    {
         if !dashboard
             || foreign
             || fetch_site == Some("cross-site")
@@ -521,7 +532,9 @@ fn serve(
         {
             (403, "text/plain", b"Dashboard access required".to_vec())
         } else if let Some(session) = files {
-            if let Some(route) = target.strip_prefix("/_parcela/worktrees/") {
+            if path == "/api/settings" {
+                settings::respond(method, target, settings_input, front_door, state)
+            } else if let Some(route) = target.strip_prefix("/_parcela/worktrees/") {
                 jobs.worktrees.respond(method, route, session, state)
             } else {
                 jobs.inbox
@@ -894,6 +907,38 @@ mod tests {
             ));
             assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{path}");
         }
+    }
+
+    #[test]
+    fn preferences_require_the_authenticated_dashboard_and_same_origin_post() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        private::directory(&state).unwrap();
+        let dashboard = "parcela-dashboard.localhost:1443";
+        let action = "X-Parcela-Action: 1\r\n";
+        let get = format!("GET /api/settings HTTP/1.1\r\nHost: {dashboard}\r\n\r\n");
+        assert!(response(&get).starts_with("HTTP/1.1 401"));
+        let post = |authority, origin, headers| {
+            format!(
+                "POST /api/settings HTTP/1.1\r\nHost: {authority}\r\nOrigin: https://{origin}\r\n{headers}\r\n"
+            )
+        };
+        for request in [
+            post(dashboard, dashboard, ""),
+            post(dashboard, dashboard, "X-Parcela-Action: 0\r\n"),
+            post(dashboard, "app.localhost:1443", action),
+            post("app.localhost:1443", "app.localhost:1443", action),
+            post(
+                dashboard,
+                dashboard,
+                "X-Parcela-Action: 1\r\nSec-Fetch-Site: cross-site\r\n",
+            ),
+        ] {
+            assert!(authorized(&state, &request).starts_with("HTTP/1.1 403"));
+        }
+        let missing_input = post(dashboard, dashboard, action);
+        assert!(response(&missing_input).starts_with("HTTP/1.1 401"));
+        assert!(authorized(&state, &missing_input).starts_with("HTTP/1.1 400"));
     }
 
     #[test]

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     net::Ipv4Addr,
     num::{NonZeroU32, NonZeroU64},
     ops::RangeInclusive,
@@ -212,6 +213,16 @@ fn home() -> Result<PathBuf> {
         .into())
 }
 
+/// Serialize read-modify-write cycles across the CLI and dashboard. The
+/// configuration itself is replaced by rename, so lock a stable sibling.
+pub fn edit_lock(path: &Path) -> Result<super::private::Lock> {
+    let parent = path
+        .parent()
+        .context("config file needs a parent directory")?;
+    fs::create_dir_all(parent)?;
+    super::private::Lock::acquire(&parent.join(".parcela-config.lock"))
+}
+
 impl Host {
     /// This machine's settings.
     pub fn current() -> Result<Self> {
@@ -271,11 +282,13 @@ impl Host {
             .parent()
             .context("config file needs a parent directory")?;
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-        let temporary = parent.join(format!(".config.{}.tmp", uuid::Uuid::new_v4()));
-        fs::write(&temporary, self.to_yaml())
-            .and_then(|()| fs::rename(&temporary, path))
-            .inspect_err(|_| drop(fs::remove_file(&temporary)))
-            .with_context(|| format!("write {}", path.display()))
+        // A secret in env.command must stay private even with a permissive umask.
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all(self.to_yaml().as_bytes())?;
+        temporary
+            .persist(path)
+            .with_context(|| format!("write {}", path.display()))?;
+        Ok(())
     }
 
     /// One `key: value` line per set key, grouped under its section. Strings are JSON-quoted,
