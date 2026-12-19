@@ -86,10 +86,12 @@ post-destruction usage. Optional GitHub check reporting remains disabled.
 ## Real guest cancellation and recovery
 
 Run [the KVM browser fixture](native-review-channel.md) with both Chromium
-and Brave on Linux. Its private budget directory survives each of three
-controller invocations. Only explicit provisioning creates the database.
+and Brave on Linux. The private budget directory survives all ten
+[authorization and guest cases](native-review-authority.md#browser-authorization-and-guest-together).
+Only explicit provisioning creates the database.
 
-On 19 December 2026, both browsers completed all three launches. A second
+In the earlier three-case run on 19 December 2026, both browsers completed
+all three launches. A second
 process using a distinct synthetic account was refused during boot and
 while the preview was active. An early cancellation released the slot
 without issuing a ticket. The second controller was then killed while a

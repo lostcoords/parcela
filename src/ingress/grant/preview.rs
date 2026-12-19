@@ -71,6 +71,15 @@ pub struct Check {
     until: Deadline,
 }
 
+impl Check {
+    /// Cap a positive result at the review service's absolute boot-clock
+    /// deadline, including any shorter remaining control session lifetime.
+    pub fn cap_at(mut self, boot_deadline: Duration) -> Self {
+        self.until = self.until.cap_at(boot_deadline);
+        self
+    }
+}
+
 impl Launch {
     /// Only the isolated loopback proof is available. An external namespace
     /// needs a dedicated preview allocation independent of trusted shares.

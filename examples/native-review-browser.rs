@@ -10,8 +10,11 @@ fn main() {
 #[path = "native_review/capacity.rs"]
 mod capacity;
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_review/control.rs"]
+mod control;
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "common/pki.rs"]
-mod pki;
+pub mod pki;
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/vm.rs"]
 pub mod vm;
@@ -20,7 +23,11 @@ pub mod vm;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
-    use parcela::ingress::{Listener, grant::preview::Launch};
+    use control::{Command, Confirmed, Control};
+    use parcela::{
+        ingress::{Listener, grant::preview::Launch},
+        process::Signals,
+    };
     use std::{
         net::Ipv4Addr,
         sync::Arc,
@@ -30,7 +37,6 @@ async fn main() -> anyhow::Result<()> {
         io::{AsyncBufReadExt, BufReader},
         net::TcpListener,
     };
-    use uuid::Uuid;
     if capacity::command()? {
         return Ok(());
     }
@@ -45,74 +51,149 @@ async fn main() -> anyhow::Result<()> {
         port >= 1024 && control >= 1024 && port != control,
         "expected two test ports"
     );
-    let id = Uuid::new_v4();
-    let account = Uuid::new_v4();
-    let name = format!("pr-{}.localhost", id.simple());
+    let issuer = pki::authority(Some("review.localhost"))?;
+    let mut controller = Control::new(control)?;
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    // The private pipe is the only link between the synthetic control site
+    // and the broker. No decision, cookie or ticket goes to a log.
+    println!("ready");
+    let Confirmed {
+        approval,
+        launch: mut decision,
+        login,
+    } = tokio::time::timeout(Duration::from_secs(45), async {
+        while let Some(line) = lines.next_line().await? {
+            if let Some(confirmed) = controller.prepare(Command::parse(&line)?)? {
+                return anyhow::Ok(confirmed);
+            }
+        }
+        anyhow::bail!("no confirmed launch")
+    })
+    .await??;
+    let id = decision.run();
+    let session = decision.session();
+    let account = approval.account;
+    let approval_signal = decision.revocation();
+    let mut slot = capacity::reserve(approval)?;
+    let mut launch = Launch::local_fixture(id, session, control)?;
+    let name = launch.name();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let certs = pki::server(&[&name], Some("review.localhost"), &provider)?;
+    let certs = pki::resolve(&[&name], &issuer, &provider)?;
+    drop(issuer);
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let (listener, registry) = Listener::local(vec![socket], Arc::new(certs), provider)?;
     let claim = registry.reserve(&name, account, id, 32)?;
     let mut serving = tokio::spawn(listener.run());
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    println!("{name}");
-    let first = tokio::time::timeout(Duration::from_secs(20), lines.next_line()).await??;
-    ensure!(
-        first.as_deref() == Some("launch"),
-        "expected explicit consent"
-    );
-    let mut slot = capacity::reserve(id, account)?;
-    let mut launch = Launch::local_fixture(id, Uuid::new_v4(), control)?;
+    let signals = Signals::new()?;
     let start = Instant::now();
     let pending = vm::Fixture::start_until(
         id,
         async {
-            ensure!(
-                matches!(lines.next_line().await?.as_deref(), None | Some("stop")),
-                "unexpected command during boot"
-            );
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                        if signals.received() != 0 { break; }
+                    },
+                    _ = login.revoked() => break,
+                    _ = approval_signal.revoked() => break,
+                    line = lines.next_line() => {
+                        let Some(line) = line? else { break };
+                        let Command::Stop { proof } = Command::parse(&line)? else {
+                            anyhow::bail!("unexpected command during boot");
+                        };
+                        if controller.owns(proof, session)? { break; }
+                        println!("denied");
+                    },
+                }
+            }
             Ok(())
         },
+        || controller.before_boot(&mut decision),
         || println!("booting"),
         Some(&mut slot),
     )
     .await?;
-    let Some(mut fixture) = pending else {
+    let Some(fixture) = pending else {
         ensure!(registry.retire(&claim), "claim changed");
         println!("cancelled");
+        serving.abort();
         return Ok(());
     };
-    // Synthetic positive authorization after boot. No access to GitHub.
-    let checked = launch.start_check()?;
-    let (mut owner, ticket) = launch.ready(&claim, fixture.channel.clone(), checked)?;
+    // A negative first check and a later authorization failure both need
+    // verified guest destruction. A failed drain keeps the slot occupied.
+    let ready = launch.start_check().and_then(|check| {
+        controller.recheck(&mut decision)?;
+        launch.ready(
+            &claim,
+            fixture.channel.clone(),
+            check.cap_at(decision.valid_until()),
+        )
+    });
+    let (mut owner, ticket) = match ready {
+        Ok(ready) => ready,
+        Err(error) => {
+            ensure!(registry.retire(&claim), "claim changed");
+            teardown(fixture, slot)?;
+            return Err(error);
+        }
+    };
     eprintln!(
         "Verified private guest attached in {}ms",
         start.elapsed().as_millis()
     );
-    // A one-way pipe read by the controller, never inherited or logged.
     println!("{}", ticket.into_form_value());
-    let mut heartbeat = tokio::time::interval(Duration::from_millis(500));
-    loop {
-        tokio::select! {
-            _=heartbeat.tick()=>if !owner.heartbeat(){break},
-            outcome=&mut serving=>{outcome??; anyhow::bail!("listener exited")},
-            line=lines.next_line()=>match line?.as_deref() {
-                Some("refresh") => {
-                    let checked=owner.start_check()?;
-                    owner.verified(checked)?;
-                    println!("checked");
+    let mut heartbeat = tokio::time::interval(Duration::from_millis(100));
+    let result = async {
+        loop {
+            let line = tokio::select! {
+                biased;
+                _ = login.revoked() => break,
+                _ = approval_signal.revoked() => break,
+                _ = heartbeat.tick() => {
+                    if signals.received() != 0 || !decision.live() || !owner.heartbeat() { break; }
+                    continue;
                 },
-                Some("stop")|None=> break,
-                _=>anyhow::bail!("unexpected decision"),
+                outcome = &mut serving => { outcome??; anyhow::bail!("listener exited") },
+                line = lines.next_line() => line?,
+            };
+            let Some(line) = line else { break };
+            match Command::parse(&line)? {
+                Command::Refresh => {
+                    let check = owner.start_check()?;
+                    controller.recheck(&mut decision)?;
+                    owner.verified(check.cap_at(decision.valid_until()))?;
+                    println!("checked");
+                }
+                Command::Inspect { proof } => println!("{}", controller.inspect(proof)?),
+                Command::Stop { proof } => {
+                    if controller.owns(proof, session)? {
+                        break;
+                    }
+                    println!("denied");
+                }
+                Command::LoseAccess => {
+                    controller.change(Command::LoseAccess)?;
+                    ensure!(
+                        controller.recheck(&mut decision).is_err() && login.ended(),
+                        "membership loss not observed"
+                    );
+                }
+                Command::PeerLost => controller.change(Command::PeerLost)?,
+                change @ (Command::ChangeHead | Command::Dismiss) => {
+                    controller.change(change)?;
+                    println!("changed");
+                }
+                _ => anyhow::bail!("unexpected control action"),
             }
         }
+        anyhow::Ok(())
     }
+    .await;
     let stop = Instant::now();
+    decision.stop();
     owner.withdraw().await?;
-    slot.drained()?;
-    fixture.stop()?;
-    drop(fixture);
-    slot.finish()?;
+    teardown(fixture, slot)?;
+    result?;
     eprintln!(
         "Review withdrawal through verified guest exit in {}ms",
         stop.elapsed().as_millis()
@@ -123,4 +204,15 @@ async fn main() -> anyhow::Result<()> {
     ensure!(registry.retire(&claim), "claim changed");
     serving.abort();
     Ok(())
+}
+
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+fn teardown(
+    mut fixture: vm::Fixture,
+    mut slot: parcela::review::budget::Reservation,
+) -> anyhow::Result<()> {
+    slot.drained()?;
+    fixture.stop()?;
+    drop(fixture);
+    slot.finish()
 }

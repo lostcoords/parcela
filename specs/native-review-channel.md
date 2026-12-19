@@ -124,9 +124,11 @@ Run the same signed image inputs described above with
 Linux browser executable to test. The stage, keys, profiles and writable
 guest state are disposable.
 
-1. Visiting the trusted fixture shows a consent form. The initial click opens
-   a separate progress tab and starts a verified, fixed guest. The synthetic
-   controller receives a single-use ticket over a pipe and sends it in one
+1. Sign in through the [offline reviewer flow](native-review-authority.md#browser-authorization-and-guest-together)
+   and inspect the exact revision on the trusted site. Explicit consent opens
+   a separate progress tab. A second check after sealing the image must
+   still approve boot. A positive post-boot check lets the controller
+   receive a single-use ticket over a private pipe and send it in one
    form POST with [strict-origin referrer policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Referrer-Policy).
 2. The preview edge checks the exact origin, authenticated transport peer,
    cross-site top-level navigation, body and deadline. It consumes the
@@ -150,9 +152,11 @@ From the Stop click through cancellation, guest exit and controller
 acknowledgment took 163 and 151 ms respectively. These are individual
 observations, not a capacity estimate.
 
-The controller supplies synthetic approval, session and peer evidence.
-Deadline tests use paused time. No private GitHub repository, actual Mac,
-tailnet, operator DNS or production image was involved. An additional
+The original handoff proof used synthetic approval, session and peer
+evidence. The current fixture exercises browser login, server-side session
+checks and real elapsed expiry with synthetic provider responses and peer
+identity. No private GitHub repository, actual Mac, tailnet, operator DNS
+or production image was involved. An additional
 [capacity test](native-review-budget.md#real-guest-cancellation-and-recovery)
 now covers a real controller crash. Browser scripts can
 retain delivered data after the guest ends. Keep B10–B12 and N10 open.

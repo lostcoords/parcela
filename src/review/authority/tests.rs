@@ -703,3 +703,24 @@ fn pending_consent_cannot_survive_an_observed_dismissal() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn stop_authority_uses_only_a_live_bound_control_session() -> Result<()> {
+    let mut auth = service();
+    let (mut browser, login) = login(&mut auth, Uuid::new_v4());
+    auth.client.unavailable = true;
+    assert_eq!(auth.control_session(browser.browser())?, login.session);
+    assert!(
+        auth.control_session(Browser {
+            peer: Uuid::new_v4(),
+            ..browser.browser()
+        })
+        .is_err()
+    );
+    browser.headers.remove(ORIGIN);
+    assert!(auth.control_session(browser.browser()).is_err());
+    browser.headers.insert(ORIGIN, ORIGIN_URL.parse()?);
+    login.revocation.revoke();
+    assert!(auth.control_session(browser.browser()).is_err());
+    Ok(())
+}

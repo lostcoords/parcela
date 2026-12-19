@@ -1,5 +1,5 @@
-// B10–11. The trusted controller and GitHub authority are synthetic.
-// The browser, TLS listener, QEMU, guest supervisor and app are real.
+// B10–12. The provider responses and peer are synthetic. Authorization,
+// browser, TLS, machine budget, QEMU, guest supervisor and app are real.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -17,12 +17,15 @@ const ip = '127.0.0.1';
 const controlName = 'review.localhost';
 const item = '/acme/shop/pull/42';
 const admission = '/_parcela/admit';
-let ownerCookie;
+const cleanCallback = "location.replace('" + item + "')";
+const cleanHash = createHash('sha256').update(cleanCallback).digest('base64');
 const post = "document.forms[0].submit()";
 const hash = createHash('sha256').update(post).digest('base64');
 const command = process.argv[2];
-const early = process.argv[3] === '--cancel';
-const crash = process.argv[3] === '--crash';
+const mode = process.argv[3] || '--stop';
+assert(['--stop', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale'].includes(mode));
+const early = mode === '--cancel';
+const crash = mode === '--crash';
 const inspectBudget = (...args) => execFileSync(command, args, { timeout: 5000, stdio: ['ignore', 'ignore', 'inherit'] });
 const server = createServer();
 const contexts = [];
@@ -49,15 +52,14 @@ async function test() {
   });
   const lines = createInterface({ input: driver.stdout })[Symbol.asyncIterator]();
   const line = async cmd => {
-    if (cmd) driver.stdin.write(cmd + '\n');
+    if (cmd) driver.stdin.write(JSON.stringify(cmd) + '\n');
     const result = await lines.next();
     assert(!result.done, 'review driver closed');
     return result.value;
   };
-  const name = await line();
-  assert.match(name, /^pr-[a-f0-9]{32}\.localhost$/);
-  const host = name + ':' + edgePort;
-  const preview = 'https://' + host;
+  const rpc = async cmd => JSON.parse(await line(cmd));
+  assert.equal(await line(), 'ready');
+  let name, host, preview;
   const root = join(process.cwd(), 'ca.pem');
   const ca = await readFile(root);
   server.setSecureContext({ key: await readFile('control.key'), cert: await readFile('control.pem') });
@@ -76,12 +78,15 @@ async function test() {
   let issued, launch, stopped;
   const started = Promise.withResolvers();
   let cancelled = false;
-  const stop = async () => {
-    driver.stdin.write('stop\n');
-    const outcome = await launch;
-    if (outcome === 'cancelled') return;
-    assert.equal(await line(), 'stopped');
+  const stop = async proof => {
+    driver.stdin.write(JSON.stringify({ action: 'stop', proof }) + '\n');
+    if (await launch === 'cancelled') return true;
+    const result = await line();
+    if (result === 'denied') return false;
+    assert.equal(result, 'stopped');
+    return true;
   };
+  let booted = false;
   const requests = [];
   const failures = [];
   const handoffHeaders = {
@@ -90,32 +95,72 @@ async function test() {
   };
   async function handle(req, res) {
     assert.equal(req.headers.host, controlName + ':' + controlPort);
-    requests.push(req.url);
+    requests.push(req.url.split('?')[0]);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Referrer-Policy', 'strict-origin');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; script-src 'sha256-" + hash + "'; form-action 'self' " + preview);
+    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; script-src 'sha256-" +
+      hash + "' 'sha256-" + cleanHash + "'; form-action 'self' " + (preview ?? ''));
+    const cookie = req.headers.cookie ?? '';
+    const proof = { cookie, origin: req.headers.origin ?? '' };
+    const deny = () => { res.writeHead(403); res.end('Denied'); };
+    if (req.url.startsWith('/github/callback?') && req.method === 'GET') {
+      const login = await rpc({ action: 'callback', url: controller + req.url, cookie });
+      res.setHeader('Set-Cookie', [login.cookie, '__Host-parcela-review-login=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0']);
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      return res.end('<!doctype html><title>Signed in</title><script>' + cleanCallback + '</script>');
+    }
     if (req.url === item && req.method === 'GET') {
-      // Synthetic owner login, never a production authentication path.
-      const cookie = '__Host-control=' + randomUUID();
-      ownerCookie ??= cookie;
-      res.setHeader('Set-Cookie', cookie + '; Path=/; HttpOnly; Secure; SameSite=Strict');
-      return res.end('<!doctype html><title>Review</title><main>PR 42 · synthetic revision. Its scripts run in this browser.' +
+      const signedIn = cookie.includes('__Host-parcela-review=');
+      return res.end('<!doctype html><title>Review</title><form method="post" action="' +
+        (signedIn ? item : '/login') + '"><button>' +
+        (signedIn ? 'Inspect revision' : 'Sign in with GitHub') + '</button></form>');
+    }
+    if (req.method !== 'POST' || req.headers.origin !== controller ||
+        req.headers['sec-fetch-site'] !== 'same-origin' || req.headers['sec-fetch-user'] !== '?1') return deny();
+    if (req.url === '/login') {
+      const redirect = await rpc({ action: 'begin' });
+      res.setHeader('Set-Cookie', redirect.cookie);
+      return res.end('<!doctype html><title>Authorize</title><a rel="noreferrer" href="' +
+        redirect.destination.replaceAll('&', '&amp;') + '">Continue to fixture provider</a>');
+    }
+    if (req.url === item) {
+      const offer = await rpc({ action: 'inspect', proof });
+      if (offer.denied) return deny();
+      assert.match(offer.operation, /^[0-9a-f-]{36}$/);
+      assert.match(offer.head, /^[0-9a-f]{40}$/);
+      assert.match(offer.base, /^[0-9a-f]{40}$/);
+      assert.match(offer.image, /^[0-9a-f]{64}$/);
+      assert.equal(offer.repository, 'acme/shop');
+      assert.equal(offer.branch, 'main');
+      assert.equal(offer.pull, 42);
+      assert.equal(offer.actor, 2);
+      assert.equal(offer.scope, 'signed-offline-fixture-v1');
+      if (!name) {
+        name = 'pr-' + offer.operation.replaceAll('-', '') + '.localhost';
+        assert.match(name, /^pr-[a-f0-9]{32}\.localhost$/);
+        host = name + ':' + edgePort;
+        preview = 'https://' + host;
+      }
+      return res.end('<!doctype html><title>Review</title><main><p>' + offer.repository + ' PR ' + offer.pull +
+        '</p><p>Head <code id="head">' + offer.head + '</code> against ' + offer.branch + ' ' + offer.base +
+        '</p><p>Source policy ' + offer.scope + '</p><p>Boot manifest ' + offer.image +
+        '</p><p>Guest expires in five minutes.</p>' +
         '<form method="post" target="_blank" rel="noopener" action="/confirm">' +
+        '<input type="hidden" name="operation" value="' + offer.operation + '">' +
+        '<label><input type="checkbox" name="accept" required>I trust this revision. Its scripts run in this browser.</label>' +
         '<button>Approve isolated preview</button></form>' +
         '<form method="post" action="/stop"><button>Stop</button></form></main>');
     }
-    if (req.method !== 'POST' || req.headers.cookie !== ownerCookie ||
-        req.headers.origin !== controller || req.headers['sec-fetch-site'] !== 'same-origin' ||
-        req.headers['sec-fetch-user'] !== '?1') {
-      res.writeHead(403);
-      return res.end('Denied');
-    }
     if (req.url === '/confirm' && !launch) {
-      launch = line('launch').then(value => {
+      const form = new URLSearchParams(await text(req));
+      assert.deepEqual([...form.keys()], ['operation', 'accept']);
+      launch = line({ action: 'confirm', proof, operation: form.get('operation'), accept: form.get('accept') === 'on' }).then(async value => {
         if (value === 'cancelled') return value;
         assert.equal(value, 'booting');
+        booted = true;
+        assert.equal(await probe(), 503);
         started.resolve();
         return line();
       });
@@ -141,9 +186,8 @@ async function test() {
         '"><button>Open</button></form><script>' + post + '</script>');
     }
     if (req.url === '/stop' && launch && !stopped) {
-      cancelled = true;
-      stopped = stop();
-      await stopped;
+      if (!await stop(proof)) return deny();
+      cancelled = stopped = true;
       return res.end('<!doctype html><title>Review</title><main>Guest stopped</main>');
     }
     res.writeHead(409);
@@ -157,11 +201,50 @@ async function test() {
       res.end('Control refused');
     });
   });
-  await mkdir('reviewer', { mode: 0o700 });
-  const context = await browser(join(process.cwd(), 'reviewer'), root);
-  contexts.push(context);
-  context.setDefaultTimeout(8000);
-  const page = await context.newPage();
+  // Intercept the authorization navigation entirely inside Playwright.
+  // The isolated browser resolver also refuses non-loopback destinations.
+  async function signIn(dir) {
+    await mkdir(dir, { mode: 0o700 });
+    const context = await browser(join(process.cwd(), dir), root);
+    contexts.push(context);
+    context.setDefaultTimeout(8000);
+    let exchanges = 0;
+    await context.route('https://github.com/**', async route => {
+      const request = route.request();
+      const target = new URL(request.url());
+      assert.equal(target.pathname, '/login/oauth/authorize');
+      assert.equal(request.method(), 'GET');
+      assert(!(await request.headerValue('cookie')) && !(await request.headerValue('authorization')));
+      const fields = target.searchParams;
+      assert.equal(fields.get('client_id'), 'Iv1ReviewFixture');
+      assert.equal(fields.get('redirect_uri'), controller + '/github/callback');
+      assert.equal(fields.get('code_challenge_method'), 'S256');
+      const challenge = fields.get('code_challenge');
+      assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
+      const code = randomUUID();
+      assert((await rpc({ action: 'authorize', code, challenge })).issued);
+      exchanges++;
+      const location = controller + '/github/callback?code=' + code + '&state=' + fields.get('state');
+      await route.fulfill({ status: 302, headers: { Location: location, 'Cache-Control': 'no-store' } });
+    });
+    const page = await context.newPage();
+    await page.goto(controller + item);
+    await page.getByRole('button', { name: 'Sign in with GitHub' }).click();
+    await page.getByRole('link', { name: 'Continue to fixture provider' }).click();
+    await page.getByRole('button', { name: 'Inspect revision' }).click();
+    await page.getByRole('button', { name: 'Approve isolated preview' }).waitFor();
+    assert.equal(await page.locator('#head').textContent(), 'a'.repeat(40));
+    assert.equal(exchanges, 1);
+    // Restore the browser's unmodified network stack before measuring
+    // cross-site navigation headers and guest traffic.
+    await context.unroute('https://github.com/**');
+    const jar = await context.cookies(controller);
+    assert.deepEqual(jar.map(c => c.name), ['__Host-parcela-review']);
+    assert(jar[0].secure && jar[0].httpOnly && jar[0].sameSite === 'Strict' && jar[0].domain === controlName);
+    return { context, page };
+  }
+  const { context, page } = await signIn('reviewer');
+  const strangerBrowser = early || mode === '--stale' ? null : await signIn('other');
   let submission, bootstrap, rootReply;
   context.on('request', r => {
     if (r.url() === preview + admission && r.method() === 'POST') submission = r;
@@ -170,13 +253,26 @@ async function test() {
     if (r.url() === preview + admission && r.request().method() === 'POST') bootstrap = r;
     if (r.url() === preview + '/' && r.request().method() === 'GET') rootReply = r;
   });
-  await page.goto(controller + item);
-  assert.equal(await probe(), 503);
   assert(!launch);
+  inspectBudget('--idle');
+  const consent = page.getByRole('checkbox');
+  assert(!await consent.isChecked());
+  await page.getByRole('button', { name: 'Approve isolated preview' }).click();
+  assert(!launch);
+  if (mode === '--stale') assert((await rpc({ action: 'stale_at_boot' })).armed);
+  await consent.check();
   const [app] = await Promise.all([
     context.waitForEvent('page', { timeout: 25000 }),
     page.getByRole('button', { name: 'Approve isolated preview' }).click()
   ]);
+  if (mode === '--stale') {
+    await app.getByText('Launch cancelled').waitFor({ timeout: 25000 });
+    assert.equal(await launch, 'cancelled');
+    assert(!booted && !issued && !submission && !bootstrap && !failures.length);
+    inspectBudget('--idle');
+    console.log('PASS changed approved head after confirmation denied before boot, slot released');
+    return;
+  }
   if (early) {
     await started.promise;
     inspectBudget('--busy');
@@ -220,15 +316,11 @@ async function test() {
   assert.equal(await probe({ headers: { Cookie: auth }, localAddress: '127.0.0.2' }), 403);
   assert.equal(await probe({ path: '/api', method: 'POST', headers: { Cookie: auth, Origin: controller } }), 403);
   assert.equal(await probe({ path: '/api', method: 'POST', headers: { Cookie: auth } }), 403);
-  await mkdir('other', { mode: 0o700 });
-  const other = await browser(join(process.cwd(), 'other'), root);
-  contexts.push(other);
+  const { context: other, page: stranger } = strangerBrowser;
   const copied = await (await other.newPage()).goto(preview + '/');
   assert.equal(copied.status(), 403);
   assert.match(await copied.text(), /^This preview is private/);
   assert.deepEqual(await other.cookies(preview), []);
-  const stranger = await other.newPage();
-  await stranger.goto(controller + item);
   const [refused] = await Promise.all([
     stranger.waitForResponse(r => r.url() === controller + '/stop'),
     stranger.getByRole('button', { name: 'Stop' }).click(),
@@ -258,7 +350,7 @@ async function test() {
   const deep = await app.evaluate(() => window.fixture);
   assert.equal(deep.launch, api.launch);
   assert.deepEqual(deep.state, [true, true, true]);
-  assert.equal(await line('refresh'), 'checked');
+  assert.equal(await line({ action: 'refresh' }), 'checked');
   await app.evaluate(() => {
     window.lost = window.active = 0;
     const ws = window.ws = new WebSocket('wss://' + location.host + '/ws');
@@ -282,6 +374,50 @@ async function test() {
     console.log('PASS controller crash closed admission, WSS and SSE, recovered slot only after sandbox exit');
     return;
   }
+  if (mode !== '--stop') {
+    if (mode === '--head' || mode === '--dismiss') {
+      await stranger.goto(controller + item);
+      assert.equal(await line({ action: mode === '--head' ? 'change_head' : 'dismiss' }), 'changed');
+    }
+    const start = performance.now();
+    if (mode === '--head' || mode === '--dismiss') {
+      // A different trusted browser discovers the contradiction. Do not
+      // poll on behalf of the owner, the outstanding grant must end now.
+      const [answer] = await Promise.all([
+        stranger.waitForResponse(r => r.url() === controller + item && r.request().method() === 'POST'),
+        stranger.getByRole('button', { name: 'Inspect revision' }).click(),
+      ]);
+      assert.equal(answer.status(), mode === '--head' ? 200 : 403);
+      if (mode === '--head') assert.equal(await stranger.locator('#head').textContent(), 'd'.repeat(40));
+    } else if (mode === '--signal') {
+      assert(driver.kill('SIGTERM'));
+    } else if (mode === '--expiry') {
+      assert.equal(await line({ action: 'refresh' }), 'checked');
+      // Keep activity near the real 20 s deadline. Neither browser traffic
+      // nor the controller's heartbeat can slide this authorization window.
+      await new Promise(resolve => setTimeout(resolve, 18000));
+      const active = await app.evaluate(async () =>
+        window.lost === 0 && window.ws.readyState === WebSocket.OPEN &&
+        window.events.readyState === EventSource.OPEN && (await fetch('/api')).ok);
+      assert(active, 'review ended early');
+    } else {
+      driver.stdin.write(JSON.stringify({ action: mode === '--peer' ? 'peer_lost' : 'lose_access' }) + '\n');
+    }
+    const [result] = await Promise.all([
+      line(),
+      app.waitForFunction(() => window.lost === 2, null, { timeout: mode === '--expiry' ? 4000 : 2000 }),
+    ]);
+    assert.equal(result, 'stopped');
+    const elapsed = Math.ceil(performance.now() - start);
+    if (mode === '--expiry') assert(elapsed >= 19500 && elapsed <= 22000, 'expiry in ' + elapsed + 'ms');
+    else assert(elapsed <= 2000, 'withdrawal took ' + elapsed + 'ms');
+    assert.equal(await probe({ headers: { Cookie: auth } }), 503);
+    assert.equal(await probe({ path: admission, method: 'POST', body: 'ticket=' + issued, headers: handoffHeaders }), 503);
+    assert(!failures.length);
+    inspectBudget('--idle');
+    console.log('PASS ' + mode.slice(2) + ' closed admission, WSS and SSE and released capacity in ' + elapsed + 'ms');
+    return;
+  }
   const start = performance.now();
   await Promise.all([
     page.getByRole('button', { name: 'Stop' }).click(),
@@ -293,15 +429,17 @@ async function test() {
   assert.equal(await probe({ headers: { Cookie: auth } }), 503);
   assert.equal(await probe({ path: admission, method: 'POST', body: 'ticket=' + issued, headers: handoffHeaders }), 503);
   assert(!failures.length);
-  assert.deepEqual(requests.filter(path => path !== '/favicon.ico'), [item, '/confirm', item, '/stop', '/stop']);
+  assert.equal(requests.filter(path => path === '/confirm').length, 1);
+  assert.equal(requests.filter(path => path === '/stop').length, 2);
   console.log('PASS control stop through stream cancellation and guest exit in ' + elapsed + 'ms');
 }
 
-let timer;
+let timer, success = false;
 try {
   await Promise.race([test(), new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error('review deadline exceeded')), 65000);
   })]);
+  success = true;
 } finally {
   clearTimeout(timer);
   driver?.stdin.end();
@@ -309,6 +447,6 @@ try {
   server.closeAllConnections();
   await Promise.all(contexts.map(context => context.close()));
   if (driver && driver.exitCode === null && !driver.signalCode) await once(driver, 'exit');
-  if (driver && crash) assert.equal(driver.signalCode, 'SIGKILL');
-  else if (driver) assert.equal(driver.exitCode, 0);
+  if (driver && success && crash) assert.equal(driver.signalCode, 'SIGKILL');
+  else if (driver && success) assert.equal(driver.exitCode, 0);
 }

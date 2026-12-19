@@ -100,10 +100,65 @@ Withdrawal cannot erase content already delivered to the reviewer.
 cargo test --offline --locked --features native --lib -- review::authority
 ```
 
-The fixture exercises synthetic OAuth exchange, callback replay, malformed
+Unit tests exercise synthetic OAuth exchange, callback replay, malformed
 or duplicate inputs, wrong peers and browsers, policy changes, stale approval,
-expired decisions, explicit stop, logout, stream loss and restart. Deadline
-tests advance a private test clock. No GitHub account or network is used.
-Still required are the deployed private callback, real GitHub App and
-repository permissions, signed-in reviewers, actual revocation and drain
-timings, and end-to-end browser and VM acceptance under B10 through B12.
+expired decisions, explicit stop, logout, stream loss and restart. These
+deadline tests advance a private clock.
+
+### Browser, authorization and guest together
+
+Run [the disposable KVM browser check](native-review-channel.md#direct-browser-handoff-in-a-disposable-guest)
+once with each Linux browser. The trusted fixture accepts a fixed synthetic
+repository and no project inputs. Playwright intercepts the authorization
+navigation locally. The browser resolver blocks external destinations.
+The test provider supplies a one-use code associated with the requested
+challenge. The [offline client](../examples/native_review/control.rs)
+checks the verifier, code, client ID, repository ID and redirect URL.
+The browser sends its actual login cookie and state to the local HTTPS
+callback and receives a Strict session cookie. The test removes the
+interceptor before measuring the preview navigation.
+
+The control page renders the exact server-side offer and requires a
+separate checkbox for browser execution. Only the operation ID and consent
+come from the form. The [controller](../examples/native-review-browser.rs)
+uses the decision's run and session IDs, reserves capacity before issuing
+the exact preview certificate and rechecks approval after sealing the
+image. It checks again after boot before sending a ticket. Each check
+starts at the edge before the provider call. The edge also caps the lease
+at the authority's absolute boot-clock deadline.
+
+The script uses fresh directories for ten cases and verifies an empty
+installation slot after each one.
+
+| Case | Required observation |
+| --- | --- |
+| Stale after confirmation | An already approved replacement head cannot launch under the old consent. No emulator or ticket is created. |
+| Early Stop | The owner can stop a verified emulator during channel startup. The browser receives no ticket. |
+| Crash | SIGKILL during a WebSocket and SSE closes both. Explicit recovery requires verified process exit. |
+| Stop | A second signed-in browser cannot stop the guest or reuse its URL. The owner's Stop drains streams before release. |
+| Access | A synthetic membership downgrade from maintain to write ends access. |
+| Head and dismissal | A second control session observes a newly approved head or a dismissed review. The original preview closes without waiting for its next poll. |
+| Peer and signal | Loss of the simulated private peer or a real SIGTERM closes admission and destroys the guest. |
+| Expiry | Keep a WebSocket and SSE open and fetch the API 18 seconds after the last positive check. All traffic must end at the 20-second deadline plus drain time. |
+
+On 19 December 2026, Chromium 155 and Brave 1.98.60 each passed all ten
+cases on Linux x86-64 with KVM. These single-run observations include
+guest exit and, for an active preview, browser detection of both stream
+closures. Expiry starts with the last positive check and includes the
+20-second authorization window. The script separately verifies the
+durable slot after each case.
+
+| Trigger | Chromium | Brave |
+| --- | ---: | ---: |
+| Stop during boot | 196 ms | 194 ms |
+| Stop while serving | 148 ms | 159 ms |
+| Access downgrade | 94 ms | 94 ms |
+| SIGTERM | 95 ms | 63 ms |
+| Expiry | 20,096 ms | 20,148 ms |
+
+The tests use real browsers, TLS and disposable QEMU guests on Linux under
+one unprivileged OS user. No GitHub repository, real credential or live
+tailnet is involved. Still required are the deployed private callback,
+GitHub App, real repository permissions and revocation delays, a consented
+private fixture, separate OS accounts and the Mac browser path. Keep
+B10 through B12 closed until those independently pass.

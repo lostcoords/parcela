@@ -2,7 +2,10 @@
 //! A second trusted process uses the same private directory to exercise
 //! contention and post-crash recovery without a long-lived system service.
 use anyhow::{Context, Result, ensure};
-use parcela::review::budget::{Approved, Budget, Phase, Reservation};
+use parcela::review::{
+    authority::Inputs,
+    budget::{Approved, Budget, Phase, Reservation},
+};
 use sha2::{Digest, Sha256};
 use std::{
     env,
@@ -18,25 +21,20 @@ fn root() -> Result<PathBuf> {
     ensure!(dir.is_absolute(), "expected absolute fixture path");
     Ok(dir)
 }
-fn approved(run: Uuid, account: Uuid) -> Result<Approved> {
+pub fn inputs() -> Result<Inputs> {
     let manifest = env::var("PARCELA_TEST_REVIEW_HASH")?;
-    Ok(Approved {
-        run,
-        account,
-        repository: 1,
-        pull: 42,
-        actor: 2,
-        head: "a".repeat(40),
-        base: "b".repeat(40),
+    Ok(Inputs {
+        scope: "signed-offline-fixture-v1".into(),
         image: Sha256::digest(manifest.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect(),
     })
 }
-pub fn reserve(run: Uuid, account: Uuid) -> Result<Reservation> {
+
+pub fn reserve(decision: Approved) -> Result<Reservation> {
     Budget::open(&root()?)?
-        .reserve(approved(run, account)?)?
+        .reserve(decision)?
         .context("another review already occupies this installation")
 }
 pub fn command() -> Result<bool> {
@@ -53,12 +51,16 @@ pub fn command() -> Result<bool> {
         ),
         "--busy" => {
             let budget = Budget::open(&dir)?;
-            let decision = approved(Uuid::new_v4(), Uuid::new_v4())?;
+            let record = budget.pending()?.context("missing audit")?;
+            let decision = Approved {
+                run: Uuid::new_v4(),
+                account: Uuid::new_v4(),
+                ..record.approved.clone()
+            };
             ensure!(
                 budget.reserve(decision)?.is_none(),
                 "a second account acquired the slot"
             );
-            let record = budget.pending()?.context("missing audit")?;
             ensure!(matches!(record.phase, Phase::Running { .. }));
             ensure!(
                 budget.reconcile(record.approved.run).is_err(),

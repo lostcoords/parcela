@@ -42,6 +42,11 @@ impl Deadline {
         }
     }
 
+    pub(super) fn cap_at(mut self, boot_deadline: Duration) -> Self {
+        self.boot = self.boot.min(boot_deadline);
+        self
+    }
+
     pub(super) fn remaining(self) -> Duration {
         let Ok(now) = elapsed() else {
             return Duration::ZERO;

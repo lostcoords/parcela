@@ -13,13 +13,13 @@ cargo build --offline --locked --features native --example native-review-browser
 test_driver=$(realpath "${CARGO_TARGET_DIR:-target}/debug/examples/native-review-browser")
 # shellcheck source=scripts/live/native-review-channel-image.sh
 source "$base/scripts/live/native-review-channel-image.sh"
-mkdir -m700 budget cancel crash
+mkdir -m700 budget
 export PARCELA_TEST_REVIEW_BUDGET="$PWD/budget"
 "$test_driver" --provision
-for step in cancel crash; do ln kernel initrd "$step/"; done
-(cd cancel && timeout -k 3 40 node "$base/tests/fixtures/hmr/check-review.mjs" "$test_driver" --cancel)
-"$test_driver" --idle
-(cd crash && timeout -k 3 80 node "$base/tests/fixtures/hmr/check-review.mjs" "$test_driver" --crash)
-"$test_driver" --idle
-timeout -k 3 80 node "$base/tests/fixtures/hmr/check-review.mjs" "$test_driver"
-"$test_driver" --idle
+for step in stale cancel crash stop access head dismiss peer signal expiry; do
+    echo "Review case: $step"
+    mkdir -m700 "$step"
+    ln kernel initrd "$step/"
+    (cd "$step" && timeout -k 3 80 node "$base/tests/fixtures/hmr/check-review.mjs" "$test_driver" "--$step")
+    "$test_driver" --idle
+done

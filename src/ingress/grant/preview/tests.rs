@@ -201,3 +201,15 @@ async fn cannot_attach_another_launch_even_with_the_right_reservation() -> Resul
     assert!(slot.current().is_none());
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_control_deadline_can_only_shorten_a_provider_check() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let now = crate::ingress::elapsed()?;
+    let check = f.owner.start_check()?.cap_at(now).cap_at(Duration::MAX);
+    assert!(f.owner.verified(check).is_err());
+    let check = f.owner.start_check()?.cap_at(Duration::MAX);
+    advance(CHECK).await;
+    assert!(f.owner.verified(check).is_err());
+    Ok(())
+}

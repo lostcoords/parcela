@@ -227,8 +227,18 @@ impl<G: GitHub> Authority<G> {
         })
     }
 
+    /// Check a trusted control action without re-running GitHub approval.
+    /// Stop must address the same browser session even when GitHub is down.
+    pub fn control_session(&self, browser: Browser<'_>) -> Result<Uuid> {
+        Ok(self.identify(browser, (self.now)()?)?.1)
+    }
+
     pub(super) fn authenticate(&mut self, browser: Browser<'_>, now: Duration) -> Result<Key> {
         self.expire(now);
+        Ok(self.identify(browser, now)?.0)
+    }
+
+    fn identify(&self, browser: Browser<'_>, now: Duration) -> Result<(Key, Uuid)> {
         let mut origins = browser.headers.get_all(ORIGIN).iter();
         let origin = format!("https://{}", self.policy.control);
         ensure!(
@@ -241,13 +251,12 @@ impl<G: GitHub> Authority<G> {
         let key = unique_cookie(browser.headers, SESSION)
             .map(key)
             .context("missing review session")?;
-        ensure!(
-            self.sessions
-                .get(&key)
-                .is_some_and(|s| s.peer == browser.peer),
-            "unbound review session"
-        );
-        Ok(key)
+        let session = self
+            .sessions
+            .get(&key)
+            .filter(|s| s.peer == browser.peer && s.active(now))
+            .context("unbound review session")?;
+        Ok((key, session.id))
     }
 
     pub fn logout(&mut self, browser: Browser<'_>) -> Result<()> {

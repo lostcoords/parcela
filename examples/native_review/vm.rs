@@ -62,7 +62,7 @@ impl Drop for Guest {
 
 impl Fixture {
     pub async fn start(launch: Uuid) -> Result<Self> {
-        Self::start_until(launch, std::future::pending(), || {}, None)
+        Self::start_until(launch, std::future::pending(), || Ok(true), || {}, None)
             .await?
             .context("unexpected cancellation")
     }
@@ -72,9 +72,16 @@ impl Fixture {
         use parcela::ingress::Backend;
         use tokio::time::timeout;
 
-        let mut bad = Self::boot(Uuid::new_v4(), true, std::future::pending(), || {}, None)
-            .await?
-            .context("unexpected cancellation")?;
+        let mut bad = Self::boot(
+            Uuid::new_v4(),
+            true,
+            std::future::pending(),
+            || Ok(true),
+            || {},
+            None,
+        )
+        .await?
+        .context("unexpected cancellation")?;
         let limit = Duration::from_secs(2);
         ensure!(
             matches!(timeout(limit, bad.channel.open()).await?, Err(e) if e.kind() == io::ErrorKind::ConnectionAborted)
@@ -89,16 +96,18 @@ impl Fixture {
     pub async fn start_until(
         launch: Uuid,
         cancel: impl Future<Output = Result<()>>,
+        authorize: impl FnOnce() -> Result<bool>,
         started: impl FnOnce(),
         slot: Option<&mut Reservation>,
     ) -> Result<Option<Self>> {
-        Self::boot(launch, false, cancel, started, slot).await
+        Self::boot(launch, false, cancel, authorize, started, slot).await
     }
 
     async fn boot(
         launch: Uuid,
         fault: bool,
         cancel: impl Future<Output = Result<()>>,
+        authorize: impl FnOnce() -> Result<bool>,
         started: impl FnOnce(),
         mut slot: Option<&mut Reservation>,
     ) -> Result<Option<Self>> {
@@ -129,6 +138,17 @@ impl Fixture {
         let (broker, peer) = std::os::unix::net::UnixStream::pair()?;
         broker.set_nonblocking(true)?;
         let peer = OwnedFd::from(peer);
+        // No source or guest resources leave the controller if the last
+        // reviewer check fails after image verification.
+        let decision = authorize();
+        if !matches!(decision, Ok(true)) {
+            drop((kernel, initrd, broker, peer));
+            if let Some(slot) = slot {
+                slot.cancel()?;
+            }
+            decision?;
+            return Ok(None);
+        }
         if let Some(slot) = slot.as_deref_mut() {
             slot.starting()?;
         }
