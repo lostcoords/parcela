@@ -229,8 +229,20 @@ mod tests {
     async fn idle_edge_must_still_be_connected_and_quiet() -> io::Result<()> {
         let (agent, edge) = UnixStream::pair()?;
         assert!(reusable(&agent));
+        // A concurrent fork can hold the socket until exec, even with
+        // CLOEXEC. Model the extra descriptor and shut down the socket
+        // itself to make EOF visible without a reactor turn.
+        let edge = edge.into_std()?;
+        let inherited = edge.try_clone()?;
         drop(edge);
-        // No reactor turn between the close and the next command.
+        assert!(reusable(&agent));
+        inherited.shutdown(std::net::Shutdown::Write)?;
+        assert!(!reusable(&agent));
+
+        // An ordinary process exit closes the last descriptor eventually.
+        let (agent, edge) = UnixStream::pair()?;
+        drop(edge);
+        timeout(Duration::from_secs(3), agent.readable()).await??;
         assert!(!reusable(&agent));
 
         let (agent, mut edge) = UnixStream::pair()?;
