@@ -87,9 +87,7 @@ fn available() -> TcpListener {
 
 #[test]
 fn restart_resolves_tools_once_before_stopping_the_current_run() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let port = available().local_addr().unwrap().port().to_string();
     let fixture = Fixture::new(WEB, "env:\n  command: sh manager\n");
     let dir = fixture.0.path();
@@ -189,9 +187,7 @@ fn orphan_domain(paired: bool) -> (Fixture, Identity) {
 
 #[test]
 fn domain_autostart_restores_only_the_original_share_after_a_crash() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let (fixture, web) = orphan_domain(true);
     interrupt(&web);
     fixture.success(&["config", "unset", "sharing.pair_domains"]);
@@ -211,9 +207,7 @@ fn domain_autostart_restores_only_the_original_share_after_a_crash() {
 
 #[test]
 fn domain_recovery_refuses_policy_drift_but_can_still_stop() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let (fixture, _) = orphan_domain(false);
     fixture.success(&["config", "set", "sharing.pair_domains", "true"]);
     for args in [["up", "--detach"], ["autostart", "run"]] {
@@ -232,9 +226,7 @@ fn domain_recovery_refuses_policy_drift_but_can_still_stop() {
 
 #[test]
 fn restart_reuses_only_its_own_ports_in_a_full_range() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let (first, second) = loop {
         let a = available();
         let port = a.local_addr().unwrap().port();
@@ -287,9 +279,7 @@ fn process<'a>(status: &'a Value, name: &str) -> &'a Value {
 
 #[test]
 fn restart_service_keeps_sibling_pid_ports_setup_and_generation() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let fixture = Fixture::new(&format!("{WEB}{API}"), "");
     fixture.success(&["up", "--detach", "--no-share"]);
     let before = fixture.success(&["status", "--current"]);
@@ -434,9 +424,7 @@ services:
 
 #[test]
 fn failed_http_replacement_withdraws_routes_but_keeps_siblings_for_retry() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let manifest = WEB.replace(
         "exec python3",
         "if test -f fail; then exit 5; fi; exec python3",
@@ -470,9 +458,7 @@ fn failed_http_replacement_withdraws_routes_but_keeps_siblings_for_retry() {
 
 #[test]
 fn timed_preview_loses_its_domain_even_while_the_owner_is_frozen() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     struct Resume(Identity);
     impl Drop for Resume {
         fn drop(&mut self) {
@@ -519,9 +505,7 @@ fn timed_preview_loses_its_domain_even_while_the_owner_is_frozen() {
 
 #[test]
 fn plain_restart_never_adds_or_downgrades_a_share() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let port = available().local_addr().unwrap().port().to_string();
     let fixture = Fixture::new(
         WEB,
@@ -550,9 +534,7 @@ fn plain_restart_never_adds_or_downgrades_a_share() {
 
 #[test]
 fn a_port_alone_cannot_add_or_replace_a_domain_on_restart() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let fixture = Fixture::new(WEB, "sharing:\n  domains: [saved.test]\n");
     let private = fixture.success(&["up", "--detach", "--no-share"]);
     let port = available().local_addr().unwrap().port().to_string();
@@ -580,9 +562,7 @@ fn a_port_alone_cannot_add_or_replace_a_domain_on_restart() {
 
 #[test]
 fn reuse_checks_all_domains_and_the_actual_port_before_adopting() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let fixture = Fixture::new(WEB, "");
     let port = available().local_addr().unwrap().port().to_string();
     let mut args = [
@@ -632,9 +612,7 @@ fn reuse_checks_all_domains_and_the_actual_port_before_adopting() {
 
 #[test]
 fn preview_role_persists_across_detach_restart_and_login() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let domain_port = available();
     let port = domain_port.local_addr().unwrap().port();
     let fixture = Fixture::new(
@@ -676,9 +654,7 @@ fn preview_role_persists_across_detach_restart_and_login() {
 
 #[test]
 fn incompatible_proxy_refuses_a_serve_restart_before_shutdown() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let fixture = Fixture::new(WEB, "");
     let started = fixture.success(&["up", "--detach", "--no-share"]);
     let path = fixture.0.path().join("state/proxy/router.json");
@@ -699,9 +675,7 @@ fn incompatible_proxy_refuses_a_serve_restart_before_shutdown() {
 #[cfg(target_os = "linux")]
 #[test]
 fn atomic_replacement_does_not_break_a_prepared_detached_launch() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let fixture = Fixture::new(WEB, "env:\n  command: sh replace\n");
     let dir = fixture.0.path();
     let bin = dir.join("parcela");

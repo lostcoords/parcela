@@ -13,13 +13,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-fn caddy() -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join("caddy"))
-        .find(|candidate| candidate.is_file())
-}
-
-fn free_port() -> u16 {
+fn reserve_port() -> TcpListener {
     // A fixture that restarts Caddy briefly releases its port. Never assign
     // that port to another fixture or an ephemeral client in the meantime.
     use std::sync::atomic::{AtomicU16, Ordering};
@@ -27,10 +21,14 @@ fn free_port() -> u16 {
     loop {
         let port = NEXT.fetch_add(1, Ordering::Relaxed);
         assert!(port < 18000, "test listener range exhausted");
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            return listener;
         }
     }
+}
+
+fn free_port() -> u16 {
+    reserve_port().local_addr().unwrap().port()
 }
 
 fn cli(state: &Path, args: &[&str]) -> Output {
@@ -147,10 +145,7 @@ fn nonterminal_trust_refuses_before_creating_state_or_starting_a_backend() {
 
 #[test]
 fn ui_starts_a_personal_server_without_a_project_and_status_does_not_issue_a_ticket() {
-    if caddy().is_none() {
-        eprintln!("skipped: caddy is not on PATH");
-        return;
-    }
+    fixtures::require_caddy(&[]);
     let proxy = Proxy::new();
     let port = free_port();
     let ui = || {
@@ -189,10 +184,7 @@ fn ui_starts_a_personal_server_without_a_project_and_status_does_not_issue_a_tic
 
 #[test]
 fn proxy_start_runs_in_the_background_until_proxy_stop() {
-    let Some(caddy) = caddy() else {
-        eprintln!("skipped: caddy is not on PATH");
-        return;
-    };
+    let caddy = fixtures::require_caddy(&[]);
     let proxy = Proxy::new();
     let port = free_port();
     let caddy = caddy.to_str().unwrap();
@@ -298,10 +290,7 @@ fn proxy_start_runs_in_the_background_until_proxy_stop() {
 
 #[test]
 fn a_busy_port_fails_naming_its_holder_and_keeps_the_saved_profile() {
-    let Some(caddy) = caddy() else {
-        eprintln!("skipped: caddy is not on PATH");
-        return;
-    };
+    let caddy = fixtures::require_caddy(&[]);
     let proxy = Proxy::new();
     let foreign = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = foreign.local_addr().unwrap().port();
@@ -334,10 +323,7 @@ fn a_busy_port_fails_naming_its_holder_and_keeps_the_saved_profile() {
 
 #[test]
 fn only_a_proxy_on_another_protocol_warns() {
-    let Some(caddy) = caddy() else {
-        eprintln!("skipped: caddy is not on PATH");
-        return;
-    };
+    let caddy = fixtures::require_caddy(&[]);
     let proxy = Proxy::new();
     let port = free_port().to_string();
     let caddy = caddy.to_str().unwrap();
@@ -403,12 +389,6 @@ fn only_a_proxy_on_another_protocol_warns() {
     assert_ne!(restarted["pid"], before["pid"]);
 }
 
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|directory| directory.join(program).is_file())
-    })
-}
-
 /// Stops the environments before the proxy guard runs.
 struct Environments<'a> {
     state: &'a Path,
@@ -431,13 +411,7 @@ impl Drop for Environments<'_> {
 
 #[test]
 fn parallel_ups_in_two_checkouts_start_one_proxy_and_both_urls_answer() {
-    if !["caddy", "curl", "python3"]
-        .iter()
-        .all(|program| on_path(program))
-    {
-        eprintln!("skipped: needs caddy, curl and python3 on PATH");
-        return;
-    }
+    fixtures::require_caddy(&["python3", "curl"]);
     let proxy = Proxy::new();
     let root = proxy._t.path().canonicalize().unwrap();
     let port = free_port();
@@ -541,13 +515,7 @@ fn parallel_ups_in_two_checkouts_start_one_proxy_and_both_urls_answer() {
 
 #[test]
 fn domain_names_answer_on_loopback_http_for_a_front_proxy_until_down() {
-    if !["caddy", "curl", "python3"]
-        .iter()
-        .all(|program| on_path(program))
-    {
-        eprintln!("skipped: needs caddy, curl and python3 on PATH");
-        return;
-    }
+    fixtures::require_caddy(&["python3", "curl"]);
     let proxy = Proxy::new();
     let checkout = proxy._t.path().canonicalize().unwrap().join("notes");
     fs::create_dir(&checkout).unwrap();
@@ -703,13 +671,7 @@ fn dashboard_access(state: &Path, https: u16, app: &str) -> (String, String) {
 
 #[test]
 fn browser_offers_stay_local_and_page_actions_preserve_each_runs_sharing() {
-    if !["caddy", "curl", "python3"]
-        .iter()
-        .all(|program| on_path(program))
-    {
-        eprintln!("skipped: needs caddy, curl and python3 on PATH");
-        return;
-    }
+    fixtures::require_caddy(&["python3", "curl"]);
     let proxy = Proxy::new();
     let checkout = proxy._t.path().canonicalize().unwrap().join("notes");
     fs::create_dir(&checkout).unwrap();
@@ -1118,16 +1080,11 @@ fn browser_offers_stay_local_and_page_actions_preserve_each_runs_sharing() {
     drop(environments);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_port_only_root_may_use_is_refused_with_the_reason() {
-    // macOS lets only root listen on loopback ports below 1024.
-    if !cfg!(target_os = "macos") || unsafe { libc::getuid() } == 0 {
-        return;
-    }
-    let Some(caddy) = caddy() else {
-        eprintln!("skipped: caddy is not on PATH");
-        return;
-    };
+    assert_ne!(unsafe { libc::getuid() }, 0, "run this test without root");
+    let caddy = fixtures::require_caddy(&[]);
     let proxy = Proxy::new();
     let started = cli(
         &proxy.state,
@@ -1152,10 +1109,7 @@ fn a_port_only_root_may_use_is_refused_with_the_reason() {
 
 #[test]
 fn open_hands_the_running_url_to_the_browser_and_refuses_a_stopped_one() {
-    if !["caddy", "python3"].iter().all(|program| on_path(program)) {
-        eprintln!("skipped: needs caddy and python3 on PATH");
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let proxy = Proxy::new();
     let root = proxy._t.path().canonicalize().unwrap();
     let port = free_port().to_string();
@@ -1231,9 +1185,7 @@ fn proxy_start_waits_for_a_transient_status_probe_to_release_the_owner_lock() {
         process::Stdio,
         time::{Duration, Instant},
     };
-    let Some(caddy) = caddy() else {
-        return;
-    };
+    let caddy = fixtures::require_caddy(&[]);
     let proxy = Proxy::new();
     let root = proxy._t.path().canonicalize().unwrap();
     let directory = proxy.state.join("proxy");
@@ -1281,12 +1233,10 @@ fn proxy_start_waits_for_a_transient_status_probe_to_release_the_owner_lock() {
 #[test]
 fn proxy_does_not_retain_an_unrelated_listener_inherited_from_its_caller() {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
-    let Some(caddy) = caddy() else {
-        return;
-    };
+    let caddy = fixtures::require_caddy(&[]);
     let proxy = Proxy::new();
-    let foreign_port = free_port();
-    let foreign = TcpListener::bind(("127.0.0.1", foreign_port)).unwrap();
+    let foreign = reserve_port();
+    let foreign_port = foreign.local_addr().unwrap().port();
     let port = free_port().to_string();
     let fd = foreign.as_raw_fd();
     let mut command = Command::new(env!("CARGO_BIN_EXE_parcela"));
@@ -1374,9 +1324,7 @@ fn trust_requires_both_input_and_error_terminals_before_any_state_effects() {
 
 #[test]
 fn page_loads_get_the_badge_and_nothing_else_is_touched() {
-    if caddy().is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3", "curl"]);
     let proxy = Proxy::new();
     let checkout = proxy._t.path().canonicalize().unwrap().join("pages");
     fs::create_dir(&checkout).unwrap();
@@ -1541,9 +1489,7 @@ fn page_loads_get_the_badge_and_nothing_else_is_touched() {
 
 #[test]
 fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else() {
-    if caddy().is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3", "curl"]);
     let proxy = Proxy::new();
     let checkout = proxy._t.path().canonicalize().unwrap().join("idle");
     fs::create_dir(&checkout).unwrap();
@@ -1627,9 +1573,7 @@ fn a_stopped_name_offers_a_page_to_page_loads_and_a_plain_503_to_everything_else
 
 #[test]
 fn doctor_explains_port_precedence_and_leaves_the_other_proxy_alone() {
-    if caddy().is_none() {
-        return;
-    }
+    fixtures::require_caddy(&[]);
     let first = Proxy::new();
     let second = Proxy::new();
     let port = free_port().to_string();
@@ -1695,12 +1639,7 @@ fn doctor_explains_port_precedence_and_leaves_the_other_proxy_alone() {
 
 #[test]
 fn domain_ports_are_isolated_and_a_late_conflict_recovers_without_restart() {
-    if !["caddy", "curl", "python3"]
-        .iter()
-        .all(|tool| on_path(tool))
-    {
-        return;
-    }
+    fixtures::require_caddy(&["python3", "curl"]);
     let proxy = Proxy::new();
     let root = proxy._t.path().canonicalize().unwrap();
     let first = root.join("first");
@@ -1740,6 +1679,8 @@ from loopback import Server
 server = Server(('127.0.0.1', int(os.environ['PORT'])),http.server.SimpleHTTPRequestHandler)
 if '{name}' == 'second':
     busy = socket.socket()
+    # Match the Rust port probe on reruns with old HTTP connections in TIME_WAIT.
+    busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     busy.bind(('127.0.0.1',{port}))
     busy.listen()
     def release():
@@ -1843,10 +1784,7 @@ server.serve_forever()
 
 #[test]
 fn shared_bookmarks_require_confirmation_in_the_correct_account() {
-    if !["caddy", "python3"].iter().all(|program| on_path(program)) {
-        eprintln!("skipped: needs caddy and python3 on PATH");
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let result = Command::new("python3")
         .arg(root.join("tests/fixtures/bookmark.py"))

@@ -772,9 +772,7 @@ fn recovery_preserves_a_timed_preview_and_login_never_restarts_it() {
 
 #[test]
 fn create_up_reuses_the_preview_policy_for_new_and_registered_worktrees() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let f = Fixture::new(true);
     fixtures::write_loopback(&f.source);
     fs::write(

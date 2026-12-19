@@ -282,9 +282,7 @@ fn foreground_watcher_exit_propagates_without_starting_the_proxy() {
 
 #[test]
 fn watcher_sessions_coexist_with_http_and_refuse_a_newer_running_proxy() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let env = Environment::new(WATCHER);
     let web = env.path().join("web");
     fs::create_dir(&web).unwrap();
@@ -372,9 +370,7 @@ fn watcher_doctor_and_up_both_refuse_an_unverified_live_proxy() {
 
 #[test]
 fn invalid_http_to_watcher_restart_preserves_the_running_generation_and_setup() {
-    if parcela::process::on_path("caddy").is_none() {
-        return;
-    }
+    fixtures::require_caddy(&["python3"]);
     let config = "version: 1\nproject: watcher\nhooks:\n  setup: {command: 'echo setup >> setup-count'}\nservices:\n  web:\n    command: python3 loopback.py\n    http: {healthcheck: /}\n";
     let env = Environment::new(config);
     fixtures::write_loopback(env.path());

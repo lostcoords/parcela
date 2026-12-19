@@ -229,11 +229,11 @@ mod tests {
 
     #[test]
     fn dedicated_listener_requires_its_own_chain_authority_and_sni() {
-        if ["caddy", "curl", "openssl"]
-            .iter()
-            .any(|name| crate::process::on_path(name).is_none())
-        {
-            return;
+        for name in ["caddy", "curl", "openssl"] {
+            assert!(
+                crate::process::on_path(name).is_some(),
+                "Caddy reference test requires {name} on PATH"
+            );
         }
         let dir = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
