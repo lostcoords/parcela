@@ -32,7 +32,9 @@ reject() {
 }
 check_change() {
     python -c 'import json,sys
-assert json.load(sys.stdin)["changed"] == (sys.argv[1]=="yes")' "$1"
+result=json.load(sys.stdin)
+assert result["changed"] == (sys.argv[1]=="yes")
+assert result["pending_stage"] is None' "$1"
 }
 edge_pid() { systemctl show -P MainPID parcela-edge; }
 issuer_pid() { systemctl show -P MainPID parcela-issuer; }

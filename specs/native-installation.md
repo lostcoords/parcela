@@ -80,7 +80,7 @@ The machine allocates names and ports before setup. The supervisor registers eac
 
 ## Changing or removing the installation
 
-Use `install --plan` with the intended options before applying a change. Stop affected runs before an upgrade, disabling an account or removal. A maintenance fence blocks new reservations without blocking stop or release. Re-run the same plan after interruption. Resolve ownership or artifact conflicts before proceeding.
+Use `install --plan` with the intended options before applying a change. Stop affected runs before an upgrade, disabling an account or removal. A maintenance fence blocks new reservations without blocking stop or release. Re-run the same plan after interruption. When `resuming` is true, `pending_stage` identifies the step recorded by the installer. A null stage means there is no outstanding work in the journal after this command. An interrupted listener handover rolls back before a new attempt. Resolve ownership or artifact conflicts before proceeding.
 
 - `install --disable alice` retires the enrollment and retains its private state.
 - `install --reenroll alice` issues a new identity with empty state.

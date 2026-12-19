@@ -250,6 +250,7 @@ fn report(journal: &Journal, changed: bool, resuming: bool, plan: bool) -> Resul
         "schema": 1, "operation": if removing { "uninstall" } else { "install" },
         "rotate_intermediate": change.rotate_from.is_some(),
         "plan": plan, "changed": changed, "resuming": resuming, "revision": machine.revision,
+        "pending_stage": (plan && resuming).then_some(change.stage),
         "executable": EXECUTABLE, "sha256": item.sha256, "services": JOBS,
         "edge_uid": machine.edge_uid, "issuer_uid": machine.issuer_uid,
         "files": files, "state": STATE, "runtime": RUNTIME, "accounts": accounts,
@@ -302,7 +303,9 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
             .is_none_or(|j| j.installed.is_none() && j.pending.is_none())
     {
         Jobs::load(false)?;
-        return Ok(json!({"schema": 1, "operation":"uninstall", "plan":plan, "changed":false}));
+        return Ok(
+            json!({"schema": 1, "operation":"uninstall", "plan":plan, "changed":false, "resuming":false, "pending_stage":null}),
+        );
     }
     let mut ids = Identities::load()?;
     let mut journal = match &previous {
