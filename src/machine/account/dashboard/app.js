@@ -252,6 +252,15 @@
     return ws.services?.find(service => service.status === 'exited' && (service.exit_issue || service.exit_code));
   }
 
+  function exitDetail(service) {
+    switch (service.exit_issue) {
+      case 'status_unavailable': return 'Exit status unavailable';
+      case 'http_stopped': return 'HTTP service stopped with exit code 0';
+      case 'probe_incomplete': return 'Exited with code 0 before the readiness check passed';
+      default: return service.exit_code == null ? '' : 'Exit code ' + service.exit_code;
+    }
+  }
+
   function sidebar() {
     const nav = $('nav');
     if (!nav.childElementCount) {
@@ -551,9 +560,9 @@
     if (ws.services?.length) {
       body.append(element('h3', '', ws.active ? 'Services' : 'Last run'));
       for (const service of ws.services) {
+        const detail = exitDetail(service);
         const row = div('service', code(service.name), badge(service.status),
-          service.exit_issue === 'status_unavailable' ? text('Exit status unavailable', 'muted')
-            : service.exit_code != null ? text(`Exit code ${service.exit_code}`, 'muted') : null,
+          detail ? text(detail, 'muted') : null,
           service.pid && ws.active ? text(`PID ${service.pid}`, 'muted') : null);
         if (canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service.restartable) {
           row.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', key: `restart-${ws.run}-${service.name}` }));

@@ -661,9 +661,10 @@ try {
   await page.locator('#nav-issues').click();
   const uncertain = workspaces[5];
   const failed = workspaces[4];
-  for (const [name, exit] of [
-    ['worker', { exit_issue: 'status_unavailable' }],
-    ['web', { exit_code: 0, exit_issue: 'http_stopped' }]
+  for (const [name, exit, detail] of [
+    ['worker', { exit_issue: 'status_unavailable' }, 'Exit status unavailable'],
+    ['web', { exit_code: 0, exit_issue: 'http_stopped' }, 'HTTP service stopped with exit code 0'],
+    ['worker', { exit_code: 0, exit_issue: 'probe_incomplete' }, 'Exited with code 0 before the readiness check passed']
   ]) {
     workspaces[4] = { ...failed, services: [{ name, status: 'exited', ...exit }] };
     await click('Refresh');
@@ -672,6 +673,10 @@ try {
     await dialog.locator('pre').filter({ hasText: name === 'worker' ? 'run complete' : 'Listening' }).waitFor();
     assert.equal(await dialog.getByRole('combobox', { name: 'Service' }).inputValue(), name);
     await click('Done', dialog);
+    await click('Inspect', issue);
+    const service = page.locator('article.expanded .service').filter({ hasText: name });
+    await service.getByText(detail, { exact: true }).waitFor();
+    await page.locator('#nav-issues').click();
   }
   workspaces[4] = failed;
   const guidance = page.getByText(/ownership is uncertain/);
