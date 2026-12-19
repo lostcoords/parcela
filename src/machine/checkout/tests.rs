@@ -451,6 +451,12 @@ fn a_stale_git_worktree_never_borrows_another_repositorys_registration() -> Resu
     let foreign = db.register(&path, None)?;
     foreign.checkout.validate()?;
     check(db.all(false)?, "conflict")?;
+    let dashboard = inspect_worktrees(&main, main.revision, &db.all(false)?)?;
+    let conflict = &dashboard["worktrees"][1];
+    assert_eq!(conflict["state"], "conflict");
+    for key in ["name", "git", "project", "workspace", "revision", "next"] {
+        assert!(conflict[key].is_null(), "{conflict}");
+    }
     let view = worktrees::inventory(Target::Id(foreign.checkout.id), &db.all(false)?)?;
     let rows = view["worktrees"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
@@ -521,6 +527,16 @@ fn jj_inventory_does_not_snapshot_or_discard_edits_and_pins_the_repository() -> 
     assert!(rows.iter().any(
         |row| row["jj_workspace"] == "signup" && row["workspace"] == json!(linked.checkout.id)
     ));
+    let dashboard = inspect_worktrees(&linked, linked.revision, &db.all(false)?)?;
+    assert!(dashboard["warning"].is_null(), "{dashboard}");
+    let rows = dashboard["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["jj_workspace"], "signup");
+    assert_eq!(rows[1]["jj_workspace"], "default");
+    for row in rows {
+        assert_eq!(row["jj_commit"].as_str().unwrap().len(), 40);
+        assert!(row["git"].is_null());
+    }
     assert_eq!(op(), before);
     let new = repo.destination("moved");
     fs::rename(&old, &new)?;
@@ -753,6 +769,102 @@ fn inspect_git_returns_only_the_selected_head_and_change_counts() -> Result<()> 
     fs::rename(&repo.project, repo.root.join("saved"))?;
     fs::create_dir(&repo.project)?;
     assert!(inspect(&item, item.revision).is_err());
+    Ok(())
+}
+
+#[test]
+fn inspect_worktrees_checks_the_registration_and_only_lists_verified_refs() -> Result<()> {
+    let repo = Repo::new(false);
+    repo.create("signup")?;
+    repo.create("unregistered")?;
+    let sibling = repo.destination("signup").join("apps/web");
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let main = db.register(&repo.project, None)?;
+    let linked = db.register(&sibling, Some("signup"))?;
+    let run = uuid::Uuid::new_v4();
+    db.intent(main.checkout.id, run)?;
+    let items = db.all(false)?;
+    assert!(inspect_worktrees(&main, main.revision, &items).is_err());
+    assert!(inspect_worktrees(&linked, linked.revision + 1, &items).is_err());
+    let marker = repo.root.join("filter-ran");
+    repo.run(
+        "git",
+        &[
+            "config",
+            "filter.fixture.clean",
+            &format!("touch {}", marker.display()),
+        ],
+    );
+    fs::write(repo.project.join("src/readme"), "private edit")?;
+    let view = inspect_worktrees(&linked, linked.revision, &items)?;
+    assert!(view["warning"].is_null(), "{view}");
+    assert_eq!(view["workspace"], json!(linked.checkout.id));
+    assert_eq!(view["revision"], linked.revision);
+    let rows = view["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["workspace"], view["workspace"]);
+    assert_eq!(rows[0]["active"], false);
+    assert_eq!(rows[0]["state"], "registered");
+    assert!(rows[0]["git"]["branch"].is_null());
+    let active = rows.iter().find(|row| row["active"] == true).unwrap();
+    assert_eq!(active["workspace"], json!(main.checkout.id));
+    assert_eq!(active["run"], json!(run));
+    assert_eq!(
+        active["git"]["branch"],
+        repo.run("git", &["branch", "--show-current"]).trim()
+    );
+    assert_eq!(active["git"]["head"], rows[0]["git"]["head"]);
+    let unregistered = rows
+        .iter()
+        .find(|row| row["state"] == "unregistered")
+        .unwrap();
+    assert!(unregistered["workspace"].is_null());
+    assert!(unregistered["next"].as_str().unwrap().contains("Review"));
+    assert!(db.all(false)? == items);
+    assert!(!view.to_string().contains("private edit"));
+    assert!(!marker.exists() && !sibling.join("service-ran").exists());
+    fs::rename(repo.destination("signup"), repo.destination("moved"))?;
+    assert!(inspect_worktrees(&linked, linked.revision, &items).is_err());
+    Ok(())
+}
+
+#[test]
+fn inspect_worktrees_bounds_the_list_and_keeps_tool_diagnostics_private() -> Result<()> {
+    let repo = Repo::new(false);
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let main = db.register(&repo.project, None)?;
+    fs::write(repo.root.join(".git/config"), "[private-diagnostic")?;
+    let mut items = db.all(false)?;
+    let fallback = inspect_worktrees(&main, main.revision, &items)?;
+    assert!(
+        fallback["warning"]
+            .as_str()
+            .unwrap()
+            .contains("unavailable")
+    );
+    assert!(!fallback.to_string().contains("private-diagnostic"));
+    assert_eq!(
+        fallback["worktrees"][0]["workspace"],
+        json!(main.checkout.id)
+    );
+    assert!(fallback["worktrees"][0]["git"].is_null());
+    for index in 0..130 {
+        let mut missing = main.clone();
+        missing.checkout.source = repo._tmp.path().join(format!("absent-{index}"));
+        missing.checkout.identity = format!("born:fixture-{index}");
+        missing.checkout.id = uuid::Uuid::new_v4();
+        items.push(missing);
+    }
+    let view = inspect_worktrees(&main, main.revision, &items)?;
+    let rows = view["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 128);
+    assert_eq!(rows[0]["workspace"], json!(main.checkout.id));
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|row| row["state"] == "missing" && row["next"].is_null())
+    );
+    assert!(view["warning"].as_str().unwrap().contains("too large"));
     Ok(())
 }
 

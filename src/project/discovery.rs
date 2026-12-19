@@ -16,6 +16,7 @@ use std::{
 pub struct Checkout {
     pub source: PathBuf,
     pub name: Option<String>,
+    pub jj_commit: Option<String>,
     pub git: Option<GitHead>,
 }
 
@@ -68,16 +69,52 @@ pub fn discover(source: &Path) -> Result<Vec<Checkout>> {
         return Ok(vec![Checkout {
             source,
             name: None,
+            jj_commit: None,
             git: None,
         }]);
     };
-    let jj = root.join(".jj").is_dir();
+    Ok(list(root, root.join(".jj").is_dir(), false)?.entries)
+}
+
+pub(crate) struct Inventory {
+    pub entries: Vec<Checkout>,
+    pub incomplete: bool,
+}
+
+/// The agent already verified this exact root. Never select a parent or use
+/// the caller's shell, private project inputs, or per-user tool configuration.
+pub(crate) fn dashboard(root: &Path, vcs: &str) -> Result<Inventory> {
+    ensure!(matches!(vcs, "git" | "jj"), "not_a_repository");
+    let mut inventory = list(root, vcs == "jj", true)?;
+    inventory.incomplete |= !inventory.entries.iter().any(|entry| entry.source == root);
+    Ok(inventory)
+}
+
+fn list(root: &Path, jj: bool, dashboard: bool) -> Result<Inventory> {
     let mut command = if jj {
         Command::new("jj")
     } else {
         super::git(root)
     };
+    if dashboard {
+        command
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("LANG", "C.UTF-8")
+            .env("JJ_CONFIG", "")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_TERMINAL_PROMPT", "0");
+    }
     if jj {
+        if dashboard {
+            // Reading recorded workspace targets needs no external Git command.
+            // A repository-local override must not choose a helper for the agent.
+            command.arg(r#"--config=git.executable-path="/dev/null""#);
+        }
         command.arg("--repository").arg(root).args([
             "--ignore-working-copy",
             "--at-op=@",
@@ -86,9 +123,20 @@ pub fn discover(source: &Path) -> Result<Vec<Checkout>> {
             "workspace",
             "list",
             "--template",
-            "name ++ \"\\0\" ++ root ++ \"\\0\"",
+            if dashboard {
+                r#"self.name() ++ "\0" ++ self.root() ++ "\0" ++ self.target().commit_id() ++ "\0""#
+            } else {
+                r#"name ++ "\0" ++ root ++ "\0""#
+            },
         ]);
     } else {
+        if dashboard {
+            command
+                .arg("--git-dir")
+                .arg(root.join(".git"))
+                .arg("--work-tree")
+                .arg(root);
+        }
         command.args(["worktree", "list", "--porcelain", "-z"]);
     }
     let output = process::capture(&mut command, Duration::from_secs(3), 512000)?;
@@ -99,20 +147,34 @@ pub fn discover(source: &Path) -> Result<Vec<Checkout>> {
         String::from_utf8_lossy(&output.stderr)
     );
     if jj {
-        parse_jj(&output.stdout)
+        parse_jj(&output.stdout, dashboard)
     } else {
-        parse_git(&output.stdout)
+        Ok(Inventory {
+            entries: parse_git(&output.stdout)?,
+            incomplete: false,
+        })
     }
 }
-fn parse_jj(bytes: &[u8]) -> Result<Vec<Checkout>> {
+
+fn parse_jj(bytes: &[u8], dashboard: bool) -> Result<Inventory> {
     let text = std::str::from_utf8(bytes)?;
     let fields = text.split_terminator('\0').collect::<Vec<_>>();
-    let (rows, remainder) = fields.as_chunks::<2>();
-    ensure!(remainder.is_empty(), "invalid jj workspace inventory");
-    let mut checkouts = Vec::new();
+    let rows = fields.chunks_exact(if dashboard { 3 } else { 2 });
+    ensure!(
+        rows.remainder().is_empty(),
+        "invalid jj workspace inventory"
+    );
+    let mut entries = Vec::new();
+    let mut incomplete = false;
     for row in rows {
         let path = PathBuf::from(row[1]);
         if !path.is_absolute() {
+            // Older jj workspaces may lack recorded roots. Never pass an
+            // unverified name into an agent diagnostic or browser response.
+            if dashboard {
+                incomplete = true;
+                continue;
+            }
             // The proxy inventories checkouts every few seconds; say this once per workspace.
             static NOTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
             if NOTED
@@ -126,13 +188,24 @@ fn parse_jj(bytes: &[u8]) -> Result<Vec<Checkout>> {
             }
             continue;
         }
-        checkouts.push(Checkout {
+        let jj_commit = row.get(2).copied();
+        ensure!(
+            jj_commit.is_none_or(
+                |id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+            ),
+            "invalid jj commit"
+        );
+        entries.push(Checkout {
             source: path,
             name: Some(row[0].into()),
+            jj_commit: jj_commit.map(str::to_owned),
             git: None,
         });
     }
-    Ok(checkouts)
+    Ok(Inventory {
+        entries,
+        incomplete,
+    })
 }
 fn parse_git(bytes: &[u8]) -> Result<Vec<Checkout>> {
     let mut rows = Vec::new();
@@ -148,6 +221,7 @@ fn parse_git(bytes: &[u8]) -> Result<Vec<Checkout>> {
             current = Some(Checkout {
                 source: path,
                 name: None,
+                jj_commit: None,
                 git: None,
             });
         } else if let Some(head) = field.strip_prefix("HEAD ")
@@ -185,6 +259,18 @@ mod tests {
         let detached = rows[1].git.as_ref().unwrap();
         assert!(detached.branch.is_none());
         assert!(detached.head.as_deref().unwrap().starts_with("def"));
-        assert!(super::parse_jj(b"odd\0fields\0count\0").is_err());
+        assert!(super::parse_jj(b"odd\0fields\0count\0", false).is_err());
+    }
+
+    #[test]
+    fn dashboard_marks_missing_jj_roots_and_requires_recorded_commits() {
+        let id = "b".repeat(40);
+        let bytes = format!("lost\0\0{id}\0current\0/tmp/project\0{id}\0");
+        let view = super::parse_jj(bytes.as_bytes(), true).unwrap();
+        assert!(view.incomplete);
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].name.as_deref(), Some("current"));
+        assert_eq!(view.entries[0].jj_commit.as_ref(), Some(&id));
+        assert!(super::parse_jj(b"current\0/tmp/project\0not-an-id\0", true).is_err());
     }
 }

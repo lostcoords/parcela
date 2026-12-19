@@ -5,8 +5,9 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
+import { createRequire } from 'node:module';
 
+const { chromium } = createRequire(import.meta.url)(process.env.PARCELA_PLAYWRIGHT_MODULE || 'playwright');
 const origin = 'https://dashboard-test.localhost:32761';
 const ticket = 'launch-ticket-for-test';
 const csrf = 'private-action-token';
@@ -91,6 +92,7 @@ const approvals = new Map();
 const deviceReviews = new Map();
 let sequence = 0;
 let polls = 0;
+let inventories = 0;
 const exampleShare = {
   id: workspaceId(901), run: workspaces[0].run, service: 'web', audience: 'lan',
   url: 'https://storefront-k4h7nv2q5z.local:32761', state: 'published',
@@ -152,6 +154,23 @@ async function respond(route) {
       return ok({ workspace: ws.workspace, vcs: ws.vcs, revision: ws.revision + Number(stale),
         branch: bad, commit: 'b'.repeat(40), jj_workspace: 'feature',
         changes: { state: 'checked', changed: 3, untracked: 2, ahead: 1 } });
+    }
+    if (ws && action === 'inspect-worktrees') {
+      assert(authenticated);
+      assert.deepEqual(data, { revision: ws.revision });
+      inventories++;
+      const row = (item, branch) => ({ workspace: item.workspace, revision: item.revision, path: item.path, name: item.name,
+        state: 'registered', active: item.active, run: item.active ? item.run : null,
+        git: { branch, head: '7'.repeat(40) } });
+      const jj = ws.vcs === 'jj';
+      return ok({ workspace: ws.workspace, revision: ws.revision + Number(stale), vcs: ws.vcs,
+        warning: jj ? 'Showing a partial list.' : null,
+        worktrees: jj ? [{ ...row(ws), git: null, jj_workspace: 'signup', jj_commit: 'a'.repeat(40) }] : [
+          row(ws, 'main'), row(workspaces[1], bad), row(workspaces[3], null),
+          { path: '/tmp/waiting', state: 'unregistered', next: 'Review the checkout, then run parcela up there.' },
+          { path: '/tmp/missing', state: 'missing', workspace: workspaceId(32), active: false },
+          { path: '/tmp/' + 'long'.repeat(40), state: 'conflict', next: 'Unsafe instruction' }
+        ] });
     }
     if (ws && action === 'prepare') {
       assert.equal(data.revision, ws.revision);
@@ -264,6 +283,45 @@ try {
   assert.equal(await dialog.getByText(bad, { exact: true }).count(), 0);
   stale = false;
   await click('Done', dialog);
+  assert.equal(inventories, 0);
+  await click('Browse Git worktrees', env('storefront'));
+  await dialog.getByText('6 paths').waitFor();
+  assert.equal(inventories, 1);
+  assert.equal(await dialog.locator('img, a, .warning').count(), 0);
+  assert(!/Unsafe instruction|false|null/.test(await dialog.innerText()));
+  for (const title of ['Selected', 'main', bad, 'Detached HEAD', 'Unregistered', 'Missing', 'Conflict',
+    'Review the checkout, then run parcela up there.', workspaceId(2), workspaceId(102)]) {
+    await dialog.getByText(title, { exact: true }).waitFor();
+  }
+  assert.equal(await dialog.getByText('Verified', { exact: true }).count(), 3);
+  assert.equal(await dialog.getByText('Active', { exact: true }).count(), 2);
+  assert.equal(await dialog.getByText('Stopped', { exact: true }).count(), 2);
+  assert.equal(await by('View environment', dialog).count(), 2);
+  assert.equal(await by('Start', dialog).count(), 0);
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
+  await noOverflow();
+  const find = dialog.getByRole('searchbox');
+  for (const term of ['MAIN', workspaceId(2), workspaceId(102), '/tmp/waiting']) {
+    await find.fill(term);
+    await dialog.getByText('1 path', { exact: true }).waitFor();
+  }
+  await find.fill('not-a-match');
+  await dialog.getByText('No matching checkouts.').waitFor();
+  assert.equal(inventories, 1);
+  stale = true;
+  await click('Refresh list', dialog);
+  await dialog.getByText(/Checkout changed/).waitFor();
+  assert.equal(await dialog.locator('.worktree').count(), 0);
+  stale = false;
+  await click('Refresh list', dialog);
+  await find.fill(workspaceId(2));
+  await click('View environment', dialog);
+  await env('payments').getByText(workspaceId(2), { exact: true }).waitFor();
+  assert.equal(inventories, 3);
+  assert.equal(writes.length, 1);
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await env('storefront').locator('.disclosure').click();
   assert.equal(await by('Restart', env('storefront')).count(), 1);
   assert.equal(await by('Stop', env('billing')).count(), 0);
   const local = env('storefront').getByRole('link').first();
@@ -416,11 +474,19 @@ try {
   assert((await preview.innerText()).includes('reconnect PATH'));
   assert(!(await preview.innerText()).includes('status --worktrees'));
   assert.equal(await by('Read jj revision', preview).count(), 0);
+  assert.equal(await by('Browse jj workspaces', preview).count(), 0);
   workspaces[6].checkout_state = 'verified';
   await click('Refresh');
   await click('Read jj revision', preview);
   await dialog.getByText(/last recorded revision/).waitFor();
   await dialog.getByText('feature', { exact: true }).waitFor();
+  await click('Done', dialog);
+  await click('Browse jj workspaces', preview);
+  await dialog.getByText('signup', { exact: true }).waitFor();
+  await dialog.getByText('a'.repeat(40), { exact: true }).waitFor();
+  await dialog.locator('.warning').getByText(/partial list/).waitFor();
+  await dialog.getByText('parcela -w ' + workspaceId(7) + ' status --worktrees', { exact: true }).waitFor();
+  assert.equal(inventories, 4);
   await click('Done', dialog);
   workspaces[6].checkout_state = 'replaced';
   await click('Refresh');
@@ -707,6 +773,14 @@ try {
   await env('storefront').getByText('Host only').waitFor();
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(await page.locator('a[href*=".example.test"]').count(), 0);
+  await env('storefront').locator('.disclosure').click();
+  assert.equal(inventories, 4);
+  await click('Browse Git worktrees', env('storefront'));
+  await dialog.getByText(/terminal commands refer to the host/).waitFor();
+  await dialog.getByText('payments', { exact: true }).waitFor();
+  assert.equal(await dialog.locator('a').count(), 0);
+  assert.equal(inventories, 5);
+  await click('Done', dialog);
   await nav('Routes');
   await env('storefront').locator('.disclosure').click();
   await page.getByText(/opens only on the host/).waitFor();

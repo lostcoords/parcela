@@ -157,7 +157,8 @@ impl Agent {
             return Ok(json!(prefs));
         }
         let (id, action) = workspace(path)?;
-        if action == "inspect-checkout" {
+        if matches!(action, "inspect-checkout" | "inspect-worktrees") {
+            let siblings = action == "inspect-worktrees";
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Inspection {
@@ -173,8 +174,13 @@ impl Agent {
             let account = self.account.clone();
             let result = spawn_blocking(move || -> Result<_> {
                 let _permit = permit;
-                let item = Catalog::open(&account, false)?.get(id)?;
-                let result = checkout::inspect(&item, revision)?;
+                let catalog = Catalog::open(&account, false)?;
+                let item = catalog.get(id)?;
+                let result = if siblings {
+                    checkout::inspect_worktrees(&item, revision, &catalog.all(false)?)?
+                } else {
+                    checkout::inspect(&item, revision)?
+                };
                 ensure!(
                     Catalog::open(&account, false)?.get(id)? == item,
                     "workspace_changed"

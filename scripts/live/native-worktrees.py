@@ -59,7 +59,7 @@ def check_https(status):
     return origin
 
 
-def inspect_checkout(path, selected):
+def inspect_checkout(path, selected, sibling):
     fixture = importlib.import_module("native-accounts")
     fixture.TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
     origin, ticket = cli("ui")["launch"].split("/#login=")
@@ -69,19 +69,42 @@ def inspect_checkout(path, selected):
     headers["Cookie"] = response.getheader("set-cookie").split(";")[0]
     _, state = fixture.request(origin, "/api/state", headers=headers)
     headers["X-CSRF-Token"] = json.loads(state)["csrf"]
-    api = f'/api/workspaces/{selected["workspace"]}/inspect-checkout'
+    base = f'/api/workspaces/{selected["workspace"]}/'
     revision = selected["revision"]
-    fixture.request(origin, api, {"revision": revision + 1}, status=409, headers=headers)
-    fixture.request(origin, api, {"revision": revision, "path": str(path)}, status=409, headers=headers)
-    _, content = fixture.request(origin, api, {"revision": revision}, headers=headers)
-    assert b"my changes" not in content and b"uncommitted" not in content
-    result = json.loads(content)
-    assert result["workspace"] == selected["workspace"] and result["revision"] == revision
+
+    def read(action):
+        api = base + action
+        fixture.request(origin, api, status=409, headers=headers)
+        fixture.request(origin, api, {"revision": revision + 1}, status=409, headers=headers)
+        fixture.request(origin, api, {"revision": revision, "path": str(path)}, status=409, headers=headers)
+        _, content = fixture.request(origin, api, {"revision": revision}, headers=headers)
+        assert b"my changes" not in content and b"uncommitted" not in content
+        result = json.loads(content)
+        assert result["workspace"] == selected["workspace"] and result["revision"] == revision
+        return result
+
+    result = read("inspect-checkout")
     assert result["vcs"] == selected["vcs"] and len(result["commit"]) == 40, result
     if result["vcs"] == "git":
         assert result["branch"] is None and result["changes"]["untracked"] >= 1, result
     else:
         assert result["jj_workspace"] == "feature" and result["changes"] is None
+    inventory = read("inspect-worktrees")
+    assert not inventory["warning"] and inventory["vcs"] == selected["vcs"], inventory
+    current, other = inventory["worktrees"]
+    assert current["workspace"] == selected["workspace"] and current["path"] == str(path)
+    assert current["active"] and current["run"] == selected["run"] and current["state"] == "registered"
+    assert other["workspace"] is None and other["state"] == "unregistered" and other["path"] == str(sibling)
+    if result["vcs"] == "git":
+        assert current["git"]["head"] == result["commit"] and other["git"]["branch"] == "main"
+    else:
+        assert current["jj_commit"] == result["commit"] and other["jj_workspace"] == "default"
+
+    def registrations(body):
+        return {(w["workspace"], w["revision"]) for w in json.loads(body)["workspaces"]}
+
+    _, refreshed = fixture.request(origin, "/api/state", headers=headers)
+    assert registrations(state) == registrations(refreshed)
     fixture.request(origin, "/api/logout", {}, headers=headers)
 
 
@@ -99,7 +122,7 @@ def exercise(path, move, sibling=None):
     assert count.read_text() == "started\n"
     (path / "my changes").write_text("uncommitted")
     if sibling:
-        inspect_checkout(path, selected)
+        inspect_checkout(path, selected, sibling)
     assert read_https(origin, "/upstream-failure") == (502, b"")
     # Make the account drop a real upstream with its response still pending.
     # A withdrawn route must send 503 even if the private socket closes first.

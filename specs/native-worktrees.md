@@ -32,6 +32,16 @@ A path in the VCS list can outlive the checkout. Parcela checks the physical roo
 
 Use your VCS for other branch or revision choices. Review branch code, commands and data bindings before running `parcela up` there. Trusted worktrees run with your OS account's authority.
 
+## Browse siblings in the dashboard
+
+Expand a verified checkout under **Environments**. Choose **Browse Git worktrees** or **Browse jj workspaces**. The selected path appears first. Search by branch, workspace name, commit, path or ID. **View environment** opens a verified sibling in the same list. Opening the dialog, searching and following that link never register a checkout or start a run.
+
+**Active** means a run holds the registration, including during startup and shutdown. **Stopped** means the registration has no active run. Compare the full path and workspace ID when names repeat. Unregistered checkouts have no Parcela ID. A missing, replaced or conflicting checkout needs inspection on the host before it can be used.
+
+Only opening the list or choosing **Refresh list** asks the account agent to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
+
+The agent uses its own tool search path. If Git or jj is unavailable, the list shows registered paths only. A warning identifies an incomplete inventory, including old jj records without a root. The dashboard shows up to 128 paths within a 240 KiB row budget. Use the displayed `parcela -w ID status --worktrees` command in a terminal on the host for the CLI inventory.
+
 ## Keep a bookmark after moving a checkout
 
 1. Save the workspace and run IDs from `parcela --json status`. Stop the observed run with `parcela -w ID down --if-run RUN`. If the directory has already moved, use the ID from a listing. A pending release still holds the lease.
@@ -72,20 +82,23 @@ the names.
 
 To distinguish similar checkout labels, paste a workspace or run ID in
 **Projects** or **Environments**. Expand the checkout for its full path,
-source type and both IDs. For a verified Git or jj checkout, run the
-displayed `status --worktrees` command on the host to see its siblings.
+source type and both IDs.
 
 ## Verification
 
 Use the [offline Linux installation fixture](native-installation.md#reproduce-the-linux-check). Include signed Git, jj and runtime dependency packages to exercise both VCS paths in the guest. The fixture prints exactly which kinds of checkout it tested. The PostgreSQL check uses its own private network, PID and mount namespaces and an explicit local socket.
 
 ```sh
-PARCELA_NO_TRUST=1 cargo test --locked --features native --lib -- machine::checkout machine::account::catalog machine::data::tests
+PARCELA_NO_TRUST=1 cargo test --locked --features native --lib -- machine::checkout project::discovery machine::account::catalog machine::data::tests
+PARCELA_CHROMIUM_EXECUTABLE=/usr/bin/chromium node tests/fixtures/hmr/check-dashboard.mjs
+PARCELA_CHROMIUM_EXECUTABLE=/opt/brave-bin/brave node tests/fixtures/hmr/check-dashboard.mjs
 scripts/check-install-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL" "$GIT_PACKAGE" "$JJ_PACKAGE" "$ZLIB_NG"
 scripts/check-native-data "$POSTGRESQL"
 ```
 
 ### Linux evidence
+
+The Linux checkout tests exercised the dashboard inventory with disposable Git and jj repositories. They covered unchanged jj operations after unrecorded edits, a configured Git filter, stale registration revisions, a replaced sibling, a failed VCS listing and the display limit. The Chromium and Brave tests exercised the packaged client against a scripted account API. These browser checks use no installed agent or network listener.
 
 On 2026-12-19, the offline Arch guest passed 30 installation checks including the worktree fixture with Git 2.56.0 and jj 0.46.0. As the enrolled, unprivileged user, the fixture moved a plain checkout, a linked Git worktree and a jj workspace while each had a live app. Reconnect refused the active lease. An ID-bound stop worked with no tools on PATH. Neither a new directory at the old path nor a symlink to the new path could take the registration. Reconnecting the physical directory kept the workspace ID, dirty file and setup count. A TLS-verified GET on the original service URL at port 32443 reached the successor run. The previous run ID could no longer stop it.
 

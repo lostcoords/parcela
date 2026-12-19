@@ -276,6 +276,12 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
 }
 .inspection:not(:empty) { display: grid; gap: 10px }
 .inspection:empty { display: none }
+.worktree-search .search { width: min(100%, 310px) }
+.worktree { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-block: 16px }
+.worktree > .actions { justify-content: space-between }
+.worktree > code { white-space: pre-wrap }
+.worktree > button { justify-self: start }
+.worktree dl:empty { display: none }
 #panel h3 { border-top: 1px solid var(--line); padding-top: 18px }
 .plan { display: grid; gap: 7px }
 .plan strong { font-size: 13px }

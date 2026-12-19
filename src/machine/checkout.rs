@@ -17,7 +17,7 @@ use std::{
     io::{ErrorKind, Write},
     path::Path,
 };
-pub(super) use worktrees::worktrees;
+pub(super) use worktrees::{inspect_worktrees, worktrees};
 
 #[derive(Args, Default)]
 #[command(

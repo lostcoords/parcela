@@ -105,8 +105,8 @@
   }
 
   function badge(status) {
-    const good = ['ready', 'running', 'published', 'connected', 'completed', 'trusted'];
-    const bad = ['failed', 'uncertain', 'unavailable', 'exited', 'owner_unavailable', 'certificate_unavailable', 'edge_unavailable'];
+    const good = ['ready', 'running', 'published', 'connected', 'completed', 'trusted', 'verified', 'active'];
+    const bad = ['failed', 'uncertain', 'unavailable', 'exited', 'owner_unavailable', 'certificate_unavailable', 'edge_unavailable', 'conflict', 'unverified'];
     const busy = ['starting', 'stopping', 'pending', 'restarting', 'verifying', 'release_pending', 'retirement_pending'];
     const tone = good.includes(status) ? 'good' : bad.includes(status) ? 'bad' : busy.includes(status) ? 'busy' : '';
     return text(label(status), `badge ${tone}`);
@@ -566,6 +566,8 @@
         checkoutInspection(ws, true);
         footer.replaceChildren(button('Done', closeDialog));
       }, { glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
+      actions.append(button(ws.vcs === 'git' ? 'Browse Git worktrees' : 'Browse jj workspaces',
+        () => browseWorktrees(ws), { glyph: 'projects', key: 'inspect-worktrees-' + ws.workspace }));
     }
     if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
       actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
@@ -1378,6 +1380,14 @@
     return ws.vcs === 'git' ? 'Check Git status' : 'Read jj revision';
   }
 
+  async function inspect(ws, action) {
+    const info = await api(workspacePath(ws, action), { revision: ws.revision });
+    if (info.workspace !== ws.workspace || info.revision !== ws.revision || info.vcs !== ws.vcs) {
+      throw new Error('Checkout changed. Close this view and refresh.');
+    }
+    return info;
+  }
+
   // Only a click asks the host to inspect a verified checkout. Inventory
   // refreshes never invoke a VCS or carry branch names into another dialog.
   function checkoutInspection(ws, start) {
@@ -1390,11 +1400,8 @@
       check.disabled = true;
       results.replaceChildren(note('Checking the registered checkout…'));
       try {
-        const info = await api(workspacePath(ws, 'inspect-checkout'), { revision: ws.revision });
+        const info = await inspect(ws, 'inspect-checkout');
         if (!results.isConnected) return;
-        if (info.workspace !== ws.workspace || info.revision !== ws.revision || info.vcs !== ws.vcs) {
-          throw new Error('Checkout changed. Close this view and refresh.');
-        }
         const commit = info.commit ? code(clean(info.commit)) : 'Unavailable';
         if (ws.vcs === 'jj') {
           results.replaceChildren(fields({ Workspace: code(clean(info.jj_workspace)), 'Recorded commit': commit }),
@@ -1417,6 +1424,83 @@
       }
     }
     if (start) load();
+  }
+
+  function browseWorktrees(ws) {
+    const git = ws.vcs === 'git';
+    const current = openDialog(git ? 'Git worktrees' : 'jj workspaces', true);
+    const refresh = button('Refresh list', load, { glyph: 'refresh' });
+    footer.replaceChildren(refresh, button('Done', closeDialog));
+    load();
+
+    async function load() {
+      refresh.disabled = true;
+      $('#failure').hidden = true;
+      panel.replaceChildren(note('Reading checkouts on the host…'));
+      try {
+        const { worktrees, warning } = await inspect(ws, 'inspect-worktrees');
+        if (current !== modal) return;
+        const search = element('input');
+        search.type = 'search';
+        search.autocomplete = 'off';
+        search.placeholder = git ? 'Find a branch, commit, path or ID' : 'Find a workspace, commit, path or ID';
+        search.setAttribute('aria-label', search.placeholder);
+        const count = text('', 'muted');
+        count.setAttribute('aria-live', 'polite');
+        const list = div('worktrees');
+        function showMatches() {
+          const term = search.value.trim().toLowerCase();
+          const rows = worktrees.filter(row => [row.path, row.name, row.workspace, row.run, row.state, row.project,
+            row.jj_workspace, row.jj_commit, row.git?.branch, row.git?.head].some(value => value?.toLowerCase().includes(term)));
+          count.textContent = noun(rows.length, 'path');
+          list.replaceChildren(...rows.map(row => worktree(ws, row)));
+          if (!rows.length) list.append(note('No matching checkouts.'));
+        }
+        search.addEventListener('input', showMatches);
+        showMatches();
+        panel.replaceChildren(note('This list is read-only. Active includes runs starting or stopping. Local edits are not checked.'));
+        if (privateDevice) panel.append(note('Paths and terminal commands refer to the host.'));
+        if (warning) panel.append(div('warning', icon('issues'), div('', clean(warning),
+          element('p', '', code('parcela -w ' + ws.workspace + ' status --worktrees')))));
+        panel.append(div('actions worktree-search', element('label', 'search', icon('search'), search), count), list);
+      } catch (error) {
+        if (current === modal) panel.replaceChildren(note(error.message || 'Checkout list unavailable.'));
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+  }
+
+  function worktree(ws, row) {
+    const selected = row.workspace === ws.workspace && row.path === ws.path;
+    const registered = row.state === 'registered';
+    const ref = row.git ? row.git.branch || 'Detached HEAD' : row.jj_workspace;
+    const commit = row.git?.head || row.jj_commit;
+    const badges = div('actions', selected ? text('Selected', 'count') : null, badge(registered ? 'verified' : row.state),
+      row.workspace ? badge(row.active ? 'active' : 'stopped') : null);
+    const entry = element('section', 'worktree',
+      div('actions', div('actions', element('strong', '', clean(ref || row.name || 'Checkout')),
+        ref && row.name && ref !== row.name ? text(clean(row.name), 'muted') : null), badges),
+      code(clean(row.path)),
+      fields({
+        ...(ref ? { [row.git ? 'Commit' : 'Recorded commit']: commit ? code(commit) : 'No commits' } : {}),
+        ...(row.registered_path && row.registered_path !== row.path ? { 'Registered path': code(clean(row.registered_path)) } : {}),
+        ...(row.workspace ? { 'Workspace ID': code(row.workspace) } : {}),
+        ...(row.run ? { 'Run ID': code(row.run) } : {})
+      }));
+    const target = () => state.workspaces.find(item => item.workspace === row.workspace && item.revision === row.revision &&
+      item.path === row.path && item.vcs === ws.vcs && item.checkout_state === 'verified' && !retirementPending(item));
+    if (registered && !selected && target()) {
+      entry.append(button('View environment', () => {
+        if (!target()) return fail(new Error('This environment changed. Refresh the list.'));
+        closeDialog();
+        navigate('environments', null, row.workspace);
+        $('.expanded .disclosure')?.focus();
+      }, { glyph: 'environments' }));
+    } else if (row.next && !selected && ['registered', 'unregistered', 'unconfigured'].includes(row.state)) {
+      entry.append(note(clean(row.next)));
+    }
+    return entry;
   }
 
   function retirementReview(ws, plan) {

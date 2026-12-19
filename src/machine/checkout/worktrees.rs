@@ -1,5 +1,5 @@
-//! A repository snapshot from the caller's shell. No account agent, VCS
-//! refresh, manifest evaluation, or write access to the registry is needed.
+//! Join a read-only VCS listing to the account's registrations. The CLI can
+//! do this without an agent. The dashboard can only select an existing ID.
 use super::Repository;
 use crate::{
     machine::{
@@ -12,22 +12,48 @@ use crate::{
     project::{checkout::native_project_root, discovery},
     state::registry::checkout_identity,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
 };
 
+const DASHBOARD_ROWS: usize = 128;
+const DASHBOARD_BYTES: usize = 240 * 1024;
+
 pub fn worktrees(account: &Account, target: Target) -> Result<Value> {
     inventory(target, &Catalog::registrations(account)?)
+}
+
+pub(in crate::machine) fn inspect_worktrees(
+    item: &Item,
+    revision: i64,
+    items: &[Item],
+) -> Result<Value> {
+    let checkout = &item.checkout;
+    ensure!(
+        revision == item.revision && items.contains(item),
+        "workspace_changed"
+    );
+    ensure!(
+        matches!(checkout.vcs.as_str(), "git" | "jj"),
+        "not_a_repository"
+    );
+    checkout.validate()?;
+    let mut view = collect(Target::Id(checkout.id), items, true)?;
+    checkout.validate()?;
+    view["workspace"] = json!(checkout.id);
+    view["revision"] = json!(revision);
+    view["vcs"] = json!(checkout.vcs);
+    Ok(view)
 }
 
 #[derive(Default)]
 enum Listing {
     #[default]
     Unlisted,
-    Verified(discovery::Checkout),
+    Listed(discovery::Checkout),
     Invalid(&'static str),
 }
 
@@ -45,13 +71,17 @@ fn listing(repo: &Repository<'_>, path: &Path, entry: discovery::Checkout) -> Li
             .is_ok_and(|actual| actual.root == entry.source && repo.includes(&actual))
         && native_project_root(path).is_ok_and(|project| project.is_none_or(|dir| dir == path));
     if verified {
-        Listing::Verified(entry)
+        Listing::Listed(entry)
     } else {
         Listing::Invalid("unverified")
     }
 }
 
 pub(super) fn inventory(target: Target, items: &[Item]) -> Result<Value> {
+    collect(target, items, false)
+}
+
+fn collect(target: Target, items: &[Item], dashboard: bool) -> Result<Value> {
     let (source, selected) = match target {
         Target::Id(id) => {
             let item = items
@@ -86,7 +116,24 @@ pub(super) fn inventory(target: Target, items: &[Item]) -> Result<Value> {
     let mut warning = None;
     if let Some(repo) = &repo {
         let relative = source.strip_prefix(repo.root)?;
-        match discovery::discover(&source) {
+        let discovered = if dashboard {
+            let checkout = &selected.context("unknown_workspace")?.checkout;
+            ensure!(
+                repo.vcs == checkout.vcs && repo.identity == checkout.repository,
+                "workspace_changed"
+            );
+            discovery::dashboard(repo.root, repo.vcs).map(|view| {
+                if view.incomplete {
+                    warning = Some(
+                        "The VCS list is incomplete. Some checkout paths could not be read.".into(),
+                    );
+                }
+                view.entries
+            })
+        } else {
+            discovery::discover(&source)
+        };
+        match discovered {
             Ok(checkouts) => {
                 for entry in checkouts {
                     let path = if relative.as_os_str().is_empty() {
@@ -94,10 +141,9 @@ pub(super) fn inventory(target: Target, items: &[Item]) -> Result<Value> {
                     } else {
                         entry.source.join(relative)
                     };
-                    let row = listing(repo, &path, entry);
                     rows.entry(path)
                         .and_modify(|e| *e = Listing::Invalid("conflict"))
-                        .or_insert(row);
+                        .or_insert(Listing::Listed(entry));
                 }
             }
             Err(_) => {
@@ -121,8 +167,16 @@ pub(super) fn inventory(target: Target, items: &[Item]) -> Result<Value> {
         paths.insert(&checkout.source, item);
         identities.insert(&checkout.identity, item);
     }
-    let mut worktrees = Vec::with_capacity(rows.len());
-    for (path, listing) in rows {
+    // Resolve duplicates before limiting the browser view. Always include
+    // the selected path first and bound both filesystem probes and payload.
+    let first = dashboard.then(|| rows.remove_entry(&source)).flatten();
+    let mut worktrees = Vec::new();
+    let mut remaining = DASHBOARD_BYTES;
+    for (path, entry) in first.into_iter().chain(rows) {
+        let listing = match (entry, repo.as_ref()) {
+            (Listing::Listed(entry), Some(repo)) => listing(repo, &path, entry),
+            (entry, _) => entry,
+        };
         let registered = paths.get(&path).copied();
         let moved = checkout_identity(&path)
             .ok()
@@ -143,7 +197,7 @@ pub(super) fn inventory(target: Target, items: &[Item]) -> Result<Value> {
             (_, None, None) => unregistered(&path),
         };
         let entry = match listing {
-            Listing::Verified(entry)
+            Listing::Listed(entry)
                 if matches!(
                     state,
                     "registered" | "moved" | "unregistered" | "unconfigured"
@@ -153,7 +207,27 @@ pub(super) fn inventory(target: Target, items: &[Item]) -> Result<Value> {
             }
             _ => None,
         };
-        worktrees.push(row(&path, state, item, entry.as_ref(), kind));
+        let mut row = row(&path, state, item, entry.as_ref(), kind);
+        if dashboard {
+            row["revision"] = json!(item.map(|i| i.revision));
+            row["jj_commit"] = json!(entry.and_then(|e| e.jj_commit));
+            if !matches!(
+                row["state"].as_str(),
+                Some("registered" | "unregistered" | "unconfigured")
+            ) {
+                row["next"] = Value::Null;
+            }
+            let bytes = serde_json::to_vec(&row)?.len() + 1;
+            if worktrees.len() >= DASHBOARD_ROWS || bytes > remaining {
+                let previous = warning.map_or_else(String::new, |reason| format!("{reason} "));
+                warning = Some(format!(
+                    "{previous}This list is too large to display in full. Check it on the host."
+                ));
+                break;
+            }
+            remaining -= bytes;
+        }
+        worktrees.push(row);
     }
     Ok(json!({"schema":1,"worktrees":worktrees,"warning":warning}))
 }
