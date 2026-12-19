@@ -356,6 +356,31 @@ def held_connections(a, b):
     return url
 
 
+def uncertain_withdrawal(a):
+    share = publish("alice")
+    _, cookie = browser(Owner("alice"), share)
+    opened = stream(share["url"], cookie)
+    owner = cli("alice", "doctor")["enrollment"]
+    runtime = Path("/var/lib/parcela/accounts", owner, "state/workspaces", a["workspace"])
+    launch, saved = runtime / "run.json", runtime / "run.saved"
+    launch.rename(saved)
+    try:
+        args = ("-w", a["workspace"], "unshare", "--if-run", a["run"])
+        before = cli("alice", "status")
+        assert before["state"] == "uncertain" and "parcela " + " ".join(args) in before["next"]
+        result = cli("alice", *args)
+        assert result["state"] == "uncertain" and not result["shares"]
+        interrupted(*opened)
+        poll(lambda: closed(share["url"]))
+        assert not announced(share["url"])
+    finally:
+        saved.rename(launch)
+    restored = cli("alice", "status", "--wait")
+    assert not restored["shares"] and local.check_app("alice", restored) == a["observed_pid"]
+    assert closed(share["url"])
+    print("PASS missing run record allows exact withdrawal, ends SSE and keeps access closed after recovery")
+
+
 def delayed_withdrawal(a, url):
     daemon = int(subprocess.check_output(["systemctl", "show", "-P", "MainPID", "avahi-daemon"]))
     assert daemon > 1
@@ -441,6 +466,7 @@ def exercise():
     certificates(url)
     consent(a, b, share)
     delayed_withdrawal(a, held_connections(a, b))
+    uncertain_withdrawal(a)
     cli("alice", "down", "--if-run", a["run"])
 
 

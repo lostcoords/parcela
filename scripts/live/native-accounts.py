@@ -114,6 +114,7 @@ def check_uncertain(row, active):
     assert not row["endpoints"] and not row["shares"]
     assert row["reason"].startswith("cleanup_uncertain:")
     assert "inspect" in row["next"].lower() and " down" not in row["next"]
+    assert f'parcela -w {active["workspace"]} unshare --if-run {active["run"]}' in row["next"]
 
 
 def dashboard(login):

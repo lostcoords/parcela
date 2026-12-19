@@ -428,9 +428,16 @@ impl Agent {
     }
 
     fn uncertain(&self, item: &Item, reason: &str) -> Result<Value> {
-        // An activated lease survives a lost launch or owner report. Neither
-        // half alone can identify a usable service or authorize a stop.
+        // A lost launch or owner report cannot authorize a stop. The catalog
+        // still identifies the exact run whose sharing the owner can end.
         let checkout = &item.checkout;
+        let id = checkout.id;
+        let mut next = format!("Inspect saved records and run parcela -w {id} logs");
+        if let Some(run) = item.lease {
+            next.push_str(&format!(
+                ". To withdraw any sharing, run parcela -w {id} unshare --if-run {run}"
+            ));
+        }
         Ok(json!({
             "schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
             "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
@@ -439,7 +446,7 @@ impl Agent {
             "endpoints":[],"shares":[],"services":null,"ports":null,"waiting":null,
             "generation":null,"owner_pid":null,"release_pending":false,"cleanup_failed":false,
             "observed_ms":ipc::stamp()?,"agent_pid":std::process::id(),
-            "next":format!("Inspect the saved workspace records and run parcela -w {} logs", checkout.id)
+            "next":next
         }))
     }
 

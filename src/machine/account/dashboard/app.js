@@ -497,7 +497,7 @@
       Checkout: code(clean(ws.path)),
       Type: `${label(ws.role)} · ${ws.vcs === 'git' ? 'Git' : ws.vcs}`,
       'Run owner': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live owner reported',
-      'Run ID': ws.run ? code(ws.run) : 'Never started'
+      'Run ID': ws.run ? code(ws.run) : ws.state === 'uncertain' ? 'Unknown' : 'Never started'
     }));
     if (ws.waiting?.length) body.append(note('Waiting for ' + ws.waiting.join(', ')));
     if (ws.services?.length) {
@@ -889,7 +889,12 @@
   }
 
   function remedy(ws) {
-    if (ws.state === 'uncertain') return 'Process ownership is uncertain. Inspect the owner and logs from the terminal before retrying.';
+    if (ws.state === 'uncertain') {
+      const inspect = 'Process ownership is uncertain. Inspect the owner and logs on the host before retrying.';
+      return ws.active && ws.run && (state.capabilities.lan || state.capabilities.tailnet)
+        ? inspect + ' To withdraw any sharing, run parcela -w ' + ws.workspace + ' unshare --if-run ' + ws.run + ' on the host.'
+        : inspect;
+    }
     if (ws.release_pending) return 'The owner finished, but the account still holds a lease. Check logs before finishing the stop.';
     if (ws.reason === 'owner_unavailable') return 'The owner is unreachable. Check the account agent and inspect logs before retrying.';
     if (ws.checkout_state === 'unavailable') return 'The host cannot read this checkout. Check permissions and try again.';

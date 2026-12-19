@@ -396,7 +396,22 @@ try {
   delete state.health.review_inbox;
   state.capabilities.review_inbox = false;
   await page.locator('#nav-issues').click();
-  await page.getByText(/ownership is uncertain/).waitFor();
+  const uncertain = workspaces[5];
+  const guidance = page.getByText(/ownership is uncertain/);
+  await guidance.waitFor();
+  assert.doesNotMatch(await guidance.innerText(), /unshare/);
+  const damaged = { ...uncertain, active: true, endpoints: [], services: null, ports: null,
+    reason: 'cleanup_uncertain: cannot read saved launch', owner_pid: null };
+  workspaces[5] = damaged;
+  state.capabilities.lan = true;
+  await click('Refresh');
+  await page.getByText('parcela -w ' + damaged.workspace + ' unshare --if-run ' + damaged.run).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  workspaces[5] = uncertain;
+  state.capabilities.lan = false;
+  await click('Refresh');
   await nav('Settings');
   await page.getByText('4 / 10', { exact: true }).waitFor();
   await page.getByText('7 / 50', { exact: true }).waitFor();
