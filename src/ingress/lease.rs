@@ -1,7 +1,7 @@
 //! Reservations survive a stop. Each publication has a unique cancellation
 //! channel. A delayed stop or renewal can never act on its successor.
 use super::{
-    Access, Backend, Grant, Grants,
+    Access, Backend, Binding, Grant, Grants,
     lifetime::{Lifetime, Owner, Work},
 };
 use anyhow::{Result, ensure};
@@ -26,6 +26,7 @@ pub(super) struct Reservation {
     account: Uuid,
     listener: watch::Receiver<()>,
     slot: Mutex<Option<Route>>,
+    source_run: Option<u64>,
 }
 
 /// A backend going away ends this publication, even if the same socket
@@ -100,11 +101,23 @@ pub(super) struct Operation {
 }
 
 impl Reservation {
+    #[cfg(test)]
     pub fn new(account: Uuid, listener: watch::Receiver<()>) -> Self {
+        Self::for_binding(account, listener, &Binding::Loopback(None))
+    }
+
+    pub fn for_binding(account: Uuid, listener: watch::Receiver<()>, binding: &Binding) -> Self {
         Self {
             account,
             listener,
             slot: Mutex::new(None),
+            // A confirmed mDNS group and negotiated connection belong to
+            // exactly one LAN publication. Reactivation gets a new alias.
+            source_run: match binding {
+                #[cfg(all(target_os = "linux", feature = "native-lan"))]
+                Binding::Lan(target) => Some(target.original.publication.run),
+                _ => None,
+            },
         }
     }
 
@@ -135,6 +148,10 @@ impl Reservation {
             "invalid publication"
         );
         let mut slot = self.slot.lock().expect("route slot");
+        if let Some(run) = self.source_run {
+            ensure!(run == publication.run, "wrong source run");
+            ensure!(slot.is_none(), "reservation already used");
+        }
         if let Some(current) = slot.as_ref() {
             ensure!(!current.active(), "name already published");
             ensure!(

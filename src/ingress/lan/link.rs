@@ -225,3 +225,47 @@ impl Link {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(kind: u16, index: u32) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&32u32.to_ne_bytes());
+        bytes[4..6].copy_from_slice(&kind.to_ne_bytes());
+        bytes[16] = libc::AF_INET as u8;
+        bytes[20..24].copy_from_slice(&index.to_ne_bytes());
+        bytes
+    }
+
+    #[test]
+    fn loss_in_any_message_is_terminal_even_after_reassignment() {
+        let network = Network {
+            interface: "fixture".into(),
+            address: Ipv4Addr::new(192, 168, 5, 10),
+            prefix: 24,
+        };
+        let check = |packet: &[u8]| intact(packet, &network, 7);
+        assert!(check(&event(libc::RTM_DELLINK, 9)).is_ok());
+        assert!(check(&event(libc::RTM_DELLINK, 7)).is_err());
+        let mut link = event(libc::RTM_NEWLINK, 7);
+        assert!(check(&link).is_err());
+        link[24..28].copy_from_slice(
+            &(libc::IFF_RUNNING | libc::IFF_UP | libc::IFF_MULTICAST).to_ne_bytes(),
+        );
+        assert!(check(&link).is_ok());
+
+        let mut address = event(libc::RTM_DELADDR, 7);
+        address[24..26].copy_from_slice(&8u16.to_ne_bytes());
+        address[26..28].copy_from_slice(&libc::IFA_LOCAL.to_ne_bytes());
+        address[28..].copy_from_slice(&[192, 168, 5, 9]);
+        assert!(check(&address).is_ok());
+        address[28..].copy_from_slice(&network.address.octets());
+        assert!(check(&[link, address, event(libc::RTM_NEWADDR, 7)].concat()).is_err());
+        address[24..26].copy_from_slice(&0u16.to_ne_bytes());
+        assert!(check(&address).is_err());
+        assert!(check(&link[..31]).is_err());
+        assert!(check(&event(libc::NLMSG_OVERRUN as u16, 7)).is_err());
+    }
+}

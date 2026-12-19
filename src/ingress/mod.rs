@@ -122,8 +122,8 @@ impl Entry {
     fn new(binding: Binding, id: Uuid, account: Uuid, limits: Arc<Limits>) -> Self {
         let (lifetime, stopped) = watch::channel(());
         Self {
+            reservation: Arc::new(Reservation::for_binding(account, stopped, &binding)),
             binding,
-            reservation: Arc::new(Reservation::new(account, stopped)),
             id,
             account,
             limits,

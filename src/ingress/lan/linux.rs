@@ -17,7 +17,7 @@ use tokio::{
 };
 
 pub(in crate::ingress) struct Target {
-    pub(super) original: Route,
+    pub(in crate::ingress) original: Route,
     pub(super) status: Arc<Status>,
 }
 
@@ -103,11 +103,11 @@ impl Listener {
 
     pub fn advertise(&self, name: &str) -> Result<Advertisement> {
         ensure!(self.live(), "lan_interface_lost");
+        let entry = self.routes.entry(name).context("unknown LAN reservation")?;
         ensure!(
-            self.certificates.get(name).is_some(),
+            self.certificates.current_for(name, entry.id),
             "lan_certificate_unavailable"
         );
-        let entry = self.routes.entry(name).context("unknown LAN reservation")?;
         Advertisement::start(self.index, self.address, self.routes.clone(), name, &entry)
     }
 }
@@ -186,3 +186,6 @@ async fn accept(network: &Network, socket: TcpListener, edge: Edge) -> std::io::
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,7 +1,7 @@
 //! One Avahi group per active publication. A daemon failure ends the
 //! grant. Never auto-rename a conflicting origin or retry on another link.
 use crate::{
-    ingress::{Access, Binding, Claim, Entry, Registry, lease::Route},
+    ingress::{Access, Binding, Claim, Entry, Registry, lease::Route, lifetime::Deadline},
     share::lan::{Conflict, avahi},
 };
 use anyhow::{Context, Result, ensure};
@@ -9,7 +9,7 @@ use std::{
     ffi::CString,
     net::Ipv4Addr,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     sync::{Semaphore, oneshot},
@@ -24,8 +24,8 @@ const WITHDRAWAL: Duration = Duration::from_secs(2);
 enum Phase {
     #[default]
     Idle,
-    Pending(Instant),
-    Ready(Instant),
+    Pending(Deadline),
+    Ready(Deadline),
     Closed,
     Failed(&'static str),
 }
@@ -36,11 +36,9 @@ pub(super) struct Status(Mutex<Phase>);
 impl Status {
     fn get(&self) -> Phase {
         let mut phase = self.0.lock().expect("LAN publication");
-        if match *phase {
-            Phase::Pending(start) => start.elapsed() > Duration::from_secs(8),
-            Phase::Ready(last) => last.elapsed() > Duration::from_secs(2),
-            _ => false,
-        } {
+        if let Phase::Pending(deadline) | Phase::Ready(deadline) = *phase
+            && !deadline.live()
+        {
             *phase = Phase::Failed("mdns_timeout");
         }
         *phase
@@ -85,7 +83,11 @@ impl Job {
         match (*phase, confirmed) {
             (Phase::Pending(_), false) => true,
             (Phase::Ready(_) | Phase::Pending(_), true) => {
-                *phase = Phase::Ready(Instant::now());
+                let Ok(deadline) = Deadline::after(Duration::from_secs(2)) else {
+                    *phase = Phase::Failed("mdns_timeout");
+                    return false;
+                };
+                *phase = Phase::Ready(deadline);
                 true
             }
             (Phase::Ready(_), false) => {
@@ -152,7 +154,7 @@ impl Advertisement {
                 matches!(*phase, Phase::Idle),
                 "LAN publication already attempted"
             );
-            *phase = Phase::Pending(Instant::now());
+            *phase = Phase::Pending(Deadline::after(Duration::from_secs(8))?);
         }
         let (tx, done) = oneshot::channel();
         let worker = job.clone();
@@ -202,5 +204,21 @@ impl Advertisement {
 impl Drop for Advertisement {
     fn drop(&mut self) {
         self.job.finish(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_probe_or_heartbeat_invalidates_the_publication() {
+        for phase in [Phase::Pending, Phase::Ready] {
+            let deadline = Deadline::after(Duration::from_secs(2)).unwrap();
+            let status = Status(Mutex::new(phase(deadline)));
+            tokio::time::advance(Duration::from_secs(3)).await;
+            assert!(!status.ready());
+            assert!(matches!(status.get(), Phase::Failed("mdns_timeout")));
+        }
     }
 }

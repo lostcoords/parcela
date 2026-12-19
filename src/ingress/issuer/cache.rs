@@ -326,6 +326,15 @@ impl Certificates {
         true
     }
 
+    #[cfg(all(target_os = "linux", feature = "native-lan"))]
+    pub(in crate::ingress) fn current_for(&self, name: &str, binding: Uuid) -> bool {
+        self.names.read().ok().is_some_and(|names| {
+            names
+                .get(name)
+                .is_some_and(|slot| slot.binding == binding && slot.current().is_some())
+        })
+    }
+
     pub fn get(&self, name: &str) -> Option<Arc<CertifiedKey>> {
         self.names
             .read()

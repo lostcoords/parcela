@@ -1,0 +1,132 @@
+#!/bin/bash
+# Exercise the native listener from separate Linux network namespaces.
+# No host network, daemon, account, trust store or privileged port is used.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null
+fixture=$(cargo test --locked --lib --features native-lan --no-run --message-format=json |
+    python3 -c 'import json, sys
+target, = (m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable"))
+print(target)')
+exec env -i PATH=/usr/bin:/bin HOME=/tmp PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null \
+    PARCELA_TEST_HOST_NETNS="$(readlink /proc/self/ns/net)" \
+    timeout 65s unshare --user --map-auto --map-root-user --mount --net --pid --fork --mount-proc --kill-child \
+    bash -euo pipefail -s 3<"$fixture" 4<scripts/live/native-lan.py <<'NAMESPACE'
+mount -t tmpfs tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+[[ /var/run -ef /run ]] || mount --bind /run /var/run
+cd /tmp || exit
+mkdir /run/{dbus,avahi-daemon}
+cat <&3 >/tmp/test
+cat <&4 >/tmp/probe.py
+exec 3<&- 4<&-
+chmod 755 /tmp/test
+ip link set lo up
+ip netns add visitor
+ip link add fixture type veth peer name phone netns visitor
+ip addr add 192.168.5.10/24 dev fixture
+ip link set fixture multicast on up
+ip -n visitor link set lo up
+ip -n visitor addr add 192.168.5.11/24 dev phone
+ip -n visitor addr add 192.168.5.12/24 dev phone
+ip -n visitor addr add 192.168.6.11/24 dev phone
+ip -n visitor link set phone multicast on up
+ip route add 192.168.6.0/24 dev fixture
+ip netns add bystander
+ip link add elsewhere type veth peer name guest netns bystander
+ip addr add 192.168.7.10/24 dev elsewhere
+ip link set elsewhere multicast on up
+ip -n bystander link set lo up
+ip -n bystander addr add 192.168.7.11/24 dev guest
+ip -n bystander link set guest multicast on up
+cat >bus.conf <<'EOF'
+<busconfig>
+  <type>system</type>
+  <listen>unix:path=/run/dbus/system_bus_socket</listen>
+  <policy context="default">
+    <allow user="*"/><allow own="*"/>
+    <allow send_destination="*"/><allow receive_sender="*"/>
+  </policy>
+</busconfig>
+EOF
+dbus-daemon --config-file=/tmp/bus.conf --fork --nopidfile
+printf '[server]\nhost-name=fixture-edge\n' >/tmp/edge.conf
+avahi-daemon --file=/tmp/edge.conf --daemonize --no-chroot --no-drop-root --no-rlimits
+# In a user namespace the host root is owned by an unmapped uid.
+# Give the issuer a genuine namespace-root-owned path with normal checks.
+mkdir -p /tmp/{dev,etc,tmp/work,var,work}
+for runtime in usr lib lib64 bin proc run; do
+    if [[ -d /$runtime ]]; then
+        mkdir /tmp/"$runtime"
+        mount --bind /"$runtime" /tmp/"$runtime"
+    fi
+done
+ln -s ../run /tmp/var/run
+touch /tmp/dev/null
+mount --bind /dev/null /tmp/dev/null
+install -d -m700 -o1001 -g1001 /tmp/work
+mount --bind /tmp/work /tmp/tmp/work
+cd /tmp/work || exit
+# Wait for the daemon to finish probing its own machine name.
+sleep 2
+chroot /tmp setpriv --reuid=1001 --regid=1001 --clear-groups -- \
+    bash -ec 'cd /tmp/work; exec /test "$@"' test --exact --ignored --nocapture \
+    ingress::lan::linux::tests::scoped_tls_and_mdns &
+edge=$!
+await_file() {
+    for ((i=0; i<250; i++)); do
+        [[ ! -e $1 ]] || return 0
+        kill -0 "$edge" || break
+        sleep .05
+    done
+    echo "Missing marker $1" >&2
+    exit 1
+}
+probe() { ip netns exec visitor python3 -I -B /tmp/probe.py "$@"; }
+await_file ready
+probe first
+ip netns exec bystander python3 -I -B /tmp/probe.py bystander
+touch withdraw
+await_file withdrawn
+probe gone
+# Let a real competing responder acquire the name on the visitor link.
+# This daemon has no access to the edge's bus or local record groups.
+ip netns exec visitor unshare --mount --pid --fork --mount-proc --kill-child bash -euo pipefail -s <<'PEER' &
+mount -t tmpfs tmpfs /run
+[[ /var/run -ef /run ]] || mount --bind /run /var/run
+mkdir /run/{dbus,avahi-daemon}
+dbus-daemon --config-file=/tmp/bus.conf --fork --nopidfile
+printf '[server]\nhost-name=fixture-visitor\n' >/tmp/visitor.conf
+avahi-daemon --file=/tmp/visitor.conf --daemonize --no-chroot --no-drop-root --no-rlimits
+sleep 2
+name=web-shop-k4h7nv2q5z.local
+avahi-publish -a -R "$name" 192.168.5.11 &
+publisher=$!
+sleep 2
+avahi-resolve -4 -n "$name" | grep -Fw 192.168.5.11
+touch conflict
+while [[ ! -f refused ]]; do sleep .05; done
+kill "$publisher"
+wait "$publisher" || true
+sleep .5
+PEER
+competitor=$!
+await_file refused
+wait "$competitor"
+touch resume
+await_file reactivated
+probe stream &
+reader=$!
+await_file reading
+ip addr del 192.168.5.10/24 dev fixture
+ip addr add 192.168.5.10/24 dev fixture
+wait "$reader"
+await_file offline
+probe gone
+touch restart
+await_file restarted
+probe live
+avahi-daemon --kill
+wait "$edge"
+echo "PASS isolated Linux veth, paired TLS, Avahi, conflict, withdrawal, stream cancellation, interface churn and daemon loss"
+NAMESPACE
