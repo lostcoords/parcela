@@ -131,7 +131,11 @@ assert not item("disabled")["enabled"]
 assert item("more")["state"]!=item("reenrolled")["state"]
 PY
 echo 'PASS live enrollment, disable and new identity'
-python -u /native-accounts.py
+as_user alice env PATH= /usr/local/bin/parcela -C /home/alice --json status --worktrees >/run/discovery
+! compgen -G "/var/lib/parcela/accounts/*/state/workspaces.sqlite3" || exit 1
+SHELL_A_ONLY=private SSH_AUTH_SOCK=/run/no-credentials-here python -u /native-accounts.py
+python -u /native-inputs.py
+as_user alice python -u /native-worktrees.py
 first=$(sha256sum /etc/parcela/root.crt)
 as_user alice touch /home/alice/kept
 parcela uninstall --plan | check_change yes
