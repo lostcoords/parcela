@@ -354,6 +354,14 @@ fn child_server(role: &str) {
         until(|| path.join("finished").exists());
         return;
     }
+    #[cfg(target_os = "macos")]
+    if role == "inherited" {
+        // The listening socket is still held on stderr. Keep the process
+        // alive without serving a single client under the new image.
+        fs::write(path.join("executed"), std::process::id().to_string()).unwrap();
+        until(|| path.join("finished").exists());
+        return;
+    }
     if role == "worker" {
         let _cache = TcpListener::bind(format!("127.0.0.1:{}", env("PARCELA_PORT_CACHE"))).unwrap();
         fs::write(path.join("worker"), b"bound").unwrap();
@@ -368,6 +376,21 @@ fn child_server(role: &str) {
         if path.join("crash").exists() {
             fs::remove_file(path.join("crash")).unwrap();
             std::process::exit(17);
+        }
+        #[cfg(target_os = "macos")]
+        if path.join("exec").exists() {
+            use std::os::fd::OwnedFd;
+            fs::write(path.join("original"), std::process::id().to_string()).unwrap();
+            let error = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "environment::native::tests::supervisor_revalidates_the_ready_socket",
+                    "--nocapture",
+                ])
+                .env("PARC_TEST_SUPERVISOR_ROLE", "inherited")
+                .stderr(OwnedFd::from(listener))
+                .exec();
+            panic!("exec: {error}");
         }
         if path.join("rebind").exists() {
             fs::remove_file(path.join("rebind")).unwrap();
@@ -1110,4 +1133,39 @@ services:
     assert!(children["worker"].identity.as_ref().unwrap().alive());
     native::rescue(&children).unwrap();
     gone(fixture.file("session"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recovery_rejects_a_different_image_in_the_actual_listener_child() {
+    let fixture = Fixture::new(APP);
+    let mut supervisor = fixture.start();
+    fs::write(fixture.file("allow"), b"ok").unwrap();
+    until(|| {
+        supervisor.tick(|_| Ok(())).unwrap();
+        supervisor.waiting().is_empty()
+    });
+    // Reopen the last report while the supervisor is not ticking. The
+    // wrapper identity, launch nonce and listening socket all survive exec.
+    let saved = serde_json::to_vec(&supervisor.children()).unwrap();
+    let children: BTreeMap<String, Child> = serde_json::from_slice(&saved).unwrap();
+    let original = native::listeners(&children, &fixture.endpoints, &fixture.ports)
+        .unwrap()
+        .unwrap();
+    let leader = children["web"].identity.as_ref().unwrap();
+    fs::write(fixture.file("exec"), b"go").unwrap();
+    until(|| fixture.file("executed").exists());
+    let pid = fs::read_to_string(fixture.file("executed")).unwrap();
+    assert_eq!(pid, fs::read_to_string(fixture.file("original")).unwrap());
+    assert_ne!(leader.pid.to_string(), pid);
+    assert!(leader.alive());
+    assert!(original["web"].revalidate().is_err());
+    let new = crate::process::VerifiedListener::pin(leader, original["web"].address().port())
+        .unwrap()
+        .unwrap();
+    assert!(!original["web"].same_binding(&new));
+    let err = native::listeners(&children, &fixture.endpoints, &fixture.ports).unwrap_err();
+    assert!(err.to_string().contains("since readiness"), "{err}");
+    assert!(supervisor.tick(|_| Ok(())).is_err());
+    shutdown(&mut supervisor);
 }

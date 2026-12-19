@@ -88,6 +88,10 @@ fn checked_directory(dir: &Path, owner: u32) -> Result<()> {
             "unsafe certificate directory {}",
             ancestor.display()
         );
+        #[cfg(target_os = "macos")]
+        if owner == 0 || ancestor == dir {
+            crate::machine::policy::macos::path_acl(ancestor, None, false)?;
+        }
     }
     Ok(())
 }
@@ -105,6 +109,8 @@ pub(super) fn read(path: &Path, access: Access) -> Result<Vec<u8>> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    #[cfg(target_os = "macos")]
+    crate::machine::policy::macos::file_acl(&file, None, false)?;
     let meta = file.metadata()?;
     let mode = meta.mode() & 0o7777;
     ensure!(
@@ -130,6 +136,8 @@ pub(super) fn write(path: &Path, bytes: &[u8], access: Access, replace: bool) ->
     let dir = path.parent().context("missing certificate directory")?;
     directory(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
+    #[cfg(target_os = "macos")]
+    crate::machine::policy::macos::file_acl(tmp.as_file(), None, false)?;
     tmp.write_all(bytes)?;
     let mode = match access {
         Access::Private(owner) if owner == uid() => 0o400,
@@ -159,4 +167,24 @@ pub(super) fn exists(path: &Path) -> Result<bool> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err.into()),
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn certificate_material_refuses_acl_drift_without_mode_changes() -> Result<()> {
+    use crate::machine::policy::macos;
+    let recipient = macos::kernel_uuid(uid())?;
+    for directory_grant in [false, true] {
+        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)?;
+        let path = dir.path().join("key.pem");
+        let access = Access::Private(uid());
+        write(&path, b"private", access, false)?;
+        assert_eq!(read(&path, access)?, b"private");
+        let file = File::open(if directory_grant { dir.path() } else { &path })?;
+        let mode = file.metadata()?.mode();
+        macos::grant(&file, recipient, directory_grant)?;
+        assert_eq!(mode, file.metadata()?.mode());
+        assert!(read(&path, access).is_err());
+    }
+    Ok(())
 }

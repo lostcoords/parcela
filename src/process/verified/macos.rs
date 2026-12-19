@@ -120,7 +120,10 @@ impl Holder {
 
 pub(super) fn locate(root: &Identity, socket: &Socket, preferred: u32) -> Result<Option<Holder>> {
     let mut remaining = 65_536usize;
-    let group = darwin::group(root.pid)?;
+    let mut group = darwin::group(root.pid)?;
+    // A prefork server can have several live holders. A snapshot's
+    // enumeration order is not a lasting choice of readiness identity.
+    group.sort_unstable();
     ensure!(
         group.len() <= 1024,
         "too many service processes to verify TCP ownership"

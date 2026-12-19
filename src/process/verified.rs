@@ -36,6 +36,10 @@ pub struct ListenerStamp {
     // process start time and inherited listener.
     #[cfg(target_os = "macos")]
     leader: Leader,
+    // The session leader is normally a wrapper. Every listening socket
+    // needs the identity of the actual holder that answered readiness.
+    #[cfg(target_os = "macos")]
+    holders: Vec<Leader>,
     sockets: Vec<(SocketAddr, u64)>,
 }
 
@@ -117,6 +121,8 @@ impl Proof {
             root: self.root.clone(),
             #[cfg(target_os = "macos")]
             leader: self.leader,
+            #[cfg(target_os = "macos")]
+            holders: self.bindings.iter().map(|(_, owner)| owner.task).collect(),
             sockets: self
                 .bindings
                 .iter()
