@@ -80,6 +80,22 @@ WantedBy=multi-user.target
     )
 }
 
+/// The cold-start identity proof reads the kernel's unified systemd path.
+/// Check this before committing to any boot job, including in a dry run.
+/// Removal and on-demand accounts must also work on an older hierarchy.
+pub fn require_hierarchy(machine: &Machine) -> Result<()> {
+    if accounts(machine).next().is_some() {
+        ensure!(
+            Path::new("/sys/fs/cgroup/cgroup.controllers").is_file()
+                && fs::read_to_string("/proc/1/cgroup")?
+                    .lines()
+                    .any(|s| s.starts_with("0::/")),
+            "headless account services require unified cgroup v2"
+        );
+    }
+    Ok(())
+}
+
 /// Check all old and new names before stopping, claiming, or deleting any
 /// of them. A stale loaded unit can outlive its fragment on disk.
 pub fn preflight(jobs: &Jobs, owned: &[Deployment], machine: &Machine) -> Result<bool> {

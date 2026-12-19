@@ -173,6 +173,9 @@ fn preflight(
     let jobs = Jobs::load(!owned.is_empty())?;
     #[cfg(target_os = "linux")]
     {
+        if let Some(target) = next {
+            platform::agents::require_hierarchy(target)?;
+        }
         complete &= platform::agents::preflight(&jobs, owned, machine)?;
     }
     let owned_ports: Vec<_> = owned.iter().map(|i| i.machine.local.port).collect();

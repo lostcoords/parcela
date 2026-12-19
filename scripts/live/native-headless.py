@@ -11,7 +11,7 @@ import subprocess
 import accounts as fixture
 from faults import interrupt
 from lifecycle import (BOOT, ENROLL, FENCE, OLDER, POLICY, ROOT, SAVED, STAGE, UNITS,
-                       accounts, admin, gates, pending, refused)
+                       accounts, admin, gates, pending, refused, snapshot)
 
 REQUEST = Path("/etc/headless.yaml")
 APPLY = ("install", "--policy", REQUEST)
@@ -96,6 +96,17 @@ def check_linked(login):
 
 def blocked_before_enabling():
     policy(login="alice", headless=True)
+    before = snapshot()
+    # Only the installer child sees the missing unified hierarchy. Keep
+    # systemd, the live services and the rest of the VM on their real mounts.
+    for flags in (("--plan",), ()):
+        result = subprocess.run([
+            "unshare", "--mount", "--propagation", "private", "--", "sh", "-ec",
+            'mount -t tmpfs tmpfs /sys/fs/cgroup; exec "$@"', "check", STAGE, *APPLY, *flags,
+        ], capture_output=True, text=True, timeout=32)
+        assert result.returncode and "require unified cgroup v2" in result.stderr, result.stderr
+        assert snapshot() == before
+    print("PASS headless opt-in requires cgroup v2 at plan and apply before any change")
     path = unit("alice")
     path.write_text("[Service]\nExecStart=/bin/false\n")
     refused(APPLY, "unrecognized file")

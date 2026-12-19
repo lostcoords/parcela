@@ -50,7 +50,7 @@ for phase in install reboot disable uninstall; do
         lifecycle-install) count=8 ;;
         lifecycle-reboot) count=6 ;;
         lifecycle-disable|lifecycle-uninstall) count=4 ;;
-        headless-install) count=4 ;;
+        headless-install) count=5 ;;
         headless-reboot) count=5 ;;
         headless-disable) count=3 ;;
         headless-uninstall) count=2 ;;
