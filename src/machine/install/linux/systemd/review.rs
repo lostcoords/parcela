@@ -18,14 +18,23 @@ pub fn retirement(old: &Machine, next: Option<&Machine>) -> Option<String> {
 pub(super) fn service(machine: &Machine, review: &Review) -> String {
     // Never give an inbox-only installation a writable database, access
     // to KVM or the user namespaces required by the guest sandbox.
+    let executable = review.execution && cfg!(feature = "native-review-vm");
+    // Bubblewrap configures loopback over NETLINK_ROUTE inside the
+    // private network namespace. Only the VM role needs that family.
+    let (netlink, namespaces) = if executable {
+        (" AF_NETLINK", "user mnt pid ipc net uts cgroup")
+    } else {
+        ("", "yes")
+    };
     let mut restrictions = format!(
-        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6{netlink}
 KillMode=control-group
 LimitCORE=0
 StandardInput=null
 StandardOutput=null
 StandardError=journal
 ProtectProc=invisible
+RestrictNamespaces={namespaces}
 RestrictSUIDSGID=yes
 UnsetEnvironment=SSH_AUTH_SOCK GITHUB_TOKEN GH_TOKEN TS_AUTHKEY TSNET_AUTHKEY TS_CLIENT_SECRET SSL_CERT_FILE SSL_CERT_DIR HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/accounts -{} -{root}/edge -{root}/issuer -{root}/retired",
@@ -38,13 +47,11 @@ InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/a
             account.runtime().display()
         ));
     }
-    let executable = review.execution && cfg!(feature = "native-review-vm");
     if executable {
         // PrivateDevices remains enabled. If prerequisites are absent the
         // service can still read the inbox. It must probe before offering a VM.
         restrictions.push_str(
             "
-RestrictNamespaces=user mnt pid ipc net uts cgroup
 BindPaths=-/dev/kvm
 DeviceAllow=/dev/kvm rw
 ReadWritePaths=-/var/lib/parcela/review/budget
@@ -53,8 +60,6 @@ CPUQuota=200%
 MemoryMax=2304M
 MemorySwapMax=0",
         );
-    } else {
-        restrictions.push_str("\nRestrictNamespaces=yes");
     }
     super::service(
         if executable {

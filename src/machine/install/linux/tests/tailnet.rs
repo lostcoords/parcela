@@ -85,6 +85,7 @@ fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory()
     let docs = documents(&machine);
     let service = &docs[&fragment];
     assert!(service.contains("RestrictNamespaces=yes"));
+    assert!(!service.contains("AF_NETLINK"));
     assert!(!service.contains("/dev/kvm") && !service.contains("/review/budget"));
     if cfg!(feature = "native-review-vm") {
         let mut explicit = machine.clone();
@@ -99,6 +100,7 @@ fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory()
         let execution = &documents(&explicit)[&fragment];
         for line in [
             "PrivateDevices=yes",
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
             "BindPaths=-/dev/kvm",
             "DeviceAllow=/dev/kvm rw",
             "CapabilityBoundingSet=",
