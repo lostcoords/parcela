@@ -227,8 +227,12 @@ impl Agent {
                 launch.allocation.run == run && &launch.boot == boot,
                 "cleanup_uncertain: launch changed"
             );
-            let report = Report::load(&root, run)?
+            let mut report = Report::load(&root, run)?
                 .context("cleanup_uncertain: missing supervisor evidence")?;
+            ensure!(
+                report.owner.recorded_on(boot) && item.retiring == launch.teardown.is_some(),
+                "cleanup_uncertain: inconsistent supervisor or launch"
+            );
             let same_boot = boot == &process::boot_id()?;
             if !same_boot {
                 ensure!(
@@ -241,6 +245,18 @@ impl Agent {
                     !owner::stop_owed(&launch, &report),
                     "cleanup_uncertain: outstanding stop from a previous boot"
                 );
+                // The hook cannot be retried. Its processes are gone, but
+                // reboot cannot prove how much of its work took effect.
+                // Save that distinction *before* releasing the last lease.
+                if launch.teardown.is_some() && !report.phase.done() {
+                    report.phase = Phase::Failed;
+                    report.teardown_exit = None;
+                    report.error = Some(
+                        "teardown_interrupted: check the log and external effects after restart"
+                            .into(),
+                    );
+                    report.save(&root, None)?;
+                }
             } else if !report.phase.done() {
                 if report.recovery_blocked() {
                     return Ok(());

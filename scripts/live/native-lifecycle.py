@@ -299,7 +299,7 @@ import os, signal, sqlite3, sys
 path = Path(sys.argv[1])
 db = sqlite3.connect(path)
 assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
-assert db.execute("SELECT count(*) FROM runs WHERE plan IS NOT NULL").fetchone()[0] == 2
+assert db.execute("SELECT count(*) FROM runs WHERE plan IS NOT NULL").fetchone()[0] == 3
 db.executescript('''
     PRAGMA synchronous=FULL;
     PRAGMA cache_size=1;
@@ -315,6 +315,62 @@ os.kill(os.getpid(), signal.SIGKILL)
                              "--init-groups", "python", "-c", code, REGISTRY], timeout=10)
     assert writer.returncode == -signal.SIGKILL
     assert REGISTRY.with_suffix(".sqlite3-journal").stat().st_size > 512
+
+
+def interrupt_teardown(origin, headers):
+    folder = fixture.home("alice").with_name("last-run")
+    manifest = fixture.MANIFEST.replace("project: sample", "project: last-run").replace(
+        "hooks:\n", "hooks:\n  teardown:\n    command: 'echo started >> final-count; exec sleep 900'\n")
+    fixture.run("alice", "mkdir", "-m", "700", folder)
+    fixture.run("alice", "sh", "-c", 'printf "%s" "$1" >"$2"', "sh", manifest, folder / "parcela.yaml")
+    started = fixture.cli("alice", "-C", folder, "up")
+    workspace = started["workspace"]
+    fixture.cli("alice", "-w", workspace, "down", "--if-run", started["run"])
+    path = "/api/workspaces/" + workspace
+    plan = json.loads(fixture.request(origin, path + "/plan", headers=headers)[1])
+    params = {"digest": plan["digest"], "review": plan["data"]["teardown"]["review"]}
+    permit = fixture.prepare_action(origin, headers, path, plan["revision"], "teardown", params)
+    fixture.request(origin, path + "/teardown", permit, headers=headers)
+    fixture.poll(lambda: (folder / "final-count").is_file())
+    running = fixture.cli("alice", "-w", workspace, "status")
+    assert running["teardown"] == "running"
+    # Stage the recorded state of a failed drain. Keep the real supervisor
+    # and child identities intact until the VM actually loses power.
+    owner = running["owner_pid"]
+    os.kill(owner, signal.SIGSTOP)
+    fixture.poll(lambda: Path(f"/proc/{owner}/stat").read_text().split()[2] == "T")
+    record = Path(running["environment_file"]).parent / "owner.json"
+    report = json.loads(record.read_text())
+    assert "teardown" in report["children"]
+    report.update(phase="uncertain", error="fixture could not verify drain")
+    record.write_text(json.dumps(report))
+    # A frozen owner could receive SIGCONT and TERM during guest shutdown
+    # and replace this specific fixture with a genuine cancellation.
+    os.kill(owner, signal.SIGKILL)
+    assert fixture.cli("alice", "-w", workspace, "status")["state"] == "uncertain"
+    error = fixture.cli("alice", "-w", workspace, "down", "--if-run", running["run"], success=False)
+    assert "cleanup_uncertain" in error["error"]
+    print("PASS a staged uncertain final run blocks same-boot release before power loss")
+    return {"workspace": workspace, "record": str(record)}
+
+
+def retire_teardown(workspace):
+    def read():
+        return fixture.cli("alice", "-w", workspace, "status")
+
+    fixture.poll(lambda: not read()["active"])
+    stopped = read()
+    assert stopped["teardown"] == "unconfirmed" and stopped["reason"] == "retirement_pending", stopped
+    assert "teardown_interrupted" in stopped["teardown_error"], stopped["teardown_error"]
+    assert "retirement_pending" in fixture.cli("alice", "-w", workspace, "up", success=False)["error"]
+    origin, headers = fixture.dashboard("alice")
+    path = "/api/workspaces/" + workspace
+    plan = json.loads(fixture.request(origin, path + "/retirement", headers=headers)[1])
+    permit = fixture.prepare_action(origin, headers, path, plan["revision"], "retire", {"digest": plan["digest"]})
+    done = json.loads(fixture.request(origin, path + "/retire", permit, headers=headers)[1])
+    assert done["retired"] == workspace
+    assert (fixture.home("alice").with_name("last-run") / "final-count").read_text() == "started\n"
+    print("PASS verified cold boot unblocks retirement without relaunching or claiming final hook success")
 
 
 def prepare():
@@ -339,6 +395,7 @@ def prepare():
         origin, headers = fixture.dashboard(login)
         saved[login] = {"workspace": value["workspace"], "url": value["endpoints"][0]["url"],
                         "run": value["run"], "dashboard": origin, "headers": headers}
+    saved["final"] = interrupt_teardown(saved["alice"]["dashboard"], saved["alice"]["headers"])
     SAVED.write_text(json.dumps(saved))
     dirty_registry()
     print("PASS both accounts left running with authenticated dashboards before power-off")
@@ -490,6 +547,7 @@ def reboot():
     assert not list(Path("/run/systemd/sessions").glob("[0-9]*"))
     assert not REGISTRY.with_suffix(".sqlite3-journal").exists()
     print("PASS edge recovered a spilled, uncommitted SQLite transaction after a killed writer")
+    assert json.loads(Path(saved["final"]["record"]).read_text())["phase"] == "uncertain"
     print("PASS cold boot without login restores HTTPS and leaves accounts and projects stopped")
     for login in fixture.USERS:
         old = saved[login]
@@ -503,6 +561,7 @@ def reboot():
         fixture.check_app(login, value, ipv6=True)
         fixture.cli(login, "down", "--if-run", value["run"])
     print("PASS cold boot drops both sessions and runs while retaining workspace, URL, CA and setup state")
+    retire_teardown(saved["final"]["workspace"])
     begin_disable()
 
 

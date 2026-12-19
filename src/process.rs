@@ -679,6 +679,9 @@ impl Identity {
         );
         Ok(boot)
     }
+    pub(crate) fn recorded_on(&self, boot: &str) -> bool {
+        self.boot == boot
+    }
     /// A changed lock needs positive boot evidence. A missing or corrupt ID cannot
     /// establish that even a single recorded process is gone.
     pub(crate) fn previous_boot<'a>(

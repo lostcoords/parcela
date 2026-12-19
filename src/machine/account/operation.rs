@@ -405,7 +405,11 @@ impl Agent {
             // Cancel the private streams before sending the stop to the owner.
             // Persist the intent even when the shared service is offline.
             self.routes.write().expect("routes").close(run);
-            owner::stop(&root, run)?;
+            // A completed owner is waiting only for edge release. A new
+            // stop marker would misreport a finished hook as cancelled.
+            if !phase.is_some_and(Phase::done) {
+                owner::stop(&root, run)?;
+            }
             // A disconnected edge still permits local stop. A known
             // outstanding network withdrawal must remain visible.
             if let Err(error) = self.link.request(Action::Close(run)).await
@@ -658,22 +662,9 @@ impl Agent {
             reason = Some("status_details_omitted: inspect the workspace logs".into());
         }
         let teardown = launch.filter(|l| l.teardown.is_some()).map(|_| {
-            let exit = report
-                .and_then(|r| r.children.get("teardown"))
-                .and_then(|c| c.exit);
-            match (phase, exit) {
-                (Some(Phase::Stopped), Some(0)) if !stop => "completed",
-                (Some(Phase::Failed), Some(code))
-                    if code != 0
-                        && !stop
-                        && !report.is_some_and(|r| {
-                            r.error
-                                .as_deref()
-                                .is_some_and(|e| e.starts_with("teardown_"))
-                        }) =>
-                {
-                    "failed"
-                }
+            match (phase, report.and_then(|r| r.teardown_exit)) {
+                (Some(Phase::Stopped), Some(0)) => "completed",
+                (Some(Phase::Failed), Some(code)) if code != 0 => "failed",
                 (Some(Phase::Starting), _) if active && alive => "running",
                 (Some(Phase::Stopping), _) if active => "stopping",
                 _ => "unconfirmed",

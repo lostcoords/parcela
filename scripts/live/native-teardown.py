@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import ssl
+import subprocess
 
 if not (__debug__ and __name__ == "__main__" and os.geteuid() == 0
         and Path(__file__) == Path("/native-teardown.py")
@@ -26,12 +27,13 @@ hook = """  teardown:
 """
 
 
-def exercise(mode):
-    folder = guest.home("alice").with_name("final-" + mode)
+def exercise(mode, offline=False):
+    project = "final-" + mode + ("-offline" if offline else "")
+    folder = guest.home("alice").with_name(project)
     guest.run("alice", "mkdir", "-m", "700", folder)
     manifest = folder / "parcela.yaml"
     guest.run("alice", "touch", manifest)
-    text = guest.MANIFEST.replace("project: sample", "project: final-" + mode)
+    text = guest.MANIFEST.replace("project: sample", "project: " + project)
     text = text.replace("  worker:\n", "  teardown:\n    stop: 'echo stopped >> stop-count'\n")
     text = text.replace("exec /usr/bin/sleep 900", "echo service-running; exec /usr/bin/sleep 900")
     command = hook.format(exit_code=9 if mode == "failed" else 0)
@@ -86,7 +88,18 @@ def exercise(mode):
     call("teardown", permit, 409)
     assert "teardown_active" in guest.cli("alice", "-w", uid, "up", success=False)["error"]
     if mode in ("complete", "failed"):
+        if offline:
+            # Let the owner finish while the edge cannot release the lease.
+            # A second down must preserve the recorded exit and any failure.
+            subprocess.run(["systemctl", "stop", "parcela-edge", "parcela-https.socket"], check=True)
         guest.run("alice", "touch", folder / "finish")
+        if offline:
+            guest.poll(lambda: current()["release_pending"])
+            expected = "completed" if mode == "complete" else "failed"
+            assert current()["teardown"] == expected
+            stopped = guest.cli("alice", "-w", uid, "down", "--if-run", running["run"])
+            assert stopped["release_pending"] and stopped["teardown"] == expected, stopped
+            subprocess.run(["systemctl", "start", "parcela-https.socket", "parcela-edge"], check=True)
     elif mode == "interrupted":
         os.kill(running["owner_pid"], signal.SIGKILL)
     else:
@@ -111,6 +124,8 @@ def exercise(mode):
     assert "retirement_pending" in guest.cli("alice", "-w", uid, "up", success=False)["error"]
     assert proof.read_text() == (folder / "setup-count").read_text() == setup
     assert (folder / "stop-count").read_text() == "stopped\n"
+    if offline:
+        origin, headers = guest.dashboard("alice")
     retirement = call("retirement")
     final = guest.prepare_action(origin, headers, path, retirement["revision"], "retire",
                                  {"digest": retirement["digest"]})
@@ -120,4 +135,6 @@ def exercise(mode):
 
 for case in ("complete", "failed", "interrupted", "cancel"):
     exercise(case)
-print("PASS reviewed final hooks respect quotas, changed inputs, owner loss and cancellation without replay")
+for case in ("complete", "failed"):
+    exercise(case, offline=True)
+print("PASS reviewed final hooks respect quotas, changed inputs and cancellation, preserve outcomes through offline stops and never replay")

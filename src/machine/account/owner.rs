@@ -61,6 +61,10 @@ pub struct Report {
     pub observed: u64,
     pub phase: Phase,
     pub reached_ready: bool,
+    /// Only the supervising owner can attest that the hook exited before
+    /// cancellation. A trapped signal can make a cancelled child exit zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) teardown_exit: Option<i32>,
     #[serde(default)]
     compose_owed: bool,
     pub children: BTreeMap<String, Child>,
@@ -80,6 +84,7 @@ impl Report {
             observed: ipc::stamp()?,
             phase: Phase::Starting,
             reached_ready: false,
+            teardown_exit: None,
             compose_owed: false,
             children: BTreeMap::new(),
             processes: None,
@@ -470,7 +475,11 @@ fn supervise(
         }
         let cancelled = signals.received() != 0 || stopping(root, report.run)?;
         if cancelled || report.phase == Phase::Stopping {
-            if cancelled && launch.teardown.is_some() && report.error.is_none() {
+            if cancelled
+                && launch.teardown.is_some()
+                && report.error.is_none()
+                && report.teardown_exit.is_none()
+            {
                 // A hook can handle SIGTERM and exit zero after partial work.
                 // A successful process exit cannot undo the cancellation.
                 report.error =
@@ -613,6 +622,12 @@ fn supervise(
         } else {
             if !graph.hooks_running() {
                 waiting += now.duration_since(last);
+            }
+            if launch.teardown.is_some() && graph.finished().is_some() {
+                report.teardown_exit = graph
+                    .children()
+                    .get("teardown")
+                    .and_then(|child| child.exit);
             }
             let pending = graph.waiting();
             let failure = graph.failure(!ready_once).or_else(|| {
