@@ -126,13 +126,39 @@ impl Report {
         self.processes.as_ref().map(|p| p.services.as_slice())
     }
 
+    /// During withdrawal and drain the graph still holds the previous
+    /// service's exit. Only mask that row, and only in the status response.
+    pub(super) fn for_status(mut self) -> Self {
+        if let Some(name) = &self.replacing
+            && let Some(processes) = &mut self.processes
+            && let Some(service) = processes.services.iter_mut().find(|s| s.name() == name)
+        {
+            service.restarting();
+        }
+        self
+    }
+
+    pub(super) fn failed_service(&self) -> Option<&Service> {
+        let services = self.services()?;
+        match self.phase {
+            Phase::Degraded if self.error.is_none() => {
+                services.iter().find(|service| service.failure().is_some())
+            }
+            // A final stop can have unrelated errors or other children
+            // that exited during shutdown. Only use the recorded cause.
+            Phase::Stopping | Phase::Failed if self.error.is_some() => services
+                .iter()
+                .find(|service| service.failure() == self.error),
+            _ => None,
+        }
+    }
+
     pub(super) fn reason(&self) -> Option<String> {
         // A failed service can be replaced while siblings keep running.
         // Do not turn that transient problem into a failed explicit stop.
-        if self.phase == Phase::Degraded && self.error.is_none() {
-            return self.services()?.iter().find_map(Service::failure);
-        }
-        self.error.clone()
+        self.error
+            .clone()
+            .or_else(|| self.failed_service()?.failure())
     }
 
     fn update_phase(&mut self, graph: &mut Supervisor, timed_out: bool) -> bool {

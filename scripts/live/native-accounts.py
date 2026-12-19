@@ -715,6 +715,9 @@ with socket.socket(socket.AF_UNIX) as control:
         for row in (cli("alice", "status"), dashboard_row):
             assert row["state"] == state and row["reason"] == reason and row["run"] == active["run"], row
             assert not row["waiting"] and not row["ready"]
+            if reason:
+                assert f'parcela -w {active["workspace"]} logs worker' in row["next"]
+                assert ("parcela ui" in row["next"]) == (web_pid is not None)
             worker = next(s for s in row["services"] if s["name"] == "worker")
             assert worker["status"] == ("completed" if code == 0 else "exited")
             if code is None:
@@ -724,6 +727,12 @@ with socket.socket(socket.AF_UNIX) as control:
             if web_pid is not None:
                 assert row["active"] and row["endpoints"][0]["route"] == "published"
         if web_pid is not None:
+            for command in (("up",), ("status", "--wait")):
+                before = time.monotonic()
+                error = cli("alice", "-w", active["workspace"], *command, success=False)["error"]
+                assert time.monotonic() - before < 6 and reason in error, error
+                assert f'parcela -w {active["workspace"]} logs worker' in error
+                assert "parcela doctor" not in error
             _, body = request(active["endpoints"][0]["url"])
             assert json.loads(body)["pid"] == web_pid
         if reason:

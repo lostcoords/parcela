@@ -24,6 +24,23 @@ pub(crate) struct Service {
 }
 
 impl Service {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn restartable(&self) -> bool {
+        self.restartable
+    }
+
+    pub(crate) fn restarting(&mut self) {
+        self.restartable = false;
+        if matches!(self.status, ServiceState::Exited | ServiceState::Completed) {
+            self.status = ServiceState::Restarting;
+            self.exit_code = None;
+            self.exit_issue = None;
+        }
+    }
+
     pub(crate) fn failure(&self) -> Option<String> {
         if !matches!(self.status, ServiceState::Exited) {
             return None;

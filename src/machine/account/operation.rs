@@ -171,6 +171,45 @@ pub(super) struct Start {
     pub warning: Option<&'static str>,
 }
 
+/// A failed service and a temporarily missing route both leave a live
+/// workspace unavailable. Keep the distinction off the wire.
+struct Status {
+    row: Value,
+    service_failed: bool,
+}
+
+impl Status {
+    fn ready(self, run: Uuid, unavailable: &mut Option<Instant>) -> Result<Option<Value>> {
+        let row = self.row;
+        ensure!(row["run"] == json!(run), "run_changed");
+        let reason = row["reason"].as_str();
+        if self.service_failed {
+            bail!(
+                "{}. {}",
+                reason.unwrap_or("service failed"),
+                row["next"].as_str().unwrap_or_default()
+            );
+        }
+        match row["state"].as_str() {
+            Some("ready") => return Ok(Some(row)),
+            Some("failed" | "stopped" | "stopping" | "uncertain") => {
+                bail!("{}", reason.unwrap_or("run stopped before readiness"))
+            }
+            Some("unavailable") => {
+                ensure!(
+                    unavailable.get_or_insert_with(Instant::now).elapsed()
+                        < Duration::from_secs(12),
+                    "{}: inspect parcela doctor and parcela -w {} status",
+                    reason.unwrap_or("route_unavailable"),
+                    row["workspace"].as_str().context("missing workspace")?
+                );
+            }
+            _ => *unavailable = None,
+        }
+        Ok(None)
+    }
+}
+
 impl Agent {
     pub(super) async fn start(
         &self,
@@ -466,41 +505,37 @@ impl Agent {
         loop {
             let item = Catalog::open(&self.account, false)?.get(id)?;
             ensure!(item.lease.is_none_or(|latest| latest == run), "run_changed");
-            let value = self.view(&item).await?;
-            ensure!(value["run"] == json!(run), "run_changed");
-            match value["state"].as_str() {
-                Some("ready") => return Ok(value),
-                Some("failed" | "stopped" | "stopping" | "uncertain") => bail!(
-                    "{}",
-                    value["reason"]
-                        .as_str()
-                        .unwrap_or("run stopped before readiness")
-                ),
-                Some("unavailable") => {
-                    ensure!(
-                        unavailable.get_or_insert_with(Instant::now).elapsed()
-                            < Duration::from_secs(12),
-                        "{}: inspect parcela doctor and parcela status",
-                        value["reason"].as_str().unwrap_or("route_unavailable")
-                    );
-                }
-                _ => unavailable = None,
+            if let Some(row) = self.status(&item).await?.ready(run, &mut unavailable)? {
+                return Ok(row);
             }
             sleep(Duration::from_millis(125)).await;
         }
     }
 
     pub async fn view(&self, item: &Item) -> Result<Value> {
-        self.views(std::slice::from_ref(item))
+        Ok(self.status(item).await?.row)
+    }
+
+    async fn status(&self, item: &Item) -> Result<Status> {
+        self.statuses(std::slice::from_ref(item))
             .await?
             .pop()
             .context("missing status")
     }
 
+    pub(super) async fn views(&self, items: &[Item]) -> Result<Vec<Value>> {
+        Ok(self
+            .statuses(items)
+            .await?
+            .into_iter()
+            .map(|s| s.row)
+            .collect())
+    }
+
     /// A dashboard poll must not pin a runtime thread on a single checkout
     /// or compete with the independent pool that renews live routes. Keep
     /// the catalog order even when observations finish out of order.
-    pub(super) async fn views(&self, items: &[Item]) -> Result<Vec<Value>> {
+    async fn statuses(&self, items: &[Item]) -> Result<Vec<Status>> {
         let mut rows = Vec::with_capacity(items.len());
         for group in items.chunks(32) {
             let account = self.account.clone();
@@ -536,7 +571,7 @@ impl Agent {
         Ok(rows)
     }
 
-    fn uncertain(&self, item: &Item, reason: &str) -> Result<Value> {
+    fn uncertain(&self, item: &Item, reason: &str) -> Result<Status> {
         // A lost launch or owner report cannot authorize a stop. The catalog
         // still identifies the exact run whose sharing the owner can end.
         let checkout = &item.checkout;
@@ -547,7 +582,7 @@ impl Agent {
                 ". To withdraw any sharing, run parcela -w {id} unshare --if-run {run}"
             ));
         }
-        Ok(json!({
+        let row = json!({
             "schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
             "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
             "data_location": if checkout.data_home.is_some() {"home"} else {"installation"},
@@ -557,7 +592,11 @@ impl Agent {
             "generation":null,"owner_pid":null,"release_pending":false,"cleanup_failed":false,
             "observed_ms":ipc::stamp()?,"agent_pid":std::process::id(),
             "next":next
-        }))
+        });
+        Ok(Status {
+            row,
+            service_failed: false,
+        })
     }
 
     fn describe(
@@ -566,12 +605,13 @@ impl Agent {
         evidence: Evidence,
         owner_alive: bool,
         checkout_state: &str,
-    ) -> Result<Value> {
+    ) -> Result<Status> {
         let checkout = &item.checkout;
         let root = catalog::runtime(&self.account, checkout.id);
         let run = evidence.run;
         let launch = evidence.launch.as_ref();
-        let report = evidence.report.as_ref();
+        let report = evidence.report.map(Report::for_status);
+        let report = report.as_ref();
         let phase = report.map(|r| r.phase);
         if phase == Some(Phase::Uncertain) {
             return self.uncertain(
@@ -582,6 +622,7 @@ impl Agent {
         let alive = owner_alive && report.is_some_and(|r| ipc::fresh(r.observed));
         let active = item.lease.is_some();
         let details = report.filter(|r| r.displayable());
+        let failed = details.and_then(Report::failed_service);
         let mut reason = details.and_then(Report::reason);
         let stop = evidence.stopping;
         let routes = self.routes.read().expect("routes");
@@ -674,11 +715,26 @@ impl Agent {
         // never stop a run that replaced the one shown here.
         let target = format!("parcela -w {}", checkout.id);
         let verified = checkout_state == "verified";
-        let next = match item.lease {
-            Some(_) if phase.is_none() => {
+        let next = match (item.lease, failed) {
+            (Some(_), _) if phase.is_none() => {
                 format!("Run parcela doctor, then {target} status after the edge reconnects")
             }
-            Some(id)
+            (None, _) if item.retiring => "Finish retirement in the dashboard".into(),
+            (_, Some(service)) => {
+                let name = service.name();
+                let logs = format!("{target} logs {name}");
+                if state == "unavailable"
+                    && verified
+                    && alive
+                    && service.restartable()
+                    && report.is_some_and(|r| r.replacing.is_none())
+                {
+                    format!("{logs}. To restart {name}, open this workspace in parcela ui")
+                } else {
+                    logs
+                }
+            }
+            (Some(id), _)
                 if teardown.is_some()
                     || ready
                     || !verified
@@ -686,26 +742,28 @@ impl Agent {
             {
                 format!("{target} down --if-run {id}")
             }
-            Some(_) => format!("{target} logs"),
-            None if item.retiring => "Finish retirement in the dashboard".into(),
-            None if verified => format!("{target} up"),
-            None => format!("If the checkout moved, run {target} reconnect PATH"),
+            (Some(_), _) => format!("{target} logs"),
+            (None, _) if !verified => format!("If the checkout moved, run {target} reconnect PATH"),
+            (None, _) if phase == Some(Phase::Failed) => format!("{target} logs"),
+            (None, _) => format!("{target} up"),
         };
-        Ok(
-            json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
-                "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
-                "data_location": if checkout.data_home.is_some() {"home"} else {"installation"},
-                "teardown":teardown,"teardown_error":teardown.and_then(|_| details?.error.as_deref()),
-                "active":active,"application_ready":application_ready,"revision":item.revision,"cleanup_failed":phase==Some(Phase::CleanupFailed),
-                "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
-                "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,
-                "environment_file":super::inputs::path(&root),
-                "ports":launch.map(|l|&l.allocation.ports),"services":processes,
-                "waiting":details.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
-                "last_renewal_ms":last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
-                "shares":shares,"next":next, "checkout_state":checkout_state
-            }),
-        )
+        let row = json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
+            "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
+            "data_location": if checkout.data_home.is_some() {"home"} else {"installation"},
+            "teardown":teardown,"teardown_error":teardown.and_then(|_| details?.error.as_deref()),
+            "active":active,"application_ready":application_ready,"revision":item.revision,"cleanup_failed":phase==Some(Phase::CleanupFailed),
+            "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
+            "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,
+            "environment_file":super::inputs::path(&root),
+            "ports":launch.map(|l|&l.allocation.ports),"services":processes,
+            "waiting":details.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
+            "last_renewal_ms":last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
+            "shares":shares,"next":next, "checkout_state":checkout_state
+        });
+        Ok(Status {
+            row,
+            service_failed: failed.is_some(),
+        })
     }
 }
 
@@ -714,8 +772,7 @@ mod tests {
     use super::*;
     use std::{fs, fs::Permissions, os::unix::fs::PermissionsExt};
 
-    #[tokio::test]
-    async fn damaged_history_blocks_changes_without_masking_registry_errors() -> Result<()> {
+    fn registered() -> Result<(tempfile::TempDir, Agent, Uuid)> {
         let home = tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
             .tempdir()?;
@@ -729,6 +786,14 @@ mod tests {
             "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo hello'}\n",
         )?;
         let id = super::super::register(account, &state, None)?;
+        Ok((home, agent, id))
+    }
+
+    #[tokio::test]
+    async fn damaged_history_blocks_changes_without_masking_registry_errors() -> Result<()> {
+        let (home, agent, id) = registered()?;
+        let state = home.path().canonicalize()?;
+        let account = &agent.account;
         let root = catalog::runtime(account, id);
         let malformed = json!({"PRIVATE_FIELD": true});
         for name in ["run.json", "owner.json", "stop.json"] {
@@ -747,6 +812,126 @@ mod tests {
         assert_eq!(agent.list().await?[0]["state"], "stopped");
         fs::remove_file(state.join("catalog-id"))?;
         assert!(agent.list().await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_service_exit_ends_the_observed_wait_and_points_to_its_log() -> Result<()> {
+        let (_home, agent, id) = registered()?;
+        let root = catalog::runtime(&agent.account, id);
+        let lock = Lock::acquire(&root.join("owner.lock"))?;
+        let run = Uuid::new_v4();
+        let db = Catalog::open(&agent.account, true)?;
+        db.intent(id, run)?;
+        let mut item = db.get(id)?;
+        let mut report = json!(Report::starting(run, &lock)?);
+        report["phase"] = json!("degraded");
+        report["processes"] = json!({"services": [
+            {"name":"worker","status":"exited","exit_code":7,"restartable":true},
+            {"name":"web","status":"running","pid":42,"restartable":false}
+        ]});
+        private::write_json(&root.join("owner.json"), &report)?;
+        let logs = format!("parcela -w {id} logs worker");
+        let reason = "worker exited with code 7";
+        let status = agent.view(&item).await?;
+        assert_eq!(status["state"], "unavailable");
+        assert_eq!(status["reason"], reason);
+        let next = status["next"].as_str().unwrap();
+        assert!(next.starts_with(&logs) && next.contains("parcela ui"));
+        let error = timeout(Duration::from_secs(2), agent.wait(id, run))
+            .await?
+            .unwrap_err();
+        assert_eq!(error.to_string(), format!("{reason}. {next}"));
+        let changed = agent.wait(id, Uuid::new_v4()).await.unwrap_err();
+        assert_eq!(changed.to_string(), "run_changed");
+
+        // The same exit remains useful when the last worker has stopped.
+        // A deliberate stop, however, must not turn into an app failure.
+        item.lease = None;
+        for (phase, failure) in [(Phase::Failed, Some(reason)), (Phase::Stopped, None)] {
+            report["phase"] = json!(phase);
+            report["error"] = json!(failure);
+            let evidence = Evidence {
+                run: Some(run),
+                launch: None,
+                report: Some(serde_json::from_value(report.clone())?),
+                stopping: false,
+            };
+            let status = agent.describe(&item, evidence, false, "verified")?;
+            assert_eq!(status.row["reason"], json!(failure));
+            assert_eq!(status.service_failed, failure.is_some());
+            if failure.is_some() {
+                assert_eq!(status.row["next"], logs);
+            } else {
+                assert_eq!(status.row["next"], format!("parcela -w {id} up"));
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_masks_only_the_replaced_service() -> Result<()> {
+        let (_home, agent, id) = registered()?;
+        let root = catalog::runtime(&agent.account, id);
+        let lock = Lock::acquire(&root.join("owner.lock"))?;
+        let run = Uuid::new_v4();
+        let mut item = Catalog::open(&agent.account, false)?.get(id)?;
+        item.lease = Some(run);
+        let mut report = json!(Report::starting(run, &lock)?);
+        report["phase"] = json!("degraded");
+        report["replacing"] = json!("worker");
+        report["processes"] = json!({"services": [
+            {"name":"worker","status":"exited","exit_code":7,"restartable":true},
+            {"name":"web","status":"running","pid":42,"restartable":true}
+        ]});
+        let describe = |report: &Value| -> Result<Status> {
+            let evidence = Evidence {
+                run: Some(run),
+                launch: None,
+                report: Some(serde_json::from_value(report.clone())?),
+                stopping: false,
+            };
+            agent.describe(&item, evidence, true, "verified")
+        };
+        let mut unavailable = None;
+        let replacing = describe(&report)?;
+        assert_eq!(replacing.row["reason"], "service_restarting");
+        let worker = &replacing.row["services"][0];
+        assert_eq!(worker["status"], "restarting");
+        assert!(worker.get("exit_code").is_none());
+        assert!(replacing.ready(run, &mut unavailable)?.is_none());
+        report["processes"]["services"][1] = json!({
+            "name":"web","status":"exited","exit_issue":"status_unavailable","restartable":true
+        });
+        let sibling = describe(&report)?;
+        assert_eq!(
+            sibling.row["reason"],
+            "web exited without a recorded status"
+        );
+        assert_eq!(sibling.row["next"], format!("parcela -w {id} logs web"));
+        assert!(sibling.ready(run, &mut unavailable).is_err());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_route_errors_keep_their_grace_period() -> Result<()> {
+        let id = Uuid::new_v4();
+        let run = Uuid::new_v4();
+        let mut unavailable = None;
+        let disconnected = || Status {
+            row: json!({"workspace":id,"run":run,"state":"unavailable","reason":"edge_unavailable"}),
+            service_failed: false,
+        };
+        assert!(disconnected().ready(run, &mut unavailable)?.is_none());
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert!(disconnected().ready(run, &mut unavailable)?.is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let error = disconnected().ready(run, &mut unavailable).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("parcela -w {id} status"))
+        );
         Ok(())
     }
 
