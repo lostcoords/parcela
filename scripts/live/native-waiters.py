@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import signal
 import socket
 import ssl
 import subprocess
@@ -95,18 +96,36 @@ services:
         proc.kill()
         proc.wait(timeout=2)
     time.sleep(0.6)
-    survivors = [start(winner, "status", "--wait") for _ in range(3)]
-    time.sleep(4.5)
-    assert all(p.poll() is None for p in [launches[winner], *survivors])
+    observers = [launches[winner], start(winner, "status", "--wait")]
+    # Healthy setup can outlast the 12-second unavailability grace period.
+    time.sleep(13.5)
+    assert all(p.poll() is None for p in observers)
+    owner = command(winner, "status")["owner_pid"]
+    os.kill(owner, signal.SIGSTOP)
+    try:
+        wait_for(lambda: command(winner, "status")["state"] == "unavailable", limit=4)
+        assert all(p.poll() is None for p in observers)
+        wait_for(lambda: all(p.poll() is not None for p in observers), limit=15)
+        for proc in observers:
+            assert "owner_unavailable" in finish(proc, False)["error"]
+        stale = command(winner, "status")
+        assert stale["active"] and stale["run"] == state["run"] and not stale["ready"]
+        assert stale["endpoints"][0]["route"] == "owner_unavailable"
+    finally:
+        os.kill(owner, signal.SIGCONT)
+    wait_for(lambda: command(winner, "status")["state"] == "starting")
+    survivors = [start(winner, "up"), *(start(winner, "status", "--wait") for _ in range(3))]
+    time.sleep(0.6)
+    assert all(p.poll() is None for p in survivors)
     before = time.monotonic()
     stopped = command(winner, "down", "--if-run", state["run"])
     assert time.monotonic() - before < 6 and stopped["state"] == "stopped", stopped
-    for proc in [launches[winner], *survivors]:
+    for proc in survivors:
         assert "error" in finish(proc, False)
     wait_for(lambda: not command(winner, "status")["active"])
     setup_pid = int((home(winner) / "touched").read_text().strip())
     assert not Path("/proc", str(setup_pid)).exists()
-    print("PASS 48 concurrent waits, bounded overflow, abandoned waits reclaimed, setup stop completes", flush=True)
+    print("PASS 48 concurrent waits, bounded overflow, abandoned waits reclaimed, long setup waits bounded on owner loss, setup stop completes", flush=True)
 
     # Reuse the released lease from a different account. A different approved
     # manifest does not inherit the winning account's setup or shell context.

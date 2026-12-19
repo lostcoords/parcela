@@ -459,6 +459,11 @@ impl Agent {
             "stopping"
         } else if ready {
             "ready"
+        } else if phase == Some(Phase::Starting) && !alive {
+            // Setup hooks may run indefinitely, but the supervisor still
+            // sends heartbeats. Give a replacement the normal grace period.
+            reason = Some("owner_unavailable".into());
+            "unavailable"
         } else if matches!(phase, Some(Phase::Ready | Phase::Degraded)) {
             if reason.is_none() {
                 reason = Some(
