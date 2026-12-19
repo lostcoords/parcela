@@ -77,6 +77,32 @@ fn installed(fingerprint: &str) -> Result<bool> {
     Ok(certs.iter().any(|c| digest(c.contents()) == fingerprint))
 }
 
+fn trusted_pair(anchor: &Anchor) -> Result<bool> {
+    if !tls_setting(anchor)? {
+        return Ok(false);
+    }
+    ensure!(
+        installed(&anchor.fingerprint())?,
+        "administrator TLS rule has no matching System keychain certificate"
+    );
+    Ok(true)
+}
+
+// A receipt authorizes deletion. An interrupted or failed import may
+// leave material that requires inspection, but never that authority.
+fn confirm_import(
+    anchor: &Anchor,
+    receipt: &Path,
+    success: bool,
+    verify: impl FnOnce(&Anchor) -> Result<bool>,
+) -> Result<()> {
+    ensure!(
+        success && verify(anchor)?,
+        "TLS root import unconfirmed, inspect administrator trust and the System keychain"
+    );
+    anchor.write(receipt)
+}
+
 impl Store {
     pub(super) fn system() -> Result<Self> {
         Ok(Self {
@@ -89,7 +115,7 @@ impl Store {
             action: Action::Remove,
             fingerprint: fingerprint.to_owned(),
         };
-        tls_setting(&request.anchor()?)
+        trusted_pair(&request.anchor()?)
     }
 
     pub(super) fn inspect(self, request: &TrustAdmin) -> Result<State> {
@@ -102,7 +128,7 @@ impl Store {
                 "invalid Parcela trust receipt"
             );
         }
-        let trusted = tls_setting(&request.anchor()?)?;
+        let trusted = trusted_pair(&request.anchor()?)?;
         Ok(State { managed, trusted })
     }
 
@@ -122,11 +148,14 @@ impl Store {
         match request.action {
             Action::Install => {
                 ensure!(
-                    before.managed || !installed(fingerprint)?,
-                    "existing System keychain certificate is not managed by Parcela"
+                    !installed(fingerprint)?,
+                    "System keychain already contains this certificate, inspect its ownership"
                 );
-                request.anchor()?.write(&path)?;
-                admin_file(&path)?;
+                if before.managed {
+                    // The prior certificate and trust rule are both gone.
+                    Anchor::remove_matching(&path, fingerprint)?;
+                }
+                let anchor = request.anchor()?;
                 let status = security()?
                     .args([
                         "add-trusted-cert",
@@ -138,12 +167,10 @@ impl Store {
                         "-k",
                         KEYCHAIN,
                     ])
-                    .arg(&path)
+                    .arg(ANCHOR)
                     .status()?;
-                ensure!(
-                    status.success() && installed(fingerprint)?,
-                    "could not install the TLS root, inspect or retry the same operation"
-                );
+                confirm_import(&anchor, &path, status.success(), trusted_pair)?;
+                admin_file(&path)?;
             }
             Action::Remove => {
                 ensure!(
@@ -186,8 +213,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
 
-    #[test]
-    fn fresh_root_is_absent_in_both_administrator_stores() -> Result<()> {
+    fn fixture() -> Result<(tempfile::TempDir, Anchor)> {
         let root = tempfile::tempdir_in(env::temp_dir().canonicalize()?)?;
         let private = root.path().join("maintenance");
         let signer = root.path().join("signer");
@@ -196,8 +222,31 @@ mod tests {
         }
         let anchor =
             crate::ingress::issuer::provision(&private, &signer, root.path().metadata()?.gid())?;
+        Ok((root, anchor))
+    }
+
+    #[test]
+    fn an_unconfirmed_import_cannot_authorize_deletion() -> Result<()> {
+        let (root, anchor) = fixture()?;
+        let path = root.path().join("maintenance/receipt.crt");
+        for (success, verified) in [(false, false), (false, true), (true, false)] {
+            assert!(confirm_import(&anchor, &path, success, |_| Ok(verified)).is_err());
+            assert!(!path.try_exists()?);
+        }
+        confirm_import(&anchor, &path, true, |_| Ok(true))?;
+        assert_eq!(
+            Anchor::read(&path, identity().0)?.fingerprint(),
+            anchor.fingerprint()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_root_is_absent_in_both_administrator_stores() -> Result<()> {
+        let (_root, anchor) = fixture()?;
         assert!(!tls_setting(&anchor)?);
         assert!(!installed(&anchor.fingerprint())?);
+        assert!(!trusted_pair(&anchor)?);
         validate_sudo()?;
         Ok(())
     }
