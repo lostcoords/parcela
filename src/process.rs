@@ -528,14 +528,8 @@ fn open_pidfd(pid: u32) -> Result<std::os::fd::OwnedFd> {
 #[cfg(target_os = "linux")]
 pub(crate) fn signal_session(id: &Identity, token: &str, signal: i32) -> Result<bool> {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-    ensure!(
-        id.pid > 1
-            && id.pid <= i32::MAX as u32
-            && id.birth > 0
-            && id.boot.len() == 36
-            && !uuid::Uuid::parse_str(&id.boot)?.is_nil(),
-        "invalid native command identity"
-    );
+    id.validated_boot()
+        .context("invalid native command identity")?;
     if Identity::read(id.pid)?.as_ref() != Some(id) {
         ensure!(
             id.boot != boot_id()? || !group_active(id.pid)?,
@@ -641,6 +635,21 @@ impl Identity {
     }
     pub fn alive(&self) -> bool {
         Self::read(self.pid).is_ok_and(|current| current.as_ref() == Some(self))
+    }
+    /// Validate durable Linux process evidence before using it for signalling
+    /// or concluding that a recorded guest no longer exists.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn validated_boot(&self) -> Result<uuid::Uuid> {
+        let boot = uuid::Uuid::parse_str(&self.boot)?;
+        ensure!(
+            self.pid > 1
+                && self.pid <= i32::MAX as u32
+                && self.birth > 0
+                && self.boot.len() == 36
+                && !boot.is_nil(),
+            "invalid Linux process identity"
+        );
+        Ok(boot)
     }
     /// A changed lock needs positive boot evidence. A missing or corrupt ID cannot
     /// establish that even a single recorded process is gone.

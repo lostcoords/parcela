@@ -1,0 +1,365 @@
+use super::*;
+use std::{
+    os::unix::fs::{PermissionsExt, symlink},
+    process::{Child, Command, Stdio},
+    sync::Barrier,
+    thread,
+    time::Instant,
+};
+use tempfile::TempDir;
+
+fn approved() -> Approved {
+    Approved {
+        run: Uuid::new_v4(),
+        account: Uuid::new_v4(),
+        repository: 10,
+        pull: 42,
+        actor: 4,
+        head: "1".repeat(40),
+        base: "2".repeat(40),
+        image: "a".repeat(64),
+    }
+}
+
+fn setup() -> Result<(TempDir, Budget)> {
+    let root = tempfile::tempdir()?;
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    Budget::provision(root.path())?;
+    let budget = Budget::open(root.path())?;
+    Ok((root, budget))
+}
+
+#[test]
+fn one_installation_no_queue_or_implicit_release() -> Result<()> {
+    let (root, budget) = setup()?;
+    let barrier = Barrier::new(2);
+    let racers = [Budget::open(root.path())?, Budget::open(root.path())?];
+    for round in 0..32 {
+        let [a, b] = thread::scope(|s| {
+            let handles = racers.each_ref().map(|b| {
+                s.spawn(|| {
+                    let decision = approved();
+                    barrier.wait();
+                    b.reserve(decision)
+                })
+            });
+            handles.map(|h| h.join().unwrap())
+        });
+        let (a, b) = (a?, b?);
+        assert_ne!(a.is_some(), b.is_some(), "round {round}");
+        let winner = a.or(b).unwrap();
+        assert_eq!(
+            budget.pending()?.unwrap().approved.run,
+            winner.record.approved.run
+        );
+        if round < 31 {
+            winner.cancel()?;
+        }
+    }
+    let run = budget.pending()?.unwrap().approved.run;
+    assert!(Budget::open(root.path())?.reserve(approved())?.is_none());
+    assert!(budget.reconcile(run).is_err(), "controller still alive");
+    assert!(budget.reconcile(Uuid::new_v4()).is_err());
+    assert_eq!(budget.pending()?.unwrap().approved.run, run);
+    Ok(())
+}
+
+#[test]
+fn writer_contention_is_busy_without_waiting_for_commit() -> Result<()> {
+    let (_dir, budget) = setup()?;
+    let mut db = budget.db(Duration::ZERO)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+    assert!(budget.reserve(approved())?.is_none());
+    tx.commit()?;
+    assert!(budget.pending()?.is_none());
+    Ok(())
+}
+
+/// A disposable launcher and a child attached to its stdin pipe. Exercise
+/// process identity and exit handling without a VM, network or host state.
+struct Sandbox {
+    child: Child,
+    emulator: Identity,
+}
+
+impl Sandbox {
+    fn launch(root: &Path, slot: &mut Reservation) -> Result<Self> {
+        let child = Command::new("/bin/sh")
+            .env_clear()
+            .current_dir(root)
+            .args(["-c", "/bin/cat >/dev/null; exit $?"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let launcher = Identity::read(child.id())?.context("missing test launcher")?;
+        slot.launched(&launcher)?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let tree = process::tree(std::slice::from_ref(&launcher))?;
+            if let Some(emulator) = tree.into_iter().find(|p| p.pid != launcher.pid) {
+                return Ok(Self { child, emulator });
+            }
+            ensure!(Instant::now() < deadline, "no test child");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn stop(&mut self) -> Result<()> {
+        ensure!(self.child.wait()?.success(), "test launcher failed");
+        Ok(())
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+#[test]
+fn requires_bound_processes_drain_and_verified_exit() -> Result<()> {
+    let (dir, budget) = setup()?;
+    let request = approved();
+    let mut slot = budget.reserve(request.clone())?.unwrap();
+    assert!(slot.drained().is_err());
+    assert!(slot.finish().is_err());
+    slot.starting()?;
+    assert!(slot.cancel().is_err());
+    assert!(slot.starting().is_err());
+    let mut sandbox = Sandbox::launch(dir.path(), &mut slot)?;
+    let unrelated = Identity::read(std::process::id())?.unwrap();
+    assert!(slot.running(&unrelated).is_err());
+    slot.running(&sandbox.emulator)?;
+    assert!(slot.finish().is_err(), "no drain");
+    assert!(budget.reserve(approved())?.is_none());
+    slot.drained()?;
+    assert!(slot.finish().is_err(), "launcher and child alive");
+    assert!(budget.reserve(approved())?.is_none());
+    sandbox.stop()?;
+    slot.finish()?;
+    assert!(budget.pending()?.is_none());
+    assert!(budget.reserve(request).is_err(), "replayed run");
+    assert!(budget.reserve(approved())?.is_some());
+    assert!(slot.finish().is_err(), "stale completion");
+    assert!(budget.pending()?.is_some());
+    Ok(())
+}
+
+#[test]
+fn validates_audit_and_consent_deadline() -> Result<()> {
+    let (_dir, budget) = setup()?;
+    for bad in [
+        Approved {
+            head: "https://example.org/?token=hidden".into(),
+            ..approved()
+        },
+        Approved {
+            image: "branch-name".into(),
+            ..approved()
+        },
+        Approved {
+            repository: 0,
+            ..approved()
+        },
+        Approved {
+            actor: 0,
+            ..approved()
+        },
+        Approved {
+            account: Uuid::nil(),
+            ..approved()
+        },
+        Approved {
+            run: Uuid::nil(),
+            ..approved()
+        },
+        Approved {
+            pull: 0,
+            ..approved()
+        },
+        Approved {
+            base: "0".repeat(40),
+            ..approved()
+        },
+    ] {
+        assert!(budget.reserve(bad).is_err());
+    }
+    let mut slot = budget.reserve(approved())?.unwrap();
+    slot.record.confirm_by = elapsed()?;
+    assert!(slot.starting().unwrap_err().to_string().contains("expired"));
+    assert!(matches!(budget.pending()?.unwrap().phase, Phase::Reserved));
+    Ok(())
+}
+
+#[test]
+fn state_cannot_be_reinitialized_or_redirected() -> Result<()> {
+    let (dir, budget) = setup()?;
+    let mut slot = budget.reserve(approved())?.unwrap();
+    assert!(Budget::provision(dir.path()).is_err());
+    let file = dir.path().join(DATABASE);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644))?;
+    assert!(Budget::open(dir.path()).is_err());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    let other = dir.path().join("other");
+    fs::hard_link(&file, &other)?;
+    assert!(Budget::open(dir.path()).is_err());
+    fs::remove_file(&file)?;
+    assert!(Budget::open(dir.path()).is_err());
+    symlink(&other, &file)?;
+    assert!(Budget::open(dir.path()).is_err());
+    fs::remove_file(&file)?;
+    Budget::provision(dir.path())?;
+    assert!(slot.starting().is_err());
+    assert!(budget.reserve(approved()).is_err());
+    Ok(())
+}
+
+// Spawn only this test in a child harness. Exit without unwinding at each
+// cut, including with dirty uncommitted SQLite pages on disk.
+const CUT: &str = "PARCELA_BUDGET_CUT";
+const EXIT: i32 = 68;
+
+fn interrupted_child(stage: &str) -> Result<()> {
+    let root = std::env::current_dir()?;
+    let budget = Budget::open(&root)?;
+    let mut slot = budget.reserve(approved())?.unwrap();
+    let cut = |here| {
+        if stage == here {
+            std::process::exit(EXIT)
+        }
+    };
+    cut("reserved");
+    slot.starting()?;
+    cut("starting");
+    let mut sandbox = Sandbox::launch(&root, &mut slot)?;
+    cut("launched");
+    slot.running(&sandbox.emulator)?;
+    cut("running");
+    slot.drained()?;
+    cut("drained");
+    sandbox.stop()?;
+    cut("destroyed");
+    if stage == "deleting" {
+        let db = budget.db(Duration::ZERO)?;
+        db.execute_batch("BEGIN IMMEDIATE; UPDATE runs SET finished=42, outcome='stopped'")?;
+        db.cache_flush()?;
+        std::process::exit(EXIT);
+    }
+    slot.finish()?;
+    cut("finished");
+    anyhow::bail!("unknown interruption")
+}
+
+fn interrupt(dir: &Path, stage: &str) -> Result<()> {
+    let status = Command::new(std::env::current_exe()?)
+        .env_clear()
+        .env(CUT, stage)
+        .current_dir(dir)
+        .args(["--exact", "review::budget::tests::interruption"])
+        .stdout(Stdio::null())
+        .status()?;
+    ensure!(status.code() == Some(EXIT), "child failed at {stage}");
+    Ok(())
+}
+
+#[test]
+fn interruption() -> Result<()> {
+    if let Ok(stage) = std::env::var(CUT) {
+        return interrupted_child(&stage);
+    }
+    for stage in [
+        "reserved",
+        "starting",
+        "launched",
+        "running",
+        "drained",
+        "destroyed",
+        "deleting",
+        "finished",
+    ] {
+        let (root, _) = setup()?;
+        interrupt(root.path(), stage)?;
+        let budget = Budget::open(root.path())?;
+        if stage == "finished" {
+            assert!(budget.pending()?.is_none());
+        } else {
+            assert!(budget.reserve(approved())?.is_none(), "{stage}");
+            let record = budget.pending()?.unwrap();
+            let run = record.approved.run;
+            if matches!(stage, "starting" | "launched") {
+                assert!(budget.reconcile(run).is_err(), "{stage}");
+                assert!(budget.reserve(approved())?.is_none());
+                // Simulated boot evidence only. No real machine reboot.
+                let json = serde_json::to_string(&record)?
+                    .replace(&process::boot_id()?, &Uuid::new_v4().to_string());
+                budget
+                    .db(Duration::ZERO)?
+                    .execute("UPDATE runs SET audit=?1", [json])?;
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while record.check_gone().is_err() {
+                ensure!(Instant::now() < deadline, "test processes survived {stage}");
+                thread::sleep(Duration::from_millis(10));
+            }
+            budget.reconcile(run)?;
+            assert!(budget.pending()?.is_none());
+            assert!(budget.reconcile(run).is_err());
+        }
+        assert!(budget.reserve(approved())?.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn retention_never_prunes_an_unresolved_slot() -> Result<()> {
+    let (dir, budget) = setup()?;
+    interrupt(dir.path(), "finished")?;
+    let db = budget.db(Duration::ZERO)?;
+    db.execute("UPDATE runs SET finished = ?1", [wall_time()? - RETENTION])?;
+    Budget::open(dir.path())?;
+    let count: u32 = db.query_row("SELECT count(*) FROM runs", [], |r| r.get(0))?;
+    assert_eq!(count, 0);
+    let slot = budget.reserve(approved())?.unwrap();
+    budget.prune()?;
+    assert_eq!(
+        budget.pending()?.unwrap().approved.run,
+        slot.record.approved.run
+    );
+    Ok(())
+}
+
+#[test]
+fn only_before_spawn_can_a_preflight_be_cancelled() -> Result<()> {
+    let (_dir, budget) = setup()?;
+    let mut slot = budget.reserve(approved())?.unwrap();
+    slot.cancel()?;
+    assert!(budget.pending()?.is_none());
+    assert!(slot.starting().is_err(), "stale reservation");
+    assert!(budget.reserve(approved())?.is_some());
+    Ok(())
+}
+
+#[test]
+fn corrupt_process_evidence_cannot_prove_cleanup() -> Result<()> {
+    let (dir, budget) = setup()?;
+    interrupt(dir.path(), "destroyed")?;
+    let record = budget.pending()?.unwrap();
+    let run = record.approved.run;
+    let db = budget.db(Duration::ZERO)?;
+    for (key, value) in [
+        ("boot", serde_json::json!(Uuid::new_v4())),
+        ("birth", serde_json::json!(0)),
+        ("pid", serde_json::json!(record.controller.pid)),
+    ] {
+        let mut json = serde_json::to_value(&record)?;
+        json["phase"]["drained"]["emulator"][key] = value;
+        let corrupt: Pending = serde_json::from_value(json)?;
+        db.execute(
+            "UPDATE runs SET audit=?1",
+            [serde_json::to_string(&corrupt)?],
+        )?;
+        assert!(budget.reconcile(run).is_err(), "{key}");
+        assert!(Budget::open(dir.path()).is_err(), "{key}");
+        assert!(budget.reserve(approved())?.is_none());
+    }
+    Ok(())
+}
