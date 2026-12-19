@@ -99,3 +99,24 @@ func TestExclusivePrivateDirectory(t *testing.T) {
 		t.Fatal("group-readable state permitted")
 	}
 }
+
+func TestWithdrawalReceiptsAreBoundedAndGenerationScoped(t *testing.T) {
+	n := &node{}
+	for i := range len(n.receipts) + 1 {
+		n.remember(uint64(i+1), nil)
+	}
+	for _, id := range []uint64{0, 1, uint64(len(n.receipts) + 2)} {
+		if err := n.withdraw(id); err != errBinding {
+			t.Fatalf("unknown publication %d returned %v", id, err)
+		}
+	}
+	check(t, n.withdraw(2))
+	check(t, n.withdraw(2))
+	n.remember(1000, errDrain)
+	if err := n.withdraw(1000); err != errDrain {
+		t.Fatalf("lost drain failure: %v", err)
+	}
+	if err := new(node).withdraw(1000); err != errBinding {
+		t.Fatalf("receipt crossed a device generation: %v", err)
+	}
+}

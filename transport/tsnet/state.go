@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -154,11 +155,19 @@ func recoverStore(disk ipn.StateStore, expected machineIdentity, controlURL stri
 		}
 		if len(p.AdvertiseServices) > 0 {
 			p.AdvertiseServices = nil
-			if disk.WriteState(profile.Key, p.ToBytes()) != nil {
+			clean := p.ToBytes()
+			if disk.WriteState(profile.Key, clean) != nil {
+				return errState
+			}
+			if saved, err := disk.ReadState(profile.Key); err != nil || !bytes.Equal(saved, clean) {
 				return errState
 			}
 		}
-		if disk.WriteState(ipn.ServeConfigKey(id), nil) != nil {
+		services := ipn.ServeConfigKey(id)
+		if disk.WriteState(services, nil) != nil {
+			return errState
+		}
+		if _, err := disk.ReadState(services); !errors.Is(err, ipn.ErrStateNotExist) {
 			return errState
 		}
 	}

@@ -305,7 +305,10 @@ impl Device {
             .ok_or_else(protocol_error)
     }
 
-    /// Start one device with preexisting state. Never silently re-enroll.
+    /// Reopen the pinned identity under the exclusive directory lock.
+    /// Recovery clears persisted advertisements before connecting and
+    /// verifies the live SDK has no handlers or Services before admission.
+    /// Failure never triggers enrollment.
     pub fn open(config: &Config, expected: &Identity) -> Result<Self> {
         call(Request::Open { config, expected }, None)?
             .device
@@ -355,6 +358,8 @@ impl Device {
         .ok_or_else(protocol_error)
     }
 
+    /// Acknowledges only a confirmed withdrawal on this device. Recent
+    /// retries return the same outcome. Unknown or expired IDs fail closed.
     pub fn withdraw(&self, publication: Publication) -> Result<()> {
         call(
             Request::Withdraw {
@@ -492,6 +497,8 @@ impl Device {
     }
 
     /// Withdraw listeners and verify cleanup while retaining the identity.
+    /// Dropping a handle is best effort. Resolve an uncertain withdrawal
+    /// only after a fresh, verified [Self::open] of the same identity.
     pub fn close(mut self) -> Result<()> {
         self.closed = true;
         call(

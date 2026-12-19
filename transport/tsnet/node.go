@@ -24,6 +24,8 @@ var authKeyPattern = regexp.MustCompile(`^tskey-auth-[A-Za-z0-9_-]{16,512}$`)
 // The Rust caller separately pins the machine identity across process restarts.
 var generation atomic.Uint64
 
+const maxServices = 64
+
 type config struct {
 	Dir       string `json:"directory"`
 	Name      string `json:"name"`
@@ -51,6 +53,12 @@ type node struct {
 	device   *endpoint
 	services map[uint64]*endpoint
 	stopped  chan struct{}
+
+	// A monitor-initiated withdrawal may complete before Rust asks for it.
+	// Keep the last two full sets of results under change. A failure cancels
+	// the device, so even shutdown of every sibling cannot evict that error.
+	receipts    [2 * maxServices]withdrawal
+	nextReceipt int
 }
 
 // Enrollment and reconnection are distinct. During enrollment no TCP
@@ -118,6 +126,18 @@ func attach(srv *tsnet.Server, c config, st *ipnstate.Status, expected *machineI
 		policy: c, identity: id, generation: generation.Add(1), accepted: make(chan offer),
 		certificates: make(chan struct{}, 2),
 		services:     make(map[uint64]*endpoint), stopped: make(chan struct{})}
+	if expected != nil {
+		// Recovery holds the exclusive directory lock and clears the saved
+		// state before Up. Require matching evidence from this embedded
+		// instance before releasing the previous publication reservations.
+		verify, done := context.WithTimeout(ctx, time.Second)
+		err := n.checkAdvertisements(verify, nil)
+		done()
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+	}
 	if expected != nil && n.watchPeers() != nil {
 		cancel()
 		return nil, errIdentity
@@ -168,9 +188,13 @@ func (n *node) watch() {
 				n.stopErr = errDrain
 			}
 		}
-		clear(n.services)
+		retired := n.services
+		n.services = nil
 		if n.policy.Names == "services" && n.advertise(nil) != nil {
 			n.stopErr = errPublisher
+		}
+		for id := range retired {
+			n.remember(id, n.stopErr)
 		}
 	}()
 	ticker := time.NewTicker(time.Second)
@@ -196,7 +220,7 @@ func (n *node) watch() {
 			for id, e := range n.services {
 				if e.ctx.Err() != nil || e.service.approved(st) != nil {
 					if n.withdrawLocked(id) != nil {
-						n.cancel()
+						break
 					}
 				}
 			}
@@ -236,16 +260,20 @@ func (n *node) advertise(extra *serviceRequest) error {
 	if err != nil {
 		return errPublisher
 	}
+	return n.checkAdvertisements(ctx, names)
+}
+
+func (n *node) checkAdvertisements(ctx context.Context, names []string) error {
 	p, err := n.client.GetPrefs(ctx)
-	if err != nil || !slices.Equal(p.AdvertiseServices, names) {
+	if err != nil || p == nil || !slices.Equal(p.AdvertiseServices, names) {
 		return errPublisher
 	}
 	actual, err := n.client.GetServeConfig(ctx)
-	if err != nil || len(actual.Services) != len(names) || len(actual.TCP)+len(actual.Web)+len(actual.Foreground)+len(actual.AllowFunnel) != 0 {
+	if err != nil || actual == nil || len(actual.Services) != len(names) || len(actual.TCP)+len(actual.Web)+len(actual.Foreground)+len(actual.AllowFunnel) != 0 {
 		return errPublisher
 	}
-	for name := range sc.Services {
-		svc := actual.Services[name]
+	for _, name := range names {
+		svc := actual.Services[tailcfg.ServiceName(name)]
 		if svc == nil || svc.Tun || len(svc.Web) != 0 || len(svc.TCP) != 1 || svc.TCP[443] == nil || *svc.TCP[443] != (ipn.TCPPortHandler{}) {
 			return errPublisher
 		}
@@ -284,7 +312,7 @@ func (n *node) publish(s serviceRequest) (uint64, error) {
 			}
 		}
 	}
-	if len(n.services) >= 64 {
+	if len(n.services) >= maxServices {
 		return 0, errBusy
 	}
 	// If the approved mapping has not arrived, advertise without a listener.
@@ -304,6 +332,9 @@ func (n *node) publish(s serviceRequest) (uint64, error) {
 		}
 	}
 	if n.advertise(nil) != nil {
+		// No publication ID was released. Preserve this rollback failure
+		// even if the shutdown sweep later succeeds.
+		n.stopErr = errPublisher
 		n.cancel()
 		return 0, errPublisher
 	}
@@ -316,23 +347,42 @@ func (n *node) withdraw(id uint64) error {
 	return n.withdrawLocked(id)
 }
 
+type withdrawal struct {
+	id  uint64
+	err error
+}
+
+func (n *node) remember(id uint64, err error) {
+	n.receipts[n.nextReceipt] = withdrawal{id, err}
+	n.nextReceipt = (n.nextReceipt + 1) % len(n.receipts)
+}
+
 func (n *node) withdrawLocked(id uint64) error {
 	e := n.services[id]
-	// An old ID never denotes a successor.
 	if e == nil {
-		return nil
+		// Only positive evidence from this device can acknowledge a retry.
+		// An unknown or evicted ID must never affect a successor.
+		for _, receipt := range n.receipts {
+			if id != 0 && receipt.id == id {
+				return receipt.err
+			}
+		}
+		return errBinding
 	}
 	delete(n.services, id)
 	drained := e.stop()
+	var err error
 	if n.advertise(nil) != nil {
-		n.cancel()
-		return errPublisher
+		err = errPublisher
+	} else if !drained {
+		err = errDrain
 	}
-	if !drained {
+	n.remember(id, err)
+	if err != nil {
+		n.stopErr = err
 		n.cancel()
-		return errDrain
 	}
-	return nil
+	return err
 }
 
 func (n *node) close(logout bool) error {

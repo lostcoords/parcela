@@ -91,7 +91,12 @@ func newTestNetwork(t *testing.T, eligible ...string) *testcontrol.Server {
 
 func startTestNode(t *testing.T, ctx context.Context, control *testcontrol.Server, name string, port uint16) (*tsnet.Server, *ipnstate.Status) {
 	t.Helper()
-	s := &tsnet.Server{Dir: t.TempDir(), Hostname: name, Port: port, ControlURL: control.HTTPTestServer.URL, UserLogf: logger.Discard, Logf: logger.Discard}
+	return startWithStore(t, ctx, control, name, port, nil)
+}
+
+func startWithStore(t *testing.T, ctx context.Context, control *testcontrol.Server, name string, port uint16, disk ipn.StateStore) (*tsnet.Server, *ipnstate.Status) {
+	t.Helper()
+	s := &tsnet.Server{Dir: t.TempDir(), Hostname: name, Port: port, ControlURL: control.HTTPTestServer.URL, UserLogf: logger.Discard, Logf: logger.Discard, Store: disk}
 	st, err := s.Up(ctx)
 	check(t, err)
 	t.Cleanup(func() { s.Close() })
@@ -329,10 +334,15 @@ type testNetwork struct {
 
 func serviceNetwork(t *testing.T, ctx context.Context) (testNetwork, serviceRequest, serviceRequest) {
 	t.Helper()
+	return serviceNetworkWithStore(t, ctx, nil)
+}
+
+func serviceNetworkWithStore(t *testing.T, ctx context.Context, disk ipn.StateStore) (testNetwork, serviceRequest, serviceRequest) {
+	t.Helper()
 	const firstName = "app-abcdef2345.tail-test.ts.net"
 	const secondName = "app-uvwxyz4567.tail-test.ts.net"
 	control := newTestNetwork(t, firstName, secondName)
-	host, h := startTestNode(t, ctx, control, fixtureName, 32479)
+	host, h := startWithStore(t, ctx, control, fixtureName, 32479, disk)
 	client, c := startTestNode(t, ctx, control, "fixture-client", 32480)
 	first := serviceRequest{firstName, []netip.Addr{netip.MustParseAddr("100.93.14.13")}, h.Self.ID}
 	second := serviceRequest{secondName, []netip.Addr{netip.MustParseAddr("100.93.14.14")}, h.Self.ID}
@@ -462,6 +472,7 @@ func TestOriginalDestination(t *testing.T) {
 	savedAds(t, disk)
 	control.SetNodeCapMap(hostKey, serviceCaps(t, second))
 	next.closed(t)
+	check(t, n.withdraw(replacement))
 	assertAds(t, n, second)
 	two.echo(t, "second after loss of first approval")
 	// Losing the peer's user identity cancels active streams, even without
@@ -481,6 +492,7 @@ func TestOriginalDestination(t *testing.T) {
 		t.Fatal("device retained after identity change")
 	}
 	assertAds(t, n)
+	check(t, n.withdraw(b))
 	_, err = dispatch(request{Op: "close", Device: n.generation}, -1)
 	check(t, err)
 
@@ -500,6 +512,22 @@ func TestOriginalDestination(t *testing.T) {
 	if again.Self.PublicKey != hostKey {
 		t.Fatal("reconnecting enrolled a replacement node")
 	}
+	// Simulate an SDK that reopened a stale forwarding rule even though
+	// recovery cleaned the disk. Fail attachment before any listener starts.
+	lc, err := reopened.LocalClient()
+	check(t, err)
+	check(t, lc.SetServeConfig(ctx, &ipn.ServeConfig{
+		Services: map[tailcfg.ServiceName]*ipn.ServiceConfig{
+			second.name(): {TCP: map[uint16]*ipn.TCPPortHandler{443: {}}},
+		},
+	}))
+	if other, err := attach(reopened, conf, again, &id); err != errPublisher {
+		if other != nil {
+			other.close(false)
+		}
+		t.Fatalf("live Service settings survived device recovery: %v", err)
+	}
+	check(t, lc.SetServeConfig(ctx, &ipn.ServeConfig{}))
 	successor := testAttach(t, reopened, conf, again, id)
 	assertAds(t, successor)
 	fresh, err := successor.publish(second)
@@ -510,7 +538,9 @@ func TestOriginalDestination(t *testing.T) {
 	if _, err = dispatch(request{Op: "close", Device: n.generation}, -1); err != errClosed {
 		t.Fatal("retired device closed its successor")
 	}
-	check(t, successor.withdraw(b))
+	if err := successor.withdraw(b); err != errBinding {
+		t.Fatalf("another generation acknowledged an old publication: %v", err)
+	}
 	assertAds(t, successor, second)
 	resumed := through(t, ctx, successor, client, c, second.IPs[0], fresh, second.FQDN).tls(t, ctx, second.FQDN)
 	resumed.echo(t, "new invitation after recovery")
