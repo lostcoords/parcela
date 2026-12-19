@@ -121,7 +121,8 @@ pub enum Action {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum Sharing {
-    Lan {
+    Begin {
+        audience: Audience,
         run: Uuid,
         binding: Uuid,
         handle: Uuid,
@@ -143,6 +144,13 @@ pub enum Sharing {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Audience {
+    Lan,
+    Tailnet,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
@@ -158,7 +166,7 @@ pub struct Shared {
     pub run: Uuid,
     pub generation: u64,
     pub service: String,
-    pub audience: String,
+    pub audience: Audience,
     pub url: String,
     pub state: String,
     pub expires_at: u64,

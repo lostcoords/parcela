@@ -111,11 +111,13 @@ impl Reservation {
             account,
             listener,
             slot: Mutex::new(None),
-            // A confirmed mDNS group and negotiated connection belong to
-            // exactly one LAN publication. Reactivation gets a new alias.
+            // Every private alias belongs to one local publication.
+            // A replacement must explicitly request a new alias.
             source_run: match binding {
                 #[cfg(all(target_os = "linux", feature = "native-lan"))]
                 Binding::Lan(target) => Some(target.original.publication.run),
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                Binding::Tailnet(target) => target.original().map(|route| route.publication.run),
                 _ => None,
             },
         }

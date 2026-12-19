@@ -16,7 +16,7 @@ mod routes;
 mod sharing;
 
 use super::{
-    edge::protocol::{Action, Applied},
+    edge::protocol::{Action, Applied, Audience},
     ipc,
     policy::{self, Account, Machine},
 };
@@ -53,7 +53,7 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub enum Command {
     Up(Target),
-    Share(Target, Uuid, String),
+    Share(Target, Uuid, String, Audience),
     Unshare(Target, Option<Uuid>),
     Down(Target, Option<Uuid>),
     Status(Option<Target>, bool),
@@ -385,7 +385,9 @@ impl Agent {
             }
         };
         match cmd {
-            Command::Share(target, run, service) => self.share(&target, run, &service, None).await,
+            Command::Share(target, run, service, audience) => {
+                self.share(&target, run, &service, audience, None).await
+            }
             Command::Unshare(target, expected) => self.unshare(&target, expected, None).await,
             Command::Up(target) => {
                 let (id, run) = self.start(&target, None).await?;

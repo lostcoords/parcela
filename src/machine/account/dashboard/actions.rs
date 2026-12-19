@@ -74,7 +74,7 @@ impl Agent {
             "csrf":csrf,"account":{"alias":account.alias,"login":account.login,"uid":account.uid},
             "health":health,
             "workspaces":self.list()?,"preferences":preferences,
-            "capabilities":{"lan":!health["lan"].is_null(),"tailnet":false,"remote":false,"reviews":false}
+            "capabilities":{"lan":!health["lan"].is_null(),"tailnet":!health["tailnet_apps"].is_null(),"remote":false,"reviews":false}
         }))
     }
 
@@ -151,15 +151,25 @@ impl Agent {
             stamp,
             command,
             origin,
-            lan,
+            publication,
             ..
         } = self.browser.consume(session, id, action, &approval)?;
         let target = Target::Id(id);
         match command {
-            Intent::Share { run, service } => {
-                let (handle, revision) = lan.context("share_changed")?;
-                self.share(&target, run, &service, Some((stamp, handle, revision)))
-                    .await
+            Intent::Share {
+                run,
+                service,
+                audience,
+            } => {
+                let (handle, revision) = publication.context("share_changed")?;
+                self.share(
+                    &target,
+                    run,
+                    &service,
+                    audience,
+                    Some((stamp, handle, revision)),
+                )
+                .await
             }
             Intent::Unshare { run, share } => {
                 self.unshare(&target, Some(run), Some((stamp, share))).await

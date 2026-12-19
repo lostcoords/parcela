@@ -29,8 +29,15 @@ const FAILED: &str = "tailnet_withdrawal_failed";
 #[derive(Default)]
 pub(super) struct Book(Mutex<HashMap<Uuid, Registration>>);
 
+#[derive(Clone, Copy)]
+pub(in crate::machine::edge) struct Grant {
+    pub owner: Uuid,
+    pub run: Uuid,
+    pub id: Uuid,
+}
+
 struct Registration {
-    owner: Uuid,
+    grant: Grant,
     name: String,
     failed: bool,
 }
@@ -42,7 +49,7 @@ struct Ticket {
 }
 
 impl Book {
-    fn acquire(self: &Arc<Self>, owner: Uuid, binding: Uuid, name: &str) -> Result<Ticket> {
+    fn acquire(self: &Arc<Self>, grant: Grant, binding: Uuid, name: &str) -> Result<Ticket> {
         let mut entries = self.0.lock().expect("tailnet publications");
         if let Some((_, existing)) = entries
             .iter()
@@ -53,7 +60,7 @@ impl Book {
         entries.insert(
             binding,
             Registration {
-                owner,
+                grant,
                 name: name.into(),
                 failed: false,
             },
@@ -387,7 +394,7 @@ impl Worker {
             biased;
             _ = stopped => {},
             _ = self.admission.lost() => {},
-            _ = self.monitor() => {},
+            _ = self.monitor(), if self.publication.is_some() => {},
             _ = self.renew() => {},
         }
         let _ = done.send(self.finish().await);
@@ -395,24 +402,37 @@ impl Worker {
 }
 
 impl Service {
-    pub(in crate::machine::edge) fn drained(&self, owner: Uuid, binding: Uuid) -> Result<()> {
+    pub(in crate::machine::edge) fn drained(
+        &self,
+        owner: Uuid,
+        run: Uuid,
+        id: Option<Uuid>,
+    ) -> Result<()> {
         let entries = self.apps.0.lock().expect("tailnet publications");
-        if let Some(entry) = entries.get(&binding).filter(|r| r.owner == owner) {
-            bail!(if entry.failed { FAILED } else { PENDING });
+        let mut pending = false;
+        for entry in entries.values().filter(|r| {
+            r.grant.owner == owner && r.grant.run == run && id.is_none_or(|id| r.grant.id == id)
+        }) {
+            ensure!(!entry.failed, FAILED);
+            pending = true;
         }
+        ensure!(!pending, PENDING);
         Ok(())
     }
 
-    pub(in crate::machine::edge) async fn prepare(
+    // Acquire and fence the exact reservation synchronously. The worker
+    // does all SDK I/O. Its receiver belongs to the live account session.
+    pub(in crate::machine::edge) fn prepare(
         &self,
-        machine: Arc<Machine>,
-        owner: Uuid,
+        machine: &Machine,
+        grant: Grant,
         binding: Uuid,
         hostname: String,
         registry: &Registry,
         local: &Claim,
-    ) -> Result<Prepared> {
-        let assignment = Assignment::for_app(&machine, owner, &hostname)?;
+    ) -> Result<oneshot::Receiver<Result<Prepared>>> {
+        let owner = grant.owner;
+        let assignment = Assignment::for_app(machine, owner, &hostname)?;
         let app = App::pin(registry, local, owner, binding)?;
         let generation = self.online.subscribe();
         let online = generation
@@ -423,7 +443,7 @@ impl Service {
             online.installation == machine.id && machine.tailnet.as_ref() == Some(&online.policy),
             "policy_changed"
         );
-        let ticket = self.apps.acquire(owner, binding, &hostname)?;
+        let ticket = self.apps.acquire(grant, binding, &hostname)?;
         let slot = online.certs.reserve(&hostname, binding)?;
         let worker = Worker {
             assignment,
@@ -444,7 +464,7 @@ impl Service {
         drop(online);
         let (ready, reply) = oneshot::channel();
         tokio::spawn(worker.run(ready));
-        reply.await.context(FAILED)?
+        Ok(reply)
     }
 }
 
@@ -465,7 +485,7 @@ mod tests {
                 "fqdn":"parcela-aaaaaaaaaaaaaaaa.tail-test.ts.net"
             },
             "names":"services", "acknowledge_public_ct":true,
-            "dashboard":[], "apps":[owner], "zones":{},
+            "dashboard":{}, "apps":[owner], "zones":{},
             "services":{(HOST):{"owner":owner,"ips":["100.64.0.2"],"sole_host":"device"}},
         });
         machine.tailnet = Some(serde_json::from_value::<Tailnet>(policy).unwrap());
@@ -541,34 +561,77 @@ mod tests {
         }
     }
 
+    fn grant(owner: Uuid) -> Grant {
+        Grant {
+            owner,
+            run: Uuid::from_u128(9),
+            id: Uuid::from_u128(10),
+        }
+    }
+
     #[test]
     fn pending_and_failed_withdrawals_fence_the_name_and_binding() {
         let service = Service::default();
         let owner = Uuid::new_v4();
         let other = Uuid::new_v4();
         let binding = Uuid::new_v4();
-        let ticket = service.apps.acquire(owner, binding, HOST).unwrap();
-        assert!(service.apps.acquire(other, Uuid::new_v4(), HOST).is_err());
-        assert!(service.apps.acquire(owner, binding, "new.example").is_err());
+        let ticket = service.apps.acquire(grant(owner), binding, HOST).unwrap();
+        assert!(
+            service
+                .apps
+                .acquire(grant(other), Uuid::new_v4(), HOST)
+                .is_err()
+        );
+        assert!(
+            service
+                .apps
+                .acquire(grant(owner), binding, "new.example")
+                .is_err()
+        );
         assert_eq!(
-            service.drained(owner, binding).unwrap_err().to_string(),
+            service
+                .drained(owner, grant(owner).run, None)
+                .unwrap_err()
+                .to_string(),
             PENDING
         );
-        service.drained(other, binding).unwrap();
+        service.drained(other, grant(owner).run, None).unwrap();
+        service
+            .drained(owner, grant(owner).run, Some(Uuid::new_v4()))
+            .unwrap();
+        service.drained(owner, Uuid::new_v4(), None).unwrap();
+        assert!(
+            service
+                .drained(owner, grant(owner).run, Some(grant(owner).id))
+                .is_err()
+        );
         drop(ticket);
-        service.drained(owner, binding).unwrap();
-        let mut ticket = service.apps.acquire(owner, binding, HOST).unwrap();
+        service.drained(owner, grant(owner).run, None).unwrap();
+        let mut ticket = service.apps.acquire(grant(owner), binding, HOST).unwrap();
         ticket.uncertain = true;
         drop(ticket);
         assert_eq!(
-            service.drained(owner, binding).unwrap_err().to_string(),
+            service
+                .drained(owner, grant(owner).run, None)
+                .unwrap_err()
+                .to_string(),
             FAILED
         );
-        assert!(service.apps.acquire(other, Uuid::new_v4(), HOST).is_err());
-        assert!(service.apps.acquire(owner, binding, "new.example").is_err());
+        assert!(
+            service
+                .apps
+                .acquire(grant(other), Uuid::new_v4(), HOST)
+                .is_err()
+        );
+        assert!(
+            service
+                .apps
+                .acquire(grant(owner), binding, "new.example")
+                .is_err()
+        );
         service
             .apps
-            .acquire(other, Uuid::new_v4(), "other.example")
+            .acquire(grant(other), Uuid::new_v4(), "other.example")
             .unwrap();
     }
 
@@ -577,7 +640,7 @@ mod tests {
         let service = Service::default();
         let owner = Uuid::new_v4();
         let binding = Uuid::new_v4();
-        let mut ticket = service.apps.acquire(owner, binding, HOST)?;
+        let mut ticket = service.apps.acquire(grant(owner), binding, HOST)?;
         let (entered, started) = oneshot::channel();
         let (complete, release) = oneshot::channel();
         let (reply, caller) = oneshot::channel::<Publication>();
@@ -598,18 +661,21 @@ mod tests {
         });
         started.await?;
         drop(caller);
-        assert!(service.apps.acquire(owner, binding, HOST).is_err());
+        assert!(service.apps.acquire(grant(owner), binding, HOST).is_err());
         complete.send(()).unwrap();
         assert_eq!(withdrawing.await?.id().get(), 27);
         assert_eq!(
-            service.drained(owner, binding).unwrap_err().to_string(),
+            service
+                .drained(owner, grant(owner).run, None)
+                .unwrap_err()
+                .to_string(),
             PENDING
         );
-        assert!(service.apps.acquire(owner, binding, HOST).is_err());
+        assert!(service.apps.acquire(grant(owner), binding, HOST).is_err());
         ack.send(()).unwrap();
         worker.await??;
-        service.drained(owner, binding)?;
-        service.apps.acquire(owner, binding, HOST)?;
+        service.drained(owner, grant(owner).run, None)?;
+        service.apps.acquire(grant(owner), binding, HOST)?;
         Ok(())
     }
 }

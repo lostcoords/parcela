@@ -200,7 +200,7 @@ def consent(a, b, share):
     url = share["url"]
     alice, bob = Owner("alice"), Owner("bob")
     bob.call("visitors/" + share["id"], status=409)
-    bob.prepare("share", run=b["run"], service="web", status=409)
+    bob.prepare("share", audience="lan", run=b["run"], service="web", status=409)
     browser(alice, share, "deny")
     one, grant = browser(alice, share)
     _, other = browser(alice, share, source=OTHER)
@@ -231,9 +231,9 @@ def consent(a, b, share):
     assert not announced(url)
     assert local.check_app("alice", cli("alice", "status")) == info["pid"]
     print("PASS full stream drain and mDNS withdrawal leave the original app and local TLS live")
-    changed_plan(alice, "share", run=a["run"], service="web")
+    changed_plan(alice, "share", audience="lan", run=a["run"], service="web")
     assert closed(url)
-    plan = alice.prepare("share", run=a["run"], service="web")
+    plan = alice.prepare("share", audience="lan", run=a["run"], service="web")
     assert plan["sharing"]["url"] == url
     current, = alice.call("share", {"approval": plan["approval"]})["shares"]
     assert share["id"] != current["id"]

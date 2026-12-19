@@ -1,12 +1,13 @@
 //! The release candidate is a separate build, with one HTTPS implementation.
 //! Administrative commands run before any account or project discovery.
+use super::edge::protocol::Audience;
 use super::{
     account::{self, Command as UserCommand, Target},
     checkout, edge, install, ipc, policy, trust,
 };
 use crate::project::checkout::native_project_root;
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{
     io::{IsTerminal, Write},
@@ -33,12 +34,6 @@ struct Cli {
     json: bool,
     #[command(subcommand)]
     command: Option<Command>,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Audience {
-    Lan,
-    Tailnet,
 }
 
 #[derive(Subcommand)]
@@ -92,7 +87,7 @@ enum Command {
     },
     /// Inspect the installation and account without starting anything.
     Doctor,
-    /// Request private browser access for one live HTTP service. LAN requires installation permission.
+    /// Share one live HTTP service on an approved private network. Each visitor needs approval.
     Share {
         #[arg(value_enum)]
         audience: Audience,
@@ -209,6 +204,21 @@ fn summary(value: &Value) -> String {
             let hint = match get("state") {
                 "published" => {
                     "Compare visitor codes under Browser access in parcela ui. Check the app in the visitor browser."
+                }
+                "verifying" => {
+                    "Checking device, private route and HTTPS. Wait for published in parcela status."
+                }
+                "private_route_timeout"
+                | "private_route_lost"
+                | "private_route_unavailable"
+                | "device_unavailable" => {
+                    "Check the private device and DNS assignment with the administrator, then share again."
+                }
+                "private_certificate_unavailable" => {
+                    "Check the exact private name, certificate chain and validity with the administrator."
+                }
+                "tailnet_withdrawal_failed" => {
+                    "The private advertisement could not be withdrawn. Ask the administrator to check the device before retrying."
                 }
                 "announcing" => "Waiting for mDNS. Check parcela status before sharing the link.",
                 "mdns_conflict" => {
@@ -506,6 +516,11 @@ fn doctor_summary(report: &Value) -> String {
             link["address"].as_str().unwrap_or("unknown")
         ));
     }
+    if let Some(names) = report["tailnet_apps"].as_str() {
+        lines.push(format!(
+            "Private apps  {names} · share a running service with parcela share tailnet"
+        ));
+    }
     if let Some(remote) = report["remote_dashboard"].as_object() {
         if let Some(url) = remote["url"].as_str() {
             lines.push(format!(
@@ -525,7 +540,7 @@ fn doctor_summary(report: &Value) -> String {
             };
             lines.push(format!("Private dashboard unavailable · {problem}"));
         }
-    } else if report["lan"].is_null() {
+    } else if report["lan"].is_null() && report["tailnet_apps"].is_null() {
         lines.push("Local only. Sharing, remote dashboards and review guests are disabled.".into());
     }
     if trust["system_trusted"] == false && trust["valid"] == true {
@@ -635,20 +650,31 @@ fn run(cli: Cli) -> Result<()> {
         } => UserCommand::Devices(Some(node)),
         Command::Ui { .. } => UserCommand::Ui,
         Command::Share {
-            audience: Audience::Tailnet,
-            ..
-        } => {
-            bail!("tailnet_unavailable: this build has no enrolled private device")
-        }
-        Command::Share {
-            audience: Audience::Lan,
+            audience,
             service: name,
         } => {
+            #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+            if audience == Audience::Tailnet {
+                bail!("tailnet_unavailable: this build has no embedded device")
+            }
             let machine = policy::Machine::load()?;
-            ensure!(
-                machine.account(ipc::uid())?.allow_lan && machine.lan.is_some(),
-                "lan_not_permitted: ask the administrator to enable LAN sharing for this account"
-            );
+            let account = machine.account(ipc::uid())?;
+            if audience == Audience::Lan {
+                ensure!(
+                    account.allow_lan && machine.lan.is_some(),
+                    "lan_not_permitted: ask the administrator to enable LAN sharing for this account"
+                );
+            }
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            if audience == Audience::Tailnet {
+                ensure!(
+                    machine
+                        .tailnet
+                        .as_ref()
+                        .is_some_and(|t| t.apps.contains(&account.id)),
+                    "tailnet_not_permitted: ask the administrator to enable private app sharing for this account"
+                );
+            }
             let target = selected()?;
             let current = service(account::call(UserCommand::Status(
                 Some(target.clone()),
@@ -659,7 +685,7 @@ fn run(cli: Cli) -> Result<()> {
                 "service_not_ready"
             );
             let run = serde_json::from_value(current["run"].clone())?;
-            UserCommand::Share(target, run, select_http(&current, name, json)?)
+            UserCommand::Share(target, run, select_http(&current, name, json)?, audience)
         }
         Command::Unshare { if_run } => UserCommand::Unshare(selected()?, if_run),
     };

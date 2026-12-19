@@ -577,8 +577,8 @@
           Application: ws.application_ready ? 'Ready' : 'Readiness unconfirmed',
           Route: badge(ep.route),
           'Second device': ep.remote_verified ? 'Verified' : 'Not verified',
-          'LAN access': ep.share ? badge(ep.share.state) : 'Private to this machine',
-          Expiry: live(ep.share) ? expiry(ep.share.expires_at) : 'No sharing grant',
+          Sharing: grantsFor(ws, ep).map(g => audience(g) + ' · ' + clean(g.state)).join(', ') || 'Private to this machine',
+          Expiry: grantsFor(ws, ep).filter(live).map(g => expiry(g.expires_at)).join(', ') || 'No sharing grant',
           'Next step': routeHelp(ep)
         }), div('actions', shareButton(ws, ep), button('View environment', () => navigate('environments', null, ws.workspace), { glyph: 'environments', key: 'env-' + key }))));
       }
@@ -592,22 +592,48 @@
   }
 
   const expiry = seconds => new Date(seconds * 1000).toLocaleString();
-  const live = share => share && ['announcing', 'published'].includes(share.state);
+  const live = share => share && ['announcing', 'verifying', 'published'].includes(share.state);
+  const grantsFor = (ws, ep) => (ws.shares || []).filter(s => s.service === ep.service && s.run === ws.run);
+  const audience = grant => grant.audience === 'tailnet' ? 'Private tailnet' : 'Private LAN';
 
   function shareButton(ws, ep) {
-    if (ep.share) return button('Manage access', () => navigate('access', null, ep.share.id),
-      { glyph: 'access', key: 'access-' + ep.share.id });
-    if (!state.capabilities.lan || !ws.ready || ep.route !== 'published') return null;
-    if (!ep.lan_candidate) return note('Restart this environment locally before sharing.');
-    return button('Share on LAN', () => confirmAction(ws, 'Share this service on the LAN?',
-      'This advertises one name on the approved private network. Visitors must trust the installation certificate and receive your approval. Other services stay local.',
-      'Share on LAN', 'share', { run: ws.run, service: ep.service }, 'LAN sharing requested'),
-    { glyph: 'access', key: 'share-' + ep.hostname });
+    const grants = grantsFor(ws, ep);
+    const controls = div('actions');
+    for (const grant of grants) {
+      const name = grants.length > 1 ? 'Manage ' + grant.audience + ' access' : 'Manage access';
+      controls.append(button(name, () => navigate('access', null, grant.id),
+        { glyph: 'access', key: 'access-' + grant.id }));
+    }
+    if (ws.ready && ep.route === 'published') {
+      for (const network of ['lan', 'tailnet']) {
+        if (!state.capabilities[network] || grants.some(g => g.audience === network)) continue;
+        const lan = network === 'lan';
+        const name = lan ? 'LAN' : 'tailnet';
+        const title = 'Share on ' + name;
+        if (lan ? !ep.lan_candidate : !ep.tailnet_candidate) {
+          controls.append(note('Restart this environment locally to share on the ' + name + '.'));
+          continue;
+        }
+        if (!lan && state.health.tailnet_apps === 'services' &&
+            !state.health.service_approvals?.includes(ep.tailnet_candidate)) {
+          controls.append(div('stack', element('strong', '', 'Service approval needed'), code(clean(ep.tailnet_candidate)),
+            note('Ask the administrator to assign TCP 443 to ' + clean(state.health.service_host) + ' as the sole host.')));
+          continue;
+        }
+        const message = lan
+          ? 'This advertises one name on the approved private network. Visitors must trust the installation certificate and receive your approval. Other services stay local.'
+          : 'This makes the service reachable on the private tailnet. Approve each browser separately, including paired dashboard devices.';
+        controls.append(button(title, () => confirmAction(ws, 'Share this service on the ' + name + '?',
+          message, title, 'share', { run: ws.run, service: ep.service, audience: network }, name + ' sharing requested'),
+        { glyph: 'access', key: 'share-' + network + '-' + ep.hostname }));
+      }
+    }
+    return controls.childElementCount ? controls : null;
   }
 
   function grantFields(share) {
     return fields({
-      Service: code(clean(share.service)), Audience: 'Private LAN',
+      Service: code(clean(share.service)), Audience: audience(share),
       Address: code(clean(share.url)), 'Access ends': expiry(share.expires_at)
     });
   }
@@ -667,7 +693,7 @@
       div('actions', badge(share.state), text(clean(ws.project), 'muted')), grantFields(share));
     if (share.state === 'published') {
       card.append(note('Send the address privately. Check the app in the visitor’s browser after approval.'));
-      if (state.health.trust_fingerprint) {
+      if (share.audience === 'lan' && state.health.trust_fingerprint) {
         card.append(fields({ 'Root SHA-256': code(state.health.trust_fingerprint) }),
           note('Send this fingerprint separately over a trusted channel so the visitor can verify the certificate.'));
       }
@@ -675,6 +701,8 @@
       requests.grant = { ws, share };
       card.append(requests);
       queueMicrotask(() => updateVisitors(requests));
+    } else if (share.state === 'verifying') {
+      card.append(note('Checking the device, route and certificate. Wait for publication before sending the link.'));
     } else if (share.state === 'announcing') {
       card.append(note('Waiting for the local network to confirm this name.'));
     } else {
@@ -764,7 +792,7 @@
     const entries = state.workspaces.flatMap(ws => (ws.shares || []).map(share => ({ ws, share })));
     entries.sort((a, b) => Number(b.share.id === expanded) - Number(a.share.id === expanded));
     const cards = div('cards');
-    if (state.capabilities.lan && !entries.length) {
+    if ((state.capabilities.lan || state.capabilities.tailnet) && !entries.length) {
       cards.append(section('Share an application', icon('access'),
         note('Choose a running service under Routes. Each visitor needs your approval, even on the same network.'),
         button('View routes', () => navigate('routes'), { glyph: 'routes', classes: 'primary' })));
@@ -777,7 +805,7 @@
       note('Other users on this machine can open a published local URL. Applications manage their own sign-in.'),
       note('Opening an application does not grant dashboard access.'),
       button('Inspect routes', () => navigate('routes'), { glyph: 'routes' })));
-    if (!state.capabilities.lan) cards.append(unsupported('Private sharing', 'This account has no LAN or tailnet publishing permission.'));
+    if (!state.capabilities.lan && !state.capabilities.tailnet) cards.append(unsupported('Private sharing', 'This account has no LAN or tailnet publishing permission.'));
     const remote = state.health.remote_dashboard;
     if (!entries.length && !remote) return cards;
     return div('sections',
@@ -875,7 +903,8 @@
         Revision: health.revision,
         Listener: `Loopback · HTTPS ${health.port}`,
         'Backend ports': health.backend ? `${health.backend.first}–${health.backend.last}` : null,
-        Sharing: health.lan ? 'Private LAN · ' + clean(health.lan.interface) + ' · ' + clean(health.lan.address) : 'Unavailable',
+        Sharing: [health.lan && 'Private LAN · ' + clean(health.lan.interface) + ' · ' + clean(health.lan.address),
+          health.tailnet_apps && 'Tailnet · ' + clean(health.tailnet_apps)].filter(Boolean).join(', ') || 'Unavailable',
         'Remote dashboard': health.remote_dashboard?.ready ? badge('ready') : 'Unavailable'
       }), note('Only the installation administrator can change machine policy.')),
       section('Account quotas', fields({
@@ -981,8 +1010,8 @@
       });
       if (view !== modal || !state) return;
       if (action === 'share') {
-        if (!review.sharing || review.sharing.service !== params.service) throw new Error('The selected service changed.');
-        panel.append(fields({ Audience: 'Private LAN', Address: code(clean(review.sharing.url)),
+        if (!review.sharing || review.sharing.service !== params.service || review.sharing.audience !== params.audience) throw new Error('The selected service changed.');
+        panel.append(fields({ Audience: audience(review.sharing), Address: code(clean(review.sharing.url)),
           Duration: String(review.sharing.duration / 60) + ' minutes' }));
       } else if (action === 'unshare' || action === 'visitor') {
         const share = action === 'visitor' ? review.sharing?.share : review.sharing;

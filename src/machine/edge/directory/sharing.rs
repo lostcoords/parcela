@@ -1,4 +1,4 @@
-//! A LAN reservation exists only for one explicit invitation on a live
+//! A private publication exists only for one explicit invitation on a live
 //! publication. The machine policy and the local publication can each
 //! revoke it without waiting for another message from the agent.
 use super::{Directory, PrivateStream};
@@ -11,7 +11,7 @@ use crate::{
     },
     machine::{
         edge::{
-            protocol::{Decision, Shared},
+            protocol::{Audience, Decision, Shared},
             store::Name,
         },
         policy::Machine,
@@ -25,6 +25,9 @@ use std::{
 };
 use tokio::{sync::watch, task::JoinHandle, time::timeout};
 use uuid::Uuid;
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+mod tailnet;
 
 const DURATION: Duration = Duration::from_secs(3600);
 
@@ -55,18 +58,28 @@ pub(in crate::machine::edge) struct Invitation {
     pub backend: Arc<PrivateStream>,
 }
 
+enum Permission {
+    Lan(watch::Receiver<()>),
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    Tailnet,
+}
+
 struct App {
     stream: Arc<PrivateStream>,
-    permission: watch::Receiver<()>,
+    permission: Permission,
     local: Witness,
     slot: Slot,
 }
 
 impl Backend for App {
     fn available(&self) -> bool {
-        matches!(self.permission.has_changed(), Ok(false))
-            && self.local.live()
+        self.local.live()
             && self.slot.current().is_some()
+            && match &self.permission {
+                Permission::Lan(policy) => matches!(policy.has_changed(), Ok(false)),
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                Permission::Tailnet => true,
+            }
     }
 
     fn open(&self) -> Opening<'_> {
@@ -114,6 +127,16 @@ impl Drop for Renewal {
 
 struct Active {
     pairing: Pairing,
+    endpoint: Endpoint,
+}
+
+enum Endpoint {
+    Lan(Box<Lan>),
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    Tailnet(crate::machine::edge::device::apps::Prepared),
+}
+
+struct Lan {
     ad: Advertisement,
     alias: Alias,
     _renewal: Renewal,
@@ -123,6 +146,8 @@ struct Active {
 pub(in crate::machine::edge) struct Share {
     pub status: Shared,
     active: Option<Active>,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pending: Option<tailnet::Pending>,
 }
 
 // The worker's completion is owned by the directory, independent of any
@@ -212,7 +237,7 @@ impl Directory {
         let app = App {
             stream: invite.backend,
             local: invite.local,
-            permission,
+            permission: Permission::Lan(permission),
             slot: certificate.slot.clone(),
         };
         ensure!(app.available(), "binding_changed");
@@ -276,19 +301,51 @@ impl Directory {
                 run: invite.run,
                 generation: invite.publication.run,
                 service: invite.service,
-                audience: "lan".to_owned(),
+                audience: Audience::Lan,
                 url: name.url(port),
                 expires_at,
                 state: "announcing".to_owned(),
             },
             active: Some(Active {
                 pairing,
-                ad,
-                alias,
-                _renewal: renewal,
-                _certificate: certificate,
+                endpoint: Endpoint::Lan(Box::new(Lan {
+                    ad,
+                    alias,
+                    _renewal: renewal,
+                    _certificate: certificate,
+                })),
             }),
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            pending: None,
         })
+    }
+}
+
+impl Endpoint {
+    fn readiness(&self) -> std::result::Result<bool, &'static str> {
+        match self {
+            Self::Lan(lan) => {
+                if !lan.alias.listener.live() {
+                    return Err("lan_interface_lost");
+                }
+                if let Some(reason) = lan.ad.failure() {
+                    return Err(reason);
+                }
+                if !lan.ad.live() {
+                    return Err("ended");
+                }
+                Ok(lan.ad.ready())
+            }
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            Self::Tailnet(alias) => alias.live().then_some(true).ok_or("private_route_lost"),
+        }
+    }
+    async fn withdraw(self) -> Result<()> {
+        match self {
+            Self::Lan(lan) => lan.ad.withdraw().await.context("mdns_withdrawal_pending"),
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            Self::Tailnet(alias) => alias.withdraw().await,
+        }
     }
 }
 
@@ -296,37 +353,47 @@ impl Share {
     /// Renew only from a complete and freshly verified local observation.
     /// Keep a small terminal status so the owner can diagnose failed mDNS.
     pub fn observe(&mut self, pulse: bool) -> Shared {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        if pulse && let Some(pending) = self.pending.as_mut() {
+            match pending.progress() {
+                Ok(None) => return self.status.clone(),
+                Ok(Some(active)) => self.active = Some(active),
+                Err(reason) => self.status.state = reason.into(),
+            }
+            self.pending = None;
+        }
         if let Some(active) = &self.active {
-            let failure = if !active.alias.listener.live() {
-                Some("lan_interface_lost")
-            } else if let Some(reason) = active.ad.failure() {
-                Some(reason)
-            } else if !active.ad.live()
-                || active.pairing.remaining().is_zero()
-                || (pulse && !active.pairing.renew())
-            {
-                Some("ended")
-            } else {
-                None
-            };
-            if let Some(reason) = failure {
-                self.status.state = reason.into();
-                self.active = None;
-            } else if active.ad.ready() {
-                self.status.state = "published".into();
+            let readiness = active.endpoint.readiness().and_then(|ready| {
+                if active.pairing.remaining().is_zero() || (pulse && !active.pairing.renew()) {
+                    Err("ended")
+                } else {
+                    Ok(ready)
+                }
+            });
+            match readiness {
+                Err(reason) => {
+                    self.status.state = reason.into();
+                    self.active = None;
+                }
+                Ok(true) => self.status.state = "published".into(),
+                Ok(false) => {}
             }
         }
         self.status.clone()
     }
 
     pub fn live(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        if self.pending.is_some() {
+            return true;
+        }
         self.active.is_some()
     }
 
     fn ready(&self) -> Result<&Pairing> {
         self.active
             .as_ref()
-            .filter(|a| a.ad.ready())
+            .filter(|a| a.endpoint.readiness() == Ok(true))
             .map(|a| &a.pairing)
             .context("share_unavailable")
     }
@@ -357,9 +424,9 @@ impl Share {
     pub async fn withdraw(self) -> Result<()> {
         if let Some(active) = self.active {
             let (drained, withdrawn) =
-                tokio::join!(active.pairing.withdraw(), active.ad.withdraw());
+                tokio::join!(active.pairing.withdraw(), active.endpoint.withdraw());
             drained.context("drain_pending")?;
-            withdrawn.context("mdns_withdrawal_pending")?;
+            withdrawn?;
         }
         Ok(())
     }

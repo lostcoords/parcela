@@ -44,7 +44,7 @@ impl Fixture {
             },
             command,
             origin: None,
-            lan: None,
+            publication: None,
         })
     }
 
@@ -78,6 +78,7 @@ async fn logout_after_consumption_cancels_queued_sharing_and_approval() -> Resul
     f.item = f.catalog.get(workspace)?;
     for command in [
         Intent::Share {
+            audience: Audience::Lan,
             run,
             service: "web".into(),
         },

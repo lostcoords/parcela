@@ -8,7 +8,7 @@ use crate::machine::{
         inputs::Inputs,
     },
     data::{self, Resolution, SnapshotOrigin},
-    edge::protocol::Decision,
+    edge::protocol::{Audience, Decision},
     policy::Account,
 };
 use crate::project::config::Manifest;
@@ -28,6 +28,7 @@ const MAX_AGE: u64 = 120_000;
 )]
 pub(super) enum Intent {
     Share {
+        audience: Audience,
         run: Uuid,
         service: String,
     },
@@ -102,7 +103,7 @@ pub(super) struct Pending {
     pub stamp: Stamp,
     pub command: Intent,
     pub origin: Option<SnapshotOrigin>,
-    pub lan: Option<(Uuid, u64)>,
+    pub publication: Option<(Uuid, u64)>,
 }
 
 pub(in crate::machine::account) struct Stamp {
@@ -187,15 +188,19 @@ impl Agent {
         let mut origin = None;
         let mut commands = Vec::new();
         let mut launch_hash = None;
-        let mut lan = None;
+        let mut publication = None;
         let mut sharing = Value::Null;
         match &command {
-            Intent::Share { run, service } => {
-                let plan = self.lan_plan(&item, *run, service)?;
+            Intent::Share {
+                run,
+                service,
+                audience,
+            } => {
+                let plan = self.share_plan(&item, *run, service, *audience)?;
                 launch_hash = Some(plan.digest);
-                lan = Some((plan.handle, plan.revision));
+                publication = Some((plan.handle, plan.revision));
                 sharing =
-                    json!({"url":plan.url,"service":service,"duration":3600,"audience":"lan"});
+                    json!({"url":plan.url,"service":service,"duration":3600,"audience":audience});
             }
             Intent::Unshare { run, share } => {
                 ensure!(item.lease == Some(*run), "run_changed");
@@ -217,7 +222,8 @@ impl Agent {
                 let list = self.visitors(&item, *share).await?;
                 if *decision == Decision::Approve {
                     let service = list["share"]["service"].as_str().context("share_changed")?;
-                    launch_hash = Some(self.lan_plan(&item, *run, service)?.digest);
+                    let audience = serde_json::from_value(list["share"]["audience"].clone())?;
+                    launch_hash = Some(self.share_plan(&item, *run, service, audience)?.digest);
                 }
                 let request = list["visitors"]
                     .as_array()
@@ -299,7 +305,7 @@ impl Agent {
             stamp,
             command,
             origin,
-            lan,
+            publication,
         })?;
         Ok(
             json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source,"environment":environment,"sharing":sharing}),

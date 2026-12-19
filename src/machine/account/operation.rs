@@ -404,7 +404,7 @@ impl Agent {
                     }
                 }
                 endpoints.push(json!({"service":endpoint.service,"hostname":endpoint.hostname,"url":endpoint.public_url,
-                    "backend_port":endpoint.backend_port,"route":route,"transport":"loopback","admission":"local","share":shares.iter().find(|s|s.service==endpoint.service),
+                    "backend_port":endpoint.backend_port,"route":route,"transport":"loopback","admission":"local",
                     "lan_candidate":launch.lan_candidate,"tailnet_candidate":launch.tailnet_candidates.get(&endpoint.service),"remote_verified":false}));
             }
         }

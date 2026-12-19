@@ -1,0 +1,115 @@
+//! The ordered agent session must remain free to pulse local routes and
+//! process Stop while a private publication waits for a certificate.
+//! Only a fresh pulse can promote the prepared alias to a pairing offer.
+use super::*;
+use crate::machine::{
+    edge::device::{
+        Service,
+        apps::{Grant, Prepared},
+    },
+    ipc,
+};
+use tokio::sync::oneshot::{Receiver, error::TryRecvError};
+
+const SETUP: Duration = Duration::from_secs(120);
+
+pub(super) struct Pending {
+    reply: Receiver<Result<Prepared>>,
+    invite: Invitation,
+    started: u64,
+}
+
+impl Pending {
+    pub(super) fn progress(&mut self) -> std::result::Result<Option<Active>, &'static str> {
+        let elapsed = Duration::from_millis(
+            ipc::stamp()
+                .ok()
+                .and_then(|now| now.checked_sub(self.started))
+                .ok_or("ended")?,
+        );
+        if !self.invite.local.live() || elapsed >= SETUP {
+            return Err("private_route_timeout");
+        }
+        let route = match self.reply.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(None),
+            Err(TryRecvError::Closed) => return Err("device_unavailable"),
+            Ok(Err(e)) => {
+                return Err(match e.to_string().as_str() {
+                    "service_approval_required" => "service_approval_required",
+                    "private_device_changed" | "device_unavailable" => "device_unavailable",
+                    "tailnet_withdrawal_failed" => "tailnet_withdrawal_failed",
+                    "private_certificate_unavailable" => "private_certificate_unavailable",
+                    _ => "private_route_unavailable",
+                });
+            }
+            Ok(Ok(prepared)) => prepared,
+        };
+        if !route.live() {
+            return Err("private_route_lost");
+        }
+        let app = App {
+            stream: self.invite.backend.clone(),
+            permission: Permission::Tailnet,
+            local: self.invite.local.clone(),
+            slot: route.slot(),
+        };
+        let pairing = route
+            .claim()
+            .bind(self.invite.publication, Arc::new(app), Access::Paired)
+            .and_then(|lease| lease.pairing(DURATION - elapsed))
+            .map_err(|_| "private_route_lost")?;
+        Ok(Some(Active {
+            pairing,
+            endpoint: Endpoint::Tailnet(route),
+        }))
+    }
+}
+
+impl Directory {
+    pub(in crate::machine::edge) fn invite_tailnet(
+        &self,
+        device: &Service,
+        machine: &Machine,
+        owner: Uuid,
+        invite: Invitation,
+    ) -> Result<Share> {
+        let network = machine.tailnet.as_ref().context("tailnet_not_permitted")?;
+        let host = invite.name.tailnet(owner, network)?;
+        let entry = self.get(owner, invite.name.binding)?;
+        ensure!(invite.local.live(), "binding_changed");
+        let id = Uuid::new_v4();
+        let started = ipc::stamp()?;
+        let expires_at =
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + DURATION.as_secs();
+        let reply = device.prepare(
+            machine,
+            Grant {
+                owner,
+                run: invite.run,
+                id,
+            },
+            host.binding,
+            host.hostname.clone(),
+            &self.registry,
+            &entry.claim,
+        )?;
+        Ok(Share {
+            status: Shared {
+                id,
+                run: invite.run,
+                generation: invite.publication.run,
+                audience: Audience::Tailnet,
+                service: invite.service.clone(),
+                url: host.url(443),
+                expires_at,
+                state: "verifying".into(),
+            },
+            active: None,
+            pending: Some(Pending {
+                reply,
+                invite,
+                started,
+            }),
+        })
+    }
+}

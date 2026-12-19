@@ -394,9 +394,8 @@ try {
   await target.locator('.disclosure').click();
   await click('Share on LAN', target);
   await dialog.getByText(exampleShare.url).waitFor();
-  await confirm('Share on LAN', manage + 'share', { run, service: 'web' });
+  await confirm('Share on LAN', manage + 'share', { run, service: 'web', audience: 'lan' });
   workspaces[0].shares = [exampleShare];
-  workspaces[0].endpoints[0].share = exampleShare;
   await click('Refresh');
   await click('Manage access', target);
   await page.getByText('237-761', { exact: true }).waitFor();

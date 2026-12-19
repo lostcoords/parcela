@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     machine::edge::{
-        protocol::{Action, Applied, Decision, Sharing},
+        protocol::{Action, Applied, Audience, Decision, Sharing},
         store::{self, Name},
     },
     state::private::Lock,
@@ -23,21 +23,20 @@ pub(super) struct Plan {
 }
 
 impl Agent {
-    pub(super) fn lan_plan(&self, item: &Item, run: Uuid, service: &str) -> Result<Plan> {
+    pub(super) fn share_plan(
+        &self,
+        item: &Item,
+        run: Uuid,
+        service: &str,
+        audience: Audience,
+    ) -> Result<Plan> {
         let (machine, _) = self.enrolled()?;
-        ensure!(
-            machine.lan.is_some() && machine.account(self.account.uid)?.allow_lan,
-            "lan_not_permitted"
-        );
+        let owner = machine.account(self.account.uid)?;
         ensure!(item.lease == Some(run), "run_changed");
         let launch = Launch::read(&self.account, item)?.context("missing recorded run")?;
         ensure!(launch.allocation.run == run, "run_changed");
         let digest = crate::machine::policy::digest(launch.document.as_bytes());
         item.checkout.confirmed(Some(&digest))?;
-        ensure!(
-            launch.lan_candidate,
-            "restart_required: review the new LAN origin and restart locally before sharing"
-        );
         let name = launch
             .allocation
             .endpoints
@@ -45,6 +44,43 @@ impl Agent {
             .context("unknown HTTP service")?
             .0
             .clone();
+        let url = match audience {
+            Audience::Lan => {
+                ensure!(
+                    machine.lan.is_some() && owner.allow_lan,
+                    "lan_not_permitted"
+                );
+                ensure!(
+                    launch.lan_candidate,
+                    "restart_required: review the new LAN origin and restart locally before sharing"
+                );
+                name.lan()?.url(self.port)
+            }
+            #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+            Audience::Tailnet => anyhow::bail!("tailnet_unavailable"),
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            Audience::Tailnet => {
+                let policy = machine.tailnet.as_ref().context("tailnet_not_permitted")?;
+                let candidate = name.tailnet(owner.id, policy)?;
+                let url = candidate.url(443);
+                ensure!(
+                    launch.tailnet_candidates.get(service) == Some(&url),
+                    "restart_required: review the new private origin and restart locally before sharing"
+                );
+                if policy.names == crate::machine::policy::Naming::Services {
+                    ensure!(
+                        policy
+                            .services
+                            .get(&candidate.hostname)
+                            .is_some_and(|s| s.owner == owner.id),
+                        "service_approval_required: ask the administrator to reserve {} on TCP 443 with {} as its sole host. The local app is unchanged.",
+                        candidate.hostname,
+                        policy.device.node
+                    );
+                }
+                url
+            }
+        };
         let root = catalog::runtime(&self.account, item.checkout.id);
         super::inputs::Inputs::load(&root)?.check(&launch.inputs)?;
         let report = Report::load(&root, run)?.context("service_not_ready")?;
@@ -57,7 +93,7 @@ impl Agent {
         let handle = self.routes.read().expect("routes").handle(run, service)?;
         Ok(Plan {
             digest,
-            url: name.lan()?.url(self.port),
+            url,
             handle,
             name,
             revision: machine.revision,
@@ -77,6 +113,7 @@ impl Agent {
         target: &Target,
         run: Uuid,
         service: &str,
+        audience: Audience,
         approval: Option<(Stamp, Uuid, u64)>,
     ) -> Result<Value> {
         let id = target
@@ -87,7 +124,7 @@ impl Agent {
         let _op = Lock::acquire(&root.join("operation.lock"))?;
         let _order = self.publications.lock().await;
         let item = Catalog::open(&self.account, false)?.get(id)?;
-        let plan = self.lan_plan(&item, run, service)?;
+        let plan = self.share_plan(&item, run, service, audience)?;
         if let Some((_, handle, revision)) = &approval {
             ensure!(
                 (*handle, *revision) == (plan.handle, plan.revision),
@@ -97,12 +134,15 @@ impl Agent {
         let (machine, _) = self.enrolled()?;
         ensure!(machine.revision == plan.revision, "policy_changed");
         self.fence(&item, approval.map(|a| a.0)).await?;
-        store::endorse_lan(
-            machine.account(self.account.uid)?,
-            self.issuer_uid,
-            &plan.name,
-        )?;
-        let action = Sharing::Lan {
+        if audience == Audience::Lan {
+            store::endorse_lan(
+                machine.account(self.account.uid)?,
+                self.issuer_uid,
+                &plan.name,
+            )?;
+        }
+        let action = Sharing::Begin {
+            audience,
             run,
             binding: plan.name.binding,
             handle: plan.handle,
@@ -115,14 +155,14 @@ impl Agent {
             shared.run == run
                 && shared.service == service
                 && shared.url == plan.url
-                && shared.audience == "lan",
+                && shared.audience == audience,
             "invalid_edge_reply"
         );
         {
             let mut routes = self.routes.write().expect("routes");
             routes
                 .shares
-                .retain(|s| s.run != run || s.service != service);
+                .retain(|s| s.run != run || s.service != service || s.audience != audience);
             routes.shares.push(shared);
         }
         self.view(&Catalog::open(&self.account, false)?.get(id)?)
@@ -187,16 +227,16 @@ impl Agent {
         let item = Catalog::open(&self.account, false)?.get(workspace)?;
         ensure!(item.lease == Some(run), "run_changed");
         if decision == Decision::Approve {
-            let service = self
+            let (service, audience) = self
                 .routes
                 .read()
                 .expect("routes")
                 .shares
                 .iter()
                 .find(|s| s.id == id && s.run == run)
-                .map(|s| s.service.clone())
+                .map(|s| (s.service.clone(), s.audience))
                 .context("share_changed")?;
-            self.lan_plan(&item, run, &service)?;
+            self.share_plan(&item, run, &service, audience)?;
         }
         self.fence(&item, Some(stamp)).await?;
         let reply = self

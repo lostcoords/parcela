@@ -4,7 +4,7 @@ use crate::{
     machine::{
         edge::{
             directory::{Invitation, Share},
-            protocol::{Applied, Shared, Sharing},
+            protocol::{Applied, Audience, Shared, Sharing},
         },
         policy::Machine,
     },
@@ -20,7 +20,7 @@ impl Agent {
     pub(super) fn shares(&mut self) -> Vec<Shared> {
         self.live
             .values_mut()
-            .filter_map(|p| p.share.as_mut().map(|s| s.observe(true)))
+            .flat_map(|p| p.shares.iter_mut().map(|s| s.observe(true)))
             .collect()
     }
 
@@ -29,14 +29,15 @@ impl Agent {
         self.live
             .values_mut()
             .filter(|p| p.run == run)
-            .filter_map(|p| p.share.as_deref_mut())
+            .flat_map(|p| p.shares.iter_mut())
             .find(|s| s.status.id == id)
             .context("share_unavailable")
     }
 
     pub(super) async fn sharing(&mut self, machine: &Machine, action: Sharing) -> Result<Applied> {
         match action {
-            Sharing::Lan {
+            Sharing::Begin {
+                audience,
                 run,
                 binding,
                 handle,
@@ -44,10 +45,22 @@ impl Agent {
             } => {
                 ensure!(policy == machine.revision, "policy_changed");
                 let account = machine.account(self.account.uid)?;
-                ensure!(
-                    account.allow_lan && machine.lan.is_some(),
-                    "lan_not_permitted"
-                );
+                match audience {
+                    Audience::Lan => ensure!(
+                        account.allow_lan && machine.lan.is_some(),
+                        "lan_not_permitted"
+                    ),
+                    #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+                    Audience::Tailnet => anyhow::bail!("tailnet_not_permitted"),
+                    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                    Audience::Tailnet => ensure!(
+                        machine
+                            .tailnet
+                            .as_ref()
+                            .is_some_and(|t| t.apps.contains(&account.id)),
+                        "tailnet_not_permitted"
+                    ),
+                }
                 ensure!(!run.is_nil(), "run_not_reserved");
                 let allocation = self.runs.get(&run).context("run_not_reserved")?;
                 let (service, (name, _)) = allocation
@@ -55,7 +68,7 @@ impl Agent {
                     .iter()
                     .find(|(_, (name, _))| name.binding == binding)
                     .context("service_not_reserved")?;
-                let count = self.live.values().filter(|p| p.share.is_some()).count();
+                let count = self.live.values().map(|p| p.shares.len()).sum::<usize>();
                 let current = self
                     .live
                     .get_mut(&binding)
@@ -63,12 +76,17 @@ impl Agent {
                     .context("binding_changed")?;
                 // Idempotent requests never extend a deadline. A new explicit
                 // request can replace a failed or expired advertisement.
-                if let Some(share) = &mut current.share {
+                if let Some(index) = current
+                    .shares
+                    .iter()
+                    .position(|s| s.status.audience == audience)
+                {
+                    let share = &mut current.shares[index];
                     let status = share.observe(false);
                     if share.live() {
                         return Ok(Applied::Shared(status));
                     }
-                    current.share = None;
+                    current.shares.swap_remove(index);
                 } else {
                     ensure!(count < MAX_SHARES, "share_quota_exceeded");
                 }
@@ -83,28 +101,38 @@ impl Agent {
                     local: current.lease.witness(),
                     backend: current.backend.clone(),
                 };
-                let mut share = self
-                    .edge
-                    .directory
-                    .invite(&self.edge.policy, machine, account.id, invite)
-                    .await?;
+                let mut share = match audience {
+                    Audience::Lan => {
+                        self.edge
+                            .directory
+                            .invite(&self.edge.policy, machine, account.id, invite)
+                            .await?
+                    }
+                    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                    Audience::Tailnet => self.edge.directory.invite_tailnet(
+                        &self.edge.device,
+                        machine,
+                        account.id,
+                        invite,
+                    )?,
+                    #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+                    Audience::Tailnet => anyhow::bail!("tailnet_not_permitted"),
+                };
                 ensure!(
                     self.edge.policy.borrow().revision == machine.revision,
                     "policy_changed"
                 );
                 let status = share.observe(false);
-                current.share = Some(Box::new(share));
+                current.shares.push(share);
                 Ok(Applied::Shared(status))
             }
             Sharing::End { run, id } => {
                 ensure!(!run.is_nil(), "run_not_reserved");
                 let mut drains = JoinSet::new();
                 for publication in self.live.values_mut().filter(|p| p.run == run) {
-                    if publication
-                        .share
-                        .as_ref()
-                        .is_some_and(|s| id.is_none_or(|id| id == s.status.id))
-                        && let Some(share) = publication.share.take()
+                    for share in publication
+                        .shares
+                        .extract_if(.., |s| id.is_none_or(|id| id == s.status.id))
                     {
                         drains.spawn(share.withdraw());
                     }
@@ -118,6 +146,8 @@ impl Agent {
                 }
                 result?;
                 self.edge.directory.lan_drained(self.account.id, run, id)?;
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                self.edge.device.drained(self.account.id, run, id)?;
                 ensure!(id.is_none() || matched, "share_unavailable");
                 Ok(Applied::Done)
             }

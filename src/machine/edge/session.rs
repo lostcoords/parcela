@@ -35,7 +35,7 @@ struct Published {
     handle: Uuid,
     lease: Lease,
     backend: Arc<PrivateStream>,
-    share: Option<Box<Share>>,
+    shares: Vec<Share>,
 }
 
 pub(super) struct Online {
@@ -114,7 +114,7 @@ impl Agent {
         for id in ids {
             if let Some(p) = self.live.remove(&id) {
                 drains.spawn(async move { p.lease.withdraw().await.context("drain_pending") });
-                if let Some(share) = p.share {
+                for share in p.shares {
                     drains.spawn(share.withdraw());
                 }
             }
@@ -153,6 +153,8 @@ impl Agent {
                 ensure!(!run.is_nil(), "invalid_run");
                 self.withdraw(|_, p| p.run == run).await?;
                 self.edge.directory.lan_drained(owner, run, None)?;
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                self.edge.device.drained(owner, run, None)?;
                 self.runs.remove(&run);
                 if matches!(req.action, Action::Finish(_)) {
                     spawn_blocking(move || store.finish(owner, run)).await??;
@@ -270,7 +272,7 @@ impl Agent {
                                 handle,
                                 lease,
                                 backend,
-                                share: None,
+                                shares: Vec::new(),
                             },
                         );
                     }
@@ -312,6 +314,11 @@ fn public_error(error: &anyhow::Error) -> String {
         | "drain_pending"
         | "binding_retired"
         | "lan_not_permitted"
+        | "tailnet_not_permitted"
+        | "tailnet_withdrawal_failed"
+        | "tailnet_withdrawal_pending"
+        | "service_approval_required"
+        | "device_unavailable"
         | "lan_certificate_unavailable"
         | "lan_interface_unavailable"
         | "lan_interface_lost"

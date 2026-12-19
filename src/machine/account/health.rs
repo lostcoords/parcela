@@ -215,6 +215,25 @@ fn details(
     out["streams"] = json!(account.streams);
     out["control_streams"] = json!(crate::ingress::DASHBOARD_STREAMS);
     out["lan"] = json!(machine.lan.as_ref().filter(|_| account.allow_lan));
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if let Some(t) = machine
+        .tailnet
+        .as_ref()
+        .filter(|t| t.apps.contains(&account.id))
+    {
+        out["tailnet_apps"] = json!(t.names);
+        if t.names == crate::machine::policy::Naming::Services {
+            out["service_host"] = json!(t.device.node);
+            out["service_approvals"] = json!(
+                t.services
+                    .iter()
+                    .filter(|(_, s)| s.owner == account.id)
+                    .map(|(host, _)| format!("https://{host}"))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    out["capabilities"]["sharing"] = json!(!out["lan"].is_null() || !out["tailnet_apps"].is_null());
     out["usage"] = json!(edge.and_then(|h| h.usage.as_ref()));
     out["protocol"] = json!(ipc::VERSION);
     out["edge_protocol"] = json!(edge.map(|h| h.protocol));
