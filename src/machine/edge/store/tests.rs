@@ -21,7 +21,10 @@ fn account(n: u32) -> Account {
         streams: 32,
         max_runs: 3,
         max_names: 5,
+        #[cfg(not(target_os = "macos"))]
         proof_gid: n + 100,
+        #[cfg(target_os = "macos")]
+        os_uuid: Uuid::new_v4(),
         proof_sha256: "0".repeat(64),
     }
 }

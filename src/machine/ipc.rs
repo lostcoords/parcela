@@ -24,7 +24,14 @@ pub fn uid() -> u32 {
 }
 
 pub fn role(expected: u32) -> Result<()> {
-    ensure!(expected != 0 && expected == uid(), "wrong_service_identity");
+    // SAFETY: the kernel identity queries have no arguments.
+    let exact_role = unsafe {
+        libc::getuid() == expected && libc::getgid() == expected && libc::getegid() == expected
+    };
+    ensure!(
+        expected != 0 && expected == uid() && exact_role,
+        "wrong_service_identity"
+    );
     super::policy::require_installed_executable()?;
     Ok(())
 }
@@ -58,8 +65,45 @@ pub fn bind(path: &Path, mode: u32) -> Result<UnixListener> {
     Ok(listener)
 }
 
-pub fn check(peer: &UnixStream, expected: u32) -> Result<()> {
-    ensure!(peer.peer_cred()?.uid() == expected, "wrong_peer");
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peer {
+    pub uid: u32,
+    pub pid: i32,
+    #[cfg(target_os = "macos")]
+    version: i32,
+}
+
+pub fn peer(stream: &UnixStream) -> Result<Peer> {
+    let cred = stream.peer_cred()?;
+    let pid = cred
+        .pid()
+        .filter(|pid| *pid > 0)
+        .context("missing_peer_pid")?;
+    let uid = cred.uid();
+    #[cfg(target_os = "macos")]
+    let version = {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn parcela_peer_version(fd: i32, uid: u32, pid: i32, version: *mut i32) -> i32;
+        }
+        let mut version = 0;
+        // SAFETY: the descriptor and writable integer remain live for the call.
+        ensure!(
+            unsafe { parcela_peer_version(stream.as_raw_fd(), uid, pid, &mut version) } == 0,
+            "invalid_peer_identity"
+        );
+        version
+    };
+    Ok(Peer {
+        uid,
+        pid,
+        #[cfg(target_os = "macos")]
+        version,
+    })
+}
+
+pub fn check(stream: &UnixStream, expected: u32) -> Result<()> {
+    ensure!(peer(stream)?.uid == expected, "wrong_peer");
     Ok(())
 }
 
@@ -135,6 +179,46 @@ mod tests {
         assert_eq!(read::<u32>(&mut handler).await?, 42);
         cli.write_u32(u32::MAX).await?;
         assert!(read::<String>(&mut handler).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn kernel_identifies_both_ends_across_processes() -> Result<()> {
+        const SOCKET: &str = "PARCELA_TEST_PEER_SOCKET";
+        if let Some(path) = std::env::var_os(SOCKET) {
+            let mut client = connect(Path::new(&path), uid()).await?;
+            let identity = peer(&client)?;
+            send(&mut client, &identity.pid).await?;
+            return Ok(());
+        }
+        let root = tempfile::tempdir()?;
+        let socket = root.path().join("peer");
+        let listener = bind(&socket, 0o600)?;
+        let mut child = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "machine::ipc::tests::kernel_identifies_both_ends_across_processes",
+            ])
+            .env_clear()
+            .env(SOCKET, &socket)
+            .stdout(std::process::Stdio::null())
+            .spawn()?;
+        let result = timeout(Duration::from_secs(5), async {
+            let (mut conn, _) = listener.accept().await?;
+            let identity = peer(&conn)?;
+            let parent = read::<i32>(&mut conn).await?;
+            Ok::<_, anyhow::Error>((identity, parent))
+        })
+        .await;
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        let (identity, parent) = result??;
+        assert!(status.success());
+        assert_eq!(identity.uid, uid());
+        assert_eq!(u32::try_from(identity.pid)?, child.id());
+        assert_eq!(u32::try_from(parent)?, std::process::id());
         Ok(())
     }
 }

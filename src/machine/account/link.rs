@@ -22,7 +22,7 @@ use uuid::Uuid;
 pub struct Peer {
     pub session: Session,
     pub proof: Uuid,
-    pub pid: i32,
+    pub identity: ipc::Peer,
 }
 
 struct Connection {
@@ -91,7 +91,7 @@ impl Link {
         let mut stream = ipc::connect(Path::new(EDGE_SOCKET), m.edge_uid)
             .await
             .context("edge_unavailable")?;
-        let pid = stream.peer_cred()?.pid().context("missing_edge_pid")?;
+        let identity = ipc::peer(&stream)?;
         let data_proof = Uuid::new_v4();
         ipc::send(
             &mut stream,
@@ -117,7 +117,7 @@ impl Link {
         let auth = Peer {
             session: welcome.session,
             proof: data_proof,
-            pid,
+            identity,
         };
         self.active.send_replace(Some(auth));
         Ok(Connection {

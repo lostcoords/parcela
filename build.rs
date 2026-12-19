@@ -17,6 +17,18 @@ fn main() {
             .compile("parcela_darwin");
     }
     println!("cargo:rerun-if-changed=src");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        cc::Build::new()
+            .file("src/machine/darwin.c")
+            .compile("parcela_machine_darwin");
+        cc::Build::new()
+            .file("src/machine/directory.m")
+            .flag("-fobjc-arc")
+            .compile("parcela_machine_directory");
+        println!("cargo:rustc-link-lib=bsm");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=OpenDirectory");
+    }
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs/tags");
     println!("cargo:rerun-if-env-changed=GITHUB_REF");

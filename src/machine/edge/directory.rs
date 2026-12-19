@@ -226,19 +226,17 @@ impl Directory {
 
 pub struct PrivateStream {
     socket: PathBuf,
-    uid: u32,
-    pid: i32,
+    peer: ipc::Peer,
     proof: Uuid,
     open: Open,
     slot: Slot,
 }
 
 impl PrivateStream {
-    pub fn new(account: &Account, pid: i32, proof: Uuid, open: Open, slot: Slot) -> Self {
+    pub fn new(account: &Account, peer: ipc::Peer, proof: Uuid, open: Open, slot: Slot) -> Self {
         Self {
             socket: account.runtime().join("data.sock"),
-            uid: account.uid,
-            pid,
+            peer,
             proof,
             open,
             slot,
@@ -246,11 +244,8 @@ impl PrivateStream {
     }
 
     async fn dial(&self) -> Result<Channel> {
-        let mut socket = ipc::connect(&self.socket, self.uid).await?;
-        ensure!(
-            socket.peer_cred()?.pid() == Some(self.pid),
-            "agent_replaced"
-        );
+        let mut socket = ipc::connect(&self.socket, self.peer.uid).await?;
+        ensure!(ipc::peer(&socket)? == self.peer, "agent_replaced");
         ipc::send(&mut socket, &self.open).await?;
         let mut proof = [0; 16];
         socket.read_exact(&mut proof).await?;

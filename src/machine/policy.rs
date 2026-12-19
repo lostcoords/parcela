@@ -12,18 +12,45 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+use macos::local_user;
+
 pub const EXECUTABLE: &str = "/opt/parcela/bin/parcela";
-pub const POLICY: &str = "/etc/parcela/machine.yaml";
-pub const STATE: &str = "/var/lib/parcela";
-pub const APPROVALS: &str = "/var/lib/parcela/approvals";
-pub const EDGE_STATE: &str = "/var/lib/parcela/edge";
-pub const EDGE_SOCKET: &str = "/run/parcela/edge/control.sock";
-pub const ISSUER_SOCKET: &str = "/run/parcela/issuer/sign.sock";
-pub const SIGNER: &str = "/var/lib/parcela/signer";
-pub const MAINTENANCE: &str = "/var/lib/parcela/maintenance";
-pub const ANCHOR: &str = "/etc/parcela/root.crt";
-pub const ARCHIVE: &str = "/etc/parcela/anchors";
-pub const RUNTIME: &str = "/run/parcela";
+
+#[cfg(not(target_os = "macos"))]
+mod paths {
+    pub const POLICY: &str = "/etc/parcela/machine.yaml";
+    pub const STATE: &str = "/var/lib/parcela";
+    pub const APPROVALS: &str = "/var/lib/parcela/approvals";
+    pub const EDGE_STATE: &str = "/var/lib/parcela/edge";
+    pub const EDGE_SOCKET: &str = "/run/parcela/edge/control.sock";
+    pub const ISSUER_SOCKET: &str = "/run/parcela/issuer/sign.sock";
+    pub const SIGNER: &str = "/var/lib/parcela/signer";
+    pub const MAINTENANCE: &str = "/var/lib/parcela/maintenance";
+    pub const ANCHOR: &str = "/etc/parcela/root.crt";
+    pub const ARCHIVE: &str = "/etc/parcela/anchors";
+    pub const RUNTIME: &str = "/run/parcela";
+}
+
+#[cfg(target_os = "macos")]
+mod paths {
+    // /var and /etc are links on Darwin. /private/var/run permits group
+    // writes. Use the physical paths and a protected persistent socket tree.
+    pub const POLICY: &str = "/Library/Application Support/Parcela/machine.yaml";
+    pub const STATE: &str = "/private/var/db/parcela";
+    pub const APPROVALS: &str = "/private/var/db/parcela/approvals";
+    pub const EDGE_STATE: &str = "/private/var/db/parcela/edge";
+    pub const EDGE_SOCKET: &str = "/private/var/db/parcela/run/edge/control.sock";
+    pub const ISSUER_SOCKET: &str = "/private/var/db/parcela/run/issuer/sign.sock";
+    pub const SIGNER: &str = "/private/var/db/parcela/signer";
+    pub const MAINTENANCE: &str = "/private/var/db/parcela/maintenance";
+    pub const ANCHOR: &str = "/Library/Application Support/Parcela/root.crt";
+    pub const ARCHIVE: &str = "/Library/Application Support/Parcela/anchors";
+    pub const RUNTIME: &str = "/private/var/db/parcela/run";
+}
+pub use paths::*;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +100,10 @@ pub struct Account {
     pub streams: usize,
     pub max_runs: usize,
     pub max_names: usize,
+    #[cfg(not(target_os = "macos"))]
     pub(super) proof_gid: u32,
+    #[cfg(target_os = "macos")]
+    pub(super) os_uuid: Uuid,
     pub(super) proof_sha256: String,
 }
 
@@ -121,6 +151,7 @@ impl Machine {
         let mut logins = HashSet::new();
         let mut ids = HashSet::from([self.id]);
         let mut uids = HashSet::from([0, self.edge_uid, self.issuer_uid]);
+        #[cfg(not(target_os = "macos"))]
         let mut groups = HashSet::new();
         let mut digests = HashSet::new();
         for a in &self.accounts {
@@ -143,6 +174,13 @@ impl Machine {
                 "invalid or repeated enrollment digest for {}",
                 a.login
             );
+            #[cfg(target_os = "macos")]
+            ensure!(
+                !a.os_uuid.is_nil() && ids.insert(a.os_uuid),
+                "invalid or repeated local identity for {}",
+                a.login
+            );
+            #[cfg(not(target_os = "macos"))]
             ensure!(
                 a.proof_gid != 0 && (!a.enabled || groups.insert(a.proof_gid)),
                 "invalid or repeated proof group for {}",
@@ -163,6 +201,7 @@ impl Machine {
             names <= 65_536,
             "requested names exceed the installation limit"
         );
+        #[cfg(not(target_os = "macos"))]
         ensure!(
             self.accounts.iter().all(|a| !groups.contains(&a.gid)),
             "a proof group cannot be an account's primary group"
@@ -195,7 +234,15 @@ pub(super) fn validate_login(name: &str) -> Result<()> {
             && name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-            && !matches!(name, "root" | "nobody" | "parcela-edge" | "parcela-issuer"),
+            && !matches!(
+                name,
+                "root"
+                    | "nobody"
+                    | "parcela-edge"
+                    | "parcela-issuer"
+                    | "_parcela_edge"
+                    | "_parcela_issuer"
+            ),
         "unsupported local login name {name:?}"
     );
     Ok(())
@@ -221,8 +268,18 @@ pub(super) fn validate_alias(alias: &str) -> Result<()> {
 }
 
 impl Account {
-    pub fn runtime(&self) -> PathBuf {
+    pub(super) fn runtime_root(&self) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        return Path::new(RUNTIME).join(self.id.simple().to_string());
+        #[cfg(not(target_os = "macos"))]
         Path::new(RUNTIME).join(self.id.to_string())
+    }
+
+    pub fn runtime(&self) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        return self.runtime_root().join("ipc");
+        #[cfg(not(target_os = "macos"))]
+        self.runtime_root()
     }
 
     pub(super) fn directory(&self) -> PathBuf {
@@ -233,12 +290,20 @@ impl Account {
         self.directory().join("state")
     }
 
-    /// Only this account can endorse names. The issuer reads these files
-    /// through its own group; the edge has no filesystem access.
-    pub fn approvals(&self) -> PathBuf {
+    pub(super) fn approvals_root(&self) -> PathBuf {
         Path::new(APPROVALS).join(self.id.to_string())
     }
 
+    /// Only this account can endorse names. The issuer reads these files
+    /// through its own group; the edge has no filesystem access.
+    pub fn approvals(&self) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        return self.approvals_root().join("names");
+        #[cfg(not(target_os = "macos"))]
+        self.approvals_root()
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn proof_group(&self) -> String {
         proof_group(self.id)
     }
@@ -253,12 +318,16 @@ impl Account {
             user.uid == self.uid && user.gid == self.gid,
             "account identity changed; administrator re-enrollment required"
         );
+        #[cfg(target_os = "macos")]
+        ensure!(
+            user.os_uuid == self.os_uuid,
+            "local account UUID changed; disable and re-enroll explicitly"
+        );
         Ok(user.home)
     }
 
-    /// A per-enrollment supplementary group is dropped when a Linux account
-    /// is deleted. A new login with the old UID has neither the membership
-    /// nor access to the old proof or private state.
+    /// The protected parent grants Linux supplementary-group or macOS
+    /// GeneratedUID access. A recycled numeric UID alone grants neither.
     pub fn proof(&self) -> Result<String> {
         // SAFETY: geteuid takes no arguments and cannot fail.
         ensure!(
@@ -274,8 +343,30 @@ impl Account {
 
     pub(super) fn read_proof(&self) -> Result<String> {
         let path = self.proof_file();
+        #[cfg(target_os = "macos")]
+        let mut file = {
+            let parent = self.directory();
+            admin_directory(&parent)?;
+            let meta = fs::symlink_metadata(&parent)?;
+            ensure!(
+                meta.gid() == 0 && meta.mode() & 0o7777 == 0o700,
+                "unsafe enrollment parent"
+            );
+            macos::path_acl(&parent, Some(self.os_uuid), true)?;
+            let f = open_admin_file(&path)?;
+            macos::file_acl(&f, Some(self.os_uuid), false)?;
+            let meta = f.metadata()?;
+            ensure!(
+                meta.mode() & 0o7777 == 0o400 && meta.gid() == 0 && meta.len() == 64,
+                "invalid proof permissions or length"
+            );
+            f
+        };
+        #[cfg(not(target_os = "macos"))]
         let mut file = admin_file(&path)?;
+        #[cfg(not(target_os = "macos"))]
         let metadata = file.metadata()?;
+        #[cfg(not(target_os = "macos"))]
         ensure!(
             metadata.mode() & 0o7777 == 0o440
                 && metadata.gid() == self.proof_gid
@@ -294,11 +385,15 @@ impl Account {
             "invalid enrollment proof"
         );
         self.home()?;
+        #[cfg(target_os = "macos")]
+        return Ok(());
+        #[cfg(not(target_os = "macos"))]
         require_group(&self.proof_group(), self.proof_gid, &self.login)
             .context("account membership changed; administrator re-enrollment required")
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn proof_group(id: Uuid) -> String {
     format!("parcela-{}", &id.simple().to_string()[..20])
 }
@@ -316,12 +411,16 @@ pub(super) struct User {
     pub gid: u32,
     pub home: PathBuf,
     pub shell: String,
+    #[cfg(target_os = "macos")]
+    pub os_uuid: Uuid,
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn local_user(login: &str) -> Result<User> {
     parse_user(&read_admin(Path::new("/etc/passwd"))?, login)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn parse_user(passwd: &str, login: &str) -> Result<User> {
     let mut users = passwd
         .lines()
@@ -347,12 +446,14 @@ pub(super) fn parse_user(passwd: &str, login: &str) -> Result<User> {
     Ok(user)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn require_group(name: &str, gid: u32, login: &str) -> Result<()> {
     let group = read_admin(Path::new("/etc/group"))?;
     let passwd = read_admin(Path::new("/etc/passwd"))?;
     check_group(&group, &passwd, name, gid, login)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn check_group(group: &str, passwd: &str, name: &str, gid: u32, login: &str) -> Result<()> {
     let mut entries = group
         .lines()
@@ -390,11 +491,37 @@ pub(super) fn admin_directory(path: &Path) -> Result<()> {
             "expected a protected, root-owned directory at {}",
             dir.display()
         );
+        #[cfg(target_os = "macos")]
+        check_admin_acl(&dir)?;
     }
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn check_admin_acl(path: &Path) -> Result<()> {
+    let parent = path.parent();
+    let enrollment = [
+        Path::new(RUNTIME).to_owned(),
+        Path::new(APPROVALS).to_owned(),
+        Path::new(STATE).join("accounts"),
+    ]
+    .iter()
+    .any(|base| Some(base.as_path()) == parent)
+        && path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| Uuid::parse_str(s).is_ok());
+    macos::path_acl(path, None, enrollment)
+}
+
 pub(super) fn admin_file(path: &Path) -> Result<File> {
+    let file = open_admin_file(path)?;
+    #[cfg(target_os = "macos")]
+    macos::file_acl(&file, None, false)?;
+    Ok(file)
+}
+
+fn open_admin_file(path: &Path) -> Result<File> {
     admin_directory(path.parent().context("invalid administrator path")?)?;
     let mut options = OpenOptions::new();
     options
@@ -416,7 +543,7 @@ pub(super) fn admin_file(path: &Path) -> Result<File> {
 /// this process. A shadow copy, hard link, or process left behind by an
 /// upgrade cannot act on behalf of the installed executable.
 pub fn require_installed_executable() -> Result<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let path = Path::new(EXECUTABLE);
         ensure!(
@@ -426,18 +553,24 @@ pub fn require_installed_executable() -> Result<()> {
         running_file(path)?;
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     anyhow::bail!("no verified native installation for this platform")
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn running_file(path: &Path) -> Result<File> {
     let source =
         admin_file(path).context("stage the executable under a protected root-owned path")?;
-    let executable = fs::metadata("/proc/self/exe")?;
     let m = source.metadata()?;
+    #[cfg(target_os = "linux")]
+    let same = {
+        let executable = fs::metadata("/proc/self/exe")?;
+        executable.dev() == m.dev() && executable.ino() == m.ino()
+    };
+    #[cfg(target_os = "macos")]
+    let same = macos::same_image(&source);
     ensure!(
-        executable.dev() == m.dev() && executable.ino() == m.ino() && m.mode() & 0o100 != 0,
+        same && m.mode() & 0o100 != 0,
         "running executable differs from administrator-owned artifact"
     );
     Ok(source)
@@ -455,8 +588,10 @@ pub(super) fn read_admin(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "macos"))]
     const PASSWD: &str =
         "alice:x:1001:1001::/home/alice:/bin/sh\nbob:x:1002:1002::/home/bob:/bin/sh\n";
+    #[cfg(not(target_os = "macos"))]
     const GROUP: &str = "parcela-123:x:990:alice\n";
 
     fn fixture() -> Machine {
@@ -478,7 +613,10 @@ mod tests {
                 streams: 32,
                 max_runs: 10,
                 max_names: 64,
+                #[cfg(not(target_os = "macos"))]
                 proof_gid: 990,
+                #[cfg(target_os = "macos")]
+                os_uuid: Uuid::new_v4(),
                 proof_sha256: digest(&[0; 64]),
             }],
         }
@@ -503,6 +641,7 @@ mod tests {
         assert!(machine.accounts[0].verify("anything").is_err());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn group_membership_is_more_than_a_uid_and_name() {
         assert_eq!(parse_user(PASSWD, "alice").unwrap().uid, 1001);

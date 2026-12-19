@@ -112,8 +112,8 @@ impl Edge {
         loop {
             while tasks.try_join_next().is_some() {}
             let (peer, _) = socket.accept().await?;
-            let Ok(cred) = peer.peer_cred() else { continue };
-            let Ok(account) = self.policy.borrow().account(cred.uid()).cloned() else {
+            let Ok(cred) = ipc::peer(&peer) else { continue };
+            let Ok(account) = self.policy.borrow().account(cred.uid).cloned() else {
                 continue;
             };
             let permits = handshakes

@@ -166,7 +166,7 @@ pub async fn serve(agent: Arc<Agent>, data: UnixListener) -> Result<()> {
 async fn dispatch(agent: Arc<Agent>, mut stream: UnixStream) -> Result<()> {
     let mut current = agent.link.watch();
     let peer = (*current.borrow_and_update()).context("no_edge_session")?;
-    ensure!(stream.peer_cred()?.pid() == Some(peer.pid), "edge_replaced");
+    ensure!(ipc::peer(&stream)? == peer.identity, "edge_replaced");
     let open: Open = timeout(Duration::from_secs(2), ipc::read(&mut stream)).await??;
     ensure!(
         open.protocol == ipc::VERSION && open.session == peer.session,

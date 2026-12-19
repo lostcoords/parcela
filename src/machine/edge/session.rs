@@ -37,7 +37,7 @@ struct Agent {
     edge: Arc<Edge>,
     account: Account,
     session: Session,
-    pid: i32,
+    peer: ipc::Peer,
     data_proof: Uuid,
     dashboard: Name,
     runs: HashMap<Uuid, Allocation>,
@@ -184,7 +184,7 @@ impl Agent {
                         let revision = self.edge.revision.fetch_add(1, Ordering::Relaxed);
                         let backend = Arc::new(PrivateStream::new(
                             &account,
-                            self.pid,
+                            self.peer,
                             self.data_proof,
                             Open {
                                 protocol: ipc::VERSION,
@@ -251,8 +251,20 @@ fn public_error(error: &anyhow::Error) -> String {
     }
 }
 
+async fn verify(account: &Account, proof: &str) -> Result<()> {
+    let (account, proof) = (account.clone(), proof.to_owned());
+    // Open Directory and local account files can both stall. Keep identity
+    // resolution off the forwarding workers and fail closed on a timeout.
+    timeout(
+        Duration::from_millis(750),
+        spawn_blocking(move || account.verify(&proof)),
+    )
+    .await??
+}
+
 pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) -> Result<()> {
-    ipc::check(&stream, account.uid)?;
+    let peer = ipc::peer(&stream)?;
+    ensure!(peer.uid == account.uid, "wrong_peer");
     let hello: Hello = timeout(Duration::from_secs(2), ipc::read(&mut stream)).await??;
     let policy = edge.policy.borrow().clone();
     ensure!(
@@ -262,8 +274,7 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
             && policy.account(account.uid)? == &account,
         "incompatible_agent"
     );
-    account.verify(&hello.proof)?;
-    let pid = stream.peer_cred()?.pid().context("missing_agent_pid")?;
+    verify(&account, &hello.proof).await?;
     let data_proof = match hello.purpose {
         Purpose::Check { challenge } => {
             // This is a read-only probe. In particular it must not displace
@@ -278,7 +289,7 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
         }
         Purpose::Serve { data_proof } => data_proof,
     };
-    ensure!(!data_proof.is_nil() && pid > 0, "missing_agent_proof");
+    ensure!(!data_proof.is_nil(), "missing_agent_proof");
     let session = Session {
         epoch: edge.epoch,
         id: Uuid::new_v4(),
@@ -294,7 +305,7 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
         edge: edge.clone(),
         account,
         session,
-        pid,
+        peer,
         data_proof,
         dashboard,
         runs: HashMap::new(),
@@ -323,7 +334,7 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
                 tokio::select! {
                     result=&mut frame=>break result??,
                     _=checks.tick()=> {
-                        agent.account.verify(&hello.proof)?;
+                        verify(&agent.account, &hello.proof).await?;
                         agent.live.retain(|id,_|edge.directory.get(agent.account.id,*id).is_ok_and(|entry|entry.slot.current().is_some()));
                     },
                     result=policy.changed()=>{result?;agent.current()?;}
