@@ -22,6 +22,10 @@ network peer.
    the application and cleared by expiry. Revocation takes effect at the
    edge even if the browser retains an old cookie.
 
+The owner receives the seconds left for comparison separately from the
+seconds left for browser access. A request can expire in five minutes
+while approval would grant access until the end of a one-hour share.
+
 The edge requires the exact Origin, navigation destination, same-origin
 Fetch Metadata and a [user activation signal](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-User)
 on the two empty form submissions. A client missing those signals cannot
@@ -48,8 +52,13 @@ node tests/fixtures/hmr/check-pairing.mjs target/debug/examples/native-ingress
 On 19 December 2026, Chromium 155 and Brave 156 each passed with two clean
 profiles. A denied browser could not reach the app. After two approvals,
 revoking the first closed its WebSocket and event stream within the
-two-second assertion while the second still fetched data. The second
-lost both streams on withdrawal. The previous cookies failed on a new
+two-second assertion while the second still fetched data. The timer starts before the owner command and
+includes both the acknowledgment and the observed end of both streams.
+The first Chromium and Brave runs measured 12–19 ms for the individual
+and whole-share decisions. Conditional GET, Range, HEAD, history, offline
+and refresh checks did not return new application data after denial.
+A deliberately installed worker still supplied an old local response. The
+second browser lost both streams on withdrawal. The previous cookies failed on a new
 publication at the same URL. The upstream saw its own cookie and no
 management cookies or private paths. The driver sent the owner decisions
 over a pipe. This does not verify an installed owner dashboard, tailnet

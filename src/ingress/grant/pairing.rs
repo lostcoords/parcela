@@ -42,7 +42,8 @@ pub struct Visitor {
     pub peer: String,
     pub code: Option<String>,
     pub state: VisitorState,
-    pub expires_in: u64,
+    pub request_expires_in: Option<u64>,
+    pub access_expires_in: u64,
 }
 
 enum Phase {
@@ -125,11 +126,14 @@ impl Pairing {
                     peer: browser.peer.clone(),
                     state,
                     code,
-                    expires_in: browser
-                        .expires
-                        .remaining()
-                        .min(visitors.end.remaining())
-                        .as_secs(),
+                    request_expires_in: (state != VisitorState::Active).then(|| {
+                        browser
+                            .expires
+                            .remaining()
+                            .min(visitors.end.remaining())
+                            .as_secs()
+                    }),
+                    access_expires_in: visitors.end.remaining().as_secs(),
                 })
             })
             .collect())

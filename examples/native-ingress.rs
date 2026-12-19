@@ -135,7 +135,7 @@ async fn main() -> Result<()> {
                 std::sync::Arc::new(TestApp(ports[2])),
                 Access::Paired,
             )?;
-            pairing = Some(lease.pairing(Duration::from_secs(120))?);
+            pairing = Some(lease.pairing(Duration::from_secs(3600))?);
             println!("shared");
             continue;
         }

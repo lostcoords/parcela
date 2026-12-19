@@ -266,7 +266,7 @@ export async function grants({ update, session, secondary, authority, websocket,
     upload.end();
     await Promise.all([text(pending), text(upload)]);
   };
-  await within(2500, 'browser grant revoke', Promise.all([
+  await within(2000, 'browser grant revoke', Promise.all([
     closed(slowRequest.socket), closed(wss), closed(stalled), closed(blocked.socket), closed(upstream.socket), closed(body.socket), finish(),
     update('revoke', 'revoked'),
   ]));
@@ -278,7 +278,7 @@ export async function grants({ update, session, secondary, authority, websocket,
   await ping(other);
   assert.equal(watching.destroyed, false);
   watching.resume();
-  await within(2500, 'withdraw paired route', Promise.all([
+  await within(2000, 'withdraw paired route', Promise.all([
     closed(watching), closed(other), update('drop-b', 'removed'),
   ]));
   console.log('PASS grant revocation closed WSS, pending HTTP, zero-window SSE and upload while a second grant remained live');

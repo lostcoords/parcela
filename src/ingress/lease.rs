@@ -28,9 +28,40 @@ pub(super) struct Reservation {
     slot: Mutex<Option<Route>>,
 }
 
+/// A backend going away ends this publication, even if the same socket
+/// or certificate later returns. The next publication gets a new signal.
+struct Evidence {
+    backend: Arc<dyn Backend>,
+    lost: watch::Sender<bool>,
+}
+
+impl Evidence {
+    fn live(&self) -> bool {
+        if *self.lost.borrow() {
+            return false;
+        }
+        if !self.backend.available() {
+            self.lost.send_replace(true);
+            return false;
+        }
+        !*self.lost.borrow()
+    }
+
+    async fn revoked(&self) {
+        let mut lost = self.lost.subscribe();
+        while self.live() {
+            tokio::select! {
+                _ = lost.changed() => return,
+                // Recheck long-running transfers even without new requests.
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Route {
-    pub backend: Arc<dyn Backend>,
+    evidence: Arc<Evidence>,
     pub grants: Option<Grants>,
     pub dashboard: bool,
     publication: Publication,
@@ -42,6 +73,7 @@ pub(super) struct Route {
 /// Dropping the handle withdraws this publication, including upgraded streams.
 #[must_use = "dropping the lease immediately withdraws the route"]
 pub struct Lease {
+    evidence: Arc<Evidence>,
     grants: Option<Grants>,
     life: Owner,
     listener: watch::Receiver<()>,
@@ -97,8 +129,12 @@ impl Reservation {
         }
         let (owner, life) = Owner::start(TTL)?;
         let grants = (access == Access::Paired).then(Grants::default);
-        *slot = Some(Route {
+        let evidence = Arc::new(Evidence {
             backend,
+            lost: watch::channel(false).0,
+        });
+        *slot = Some(Route {
+            evidence: evidence.clone(),
             grants: grants.clone(),
             dashboard: access == Access::Dashboard,
             publication,
@@ -106,6 +142,7 @@ impl Reservation {
             listener: self.listener.clone(),
         });
         Ok(Lease {
+            evidence,
             grants,
             life: owner,
             listener: self.listener.clone(),
@@ -131,7 +168,9 @@ impl Lease {
 
     pub(super) fn live_grants(&self) -> Result<&Grants> {
         ensure!(
-            matches!(self.listener.has_changed(), Ok(false)) && self.life.live(),
+            matches!(self.listener.has_changed(), Ok(false))
+                && self.life.live()
+                && self.evidence.live(),
             "publication closed"
         );
         self.grants
@@ -141,7 +180,9 @@ impl Lease {
 
     /// A late heartbeat cannot revive a dead publication.
     pub fn renew(&self) -> bool {
-        matches!(self.listener.has_changed(), Ok(false)) && self.life.renew(TTL)
+        matches!(self.listener.has_changed(), Ok(false))
+            && self.evidence.live()
+            && self.life.renew(TTL)
     }
 
     pub async fn withdraw(self) -> std::io::Result<()> {
@@ -150,15 +191,18 @@ impl Lease {
 }
 
 impl Route {
+    pub fn open(&self) -> super::Opening<'_> {
+        self.evidence.backend.open()
+    }
+
     pub fn active(&self) -> bool {
-        matches!(self.listener.has_changed(), Ok(false))
-            && self.life.live()
-            && self.backend.available()
+        matches!(self.listener.has_changed(), Ok(false)) && self.life.live() && self.evidence.live()
     }
 
     pub async fn revoked(mut self) {
         tokio::select! {
             _ = self.listener.changed() => {},
+            _ = self.evidence.revoked() => {},
             _ = self.life.revoked() => {}
         }
     }
@@ -170,6 +214,9 @@ impl Route {
         quota: Arc<super::quota::Quota>,
     ) -> Result<Arc<Operation>, hyper::StatusCode> {
         use hyper::StatusCode;
+        if !self.active() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
         let browser = self
             .grants
             .as_ref()

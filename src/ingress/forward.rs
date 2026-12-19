@@ -334,7 +334,7 @@ async fn send(
     deadline: Duration,
     interim: Option<Interim>,
 ) -> Result<(Response<Incoming>, oneshot::Sender<()>), StatusCode> {
-    let stream = timeout(Duration::from_secs(3), op.route.backend.open())
+    let stream = timeout(Duration::from_secs(3), op.route.open())
         .await
         .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
         .map_err(|_| StatusCode::BAD_GATEWAY)?;

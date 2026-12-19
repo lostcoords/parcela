@@ -225,3 +225,79 @@ async fn bounded_offers_are_scoped_to_peer_and_publication() {
     );
     assert!(f.share.visitors().unwrap().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn backend_loss_permanently_revokes_owner_pending_decisions_and_streams() -> Result<()> {
+    use crate::ingress::{Backend, Opening, quota::Quota};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Toggle(AtomicBool);
+    impl Backend for Toggle {
+        fn available(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+        fn open(&self) -> Opening<'_> {
+            unreachable!()
+        }
+    }
+    let (tx, rx) = watch::channel(());
+    let account = Uuid::new_v4();
+    let slot = Reservation::new(account, rx);
+    let backend = Arc::new(Toggle(AtomicBool::new(true)));
+    let lease = slot.bind(
+        account,
+        Publication {
+            run: 1,
+            revision: 1,
+        },
+        backend.clone(),
+        Access::Paired,
+    )?;
+    let grants = lease.live_grants()?.clone();
+    let f = Fixture {
+        _listener: tx,
+        grants,
+        share: lease.pairing(Duration::from_secs(3600))?,
+    };
+    let (id, proof) = f.request();
+    let pending = f.share.visitors()?;
+    assert!(pending[0].request_expires_in.unwrap() <= 300);
+    assert!(pending[0].access_expires_in > 3500);
+    f.share.approve(id)?;
+    let active = first_cookie(&f.result(&navigation(ENTER, Some(&proof)), "one"));
+    let (cookie_name, _) = active.split_once('=').unwrap();
+    let headers = navigation("/", Some(&active));
+    assert_eq!(cookie_name, COOKIE);
+    let old = slot.current().unwrap();
+    let held = old
+        .clone()
+        .enter(headers.headers(), "one", Arc::new(Quota::new(1)))
+        .unwrap();
+    let pending_offer = first_cookie(&f.result(&navigation("/", None), "two"));
+    let _ = f.result(&navigation(REQUEST, Some(&pending_offer)), "two");
+    let other = f
+        .share
+        .visitors()?
+        .into_iter()
+        .find(|v| v.peer == "two")
+        .unwrap()
+        .id;
+    backend.0.store(false, Ordering::Release);
+    tokio::time::timeout(Duration::from_secs(1), held.revoked()).await?;
+    backend.0.store(true, Ordering::Release);
+    assert!(slot.current().is_none());
+    let next = slot.bind(
+        account,
+        Publication {
+            run: 1,
+            revision: 2,
+        },
+        backend,
+        Access::Paired,
+    )?;
+    assert!(!held.active() && !old.active() && !f.share.renew());
+    assert!(f.share.approve(other).is_err());
+    assert!(f.share.visitors().is_err());
+    assert!(next.renew() && slot.current().is_some());
+    Ok(())
+}

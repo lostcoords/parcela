@@ -28,6 +28,16 @@ const hold = createServer();
 let edge;
 const app = createServer((req, res) => {
   observed.push(req);
+  if (req.url === '/worker.js') {
+    res.writeHead(200, { 'Content-Type': 'text/javascript' });
+    res.end(`self.addEventListener('activate', event => event.waitUntil(clients.claim()));
+      self.addEventListener('fetch', event => {
+        if (new URL(event.request.url).pathname === '/known') {
+          event.respondWith(new Response('saved locally'));
+        }
+      });`);
+    return;
+  }
   if (req.url === '/events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.write('data: ready\n\n');
@@ -36,6 +46,8 @@ const app = createServer((req, res) => {
   res.writeHead(200, {
     'Content-Type': 'text/html',
     'Cache-Control': 'public, max-age=604800',
+    'ETag': '"fixture"',
+    'Vary': 'Accept-Language',
     'Set-Cookie': [
       'app=value; HttpOnly; Path=/; Secure',
       'shared=bad; Domain=' + name + '; Path=/; Secure',
@@ -151,8 +163,9 @@ async function test() {
     const code = await page.locator('output').innerText();
     assert.match(code, /^[0-9A-F]{4}-[0-9A-F]{4}$/);
     const request = (await visitors()).find(v => v.code === code);
-    assert(request && request.state === 'requested' && request.peer === ip && request.expires_in > 0);
-    assert.deepEqual(Object.keys(request).sort(), ['code', 'expires_in', 'id', 'peer', 'state']);
+    assert(request && request.state === 'requested' && request.peer === ip && request.request_expires_in > 0 &&
+      request.request_expires_in <= 300 && request.access_expires_in > 3500);
+    assert.deepEqual(Object.keys(request).sort(), ['access_expires_in', 'code', 'id', 'peer', 'request_expires_in', 'state']);
     return request.id;
   }
   const denied = await ask(first);
@@ -174,7 +187,7 @@ async function test() {
   assert.equal(first.url(), origin + '/');
   assert.equal(await send('approve ' + b), 'ok');
   await click(second, 'Open app', 200);
-  assert((await visitors()).every(v => v.state === 'active' && v.code === null));
+  assert((await visitors()).every(v => v.state === 'active' && v.code === null && v.request_expires_in === null));
   const grants = [];
   for (const [i, page] of pages.entries()) {
     await page.getByText('Private content').waitFor();
@@ -188,16 +201,60 @@ async function test() {
     await streams(page);
   }
   assert(grants[0] !== grants[1]);
+  const workerReady = await first.evaluate(async () => {
+    const ready = navigator.serviceWorker.controller ? Promise.resolve() :
+      new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    await navigator.serviceWorker.register('/worker.js');
+    await navigator.serviceWorker.ready;
+    await ready;
+    const res = await fetch('/');
+    return [res.status, res.headers.get('cache-control'), res.headers.get('vary')];
+  });
+  assert.deepEqual(workerReady, [200, 'private, no-store', 'Accept-Language']);
   assert.equal(await probe('/api', grants.join('; ')), 403);
   assert.equal(await probe('/_parcela/owner', grants[0]), 404);
-  assert.equal(await send('revoke ' + a), 'ok');
-  await first.waitForFunction(() => window.lost === 2, null, { timeout: 2000 });
+  const drain = async (page, command, ack) => {
+    const start = performance.now();
+    const [reply] = await Promise.all([
+      send(command),
+      page.waitForFunction(() => window.lost === 2, null, { timeout: 2000 }),
+    ]);
+    const elapsed = performance.now() - start;
+    assert.equal(reply, ack);
+    assert(elapsed <= 2000, 'owner command through acknowledgement and browser cancellation took ' + elapsed + 'ms');
+    console.log('Browser cancellation and owner acknowledgement in ' + Math.ceil(elapsed) + 'ms');
+  };
+  await drain(first, 'revoke ' + a, 'ok');
   assert.equal(await probe('/api', grants[0]), 403);
   assert.equal(await first.evaluate(() => fetch('/', { cache: 'force-cache' }).then(r => r.status)), 403);
+  const prior = observed.length;
+  assert.deepEqual(await first.evaluate(async () => {
+    const attempts = [
+      { method: 'HEAD' },
+      { headers: { 'If-None-Match': '"fixture"' } },
+      { headers: { 'If-Modified-Since': new Date().toUTCString() } },
+      { headers: { Range: 'bytes=0-9' } },
+    ];
+    return Promise.all(attempts.map(async options => (await fetch('/', options)).status));
+  }), [403, 403, 403, 403]);
+  assert.equal(observed.length, prior);
+  // The browser can retain code it already received. The worker answers
+  // locally but cannot get new data from the edge after owner revocation.
+  assert.equal(await first.evaluate(() => fetch('/known').then(r => r.text())), 'saved locally');
+  await contexts[0].setOffline(true);
+  assert(await first.evaluate(() => fetch('/', { cache: 'force-cache' }).then(() => false, () => true)));
+  await contexts[0].setOffline(false);
+  await first.goto('about:blank');
+  await first.goBack();
+  const fromHistory = await first.evaluate(() => fetch('/api').then(r => r.status, () => 'blocked'));
+  assert([403, 'blocked'].includes(fromHistory), 'history entry retrieved new application data');
+  const refreshed = await first.reload();
+  assert.equal(refreshed.status(), 403);
+  await first.getByText('This app is private').waitFor();
+  assert.equal(observed.length, prior);
   assert.equal(await second.evaluate(() => window.lost), 0);
   assert.equal(await second.evaluate(() => fetch('/api').then(r => r.status)), 200);
-  assert.equal(await send('unshare-b'), 'unshared');
-  await second.waitForFunction(() => window.lost === 2, null, { timeout: 2000 });
+  await drain(second, 'unshare-b', 'unshared');
   assert.equal(await probe('/api', grants[1]), 503);
   assert.equal(await send('share-b'), 'shared');
   assert.equal(await send('revoke ' + b), 'refused');
