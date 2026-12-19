@@ -87,11 +87,16 @@ credentials, DNS and certificate material. Retire these independently.
 4. Choose **Launch and open**. A new trusted progress tab waits for fresh
    authorization and a ready app. Keep the original review tab to stop the
    guest. If the browser prevents opening a tab, allow tabs on the control
-   site and confirm again. **Open preview** resumes an existing launch.
+   site and confirm again. **View preview** resumes an existing launch.
    Once the one-use form leaves the service, it cannot be sent again.
    If the handoff fails, stop the VM and review a fresh launch.
 5. The app opens at the root of a fresh HTTPS host. Closing its tab leaves
-   the VM running. Stop it from the original tab or sign out. Previously
+   the VM running. Use **View preview** on the control page to see its
+   address again. Enter it in a new tab in the same browser profile. A
+   link from the control site would omit the preview’s Strict cookie.
+   No second ticket is issued. The address alone cannot admit a different
+   profile or extend the deadline.
+6. Stop the guest from the original tab or sign out. Previously
    received code and browser data can survive withdrawal.
 
 ## Who owns the channel

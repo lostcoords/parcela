@@ -174,7 +174,7 @@ fn stop(id: Uuid) -> String {
 }
 fn resume(id: Uuid) -> String {
     format!(
-        r#"<form method="post" action="/progress" target="_blank" rel="noopener">{}<button>Open preview</button></form>"#,
+        r#"<form method="post" action="/progress" target="_blank" rel="noopener">{}<button>View preview</button></form>"#,
         operation(id)
     )
 }
@@ -336,7 +336,7 @@ pub(super) fn offer(offer: &Offer, vm: &Execution, busy: bool, inbox: Inbox) -> 
 <label><input type="checkbox" name="accept" value="yes" required>I trust this exact revision and agree to run its scripts in this browser with disposable data.</label>
 <div class="actions"><button>Launch and open</button></div></form>
 <p>Confirm within {seconds} seconds of this check. GitHub access is checked again before boot, before delivery and during use.</p>
-<div id="after" hidden><h2>Preview controls</h2><p>Keep this tab open to stop the VM. If your browser blocked the new tab, allow tabs for this site and choose Launch and open again. Use Open preview to resume a launch already in progress.</p><div class="actions">{}{}</div></div>"#,operation(id),resume(id),stop(id)).unwrap();
+<div id="after" hidden><h2>Preview controls</h2><p>Keep this tab open to stop the VM. If your browser blocked the new tab, allow tabs for this site and choose Launch and open again. Use View preview to resume a launch or find its address.</p><div class="actions">{}{}</div></div>"#,operation(id),resume(id),stop(id)).unwrap();
     body.push_str(&Readiness::offer(busy).render(inbox));
     Document::new("Review this revision", body, true)
         .script(LAUNCH)
@@ -352,7 +352,7 @@ pub(super) fn progress(id: Uuid, pull: u64, phase: Phase) -> Reply {
         Phase::Busy=>return busy(true),
         Phase::SlotBusy=>return slot_busy(pull),
         Phase::Token(issue)=>return token(issue),
-        Phase::Running=>return Document::new("Access already sent",format!(r#"<p>Check the first preview tab. If it never opened, stop the VM and start a fresh review. This one-time link cannot be sent again.</p>{}"#,stop(id)),true).send(),
+        Phase::Running=>return denied(), // A running preview requires session-owned delivery state.
         Phase::Stopped=>return Document::new("Preview stopped",r#"<p>The guest is no longer running. Already delivered code can still run in open tabs.</p><a href="/">Private reviews</a>"#.into(),true).send(),
         Phase::Failed=>return Document::new("Preview unavailable",r#"<p>The checks failed or access ended. The slot stays reserved if cleanup could not be verified. No code runs on the host.</p><a href="/">Private reviews</a>"#.into(),true).send(),
         Phase::Offered=>return Document::new("Waiting for confirmation","<p>No VM has started. Allow new tabs for this site, then choose Launch and open in the original review tab.</p>".into(),true).send(),
@@ -371,6 +371,23 @@ pub(super) fn progress(id: Uuid, pull: u64, phase: Phase) -> Reply {
         true,
     )
     .script(POLL)
+    .send()
+}
+
+/// A link from this control site would be a cross-site navigation and
+/// omit the preview's Strict cookie. Never redirect or repeat admission.
+pub(super) fn address(id: Uuid, name: &str) -> Reply {
+    Document::new(
+        "Preview address",
+        format!(
+            r#"<p>If the preview opened earlier, enter this address in a new tab in the same browser profile.</p>
+<code id="preview-address">https://{}/</code>
+<p>The address alone grants no access. If the app never opened, stop the VM and start a fresh review.</p>{}"#,
+            escape(name),
+            stop(id)
+        ),
+        true,
+    )
     .send()
 }
 

@@ -97,7 +97,14 @@ impl Session {
 struct Status {
     phase: Phase,
     decision: Option<Revocation>,
-    handoff: Option<(String, Ticket)>,
+    handoff: Option<Handoff>,
+}
+
+// The ticket leaves once. The verified origin is safe to show again
+// in this same review session and confers no access by itself.
+struct Handoff {
+    name: String,
+    ticket: Option<Ticket>,
 }
 
 pub(super) struct Run {
@@ -163,7 +170,10 @@ impl Run {
             return false;
         }
         state.phase = Phase::Running;
-        state.handoff = Some((name, ticket));
+        state.handoff = Some(Handoff {
+            name,
+            ticket: Some(ticket),
+        });
         true
     }
     pub fn cancel(&self) {
@@ -187,11 +197,16 @@ impl Run {
     }
     pub fn progress(&self) -> page::Reply {
         let mut state = self.state.lock().expect("review state");
-        if state.phase == Phase::Running
-            && state.decision.as_ref().is_some_and(|d| !d.ended())
-            && let Some((name, ticket)) = state.handoff.take()
-        {
-            return page::handoff(&name, ticket);
+        if state.phase == Phase::Running {
+            if state.decision.as_ref().is_some_and(|d| !d.ended())
+                && let Some(delivery) = &mut state.handoff
+            {
+                return match delivery.ticket.take() {
+                    Some(ticket) => page::handoff(&delivery.name, ticket),
+                    None => page::address(self.id, &delivery.name),
+                };
+            }
+            return page::progress(self.id, self.pull, Phase::Closing);
         }
         page::progress(self.id, self.pull, state.phase)
     }
@@ -235,7 +250,16 @@ mod tests {
         let running = home();
         assert!(running.contains("Running") && running.contains("before reviewing #43"));
         assert!(!running.contains("private ticket") && !running.contains("preview.example"));
+        let next = || String::from_utf8(run.progress().into_body().to_vec()).unwrap();
+        let first = next();
+        assert!(first.contains("private ticket") && first.contains("preview.example"));
+        let again = next();
+        assert!(again.contains("https://preview.example/") && again.contains("Stop preview"));
+        assert!(!again.contains("private ticket") && !again.contains("/_parcela/admit"));
+        assert!(!again.contains("href=\"https://preview.example"));
         run.cancel();
+        let stopped = next();
+        assert!(!stopped.contains("preview.example") && !stopped.contains("private ticket"));
         assert!(home().contains("Awaiting cleanup"));
     }
 

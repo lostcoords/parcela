@@ -263,7 +263,7 @@ async function launch(context, page, retry = false) {
     });
     await button(page, 'Launch and open').click();
     const [waiting] = await Promise.all([
-      context.waitForEvent('page'), button(page, 'Open preview').click(),
+      context.waitForEvent('page'), button(page, 'View preview').click(),
     ]);
     await waiting.getByRole('heading', { name: 'Waiting for confirmation' }).waitFor();
     await waiting.close();
@@ -452,9 +452,12 @@ async function withdraw(context, page, app, preview) {
       'Disposable VM': 'Running', 'Guest slot': 'Reserved for this preview'
     });
     const [repeat] = await Promise.all([
-      context.waitForEvent('page'), button(page, 'Open preview').click(),
+      context.waitForEvent('page'), button(page, 'View preview').click(),
     ]);
-    await repeat.getByRole('heading', { name: 'Access already sent' }).waitFor();
+    await repeat.getByRole('heading', { name: 'Preview address' }).waitFor();
+    assert.equal(await repeat.locator('#preview-address').innerText(), preview.href);
+    assert.equal(await repeat.locator('input[name="ticket"]').count(), 0);
+    assert.equal(await repeat.locator('a[href^="https://pr-"]').count(), 0);
     await repeat.close();
     assert.equal(postbacks.length, 1);
     assert.equal(await app.evaluate(async () => (await fetch('/api')).ok && window.lost === 0), true);
@@ -463,10 +466,24 @@ async function withdraw(context, page, app, preview) {
   if (mode === 'tabs') {
     await app.close();
     await waitForState('2 2 true false');
+    const [address] = await Promise.all([
+      context.waitForEvent('page'), button(page, 'View preview').click(),
+    ]);
+    const url = await address.locator('#preview-address').innerText();
+    assert.equal(url, preview.href);
+    const reopened = await context.newPage();
+    const response = await reopened.goto(url);
+    assert.equal(response.status(), 200);
+    await reopened.getByText('ready', { exact: true }).waitFor();
+    assert(await reopened.evaluate(() => window.opener === null && document.referrer === ''));
+    assert.equal(postbacks.length, 1);
+    await waitForState('2 2 true false');
+    await reopened.close();
+    await address.close();
     await button(page, 'Stop preview').click();
     await waitForState('2 2 false false');
     await page.getByRole('heading', { name: 'Preview stopped' }).waitFor();
-    console.log('PASS concurrent inspection refused and original tab stopped the VM after the app tab closed');
+    console.log('PASS concurrent inspection refused, same profile reopened the running app without a second ticket and stopped it');
     return;
   }
   if (mode === 'suspend' || mode === 'watchdog') {
