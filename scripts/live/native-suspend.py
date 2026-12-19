@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -157,6 +158,12 @@ def fresh_h2(origin, role):
     assert status == b"2 503", status
 
 
+def tcp_state(sock):
+    if sock is None or sock.fileno() < 0:
+        return "closed"
+    return sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0]
+
+
 def reused_request(kept, role):
     kept.request("GET", f"/wake/{role}/reused")
     refused = kept.getresponse()
@@ -188,7 +195,9 @@ def cycle(run, app_pid, role):
         os.kill(pid, signal.SIGSTOP)
         try:
             accounts.poll(stopped, seconds=1)
+            state = tcp_state(kept.sock)
             slept, resumed = suspend()
+            awake = tcp_state(kept.sock)
             # Start every probe before waiting on any response. A blocked
             # request must not postpone the other writes until revocation.
             ws = clients.submit(finish_websocket, sock, channel)
@@ -198,7 +207,14 @@ def cycle(run, app_pid, role):
             reused = clients.submit(reused_request, kept, role)
             fresh = clients.submit(accounts.request, origin, f"/wake/{role}/ipv6", status=503, ipv6=True)
             h2_request = clients.submit(fresh_h2, origin, role)
-            reused.result()
+            try:
+                reused.result()
+            except Exception as error:
+                now = time.monotonic()
+                error.add_note(f"{role} S3 {slept:.3f}s, active {now - start:.3f}s, "
+                               f"wake {now - resumed:.3f}s, kept TCP states {state}/{awake}/{tcp_state(kept.sock)}, "
+                               f"edge PID {original}/{int(subprocess.check_output(edge))}")
+                raise
             fresh.result()
             h2_request.result()
             h2_tail = h2_stream.result()

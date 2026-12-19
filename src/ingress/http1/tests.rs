@@ -162,3 +162,45 @@ async fn closing_a_buffered_pipeline_cannot_finish_a_withdrawn_response() {
         assert!(lease.receipt().empty());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_completed_response_does_not_close_idle_http1_on_lease_expiry() -> anyhow::Result<()> {
+    let (_listener, lifetime) = watch::channel(());
+    let owner = Uuid::new_v4();
+    let reservation = Arc::new(Reservation::new(owner, lifetime));
+    let lease = reservation.publish(
+        owner,
+        Publication {
+            run: 1,
+            revision: 1,
+        },
+        App {
+            live: Arc::new(AtomicBool::new(true)),
+            response: OK,
+        },
+    )?;
+    let (client, stream) = duplex(512);
+    let server = tokio::spawn(serve(stream, connection(reservation)));
+    let (mut http, driver) = hyper::client::conn::http1::handshake(TokioIo::new(client)).await?;
+    let driver = tokio::spawn(driver);
+    let get = || {
+        Request::builder()
+            .header("Host", "site.localhost")
+            .body(http_body_util::Empty::<Bytes>::new())
+            .unwrap()
+    };
+    let response = http.send_request(get()).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.collect().await?.to_bytes(), "ok");
+    // Advance past the route lease, keeping the transport within the
+    // HTTP/1 header timeout. There is no new socket or reconnect here.
+    tokio::time::advance(Duration::from_secs(8)).await;
+    assert!(!lease.witness().live() && lease.receipt().empty());
+    let response = http.send_request(get()).await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.collect().await?.to_bytes().is_empty());
+    drop(http);
+    driver.await??;
+    server.await?;
+    Ok(())
+}
