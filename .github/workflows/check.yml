@@ -6,6 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
+  native-ingress:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: cargo test --locked --lib ingress::
+      - run: cargo build --locked --example native-ingress
+      - run: node scripts/check-native.mjs target/debug/examples/native-ingress
   check:
     strategy:
       fail-fast: false

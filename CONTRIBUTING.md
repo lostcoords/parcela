@@ -6,7 +6,7 @@ For the contract governing LAN and Tailscale routing, see the [multi-user sharin
 
 ## Build and check code
 
-Use Rust and Cargo. Live suites also need Caddy on `PATH`.
+The reference suite requires Rust, Cargo, jj, Caddy 2, curl, OpenSSL, lsof and Python 3 on `PATH`. Missing proxy tools fail the affected tests.
 
 ```sh
 cargo build --locked
@@ -18,6 +18,18 @@ scripts/check
 Some Rust tests are randomized: the injector, `parcela.yaml` loading and their parsers run against many generated inputs (`src/fuzz.rs`). `PARCELA_FUZZ_ROUNDS` runs more rounds, and a failure prints the `PARCELA_FUZZ_SEED` that replays it. The nightly `Stress` workflow runs every test and live suite several times on Linux and macOS, with far more rounds, to catch flaky tests and races before a push does.
 
 `cargo llvm-cov` measures which code the tests reach. To include the live suites, export `cargo llvm-cov show-env --export-prefix`, then run `scripts/check-live` and `cargo test` before `cargo llvm-cov report`.
+
+## Check the native HTTPS work
+
+The [replacement design](specs/native-ingress.md) is in development. Its independent check needs Rust and Node 24 or newer. It runs without Caddy, npm packages, machine enrollment or changes to system trust.
+
+```sh
+cargo test --locked --lib ingress::
+cargo build --locked --example native-ingress
+node scripts/check-native.mjs target/debug/examples/native-ingress
+```
+
+The harness creates a temporary CA, two exact localhost certificates and two app fixtures. It changes the second route 100 times while checking WebSockets, HTTP/1.1, HTTP/2 and server-sent events. It must disconnect streams on the withdrawn route. The harness models accounts with UUIDs. It does not test separate OS users, a framework dev server or real trust stores. The CLI still uses Caddy.
 
 ## Verify live behavior
 

@@ -10,6 +10,7 @@ pub mod environment;
 #[cfg(test)]
 mod fuzz;
 pub mod http;
+pub mod ingress;
 pub mod paint;
 pub mod process;
 pub mod project;

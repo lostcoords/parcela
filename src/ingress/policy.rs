@@ -1,0 +1,414 @@
+//! Request boundaries for the loopback HTTPS listener. Forwarded metadata is
+//! output only. A Host field can confirm the TLS name but never select a peer.
+use crate::project::config::dns_label;
+use hyper::{
+    HeaderMap, Method, Request, StatusCode, Version,
+    header::{self, HeaderName, HeaderValue},
+};
+use std::net::IpAddr;
+
+pub(super) fn valid_name(name: &str) -> bool {
+    name.ends_with(".localhost") && dns_name(name)
+}
+
+fn dns_name(name: &str) -> bool {
+    name.len() <= 253 && name.split('.').all(|label| dns_label(label).is_ok())
+}
+
+fn check_authority(authority: &str, sni: &str, port: u16) -> Result<(), StatusCode> {
+    let (host, explicit_port) = match authority.split_once(':') {
+        Some((host, value)) => {
+            if value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            (
+                host,
+                value.parse::<u16>().map_err(|_| StatusCode::BAD_REQUEST)?,
+            )
+        }
+        None => (authority, 443),
+    };
+    if !dns_name(&host.to_ascii_lowercase()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if !host.eq_ignore_ascii_case(sni) || explicit_port != port {
+        return Err(StatusCode::MISDIRECTED_REQUEST);
+    }
+    Ok(())
+}
+
+pub(super) fn authorize(req: &Request<impl Sized>, sni: &str, port: u16) -> Result<(), StatusCode> {
+    if !valid_name(sni) {
+        return Err(StatusCode::MISDIRECTED_REQUEST);
+    }
+    if req.method() == Method::CONNECT {
+        return Err(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let headers = req.headers();
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host = hosts.next();
+    if hosts.next().is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    match req.version() {
+        Version::HTTP_11 => {
+            // Only origin-form requests. Never accept a forward proxy target.
+            if host.is_none()
+                || req.uri().authority().is_some()
+                || !req.uri().path().starts_with('/')
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        Version::HTTP_2 => {
+            if req.uri().scheme_str() != Some("https") || headers.contains_key(header::CONNECTION) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let authority = req.uri().authority().ok_or(StatusCode::BAD_REQUEST)?;
+            check_authority(authority.as_str(), sni, port)?;
+        }
+        _ => return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED),
+    }
+    if let Some(host) = host {
+        check_authority(
+            host.to_str().map_err(|_| StatusCode::BAD_REQUEST)?,
+            sni,
+            port,
+        )?;
+    }
+    if headers.get_all(header::CONTENT_LENGTH).iter().count() > 1
+        || (headers.contains_key(header::CONTENT_LENGTH)
+            && headers.contains_key(header::TRANSFER_ENCODING))
+        || connection_options(headers).any(|opt| {
+            opt.eq_ignore_ascii_case(b"content-length")
+                || opt.eq_ignore_ascii_case(b"transfer-encoding")
+        })
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let wants_upgrade = headers.contains_key(header::UPGRADE)
+        || connection_options(headers).any(|opt| opt.eq_ignore_ascii_case(b"upgrade"));
+    if wants_upgrade && !websocket(req) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+fn connection_options(headers: &HeaderMap) -> impl Iterator<Item = &[u8]> {
+    headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','))
+        .map(<[u8]>::trim_ascii)
+}
+
+fn single(headers: &HeaderMap, key: HeaderName) -> Option<&[u8]> {
+    let mut values = headers.get_all(key).iter();
+    let value = values.next()?;
+    values.next().is_none().then_some(value.as_bytes())
+}
+
+pub(super) fn websocket_response(headers: &HeaderMap) -> bool {
+    single(headers, header::UPGRADE).is_some_and(|v| v.eq_ignore_ascii_case(b"websocket"))
+        && connection_options(headers).any(|v| v.eq_ignore_ascii_case(b"upgrade"))
+}
+
+pub(super) fn websocket(req: &Request<impl Sized>) -> bool {
+    let headers = req.headers();
+    req.method() == Method::GET
+        && req.version() == Version::HTTP_11
+        && websocket_response(headers)
+        && single(headers, header::SEC_WEBSOCKET_VERSION) == Some(b"13")
+        && single(headers, header::SEC_WEBSOCKET_KEY).is_some_and(|v| !v.is_empty())
+}
+
+fn strip_hop_headers(headers: &mut HeaderMap, websocket: bool) {
+    // Read every Connection field before removing anything it names.
+    let mut remove: Vec<_> = connection_options(headers)
+        .filter_map(|v| HeaderName::from_bytes(v).ok())
+        .collect();
+    remove.extend(
+        headers
+            .keys()
+            .filter(|name| {
+                let name = name.as_str();
+                name.starts_with("x-parcela-")
+                    || name.starts_with("tailscale-")
+                    || name.starts_with("x-forwarded-")
+                    || matches!(
+                        name,
+                        "forwarded"
+                            | "x-real-ip"
+                            | "client-ip"
+                            | "x-client-ip"
+                            | "true-client-ip"
+                            | "x-cluster-client-ip"
+                            | "cf-connecting-ip"
+                            | "fastly-client-ip"
+                            | "connection"
+                            | "keep-alive"
+                            | "proxy-connection"
+                            | "proxy-authenticate"
+                            | "proxy-authorization"
+                            | "te"
+                            | "trailer"
+                            | "transfer-encoding"
+                            | "upgrade"
+                    )
+            })
+            .cloned(),
+    );
+    for name in remove {
+        headers.remove(name);
+    }
+    if websocket {
+        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    }
+}
+
+fn reserved_cookie(pair: &[u8]) -> bool {
+    let name = pair
+        .split(|b| *b == b'=')
+        .next()
+        .unwrap_or_default()
+        .trim_ascii();
+    [
+        "parcela_device",
+        "__Host-parcela_device",
+        "__Host-parcela-review",
+        "__Host-parcela-login",
+    ]
+    .iter()
+    .any(|key| name.eq_ignore_ascii_case(key.as_bytes()))
+}
+
+pub(super) fn prepare_request(
+    headers: &mut HeaderMap,
+    authority: &str,
+    peer: IpAddr,
+    websocket: bool,
+) {
+    strip_hop_headers(headers, websocket);
+    let host = HeaderValue::from_str(authority).expect("canonical route authority");
+    headers.insert(header::HOST, host.clone());
+    headers.insert("x-forwarded-host", host);
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    headers.insert(
+        "x-forwarded-for",
+        peer.to_string().parse().expect("peer IP"),
+    );
+
+    // HTTP/2 permits separate Cookie fields. HTTP/1 backends need a single list.
+    let mut cookies = Vec::new();
+    for value in headers.get_all(header::COOKIE) {
+        for pair in value
+            .as_bytes()
+            .split(|b| *b == b';')
+            .map(<[u8]>::trim_ascii)
+        {
+            if pair.is_empty() || reserved_cookie(pair) {
+                continue;
+            }
+            if !cookies.is_empty() {
+                cookies.extend_from_slice(b"; ");
+            }
+            cookies.extend_from_slice(pair);
+        }
+    }
+    headers.remove(header::COOKIE);
+    if !cookies.is_empty() {
+        let mut value = HeaderValue::from_bytes(&cookies).expect("parts of valid Cookie fields");
+        value.set_sensitive(true);
+        headers.insert(header::COOKIE, value);
+    }
+}
+
+pub(super) fn prepare_response(headers: &mut HeaderMap, websocket: bool) {
+    strip_hop_headers(headers, websocket);
+    let cookies: Vec<_> = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter(|field| !reserved_cookie(field.as_bytes()))
+        .cloned()
+        .collect();
+    headers.remove(header::SET_COOKIE);
+    for cookie in cookies {
+        headers.append(header::SET_COOKIE, cookie);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: &str = "one.localhost";
+
+    fn request(host: &str) -> Request<()> {
+        Request::get("/path?q=1")
+            .header(header::HOST, host)
+            .body(())
+            .unwrap()
+    }
+
+    #[test]
+    fn only_canonical_local_names_can_be_reserved() {
+        assert!(valid_name("api-shop.alice.localhost"));
+        for name in [
+            "localhost",
+            "one.localhost.",
+            ".localhost",
+            "-.localhost",
+            "One.localhost",
+            "www.example.com",
+            "*.localhost",
+            "bad..localhost",
+        ] {
+            assert!(!valid_name(name), "{name}");
+        }
+        assert!(!valid_name(&format!("{}.localhost", "x".repeat(64))));
+        assert!(!valid_name(&format!("{}localhost", "abc.".repeat(62))));
+    }
+
+    #[test]
+    fn host_must_confirm_the_local_tls_origin() {
+        let bad = Err(StatusCode::BAD_REQUEST);
+        let mismatch = Err(StatusCode::MISDIRECTED_REQUEST);
+        for host in ["ONE.LOCALHOST", "one.localhost:443"] {
+            assert_eq!(authorize(&request(host), APP, 443), Ok(()));
+            assert_eq!(authorize(&request(host), APP, 1443), mismatch);
+        }
+        assert_eq!(authorize(&request("one.localhost:1443"), APP, 1443), Ok(()));
+        assert_eq!(authorize(&request("two.localhost"), APP, 443), mismatch);
+        for host in [
+            "",
+            "one.localhost.",
+            "one.localhost:",
+            "one.localhost:000443",
+            "one.localhost:65536",
+            "u@one.localhost",
+            "a:1:443",
+            "one.localhost,two.localhost",
+        ] {
+            assert_eq!(authorize(&request(host), APP, 443), bad, "{host}");
+        }
+        assert_eq!(authorize(&Request::new(()), APP, 443), bad);
+        let mut r = request(APP);
+        r.headers_mut().append(header::HOST, APP.parse().unwrap());
+        assert_eq!(authorize(&r, APP, 443), bad);
+        let mut r = request(APP);
+        *r.uri_mut() = "https://two.localhost/path".parse().unwrap();
+        assert_eq!(authorize(&r, APP, 443), bad);
+        *r.method_mut() = Method::CONNECT;
+        assert_eq!(authorize(&r, APP, 443), Err(StatusCode::METHOD_NOT_ALLOWED));
+    }
+
+    #[test]
+    fn http2_authority_and_optional_host_must_both_match() {
+        let mut r = Request::get("https://one.localhost:1443/page")
+            .version(Version::HTTP_2)
+            .body(())
+            .unwrap();
+        assert_eq!(authorize(&r, APP, 1443), Ok(()));
+        assert_eq!(
+            authorize(&r, "two.localhost", 1443),
+            Err(StatusCode::MISDIRECTED_REQUEST)
+        );
+        r.headers_mut()
+            .insert(header::HOST, "two.localhost:1443".parse().unwrap());
+        assert_eq!(
+            authorize(&r, APP, 1443),
+            Err(StatusCode::MISDIRECTED_REQUEST)
+        );
+        r.headers_mut()
+            .insert(header::HOST, "ONE.localhost:1443".parse().unwrap());
+        assert_eq!(authorize(&r, APP, 1443), Ok(()));
+    }
+
+    #[test]
+    fn only_a_complete_http1_websocket_negotiation_upgrades() {
+        let mut r = request(APP);
+        for (name, value) in [
+            ("connection", "keep-alive, Upgrade"),
+            ("upgrade", "WebSocket"),
+            ("sec-websocket-version", "13"),
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+        ] {
+            r.headers_mut().append(name, value.parse().unwrap());
+        }
+        assert_eq!(authorize(&r, APP, 443), Ok(()));
+        assert!(websocket(&r));
+        let mut h = r.headers().clone();
+        prepare_request(&mut h, APP, "127.0.0.1".parse().unwrap(), true);
+        assert_eq!(h["connection"], "Upgrade");
+        assert_eq!(h["upgrade"], "websocket");
+        assert!(websocket_response(&h));
+        h.remove(header::CONNECTION);
+        assert!(!websocket_response(&h));
+        for name in [
+            "connection",
+            "upgrade",
+            "sec-websocket-version",
+            "sec-websocket-key",
+        ] {
+            let mut invalid = r.clone();
+            invalid.headers_mut().remove(name);
+            assert_eq!(authorize(&invalid, APP, 443), Err(StatusCode::BAD_REQUEST));
+        }
+        r.headers_mut()
+            .insert(header::UPGRADE, "h2c".parse().unwrap());
+        assert_eq!(authorize(&r, APP, 443), Err(StatusCode::BAD_REQUEST));
+    }
+
+    #[test]
+    fn rebuilds_forwarding_metadata_and_preserves_app_credentials() {
+        let mut h = HeaderMap::new();
+        for (name, value) in [
+            ("x-parcela-upstream", "discard"),
+            ("tailscale-user-login", "discard"),
+            ("forwarded", "discard"),
+            ("cf-connecting-ip", "discard"),
+            ("x-forwarded-for", "discard"),
+            ("x-forwarded-prefix", "discard"),
+            ("connection", "close, X-First"),
+            ("x-first", "discard"),
+            ("connection", "X-Second"),
+            ("x-second", "discard"),
+            ("cookie", "a=1; parcela_device=private"),
+            (
+                "cookie",
+                "__Host-parcela_device=private; b=x=y; __Host-parcela-review=private",
+            ),
+            ("authorization", "app"),
+        ] {
+            h.append(name, value.parse().unwrap());
+        }
+        prepare_request(&mut h, APP, "127.0.0.1".parse().unwrap(), false);
+        assert_eq!(h.len(), 6);
+        assert_eq!(h["cookie"], "a=1; b=x=y");
+        assert_eq!(h["authorization"], "app");
+        assert_eq!(h["host"], APP);
+        assert_eq!(h["x-forwarded-host"], APP);
+        assert_eq!(h["x-forwarded-proto"], "https");
+        assert_eq!(h["x-forwarded-for"], "127.0.0.1");
+    }
+
+    #[test]
+    fn strips_response_hops_and_reserved_cookies_without_folding_others() {
+        let mut h = HeaderMap::new();
+        for cookie in [
+            "a=1; Path=/",
+            " __Host-parcela_device =private",
+            "PARCELA_DEVICE=private",
+            "b=2; HttpOnly",
+        ] {
+            h.append(header::SET_COOKIE, cookie.parse().unwrap());
+        }
+        h.insert(header::CONNECTION, "X-Hop".parse().unwrap());
+        h.insert("x-hop", "drop".parse().unwrap());
+        prepare_response(&mut h, false);
+        assert_eq!(h.len(), 2);
+        let cookies: Vec<_> = h.get_all(header::SET_COOKIE).iter().collect();
+        assert_eq!(cookies, ["a=1; Path=/", "b=2; HttpOnly"]);
+    }
+}

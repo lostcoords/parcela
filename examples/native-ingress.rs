@@ -1,0 +1,107 @@
+//! Test driver for scripts/check-native.mjs. No external listener or key store.
+//! The caller owns the temporary working directory and three test ports.
+use anyhow::{Context, Result, ensure};
+use parcela::ingress::{Binding, Lease, Listener};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
+use rustls::{pki_types::PrivatePkcs8KeyDer, sign::CertifiedKey};
+use std::{io::Write, net::Ipv4Addr, num::NonZeroU16, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    net::TcpListener,
+};
+use uuid::Uuid;
+
+const NAMES: [&str; 2] = ["alpha.localhost", "beta.localhost"];
+
+fn bindings(
+    accounts: [Uuid; 2],
+    provider: &rustls::crypto::CryptoProvider,
+) -> Result<Vec<Binding>> {
+    let mut root = CertificateParams::default();
+    root.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    root.distinguished_name
+        .push(DnType::CommonName, "Parcela test only");
+    root.key_usages.push(KeyUsagePurpose::KeyCertSign);
+    let key = KeyPair::generate()?;
+    let ca = root.self_signed(&key)?;
+    std::fs::File::create_new("ca.pem")?.write_all(ca.pem().as_bytes())?;
+    let issuer = Issuer::new(root, key);
+    let mut names = Vec::new();
+    for (hostname, account) in NAMES.into_iter().zip(accounts) {
+        let key = KeyPair::generate()?;
+        let mut params = CertificateParams::new(vec![hostname.to_owned()])?;
+        params.distinguished_name.push(DnType::CommonName, hostname);
+        params
+            .extended_key_usages
+            .push(ExtendedKeyUsagePurpose::ServerAuth);
+        let leaf = params.signed_by(&key, &issuer)?;
+        let certificate = CertifiedKey::from_der(
+            vec![leaf.der().clone()],
+            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            provider,
+        )?;
+        names.push(Binding {
+            hostname: hostname.to_owned(),
+            account,
+            certificate,
+        });
+    }
+    Ok(names)
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() -> Result<()> {
+    let ports = std::env::args()
+        .skip(1)
+        .map(|n| n.parse::<NonZeroU16>())
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure!(
+        ports.len() == 3
+            && ports.iter().all(|p| p.get() >= 1024)
+            && ports[0] != ports[1]
+            && ports[0] != ports[2]
+            && ports[1] != ports[2],
+        "supply three distinct test ports"
+    );
+    let accounts = [Uuid::new_v4(), Uuid::new_v4()];
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, ports[0].get())).await?;
+    #[allow(deprecated, reason = "use ring only for this isolated loopback test")]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let (server, registry) = Listener::new(socket, bindings(accounts, &provider)?, provider)?;
+    let mut running = tokio::spawn(server.run());
+    let mut leases: [Option<Lease>; 2] = [None, None];
+    let mut generations = [0, 0];
+    let mut renew = tokio::time::interval(Duration::from_secs(1));
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    println!("ready");
+    loop {
+        tokio::select! {
+            outcome=&mut running=>{outcome.context("server task")??;anyhow::bail!("server stopped");}
+            _=renew.tick()=> for lease in leases.iter().flatten(){ensure!(lease.renew(),"fixture lease expired");},
+            command=lines.next_line()=>{
+                let Some(command)=command? else{break};
+                let idx=match command.as_str(){
+                    "add-a"|"drop-a"=>0,
+                    "add-b"|"drop-b"=>1,
+                    "exit"=>break,
+                    _=>anyhow::bail!("unexpected fixture command"),
+                };
+                if command.starts_with("add-"){
+                    generations[idx]+=1;
+                    match registry.publish(NAMES[idx],accounts[idx],generations[idx],ports[idx+1]) {
+                        Ok(lease)=>{leases[idx]=Some(lease);println!("added");}
+                        Err(_) if leases[idx].is_some()=>println!("conflict"),
+                        Err(e)=>return Err(e),
+                    }
+                }else{
+                    leases[idx]=None;
+                    println!("removed");
+                }
+            }
+        }
+    }
+    Ok(())
+}
