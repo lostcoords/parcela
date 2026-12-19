@@ -17,6 +17,8 @@ mod scans;
 mod settings;
 pub(super) use settings::Settings;
 mod sharing;
+#[cfg(test)]
+mod status_contract;
 
 use super::{
     edge::protocol::{Action, Applied, Audience},

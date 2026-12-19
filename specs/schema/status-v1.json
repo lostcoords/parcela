@@ -1,0 +1,143 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:parcela:status-v1",
+  "title": "Parcela native status --json",
+  "description": "One selected workspace, or the current account's list outside a project. Excludes status --worktrees. Ignore extra diagnostics. Check all rows against the expected account and compare each share's run and generation with its workspace.",
+  "oneOf": [
+    { "$ref": "#/definitions/workspace" },
+    { "type": "array", "items": { "$ref": "#/definitions/workspace" } }
+  ],
+  "definitions": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "name": { "type": "string", "minLength": 1 },
+    "origin": { "type": "string", "pattern": "^https://[a-z0-9.-]+(:[0-9]+)?$" },
+    "public": {
+      "description": "Keep control, visitor and private launch fields out of diagnostics, including future nested extensions. Port names are supplied by the project.",
+      "propertyNames": {
+        "not": { "anyOf": [
+          { "enum": ["code", "request_expires_in", "access_expires_in", "last_app_response", "inputs", "document", "env", "environment", "command", "commands", "script", "workspaces", "accounts", "devices"] },
+          { "pattern": "(^|_)(tokens?|tickets?|cookies?|credentials?|secrets?|sessions?|bearer|password|private_key|api_key|csrf|authorization|headers?|proof|challenge|nonce)($|_)" },
+          { "pattern": "(^|_)(visitors?|peers?|pairing|passkeys?|launch|control|invites?)($|_)" }
+        ] }
+      },
+      "properties": { "ports": { "type": ["object", "null"], "additionalProperties": { "$ref": "#/definitions/port" } } },
+      "additionalProperties": { "$ref": "#/definitions/public" },
+      "allOf": [{ "items": { "$ref": "#/definitions/public" } }]
+    },
+    "workspace": {
+      "type": "object",
+      "required": [
+        "schema", "account", "workspace", "project", "name", "path", "revision", "observed_ms",
+        "active", "run", "generation", "state", "ready", "application_ready", "reason",
+        "endpoints", "shares", "services", "ports", "waiting", "release_pending", "cleanup_failed", "next"
+      ],
+      "properties": {
+        "schema": { "const": 1 },
+        "account": { "$ref": "#/definitions/name" },
+        "workspace": { "$ref": "#/definitions/id" },
+        "project": { "$ref": "#/definitions/name" },
+        "name": { "$ref": "#/definitions/name" },
+        "path": { "$ref": "#/definitions/name" },
+        "role": { "enum": ["primary", "preview"] },
+        "data_location": { "enum": ["installation", "home"] },
+        "revision": { "type": "integer", "minimum": 0 },
+        "observed_ms": { "type": "integer", "minimum": 0, "description": "Host monotonic milliseconds, comparable only on the same boot." },
+        "active": { "type": "boolean", "description": "A run holds the lease, including pending starts and closing runs." },
+        "run": { "oneOf": [{ "$ref": "#/definitions/id" }, { "type": "null" }], "description": "A stopped workspace can retain the previous run ID." },
+        "generation": { "type": ["integer", "null"], "minimum": 1 },
+        "state": { "description": "A degraded service or unpublished route is unavailable. Inspect reason and application_ready.", "enum": ["starting", "ready", "unavailable", "stopping", "stopped", "failed", "uncertain"] },
+        "ready": { "type": "boolean", "description": "The application is ready and all local endpoints are published." },
+        "application_ready": { "type": "boolean" },
+        "reason": { "type": ["string", "null"] },
+        "endpoints": { "type": "array", "items": { "$ref": "#/definitions/endpoint" } },
+        "shares": { "type": "array", "items": { "$ref": "#/definitions/share" } },
+        "services": { "type": ["array", "null"], "items": { "$ref": "#/definitions/service" } },
+        "waiting": { "type": ["array", "null"], "items": { "type": "string" } },
+        "release_pending": { "type": "boolean" },
+        "cleanup_failed": { "type": "boolean" },
+        "next": { "type": "string", "description": "Human guidance. Never execute this string automatically." }
+      },
+      "allOf": [
+        { "$ref": "#/definitions/public" },
+        {
+          "if": { "properties": { "active": { "const": true } } },
+          "then": { "properties": { "run": { "$ref": "#/definitions/id" } } },
+          "else": { "properties": {
+            "state": { "enum": ["stopped", "failed", "uncertain"] }, "application_ready": { "const": false },
+            "shares": { "maxItems": 0 }, "release_pending": { "const": false }
+          } }
+        },
+        {
+          "if": { "properties": { "state": { "const": "ready" } } },
+          "then": { "properties": {
+            "ready": { "const": true }, "application_ready": { "const": true },
+            "endpoints": { "items": { "properties": { "route": { "const": "published" } } } }
+          } },
+          "else": { "properties": { "ready": { "const": false } } }
+        },
+        {
+          "if": { "properties": { "application_ready": { "const": true } } },
+          "then": { "properties": { "generation": { "type": "integer" }, "state": { "enum": ["ready", "unavailable"] } } }
+        },
+        {
+          "if": { "properties": { "state": { "const": "uncertain" } } },
+          "then": { "properties": {
+            "reason": { "type": "string" }, "generation": { "type": "null" }, "services": { "type": "null" },
+            "endpoints": { "maxItems": 0 }, "shares": { "maxItems": 0 }
+          } }
+        }
+      ]
+    },
+    "service": {
+      "type": "object",
+      "required": ["name", "status", "pid", "restartable"],
+      "properties": {
+        "name": { "$ref": "#/definitions/name" },
+        "status": { "enum": ["pending", "restarting", "stopping", "running", "completed", "exited", "skipped"] },
+        "pid": { "type": ["integer", "null"], "minimum": 1 },
+        "restartable": { "type": "boolean" },
+        "exit_code": { "type": "integer" },
+        "exit_issue": { "enum": ["status_unavailable", "http_stopped", "probe_incomplete"] }
+      },
+      "if": { "required": ["exit_issue"] },
+      "then": {
+        "properties": { "status": { "const": "exited" } },
+        "if": { "properties": { "exit_issue": { "const": "status_unavailable" } } },
+        "then": { "not": { "required": ["exit_code"] } },
+        "else": { "required": ["exit_code"], "properties": { "exit_code": { "const": 0 } } }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "required": ["service", "hostname", "url", "backend_port", "route", "transport", "admission", "remote_verified"],
+      "properties": {
+        "service": { "$ref": "#/definitions/name" },
+        "hostname": { "type": "string", "pattern": "^[a-z0-9-]+\\.localhost$" },
+        "url": { "type": "string", "pattern": "^https://[a-z0-9-]+\\.localhost(:[0-9]+)?$" },
+        "backend_port": { "$ref": "#/definitions/port" },
+        "route": { "$ref": "#/definitions/name" },
+        "transport": { "const": "loopback" },
+        "admission": { "const": "local" },
+        "remote_verified": { "const": false },
+        "lan_candidate": { "type": "boolean" },
+        "tailnet_candidate": { "oneOf": [{ "$ref": "#/definitions/origin" }, { "type": "null" }] }
+      }
+    },
+    "share": {
+      "type": "object",
+      "description": "An explicit grant can still be verifying or have ended. Publication does not establish remote reachability.",
+      "required": ["id", "run", "generation", "service", "audience", "url", "state", "expires_at"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "run": { "$ref": "#/definitions/id" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "service": { "$ref": "#/definitions/name" },
+        "audience": { "enum": ["lan", "tailnet"] },
+        "url": { "$ref": "#/definitions/origin" },
+        "state": { "$ref": "#/definitions/name" },
+        "expires_at": { "type": "integer", "minimum": 1, "description": "Unix seconds." }
+      }
+    }
+  }
+}
