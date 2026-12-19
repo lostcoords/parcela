@@ -38,7 +38,7 @@ Stage a verified candidate as `/opt/parcela/staging/parcela`. The file and all i
 
 Omit the test port for the default 1443. An explicit 443 requires both loopback addresses to be free. A conflicting listener ends the plan. The installer never takes over someone else's job. It puts the executable in `/opt/parcela/bin`, links it into `/usr/local/bin`, writes the generated policy under `/etc/parcela` and starts the HTTPS socket, edge and issuer units. No external proxy, relay or developer login service is required. The edge and issuer run under distinct service identities. Root holds the offline CA and the installation journal.
 
-For automation use `install --policy /absolute/protected/file.yaml` with the same administrator protections. Omitted accounts remain enrolled. A minimal request looks like this.
+For automation use `install --policy /absolute/protected/file.yaml` with the same administrator protections. Preview the same request with `--plan`. Use the [administrator input schema](schema/policy-v1.json). The generated `machine.yaml` is installer state. Omitted accounts remain enrolled. A minimal request looks like this.
 
 ```yaml
 schema: 1
@@ -60,6 +60,10 @@ Start a fresh login to pick up the enrollment group. Run `parcela doctor` and co
 **Settings** and `doctor` show the current policy revision, issuer status, certificate expiry and account usage. An issuer check can be reused for one second. A frozen issuer prevents new certificates while existing ones can keep working. The system trust result covers the OS store only. Browsers can use their own trust store.
 
 Closing runs count until the edge releases them. Stopped workspaces retain their names. Application streams count against the account quota. Dashboard requests have a separate allowance. Lower limits apply to new admissions, so usage can temporarily exceed the displayed limit. Stop an existing run or wait for a stream to close to make room.
+
+The [small native example](../examples/native/parcela.yaml) serves only its `public` directory with Python 3. From a trusted copy of `examples/native` in a disposable guest, run `parcela init`, then `parcela up`. Open the returned address, edit `public/index.html`, refresh the tab and run `parcela down`. Keep private files and symlinks out of the served directory.
+
+For your own project, use the [native project schema](schema/project-v1.json). Define foreground services and hooks here and leave one-off tasks in the project’s own tooling. This build rejects `tasks`, project sharing settings and wildcard routes.
 
 If `parcela.yaml` already exists, use `parcela init` to review the project offline. This reads the nearest regular manifest within the current checkout. Nested Git or jj markers stop the search. It does not write files, contact an agent or read private settings. The plan lists services, command text, dependencies, readiness checks, hook timing, named ports, environment names and declared snapshot paths. Keep secrets out of commands. The review cannot verify external effects or runtime readiness.
 
@@ -88,11 +92,13 @@ parcela -w "$WORKSPACE" down --if-run "$RUN"
 
 For a slow start, check `parcela status` or the dashboard. A missing listener, a readiness request that returns HTTP 403 and a failed worker check have different remedies. Inspect the reported service and its log. The readiness report omits response bodies. Once a check succeeds, the previous failure clears.
 
+Use the [status contract](schema/README.md#reading-status) for automation. Repeated `up` and `status --wait` report a confirmed service failure with a workspace-specific log command. Healthy siblings can keep running. Restart the failed service in `parcela ui` when offered. A clean worker can complete, but a stopped HTTP service or a worker that exited before passing its check still requires attention.
+
 Use the workspace and run IDs returned in JSON. A later run invalidates an earlier stop. A failed cleanup holds its lease until an explicit retry for that run. If a stop is pending while the edge is down, check status again when service returns. Missing ownership evidence requires inspection. Never delete the registry, ownership logs or data to force a fresh start.
 
 ### Set personal limits and storage
 
-No account file is required. In a clean account, an owner can put the following in `~/.config/parcela/config.yaml`. Use a real directory owned by the account with mode `0700` for `~/.config/parcela` and a private regular file with mode `0600`. The home directory and `.config` must also belong to the account and allow only the owner to write. Leave old settings in the [cutover inventory](native-cutover.md) until their owner reviews them.
+The [account file](schema/account-v1.json) is optional. In a clean account, an owner can put the following in `~/.config/parcela/config.yaml`. Use a real directory owned by the account with mode `0700` for `~/.config/parcela` and a private regular file with mode `0600`. The home directory and `.config` must also belong to the account and allow only the owner to write. Leave old settings in the [cutover inventory](native-cutover.md) until their owner reviews them.
 
 ```yaml
 version: 1
@@ -154,7 +160,7 @@ This requires a separate unprivileged service identity.
 
 A project runs with its own HOME, temporary directory and cache. Tool lookup starts with `/usr/local/bin:/usr/bin:/bin`. Login shell settings, credential agents and version managers are not inherited. If the project needs more, use `parcela init --inputs` from a configured checkout. This registers the checkout and prints the owner-only path to `environment.json`. It runs no project commands. Both `parcela --json status` and the dashboard show the path.
 
-Create the file as the enrolled user with permissions 600 and no symlinks or hard links. The optional JSON object holds up to 128 unique variable names in 32 KiB. A string sets a literal value on **every** project command, including hooks and probes. A null removes a variable, even if a service supplies a default. A custom PATH must contain only existing absolute directories. For example, adapt these values to a test account.
+Create the file as the enrolled user with permissions 600 and no symlinks or hard links. The optional [private JSON object](schema/inputs-v1.json) holds up to 128 unique variable names in 32 KiB. A string sets a literal value on **every** project command, including hooks and probes. A null removes a variable, even if a service supplies a default. A custom PATH must contain only existing absolute directories. For example, adapt these values to a test account.
 
 ```json
 {

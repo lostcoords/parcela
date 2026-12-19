@@ -13,6 +13,17 @@ use std::{
 };
 
 const LIMIT: usize = 32 * 1024;
+const MAX_VARIABLES: usize = 128;
+const MAX_NAME: usize = 128;
+const RESERVED: &[&str] = &[
+    "PORT",
+    "HOST",
+    "COMPOSE_PROJECT_NAME",
+    "HOME",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "PWD",
+];
 
 pub(super) fn path(root: &Path) -> PathBuf {
     root.join("environment.json")
@@ -76,27 +87,17 @@ impl Inputs {
             .map_err(|_| {
                 anyhow::anyhow!("expected a JSON object of unique names with string or null values")
             })?;
-        ensure!(values.len() <= 128, "at most 128 private inputs");
+        ensure!(
+            values.len() <= MAX_VARIABLES,
+            "at most {MAX_VARIABLES} private inputs"
+        );
         for (key, value) in &values {
             ensure!(
-                !key.is_empty()
-                    && key.len() <= 128
-                    && !key.as_bytes()[0].is_ascii_digit()
-                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                key.len() <= MAX_NAME && crate::project::config::variable_name(key),
                 "invalid environment variable name"
             );
             ensure!(
-                !key.starts_with("PARCELA_")
-                    && !matches!(
-                        key.as_str(),
-                        "PORT"
-                            | "HOST"
-                            | "COMPOSE_PROJECT_NAME"
-                            | "HOME"
-                            | "TMPDIR"
-                            | "XDG_CACHE_HOME"
-                            | "PWD"
-                    ),
+                !key.starts_with("PARCELA_") && !RESERVED.contains(&key.as_str()),
                 "{key} is set by Parcela"
             );
             ensure!(
@@ -147,6 +148,25 @@ mod tests {
         fs,
         os::unix::fs::{PermissionsExt, symlink},
     };
+
+    #[test]
+    fn native_schema_describes_inputs_without_reading_any_values() {
+        let mut schema = json!(schemars::schema_for!(Variables));
+        schema["title"] = "Parcela private workspace inputs".into();
+        schema["description"] = "Owner-only environment.json. Use literal strings to set variables and null to unset them. Keep the file under 32 KiB.".into();
+        schema["maxProperties"] = MAX_VARIABLES.into();
+        schema["propertyNames"] = json!({
+            "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$",
+            "maxLength": MAX_NAME,
+            "not": {"anyOf": [{"pattern": "^PARCELA_"}, {"enum": RESERVED}]}
+        });
+        schema["additionalProperties"]["pattern"] = json!(r"^[^\u0000]*$");
+        schema["properties"]["PATH"] = json!({
+            "type": "string", "pattern": r"^/[^:\u0000]*(?::/[^:\u0000]*)*$",
+            "description": "Colon-separated list of existing absolute tool directories."
+        });
+        crate::machine::schema::check("inputs-v1", schema);
+    }
 
     #[test]
     fn only_names_are_displayed_and_even_an_edit_to_one_value_requires_review() -> Result<()> {

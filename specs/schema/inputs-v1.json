@@ -1,0 +1,44 @@
+{
+  "$id": "urn:parcela:inputs-v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "pattern": "^[^\\u0000]*$",
+    "type": [
+      "string",
+      "null"
+    ]
+  },
+  "description": "Owner-only environment.json. Use literal strings to set variables and null to unset them. Keep the file under 32 KiB.",
+  "maxProperties": 128,
+  "properties": {
+    "PATH": {
+      "description": "Colon-separated list of existing absolute tool directories.",
+      "pattern": "^/[^:\\u0000]*(?::/[^:\\u0000]*)*$",
+      "type": "string"
+    }
+  },
+  "propertyNames": {
+    "maxLength": 128,
+    "not": {
+      "anyOf": [
+        {
+          "pattern": "^PARCELA_"
+        },
+        {
+          "enum": [
+            "PORT",
+            "HOST",
+            "COMPOSE_PROJECT_NAME",
+            "HOME",
+            "TMPDIR",
+            "XDG_CACHE_HOME",
+            "PWD"
+          ]
+        }
+      ]
+    },
+    "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+  },
+  "title": "Parcela private workspace inputs",
+  "type": "object"
+}

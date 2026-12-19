@@ -79,30 +79,9 @@ Pin reviewed releases, select a supported [rustls provider](https://docs.rs/rust
 
 ### Machine policy example
 
-Illustrative target schema for an enrolled Linux machine. The default generated laptop file needs only the local listener and first account. The example permits one account to share and leaves the other local. The credentials below are operator-managed file references. This example contains no network grants or currently supported configuration for v0.14.
+Use the [tested two-account request](native-installation.md#inside-a-clean-systemd-guest) with the [administrator schema](schema/policy-v1.json). Specify the approved OS logins and a local port. The installer resolves the identities and generates `machine.yaml`. Never use the generated file as a request. Omit `--policy` entirely for ordinary enrollment with `install --account LOGIN`.
 
-```yaml
-schema: 1
-local:
-  address: 127.0.0.1
-  port: 1443
-accounts:
-  - alias: davafons
-    uid: 1001
-    allow: [tailnet]
-    remote_dashboard: true
-  - alias: xyaman
-    uid: 1002
-    allow: []
-tailnet:
-  # Reserve the generated device name for the life of this installation.
-  names: domains
-  zones:
-    - owner: davafons
-      suffix: dev-a.example
-      certificate: /etc/parcela/certs/davafons/chain.pem
-      key: /etc/parcela/certs/davafons/key.pem
-```
+Optional [boot](native-headless-boot.md), [LAN](native-lan.md) and [private device](native-tailnet-enrollment.md) permissions each require the corresponding build. Keep the policy and any credential references under administrator control. A developer chooses whether to share each healthy endpoint after launch.
 
 The enrollment store assigns each OS account an opaque ID tied to its identity at enrollment. A recycled UID cannot inherit the previous enrollment. Require explicit re-enrollment with `install` for a replacement identity and revoke stale account material. Check alias, UID, zone overlap, reserved names, certificate ownership, port conflicts and pairing requirements before an atomic policy update. No mutable owner-state or enrollment secrets in this file. A machine permission alone publishes nothing.
 

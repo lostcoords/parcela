@@ -156,13 +156,14 @@ sequenceDiagram
 | Scope | Owns | Never supplies |
 | --- | --- | --- |
 | Machine · operator-owned `/etc/parcela/machine.yaml` on Linux or `/Library/Application Support/Parcela/machine.yaml` on macOS | Enrollments, immutable account aliases, listener addresses, allowed suffixes, SNI rules, external certificate references, quotas and permitted audiences | Shell commands, developer secrets or worktree paths |
-| Account · `~/.config/parcela/config.yaml` | Widget, limits within quota, data location, private integration references | Other accounts' bindings or trust policy |
-| Project · `parcela.yaml` | Services, dependencies, tasks, hooks, runtime variables, health checks, declared data and optional tenant support | Sharing grants, arbitrary proxy targets, CA policy or review authority |
+| Account · `~/.config/parcela/config.yaml` | Run limit within quota and default data location | Other accounts' bindings or trust policy |
+| Private checkout inputs · `environment.json` | Owner-supplied variable overrides for one workspace | Service definitions, reserved variables, public origins or sharing |
+| Project · `parcela.yaml` | Services, dependencies, hooks, runtime variables, exact HTTP endpoints, health checks and declared data | Sharing grants, arbitrary proxy targets, CA policy or review authority |
 | Run | Explicit selection, generation, desired audience and deadline | Permission beyond operator policy |
 
 The candidate keeps the account file optional. It accepts version 1 with `max_runs` and `data_location` only. The agent checks the owner file on each new launch and saves the data choice with the first registration. The dashboard saves appearance preferences separately. See [account limits and storage](native-installation.md#set-personal-limits-and-storage).
 
-Ship one typed schema per file with examples, validation, field-level errors and a stable plan format. The installer generates the machine file. A laptop user should never need to edit it. Account and project config never enter a privileged configuration parser as executable instructions.
+Use the [native schemas and examples](schema/README.md) for each input and the JSON status contract. The installer generates the machine file from explicit options or an administrator’s policy request. A laptop user never needs to edit it. Account and project settings never enter a privileged parser as executable instructions. Keep one-off tasks in the project's own tools. Native `init` rejects the released CLI’s `tasks` and sharing sections during offline review.
 
 ## Sharing and identity
 
