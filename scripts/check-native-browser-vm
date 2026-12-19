@@ -1,0 +1,62 @@
+#!/bin/bash
+# Real browsers, Vite and the installed systemd candidate on an offline, RAM-only machine.
+set -euo pipefail
+[[ $# -ge 3 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    exit 2
+}
+export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-browser.sh"
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+umask 022
+for module in inet_diag tcp_diag; do
+    file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
+    if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
+done
+
+# Stage only root-owned Arch runtime files. No browser profile, browser wrapper,
+# host fonts configuration, installed npm tree or desktop integration.
+stage() {
+    local file=$1
+    [[ -f $file && $(stat -Lc %u "$file") == 0 ]] || {
+        echo "Missing or untrusted browser dependency: $file" >&2
+        exit 2
+    }
+    if [[ ! -e $root$file ]]; then install -Dm"$2" "$file" "$root$file"; fi
+}
+runtime=(/usr/bin/{certutil,node} /usr/lib/{libsoftokn3,libfreebl3,libfreeblpriv3,libnssckbi}.so
+         /usr/lib/chromium/chromium /opt/brave-bin/brave)
+for dir in /usr/lib/chromium /opt/brave-bin; do
+    runtime+=("$dir/chrome_crashpad_handler")
+    for file in "$dir"/*.pak "$dir"/{locales/en-US.pak,icudtl.dat,v8_context_snapshot.bin}; do
+        stage "$file" 644
+    done
+done
+for file in "${runtime[@]}"; do stage "$file" 755; done
+env -i PATH=/usr/bin /usr/bin/ldd "${runtime[@]}" >"$tmp/libs"
+if grep 'not found' "$tmp/libs" >&2; then exit 2; fi
+while read -r file; do
+    [[ $file == /usr/lib/* || $file == /usr/lib64/* ]] || exit 2
+    stage "$file" 755
+done < <(awk '$2=="=>" {print $3}' "$tmp/libs" | sort -u)
+stage /usr/share/fonts/noto/NotoSans-Regular.ttf 644
+mkdir -p "$root/etc/fonts"
+echo '<fontconfig><dir>/usr/share/fonts</dir><cachedir>/var/cache/fontconfig</cachedir></fontconfig>' >"$root/etc/fonts/fonts.conf"
+
+# Seed npm's cache once with npm ci --ignore-scripts in tests/fixtures/hmr.
+# Rebuild from the lockfile here so we cannot bundle local files from node_modules.
+mkdir "$root/suite"
+install -m644 "$base/scripts/live/native-app.py" "$root/suite/"
+install -m644 "$base"/tests/fixtures/hmr/{package.json,package-lock.json,browser.mjs,*-installed.mjs} "$root/suite/"
+(cd "$root/suite" && PATH=/usr/bin npm ci --offline --ignore-scripts --no-audit --no-fund --userconfig=/dev/null >/dev/null)
+pack_guest
+guest_memory_mb=6144
+if ! run_guest 600 4 || ! grep -q '^PARCELA-BROWSER-COMPLETE' "$tmp/log"; then
+    # Omit console escapes, browser command lines and sensitive values.
+    sed -E '/<launching>|#login=|__Host-parcela-session=|\x1b/d;s/[a-f0-9]{64}/[redacted]/g;s/\r$//' "$tmp/log" |
+        tail -n 60 >&2
+    exit 1
+fi
+grep '^PASS ' "$tmp/log"

@@ -96,7 +96,7 @@ run_guest() {
     env -i PATH="$PATH" HOME="$tmp" timeout -k 3 "$seconds" \
         setpriv --pdeathsig KILL prlimit --fsize="$file_limit:$file_limit" -- \
         qemu-system-x86_64 -nodefaults -nic none -display none -serial stdio \
-        -no-reboot -pidfile "$output/qemu.pid" -machine accel=kvm -cpu host -m 3072 -smp "$cpus" \
+        -no-reboot -pidfile "$output/qemu.pid" -machine accel=kvm -cpu host -m "${guest_memory_mb:-3072}" -smp "$cpus" \
         -kernel "$kernel" -initrd "$tmp/root.cpio" \
         -append "console=ttyS0${4:+ parcelacount=$4} quiet panic=1 parcelavm systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no" \
         "${disk[@]}" </dev/null >"$output/log" 2>&1

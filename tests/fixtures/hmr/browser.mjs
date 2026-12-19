@@ -40,11 +40,11 @@ export function testProfile(dir) {
       verify(ca);
       for (const db of stores) nss(db, '-D', '-n', identity(ca));
     },
-    open() {
+    open({ nativeResolution = false } = {}) {
       return chromium.launchPersistentContext(join(home, 'profile'), {
         headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined, env,
         args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync',
-          '--host-resolver-rules=MAP *.localhost 127.0.0.1, MAP * ~NOTFOUND']
+          ...(nativeResolution ? [] : ['--host-resolver-rules=MAP *.localhost 127.0.0.1, MAP * ~NOTFOUND'])]
       });
     }
   };
