@@ -3,9 +3,14 @@
 set -eu
 umask 077
 case "$*" in
-  ""|--edge) ;;
-  *) echo "usage: $0 [--edge]" >&2; exit 2 ;;
+  ""|--edge|--archive) ;;
+  *) echo "usage: $0 [--archive|--edge]" >&2; exit 2 ;;
 esac
+mode=${1:-}
+if test "$mode" != --archive && test "$(uname -s)" != Linux; then
+  echo "The synthetic network check needs Linux namespaces. Use --archive for offline linkage only." >&2
+  exit 1
+fi
 cd "$(dirname "$0")"
 out="$(cd ../.. && pwd)/target/tsnet"
 mkdir -p "$out"
@@ -24,19 +29,48 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ./notices > "$out/go-notices.txt"
 
-if test "$(uname -s)" != Linux; then
-  go test -mod=readonly -race -tags "$tags" -v .
-  echo 'Linux synthetic network suite unavailable. Network behavior unverified.' >&2
-  exit 1
-fi
-
-tags="synthetic,$tags"
-ldflags=""
-if test "${1:-}" = --edge; then
+test -s "$out/go-notices.txt"
+if test "$mode" = --edge || test "$mode" = --archive; then
   cargo fmt --manifest-path fixture/Cargo.toml --check
   cargo clippy --locked --manifest-path fixture/Cargo.toml --all-targets -- -D warnings
   cargo clippy --locked --manifest-path ../../Cargo.toml --features tailnet-fixture --all-targets -- -D warnings
   cargo test --locked --manifest-path ../../Cargo.toml --features tailnet-fixture --lib -- ingress::tailnet::
+fi
+
+# Test only the local archive and its public interface. No synthetic
+# control server, device registration, DNS changes or network namespace.
+if test "$mode" = --archive; then
+  go test -mod=readonly -race -count=1 -tags "$tags" -v .
+  cargo test --locked --release --lib --no-run --message-format=json-render-diagnostics > "$out/abi.json"
+  binary=$(python3 - "$out/abi.json" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+with open(sys.argv[1]) as events:
+    rows = [json.loads(line) for line in events]
+binary, = [r["executable"] for r in rows if r.get("executable") and r["profile"]["test"]]
+archive, = [Path(r["out_dir"]) / "libparcela_tsnet.a" for r in rows
+            if r["reason"] == "build-script-executed" and "parcela-tsnet-" in r["out_dir"]]
+for path in [archive, Path(binary)]:
+    print(f"{path.name}  {path.stat().st_size} bytes", file=sys.stderr)
+print(binary)
+PYTHON
+  )
+  "$binary" --list | grep -Fx 'tests::linked_transport_rejects_unprovisioned_state_offline: test'
+  "$binary"
+  case "$(uname -s)" in
+    Darwin) otool -L "$binary" ;;
+    Linux) readelf -d "$binary" | grep NEEDED ;;
+    *) echo 'No linkage check for this platform.' >&2; exit 1 ;;
+  esac
+  echo 'PASS offline archive and linked test executable. Device networking remains unverified.'
+  exit 0
+fi
+
+tags="synthetic,$tags"
+ldflags=""
+if test "$mode" = --edge; then
   cargo build --locked --manifest-path fixture/Cargo.toml --lib
   tags="rustedge,$tags"
   go vet -mod=readonly -tags "$tags" ./...
