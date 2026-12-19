@@ -401,8 +401,12 @@ impl Agent {
             }
             Command::Unshare(target, expected) => self.unshare(&target, expected, None).await,
             Command::Up(target) => {
-                let (id, run) = self.start(&target, None).await?;
-                observe_until_ready(id, run).await
+                let started = self.start(&target, None).await?;
+                let mut status = observe_until_ready(started.id, started.run).await?;
+                if let Some(warning) = started.warning {
+                    status["warning"] = Value::String(warning.into());
+                }
+                Ok(status)
             }
             Command::Down(target, expected) => self.down(&target, expected, None).await,
             Command::Status(target, wait) => {

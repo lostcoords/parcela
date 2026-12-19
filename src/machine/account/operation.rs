@@ -165,15 +165,26 @@ async fn stop_lock(path: &Path) -> Result<Lock> {
     }
 }
 
+pub(super) struct Start {
+    pub id: Uuid,
+    pub run: Uuid,
+    pub warning: Option<&'static str>,
+}
+
 impl Agent {
     pub(super) async fn start(
         &self,
         target: &Target,
         approved: Option<(super::dashboard::Stamp, &str)>,
-    ) -> Result<(Uuid, Uuid)> {
+    ) -> Result<Start> {
         let mut db = Catalog::open(&self.account, true)?;
         let item = match target {
-            Target::Path(source) => db.register(source, None)?,
+            // An active lease belongs to the verified checkout, even while
+            // the owner is editing its manifest. Only a new start parses it.
+            Target::Path(source) => match db.by_path(source)? {
+                Some(registered) => registered,
+                None => db.register(source, None)?,
+            },
             Target::Id(id) => db.get(*id)?,
         };
         let id = item.checkout.id;
@@ -196,7 +207,18 @@ impl Agent {
             ensure!(!evidence.stopping, "stop_in_progress");
             let report = evidence.report.context("recovering_preparation")?;
             ensure!(!report.phase.done(), "cleanup_pending");
-            return Ok((id, run));
+            item.checkout.validate()?;
+            let launch = evidence.launch.context("recovering_preparation")?;
+            let unchanged = catalog::document(&item.checkout.source)
+                .is_ok_and(|text| text == launch.document)
+                && super::inputs::Inputs::load(&root)
+                    .is_ok_and(|inputs| inputs.fingerprint == launch.inputs);
+            return Ok(Start {
+                id, run,
+                warning: (!unchanged).then_some(
+                    "Already running with the saved plan. Check parcela.yaml and private inputs before the next start."
+                ),
+            });
         }
         let guard = Lock::acquire(&root.join("owner.lock"))?;
         let mut inputs = super::inputs::Inputs::load(&root)?;
@@ -298,7 +320,11 @@ impl Agent {
             return Err(error);
         }
         self.spawn_owner(id, run, false).await?;
-        Ok((id, run))
+        Ok(Start {
+            id,
+            run,
+            warning: None,
+        })
     }
 
     pub async fn spawn_owner(&self, id: Uuid, run: Uuid, recover: bool) -> Result<()> {

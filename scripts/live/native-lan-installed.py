@@ -459,10 +459,24 @@ def exercise():
     assert share["url"] == url and share["service"] == "web" and share["run"] == a["run"]
     assert announced(url) and not closed(url) and closed(endpoint["url"])
     print("PASS private interface mDNS and exact trusted TLS without loopback names")
-    repeated, = cli("alice", "up")["shares"]
-    assert repeated == share and cli("alice", "share", "lan", "web")["shares"] == [share]
+    repeated = cli("alice", "up")
+    assert repeated["shares"] == [share] and "warning" not in repeated
+    manifest = home("alice") / "parcela.yaml"
+    original = manifest.read_bytes()
+    try:
+        for edit in (b"version: [", original.replace(b"project:", b"project: other\n#")):
+            assert edit != original
+            manifest.write_bytes(edit)
+            running = cli("alice", "up")
+            assert "saved plan" in running["warning"]
+            assert running["shares"] == [share] and running["ready"]
+            for key in ("workspace", "run", "owner_pid", "endpoints", "services"):
+                assert running[key] == repeated[key], key
+    finally:
+        manifest.write_bytes(original)
+    assert cli("alice", "share", "lan", "web")["shares"] == [share]
     assert "run_changed" in cli("alice", "unshare", "--if-run", str(uuid4()), success=False)["error"]
-    print("PASS repeated up and share retain the deadline, stale run cannot withdraw")
+    print("PASS repeated up during manifest edits retains PIDs, URLs and grant deadline, stale run cannot withdraw")
     certificates(url)
     consent(a, b, share)
     delayed_withdrawal(a, held_connections(a, b))

@@ -163,8 +163,10 @@ fn summary(value: &Value) -> String {
         field("state"),
         field("path").escape_debug()
     )];
-    if !field("reason").is_empty() {
-        lines.push(format!("  {}", field("reason")));
+    for key in ["reason", "warning"] {
+        if !field(key).is_empty() {
+            lines.push(format!("  {}", field(key)));
+        }
     }
     if let Some(state) = value["checkout_state"].as_str()
         && state != "verified"

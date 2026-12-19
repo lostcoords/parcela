@@ -194,7 +194,7 @@ impl Agent {
                 decision,
             } => self.decide(id, run, share, visitor, decision, stamp).await,
             Intent::Up { digest } => {
-                let (_, run) = self.start(&target, Some((stamp, &digest))).await?;
+                let run = self.start(&target, Some((stamp, &digest))).await?.run;
                 Ok(json!({"run":run}))
             }
             Intent::Down { run } => self.down(&target, Some(run), Some(stamp)).await,
