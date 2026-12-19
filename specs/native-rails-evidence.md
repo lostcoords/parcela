@@ -28,6 +28,21 @@ and guest scripts. The 100 cycles took 90.6 seconds. Both browsers saw
 906 consecutive events and all 12 edits without reconnecting or reloading.
 The two snapshot and restore checks also passed.
 
+## Independent service links and recovery
+
+The installed build at `73a0f33b9075` passed 16 groups on Linux x86-64.
+The dashboard in Chromium and Brave presented the approved `web` URL first,
+even though `rails` sorts before it. After a controlled Vite exit with
+code 23, the workspace became unavailable. The dashboard retained **Open**
+and **Copy URL** for the published Rails service. The browser opened the
+form successfully. Restarting Vite preserved the Rails process and restored
+the main link.
+
+The following 100 start and stop cycles under a second account took
+89.0 seconds. The edge PID stayed the same. The two Rails Live streams
+delivered 890 and 889 events. Each browser applied all 12 edits without
+a page reload or a WSS, SSE or HTTP/2 reconnect.
+
 ## Reproduce N2 in the browser guest
 
 Use the [Arch Linux browser guest prerequisites](native-installation.md#reproduce-the-linux-check) and a matching x86-64 Arch build environment. The builder needs the packaged Ruby, RubyGems, GCC, binutils, Make, glibc and Linux headers, zlib, libxcrypt, GMP and libatomic. Bundler prepares archives only. From the repository root, with the paths of the signed packages in the variables below, run as an ordinary user.

@@ -35,6 +35,20 @@ sample every possible interruption during a hook.
 
 The third and fourth boots interrupted disablement and removal before systemd's temporary-directory configuration changed. An earlier build failed this case because the new directories in `/run` no longer matched the recorded inodes. The installer now checks the kernel boot ID and validates recreated directories against the old managed tmpfiles definition. It preserves group reservations in the same journal update. Only a verified boot transition can reset volatile identities. The fixture also refused a reassigned group, an occupied archive, a substituted persistent tree and same-device bind mounts before further mutations.
 
+## Stopped names after a port change
+
+The four-boot guest passed all 25 groups at `c05380d000c7` with the
+`7ddfc806c686` regression. At `9a6e8c70`, replacing port 32443 with 443
+left the old port in the CLI after the edge had moved the stopped page.
+The updated test changes from 32443 to 443 and back with a stopped app.
+
+On each change the owner's CLI, authenticated dashboard response, name
+inventory and retirement review agreed on the reserved host. Port 443
+had no port suffix. HTTPS returned 503 over IPv4 and IPv6. The saved
+launch stayed byte-identical. A fresh launch then served the same URL
+under a new run ID. The guest exercised the dashboard API. The separate
+browser checks cover rendering and link selection.
+
 ## N4 · Suspend and resume
 
 Run the [S3 check](../scripts/check-native-suspend-vm) with the same signed Arch inputs on a KVM host with QEMU's PC machine and ACPI S3 support. Cache the locked Cargo dependencies first. The build runs offline.

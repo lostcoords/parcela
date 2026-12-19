@@ -15,6 +15,10 @@ registrable domain separate from trusted apps. The inbox works without
 a wildcard, a second domain, dashboard pairing or a Tailscale Service.
 The edge cannot allocate a preview name on a read-only enrollment.
 
+Use a fresh disposable installation. Older prototype inbox records contained
+a required `zone` field. The current policy rejects them. Keep the credentials
+and any retained operator data separate from the disposable installation.
+
 1. Provide a dedicated local system account and group named `parcela-review`
    with the same unused number in 1–999, no other members or groups, no
    login, home `/nonexistent` and a nologin shell. Leave this account out
@@ -66,6 +70,14 @@ and `parcela doctor`. Check sign-in and inbox access on the private site.
 The link alone cannot establish readiness. The control page separates
 inbox access, login, approval, verified source, runtime, available capacity
 and optional Checks reporting. GitHub write access is unnecessary.
+
+At `43d69d6bfd40` all 14 installed `--reviews` checks passed across two
+networkless Linux boots. The guest supplied only the control leaf. The
+installer rejected a zone on its own, and the service had no KVM access.
+The inbox recovered after the review process exited, the peer list was
+temporarily unavailable and the guest rebooted. The test also withdrew
+the inbox while preserving the dashboard, then enabled it without the
+dashboard. Device and GitHub identities were synthetic.
 
 To withdraw the inbox, review and apply the full private policy without
 `review`. Omitting the whole `tailnet` field retains surviving grants. Disablement and uninstall retain the operator's service identity,
