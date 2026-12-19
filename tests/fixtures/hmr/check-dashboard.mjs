@@ -561,7 +561,54 @@ try {
   await page.getByText('parcela ui', { exact: true }).waitFor();
   assert.equal(polls, last + 1);
   assert.equal(writes.filter(([path]) => path === '/api/login').length, 2);
-  console.log('Dashboard fixture passed in headless Chromium');
+  // The installed dashboard sets this attribute only on a paired device.
+  // Use the same state as the local view so an accidental loopback link
+  // cannot hide behind a different fixture hostname.
+  const home = assets.get('/');
+  home.body = home.body.replace('<html ', '<html data-device ');
+  authenticated = true;
+  workspaces[0] = checkout(1, 'storefront', 'storefront', 'ready');
+  state.capabilities.remote = state.capabilities.tailnet = true;
+  const endpoint = workspaces[0].endpoints[0];
+  const url = endpoint.tailnet_candidate = 'https://app-abcdef2345.example.test';
+  await page.reload();
+  await env('storefront').getByText('Host only').waitFor();
+  assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
+  assert.equal(await page.locator('a[href*=".example.test"]').count(), 0);
+  await nav('Routes');
+  await env('storefront').locator('.disclosure').click();
+  await page.getByText(/opens only on the host/).waitFor();
+  assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  workspaces[0].shares = [{ ...exampleShare, audience: 'tailnet', url }];
+  await click('Refresh');
+  await click('Manage access');
+  const open = page.getByRole('link', { name: 'Open shared app', exact: true });
+  await open.waitFor();
+  assert.equal(await open.getAttribute('href'), url);
+  assert.equal(await open.getAttribute('rel'), 'noopener noreferrer');
+  await noOverflow();
+  for (const invalid of [
+    { state: 'verifying' }, { expires_at: 1 }, { run: workspaceId(720) },
+    { url: 'https://different.example.test' }
+  ]) {
+    workspaces[0].shares = [{ ...exampleShare, audience: 'tailnet', url, ...invalid }];
+    await click('Refresh');
+    await open.waitFor({ state: 'detached' });
+    workspaces[0].shares = [{ ...exampleShare, audience: 'tailnet', url }];
+    await click('Refresh');
+    await open.waitFor();
+  }
+  for (const invalid of ['javascript:alert(1)', 'https://user@app.example.test', 'https://app.localhost',
+    'http://app.example.test', 'https://app.example.test/path', 'https://app.example.test:9000']) {
+    endpoint.tailnet_candidate = workspaces[0].shares[0].url = invalid;
+    await click('Refresh');
+    await page.getByText(invalid, { exact: true }).waitFor();
+    assert.equal(await open.count(), 0);
+  }
+  const browser = await page.evaluate(() => navigator.brave?.isBrave?.());
+  console.log('Local and paired dashboard fixture passed in headless ' + (browser ? 'Brave' : 'Chromium'));
 } finally {
   if (context) await context.close();
   await rm(dir, { recursive: true, force: true });

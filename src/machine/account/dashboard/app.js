@@ -271,7 +271,7 @@
     const logout = button('Sign out', signOut, { glyph: 'logout', only: true, classes: 'quiet' });
     $('#identity').replaceChildren(edge,
       div('profile', text(account.alias.slice(0, 2).toUpperCase(), 'avatar'),
-        div('stack', element('strong', '', account.alias), text(`${account.login} · UID ${account.uid}`, 'muted')), logout));
+        div('stack', element('strong', '', account.alias), text(privateDevice ? account.login + ' on ' + location.hostname : `${account.login} · UID ${account.uid}`, 'muted')), logout));
   }
 
   function menu(open) {
@@ -385,8 +385,9 @@
     return toggle;
   }
 
-  // Links may only point at published, flat app origins on this machine.
+  // On a paired device localhost would open a different machine.
   function address(endpoint) {
+    if (privateDevice) return null;
     const { hostname, url, route, transport, admission } = endpoint;
     if (route !== 'published' || transport !== 'loopback' || admission !== 'local' ||
         !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.localhost$/.test(hostname)) return null;
@@ -405,6 +406,10 @@
     const value = text(full ? title : clean(endpoint.hostname));
     const node = href ? element('a', 'url', value, icon('open')) : text(value, 'url muted');
     node.title = title;
+    if (privateDevice && endpoint.transport === 'loopback') {
+      node.prepend(text('Host only', 'count'));
+      node.title = title + ' opens only on ' + location.hostname;
+    }
     if (href) {
       node.href = href;
       node.target = '_blank';
@@ -553,7 +558,13 @@
     return list.childElementCount ? list : noResults();
   }
 
-  function routeHelp(ep) {
+  function routeHelp(ws, ep) {
+    if (privateDevice && ep.route === 'published') {
+      if (grantsFor(ws, ep).length) return 'This local URL opens only on the host. Select Manage access to check the shared address.';
+      return state.capabilities.tailnet
+        ? 'This URL opens only on the host. Share this service on the tailnet to request access here.'
+        : 'Open this URL in a browser on the host. Tailnet sharing is unavailable for this account.';
+    }
     switch (ep.route) {
       case 'published': return address(ep) ? 'Open the local URL on this machine.' : 'Inspect this URL in the terminal.';
       case 'stopped': return 'Review the checkout and start its environment.';
@@ -593,7 +604,7 @@
           'Second device': ep.remote_verified ? 'Verified' : 'Not verified',
           Sharing: grantsFor(ws, ep).map(g => audience(g) + ' · ' + clean(g.state)).join(', ') || 'Private to this machine',
           Expiry: grantsFor(ws, ep).filter(live).map(g => expiry(g.expires_at)).join(', ') || 'No sharing grant',
-          'Next step': routeHelp(ep)
+          'Next step': routeHelp(ws, ep)
         }), div('actions', shareButton(ws, ep), button('View environment', () => navigate('environments', null, ws.workspace), { glyph: 'environments', key: 'env-' + key }))));
       }
       list.append(item);
@@ -702,10 +713,32 @@
     }
   }
 
+  // Only the current published origin can become a link. LAN names
+  // depend on a local network and a separate trust decision.
+  function sharedApp(ws, share) {
+    if (!ws.ready || share.run !== ws.run || share.audience !== 'tailnet' ||
+        share.state !== 'published' || !Number.isSafeInteger(share.expires_at) ||
+        share.expires_at * 1000 <= Date.now()) return null;
+    const ep = ws.endpoints.find(entry => entry.service === share.service);
+    if (ep?.route !== 'published' || ep.tailnet_candidate !== share.url) return null;
+    let url;
+    try { url = new URL(share.url); } catch { return null; }
+    if (url.protocol !== 'https:' || url.port || url.origin !== share.url ||
+        url.hostname === location.hostname || /\.(localhost|local)$/.test(url.hostname) ||
+        !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(url.hostname)) return null;
+    const link = element('a', 'url', text('Open shared app'), icon('open'));
+    link.href = url.origin;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+  }
+
   function grantCard(ws, share) {
     const card = section(clean(ws.name) + ' · ' + clean(share.service),
       div('actions', badge(share.state), text(clean(ws.project), 'muted')), grantFields(share));
     if (share.state === 'published') {
+      const link = sharedApp(ws, share);
+      if (link) card.append(link, note('This browser needs separate approval to open the app.'));
       card.append(note('Send the address privately. Check the app in the visitor’s browser after approval.'));
       if (share.audience === 'lan' && state.health.trust_fingerprint) {
         card.append(fields({ 'Root SHA-256': code(state.health.trust_fingerprint) }),

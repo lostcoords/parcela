@@ -145,6 +145,10 @@ async function step({ action, host }) {
       const up = action === 'up';
       const workspace = await check(true);
       assert.equal(workspace.active, !up);
+      if (workspace.ready) {
+        await page.getByText('Host only', { exact: true }).first().waitFor();
+        assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
+      }
       const button = name => page.getByRole('button', { name, exact: true });
       await button(up ? 'Start' : 'Stop').first().click();
       const done = page.waitForResponse(r => r.url().endsWith('/' + workspace.workspace + '/' + action));

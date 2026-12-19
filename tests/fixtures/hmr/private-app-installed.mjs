@@ -25,6 +25,9 @@ export function application(context, page, host, state) {
         const workspace = (await state()).workspaces[0];
         assert(workspace.ready && workspace.shares.length === 0);
         assert.equal(workspace.endpoints[0].tailnet_candidate, origin);
+        await page.getByText('Host only', {exact:true}).first().waitFor();
+        assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
+        assert.equal(await page.getByRole('link', { name:'Open shared app' }).count(), 0);
         await page.locator('article .disclosure').first().click();
         await button(page, 'Share on tailnet').click();
         await confirm('Share on tailnet');
@@ -34,8 +37,17 @@ export function application(context, page, host, state) {
         break;
       }
       case 'app-offer': {
-        app = await context.newPage();
+        const link = page.getByRole('link', {name:'Open shared app'});
+        await link.waitFor();
+        assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+        assert.equal(await link.getAttribute('href'), origin);
+        const opened = context.waitForEvent('page');
+        await link.click();
+        app = await opened;
         app.setDefaultTimeout(8000);
+        await app.waitForURL(origin + '/');
+        await button(app, 'Request access').waitFor();
+        assert(await app.evaluate(() => !window.opener && !document.referrer));
         await visit();
         break;
       }
