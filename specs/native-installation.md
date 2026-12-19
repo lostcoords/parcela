@@ -83,6 +83,27 @@ parcela -w "$WORKSPACE" down --if-run "$RUN"
 
 Use the workspace and run IDs returned in JSON. A later run invalidates an earlier stop. A failed cleanup holds its lease until an explicit retry for that run. If a stop is pending while the edge is down, check status again when service returns. Missing ownership evidence requires inspection. Never delete the registry, ownership logs or data to force a fresh start.
 
+### Understand an interrupted operation
+
+An existing run uses its original commands and private inputs. If you edit
+`parcela.yaml` or change those inputs while the run is healthy, another
+`parcela up` reports the existing URLs and any current grants. A warning
+means the agent could not confirm the same configuration. No sharing
+deadline changes. Review the files before the next start.
+
+| Status reason | What to do |
+| --- | --- |
+| `preparation_pending` | Check `parcela doctor` and the edge in **Settings**. The account agent checks the reservation when it reconnects. No supervisor has reported a run. |
+| `cleanup_uncertain` | Inspect the saved launch and supervisor records. To withdraw an active grant use `parcela -w ID unshare --if-run RUN` on the host. A mismatch blocks commands for that run. |
+| `status_details_omitted` | The service report exceeded the display budget. Inspect `parcela -w ID logs`. |
+| `retirement_pending` | Restore edge connectivity, open **Environments**, choose **Finish retirement** and review the ID again. The old names may already be retired. |
+
+The unshipped account catalog uses version 3. It pins the exact launch
+record before starting a supervisor and records a retirement decision
+before contacting the edge. Earlier experimental catalogs are rejected.
+The installer does not migrate or discard them. Use a fresh disposable
+guest for this candidate.
+
 ### Private LAN test
 
 Only the optional Linux `native-lan` build accepts a private interface and
@@ -138,6 +159,7 @@ flowchart LR
   Agent -->|"Enrollment proof, observed runs"| Edge
   Edge -->|"Session-bound channel"| Agent
   Agent -->|"Control origin"| Dashboard["Packaged dashboard"]
+  Agent -->|"Pin launch and retirement"| Catalog["Account catalog"]
   Agent -->|"One per run"| Owner["Supervisor"]
   Owner -->|"Project user"| App["Foreground service"]
   Agent -->|"Verify connected socket and owner"| App

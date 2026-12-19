@@ -58,3 +58,16 @@ Separate in-memory regression tests pause pending HTTP/1 writes, flushes, upgrad
 ## Limits
 
 These results cover selected [N4 and N11](native-ingress-contract.md#verification-and-operating-budgets) cases. They do not prove every low-level write, sudden loss of physical power, physical-machine suspend, macOS installation, cleanup of a v0.14 machine or release packaging. The artifact change in the four-boot fixture uses a marker appended to the same executable. The [clean core fixture](native-core-evidence.md) separately upgrades an actual earlier native build. These tests do not authorize a cutover.
+
+## Installed suspend rerun on 19 December 2026 UTC
+
+One early owner-stall run closed a reused HTTP/1.1 connection before
+the expected 503. The client reported a broken pipe. The assertion
+remains strict. With added timing diagnostics at `d1ca4eb8`, 24 fresh
+Linux KVM boots passed 48 S3 cycles. Each boot paused the agent once
+and the supervisor once. Both HTTP versions returned 503 without a new
+application request. SSE, WSS and upload connections closed without
+forwarding expired bytes. The same run and application recovered.
+
+The original failure is unexplained. This series exercises virtual S3
+and does not establish physical laptop behavior.

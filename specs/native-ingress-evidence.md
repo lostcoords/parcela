@@ -263,3 +263,26 @@ The independent [read-only private PR check](native-review-github.md#private-rep
   before boot. Uninstall retained the credentials and audit. Peak cgroup
   readings were for the small fixture only. Production capacity, private
   GitHub consent and physical power tests remain open.
+
+## Concurrency, interruptions and private routing at d1ca4eb8
+
+- The Linux installation passed 38 groups with Git and jj. The account
+  agent checks the saved launch against a catalog digest before it can
+  authorize work. The [load checks](native-budget-evidence.md) included
+  a changed binding alongside a healthy sibling. The [S3 rerun](native-lifecycle-evidence.md)
+  records a previous broken pipe and 48 subsequent passing cycles.
+- Two different Linux users in Chromium and Brave raced to open the
+  same PR. The installed review service took one reservation, read
+  source once and launched one guest. The other reviewer saw a busy
+  slot. Opening it after teardown required a fresh confirmation.
+- In a separate installed run, virtual S3 lasted 23.547 seconds with the
+  controller running and 78.026 seconds with it paused. WSS and SSE
+  closed within 12 ms of resume. Both stale fetches failed. The watchdog
+  stopped the launcher and emulator while the controller was paused and
+  the reservation remained held. The controller verified teardown
+  before it released the slot.
+- These tests used a synthetic GitHub service, fixture peers and
+  networkless Linux VMs. The installed preview feature remains confined
+  to tests. The [transport build](embedded-tsnet.md) passed offline
+  linkage on Apple arm64 and Linux x86-64. Neither a real device nor an
+  independently approved private PR was exercised by these checks.

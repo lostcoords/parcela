@@ -54,6 +54,17 @@ Check the last recorded local URLs and teardown declaration, saved data paths, s
 
 Confirmation permanently retires the registration and **all** its reserved local URLs, including names absent from the last run. It runs no hooks and leaves source, data, snapshots, containers, networks and volumes untouched. A new registration gets new IDs and origins. Retained data requires a separate decision before setup.
 
+If retirement loses its reply, the registration stays reserved. **Finish
+retirement** fetches the current identity for a fresh confirmation. While
+this is pending you cannot start, reconnect or change the registered
+data. Completing the same decision is safe if the edge already retired
+the names.
+
+To distinguish similar checkout labels, paste a workspace or run ID in
+**Projects** or **Environments**. Expand the checkout for its full path,
+source type and both IDs. For a verified Git or jj checkout, run the
+displayed `status --worktrees` command on the host to see its siblings.
+
 ## Verification
 
 Use the [offline Linux installation fixture](native-installation.md#reproduce-the-linux-check). Include signed Git, jj and runtime dependency packages to exercise both VCS paths in the guest. The fixture prints exactly which kinds of checkout it tested. The PostgreSQL check uses its own private network, PID and mount namespaces and an explicit local socket.

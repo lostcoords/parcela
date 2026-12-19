@@ -73,3 +73,19 @@ For 1,000 warm requests, p95 was 0.157 ms direct and 0.872 ms through
 the edge. The 256 MiB upload and download added at most 1,028 KiB on
 this sample. Both disconnect checks completed in under 1 ms. These
 measurements cover the installed Linux loopback path only.
+
+## Launch record checks at d65b7636
+
+Two live workspaces belonging to the same account ran together. The
+fixture separately changed one launch's endpoint list, binding and boot
+record. Status refused to report it as ready, a restart could not use
+the changed record, and the sibling continued serving requests.
+
+Bob's p99 was 2.167 ms unloaded, 2.018 ms with Alice holding 32 streams
+and 2.681 ms during concurrent mutations. The limit was 14.335 ms. The
+client received 1,800 valid responses and 744 events. Across 38 cycles
+the slowest stop took 697 ms rounded up. Descriptor counts recovered.
+
+For 1,000 warm requests the direct and proxied p95s were 0.206 and
+1.176 ms. The 256 MiB transfer checks added at most 1,040 KiB on this
+sample. Both cancellation checks completed in under 1 ms.

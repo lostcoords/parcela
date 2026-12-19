@@ -8,7 +8,9 @@ The replacement has one administrator-provisioned HTTPS listener for the machine
 
 ![The machine proxy handles HTTPS. Each enrolled account runs its own agent, dashboard and project processes.](../diagrams/native-ownership.mmd)
 
-The account agent reserves ports before starting setup. A supervisor runs the project's commands under the developer's identity. The agent checks which process owns each backend socket before sending a request. Starting another worktree changes only its own routes. The dashboard uses a separate origin and asks for confirmation before starting a stopped checkout. A bookmark alone cannot run a command.
+The account agent reserves names and ports with the edge and records the exact launch in its private catalog before starting setup. A supervisor runs the project's commands under the developer's identity. The agent checks which process owns each backend socket before sending a request. Starting another worktree changes only its own routes. The dashboard uses a separate origin and asks for confirmation before starting a stopped checkout. A bookmark alone cannot run a command.
+
+A retirement reserves the checkout until the edge confirms that it retired the names. If the reply is lost, the owner can review the same registration and finish retirement in the dashboard. The source files and data stay in place.
 
 The candidate is for disposable test machines. The ordinary build stays on loopback. Optional Linux builds support an [administrator-selected private link](https://github.com/lostcoords/parcela/blob/main/specs/native-lan.md) and a [single embedded device](https://github.com/lostcoords/parcela/blob/main/specs/native-private-access.md). Each app starts locally. The owner can grant one service a private address on one network, approve each browser and revoke access while the app keeps running.
 

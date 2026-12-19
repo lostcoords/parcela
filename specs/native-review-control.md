@@ -241,8 +241,9 @@ On policy removal the VM unit signals the controller first. It withdraws
 the preview, closes streams, verifies guest exit and records completion.
 The unit has a 20-second stop timeout and systemd can terminate remaining
 processes in the cgroup. An interrupted cleanup cannot release the slot
-without verified evidence. A controller crash keeps the slot occupied. An exact acknowledgment on a
-later boot reconciles the audit without reopening the app. See
+without verified evidence. A controller crash keeps the slot occupied.
+An exact acknowledgment on a later boot reconciles the audit without
+reopening the app. See
 [capacity and recovery](native-review-budget.md) for the decision rules.
 
 The [browser race](../scripts/live/native-review-browsers.py) runs Chromium

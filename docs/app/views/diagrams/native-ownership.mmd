@@ -6,7 +6,8 @@ flowchart TD
     CLI["Developer CLI"] -->|"private socket"| Agent["Account agent"]
     Agent -->|"reserves names and ports"| Edge
     Edge -->|"account channel"| Agent
-    Agent -->|"dashboard commands"| Owner["Run supervisor"]
+    Agent -->|"records launches and retirements"| Catalog["Account catalog"]
+    Agent -->|"approved commands"| Owner["Run supervisor"]
     Owner -->|"as the developer"| App["Project service"]
     Agent -->|"verifies each connection"| App
     Agent -.->|"explicit share and visitor decisions"| Edge

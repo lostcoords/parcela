@@ -72,6 +72,21 @@ The prototype uses the embedded LocalClient to [declare the port](https://github
 
 An independent socket inventory also found that the default [PeerAPI server](https://github.com/tailscale/tailscale/blob/v1.106.7/ipn/ipnlocal/peerapi.go#L93) opened a wildcard TCP listener in the disposable Linux network namespace. The [archive build](../transport/tsnet/build.tags) omits this feature and the startup guard rejects a build that includes it. Tailscale's own UDP transport and outbound coordination are separate from application TCP delivery.
 
+## Check offline linkage on Linux and macOS
+
+Run `transport/tsnet/check --archive` with the pinned modules and Rust
+dependencies available. The command verifies the source and notices,
+runs Go race tests and Rust ingress tests, then links and tests the
+optimized ABI executable. It prints archive sizes and linked system
+libraries. It starts no control server and enrolls no device.
+
+On 19 December 2026 UTC the Linux x86-64 check produced a 61,229,560-byte
+archive and a 26,929,128-byte test executable. Apple arm64 produced
+50,999,064 and 21,931,888 bytes respectively. Both passed. These are
+test artifacts. The macOS installer still lacks a verified enrollment
+helper and process boundary for device credentials. The installed
+device remains Linux-only and requires separate network checks.
+
 ## Reproduce on Linux
 
 Use a native Go 1.27.5 or compatible newer compiler, a C compiler, Rust, Python 3, iproute2, util-linux and user/network namespaces. Run from the repository root.
