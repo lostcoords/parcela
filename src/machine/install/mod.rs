@@ -118,7 +118,7 @@ pub struct Install {
             target_arch = "x86_64",
             feature = "native-review-vm"
         ),
-        doc = " This isolated test build accepts a pinned review VM policy on the private site. Never use it for a live installation."
+        doc = " Review VM policy requires the isolated installation test. Ordinary builds allow only a read-only private inbox."
     )]
     #[arg(long, value_name = "FILE")]
     policy: Option<PathBuf>,

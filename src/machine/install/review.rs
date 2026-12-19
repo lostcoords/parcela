@@ -30,7 +30,7 @@ impl Selection {
     fn documents(&self) -> Result<[(String, &'static str); 2]> {
         device::validate(&self.peers)?;
         ensure!(
-            self.github.execution.is_none() || cfg!(feature = "native-review-vm"),
+            self.github.execution.is_none() || Review::VM_BUILD,
             "installed reviews support only the read-only inbox"
         );
         let peers = serde_json::to_string(&self.peers)?;

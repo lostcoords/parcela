@@ -158,6 +158,15 @@ def first():
     policy = json.loads(APPROVED.read_text())["tailnet"]
     policy.update(names="domains", review=POLICY)
     assert not FILE.exists() and not RUNTIME.exists()
+    # The Cargo VM feature by itself must leave the inbox read-only.
+    policy["review"]["github"]["execution"] = {
+        "budget_id": "f4c21b27-dbd3-4852-afe1-b732dd2da355",
+        "manifest_sha256": "a" * 64, "emulator_sha256": "b" * 64,
+        "max_lifetime_seconds": 100,
+    }
+    provision(policy, success=False)
+    assert not FILE.exists() and not CONFIG.exists()
+    del policy["review"]["github"]["execution"]
     FILE.write_text("# foreign job\n")
     provision(policy, success=False)
     assert FILE.read_text() == "# foreign job\n" and not CONFIG.exists()

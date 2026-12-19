@@ -45,6 +45,11 @@ pub(in crate::machine) const PEERS: &str = "/etc/parcela/review/peers.json";
 pub(in crate::machine) const MAX_BYTES: usize = 32 * 1024;
 
 impl Review {
+    // A Cargo feature alone, including --all-features, cannot enable a
+    // real installation. Only the staged synthetic SDK, provider and test
+    // issuer build substitutes this test predicate in its temporary tree.
+    pub(in crate::machine) const VM_BUILD: bool = cfg!(all(test, feature = "native-review-vm"));
+
     pub(in crate::machine) fn assignment(&self, machine: &Machine) -> Assignment {
         Assignment {
             installation: machine.id,
@@ -64,7 +69,7 @@ impl Review {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         };
         ensure!(
-            (!self.execution || cfg!(feature = "native-review-vm"))
+            (!self.execution || Self::VM_BUILD)
                 && tailnet.names == Naming::Domains
                 && (1..=999).contains(&self.uid)
                 && self.uid != machine.edge_uid
@@ -105,8 +110,7 @@ impl Review {
     pub(in crate::machine) fn settings(&self) -> Result<Settings> {
         let settings: Settings = read(SETTINGS, self.uid, &self.settings_sha256)?;
         ensure!(
-            settings.execution.is_some() == self.execution
-                && (!self.execution || cfg!(feature = "native-review-vm")),
+            settings.execution.is_some() == self.execution && (!self.execution || Self::VM_BUILD),
             "review service capability does not match the installed policy"
         );
         Ok(settings)

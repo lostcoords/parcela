@@ -18,7 +18,7 @@ pub fn retirement(old: &Machine, next: Option<&Machine>) -> Option<String> {
 pub(super) fn service(machine: &Machine, review: &Review) -> String {
     // Never give an inbox-only installation a writable database, access
     // to KVM or the user namespaces required by the guest sandbox.
-    let executable = review.execution && cfg!(feature = "native-review-vm");
+    let executable = review.execution && Review::VM_BUILD;
     // Bubblewrap configures loopback over NETLINK_ROUTE inside the
     // private network namespace. Only the VM role needs that family.
     // systemd's SUID/SGID filter also rejects openat2, which Bubblewrap

@@ -37,13 +37,20 @@ for original, staged in [
 file.write_text(code)
 PY
 features=native-tailnet
-if [[ ${mode:-} == --reviews ]]; then features=native-review; fi
+# Exercise a non-test binary with the additive feature enabled. Without
+# the separate staged policy and issuer it can install only an inbox.
+if [[ ${mode:-} == --reviews ]]; then features=native-review-vm; fi
 if [[ ${mode:-} == --review-vm ]]; then
     features=native-review-vm
     # Use the guest issuer only in this temporary copy. The test provider
     # lives on loopback in a VM without a network adapter. No token leaves it.
     python3 - <<'PY2'
 from pathlib import Path
+policy = Path("src/machine/policy/review.rs")
+gate = 'cfg!(all(test, feature = "native-review-vm"))'
+code = policy.read_text()
+assert code.count(gate) == 1
+policy.write_text(code.replace(gate, 'cfg!(feature = "native-review-vm")'))
 path = Path("src/review/authority/https.rs")
 before = """RootCertStore::from_iter(
             webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
