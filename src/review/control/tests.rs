@@ -43,6 +43,24 @@ async fn device(
 ) -> Result<(Site, Listener, Reviewer, TestOperator, fixture::Provider)> {
     let (policy, github, installation, provider) = fixture::provider(HOST)?;
     let account = policy.account;
+    let sockets = tempfile::tempdir()?;
+    let endpoint = Endpoint::fixture(HOST, account, sockets.path().join("review.sock"));
+    let control = Control::open(policy, github, installation, endpoint.clone(), execution).await?;
+    let (gateway, relay, coverage, listener, peer, operator) = edge(endpoint, account).await?;
+    let site = Site {
+        control,
+        gateway,
+        relay,
+        coverage,
+        _sockets: sockets,
+    };
+    Ok((site, listener, peer, operator, provider))
+}
+
+async fn edge(
+    endpoint: Endpoint,
+    account: Uuid,
+) -> Result<(Gateway, Relay, Coverage, Listener, Reviewer, TestOperator)> {
     let certs = Arc::new(Certificates::operator());
     let mut listener = Listener::new(
         Device {
@@ -60,19 +78,9 @@ async fn device(
         .coverage(&reviews, certs)?
         .with_test_dns(|_| vec!["100.64.0.1".parse().unwrap()])?;
     let peer = reviews.approve(&listener.peer("test", 12, NonZeroU64::MIN)?, account)?;
-    let sockets = tempfile::tempdir()?;
-    let endpoint = Endpoint::fixture(HOST, account, sockets.path().join("review.sock"));
-    let control = Control::open(policy, github, installation, endpoint.clone(), execution).await?;
     let gateway = Gateway::open(endpoint, coverage.clone()).await?;
     let relay = gateway.attach(peer.clone()).await?;
-    let site = Site {
-        control,
-        gateway,
-        relay,
-        coverage,
-        _sockets: sockets,
-    };
-    Ok((site, listener, peer, operator, provider))
+    Ok((gateway, relay, coverage, listener, peer, operator))
 }
 
 fn visit() -> Request<Bytes> {
@@ -183,12 +191,14 @@ fn report(message: &str) {
     println!("\nCONTROL {message}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-#[ignore = "scripts/check-native-review-control-vm only"]
-async fn browser() -> Result<()> {
+async fn socket() -> Result<TcpListener> {
     let port: u16 = env::var("PARCELA_TEST_CONTROL_PORT")?.parse()?;
     ensure!(port >= 1024 && env::var("PARCELA_NO_TRUST")? == "1");
     let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    Ok(socket)
+}
+
+fn capability() -> Result<(Budget, Option<Execution>)> {
     let dir = Path::new("budget");
     fs::DirBuilder::new().recursive(false).create(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
@@ -200,9 +210,15 @@ async fn browser() -> Result<()> {
         "1" => Some(machine(budget.clone())?),
         _ => anyhow::bail!("expected explicit fixture capability"),
     };
-    let (site, listener, peer, operator, provider) = device(execution).await?;
-    File::create_new("operator.pem")?.write_all(operator.pem.as_bytes())?;
-    let server = tokio::spawn(serve(socket, listener, site.relay.clone()));
+    Ok((budget, execution))
+}
+
+async fn drive(
+    control: &Control,
+    provider: &fixture::Provider,
+    budget: &Budget,
+    peer: Option<&Reviewer>,
+) -> Result<()> {
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     report("ready");
     loop {
@@ -210,7 +226,6 @@ async fn browser() -> Result<()> {
             result=input.next_line()=>result?.context("driver ended")?,
             _=tokio::time::sleep(Duration::from_secs(60))=>anyhow::bail!("control driver inactive"),
         };
-        ensure!(!server.is_finished(), "control adapter stopped");
         match line.as_str() {
             "state" => {
                 let (grants, revoked) = provider.counts();
@@ -221,22 +236,101 @@ async fn browser() -> Result<()> {
             }
             "hold" => provider.hold_contents(true),
             "renewal" => provider.hold_user(),
-            "shutdown" => site.shutdown().await?,
+            "shutdown" => control.shutdown().await?,
             "release" => provider.hold_contents(false),
             "head" => provider.change_head(),
             "dismiss" => provider.dismiss(),
             "access" => provider.lose_access(),
-            "peer" => peer.revoke(),
+            "peer" => peer.context("wrong peer driver")?.revoke(),
             "exit" => break,
             _ => anyhow::bail!("unknown control test command"),
         }
         report("ok");
     }
-    site.shutdown().await?;
-    server.abort();
+    control.shutdown().await?;
     ensure!(budget.pending()?.is_none(), "review capacity not released");
     let (issued, revoked) = provider.counts();
     ensure!(issued == revoked, "unresolved installation tokens");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "scripts/check-native-review-control-vm only"]
+async fn browser() -> Result<()> {
+    let socket = socket().await?;
+    let (budget, execution) = capability()?;
+    let (site, listener, peer, operator, provider) = device(execution).await?;
+    File::create_new("operator.pem")?.write_all(operator.pem.as_bytes())?;
+    let server = tokio::spawn(serve(socket, listener, site.relay.clone()));
+    drive(&site.control, &provider, &budget, Some(&peer)).await?;
+    site.gateway.shutdown().await?;
+    ensure!(!server.is_finished(), "control adapter stopped");
+    server.abort();
+    report("closed");
+    Ok(())
+}
+
+// These two ignored drivers run in separate processes and UIDs inside a
+// disposable outer VM. Use the ordinary fixed path and OS authorization.
+const EDGE: u32 = 1511;
+const SERVICE: u32 = 1512;
+const ACCOUNT: Uuid = Uuid::from_u128(1);
+
+fn assigned(uid: u32) -> Result<Endpoint> {
+    ensure!(
+        crate::machine::ipc::uid() == uid
+            && env::var("PARCELA_NO_TRUST")? == "1"
+            && fs::read_to_string("/proc/cmdline")?
+                .split_ascii_whitespace()
+                .any(|word| word == "parcelavm"),
+        "expected disposable review role"
+    );
+    Endpoint::new(Assignment {
+        installation: Uuid::from_u128(2),
+        revision: Uuid::from_u128(3),
+        account: ACCOUNT,
+        control: HOST.into(),
+        edge_uid: EDGE,
+        review_uid: SERVICE,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "scripts/check-native-review-roles-vm only"]
+async fn service_process() -> Result<()> {
+    let endpoint = assigned(SERVICE)?;
+    let (policy, github, installation, provider) = fixture::provider(HOST)?;
+    let (budget, execution) = capability()?;
+    let control = Control::open(policy, github, installation, endpoint, execution).await?;
+    drive(&control, &provider, &budget, None).await?;
+    report("closed");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "scripts/check-native-review-roles-vm only"]
+async fn edge_process() -> Result<()> {
+    let endpoint = assigned(EDGE)?;
+    let socket = socket().await?;
+    let (gateway, relay, _coverage, listener, peer, operator) = edge(endpoint, ACCOUNT).await?;
+    File::create_new("operator.pem")?.write_all(operator.pem.as_bytes())?;
+    let server = tokio::spawn(serve(socket, listener, relay));
+    let mut input = BufReader::new(tokio::io::stdin()).lines();
+    report("ready");
+    loop {
+        let line = tokio::time::timeout(Duration::from_secs(120), input.next_line())
+            .await??
+            .context("driver ended")?;
+        match line.as_str() {
+            "peer" => peer.revoke(),
+            "exit" => break,
+            _ => anyhow::bail!("unknown edge test command"),
+        }
+        report("ok");
+    }
+    gateway.shutdown().await?;
+    ensure!(!server.is_finished(), "review edge stopped");
+    server.abort();
     report("closed");
     Ok(())
 }
