@@ -5,6 +5,8 @@ Set up Parcela so `parcela up` starts your app. Open it at a local HTTPS URL suc
 
 Start with a project you can already run locally on macOS or Linux. Use the agent prompt below, or [follow the manual steps](#install-it-by-hand).
 
+This guide covers the released CLI. The [native installation under development](/docs/architecture#native-installation-under-development) has a separate test procedure.
+
 You need no Parcela account or server installation. On a [shared computer](/docs/shared-machines), check for an existing CLI with `parcela --version` and choose a separate HTTPS port for your user.
 
 No project handy? [Try the example app in five minutes](/docs/tutorial). Run two checkouts on local HTTPS, read a different SQLite greeting in each, then remove both.

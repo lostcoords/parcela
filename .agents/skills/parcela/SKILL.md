@@ -5,9 +5,21 @@ description: "Use Parcela to create, snapshot, restore, inspect, start, stop, re
 
 # Parcela
 
-Parcela runs the services in one checkout's `parcela.yaml` and gives each HTTP service its own HTTPS URL. Caddy serves the URLs. Parcela runs the processes. The project's `parcela.yaml` owns commands, data and anything with external effects.
+Parcela runs the services in one checkout's `parcela.yaml` and gives each HTTP service its own HTTPS URL. Parcela runs the processes. The project's `parcela.yaml` owns commands, data and anything with external effects.
 
 This skill does not grant permission to start services, process queues, run migrations, change trust or share an environment beyond this machine. Follow the user's authorization and the project's instructions. Do not print credentials, `.env` contents or full process environments.
+
+## Identify the installed build
+
+Read `parcela --version` and `parcela --help` before choosing commands. For an administrator-provisioned build with a `-native` version, use only the commands in this section. It runs its own HTTPS proxy and is restricted to disposable test installations.
+
+- Run `parcela --json doctor` to inspect enrollment, listener, account agent and certificate status. An idle agent can start on demand. Report an unavailable service to the administrator. Never elevate a checkout build, install a second copy, change trust or attempt a fallback.
+- Use `parcela -C "$CHECKOUT" --json status` for a path or `parcela -w "$WORKSPACE" --json status` for a registered ID. Outside a checkout, bare `parcela --json status` lists registered workspaces. Each has a workspace ID, run, state and endpoints. Treat local application URLs as visible to trusted users of this computer.
+- Preview `parcela init --command '...'` before saving with `--write`. Review commands, data, dependencies and loopback binds. `parcela create NAME` makes a sibling Git worktree or jj workspace and leaves it stopped. Do not delete a retained checkout on error.
+- With authorization, run `parcela -C "$CHECKOUT" --json up` and wait for verified readiness. To monitor a run use `status --wait`. Read bounded output with `logs SERVICE -n 40` and redact secrets. Stop the specific run with `parcela -w "$WORKSPACE" down --if-run "$RUN"`. If ownership is uncertain, leave the state intact for inspection.
+- Have the owner open `parcela ui` privately for dashboard actions. Never paste its single-use sign-in link. Keep account approvals off app origins. Sharing, remote dashboard access and PR execution are unavailable in this build.
+
+The rest of this guide covers the released Caddy-based CLI.
 
 ## Pick the target
 

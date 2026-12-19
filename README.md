@@ -23,7 +23,9 @@
 
 Parcela starts your app, API and workers together. Keep your main checkout at `https://shop.localhost:1443` and test an agent’s branch at `https://signup-shop.localhost:1443`. Each checkout gets separate processes, ports and logs.
 
-Parcela is experimental and supports macOS and Linux. It supervises native processes and uses [Caddy](https://caddyserver.com) for TLS and routing.
+Parcela is experimental and supports macOS and Linux. The released CLI supervises native processes and uses [Caddy](https://caddyserver.com) for TLS and routing.
+
+**Testing the native replacement?** Follow the [disposable guest guide](specs/native-installation.md). One administrator installs Parcela, and each enrolled user runs their own projects. The candidate serves local HTTPS directly with a Rust proxy. It has a separate [release checklist](specs/native-ingress.md#delivery-and-release-gates) and [test results](specs/native-ingress-evidence.md). Keep using the released instructions below on development machines.
 
 **Upgrading from 0.13 or earlier?** [Stop running HTTP environments before installing 0.14](https://parcela.run/docs/faq#upgrade-parcela). Each account then refreshes its server and starts the checkouts it needs.
 

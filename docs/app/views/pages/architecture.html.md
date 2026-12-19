@@ -1,6 +1,16 @@
 # Architecture
 
-Parcela runs on the machine where you start it. The project defines commands, dependencies and data policy. Parcela manages the processes and their addresses. Caddy handles TLS and routing.
+Parcela runs on the machine where you start it. The project defines commands, dependencies and data policy. Parcela manages the processes and their addresses. The [released CLI](#ownership) uses Caddy for TLS and routing.
+
+## Native installation under development
+
+The replacement has one administrator-provisioned HTTPS listener for the machine. It binds both loopback addresses on port 1443 by default. The administrator can choose port 443 if it is free. The browser talks to a Rust proxy that checks the requested name and account assignment. A separate issuer signs certificates for reserved names. The administrator holds the root key. Trust requires a separate decision at the terminal.
+
+![The machine proxy handles HTTPS. Each enrolled account runs its own agent, dashboard and project processes.](../diagrams/native-ownership.mmd)
+
+The account agent reserves ports before starting setup. A supervisor runs the project's commands under the developer's identity. The agent checks which process owns each backend socket before sending a request. Starting another worktree changes only its own routes. The dashboard uses a separate origin and asks for confirmation before starting a stopped checkout. A bookmark alone cannot run a command.
+
+The candidate is for disposable test machines. Network sharing, remote dashboards and PR access are disabled. See the [installation test guide](https://github.com/lostcoords/parcela/blob/main/specs/native-installation.md) and [release checks](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) for current coverage. The remaining sections describe the released CLI.
 
 ## Ownership
 

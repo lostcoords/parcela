@@ -10,6 +10,14 @@ On an Arch Linux x86-64 builder with KVM, QEMU, a matching kernel and TCP diagno
 scripts/check-install-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
 ```
 
+For the installed browser suite, first seed the local npm cache with `npm ci --ignore-scripts` in `tests/fixtures/hmr`. Run `scripts/check-native-browser-vm "$BOOTSTRAP" "$PYTHON" "$OPENSSL"`. The script requires the Arch Chromium, Brave, Node, NSS tools and Noto Sans files listed in the script and 6 GiB guest memory. It builds an offline fixture with new browser profiles. No host profile or trust database is copied.
+
+## macOS verification status
+
+The candidate stages the same executable under `/opt/parcela`. On macOS it uses LaunchDaemons, two non-login service identities, a generated policy at `/Library/Application Support/Parcela/machine.yaml`, and private state under `/private/var/db/parcela`. Enrollment checks a login's directory identity and grants directory access to that identity. A reused numeric UID must never inherit another user's permissions.
+
+Only the unprivileged checks have run. Use `scripts/check-native-listener` and `scripts/check-native-trust-macos` on an unprivileged builder. Full provisioning requires a disposable Apple virtual machine, two test logins and two distinct verified artifacts. Follow the staging and per-boot approval instructions in [the guest test](../scripts/live/native-macos-guest.sh). The guest fixture excludes Keychain writes. The [system trust procedure](native-ingress-issuer.md#mac-trust-status) remains unverified.
+
 ## Inside a clean systemd guest
 
 Stage a verified candidate as `/opt/parcela/staging/parcela`. The file and all its parents must be protected and owned by root. The guest already has local logins `alice` and `bob`. As administrator, inspect the plan, then apply it.

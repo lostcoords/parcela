@@ -1,6 +1,6 @@
 # Native release evidence
 
-The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–N12. A reference result records current behavior, including failures. Only a successful test against the replacement counts towards its gate. No deployment, system trust or network enrollment is part of these checks.
+The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–N12. A reference result records current behavior, including failures. Only a successful test against the replacement counts towards its gate. Installation and trust changes are confined to disposable guests, private filesystem roots and temporary browser profiles. No deployment or network enrollment is part of these checks.
 
 ## A · Linux reference on 19 December 2026
 
@@ -46,3 +46,19 @@ The [guest and CLI guide](native-installation.md) describes the candidate. On 19
 The integrated Linux sweep at `114241d7` passed formatting, Clippy, 571 Rust tests and 31 Python tests in `scripts/check` with 15 Rust opt-ins and two Python cases skipped. The native library run passed 316 tests with 11 opt-ins ignored. The Linux listener and supervisor namespace checks passed, as did all three separate machine tests for offline systemd files, kernel socket activation and Arch trust extraction. On macOS arm64 the corresponding repository sweep passed 508 Rust and 28 Python tests, with one Rust and five Python cases skipped. The native library run passed 263 with one opt-in ignored. These counts overlap.
 
 Testing exposed two false assumptions. A fixed test port can be in use by a concurrent suite. The test now reserves a free loopback pair from a bounded range. A concurrent fork can briefly retain a duplicate directory descriptor past the owner's close. Maintenance now explicitly unlocks on release, with a regression test holding a duplicate handle open. Neither macOS service installation nor macOS system trust was exercised by this sweep.
+
+
+## Installed browser and isolation checks on 19 December 2026
+
+At `67e4d5b1` the [offline browser guest](native-installation.md#reproduce-the-linux-check) passed 12 groups. Chromium 155.0.8059.84 and Brave with Chromium 156.0.8078.48 first rejected the untrusted CA. Both then used isolated NSS profiles with the exported CA. With the systemd edge and two accounts, 100 supervised start/stop cycles took 89.2 seconds. Each browser applied 12 Vite updates. There were zero reloads, WebSocket, SSE or HTTP/2 reconnects or edge restarts. The SSE source here was a fixture. Rails streaming is a separate N2 check.
+
+The dashboard denied cross-account reads, writes, framing, opener access, stale confirmations and replay. A stopped bookmark kept the navigation target in the app tab. Session loss was scoped to the affected account. A persistent profile retained old browser state through checkout retirement, re-enrollment and reinstall. Fresh origins saw separate cookies, storage, IndexedDB, Cache Storage and service worker state. Retiring a hostname does not erase data already stored by a browser.
+
+At `e4436800` the installed systemd guest passed 28 groups, including a valid stop sent over the old IPC protocol, a one-port race across setup and edge restart, 48 concurrent readiness waits, cleanup of abandoned waits and both loopback addresses on port 443. The old writer was rejected. Only the winning run executed setup. Both platforms passed the wire fixture again, including all 27 HTTP cases.
+
+| Platform | scripts/check Rust passed / ignored | Python passed / skipped | Native library passed / ignored |
+| --- | --- | --- | --- |
+| Linux x86-64 | 576 / 15 | 31 / 2 | 320 / 11 |
+| macOS 26.7.3 arm64 | 551 / 6 | 28 / 5 | 293 / 5 |
+
+These suites overlap. The [socket ownership tests](native-listener-evidence.md) and [trust checks](native-ingress-issuer.md) cover additional opt-ins. Real macOS service installation, two installed Mac logins and system trust remain unverified. The remote dashboard, sharing, VM review and release switch remain disabled.

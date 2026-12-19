@@ -1,0 +1,11 @@
+flowchart TD
+    Admin["Administrator"] -->|"installs policy and jobs"| Edge["Machine HTTPS edge"]
+    Admin -->|"provisions keys"| Issuer["Restricted issuer"]
+    Browser["Local browser"] -->|"HTTPS on loopback"| Edge
+    Edge -->|"exact name and binding"| Issuer
+    CLI["Developer CLI"] -->|"private socket"| Agent["Account agent"]
+    Agent -->|"reserves names and ports"| Edge
+    Edge -->|"account channel"| Agent
+    Agent -->|"dashboard commands"| Owner["Run supervisor"]
+    Owner -->|"as the developer"| App["Project service"]
+    Agent -->|"verifies each connection"| App
