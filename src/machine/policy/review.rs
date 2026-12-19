@@ -15,6 +15,7 @@ pub struct Review {
     pub settings_sha256: String,
     /// Derived from the hashed service policy. Required for the systemd
     /// sandbox even though the edge cannot read the private settings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub execution: bool,
 }
 
