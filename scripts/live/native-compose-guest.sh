@@ -61,6 +61,7 @@ echo 'PASS same socket with a new engine rejected'
 stop_engine
 start_engine first
 phase reopen
+echo 'PASS foreign labels and cross-project container networks rejected'
 [[ -z $(docker ps -q) ]]
 [[ $(docker volume inspect --format '{{.Mountpoint}}' "$volume") == "$path" ]]
 [[ $(cat "$path/fixture") == retained-row ]]

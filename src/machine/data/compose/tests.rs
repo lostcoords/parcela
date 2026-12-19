@@ -57,6 +57,28 @@ fn labels_alone_never_authorize_replacement_objects() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn stopped_services_cannot_own_unverified_networks_or_ports() {
+    let assignment = binding();
+    let networks = BTreeMap::from([("internal".into(), "first".into())]);
+    let mut container = json!({
+        "HostConfig":{"NetworkMode":"parcela-123_internal","PublishAllPorts":false},
+        "NetworkSettings":{"Networks":{"parcela-123_internal":{"NetworkID":"first"}}}
+    });
+    assert!(assignment.private_network(&container, &networks));
+    for mode in ["host", "default", "container:foreign", "none"] {
+        let mut changed = container.clone();
+        changed["HostConfig"]["NetworkMode"] = json!(mode);
+        assert!(!assignment.private_network(&changed, &networks));
+    }
+    let mut published = container.clone();
+    published["HostConfig"]["PortBindings"] = json!({"80/tcp":[{"HostPort":"8080"}]});
+    assert!(!assignment.private_network(&published, &networks));
+    container["NetworkSettings"]["Networks"]["parcela-123_internal"]["NetworkID"] =
+        json!("changed");
+    assert!(!assignment.private_network(&container, &networks));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a networkless guest created by scripts/check-compose-vm"]
@@ -189,12 +211,36 @@ fn isolated_engine() -> Result<()> {
             let scope = inv.inspect_stopped(&a, &manifest, Inspection::Preview)?;
             assert_eq!(scope.containers.len(), 1);
             assert_eq!(scope.retained_volumes.len(), 1);
-            assert_eq!(
-                inv.inspect_stopped(&b, &manifest, Inspection::Preview)?
-                    .containers
-                    .len(),
-                2
-            );
+            let other = inv.inspect_stopped(&b, &manifest, Inspection::Preview)?;
+            assert_eq!(other.containers.len(), 2);
+            // A replacement worker on the original daemon must still
+            // prove its claim and its network isolation. None are started.
+            for (ws, mode, expected) in [
+                (&a, "none".to_string(), "foreign Compose service labels"),
+                (
+                    &b,
+                    format!("container:{}", scope.containers["web"]),
+                    "stopped and private",
+                ),
+            ] {
+                let owner = inv.get(Uuid::parse_str(&ws.id)?)?.unwrap().compose.unwrap();
+                let mut labels = owner.labels();
+                if ws.id == a.id {
+                    labels.insert("run.parcela.claim", Uuid::new_v4().to_string());
+                }
+                labels.insert("com.docker.compose.service", "worker".into());
+                labels.insert("com.docker.compose.project", owner.project);
+                let mut args = vec!["create".to_owned(), format!("--network={mode}")];
+                for (k, v) in labels {
+                    args.push(format!("--label={k}={v}"));
+                }
+                args.extend(["parcela-fixture:offline".into(), "never-start".into()]);
+                docker(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+                let err = inv
+                    .inspect_stopped(ws, &manifest, Inspection::Preview)
+                    .unwrap_err();
+                assert!(err.to_string().contains(expected), "{err:#}");
+            }
         }
         _ => anyhow::bail!("unknown phase"),
     }

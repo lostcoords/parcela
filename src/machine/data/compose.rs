@@ -226,6 +226,39 @@ impl Binding {
         Ok(key.to_owned())
     }
 
+    fn private_network(&self, container: &Value, networks: &BTreeMap<String, String>) -> bool {
+        let host = &container["HostConfig"];
+        if host["PublishAllPorts"] != false
+            || !(host["PortBindings"].is_null()
+                || host["PortBindings"]
+                    .as_object()
+                    .is_some_and(|p| p.is_empty()))
+        {
+            return false;
+        }
+        let Some(mode) = host["NetworkMode"].as_str() else {
+            return false;
+        };
+        let endpoints = &container["NetworkSettings"]["Networks"];
+        if mode == "none" {
+            return endpoints.is_null()
+                || endpoints
+                    .as_object()
+                    .is_some_and(|links| links.keys().all(|k| k == "none"));
+        }
+        // Never infer ownership of host, default, shared container or other
+        // networks from a service label. Require every bridge's exact ID.
+        let prefix = format!("{}_", self.project);
+        endpoints.as_object().is_some_and(|links| {
+            links.contains_key(mode)
+                && links.iter().all(|(name, endpoint)| {
+                    name.strip_prefix(&prefix)
+                        .and_then(|key| networks.get(key))
+                        .is_some_and(|id| !id.is_empty() && endpoint["NetworkID"] == *id)
+                })
+        })
+    }
+
     fn inspect(&self, record: &Resource) -> Result<Cleanup> {
         ensure!(
             self.resource == record.id
@@ -266,6 +299,11 @@ impl Binding {
                     && network["Name"] == format!("{}_{key}", self.project)
                     && network["Id"] == id
                     && network["Driver"] == "bridge"
+                    && network["Scope"] == "local"
+                    && (network["Containers"].is_null()
+                        || network["Containers"]
+                            .as_object()
+                            .is_some_and(|c| c.is_empty()))
                     && result.networks.insert(key, id).is_none(),
                 "unverified Compose network"
             );
@@ -273,7 +311,6 @@ impl Binding {
         for id in client.objects("container", &self.project)? {
             let container = client.inspect("container", &id)?;
             let key = self.key(&container["Config"]["Labels"], "service")?;
-            let host = &container["HostConfig"];
             ensure!(
                 self.services.contains(&key)
                     && container["Id"] == id
@@ -281,12 +318,7 @@ impl Binding {
                         container["State"]["Status"].as_str(),
                         Some("created" | "exited")
                     )
-                    && host["NetworkMode"] != "host"
-                    && host["PublishAllPorts"] == false
-                    && (host["PortBindings"].is_null()
-                        || host["PortBindings"]
-                            .as_object()
-                            .is_some_and(|p| p.is_empty())),
+                    && self.private_network(&container, &result.networks),
                 "Compose container must be stopped and private"
             );
             for mount in container["Mounts"]
