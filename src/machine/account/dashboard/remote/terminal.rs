@@ -131,7 +131,7 @@ impl Access {
                 })
                 .is_err()
         {
-            state.account.suspend(&binding)?;
+            state.account.suspend(&binding, Suspension::Edge)?;
             bail!("uncertain_approval")
         }
         Ok(cli)
@@ -230,21 +230,5 @@ impl Agent {
         };
         let _ = access.edge.call(Check::Cancel(id), CHECK).await;
         result?
-    }
-
-    pub(in crate::machine::account) async fn devices(&self, node: Option<String>) -> Result<Value> {
-        let access = self.private_access()?;
-        spawn_blocking(move||{
-            let inventory=access.credentials()?.account.inventory();
-            if let Some(node)=node {
-                let record=inventory.iter().find(|r|r.binding.node()==node).context("no_matching_control_device")?;
-                access.revoke(&record.binding)?;
-                Ok(json!({"revoked":node}))
-            } else {
-                Ok(json!({"dashboard":format!("https://{}/",access.scope.fqdn()),"devices":inventory.iter().map(|s|json!({
-                    "node":s.binding.node(),"user":s.binding.user(),"active":s.active
-                })).collect::<Vec<_>>()}))
-            }
-        }).await?
     }
 }

@@ -210,7 +210,10 @@ impl Agent {
                 Action::Revoke(Confirm { approval }) => {
                     let device = state.reviews.consume(session.id(), now, approval)?;
                     let target = selected(access.epoch, &inventory, &device)?;
-                    access.revoke_locked(&mut state, &target.binding)?;
+                    ensure!(
+                        access.revoke_locked(&mut state, &target.binding, super::Suspension::Owner)?,
+                        "Device suspended locally. Reconnect and retry revocation to remove the credential."
+                    );
                     Ok(json!({"revoked":true}))
                 }
             }

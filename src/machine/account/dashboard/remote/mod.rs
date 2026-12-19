@@ -2,6 +2,7 @@
 //! independent authenticated socket carries remote work. Closing it drops
 //! the verifier channel before waiting for any in-progress disk operation.
 mod devices;
+mod owner;
 mod terminal;
 pub(in crate::machine) use terminal::pair;
 
@@ -11,7 +12,7 @@ use crate::machine::{
     edge::protocol::{Hello, Purpose},
 };
 use anyhow::{Context, Result, bail, ensure};
-use parcela_passkey::{Account, Binding, Channel, Denied, Peer, Scope, Session, Store};
+use parcela_passkey::{Account, Binding, Channel, Denied, Peer, Scope, Session, Store, Suspension};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -117,7 +118,7 @@ impl Drop for Access {
 }
 
 impl Access {
-    fn open(owner: &Arc<Agent>, edge: Edge, welcome: Welcome) -> Result<(Self, Channel)> {
+    fn open(owner: &Arc<Agent>, edge: Edge, welcome: Welcome) -> Result<Self> {
         let Welcome {
             session,
             scope,
@@ -138,23 +139,19 @@ impl Access {
             }
             _ => Store::open(&path, scope.clone())?,
         };
-        let mut account = store.connect(&bindings)?;
-        let channel = account.agent().attach(session.id)?;
-        Ok((
-            Self {
-                owner: Arc::downgrade(owner),
-                scope,
-                edge,
-                epoch: session.id,
-                credentials: Mutex::new(Credentials {
-                    account,
-                    comparison: None,
-                    reviews: devices::Reviews::default(),
-                    sessions: HashMap::new(),
-                }),
-            },
-            channel,
-        ))
+        let account = store.connect(&bindings)?;
+        Ok(Self {
+            owner: Arc::downgrade(owner),
+            scope,
+            edge,
+            epoch: session.id,
+            credentials: Mutex::new(Credentials {
+                account,
+                comparison: None,
+                reviews: devices::Reviews::default(),
+                sessions: HashMap::new(),
+            }),
+        })
     }
 
     fn credentials(&self) -> Result<std::sync::MutexGuard<'_, Credentials>> {
@@ -190,21 +187,25 @@ impl Access {
         self.owner.upgrade().context("agent_stopped")
     }
 
-    fn boot(&self) -> Result<()> {
+    fn boot(&self) -> Result<Channel> {
         let mut state = self.credentials()?;
         let Answer::Closed(closed) = self.ask(Check::Reconcile(state.account.inventory()))? else {
             bail!("private_inventory_rejected")
         };
         for binding in closed {
-            state.account.suspend(&binding)?;
+            state.account.suspend(&binding, Suspension::Edge)?;
         }
-        Ok(())
+        // The verifier has no live channel until both sides have reconciled
+        // offline decisions and every newly closed record has reached disk.
+        ensure!(self.edge.live(), "private_dashboard_disconnected");
+        Ok(state.account.agent().attach(self.epoch)?)
     }
 
     fn prune(&self, state: &mut Credentials) -> Result<()> {
-        let owner = self.owner()?;
+        let owner = self.owner.upgrade().context("agent_stopped")?;
         state.sessions.retain(|id, entry| {
-            if state.account.agent().permits(&entry.session, &entry.peer)
+            if self.edge.live()
+                && state.account.agent().permits(&entry.session, &entry.peer)
                 && ipc::stamp()
                     .ok()
                     .and_then(|now| owner.browser.csrf(now, id))
@@ -219,21 +220,22 @@ impl Access {
         Ok(())
     }
 
-    fn revoke(&self, binding: &Binding) -> Result<()> {
-        let mut state = self.credentials()?;
-        self.revoke_locked(&mut state, binding)
-    }
-
-    fn revoke_locked(&self, state: &mut Credentials, binding: &Binding) -> Result<()> {
-        state.account.suspend(binding)?;
+    fn revoke_locked(
+        &self,
+        state: &mut Credentials,
+        binding: &Binding,
+        cause: Suspension,
+    ) -> Result<bool> {
+        state.account.suspend(binding, cause)?;
         self.prune(state)?;
         // A crash on either side of the acknowledgement leaves a local
         // suspended record. It can still be enumerated and removed on the
         // next attachment, without locking out other approved devices.
-        state.account.delete(binding, |status| {
-            self.done(Check::Detach(status.binding.clone()))
-        })?;
-        Ok(())
+        Ok(state.account.delete(binding, |status| {
+            // This candidate never registers replacements in place. A
+            // partially replaced pair needs both bindings acknowledged.
+            status.replacing.is_none() && self.done(Check::Detach(status.binding.clone())).is_ok()
+        })?)
     }
 
     fn ceremony(&self, visitor: Visitor, request: Request) -> Result<Reply> {
@@ -400,7 +402,11 @@ impl Access {
             }
             Delivery::Retire(binding) => {
                 spawn_blocking(move || {
-                    self.revoke(&binding)?;
+                    let mut state = self.credentials()?;
+                    ensure!(
+                        self.revoke_locked(&mut state, &binding, Suspension::IdentityLost)?,
+                        "retirement_pending"
+                    );
                     Ok(Reply::Done)
                 })
                 .await?
@@ -447,8 +453,7 @@ impl Agent {
     async fn serve_private(self: &Arc<Self>, stream: UnixStream, welcome: Welcome) -> Result<()> {
         let (edge, server) = Edge::pair();
         let agent = self.clone();
-        let (access, channel) =
-            spawn_blocking(move || Access::open(&agent, edge, welcome)).await??;
+        let access = spawn_blocking(move || Access::open(&agent, edge, welcome)).await??;
         let access = Arc::new(access);
         let handler = access.clone();
         let serving = server.run(stream, move |message| {
@@ -457,10 +462,10 @@ impl Agent {
         });
         tokio::pin!(serving);
         let bootstrap = access.clone();
-        tokio::select! {
+        let channel = tokio::select! {
             result=&mut serving=>return result,
             result=spawn_blocking(move||bootstrap.boot())=>result??,
-        }
+        };
         *self.remote.write().expect("remote dashboard") = Arc::downgrade(&access);
         let result = serving.await;
         drop(channel);

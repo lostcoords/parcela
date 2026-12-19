@@ -54,6 +54,10 @@ epoch nor the incarnation is stored in the device credential.
 
 ## Account storage and edge contract
 
+Use a fresh disposable installation of this candidate. The version 2
+account file replaces the earlier prototype format. Older files block
+opening. Never delete an existing store to make a connection succeed.
+
 The [account store](../auth/passkey/src/storage.rs) has one writer per
 enrollment. The caller supplies an absolute path to an existing, private
 account state directory outside projects. `Store::initialize` exclusively
@@ -79,8 +83,9 @@ comparison codes, channel epochs and challenges stay in memory.
 1. `Store::connect` takes the complete protected inventory for this enrollment.
    Active records must match byte for byte. A staged record stays closed even
    with a matching edge entry. The resulting `Account` owns the writer lease.
-   Serialize its operations. Use `account.agent()` for channel, terminal,
-   challenge and session checks.
+   Serialize its operations. Attach the verifier channel only after edge
+   reconciliation and durable local suspension of closed bindings. A failed
+   handshake leaves private admission closed.
 2. `Account::confirm` stages the record before requesting a protected edge
    reservation. The callback receives the expected old binding, new binding
    and a commit guard. Atomically require an unoccupied peer for `None` or
@@ -91,13 +96,12 @@ comparison codes, channel epochs and challenges stay in memory.
    the same check against the current machine binding. A failed or uncertain
    counter update blocks existing sessions and future logins for that device.
    Each guard lookup must independently query live transport evidence.
-4. `Account::suspend` closes a device for an explicit replacement. A new
-   registration must complete with the old binding as its expected value.
-   `Account::delete` closes admission before invoking the detach callback.
-   The integration closes streams and confirms removal of the exact binding
-   and any interrupted replacement before the account erases the record.
-   If either side is uncertain, keep dispatch closed. Use `inventory()` for
-   explicit reconciliation. No callback can promote a previously staged row.
+4. `Account::suspend` invalidates the device's sessions and records the
+   suspension. `Account::delete` requires a durable suspension. The edge
+   must acknowledge removal of the exact binding before the account erases
+   the credential. An interrupted replacement stays closed if both bindings
+   cannot be confirmed. The installed candidate requires removal followed
+   by fresh pairing. Only the test driver exercises in-place replacement.
 
 Writes [sync the data and directory](https://man7.org/linux/man-pages/man2/fsync.2.html).
 For activation, [atomic exchange](https://man7.org/linux/man-pages/man2/rename.2.html)
@@ -109,6 +113,32 @@ recreates the marker if the filesystem still accepts writes. Keep the edge
 reservation closed on any such error. An unsupported exchange fails closed.
 A leftover marker blocks the entire store. Preserve both files for
 reconciliation. There is no automatic repair or machine-side recovery tool.
+
+## Owner decisions
+
+Use `parcela ui --devices` on the host as the enrolled owner. The protected
+CLI socket lists saved approvals and the most recent 64 decisions for this
+account. Each decision contains UTC time, stable peer ID, numeric user ID
+and action. The account commits it in the same private snapshot as the
+state change. A live loss notification records `identity_lost`. A suspension
+discovered at reconnect records `edge_suspended` because identity loss and
+policy withdrawal can look the same then. The list is owner-readable history
+within the account trust boundary. It provides no tamper protection against
+code running as that OS account.
+
+Run `parcela ui --revoke NODE` to revoke one saved peer. If the control
+channel is down, the agent opens only the existing matching store under
+its exclusive lock. The owner still needs an enabled headless enrollment
+and a dashboard assignment. No offline action creates a store, invites
+a peer, attaches a verifier or changes network access.
+
+The first durable suspension records `owner_suspended`. A pending result
+means the credential remains closed and still needs removal. Recheck
+`parcela ui --devices`, then repeat the exact command when the control
+channel reconnects. A confirmed removal records `removed`. In JSON,
+`connected` reports the agent's control channel and `active` describes
+the saved approval. Neither proves that the browser endpoint is reachable.
+Check `parcela doctor` for private device and certificate readiness.
 
 ## Reproduce
 
@@ -140,16 +170,16 @@ failing storage hardware or headless startup across a cold boot.
 
 ## Results on 19 December 2026
 
-Twenty Rust tests passed on Linux x86-64 with Rust 1.95.0. They cover
+Twenty-two Rust tests passed on Linux x86-64 with Rust 1.95.0. They cover
 terminal ownership, bounded issuance, expiry, private peers, channel loss,
 late or uncertain commits, single-writer exclusion, exact scope and schema,
 link and mode checks, directory substitution, corrupt and oversized data,
-pending writes, stale bindings, rollback and an injected final directory
-sync error. Formatting, all-target Clippy, Rustdoc, Node syntax and
+pending writes, stale bindings, bounded history, rollback and an injected
+final directory sync error. Formatting, all-target Clippy, Rustdoc, Node syntax and
 ShellCheck passed. The released CLI dependency tree contains neither this
 crate nor WebAuthn.
 
-Chromium 155.0.8059.84 and Brave 156.1.98.60 each passed the same ten
+Chromium 155.0.8059.84 and Brave 156.1.98.60 each passed the same twelve
 browser groups with Playwright 1.66.0. The test inspected the authenticator
 data to verify that the negative registration and assertion had their user
 verification flag clear. The browser still received the required verification
@@ -166,4 +196,6 @@ policy in both cases.
 | Peer disconnect | A cookie on the wrong peer, user or network gave no access. Immediately after disconnect the original peer lost its session and its pending signed assertion failed. A delayed disconnect left its successor signed in. |
 | Channel loss | A different epoch could neither use the session nor consume a pending assertion. Replacing the channel with the same peer incarnation or disconnecting the channel explicitly invalidated sessions and signed assertions. A fresh login succeeded. |
 | Revocation | A failed detach blocked access after restart. Retrying removal erased the record. A later revocation using the retired digest left the replacement signed in. |
+| Offline suspension | A second writer and stale bindings were refused. One saved peer stayed closed while the other signed in. SIGKILL after simulated edge detach preserved the pending decision until explicit retry. Identity loss and completed removal survived restart without any credential material in the history. |
+| Reconciliation | A closed binding reported by the simulated edge stayed suspended through another agent restart. Only explicit removal released the credential. |
 | Interrupted activation | Killing the account after exchange and directory sync left both files intact. A matching edge acknowledgement allowed neither reopening nor reinitialization. |

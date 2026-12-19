@@ -80,10 +80,11 @@ async function filesArePrivate(code) {
   assert(meta.isFile() && meta.nlink === 1 && meta.uid === process.getuid() && (meta.mode & 0o7777) === 0o600);
   const raw = (await readFile(file)).subarray(32).toString();
   const saved = JSON.parse(raw);
-  assert.deepEqual(Object.keys(saved).sort(), ['entries','owner','scope','version']);
+  assert.deepEqual(Object.keys(saved).sort(), ['entries','history','owner','scope','version']);
+  assert.equal(saved.version, 2);
   assert.equal(saved.entries.length, 1);
   const [stored] = saved.entries;
-  assert(stored.active && stored.replacing === null);
+  assert(stored.phase === 'active' && stored.replacing === null);
   assert.deepEqual(Object.keys(stored.record).sort(), ['handle','node','passkey','scope','user']);
   for (const secret of [code, session, ...(await context.cookies(origin)).map(c=>c.value)]) {
     if (secret) assert(!raw.includes(secret));
@@ -392,18 +393,88 @@ async function proof() {
   assert.deepEqual(await owner('inventory'), {items:[],edge:[]});
   console.log('PASS interrupted and completed revocation persist across process death, retired digest cannot remove a replacement');
 
+  for (peer of ['mac', 'other']) {
+    await owner('invite');
+    const {code} = await post('bind', await challenge('register'));
+    await owner('confirm', {code,peer});
+  }
+  const {edge} = await owner('inventory');
+  const [removed, survivor] = edge;
+  assert.equal(removed.node, 'mac');
+  assert.equal(survivor.node, 'other');
+  const before = await owner('history');
+  // The account holds an exclusive store lease, including against a second
+  // owner command that attempts an offline action while the agent is live.
+  await owner('offline', {expected:removed}, false);
+  await crash();
+  start();
+  await owner('offline', {expected:retired}, false);
+  await owner('offline', {expected:{...removed,user:19}}, false);
+  const pendingRemoval = await owner('offline', {expected:removed});
+  assert.deepEqual(await owner('offline', {expected:removed}), pendingRemoval);
+  assert.equal(pendingRemoval.history.length, before.length + 1);
+  assert.equal(pendingRemoval.history.at(-1).decision, 'owner_suspended');
+  await owner('open', {edge});
+  await owner('reconcile', {expected:removed});
+  peer = 'mac';
+  await post('login', null, false);
+  await owner('revoke', {expected:removed,conflict:true}, false);
+  assert.deepEqual(await owner('history'), pendingRemoval.history);
+  peer = 'other';
+  await post('assert', await challenge('login'));
+  await post('state');
+  // Lose a detach acknowledgement. Only an explicit retry after restart
+  // may erase the local record, even when the edge no longer has it.
+  const detached = await owner('revoke', {expected:removed,pause:'detach'});
+  assert.deepEqual(detached, {paused:true,edge:[survivor]});
+  await restart({edge:detached.edge});
+  assert.deepEqual(await owner('history'), pendingRemoval.history);
+  peer = 'mac';
+  await post('login', null, false);
+  peer = 'other';
+  await post('assert', await challenge('login'));
+  await owner('revoke', {expected:removed});
+  await post('state');
+  await owner('retire', {expected:survivor});
+  await post('state', null, false);
+  await restart();
+  assert.deepEqual(await owner('inventory'), {items:[],edge:[]});
+  const history = await owner('history');
+  for (const item of history) {
+    assert.deepEqual(Object.keys(item).sort(), ['at_unix','decision','node','user']);
+    assert(Number.isSafeInteger(item.at_unix) && item.at_unix > 0 && item.user === 17);
+  }
+  assert.deepEqual(history.slice(before.length).map(e => [e.node,e.decision]), [
+    ['mac','owner_suspended'], ['mac','removed'], ['other','identity_lost'], ['other','removed'],
+  ]);
+  console.log('PASS offline suspension, lost detach reply, surviving device login and durable owner-only decision history');
+
+  peer = 'mac';
+  await owner('invite');
+  const cold = await post('bind', await challenge('register'));
+  await owner('confirm', {code:cold.code});
+  const [suspended] = (await owner('inventory')).edge;
+  await restart();
+  await owner('reconcile', {expected:suspended});
+  await restart();
+  await post('login', null, false);
+  assert.equal((await owner('history')).at(-1).decision, 'edge_suspended');
+  await owner('revoke', {expected:suspended});
+  console.log('PASS a closed edge binding at startup stays suspended until explicit removal');
+
   await owner('invite');
   const block = await post('bind', await challenge('register'));
   const publishing = await owner('confirm', {code:block.code,pause:'activation'});
   assert.equal(publishing.paused, true);
   await crash();
   const files = join(dir, 'passkeys');
-  const active = async name => JSON.parse((await readFile(join(files,name))).subarray(32)).entries[0].active;
+  const active = async name => JSON.parse((await readFile(join(files,name))).subarray(32)).entries[0].phase === 'active';
   assert.equal(await active('pending-write'), false);
   assert.equal(await active('credentials'), true);
   start();
   await owner('open', {edge:publishing.edge}, false);
   await owner('create', {edge:[]}, false);
+  await owner('offline', {expected:publishing.edge[0]}, false);
   assert.equal(await active('pending-write'), false);
   console.log('PASS SIGKILL after activation sync leaves a visible unfinished write and refuses automatic recovery');
 }

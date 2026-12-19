@@ -82,11 +82,11 @@ enum Command {
         #[arg(long, conflicts_with_all = ["devices", "revoke"])]
         pair: bool,
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-        /// List the control devices for this account.
+        /// List this account's saved control devices and recent decisions, even offline.
         #[arg(long, conflicts_with = "revoke")]
         devices: bool,
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-        /// Revoke exactly one control device by stable peer ID.
+        /// Revoke one control device. Offline, suspend it locally and repeat after reconnection.
         #[arg(long, value_name = "NODE")]
         revoke: Option<String>,
     },
@@ -257,6 +257,75 @@ fn select_http(current: &Value, service: Option<String>, json: bool) -> Result<S
     std::io::stdin().read_line(&mut input)?;
     ensure!(names.contains(&input.trim()), "no service selected");
     Ok(input.trim().to_owned())
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+fn device_summary(value: &Value) -> Result<String> {
+    if let Some(node) = value["revoked"].as_str() {
+        return Ok(format!("Revoked control device {node}."));
+    }
+    if let Some(node) = value["suspended"].as_str() {
+        let next = value["next"]
+            .as_str()
+            .context("missing removal instructions")?;
+        return Ok(format!(
+            "Suspended {node} locally. Removal is pending.\n{next}"
+        ));
+    }
+    let url = value["dashboard"]
+        .as_str()
+        .context("missing dashboard address")?;
+    let mut lines = vec![format!("Private dashboard  {url}")];
+    if value["connected"] != true {
+        lines.push("Control channel disconnected. Showing saved approvals only.".into());
+    }
+    let devices = value["devices"]
+        .as_array()
+        .context("missing device inventory")?;
+    if devices.is_empty() {
+        lines.push("No saved devices.".into());
+    }
+    let mut suspended = false;
+    for device in devices {
+        let node = device["node"].as_str().context("missing device")?;
+        let state = if device["active"] == true {
+            "approved"
+        } else {
+            suspended = true;
+            "suspended"
+        };
+        lines.push(format!("  {node}  user {}  {state}", device["user"]));
+    }
+    if suspended {
+        lines.push(
+            "With the control channel connected, run parcela ui --revoke NODE to finish removal."
+                .into(),
+        );
+    }
+    if let Some(history) = value["history"].as_array().filter(|h| !h.is_empty()) {
+        lines.push("Recent decisions (UTC)".into());
+        for event in history.iter().rev() {
+            let timestamp = event["at_unix"].as_i64().context("missing decision time")?;
+            let time = time::OffsetDateTime::from_unix_timestamp(timestamp)?;
+            let node = event["node"].as_str().context("missing device")?;
+            let decision = match event["decision"].as_str() {
+                Some("owner_suspended") => "owner requested revocation",
+                Some("identity_lost") => "peer identity lost",
+                Some("edge_suspended") => "approval suspended by the edge",
+                Some("removed") => "credential removed",
+                _ => bail!("unknown control device decision"),
+            };
+            lines.push(format!(
+                "  {} {:02}:{:02}:{:02}  {node}  user {}  {decision}",
+                time.date(),
+                time.hour(),
+                time.minute(),
+                time.second(),
+                event["user"]
+            ));
+        }
+    }
+    Ok(lines.join("\n"))
 }
 
 fn output(value: Value, json: bool) -> Result<()> {
@@ -595,7 +664,13 @@ fn run(cli: Cli) -> Result<()> {
         Command::Unshare { if_run } => UserCommand::Unshare(selected()?, if_run),
     };
     let logs = matches!(action, UserCommand::Logs(..));
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    let devices = matches!(action, UserCommand::Devices(_));
     let value = service(account::call(action))?;
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if devices && !json {
+        return emit(&device_summary(&value)?);
+    }
     if logs && !json {
         if let Some(services) = value.as_object() {
             for (service, lines) in services {
@@ -627,6 +702,38 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[test]
+    fn device_history_distinguishes_pending_removal_from_completion() -> Result<()> {
+        let listing = device_summary(&json!({
+            "dashboard":"https://tower.example.ts.net/", "connected":false,
+            "devices":[{"node":"mobile","user":12,"active":false},{"node":"desktop","user":12,"active":true}],
+            "history":[
+                {"at_unix":1,"node":"laptop","user":12,"decision":"identity_lost"},
+                {"at_unix":2,"node":"laptop","user":12,"decision":"removed"},
+                {"at_unix":3,"node":"mobile","user":12,"decision":"owner_suspended"}
+            ]
+        }))?;
+        assert!(listing.contains("Control channel disconnected"));
+        assert!(listing.contains("mobile  user 12  suspended"));
+        assert!(listing.contains("desktop  user 12  approved"));
+        assert!(listing.contains("1970-01-01 00:00:03"));
+        assert!(
+            listing.find("credential removed").unwrap()
+                < listing.find("peer identity lost").unwrap()
+        );
+        let pending = device_summary(
+            &json!({"suspended":"mobile","pending":true,"next":"parcela ui --revoke mobile"}),
+        )?;
+        assert!(pending.contains("pending") && pending.contains("--revoke mobile"));
+        assert!(!pending.contains("Revoked"));
+        assert_eq!(
+            device_summary(&json!({"revoked":"mobile"}))?,
+            "Revoked control device mobile."
+        );
+        Ok(())
+    }
 
     #[test]
     fn discovery_is_not_a_wait_and_reconnect_always_names_an_id_and_a_path() {

@@ -1,7 +1,8 @@
 //! Loopback test adapter for check-passkey.mjs. Only the trusted test driver
 //! can choose a simulated transport identity, machine binding or owner action.
 use parcela_passkey::{
-    Account, Binding, Challenge, Channel, CommitGuard, Denied, Peer, Scope, Session, Store, Window,
+    Account, Binding, Challenge, Channel, CommitGuard, Denied, Peer, Scope, Session, Store,
+    Suspension, Window,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -16,7 +17,7 @@ type Result<T> = std::result::Result<T, Denied>;
 struct Fixture {
     account: Account,
     channel: Channel,
-    edge: Option<Binding>,
+    edge: Vec<Binding>,
     terminal: Option<Window>,
     session: Option<Session>,
 }
@@ -26,8 +27,8 @@ fn challenge<T: Serialize>(challenge: Challenge<T>) -> Value {
 }
 
 // The trusted driver will kill the account process at a precise boundary.
-fn pause(binding: &Binding) -> ! {
-    println!("{}", json!({"paused":true,"edge":[binding]}));
+fn pause(edge: &[Binding]) -> ! {
+    println!("{}", json!({"paused":true,"edge":edge}));
     io::stdout().flush().expect("test driver pipe");
     loop {
         std::thread::park();
@@ -50,9 +51,20 @@ fn commit(req: &Value, guard: &mut CommitGuard<'_>, lost: &Cell<bool>) -> Result
     Ok(())
 }
 
+fn scope() -> Result<Scope> {
+    Scope::new(Uuid::from_u128(1), Uuid::from_u128(2), NET, NAME)
+}
+
+fn offline(req: &Value) -> Result<Value> {
+    let mut store = Store::open(&std::env::current_dir()?, scope()?)?;
+    let binding: Binding = serde_json::from_value(req["expected"].clone()).map_err(|_| Denied)?;
+    store.suspend(&binding)?;
+    Ok(json!({"history":store.history()}))
+}
+
 impl Fixture {
     fn boot(req: &Value) -> Result<Self> {
-        let scope = Scope::new(Uuid::from_u128(1), Uuid::from_u128(2), NET, NAME)?;
+        let scope = scope()?;
         let dir = std::env::current_dir()?;
         let store = match req["action"].as_str() {
             Some("create") => Store::initialize(&dir, scope)?,
@@ -65,7 +77,7 @@ impl Fixture {
         Ok(Self {
             account,
             channel,
-            edge: edge.into_iter().next(),
+            edge,
             terminal: None,
             session: None,
         })
@@ -92,7 +104,7 @@ impl Fixture {
                     lost.set(true);
                 }
                 if req["pause"] == "activation" {
-                    pause(&reserved.take().expect("edge already acknowledged"));
+                    pause(&[reserved.take().expect("edge already acknowledged")]);
                 }
             }
             (!lost.get()).then(|| peer.clone())
@@ -119,13 +131,14 @@ impl Fixture {
                     expected.as_ref(),
                     live,
                     |old, next, guard| {
-                        if self.edge.as_ref() != old {
+                        if self.edge.iter().find(|b| b.node() == next.node()) != old {
                             return Err(Denied);
                         }
                         commit(&req, guard, &lost)?;
-                        self.edge = Some(next.clone());
+                        self.edge.retain(|b| b.node() != next.node());
+                        self.edge.push(next.clone());
                         if req["pause"] == "edge" {
-                            pause(next);
+                            pause(&self.edge);
                         }
                         reserved.set(Some(next.clone()));
                         if req["wrong_ack"] == true {
@@ -147,7 +160,7 @@ impl Fixture {
                     &body,
                     live,
                     |binding, guard| {
-                        if self.edge.as_ref() != Some(binding) {
+                        if !self.edge.contains(binding) {
                             return Err(Denied);
                         }
                         commit(&req, guard, &lost)?;
@@ -175,23 +188,46 @@ impl Fixture {
                     .into_iter()
                     .map(|s| json!({"binding":s.binding,"active":s.active,"replacing":s.replacing}))
                     .collect();
-                return Ok(json!({"items":items,"edge":self.edge.as_slice()}));
+                return Ok(json!({"items":items,"edge":self.edge}));
             }
-            "suspend" => self.account.suspend(self.edge.as_ref().ok_or(Denied)?)?,
-            "revoke" => {
+            "history" => return Ok(json!(self.account.checked_store()?.history())),
+            "suspend" => self
+                .account
+                .suspend(self.edge.first().ok_or(Denied)?, Suspension::Owner)?,
+            "reconcile" | "revoke" | "retire" => {
                 let binding: Binding =
                     serde_json::from_value(req["expected"].clone()).map_err(|_| Denied)?;
-                self.account.delete(&binding, |item| {
+                if req["action"] == "reconcile" {
+                    self.account.suspend(&binding, Suspension::Edge)?;
+                    return Ok(json!({}));
+                }
+                let cause = if req["action"] == "retire" {
+                    Suspension::IdentityLost
+                } else {
+                    Suspension::Owner
+                };
+                self.account.suspend(&binding, cause)?;
+                let removed = self.account.delete(&binding, |item| {
                     if req["conflict"] == true
-                        || self.edge.as_ref().is_some_and(|edge| {
-                            *edge != item.binding && Some(edge) != item.replacing.as_ref()
-                        })
+                        || self
+                            .edge
+                            .iter()
+                            .find(|b| b.node() == item.binding.node())
+                            .is_some_and(|edge| {
+                                *edge != item.binding && Some(edge) != item.replacing.as_ref()
+                            })
                     {
-                        return Err(Denied);
+                        return false;
                     }
-                    self.edge = None;
-                    Ok(())
+                    self.edge.retain(|b| b.node() != item.binding.node());
+                    if req["pause"] == "detach" {
+                        pause(&self.edge);
+                    }
+                    true
                 })?;
+                if !removed {
+                    return Err(Denied);
+                }
             }
             _ => return Err(Denied),
         }
@@ -206,8 +242,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if request.len() > 96 * 1024 {
             return Err(Denied.into());
         }
-        let input = serde_json::from_str(&request)?;
+        let input: Value = serde_json::from_str(&request)?;
         let result = match &mut fixture {
+            _ if input["action"] == "offline" => offline(&input),
             Some(driver) => driver.request(input),
             None => Fixture::boot(&input).map(|driver| {
                 fixture = Some(driver);

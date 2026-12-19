@@ -101,6 +101,45 @@ fn exact_scope_owner_and_schema_are_required_even_when_empty() {
 }
 
 #[test]
+fn owner_history_is_strict_bounded_and_cannot_include_a_credential() {
+    let (_owner, path, _data) = fixture();
+    let mut store = Store::open(&path, scope()).unwrap();
+    let mut next = store.state.clone();
+    for id in 1..=HISTORY + 2 {
+        let binding = Binding::new(scope(), "desktop", id as u64, [42; 32]).unwrap();
+        next.record(&binding, Decision::OwnerSuspended).unwrap();
+    }
+    store.save(next).unwrap();
+    drop(store);
+    let mut store = Store::open(&path, scope()).unwrap();
+    let events = store.history();
+    assert_eq!(events.len(), HISTORY);
+    assert_eq!(events.first().unwrap().user, 3);
+    assert_eq!(events.last().unwrap().user, HISTORY as u64 + 2);
+    let event = &events[0];
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        serde_json::json!({
+            "at_unix":event.at_unix,
+            "node":"desktop",
+            "user":3,
+            "decision":"owner_suspended"
+        })
+    );
+    let original = store.state.bytes().unwrap();
+    let mut oversized = store.state.clone();
+    oversized.history.push(event.clone());
+    assert!(store.save(oversized).is_err());
+    let mut invalid = store.state.clone();
+    invalid.history[0].node = "other\naccount".into();
+    assert!(store.save(invalid).is_err());
+    assert_eq!(original, store.state.bytes().unwrap());
+    let mut invalid: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    invalid["history"][0]["digest"] = serde_json::json!("credential");
+    assert!(serde_json::from_value::<Snapshot>(invalid).is_err());
+}
+
+#[test]
 fn no_links_or_shared_permissions_at_any_private_path() {
     let (_owner, path, data) = fixture();
     let dir = path.join(DIR);

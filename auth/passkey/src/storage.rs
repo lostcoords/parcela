@@ -4,7 +4,11 @@
 use super::*;
 use files::Files;
 use rustix::process::getuid;
-use std::{io, path::Path};
+use std::{
+    io,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 mod files;
 #[cfg(test)]
@@ -74,11 +78,51 @@ pub struct Status {
     pub replacing: Option<Binding>,
 }
 
+/// A cold reconciliation does not disclose whether a peer disappeared or
+/// policy changed. Only an explicit live retirement reports identity loss.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Suspension {
+    Owner,
+    IdentityLost,
+    Edge,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Staged,
+    Active,
+    Suspended(Suspension),
+}
+
+const HISTORY: usize = 64;
+
+/// No account ID, passkey, binding digest or session material. These events
+/// live in the same private snapshot as the decision they describe.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    at_unix: u64,
+    node: String,
+    user: u64,
+    decision: Decision,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Decision {
+    OwnerSuspended,
+    IdentityLost,
+    EdgeSuspended,
+    Removed,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     record: Record,
-    active: bool,
+    phase: Phase,
     replacing: Option<Binding>,
 }
 
@@ -86,7 +130,7 @@ impl Entry {
     fn status(&self) -> Status {
         Status {
             binding: Binding::of(&self.record),
-            active: self.active,
+            active: self.phase == Phase::Active,
             replacing: self.replacing.clone(),
         }
     }
@@ -99,15 +143,21 @@ struct Snapshot {
     owner: u32,
     scope: Scope,
     entries: Vec<Entry>,
+    history: Vec<Event>,
 }
 
 impl Snapshot {
     fn check(&self, scope: &Scope) -> Result<()> {
         require(
-            self.version == 1
+            self.version == 2
                 && self.owner == getuid().as_raw()
                 && self.scope == *scope
-                && self.entries.len() <= LIMIT,
+                && self.entries.len() <= LIMIT
+                && self.history.len() <= HISTORY
+                && self
+                    .history
+                    .iter()
+                    .all(|event| identifier(&event.node) && event.user != 0),
         )?;
         // Validate staged records too. A second registration may never take
         // over a reserved peer, handle or credential ID.
@@ -120,7 +170,11 @@ impl Snapshot {
             let binding = Binding::of(&entry.record);
             require(digests.insert(binding.digest))?;
             if let Some(old) = &entry.replacing {
-                require(!entry.active && binding.replaces(old) && digests.insert(old.digest))?;
+                require(
+                    entry.phase != Phase::Active
+                        && binding.replaces(old)
+                        && digests.insert(old.digest),
+                )?;
             }
         }
         Ok(())
@@ -131,6 +185,23 @@ impl Snapshot {
             .iter()
             .position(|e| Binding::of(&e.record) == *binding)
             .ok_or(Denied)
+    }
+
+    fn record(&mut self, binding: &Binding, decision: Decision) -> Result<()> {
+        let at_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Denied)?
+            .as_secs();
+        if self.history.len() == HISTORY {
+            self.history.remove(0);
+        }
+        self.history.push(Event {
+            at_unix,
+            node: binding.node.clone(),
+            user: binding.user,
+            decision,
+        });
+        Ok(())
     }
 
     fn bytes(&self) -> Result<Vec<u8>> {
@@ -160,10 +231,11 @@ impl Store {
     pub fn initialize(path: &Path, scope: Scope) -> Result<Self> {
         scope.check()?;
         let state = Snapshot {
-            version: 1,
+            version: 2,
             owner: getuid().as_raw(),
             scope,
             entries: Vec::new(),
+            history: Vec::new(),
         };
         let files = Files::initialize(path, &state.bytes()?)?;
         Ok(Self { files, state })
@@ -178,6 +250,42 @@ impl Store {
 
     pub fn inventory(&self) -> Vec<Status> {
         self.state.entries.iter().map(Entry::status).collect()
+    }
+
+    pub fn history(&self) -> &[Event] {
+        &self.state.history
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.state.scope
+    }
+
+    /// An offline owner can only close admission. This handle has no
+    /// verifier or channel and cannot delete or reactivate a credential.
+    pub fn suspend(&mut self, binding: &Binding) -> Result<()> {
+        self.close(binding, Suspension::Owner)
+    }
+
+    fn close(&mut self, binding: &Binding, cause: Suspension) -> Result<()> {
+        let mut next = self.state.clone();
+        let index = next.index(binding)?;
+        let phase = next.entries[index].phase;
+        // A reconcile after an interruption must not overwrite a known
+        // cause. Repeating an owner request is idempotent across a restart.
+        if phase == Phase::Suspended(cause) || (cause == Suspension::Edge && phase != Phase::Active)
+        {
+            return Ok(self.files.verify()?);
+        }
+        next.entries[index].phase = Phase::Suspended(cause);
+        next.record(
+            binding,
+            match cause {
+                Suspension::Owner => Decision::OwnerSuspended,
+                Suspension::IdentityLost => Decision::IdentityLost,
+                Suspension::Edge => Decision::EdgeSuspended,
+            },
+        )?;
+        self.save(next)
     }
 
     /// Supply the complete protected dispatch inventory for this enrollment.
@@ -197,7 +305,7 @@ impl Store {
         }
         let mut records = Vec::new();
         for entry in &self.state.entries {
-            if entry.active {
+            if entry.phase == Phase::Active {
                 require(edge.contains(&Binding::of(&entry.record)))?;
                 records.push(entry.record.clone());
             }
@@ -221,19 +329,23 @@ impl Store {
             Write::Register(Some(old)) => {
                 let old_entry = next.entries.remove(next.index(old)?);
                 require(
-                    !old_entry.active && old_entry.replacing.is_none() && binding.replaces(old),
+                    old_entry.phase != Phase::Active
+                        && old_entry.replacing.is_none()
+                        && binding.replaces(old),
                 )?;
                 Some(old.clone())
             }
             Write::Update => {
                 let old_entry = next.entries.remove(next.index(&binding)?);
-                require(old_entry.active && old_entry.record.handle == record.handle)?;
+                require(
+                    old_entry.phase == Phase::Active && old_entry.record.handle == record.handle,
+                )?;
                 None
             }
         };
         next.entries.push(Entry {
             record: record.clone(),
-            active: false,
+            phase: Phase::Staged,
             replacing,
         });
         self.save(next)?;
@@ -245,8 +357,8 @@ impl Store {
     fn activate(&mut self, accepted: &Binding, approved: impl FnOnce() -> bool) -> Result<()> {
         let mut next = self.state.clone();
         let index = next.index(accepted)?;
-        require(!next.entries[index].active)?;
-        next.entries[index].active = true;
+        require(next.entries[index].phase == Phase::Staged)?;
+        next.entries[index].phase = Phase::Active;
         next.entries[index].replacing = None;
         next.check(&self.state.scope)?;
         self.files.activate(&next.bytes()?, approved)?;
@@ -268,6 +380,13 @@ impl Account {
 
     pub fn inventory(&self) -> Vec<Status> {
         self.store.inventory()
+    }
+
+    /// Never present a stale inventory as the owner's durable record after
+    /// a failed or uncertain write.
+    pub fn checked_store(&self) -> Result<&Store> {
+        self.store.files.verify()?;
+        Ok(&self.store)
     }
 
     /// The edge must atomically compare expected (None means unoccupied),
@@ -327,28 +446,29 @@ impl Account {
 
     /// Close admission immediately and durably before a revoke or explicitly
     /// authorized replacement. Already closed records remain closed.
-    pub fn suspend(&mut self, binding: &Binding) -> Result<()> {
-        let mut next = self.store.state.clone();
-        let index = next.index(binding)?;
-        if next.entries[index].active {
-            self.agent.revoke(binding.node(), binding.digest);
-            next.entries[index].active = false;
-            self.store.save(next)?;
-        }
-        Ok(())
+    pub fn suspend(&mut self, binding: &Binding, cause: Suspension) -> Result<()> {
+        self.store.state.index(binding)?;
+        self.agent.revoke(binding.node(), binding.digest);
+        self.store.close(binding, cause)
     }
 
     /// The caller closes streams and confirms that the machine has removed
-    /// both possible bindings. Failure leaves the record durably suspended.
+    /// both possible bindings. A missing acknowledgement returns false and
+    /// leaves the record durably suspended for an explicit retry.
     pub fn delete(
         &mut self,
         binding: &Binding,
-        detach: impl FnOnce(&Status) -> Result<()>,
-    ) -> Result<()> {
-        self.suspend(binding)?;
+        detach: impl FnOnce(&Status) -> bool,
+    ) -> Result<bool> {
+        self.store.files.verify()?;
         let mut next = self.store.state.clone();
         let entry = next.entries.remove(next.index(binding)?);
-        detach(&entry.status())?;
-        self.store.save(next)
+        require(matches!(entry.phase, Phase::Suspended(_)))?;
+        if !detach(&entry.status()) {
+            return Ok(false);
+        }
+        next.record(binding, Decision::Removed)?;
+        self.store.save(next)?;
+        Ok(true)
     }
 }

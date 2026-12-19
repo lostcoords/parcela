@@ -3,9 +3,7 @@ use crate::machine::control;
 use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 use tokio::sync::Notify;
 
-#[tokio::test]
-async fn a_queued_private_action_needs_both_the_live_channel_and_account_credential() -> Result<()>
-{
+fn fixture(edge: Edge) -> Result<(tempfile::TempDir, Arc<Access>)> {
     // Only the wire peer is synthetic. No passkey or paired device exists
     // in the disposable store, even when the peer claims a valid binding.
     let root = tempfile::Builder::new()
@@ -18,9 +16,6 @@ async fn a_queued_private_action_needs_both_the_live_channel_and_account_credent
         "tower.fixture.ts.net",
     )?;
     let account = Store::initialize(&root.path().canonicalize()?, scope.clone())?.connect(&[])?;
-    let binding = Binding::new(scope.clone(), "desktop", 17, [1; 32])?;
-    let wrong = Binding::new(scope.clone(), "desktop", 17, [2; 32])?;
-    let (edge, server) = Edge::pair();
     let access = Arc::new(Access {
         owner: Weak::new(),
         edge,
@@ -33,6 +28,44 @@ async fn a_queued_private_action_needs_both_the_live_channel_and_account_credent
             sessions: HashMap::new(),
         }),
     });
+    Ok((root, access))
+}
+
+#[tokio::test]
+async fn handshake_loss_never_attaches_the_private_verifier() -> Result<()> {
+    let (edge, server) = Edge::pair();
+    let (_root, access) = fixture(edge)?;
+    assert!(access.credentials()?.account.agent().invite().is_err());
+    let (a, b) = UnixStream::pair()?;
+    let (_account, broker) = control::Agent::pair();
+    let agent = tokio::spawn(server.run(a, |_: Delivery| async { Reply::Denied }));
+    let reconciling = Arc::new(Notify::new());
+    let request = reconciling.clone();
+    let peer = tokio::spawn(broker.run(b, move |check| {
+        let request = request.clone();
+        async move {
+            assert!(matches!(check, Check::Reconcile(items) if items.is_empty()));
+            request.notify_one();
+            std::future::pending::<Answer>().await
+        }
+    }));
+    let worker = access.clone();
+    let opening = spawn_blocking(move || worker.boot());
+    timeout(CHECK, reconciling.notified()).await?;
+    peer.abort();
+    assert!(opening.await?.is_err());
+    assert!(agent.await?.is_err());
+    assert!(access.credentials()?.account.agent().invite().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_queued_private_action_needs_both_the_live_channel_and_account_credential() -> Result<()>
+{
+    let (edge, server) = Edge::pair();
+    let (_root, access) = fixture(edge)?;
+    let binding = Binding::new(access.scope.clone(), "desktop", 17, [1; 32])?;
+    let wrong = Binding::new(access.scope.clone(), "desktop", 17, [2; 32])?;
 
     let browser = browser::Browser::default();
     let (_, id) = browser.private_session(ipc::stamp()?)?;

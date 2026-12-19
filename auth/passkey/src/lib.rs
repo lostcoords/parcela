@@ -23,7 +23,7 @@ use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Duration};
-pub use storage::{Account, Binding, Status, Store};
+pub use storage::{Account, Binding, Event, Status, Store, Suspension};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Passkey, Url, Webauthn, WebauthnBuilder};
 
