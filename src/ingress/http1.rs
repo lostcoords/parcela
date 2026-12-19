@@ -1,7 +1,7 @@
 //! HTTP/1 serializes responses. A stalled writer can be cancelled by dropping
 //! this one connection. The WebSocket task takes ownership after an upgrade.
 use super::hints::Writer;
-use super::output::{Flush, Wire};
+use super::output::{Output, Responses, Wire};
 use super::{
     forward::{self, Connection, FramePoll, Payload, Reply},
     framing::Framing,
@@ -19,22 +19,14 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{io, pin::Pin, sync::Arc, task::Context, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::{mpsc, oneshot},
+    sync::mpsc,
 };
 
-#[derive(Clone)]
-struct Current {
-    pending: Arc<std::sync::Mutex<Vec<oneshot::Sender<()>>>>,
-    abort: mpsc::Sender<()>,
-}
-
-struct Sending(Payload, Current, Option<oneshot::Sender<()>>);
+struct Sending(Payload, Responses);
 
 impl Drop for Sending {
     fn drop(&mut self) {
-        if let Some(done) = self.2.take() {
-            self.1.pending.lock().expect("flush queue").push(done);
-        }
+        self.1.encoded();
     }
 }
 
@@ -57,7 +49,7 @@ async fn handle<W: AsyncWrite + Unpin>(
     req: Request<Incoming>,
     connection: Arc<Connection>,
     framing: Framing,
-    active: Current,
+    active: Responses,
     mut hints: Writer<W>,
 ) -> io::Result<Reply> {
     let (mut reply, close) = match framing.check() {
@@ -68,12 +60,12 @@ async fn handle<W: AsyncWrite + Unpin>(
             // Hyper owns automatic 100 Continue. Suppress optional hints when
             // the body reader could still be writing an interim response, or
             // a preceding pipelined response is waiting for a flush.
-            let send_hints = !req.headers().contains_key(hyper::header::EXPECT)
-                && active.pending.lock().expect("flush queue").is_empty();
+            let send_hints =
+                !req.headers().contains_key(hyper::header::EXPECT) && !active.pending();
             let (tx, mut rx) = mpsc::channel(4);
             let task = forward::handle(req, connection, send_hints.then_some(tx));
             tokio::pin!(task);
-            let reply = loop {
+            let mut reply = loop {
                 tokio::select! {
                     biased;
                     Some(hint) = rx.recv() => hints.write_hint(hint).await?,
@@ -82,6 +74,14 @@ async fn handle<W: AsyncWrite + Unpin>(
             };
             while let Ok(hint) = rx.try_recv() {
                 hints.write_hint(hint).await?;
+            }
+            // An interim write may have stalled after the final reply arrived.
+            if reply
+                .extensions()
+                .get::<Arc<Operation>>()
+                .is_some_and(|op| !op.active())
+            {
+                reply = forward::empty(StatusCode::SERVICE_UNAVAILABLE);
             }
             let refused = upgrade && reply.status() != StatusCode::SWITCHING_PROTOCOLS;
             (reply, close || refused)
@@ -93,16 +93,8 @@ async fn handle<W: AsyncWrite + Unpin>(
             .insert(CONNECTION, HeaderValue::from_static("close"));
     }
     if let Some(op) = reply.extensions_mut().remove::<Arc<Operation>>() {
-        let (done, mut flushed) = oneshot::channel();
-        let abort = active.abort.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = &mut flushed => {},
-                _ = op.revoked() => { let _ = abort.try_send(()); let _ = flushed.await; },
-            }
-        });
-        reply = reply.map(|body| Sending(body, active, Some(done)).boxed_unsync());
+        active.start(op);
+        reply = reply.map(|body| Sending(body, active).boxed_unsync());
     }
     Ok(reply)
 }
@@ -115,18 +107,13 @@ where
     let hints = Writer::new(write);
     let io = tokio::io::join(read, hints.clone());
     let framing = Framing::default();
-    let flush = Flush::default();
+    let active = Responses::default();
     let wire = Wire {
         io,
         framing: Some(framing.clone()),
-        flush: flush.clone(),
+        flush: active.clone(),
     };
-    let (abort, mut cancelled) = mpsc::channel(1);
-    let active = Current {
-        pending: Arc::default(),
-        abort,
-    };
-    let pending = active.pending.clone();
+    let pending = active.clone();
     let svc = service_fn(move |req| {
         handle(
             req,
@@ -146,17 +133,13 @@ where
         .serve_connection(TokioIo::new(wire), svc)
         .with_upgrades();
     tokio::pin!(task);
-    let drive = std::future::poll_fn(|cx| {
-        flush.begin();
-        let result = task.as_mut().poll(cx);
-        if flush.complete() {
-            pending.lock().expect("flush queue").clear();
-        }
-        result
-    });
-    tokio::select! {
-        biased;
-        _ = cancelled.recv() => {},
-        _ = drive => {},
-    }
+    std::future::poll_fn(|cx| {
+        pending.before_write(cx)?;
+        task.as_mut().poll(cx).map(|_| Ok::<_, io::Error>(()))
+    })
+    .await
+    .ok();
 }
+
+#[cfg(test)]
+mod tests;
