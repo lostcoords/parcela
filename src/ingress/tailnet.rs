@@ -477,7 +477,7 @@ impl Listener {
 
 /// Pin the live local publication before any SDK or certificate work. A
 /// replacement on the same durable name can never satisfy this capability.
-#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+#[cfg(any(test, all(target_os = "linux", feature = "native-tailnet")))]
 pub(crate) struct App {
     account: Uuid,
     binding: Uuid,
@@ -485,7 +485,7 @@ pub(crate) struct App {
     original: super::lease::Route,
 }
 
-#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+#[cfg(any(test, all(target_os = "linux", feature = "native-tailnet")))]
 impl App {
     pub(crate) fn pin(
         registry: &super::Registry,
@@ -519,7 +519,7 @@ impl App {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+#[cfg(any(test, all(target_os = "linux", feature = "native-tailnet")))]
 impl Listener {
     pub(crate) fn alias(&self, name: &str, app: &App, service: Option<Service>) -> Result<Claim> {
         let mut target = self.target(name, app.account, service)?;
@@ -657,9 +657,21 @@ mod tests {
         })
     }
 
-    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn aliases_pin_one_local_publication_and_share_its_limits() -> Result<()> {
+        check_alias("one.dev.example", None).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn service_aliases_pin_the_vip_and_local_publication() -> Result<()> {
+        check_alias(FIRST, Some("100.64.0.2")).await
+    }
+
+    async fn check_alias(name: &str, vip: Option<&str>) -> Result<()> {
+        use crate::ingress::grant::COOKIE;
+        use hyper::{HeaderMap, StatusCode, header};
+        use std::time::Duration;
+
         let account = Uuid::new_v4();
         let binding = Uuid::new_v4();
         let (local, _lifetime) = Edge::new(
@@ -680,36 +692,31 @@ mod tests {
         assert!(App::pin(&local, &claim, Uuid::new_v4(), binding).is_err());
         assert!(App::pin(&local, &claim, account, Uuid::new_v4()).is_err());
         let app = App::pin(&local, &claim, account, binding)?;
-        let apps = listener(Naming::Domains(HashMap::from([(
-            account,
-            "dev.example".into(),
-        )])))?;
-        let name = "one.dev.example";
-        let alias = apps.alias(name, &app, None)?;
-        assert!(apps.alias(name, &app, None).is_err());
-        assert!(alias.bind(first, backend.clone(), Access::Local).is_err());
-        let _paired = alias.bind(first, backend.clone(), Access::Paired)?;
-        let private = apps.edge.routes.entry(name).unwrap();
-        let permit = private.limits.streams.take().unwrap();
+        let apps = listener(match vip {
+            Some(_) => Naming::Services,
+            None => Naming::Domains(HashMap::from([(account, "dev.example".into())])),
+        })?;
+        let advertised = |id| vip.and_then(|ip| service(id, ip));
+        let alias = apps.alias(name, &app, advertised(1))?;
+        assert!(apps.alias(name, &app, advertised(2)).is_err());
+        let replacement = Publication {
+            run: 2,
+            revision: 1,
+        };
         assert!(
-            local
-                .entry(app_name)
-                .unwrap()
-                .limits
-                .streams
-                .take()
-                .is_none()
+            alias
+                .bind(replacement, backend.clone(), Access::Paired)
+                .is_err()
         );
-        local.quota(account, 2);
-        assert!(private.limits.streams.take().is_some());
-        drop(permit);
-        assert_eq!(local.streams_in_use(account), (0, 0));
-        let evidence = || -> Result<Evidence> {
+        assert!(alias.bind(first, backend.clone(), Access::Local).is_err());
+        let paired = alias.bind(first, backend.clone(), Access::Paired)?;
+        let private = apps.edge.routes.entry(name).unwrap();
+        let evidence = |id| -> Result<Evidence> {
             Ok(Evidence {
                 peer: apps.peer("visitor", 1, NonZeroU64::new(1).unwrap())?,
                 source: "100.64.0.9:5000".parse()?,
-                destination: "100.64.0.1:443".parse()?,
-                service: None,
+                destination: SocketAddr::new(vip.unwrap_or("100.64.0.1").parse()?, 443),
+                service: vip.map(|_| (NonZeroU64::new(id).unwrap(), name.into())),
             })
         };
         let admit = |entry: &Entry, incoming| {
@@ -720,29 +727,82 @@ mod tests {
                 .admit(name.into(), incoming, &entry.reservation)
                 .is_some()
         };
-        assert!(admit(&private, evidence()?));
-        let delayed = evidence()?;
+        assert!(admit(&private, evidence(1)?));
+        if vip.is_some() {
+            let mut wrong_vip = evidence(1)?;
+            wrong_vip.destination = "100.64.0.3:443".parse()?;
+            assert!(!admit(&private, wrong_vip));
+            assert!(apps.alias(SECOND, &app, advertised(2)).is_err());
+        }
+
+        let peer = evidence(1)?.peer.identity();
+        let token = "x".repeat(32);
+        let _grant = paired.approve(&peer, &token, Duration::from_secs(60))?;
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse()?);
+        let enter = |entry: &Entry| {
+            entry.reservation.current().unwrap().enter(
+                &headers,
+                &peer,
+                entry.limits.streams.clone(),
+            )
+        };
+        let operation = enter(&private).unwrap();
+        let local_app = local.entry(app_name).unwrap();
+        assert_eq!(enter(&local_app).err(), Some(StatusCode::TOO_MANY_REQUESTS));
+        local.quota(account, 2);
+        let local_operation = enter(&local_app).unwrap();
+        assert_eq!(local.streams_in_use(account), (2, 0));
+        assert_eq!(enter(&private).err(), Some(StatusCode::TOO_MANY_REQUESTS));
+
+        // Even a matching Service activation cannot authorize a stream
+        // accepted before the new alias was installed.
+        let delayed = evidence(2)?;
         apps.release(&alias);
-        assert!(!admit(&private, evidence()?));
-        let next = apps.alias(name, &app, None)?;
+        tokio::time::timeout(Duration::from_secs(1), operation.revoked()).await?;
+        assert!(!admit(&private, evidence(1)?));
+        assert!(local_operation.active());
+        assert_eq!(local.streams_in_use(account), (2, 0));
+        drop((operation, local_operation));
+        assert_eq!(local.streams_in_use(account), (0, 0));
+
+        let next = apps.alias(name, &app, advertised(2))?;
         let _paired = next.bind(first, backend.clone(), Access::Paired)?;
         apps.release(&alias);
         let current = apps.edge.routes.entry(name).unwrap();
         assert!(!admit(&current, delayed));
-        assert!(admit(&current, evidence()?));
-        drop(lease);
-        let _replacement = claim.bind(
-            Publication {
-                run: 2,
-                revision: 1,
-            },
-            backend,
-            Access::Local,
-        )?;
+        assert!(admit(&current, evidence(2)?));
+        assert_eq!(enter(&current).err(), Some(StatusCode::FORBIDDEN));
+        if vip.is_some() {
+            assert!(!admit(&current, evidence(1)?));
+        }
+
+        lease.withdraw().await?;
+        let _replacement = claim.bind(replacement, backend.clone(), Access::Local)?;
         assert!(!app.live());
-        assert!(!admit(&current, evidence()?));
+        assert!(!admit(&current, evidence(2)?));
         apps.release(&next);
-        assert!(apps.alias(name, &app, None).is_err());
+        assert!(apps.alias(name, &app, advertised(3)).is_err());
+
+        let fresh = App::pin(&local, &claim, account, binding)?;
+        let alias = apps.alias(name, &fresh, advertised(3))?;
+        assert!(alias.bind(first, backend.clone(), Access::Paired).is_err());
+        let paired = alias.bind(replacement, backend.clone(), Access::Paired)?;
+        let current = apps.edge.routes.entry(name).unwrap();
+        assert!(admit(&current, evidence(3)?));
+        assert_eq!(enter(&current).err(), Some(StatusCode::FORBIDDEN));
+        paired.withdraw().await?;
+        assert!(!admit(&current, evidence(3)?));
+        let restarted = Publication {
+            revision: 2,
+            ..replacement
+        };
+        assert!(alias.bind(restarted, backend, Access::Paired).is_err());
+        if let Some(service) = advertised(4) {
+            assert!(apps.reactivate_service(&alias, service).is_err());
+        }
+        apps.release(&alias);
+        assert!(fresh.live());
         Ok(())
     }
 

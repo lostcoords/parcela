@@ -117,7 +117,10 @@ impl Reservation {
             source_run: match binding {
                 #[cfg(all(target_os = "linux", feature = "native-lan"))]
                 Binding::Lan(target) => Some(target.original.publication.run),
-                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                #[cfg(any(
+                    all(test, feature = "private-ingress"),
+                    all(target_os = "linux", feature = "native-tailnet")
+                ))]
                 Binding::Tailnet(target) => target.original().map(|route| route.publication.run),
                 _ => None,
             },
