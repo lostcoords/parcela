@@ -20,9 +20,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: cargo test --locked --lib ingress::
-      - run: cargo build --locked --example native-ingress
-      - run: node scripts/check-native.mjs target/debug/examples/native-ingress
+      - run: scripts/check-native
+      - name: Vite HMR over trusted HTTPS
+        if: runner.os == 'Linux'
+        working-directory: tests/fixtures/hmr
+        run: |
+          sudo apt-get install -y libnss3-tools
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+          node check.mjs ../../../target/debug/examples/native-ingress
+  reference-streams:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reproduce the published v0.14.0 WebSocket regression
+        run: |
+          mkdir -p target/reference
+          cd target/reference
+          curl -fsSL -o parcela.tar.gz https://github.com/lostcoords/parcela/releases/download/v0.14.0/parcela-x86_64-unknown-linux-gnu.tar.gz
+          echo '779aa3d0b685e4cb27da5c09a9caa499a3d18bcd92b3b3eaed9a3136c3c446ab  parcela.tar.gz' | sha256sum -c -
+          curl -fsSL -o caddy.tar.gz https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz
+          echo '0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75  caddy.tar.gz' | sha512sum -c -
+          tar xzf parcela.tar.gz --strip-components=1 parcela-x86_64-unknown-linux-gnu/parcela
+          tar xzf caddy.tar.gz caddy
+          ../../scripts/check-reference ./parcela --caddy "$PWD/caddy"
   check:
     strategy:
       fail-fast: false

@@ -1,0 +1,9 @@
+{
+  "name": "parcela-ingress-fixture",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "playwright": "1.66.0",
+    "vite": "8.4.4"
+  }
+}

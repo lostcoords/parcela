@@ -24,8 +24,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Connection', 'Upgrade')
             self.send_header('Sec-WebSocket-Accept', accept)
             self.end_headers()
-            self.wfile.write(b'\x81\x05hello')
-            self.wfile.flush()
+            while True:
+                self.wfile.write(b'\x81\x05hello')
+                self.wfile.flush()
+                if sys.argv[1:] != ['continuous']:
+                    break
+                time.sleep(.08)
             return
         if self.path == '/page':
             page = b'<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>page</title></head><body>page</body></html>'

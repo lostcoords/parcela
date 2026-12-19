@@ -1,6 +1,6 @@
 # URL and listener decisions
 
-**Product decision · 19 December 2026 · proposed replacement**
+**Product decision · 19 December 2026 · approved replacement design**
 
 [Product requirements](native-ingress.md#sharing-and-identity) · [Browser contract](native-ingress-contract.md#browser-and-http-behavior) · [Name decision](#the-name-decision) · [Listener options](#listener-options) · [Proof before release](#proof-before-release)
 

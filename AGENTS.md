@@ -1,18 +1,16 @@
 # Parcela
 
-Workspace/environment organization and named HTTPS for arbitrary local services.
-Use jj for version control; preserve unrelated work and never use mutating Git commands.
+Workspace organization, supervised project commands and named HTTPS.
+Use jj for version control. Preserve unrelated work and never use mutating Git commands here.
 
 - Follow docs/AGENTS.md for the site. After a UI kit upgrade, refresh it with `cd docs && bin/rails g lostcoords_ui:agents`.
-- Read docs/app/views/pages/architecture.html.md before architecture changes.
-- Keep Caddy as the maintained routing/TLS backend. Parcela's own supervisor runs each environment's processes.
-- Defaults: HTTPS on the no-sudo port 1443, loopback only, flat names, tenants off.
-- Never take over listeners, trust a CA, expose LAN/tailnet services, or delete source/data implicitly. Sharing is per run, from explicit flags, environment settings or host defaults the person set with `parcela config`; never from the project. Domain routes remain loopback-only; `--no-share` disables all sharing. Never Tailscale Funnel.
-- CA trust only from `parcela trust` or the first `up` on a terminal, behind the system password prompt; never without a terminal. System services only from `parcela relay install`; login services only from `parcela autostart enable`.
-- Tests that give Parcela a terminal set `PARCELA_NO_TRUST=1`.
-- Share live tests only on disposable environments, and check `down` removes the mDNS names and `tailscale serve` config.
-- Keep project commands/data policy in configuration; no framework assumptions in core.
-- Run cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test, and scripts/check for code changes.
-- Test live processes only in disposable directories with isolated state and explicit test ports.
-- No GUI focus, clipboard changes, test audio, or system-wide input.
-- Describe verified results and explicit unsupported/unverified functionality; docs are not runtime proof.
+- Read docs/app/views/pages/architecture.html.md and specs/native-ingress{,-contract,-urls}.md before architecture changes. The approved native design supersedes the v0.14 architecture.
+- Keep the released CLI working on Caddy during development. Extend the isolated Rust ingress. No runtime backend switch or fallback. Replace the released backend only after the mandatory gates pass on Linux and macOS. Gate each optional integration separately.
+- One administrator-provisioned installation owns exact loopback HTTPS on 1443 by default. A dedicated edge handles TLS and admission. Keep the issuer separate. Run project commands and dashboard controls only as the enrolled OS user. Never trust a project-supplied route, UID, command for the edge or certificate.
+- Keep project commands and data policy in configuration. No framework assumptions in core. Keep worktree identity, data ownership and public origins independent of display names.
+- Native runs start local. Only an explicit grant on a healthy endpoint may share it. LAN, one embedded tailnet device and VM reviews are separate opt-ins. Never use Funnel, modify a host's Serve rules or fall back to host execution for a PR.
+- Never take over listeners, install trust, expose services, change system jobs or delete source or data implicitly. Native trust requires an explicit terminal `parcela trust` and OS approval. No trust on startup. Keep control credentials and commands off app origins.
+- Test live processes only in disposable directories with isolated state and explicit test ports. Set `PARCELA_NO_TRUST=1` for terminal tests. Test installation and system trust only in disposable guests. Use an authorized disposable network for sharing and verify withdrawal, including mDNS and any reference Serve rules.
+- Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `scripts/check` for code changes. Run the native and relevant live checks for changed behavior.
+- No GUI focus, clipboard changes, test audio or system-wide input. No push, deployment or live cutover without separate approval.
+- Record real results and unverified cases against the gate IDs. Docs, mocks and skipped tests are not runtime evidence.

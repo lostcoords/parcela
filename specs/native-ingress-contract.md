@@ -1,6 +1,6 @@
 # Native ingress engineering and acceptance contract
 
-Companion to the [product requirements](native-ingress.md). This is a proposed contract for implementation and testing. No production feature or platform is certified by this document.
+Companion to the [product requirements](native-ingress.md). This is the approved contract for implementation and testing. No production feature or platform is certified by this document.
 
 ## Evidence and alternatives
 

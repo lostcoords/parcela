@@ -1,6 +1,6 @@
 # Parcela architecture refactor and simplification
 
-**Product requirements · 19 December 2026 · proposed breaking release after v0.14.0**
+**Product requirements · 19 December 2026 · approved design for a breaking release after v0.14.0**
 
 [Decision](#decision) · [Developer experience](#developer-experience) · [Architecture](#architecture) · [Sharing](#sharing-and-identity) · [URL tradeoffs and other proxies](native-ingress-urls.md#url-and-listener-decisions) · [Reviews](#review-and-agent-workflows) · [Clean installation](#clean-installation) · [Release gates](#delivery-and-release-gates) · [Boundary review](native-ingress-contract.md#boundary-review) · [Engineering contract](native-ingress-contract.md) · [Vostro PARC-97](https://vostro.lostcoords.com/i/lostcoords/PARC-97)
 
@@ -323,6 +323,8 @@ Ship a clean break from v0.14. No import tool, old configuration parser, compati
 5. **Uninstall.** Drain routes, sign out the Parcela device, remove owned jobs and sockets and report outstanding trust and DNS cleanup. Preserve source and application data.
 
 ## Delivery and release gates
+
+[Recorded results and remaining verification](native-ingress-evidence.md) distinguish reference behavior from candidate results.
 
 | Gate | Required outcome | Tracking |
 | --- | --- | --- |
