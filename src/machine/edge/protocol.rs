@@ -110,6 +110,7 @@ pub enum Action {
     Prepare(Plan),
     Close(Uuid),
     Finish(Uuid),
+    Retirement(Uuid),
     Retire(Uuid),
     Sharing(Sharing),
     Pulse {
@@ -208,6 +209,7 @@ pub enum Applied {
         shares: Vec<Shared>,
         draining: BTreeSet<Uuid>,
     },
+    Retirement(Vec<String>),
     Shared(Shared),
     Visitors {
         share: Shared,

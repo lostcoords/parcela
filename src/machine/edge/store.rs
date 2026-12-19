@@ -249,7 +249,10 @@ impl Store {
         // enrollment. Retiring the local hostname never frees its token.
         tx.execute_batch(
             "CREATE UNIQUE INDEX IF NOT EXISTS endpoint_tokens
-            ON names(substr(hostname,-20,10)) WHERE service!='';",
+            ON names(substr(hostname,-20,10)) WHERE service!='';
+            CREATE TABLE IF NOT EXISTS service_assignments(
+                binding TEXT PRIMARY KEY REFERENCES names(binding)
+            ) STRICT;",
         )?;
         let boot: String = tx.query_row("SELECT boot FROM machine", [], |r| r.get(0))?;
         let current = crate::process::boot_id()?;
@@ -426,6 +429,13 @@ impl Store {
                 endpoints: BTreeMap::new(), ports: BTreeMap::new() };
             for (service, label) in &plan.services {
                 let name = reserve(tx, owner, plan.workspace, service, label)?;
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                if let Some(policy) = policy.tailnet.as_ref().filter(|p| p.apps.contains(&owner.id)
+                    && p.names == crate::machine::policy::Naming::Services)
+                    && policy.services.get(&name.tailnet(owner.id, policy)?.hostname).is_some_and(|s| s.owner == owner.id)
+                {
+                    tx.execute("INSERT OR IGNORE INTO service_assignments VALUES (?1)",[name.binding.to_string()])?;
+                }
                 result.endpoints.insert(service.clone(), (name, ports.next().context("missing_endpoint_port")?));
             }
             result.ports.extend(plan.ports.iter().cloned().zip(ports));
@@ -479,6 +489,31 @@ impl Store {
         })
     }
 
+    /// The actual Tailscale definition is svc:app-<tag>. Remember only
+    /// the assigned binding, including after a switch to wildcard DNS.
+    /// A planned URL alone never implies an administrator created it.
+    pub(super) fn retirement_services(
+        &self,
+        account: Uuid,
+        workspace: Uuid,
+    ) -> Result<Vec<String>> {
+        ensure!(!workspace.is_nil(), "dashboard_reserved");
+        let conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check_installation(&conn, self.installation)?;
+        let mut query = conn.prepare(
+            "SELECT binding FROM service_assignments JOIN names USING(binding)
+             WHERE account=?1 AND workspace=?2 AND service!=''",
+        )?;
+        let mut names = Vec::new();
+        let mut rows = query.query(params![account.to_string(), workspace.to_string()])?;
+        while let Some(row) = rows.next()? {
+            let binding = row.get::<_, String>(0)?.parse()?;
+            names.push(format!("svc:app-{}", suffix(account, binding, 10)));
+        }
+        names.sort();
+        Ok(names)
+    }
+
     pub fn retire(&self, account: Uuid, workspace: Uuid) -> Result<Vec<Name>> {
         ensure!(!workspace.is_nil(), "dashboard_reserved");
         let account = account.to_string();
@@ -517,6 +552,21 @@ fn apply_policy(tx: &Transaction<'_>, policy: &Machine) -> Result<()> {
         )? == 1,
         "stale_policy"
     );
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if let Some(tailnet) = &policy.tailnet {
+        let mut assign = tx.prepare(
+            "INSERT OR IGNORE INTO service_assignments
+             SELECT binding FROM names WHERE account=?1 AND service!=''
+             AND substr(hostname,-20,10)=?2 AND retired=0",
+        )?;
+        for (host, service) in &tailnet.services {
+            let tag = host
+                .split_once('.')
+                .and_then(|(label, _)| label.strip_prefix("app-"))
+                .context("invalid_service_definition")?;
+            assign.execute(params![service.owner.to_string(), tag])?;
+        }
+    }
     let enabled: HashSet<String> = policy
         .accounts
         .iter()

@@ -1210,6 +1210,11 @@
       if (retire) {
         panel.append(note('Retire this stopped registration and its local URLs. The source checkout and workspace data will remain on disk.'));
         panel.append(fields({ 'Registration ID': code(ws.workspace) }));
+        if (plan.service_definitions?.length) {
+          panel.append(element('h3', '', 'Reserved Tailscale Services'),
+            note('After retirement, ask the administrator to verify and remove these definitions from the installation policy and tailnet. Parcela never deletes a Service from the control plane.'));
+          for (const service of plan.service_definitions) panel.append(code(clean(service)));
+        }
         await prepare(ws, 'retire', { digest }, 'Retire checkout', 'Checkout retired', { classes: 'destructive' });
         return;
       }

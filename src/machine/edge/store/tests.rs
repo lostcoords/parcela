@@ -381,3 +381,56 @@ fn tailnet_names_use_only_the_enrolled_endpoint_and_exact_selected_zone() -> Res
     assert!(domain.hostname.ends_with(&format!("-{tag}.{long}")));
     Ok(())
 }
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+#[test]
+fn retired_service_names_follow_only_the_approved_binding_even_after_policy_removal() -> Result<()>
+{
+    let (_dir, mut machine, store, mut plan) = fixture();
+    let alice = machine.accounts[0].clone();
+    let bob = machine.accounts[1].id;
+    plan.services.insert("docs".into(), "docs".into());
+    plan.services.insert("local".into(), "preview".into());
+    let allocation = store.prepare(&machine, &alice, &plan)?;
+    let tag = |name: &str| suffix(alice.id, allocation.endpoints[name].0.binding, 10);
+    let mut expected = vec![
+        format!("svc:app-{}", tag("web")),
+        format!("svc:app-{}", tag("docs")),
+    ];
+    expected.sort();
+    store.finish(alice.id, plan.run)?;
+    let services = |owner| store.retirement_services(owner, plan.workspace);
+    assert!(services(alice.id)?.is_empty());
+    machine.tailnet = Some(serde_json::from_value(serde_json::json!({
+        "name":"parcela-zzzzzzzzzzzzzzzz",
+        "device":{"fqdn":"parcela-zzzzzzzzzzzzzzzz.team.ts.net","node":"n1","tailnet":"t1","ips":["100.91.5.123"]},
+        "names":"services","acknowledge_public_ct":true,"dashboard":{},"apps":[alice.id, bob],
+        "services":{
+            (format!("app-{}.team.ts.net",tag("web"))):{"owner":alice.id,"ips":["100.91.5.1"],"sole_host":"n1"},
+            (format!("app-{}.team.ts.net",tag("docs"))):{"owner":alice.id,"ips":["100.91.5.2"],"sole_host":"n1"},
+            (format!("app-{}.team.ts.net",tag("local"))):{"owner":bob,"ips":["100.91.5.3"],"sole_host":"n1"}
+        },"zones":{}
+    }))?);
+    machine.revision += 1;
+    store.sync_policy(&machine)?;
+    assert_eq!(services(alice.id)?, expected);
+    assert!(services(bob)?.is_empty());
+    assert!(
+        store
+            .retirement_services(alice.id, Uuid::new_v4())?
+            .is_empty()
+    );
+    machine.tailnet = None;
+    machine.revision += 1;
+    store.sync_policy(&machine)?;
+    for _ in 0..2 {
+        store.retire(alice.id, plan.workspace)?;
+        assert_eq!(services(alice.id)?, expected);
+    }
+    let reopened = Store::at(store.path.clone(), &machine)?;
+    assert_eq!(
+        reopened.retirement_services(alice.id, plan.workspace)?,
+        expected
+    );
+    Ok(())
+}

@@ -91,6 +91,18 @@ impl Agent {
             let item = Catalog::open(&self.account, false)?.get(workspace)?;
             return self.visitors(&item, id).await;
         }
+        if let Ok((id, "retirement")) = workspace(&path) {
+            let item = Catalog::open(&self.account, false)?.get(id)?;
+            let Applied::Retirement(services) = self.link.request(Action::Retirement(id)).await?
+            else {
+                anyhow::bail!("retire_pending")
+            };
+            return Ok(
+                json!({"workspace":id,"digest":retirement_digest(&item.checkout)?,
+                "source":item.checkout.source,"project":item.checkout.project_id,
+                "revision":item.revision,"service_definitions":services}),
+            );
+        }
         spawn_blocking(move || self.details(&path)).await?
     }
 
@@ -99,10 +111,6 @@ impl Agent {
         let item = Catalog::open(&self.account, false)?.get(id)?;
         match action {
             "logs" => operation::tail(&self.account, id, None, 200),
-            "retirement" => Ok(
-                json!({"workspace":id,"digest":retirement_digest(&item.checkout)?,
-                "source":item.checkout.source,"project":item.checkout.project_id,"revision":item.revision}),
-            ),
             "plan" => {
                 let (document, manifest) = item.checkout.confirmed(None)?;
                 let services:Vec<_>=manifest.processes.iter().map(|(name,p)|json!({
@@ -190,12 +198,12 @@ impl Agent {
                 let _guard = operation::stopped_locks(&self.account, id)?;
                 let item = Catalog::open(&self.account, false)?.get(id)?;
                 stamp.begin(self, &item).await?;
-                ensure!(
-                    matches!(self.link.request(Action::Retire(id)).await?, Applied::Done),
-                    "retire_pending"
-                );
+                let Applied::Retirement(services) = self.link.request(Action::Retire(id)).await?
+                else {
+                    anyhow::bail!("retire_pending")
+                };
                 Catalog::open(&self.account, true)?.retire(id)?;
-                Ok(json!({"retired":id}))
+                Ok(json!({"retired":id, "service_definitions":services}))
             }
             command => {
                 let agent = self.clone();

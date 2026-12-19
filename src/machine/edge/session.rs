@@ -138,12 +138,22 @@ impl Agent {
                 }
                 Ok(Applied::Done)
             }
-            Action::Retire(workspace) => {
-                let names = spawn_blocking(move || store.retire(owner, workspace)).await??;
+            Action::Retirement(workspace) | Action::Retire(workspace) => {
+                let retire = matches!(req.action, Action::Retire(_));
+                let (definitions, names) = spawn_blocking(move || -> Result<_> {
+                    let definitions = store.retirement_services(owner, workspace)?;
+                    let names = if retire {
+                        store.retire(owner, workspace)?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((definitions, names))
+                })
+                .await??;
                 for name in names {
                     self.edge.directory.remove(name.binding);
                 }
-                Ok(Applied::Done)
+                Ok(Applied::Retirement(definitions))
             }
             Action::Pulse { dashboard, runs } => {
                 // Prepare enforces the current limit before allocating a

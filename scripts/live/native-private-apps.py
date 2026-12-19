@@ -201,6 +201,24 @@ def services():
     return host, policy, assignments
 
 
+def retire(login, service):
+    origin, headers = accounts.dashboard(login)
+    key = cli(login, "status")["workspace"]
+    route = "/api/workspaces/" + key + "/"
+
+    def call(action, data=None):
+        return json.loads(accounts.request(origin, route + action, data, headers=headers)[1])
+
+    plan = call("retirement")
+    definitions = ["svc:" + service.split(".")[0]]
+    assert plan["service_definitions"] == definitions
+    command = {"action": "retire", "params": {"digest": plan["digest"]}}
+    ticket = call("prepare", {"revision": plan["revision"], "command": command})
+    result = call("retire", {"approval": ticket["approval"]})
+    assert result == {"retired": key, "service_definitions": definitions}
+    assert (accounts.home(login) / "parcela.yaml").is_file()
+
+
 def main():
     host, policy, assignments = services()
     names = [assignments[login][0] for login in PEERS]
@@ -230,6 +248,9 @@ def main():
     assert all(closed(i) for i in range(1, 5))
     cli("alice", "down")
     print("PASS operator wildcard uses the device listener with zero Service listeners")
+    retire("alice", names[0])
+    retire("bob", names[1])
+    print("PASS retirement identifies only each owner's assigned Service after switching to wildcard DNS")
 
 
 if __name__ == "__main__":

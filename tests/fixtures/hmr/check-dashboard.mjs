@@ -169,7 +169,9 @@ async function respond(route) {
   if (path === '/api/workspaces/' + workspaces[0].workspace + '/visitors/' + exampleShare.id) {
     return ok({ workspace: workspaces[0].workspace, share: exampleShare, visitors: exampleVisitors });
   }
-  if (ws && (action === 'plan' || action === 'retirement')) return ok({ ...plan, revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project });
+  if (ws && (action === 'plan' || action === 'retirement')) return ok({ ...plan,
+    service_definitions: action === 'retirement' ? ['svc:app-abcdefghij', 'svc:app-bbcdefghij'] : [],
+    revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project });
   if (ws && action === 'logs') return ok({ web: ['Listening', bad], worker: ['run complete'] });
   throw new Error('Unexpected path ' + path);
 }
@@ -282,6 +284,8 @@ try {
   await confirm('Save snapshot', docs + 'snapshot', { digest: plan.digest, name: 'next' });
   await env('docs').locator('.disclosure').click();
   await click('Retire checkout', env('docs'));
+  await dialog.getByText('svc:app-abcdefghij', {exact:true}).waitFor();
+  await dialog.getByText('svc:app-bbcdefghij', {exact:true}).waitFor();
   await confirm('Retire checkout', docs + 'retire', { digest: plan.digest });
 
   await nav('Projects');
