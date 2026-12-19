@@ -295,7 +295,9 @@ async function compete(context, page) {
     const copied = await line('busy');
     assert.match(copied, launched);
     const visitor = await context.newPage();
-    assert.equal((await visitor.goto(copied)).status(), 403);
+    // A different peer fails admission at ClientHello, before the edge
+    // serves a certificate. Only a new profile on the same peer gets 403.
+    await assert.rejects(visitor.goto(copied), /net::ERR_(?:CONNECTION_CLOSED|CONNECTION_RESET|SSL_PROTOCOL_ERROR)\b/);
     await visitor.close();
     assert.equal(await line('denied'), 'retry');
     assert.equal(postbacks.length, 0);
@@ -308,6 +310,7 @@ async function compete(context, page) {
   }
   const preview = await verifyApp(app, page);
   assert.equal(await line('running ' + preview.href), 'stop');
+  assert(await app.evaluate(async () => (await fetch('/api')).ok && window.lost === 0));
   await button(page, 'Stop preview').click();
   await app.waitForFunction(() => window.lost === 2, null, { timeout: 14000 });
   await page.getByRole('heading', { name: 'Preview stopped' }).waitFor();
