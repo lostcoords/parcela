@@ -20,17 +20,27 @@ fn serial() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-const IPV6_ONLY_PORT: u16 = 47331;
-const DUAL_STACK_PORT: u16 = 47332;
-const FOREIGN_PORT: u16 = 47333;
-const READINESS_PORT: u16 = 47334;
+// Each test holds its loopback sockets from selection through verification.
+// Other suites or concurrent runs can occupy part of this explicit range.
+fn bind(dual: bool) -> (u16, TcpListener, Option<TcpListener>) {
+    for port in 24731..24831 {
+        let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)) else {
+            continue;
+        };
+        let Ok(v4) = TcpListener::bind(("127.0.0.1", port)) else {
+            continue;
+        };
+        return (port, v6, dual.then_some(v4));
+    }
+    panic!("no free loopback port in the test range")
+}
 
 #[test]
 fn ipv6_loopback_listener_owned_by_the_environment_is_accepted() {
     let _serial = serial();
-    let _listener = TcpListener::bind((Ipv6Addr::LOCALHOST, IPV6_ONLY_PORT)).unwrap();
+    let (port, _listener, _) = bind(false);
     assert_eq!(
-        listener_identity(IPV6_ONLY_PORT, &[std::process::id()]).unwrap(),
+        listener_identity(port, &[std::process::id()]).unwrap(),
         vec![std::process::id()]
     );
 }
@@ -38,10 +48,9 @@ fn ipv6_loopback_listener_owned_by_the_environment_is_accepted() {
 #[test]
 fn localhost_listener_on_both_loopback_families_is_accepted() {
     let _serial = serial();
-    let _v4 = TcpListener::bind(("127.0.0.1", DUAL_STACK_PORT)).unwrap();
-    let _v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, DUAL_STACK_PORT)).unwrap();
+    let (port, _v6, _v4) = bind(true);
     assert_eq!(
-        listener_identity(DUAL_STACK_PORT, &[std::process::id()]).unwrap(),
+        listener_identity(port, &[std::process::id()]).unwrap(),
         vec![std::process::id()]
     );
 }
@@ -49,9 +58,9 @@ fn localhost_listener_on_both_loopback_families_is_accepted() {
 #[test]
 fn loopback_listener_outside_the_environment_tree_is_foreign() {
     let _serial = serial();
-    let _listener = TcpListener::bind((Ipv6Addr::LOCALHOST, FOREIGN_PORT)).unwrap();
+    let (port, _listener, _) = bind(false);
     let mut sibling = Command::new("sleep").arg("30").spawn().unwrap();
-    let error = listener_identity(FOREIGN_PORT, &[sibling.id()]).unwrap_err();
+    let error = listener_identity(port, &[sibling.id()]).unwrap_err();
     sibling.kill().unwrap();
     sibling.wait().unwrap();
     assert_eq!(
@@ -63,7 +72,7 @@ fn loopback_listener_outside_the_environment_tree_is_foreign() {
 #[test]
 fn readiness_reaches_an_ipv6_only_backend() {
     let _serial = serial();
-    let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, READINESS_PORT)).unwrap();
+    let (port, listener, _) = bind(false);
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = Vec::new();
@@ -77,10 +86,7 @@ fn readiness_reaches_an_ipv6_only_backend() {
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
             .unwrap();
     });
-    let address = Listeners::inspect([READINESS_PORT])
-        .unwrap()
-        .address(READINESS_PORT)
-        .unwrap();
+    let address = Listeners::inspect([port]).unwrap().address(port).unwrap();
     assert!(http::readiness(address, "demo.localhost", "/up").unwrap());
     server.join().unwrap();
 }
