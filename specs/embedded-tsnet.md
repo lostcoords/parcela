@@ -51,7 +51,9 @@ transport/tsnet/check
 
 The check verifies modules, formatting, Go vet, Rust Clippy and locked Rust tests. It compiles the Go race tests, runs them inside a fresh loopback-only network namespace and writes the Go license inventory to `target/tsnet/go-notices.txt`. It fails if it cannot isolate the synthetic network. Module downloads are build-time dependencies. No real login, device enrollment, host trust changes or external network access occur in the synthetic test network.
 
-The fixture uses a temporary control server, relay, independent incumbent on loopback 443, two real tsnet stacks and private test certificates. It checks the host TCP tables, stable identity, two simultaneous Services, node and custom-domain traffic, SNI and ALPN, connection metadata, unchanged bidirectional bytes, a blocked writer, missing approval, stale withdrawal, peer loss, approval loss, device loss and recovery using copied synthetic state. The TLS client and terminator in that fixture are Go test clients. Rust tests exercise the linked ABI and shared metadata fixture separately.
+The fixture uses a temporary control server, relay, independent incumbent on loopback 443, two real tsnet stacks and private test certificates. It checks the host TCP tables, stable identity, two simultaneous Services, node and custom-domain traffic, IPv4 and IPv6 destination metadata, SNI and ALPN, unchanged bidirectional bytes, a blocked writer, missing approval, stale withdrawal, peer loss, approval loss and device loss.
+
+The test takes a copy of the private store with two live advertisements. It removes both before reopening the same node, checks its public key and pinned identity, rejects stale handles and verifies a fresh share. It also exercises the SDK certificate cache, including replacing a private test leaf, rejecting a missing eligibility grant and refusing access after withdrawal. This does not exercise ACME issuance or renewal. The TLS client and terminator in that fixture are Go test clients. Rust tests exercise the linked ABI and shared metadata fixture separately.
 
 ## Evidence and release blockers
 

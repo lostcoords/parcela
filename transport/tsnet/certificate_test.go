@@ -18,21 +18,37 @@ func check(t *testing.T, err error) {
 	}
 }
 
-func testCertificate(t *testing.T, name string) (tls.Certificate, *x509.CertPool, []byte, []byte) {
+type testIssuer struct {
+	root *x509.Certificate
+	key  ed25519.PrivateKey
+}
+
+func newIssuer(t *testing.T) testIssuer {
 	t.Helper()
 	caPub, caPriv, err := ed25519.GenerateKey(rand.Reader)
 	check(t, err)
-	ca := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour)}
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(48 * time.Hour)}
 	rootDer, err := x509.CreateCertificate(rand.Reader, ca, ca, caPub, caPriv)
 	check(t, err)
 	root, err := x509.ParseCertificate(rootDer)
 	check(t, err)
+	return testIssuer{root, caPriv}
+}
+
+func testCertificate(t *testing.T, name string) (tls.Certificate, *x509.CertPool, []byte, []byte) {
+	t.Helper()
+	return newIssuer(t).issue(t, name)
+}
+
+func (issuer testIssuer) issue(t *testing.T, name string) (tls.Certificate, *x509.CertPool, []byte, []byte) {
+	t.Helper()
+	ca := issuer.root
 	pool := x509.NewCertPool()
-	pool.AddCert(root)
+	pool.AddCert(ca)
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	check(t, err)
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: []string{name}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, NotBefore: ca.NotBefore, NotAfter: ca.NotAfter}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, pub, caPriv)
+	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, pub, issuer.key)
 	check(t, err)
 	privDER, err := x509.MarshalPKCS8PrivateKey(priv)
 	check(t, err)
