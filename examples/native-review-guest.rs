@@ -36,19 +36,11 @@ async fn main() -> anyhow::Result<()> {
         .split_whitespace()
         .filter_map(|field| field.strip_prefix("parcela_recipe="));
     let mode = recipes.next().context("missing offline recipe")?;
-    ensure!(
-        recipes.next().is_none()
-            && matches!(
-                mode,
-                "python-http-v1" | "slow-preface-v1" | "unsolicited-open-v1" | "wrong-digest-v1"
-            ),
-        "unsupported offline recipe"
-    );
-    let mismatch = mode == "wrong-digest-v1";
-    extract(&boot, mismatch)?;
-    if mode == "unsolicited-open-v1" || mismatch {
-        // These two test recipes run no application. Echo OPEN as a
-        // protocol violation, or send proof of the rejected digest on
+    ensure!(recipes.next().is_none(), "ambiguous offline recipe");
+    let diagnostic = extract(&boot, mode)?;
+    if mode == "unsolicited-open-v1" || diagnostic.is_some() {
+        // These test recipes run no application. Echo OPEN as a
+        // protocol violation, or send proof of rejected input on
         // the first broker-initiated stream after a regular handshake.
         use std::io::{Read, Write};
         let mut port = fs::OpenOptions::new()
@@ -62,24 +54,29 @@ async fn main() -> anyhow::Result<()> {
         let mut open = [0; 23];
         port.read_exact(&mut open)?;
         ensure!(open[20..] == [1, 0, 0], "expected broker OPEN");
-        if mismatch {
+        if let Some(marker) = diagnostic {
             open[20] = 2; // READY
             port.write_all(&open)?;
             open[20..].copy_from_slice(&[3, 0, 8]); // DATA
             port.write_all(&open)?;
-            port.write_all(b"BADHASH!")?;
+            port.write_all(marker)?;
         } else {
             port.write_all(&open)?;
         }
         return std::future::pending().await;
     }
+    let mut command = vec!["/usr/bin/python3".into(), "-ISB".into()];
+    match mode {
+        "static-index-v1" => {
+            command.push("-c".into());
+            command.push(include_str!("native_review/static_index.py").into());
+        }
+        "python-http-v1" | "slow-preface-v1" => command.push("/app/source/app.py".into()),
+        _ => anyhow::bail!("unsupported offline recipe"),
+    }
     let recipe = supervisor::literal(
         "app",
-        &[
-            "/usr/bin/python3".into(),
-            "-ISB".into(),
-            "/app/source/app.py".into(),
-        ],
+        &command,
         &[("PORT".into(), APP_PORT.to_string())].into(),
         Path::new("/app"),
     );
@@ -126,7 +123,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
-fn extract(boot: &str, mismatch: bool) -> anyhow::Result<()> {
+fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
     use anyhow::{Context, ensure};
     use parcela::review::source::MAX_BUNDLE;
     use std::{
@@ -173,17 +170,37 @@ fn extract(boot: &str, mismatch: bool) -> anyhow::Result<()> {
     let input = unsafe { File::from_raw_fd(3) };
     let mut data = Vec::new();
     input.take(MAX_BUNDLE as u64 + 1).read_to_end(&mut data)?;
-    if mismatch {
-        verify_mismatch(&data, &mismatch::flip_bit(expected)?)?;
-        ensure!(app.read_dir()?.next().is_none(), "scratch changed");
-        return Ok(());
-    }
-    let files = recipe(&data, expected)?;
-    // No project process exists yet. Both directories are new, private
+    let files = match mode {
+        "wrong-digest-v1" => {
+            verify_mismatch(&data, &mismatch::flip_bit(expected)?)?;
+            ensure!(app.read_dir()?.next().is_none(), "scratch changed");
+            return Ok(Some(b"BADHASH!"));
+        }
+        "missing-index-v1" => {
+            // Require a valid export and the specific missing entry. A
+            // corrupt bundle or an early guest exit cannot pass this test.
+            let files = parcela::review::source::records(&data, expected)?;
+            ensure!(files.len() == 1 && files[0].path == "readme.txt" && !files[0].executable);
+            ensure!(static_index(&files).is_err(), "accepted a missing index");
+            ensure!(app.read_dir()?.next().is_none(), "scratch changed");
+            return Ok(Some(b"NOINDEX!"));
+        }
+        "static-index-v1" => {
+            let files = parcela::review::source::records(&data, expected)?;
+            static_index(&files)?;
+            files
+        }
+        "python-http-v1" | "slow-preface-v1" | "unsolicited-open-v1" => {
+            python_recipe(&data, expected)?
+        }
+        _ => anyhow::bail!("unsupported offline recipe"),
+    };
+    // No project process exists yet. All directories are new, private
     // and owned by this unprivileged guest user.
     let root = app.join("source");
-    for path in [&root, &root.join("data")] {
-        DirBuilder::new().mode(0o700).create(path)?;
+    DirBuilder::new().mode(0o700).create(&root)?;
+    if mode != "static-index-v1" {
+        DirBuilder::new().mode(0o700).create(root.join("data"))?;
     }
     for entry in files {
         let mut file = OpenOptions::new()
@@ -194,11 +211,20 @@ fn extract(boot: &str, mismatch: bool) -> anyhow::Result<()> {
             .open(root.join(entry.path))?;
         file.write_all(entry.bytes)?;
     }
+    Ok(None)
+}
+
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+fn static_index(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        files.len() == 1 && files[0].path == "index.html" && !files[0].executable,
+        "expected a single non-executable index.html"
+    );
     Ok(())
 }
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
-fn recipe<'a>(
+fn python_recipe<'a>(
     data: &'a [u8],
     expected: &str,
 ) -> anyhow::Result<Vec<parcela::review::source::Record<'a>>> {
@@ -221,15 +247,28 @@ fn verify_mismatch(data: &[u8], supplied: &str) -> anyhow::Result<()> {
         parcela::review::source::records(data, supplied).is_err(),
         "guest accepted a mismatched digest"
     );
-    recipe(data, &mismatch::flip_bit(supplied)?)?;
+    python_recipe(data, &mismatch::flip_bit(supplied)?)?;
     Ok(())
 }
 
 #[cfg(all(test, feature = "native", target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use super::*;
-    use parcela::review::source::MAX_BUNDLE;
+    use parcela::review::source::{MAX_BUNDLE, Record};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn static_recipe_requires_exactly_one_plain_index() {
+        let entry = |path, executable| Record {
+            path,
+            executable,
+            bytes: b"<title>fixture</title>",
+        };
+        assert!(static_index(&[entry("index.html", false)]).is_ok());
+        assert!(static_index(&[entry("index.html", true)]).is_err());
+        assert!(static_index(&[entry("preview/index.html", false)]).is_err());
+        assert!(static_index(&[entry("app.py", false), entry("index.html", false)]).is_err());
+    }
 
     #[test]
     fn digest_diagnostic_requires_the_original_complete_recipe() -> anyhow::Result<()> {
@@ -243,7 +282,7 @@ mod tests {
         let digest = digest_of(bytes);
         let fault = mismatch::flip_bit(&digest)?;
         assert_eq!(mismatch::flip_bit(&fault)?, digest);
-        assert_eq!(recipe(bytes, &digest)?.len(), 2);
+        assert_eq!(python_recipe(bytes, &digest)?.len(), 2);
         verify_mismatch(bytes, &fault)?;
         assert!(verify_mismatch(bytes, &digest).is_err());
         assert!(verify_mismatch(bytes, &"0".repeat(64)).is_err());

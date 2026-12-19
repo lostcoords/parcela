@@ -1,5 +1,5 @@
-//! Two synthetic PRs against the same private fixture. The broker contains
-//! these literals. Neither guest image embeds an application file.
+//! Synthetic PRs against the same private fixture. Only the broker contains
+//! these literals. The guest image embeds no application files.
 use anyhow::{Result, ensure};
 use parcela::review::source::{Manifest, Object, Objects, Request};
 use sha1::Sha1;
@@ -14,6 +14,7 @@ use std::{
 
 pub const SLUG: &str = "acme/shop";
 pub const RECIPE: &str = "python-http-v1";
+pub const INDEX: &[u8] = b"<!doctype html>\n<title>Synthetic pull 44</title>\n";
 const APP: &[u8] = include_bytes!("../../scripts/live/native-review-channel-app.py");
 const AUTHOR: &str = "author Test <test@example.test> 1 +0000\ncommitter Test <test@example.test> 1 +0000\n\nfixture\n";
 
@@ -30,24 +31,29 @@ pub enum Fault {
     None,
     Open,
     Digest,
+    StaticIndex,
+    MissingIndex,
 }
 
 pub fn manifest(fault: Fault) -> Result<Manifest> {
-    let (name, pin) = match fault {
-        Fault::None => ("manifest.json", "PARCELA_TEST_REVIEW_HASH"),
-        Fault::Open => ("unsolicited-open-v1.json", "PARCELA_TEST_OPEN_HASH"),
-        Fault::Digest => ("wrong-digest-v1.json", "PARCELA_TEST_DIGEST_HASH"),
+    let (root, recipe, pin) = match fault {
+        Fault::None => ("web", RECIPE, "PARCELA_TEST_REVIEW_HASH"),
+        Fault::Open => ("web", "unsolicited-open-v1", "PARCELA_TEST_OPEN_HASH"),
+        Fault::Digest => ("web", "wrong-digest-v1", "PARCELA_TEST_DIGEST_HASH"),
+        Fault::StaticIndex => ("preview", "static-index-v1", "PARCELA_TEST_INDEX_HASH"),
+        Fault::MissingIndex => ("preview", "missing-index-v1", "PARCELA_TEST_MISSING_HASH"),
+    };
+    let name = match fault {
+        Fault::None => "manifest.json".into(),
+        _ => format!("{recipe}.json"),
     };
     let mut data = Vec::new();
-    open(name)?.take(8193).read_to_end(&mut data)?;
+    open(&name)?.take(8193).read_to_end(&mut data)?;
     let result = Manifest::verify(&data, &env::var(pin)?)?;
     ensure!(
-        result.root() == "web"
-            && match fault {
-                Fault::None => matches!(result.recipe(), RECIPE | "slow-preface-v1"),
-                Fault::Open => result.recipe() == "unsolicited-open-v1",
-                Fault::Digest => result.recipe() == "wrong-digest-v1",
-            },
+        result.root() == root
+            && (result.recipe() == recipe
+                || (matches!(fault, Fault::None) && result.recipe() == "slow-preface-v1")),
         "wrong offline recipe"
     );
     Ok(result)
@@ -67,7 +73,6 @@ pub struct Source {
 
 impl Source {
     pub fn new(pull: u64) -> Result<Self> {
-        ensure!(matches!(pull, 42 | 43), "wrong fixture revision");
         let mut bodies = BTreeMap::new();
         let mut object = |kind: &str, body: Vec<u8>| {
             let mut hash = Sha1::new();
@@ -77,26 +82,44 @@ impl Source {
             bodies.insert(hex(&id), body);
             id
         };
-        let code = [format!("# synthetic pull {pull}\n").as_bytes(), APP].concat();
+        let code = match pull {
+            42 | 43 => [format!("# synthetic pull {pull}\n").as_bytes(), APP].concat(),
+            44 => INDEX.to_vec(),
+            45 => b"No index here.\n".to_vec(),
+            _ => anyhow::bail!("wrong fixture revision"),
+        };
         let digest = hex(&Sha256::digest(&code));
         let app = object("blob", code);
-        let seed = object("blob", vec![0, 255, pull as u8]);
-        let data = object("tree", [b"100644 seed.bin\0".as_slice(), &seed].concat());
-        let web = object(
-            "tree",
-            [b"100644 app.py\0".as_slice(), &app, b"40000 data\0", &data].concat(),
-        );
-        // The sibling's blob and base tree are deliberately unavailable.
-        let root = object(
-            "tree",
-            [
-                b"100644 sibling\0".as_slice(),
-                &[1; 20],
-                b"40000 web\0",
-                &web,
-            ]
-            .concat(),
-        );
+        let root = if matches!(pull, 42 | 43) {
+            let seed = object("blob", vec![0, 255, pull as u8]);
+            let data = object("tree", [b"100644 seed.bin\0".as_slice(), &seed].concat());
+            let web = object(
+                "tree",
+                [b"100644 app.py\0".as_slice(), &app, b"40000 data\0", &data].concat(),
+            );
+            // The sibling's blob and base tree are deliberately unavailable.
+            object(
+                "tree",
+                [
+                    b"100644 sibling\0".as_slice(),
+                    &[1; 20],
+                    b"40000 web\0",
+                    &web,
+                ]
+                .concat(),
+            )
+        } else {
+            let name = if pull == 44 {
+                "index.html"
+            } else {
+                "readme.txt"
+            };
+            let preview = object(
+                "tree",
+                [format!("100644 {name}\0").as_bytes(), &app].concat(),
+            );
+            object("tree", [b"40000 preview\0".as_slice(), &preview].concat())
+        };
         let base = hex(&object(
             "commit",
             format!("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n{AUTHOR}").into_bytes(),

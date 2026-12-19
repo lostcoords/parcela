@@ -54,16 +54,23 @@ async fn main() -> anyhow::Result<()> {
         Ok(stream)
     }
 
-    async fn response(stream: Channel) -> Result<Vec<u8>> {
+    async fn response_with_status(stream: Channel, status: u16) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         stream.take(512 * 1024).read_to_end(&mut data).await?;
-        ensure!(data.starts_with(b"HTTP/1.1 200 "), "bad response");
+        ensure!(
+            data.starts_with(format!("HTTP/1.1 {status} ").as_bytes()),
+            "bad response"
+        );
         let start = data
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
             .context("missing body")?
             + 4;
         Ok(data.split_off(start))
+    }
+
+    async fn response(stream: Channel) -> Result<Vec<u8>> {
+        response_with_status(stream, 200).await
     }
 
     async fn api(backend: &ReviewChannel) -> Result<Value> {
@@ -238,6 +245,50 @@ async fn main() -> anyhow::Result<()> {
     ensure!(active.read_u8().await.is_err() && backend.open().await.is_err());
     second.stop().await?;
     println!("PASS no file, SQLite row or environment marker reused and peer loss closed streams");
+
+    let (_index_owner, index) = guest(44, Fault::StaticIndex).await?;
+    let backend = &index.channel()?;
+    for path in ["/", "/index.html", "/?file=app.py", "/index.html?x=%2F"] {
+        ensure!(response(get(backend, path).await?).await? == repository::INDEX);
+    }
+    let mut head = backend.open().await?;
+    head.write_all(
+        format!("HEAD / HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await?;
+    until(&mut head, b"HTTP/1.1 200 ").await?;
+    until(&mut head, b"Content-Type: text/html; charset=utf-8\r\n").await?;
+    until(
+        &mut head,
+        format!("Content-Length: {}\r\n\r\n", repository::INDEX.len()).as_bytes(),
+    )
+    .await?;
+    ensure!(head.read(&mut [0]).await? == 0, "unexpected HEAD body");
+    for path in [
+        "/app.py",
+        "/preview/",
+        "/preview/index.html",
+        "//index.html",
+        "/%69ndex.html",
+        "/../index.html",
+    ] {
+        ensure!(
+            response_with_status(get(backend, path).await?, 404)
+                .await?
+                .is_empty()
+        );
+    }
+    index.stop().await?;
+    println!("PASS static preview served only the approved HTML at / and /index.html with queries");
+
+    let (_missing_owner, missing) = guest(45, Fault::MissingIndex).await?;
+    let mut check = timeout(LIMIT, missing.channel()?.open()).await??;
+    let mut marker = [0; 8];
+    timeout(LIMIT, check.read_exact(&mut marker)).await??;
+    ensure!(&marker == b"NOINDEX!", "missing index rejection");
+    missing.stop().await?;
+    println!("PASS guest refused a valid export missing index.html before writing files");
+
     let (_owner3, bad) = guest(42, Fault::Open).await?;
     let backend = &bad.channel()?;
     ensure!(
