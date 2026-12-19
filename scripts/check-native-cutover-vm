@@ -1,0 +1,37 @@
+#!/bin/bash
+# Test the v0.14 release in a private Arch guest. Only the guest creates users,
+# installs units or changes account state. The host never runs the old binary.
+set -euo pipefail
+[[ $# -ge 5 && $EUID != 0 ]] || {
+    echo "Usage: $0 LEGACY_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE SUDO_PACKAGE LSOF_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    exit 2
+}
+release=$(realpath "$1")
+shift
+expected=a5a33a3fb4c6cf63fe77e6eb6458b97157252cfee9d3d619e813425d4dcd34a4
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-cutover-guest.sh"
+native_release=1
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+install -Dm755 "$release" "$root/opt/reference/parcela"
+[[ $(sha256sum <"$root/opt/reference/parcela") == "$expected  -" ]]
+install -Dm755 "$(command -v caddy)" "$root/opt/incumbent/caddy"
+install -m644 "$base/scripts/live/native-app.py" "$root/"
+install -m644 "$base/scripts/live/native-accounts.py" "$root/accounts.py"
+install -m644 "$base/scripts/live/native-lifecycle.py" "$root/lifecycle.py"
+install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
+install -Dm644 "$base/scripts/retire-v014" "$root/opt/reference/retire-v014"
+install -Dm644 "$base/scripts/live/native-cutover.py" "$root/suite.py"
+for module in inet_diag tcp_diag; do
+    file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
+    if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
+done
+echo 'TimeoutStartSec=300' >>"$root/etc/systemd/system/parcela-check.service"
+pack_guest
+if ! run_guest 330 3 || ! grep -q '^PARCELA-CUTOVER-COMPLETE' "$tmp/log"; then
+    sed -E '/#login=|__Host-parcela-|tskey-|\x1b/d;s/[a-f0-9]{32,}/[redacted]/g;s/\r$//' "$tmp/log" | tail -n 68 >&2
+    exit 1
+fi
+grep -E '^(PASS |GUEST )' "$tmp/log"
+[[ $(grep -c '^PASS ' "$tmp/log") == 9 ]]

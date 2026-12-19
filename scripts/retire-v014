@@ -1,0 +1,346 @@
+"""Review and retire one stopped v0.14.0 Linux account. See specs/native-cutover.md."""
+import argparse
+from contextlib import ExitStack, closing
+import fcntl
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import sqlite3
+import ssl
+import stat
+import sys
+import uuid
+
+
+# Only the reviewed Linux x86-64 archive and its fresh schema 4 layout.
+BINARY = "a5a33a3fb4c6cf63fe77e6eb6458b97157252cfee9d3d619e813425d4dcd34a4"
+SCHEMA = "1866429ec7ea1d1bbd399c7feb790d4562d420167628b073d8b3f1a79263f5c6"
+CA = "data/pki/authorities/local/root.crt"
+PROXY = {
+    "caddy": "admin apps logging storage",
+    "loaded": "admin apps logging storage",
+    "router": "token front_door version protocol",
+    "frontdoor": "https",
+    "dashboard-socket": "device inode",
+    "injector-socket": "device inode",
+    "route-refresh": "device inode",
+    "owner": "daemon child socket router",
+    "dashboard-login": "digest proxy issued_ms",
+    "devices": "devices",
+}
+RUNTIME = {
+    "context": "environment isolation session sockets source",
+    "last-successful": ("project default_service services processes hooks tasks ports environment "
+                        "shutdown_timeout_seconds readiness_timeout_seconds"),
+    "owner": "session phase owner lock control children processes manifest diagnostic share",
+}
+
+
+class Refused(ValueError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise Refused(reason)
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def generated_object(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "ambiguous generated record")
+    return result
+
+
+def account_socket(state, uid):
+    # v0.14 uses the first eight hex digits of FNV-1a over the canonical state path.
+    value = 0xcbf29ce484222325
+    for byte in os.fsencode(state):
+        value = (value ^ byte) * 0x100000001b3 % (1 << 64)
+    prefix = f"{value:016x}"[:8]
+    return f"/tmp/parcela-{uid}/{prefix}/account-admin.sock"
+
+
+def registry(data, report):
+    # No SQLite sidecars, recovery or extension code in the inspected account.
+    # Query an immutable snapshot, never a pathname from the old installation.
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.deserialize(data)
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        schema = db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name")
+        require(db.execute("PRAGMA user_version").fetchone() == (4,) and
+                digest(schema.fetchall()) == SCHEMA, "mixed or unknown registry schema")
+        require(db.execute("PRAGMA quick_check").fetchall() == [("ok",)] and
+                not db.execute("PRAGMA foreign_key_check").fetchone(), "inconsistent registry")
+        routes = {}
+        for key, source, host, status in db.execute("""
+                SELECT id,source,hostname,status FROM workspaces
+                LEFT JOIN sessions ON environment_id=id ORDER BY id"""):
+            require(str(uuid.UUID(key)) == key and Path(source).is_absolute()
+                    and ".." not in Path(source).parts
+                    and status in (None, "starting", "ready", "stopping", "interrupted", "stopped"),
+                    "unrecognized workspace")
+            routes[key] = {"source": source, "status": status, "hosts": [host]}
+            if status not in (None, "stopped"):
+                report["blocked"].append(f"{key} {status}")
+        for key, host in db.execute("SELECT environment_id,hostname FROM workspace_hosts ORDER BY hostname"):
+            if host not in routes[key]["hosts"]:
+                routes[key]["hosts"].append(host)
+        require(all(re.fullmatch("[a-zA-Z0-9.-]{1,253}", host)
+                    for row in routes.values() for host in row["hosts"]), "unrecognized hostname")
+        report["workspaces"] = routes
+        report["reserved_ports"] = [row[0] for row in db.execute("SELECT port FROM active_ports ORDER BY port")]
+        if report["reserved_ports"]:
+            report["blocked"].append("active reservations")
+        return routes
+
+
+def identity(info):
+    return (info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode,
+            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def mount(fd):
+    lines = Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+    return next(line for line in lines if line.startswith("mnt_id:"))
+
+
+class Review:
+    def __init__(self, stack, account):
+        self.stack = stack
+        self.home = Path(account.pw_dir)
+        self.uid = account.pw_uid
+        self.state = self.home / ".local/state/parcela"
+        self.report = {"format": 1, "home": str(self.home), "uid": self.uid,
+                       "login": account.pw_name, "remove": [], "retain": [],
+                       "jobs": [], "blocked": [], "workspaces": {}}
+        self.dirs = {}
+        self.seal = {}
+        self.volume = None
+        self.directory(self.home)
+
+    def hold(self, fd):
+        self.stack.callback(os.close, fd)
+        return fd
+
+    def directory(self, path):
+        """Keep verified parents open through unlink. Never follow an account link."""
+        if path not in self.dirs:
+            parent = self.directory(path.parent) if path.parent != path else None
+            fd = self.hold(os.open(path.name or "/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                   dir_fd=parent))
+            info = os.fstat(fd)
+            private = path == self.home or self.home in path.parents
+            require(info.st_uid == (self.uid if private else 0) and not info.st_mode & 0o022,
+                    f"unsafe directory {path}")
+            if private:
+                self.volume = self.volume or mount(fd)
+                require(mount(fd) == self.volume, f"mount boundary {path}")
+                if path == self.state or self.state in path.parents:
+                    require(stat.S_IMODE(info.st_mode) == 0o700, f"state is not private {path}")
+                self.seal[str(path)] = identity(info)
+            self.dirs[path] = fd
+        return self.dirs[path]
+
+    def exists(self, path):
+        try:
+            os.stat(path.name, dir_fd=self.directory(path.parent), follow_symlinks=False)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def file(self, path, *, lock=False, binary=False):
+        # O_PATH permits checking type, ownership and mount before opening for I/O.
+        fd = self.hold(os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=self.directory(path.parent)))
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == self.uid
+                and stat.S_IMODE(info.st_mode) in ((0o755, 0o700) if binary else (0o600,))
+                and mount(fd) == self.volume, f"unverified file {path}")
+        fd = self.hold(os.open(f"/proc/self/fd/{fd}", os.O_RDONLY))
+        if lock:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.report["blocked"].append(f"locked {path}")
+            return
+        limit = (128 if binary else 32) << 20
+        require(info.st_size <= limit, f"oversize {path}")
+        with os.fdopen(fd, "rb", closefd=False) as source:
+            data = source.read(limit + 1)
+        require(len(data) == info.st_size and identity(os.fstat(fd)) == identity(info),
+                f"changed during review {path}")
+        self.seal[str(path)] = (identity(info), sha256(data).hexdigest())
+        return data
+
+    def contents(self, path, *, keep="", logs="", locks="", files="", records=None):
+        """Classify one exact state directory. Retained trees remain opaque."""
+        if not self.exists(path):
+            return
+        fd = self.directory(path)
+        records = records or {}
+        for name in sorted(os.listdir(fd)):
+            item = path / name
+            if name in files.split():
+                continue
+            if name in locks.split():
+                self.file(item, lock=True)
+            elif name in keep.split() or name in logs.split():
+                if name in logs.split():
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    require(stat.S_ISREG(info.st_mode) and info.st_uid == self.uid
+                            and info.st_nlink == 1 and not info.st_mode & 0o022, f"unsafe log {item}")
+                else:
+                    self.directory(item)
+                self.report["retain"].append(str(item))
+            elif name.endswith(".json") and item.stem in records:
+                value = json.loads(self.file(item), object_pairs_hook=generated_object)
+                keys = set(records[item.stem].split())
+                if item.stem == "frontdoor" and "relay" in value:
+                    keys.add("relay")
+                    require(type(value["relay"]) is bool, "unknown relay setting")
+                require(type(value) is dict and set(value) == keys,
+                        f"unknown generated record {item}")
+                if item.stem == "frontdoor":
+                    require(type(value["https"]) is int and 0 < value["https"] < 65536,
+                            "unknown HTTPS port")
+                    self.report["front_door"] = value
+                if item.stem == "router":
+                    require(value["version"] in ("0.14.0", "v0.14.0") and value["protocol"] == 15,
+                            "unexpected router version")
+                if item.stem in ("caddy", "loaded"):
+                    listener = "unix/" + account_socket(self.state, self.uid)
+                    require(value["storage"] == {"module": "file_system", "root": str(path / "data")}
+                            and value["admin"] == {"listen": listener, "config": {"persist": False}},
+                            f"unexpected Caddy storage or admin socket {item}")
+                self.report["remove"].append(str(item))
+            else:
+                self.report["blocked"].append(f"unclassified {item}")
+
+    def jobs(self):
+        bases = [Path(p) / "systemd/system" for p in ("/etc", "/run", "/usr/lib")]
+        relays = [f"parcela-{protocol}.{kind}" for protocol in ("http", "https")
+                  for kind in ("socket", "service")]
+        paths = [base / name for base in bases for name in relays]
+        paths.append(self.home / ".config/systemd/user/parcela-autostart.service")
+        for path in paths:
+            wants = "sockets.target.wants" if path.suffix == ".socket" else "default.target.wants"
+            for entry in (path, path.with_name(path.name + ".d"), path.parent / wants / path.name):
+                if self.exists(entry):
+                    self.report["jobs"].append(str(entry))
+        if self.report["jobs"]:
+            self.report["blocked"].append("review service definitions and activation links")
+        prefix = f"/tmp/parcela-{self.uid}/"
+        sockets = Path("/proc/net/unix").read_bytes().splitlines()
+        if any(prefix.encode() in row for row in sockets):
+            self.report["blocked"].append(f"live sockets under {prefix}")
+
+    def inventory(self, settings):
+        state = self.state
+        config = self.home / ".config/parcela"
+        binary = self.home / ".local/bin/parcela"
+        proxy = state / "proxy"
+        envs = state / "environments"
+        db = state / "registry.sqlite3"
+        self.jobs()
+        if self.exists(binary):
+            require(sha256(self.file(binary, binary=True)).hexdigest() == BINARY,
+                    f"unknown executable {binary}")
+            self.report["remove"].append(str(binary))
+        self.contents(state, files="proxy environments registry.sqlite3", locks="registrations.lock",
+                      keep="snapshots", logs="autostart.log")
+        routes = registry(self.file(db), self.report) if self.exists(db) else None
+        self.contents(proxy, keep="config data leases", logs="proxy.log stopped",
+                      locks="owner.lock start.lock updates.lock dashboard-login.lock devices.lock",
+                      records=PROXY)
+        if self.exists(proxy):
+            if not self.exists(proxy / "stopped") or self.file(proxy / "stopped") != b"":
+                self.report["blocked"].append("verify and stop the account server")
+            require(self.exists(proxy / CA), "missing old public CA")
+            cert = ssl.PEM_cert_to_DER_cert(self.file(proxy / CA).decode("ascii"))
+            self.report["old_ca"] = {"path": str(proxy / CA), "sha256_der": sha256(cert).hexdigest()}
+        if self.exists(envs):
+            for key in sorted(os.listdir(self.directory(envs))):
+                if str(uuid.UUID(key)) != key or routes is not None and key not in routes:
+                    self.report["blocked"].append(f"unregistered directory {envs / key}")
+                    continue
+                self.contents(envs / key, keep="data cache bin hooks log tmp", logs="activity",
+                              locks="launch.lock owner.lock slot.lock restart.lock task.lock",
+                              records=RUNTIME)
+        self.contents(config, files="config.yaml", locks=".parcela-config.lock")
+        path = config / "config.yaml"
+        if self.exists(path):
+            if sha256(self.file(path)).hexdigest() != settings:
+                self.report["blocked"].append(f"review opaque settings separately {path}")
+            self.report["remove"].append(str(path))
+        if routes is not None:
+            self.report["remove"].append(str(db))
+            for item in routes.values():
+                source = Path(item["source"])
+                require(all(source not in p.parents and p not in source.parents and p != source
+                            for p in (config, binary, state)), "checkout overlaps maintenance paths")
+        elif self.report["remove"]:
+            self.report["blocked"].append("missing v0.14 registry")
+
+    def remove(self):
+        # Confirm the parent chain and membership again before the first unlink.
+        for path in self.dirs:
+            if str(path) in self.seal:
+                info = os.stat(path.name, dir_fd=self.dirs[path.parent], follow_symlinks=False)
+                require(identity(info) == self.seal[str(path)], f"changed directory {path}")
+        for name in self.report["remove"]:
+            path = Path(name)
+            fd = self.dirs[path.parent]
+            current = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+            require(identity(current) == self.seal[name][0], f"changed before removal {path}")
+            os.unlink(path.name, dir_fd=fd)
+            os.fsync(fd)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    cli.add_argument("--home", required=True, help="absolute passwd home of the calling nonroot account")
+    cli.add_argument("--settings-sha256", help="approve the exact privately reviewed settings bytes")
+    cli.add_argument("--apply", help="retire only the files in this reviewed plan digest")
+    args = cli.parse_args()
+    uid = os.getuid()
+    account = pwd.getpwuid(uid)
+    require(sys.platform == "linux" and os.uname().machine == "x86_64" and sys.flags.isolated
+            and sys.flags.no_site, "use /usr/bin/python3 -I -S on Linux x86-64")
+    require(uid and os.getresuid() == (uid,) * 3 and args.home == account.pw_dir
+            and args.home.startswith("/") and ".." not in Path(args.home).parts and args.home != "/",
+            "run as the named home owner")
+    defaults = {"HOME": "", "XDG_CONFIG_HOME": ".config", "XDG_STATE_HOME": ".local/state",
+                "PARCELA_STATE_DIR": ".local/state/parcela", "PARCELA_CONFIG": ".config/parcela/config.yaml"}
+    for name, relative in defaults.items():
+        require(not os.getenv(name) or Path(os.environ[name]) == Path(args.home) / relative,
+                f"custom {name} requires separate review")
+    with ExitStack() as stack:
+        plan = Review(stack, account)
+        plan.inventory(args.settings_sha256)
+        report = plan.report
+        if not report["blocked"] and report["remove"]:
+            report["approval"] = digest([report, plan.seal])
+        if args.apply is not None:
+            require(args.apply == report.get("approval"), "unapproved or stale plan")
+            plan.remove()
+            print(json.dumps({"removed": report["remove"]}))
+        else:
+            print(json.dumps(report, indent=2))
+        return 1 if report["blocked"] else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error,
+            StopIteration, RecursionError) as error:
+        # Never copy a failed parser's input or private file contents to the terminal.
+        reason = str(error) if isinstance(error, Refused) else type(error).__name__
+        sys.exit(f"Stopped ({ascii(reason)}). Review remaining files and run a fresh inventory.")
