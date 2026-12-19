@@ -31,8 +31,26 @@ use zeroize::Zeroizing;
 const REQUEST: Duration = Duration::from_secs(5);
 const UNAVAILABLE: &str = "installation unavailable";
 const INVALID: &str = "invalid installation permissions";
-const UNCONFIRMED: &str = "installation token revocation unconfirmed";
 const MAX_CONTROL: usize = 128 << 10;
+
+/// The provider may still have an outstanding installation token. Retain
+/// the operation for the operator without retaining its request or response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenIssue {
+    Issuance,
+    Revocation,
+}
+
+impl std::fmt::Display for TokenIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Issuance => "installation token issuance unconfirmed",
+            Self::Revocation => "installation token revocation unconfirmed",
+        })
+    }
+}
+
+impl std::error::Error for TokenIssue {}
 
 /// Provision the installation ID, access policy and private key independently
 /// of any checkout. No environment, CLI credential or repository key lookup.
@@ -148,7 +166,6 @@ impl Bound<'_> {
         window: Window,
         read: impl FnOnce(&Access<'_>) -> Result<T>,
     ) -> Result<T> {
-        const UNCERTAIN: &str = "installation token issuance unconfirmed";
         let body = serde_json::to_vec(&json!({
             "repository_ids":[self.app.repository],
             "permissions":{(purpose.name()):"read"}
@@ -163,7 +180,7 @@ impl Bound<'_> {
                     MAX_CONTROL,
                     window.capped(REQUEST)?,
                 )
-                .map_err(|_| anyhow::anyhow!(UNCERTAIN))?,
+                .map_err(|_| TokenIssue::Issuance)?,
         );
         // Extract a unique handle separately so a grant with
         // incomplete scope evidence can still be revoked.
@@ -172,11 +189,11 @@ impl Bound<'_> {
             token: &'a str,
         }
         let token = decode::<Issued>(&response)
-            .map_err(|_| anyhow::anyhow!(UNCERTAIN))?
+            .map_err(|_| TokenIssue::Issuance)?
             .token;
         ensure!(
             token.len() <= 4096 && token.strip_prefix("ghs_").is_some_and(valid_bearer),
-            UNCERTAIN
+            TokenIssue::Issuance
         );
         let result: Result<T> = (|| {
             let grant: Grant = decode(&response).map_err(|_| anyhow::anyhow!(INVALID))?;
@@ -197,7 +214,7 @@ impl Bound<'_> {
         // Cleanup has a separate short budget, never an extension to consent.
         Window::after(Duration::from_secs(3))
             .and_then(|end| self.app.client.revoke(token, end))
-            .map_err(|_| anyhow::anyhow!(UNCONFIRMED))?;
+            .map_err(|_| TokenIssue::Revocation)?;
         let result = result?;
         window.check()?;
         Ok(result)

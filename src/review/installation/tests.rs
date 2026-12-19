@@ -138,6 +138,46 @@ fn listing_is_read_only_and_only_generates_pinned_links() -> Result<()> {
 }
 
 #[test]
+fn uncertain_tokens_keep_only_the_failed_operation_through_context() -> Result<()> {
+    let private = reply(r#"{"message":"private provider error"}"#);
+    let (app, calls) = scripted(vec![
+        private.clone(),
+        created(json!({"missing": "private provider error"})),
+        created(json!({"token": "invalid token"})),
+        issue("contents"),
+        reply(REPO),
+        private,
+    ])?;
+    for issue in [
+        TokenIssue::Issuance,
+        TokenIssue::Issuance,
+        TokenIssue::Issuance,
+        TokenIssue::Revocation,
+    ] {
+        let failure = app
+            .isolated()
+            .with_token::<()>(
+                Purpose::Source,
+                Window::after(Duration::from_secs(5))?,
+                |_| anyhow::bail!("discard this read error"),
+            )
+            .unwrap_err()
+            .context("preflight");
+        assert_eq!(failure.downcast_ref::<TokenIssue>(), Some(&issue));
+        let expected = match issue {
+            TokenIssue::Issuance => "preflight: installation token issuance unconfirmed",
+            TokenIssue::Revocation => "preflight: installation token revocation unconfirmed",
+        };
+        assert_eq!(format!("{failure:#}"), expected);
+    }
+    let requests = calls.join().unwrap()?;
+    assert!(requests[..4].iter().all(|r| r.line.starts_with("POST ")));
+    assert_eq!(requests[4].line, "GET /repos/team/shop HTTP/1.1");
+    assert_eq!(requests[5].line, "DELETE /installation/token HTTP/1.1");
+    Ok(())
+}
+
+#[test]
 fn out_of_scope_tokens_are_revoked_before_any_read() -> Result<()> {
     let mutate = [
         ("/permissions/metadata", json!("write")),
@@ -197,7 +237,10 @@ fn private_repo_drift_malformed_list_and_revocation_failure_discard_all_data() -
             vec![reply(REPO), listed.clone(), public, REVOKED.into()],
             INVALID,
         ),
-        (vec![reply(REPO), listed, reply(REPO), refused], UNCONFIRMED),
+        (
+            vec![reply(REPO), listed, reply(REPO), refused],
+            "installation token revocation unconfirmed",
+        ),
     ] {
         let replies = std::iter::once(issue("pull_requests"))
             .chain(steps)

@@ -6,6 +6,7 @@ mod tests;
 use crate::{
     ingress::elapsed,
     process::{self, Identity},
+    review::installation::TokenIssue,
     state::private,
 };
 use anyhow::{Context, Result, ensure};
@@ -192,11 +193,14 @@ impl Budget {
                 run TEXT PRIMARY KEY,
                 audit TEXT NOT NULL,
                 finished INTEGER,
-                outcome TEXT CHECK(outcome IN ('cancelled','stopped','reconciled')),
+                outcome TEXT CHECK(outcome IN (
+                    'cancelled','stopped','reconciled',
+                    'token_issuance_unconfirmed','token_revocation_unconfirmed'
+                )),
                 CHECK((finished IS NULL) = (outcome IS NULL))
             ) STRICT;
             CREATE UNIQUE INDEX one_slot ON runs((1)) WHERE finished IS NULL;
-            PRAGMA user_version=1;",
+            PRAGMA user_version=2;",
         )?;
         drop(db);
         tmp.as_file().sync_all()?;
@@ -232,7 +236,7 @@ impl Budget {
         );
         let db = connect(&self.path, timeout)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version == 1, "unknown review database schema");
+        ensure!(version == 2, "unknown review database schema");
         Ok(db)
     }
 
@@ -437,7 +441,14 @@ impl Reservation {
         if !matches!(self.record.phase, Phase::Reserved) {
             return cause.context("review start recorded, slot retained for explicit recovery");
         }
-        match self.cancel() {
+        // Only the contents token is requested under a reservation. A failed
+        // preflight frees the slot, but a token may still be outstanding.
+        let outcome = match cause.downcast_ref::<TokenIssue>() {
+            Some(TokenIssue::Issuance) => "token_issuance_unconfirmed",
+            Some(TokenIssue::Revocation) => "token_revocation_unconfirmed",
+            None => "cancelled",
+        };
+        match self.budget.complete(&self.record, outcome) {
             Ok(()) => cause,
             Err(error) => cause.context(format!(
                 "review cancellation failed, recovery required: {error}"

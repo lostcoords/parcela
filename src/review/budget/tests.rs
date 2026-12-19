@@ -240,6 +240,16 @@ fn validates_audit_and_consent_deadline() -> Result<()> {
 }
 
 #[test]
+fn budgets_without_token_outcomes_are_refused_before_reservation() -> Result<()> {
+    let (dir, budget) = setup()?;
+    let db = budget.db(Duration::ZERO)?;
+    db.pragma_update(None, "user_version", 1)?;
+    assert!(Budget::open(dir.path()).is_err());
+    assert!(budget.reserve(approved()).is_err());
+    Ok(())
+}
+
+#[test]
 fn state_cannot_be_reinitialized_or_redirected() -> Result<()> {
     let (dir, budget) = setup()?;
     let mut slot = budget.reserve(approved())?.unwrap();
@@ -413,12 +423,61 @@ fn corrupt_process_evidence_cannot_prove_cleanup() -> Result<()> {
     Ok(())
 }
 
+fn finished_outcome(budget: &Budget, slot: &Reservation) -> Result<String> {
+    let (audit, outcome): (String, String) = budget.db(Duration::ZERO)?.query_row(
+        "SELECT audit,outcome FROM runs WHERE run=?1 AND finished IS NOT NULL",
+        [slot.record.approved.run.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(audit, serde_json::to_string(&slot.record)?);
+    Ok(outcome)
+}
+
+#[test]
+fn preflight_token_issues_release_the_slot_and_persist_only_the_outcome() -> Result<()> {
+    let (root, budget) = setup()?;
+    for (issue, expected) in [
+        (TokenIssue::Issuance, "token_issuance_unconfirmed"),
+        (TokenIssue::Revocation, "token_revocation_unconfirmed"),
+    ] {
+        let slot = budget.reserve(approved())?.unwrap();
+        let cause = anyhow::Error::new(issue).context("private preflight details");
+        let failure = slot.failed_start(cause);
+        assert_eq!(failure.downcast_ref::<TokenIssue>(), Some(&issue));
+        assert!(slot.cancel().is_err());
+        let reopened = Budget::open(root.path())?;
+        assert!(reopened.pending()?.is_none());
+        assert_eq!(finished_outcome(&reopened, &slot)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_token_issue_survives_a_failed_completion_without_bypassing_recovery() -> Result<()> {
+    let (root, budget) = setup()?;
+    let slot = budget.reserve(approved())?.unwrap();
+    let mut db = budget.db(Duration::ZERO)?;
+    let lock = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let issue = TokenIssue::Revocation;
+    let failure = slot.failed_start(issue.into());
+    assert_eq!(failure.downcast_ref::<TokenIssue>(), Some(&issue));
+    assert!(failure.to_string().contains("recovery required"));
+    lock.rollback()?;
+    let reopened = Budget::open(root.path())?;
+    let run = slot.record.approved.run;
+    assert_eq!(reopened.pending()?.unwrap().approved.run, run);
+    assert!(reopened.reconcile(run).is_err());
+    assert!(reopened.reserve(approved())?.is_none());
+    Ok(())
+}
+
 #[test]
 fn startup_failure_keeps_its_cause_and_only_releases_unstarted_slots() -> Result<()> {
     let (_root, budget) = setup()?;
     let slot = budget.reserve(approved())?.unwrap();
     let failure = slot.failed_start(anyhow::anyhow!("certificate generation failed"));
     assert_eq!(failure.to_string(), "certificate generation failed");
+    assert_eq!(finished_outcome(&budget, &slot)?, "cancelled");
     assert!(budget.pending()?.is_none());
 
     let mut slot = budget.reserve(approved())?.unwrap();
