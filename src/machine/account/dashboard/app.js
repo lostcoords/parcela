@@ -245,7 +245,7 @@
   }
 
   function hasIssue(ws) {
-    return ws.release_pending || !!ws.reason || ['uncertain', 'failed', 'unavailable'].includes(ws.state);
+    return ws.checkout_state !== 'verified' || ws.release_pending || !!ws.reason || ['uncertain', 'failed', 'unavailable'].includes(ws.state);
   }
 
   function sidebar() {
@@ -446,8 +446,18 @@
     return ws.active && ws.run && ws.state !== 'uncertain' && ws.reason !== 'owner_unavailable';
   }
 
-  function canStart(ws) {
+  function canRetire(ws) {
     return ws.active === false && ['stopped', 'failed'].includes(ws.state);
+  }
+
+  function canStart(ws) {
+    return canRetire(ws) && ws.checkout_state === 'verified';
+  }
+
+  function workspaceBadge(ws) {
+    if (ws.release_pending) return badge('release_pending');
+    if (canRetire(ws) && ws.checkout_state !== 'verified') return badge(ws.checkout_state);
+    return badge(ws.state);
   }
 
   function environmentRow(ws) {
@@ -462,11 +472,13 @@
       actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', key: 'start-' + key }));
     } else if (canStop(ws)) {
       actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), { glyph: 'stop', key: 'stop-' + ws.run }));
+    } else if (ws.checkout_state !== 'verified' || ws.state === 'uncertain') {
+      actions.append(button('Inspect', () => navigate('environments', project, key), { key: 'inspect-' + key }));
     } else {
       actions.append(button('Inspect', () => review(ws, 'inspect'), { key: 'inspect-' + key }));
     }
     const row = div('row environment', disclosure(key, clean(ws.name), clean(ws.path), projectMark(ws)),
-      badge(ws.release_pending ? 'release_pending' : ws.state), urls, actions);
+      workspaceBadge(ws), urls, actions);
     const item = element('article', open ? 'expanded' : '', row);
     if (open) item.append(details(ws));
     return item;
@@ -488,7 +500,7 @@
       for (const service of ws.services) {
         const row = div('service', code(service.name), badge(service.status),
           service.pid && ws.active ? text(`PID ${service.pid}`, 'muted') : null);
-        if (canStop(ws) && !ws.release_pending && service.restartable) {
+        if (canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service.restartable) {
           row.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', key: `restart-${ws.run}-${service.name}` }));
         }
         body.append(row);
@@ -505,9 +517,11 @@
       body.append(element('h3', '', ws.active ? 'Allocated ports' : 'Last allocated ports'),
         div('ports', ...Object.entries(ws.ports).map(([name, port]) => code(`${name} ${port}`))));
     }
-    const actions = div('actions',
-      button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
-    if (canStart(ws)) actions.append(button('Retire checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
+    const actions = div('actions');
+    if (ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
+      actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
+    }
+    if (canRetire(ws)) actions.append(button('Retire checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
     body.append(actions);
     return body;
   }
@@ -845,6 +859,14 @@
     if (ws.state === 'uncertain') return 'Process ownership is uncertain. Inspect the owner and logs from the terminal before retrying.';
     if (ws.release_pending) return 'The owner finished, but the account still holds a lease. Check logs before finishing the stop.';
     if (ws.reason === 'owner_unavailable') return 'The owner is unreachable. Check the account agent and inspect logs before retrying.';
+    if (ws.checkout_state === 'unavailable') return 'The host cannot read this checkout. Check permissions and try again.';
+    if (['missing', 'replaced'].includes(ws.checkout_state)) {
+      const problem = ws.checkout_state === 'missing' ? 'The checkout is missing.' : 'This path no longer matches the registered checkout.';
+      const next = canRetire(ws)
+        ? 'If you moved it, reconnect the original checkout on the host with parcela -w ' + ws.workspace + ' reconnect PATH. Otherwise, review retirement.'
+        : 'Check the run and stop it before reconnecting the original checkout.';
+      return problem + ' ' + next;
+    }
     if (ws.reason?.startsWith('setup_uncertain')) return 'Setup was interrupted. Inspect the data and setup commands before deciding how to continue.';
     if (ws.state === 'unavailable') return 'At least one route is unavailable. Inspect its publication status and the service logs.';
     return 'Inspect the service logs and review commands before restarting.';
@@ -862,7 +884,7 @@
       if (ws.run) actions.append(logButton(ws));
       if (ws.release_pending && canStop(ws)) actions.append(button('Finish stop', () => stop(ws), { glyph: 'stop', key: 'finish-' + ws.run }));
       else if (canStart(ws)) actions.append(button('Review plan', () => review(ws, 'inspect'), { key: 'review-' + ws.workspace }));
-      list.append(section(div('project-title', clean(ws.name), badge(ws.state)), code(clean(ws.path)),
+      list.append(section(div('project-title', clean(ws.name), workspaceBadge(ws)), code(clean(ws.path)),
         ws.reason ? element('pre', 'reason', clean(ws.reason)) : null,
         note(remedy(ws)), actions));
     }

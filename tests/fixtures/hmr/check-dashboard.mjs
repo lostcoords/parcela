@@ -344,6 +344,17 @@ try {
   await confirm('Retire checkout', docs + 'retire', { digest: retirement.digest });
   const preview = page.locator('article').filter({ hasText: workspaces[6].path });
   await preview.locator('.disclosure').click();
+  assert.equal(await by('Start', preview).count(), 0);
+  assert.equal(await by('Commands & data', preview).count(), 0);
+  assert((await preview.innerText()).includes('reconnect PATH'));
+  workspaces[6].checkout_state = 'replaced';
+  await click('Refresh');
+  await preview.getByText(/no longer matches/).waitFor();
+  assert.equal(await by('Start', preview).count(), 0);
+  assert.equal(await by('Retire checkout', preview).count(), 1);
+  workspaces[6].checkout_state = 'missing';
+  await click('Refresh');
+  await preview.getByText(/checkout is missing/).waitFor();
   missing.revision = workspaces[6].revision + 1;
   const beforeStale = sequence;
   await click('Retire checkout', preview);
