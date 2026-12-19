@@ -194,12 +194,27 @@ echo 'PASS service startup refused changed role settings with unchanged UID and 
 run=$state/run/edge
 claim=$run/control.claim
 receipt=$state/installation.json
+saved=/opt/parcela/bin/.rollback/parcela
+original=$(stat -f '%d:%i' "$exe")
 cp "$config/machine.yaml" "$results/before"
 cp "/Library/LaunchDaemons/$edge.plist" "$results/edge-before"
 if [[ -S $claim && ! -L $claim ]]; then as_user _parcela_edge /bin/rm "$claim"; fi
 [[ ! -e $claim && ! -L $claim ]]
 as_user _parcela_edge /usr/bin/touch "$claim"
-reject 'listener handover rolled back' "$second" install --port 38437 --disable "$alice"
+reject 'listener handover rolled back' "$second" install --port 38437 --disable "$alice" &
+attempt=$!
+observed=false
+for _ in {1..250}; do
+    if [[ -f $state/switching && -f $saved && $(stat -f '%d:%i' "$saved") == "$original" ]]; then
+        cmp "$second" "$exe"
+        if as_user "$alice" /bin/test -r "$saved"; then exit 1; fi
+        observed=true
+        break
+    fi
+    sleep 0.10
+done
+wait "$attempt"
+[[ $observed == true && ! -e $saved && $(stat -f '%d:%i' "$exe") == "$original" ]]
 as_user _parcela_edge /bin/rm "$claim"
 [[ ! -e $state/switching && ! -e $state/prepare-fence.json && $(job_pid "$edge") != "$edge_pid" ]]
 cmp "$config/machine.yaml" "$results/before"
@@ -218,6 +233,7 @@ lock=$run/control.lock
 as_user _parcela_edge /bin/chmod 000 "$lock"
 reject 'rollback not verified' "$second" install --port 38437
 [[ $(field "$receipt" pending.stage) == claiming && ! -e $state/switching && -e $state/prepare-fence.json ]]
+[[ ! -e $saved && $(stat -f '%d:%i' "$exe") == "$original" ]]
 cmp "/Library/LaunchDaemons/$edge.plist" "$results/edge-before"
 launchctl bootout "system/$edge"
 as_user _parcela_edge /bin/chmod 600 "$lock"
@@ -368,6 +384,7 @@ echo 'PASS daemon recovery, retained app PIDs and account-specific withdrawal'
 root=$(field "$results/install" trust.fingerprint)
 "$second" install >"$results/upgrade"
 cmp "$exe" "$second"
+[[ ! -e $saved && $(stat -f '%d:%i' "$exe") != "$original" ]]
 [[ $(field "$results/upgrade" changed) == true && $(field "$results/upgrade" trust.fingerprint) == "$root" ]]
 "$second" install --rotate-intermediate >"$results/rotation"
 [[ $(field "$results/rotation" trust.fingerprint) == "$root" ]]

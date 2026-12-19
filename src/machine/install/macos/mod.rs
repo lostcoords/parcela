@@ -4,6 +4,8 @@
 pub(super) mod identities;
 mod launchd;
 mod sockets;
+mod upgrade;
+pub(super) use upgrade::Upgrade;
 
 use super::files::{self, Documents, Links};
 use crate::machine::{
@@ -160,7 +162,12 @@ fn wait_for_claim(machine: &Machine) -> Result<()> {
     .context("edge did not confirm both launchd sockets; machine policy has not been published")
 }
 
-pub(super) fn reserve(machine: &Machine, jobs: &Jobs) -> Result<()> {
+pub(super) fn reserve(
+    machine: &Machine,
+    jobs: &Jobs,
+    upgrade: Option<Upgrade<'_>>,
+    artifact: &mut files::Artifact,
+) -> Result<()> {
     if !switching(machine)? {
         files::write(
             Path::new(SWITCH),
@@ -170,6 +177,9 @@ pub(super) fn reserve(machine: &Machine, jobs: &Jobs) -> Result<()> {
         )?;
     }
     jobs.stop(EDGE_JOB)?;
+    if let Some(upgrade) = upgrade {
+        upgrade.stage(artifact)?;
+    }
     let path = plist(EDGE_JOB);
     let docs = documents(machine);
     files::write(Path::new(&path), &docs[&path], 0o644, 0)?;
@@ -192,7 +202,7 @@ pub(super) fn before_policy(
 ) -> Result<bool> {
     let jobs = Jobs::load(true)?;
     if switching(machine)? {
-        jobs.start(EDGE_JOB, upgrade)?;
+        jobs.start(EDGE_JOB, false)?;
         wait_for_claim(machine)?;
     }
     if rotate && !upgrade {
@@ -247,19 +257,28 @@ pub(super) fn rollback(
     machine: &Machine,
     previous: Option<&Machine>,
     backup: &Documents,
+    upgrade: Option<Upgrade<'_>>,
 ) -> Result<()> {
     let current = snapshot()?;
     let path = plist(EDGE_JOB);
-    if switching(machine)? {
+    let staged = switching(machine)?;
+    if staged {
         verify_unit_paths()?;
-        let staged = documents(machine);
+        let candidate = documents(machine);
         for (path, contents) in &current {
             ensure!(
-                backup.get(path) == Some(contents) || staged.get(path) == Some(contents),
+                backup.get(path) == Some(contents) || candidate.get(path) == Some(contents),
                 "unexpected job during rollback at {path}"
             );
         }
         Jobs::load(true)?.stop(EDGE_JOB)?;
+    } else {
+        ensure!(current == *backup, "missing launchd handover marker");
+    }
+    if let Some(upgrade) = upgrade {
+        upgrade.rollback()?;
+    }
+    if staged {
         if let Some(data) = backup.get(&path) {
             files::write(Path::new(&path), data, 0o644, 0)?;
         } else {
@@ -267,8 +286,6 @@ pub(super) fn rollback(
         }
         ensure!(snapshot()? == *backup, "launchd rollback incomplete");
         files::remove(Path::new(SWITCH))?;
-    } else {
-        ensure!(current == *backup, "missing launchd handover marker");
     }
     // A crash after removing the handover marker must still restore the
     // previous job. Never bootstrap a job absent from the verified backup.
@@ -279,7 +296,13 @@ pub(super) fn rollback(
             Machine::load()? == *previous,
             "previous policy changed during handover"
         );
-        Jobs::load(true)?.start(EDGE_JOB, false)?;
+        let jobs = Jobs::load(true)?;
+        if upgrade.is_some() && backup.contains_key(&plist(ISSUER_JOB)) {
+            // It could have restarted onto the candidate while the original
+            // edge was stopped. Make the running pair match the restored image.
+            jobs.start(ISSUER_JOB, true)?;
+        }
+        jobs.start(EDGE_JOB, false)?;
         wait_ready(previous)?;
     }
     Ok(())

@@ -142,6 +142,8 @@ fn preflight(
         .or_else(|| journal.installed.as_ref().map(|i| &i.machine))
         .unwrap();
     let mut complete = check_paths(owned, machine)?;
+    #[cfg(target_os = "macos")]
+    platform::Upgrade::preflight(journal, resume)?;
     if platform::switching(machine)? {
         ensure!(
             resume && next.is_some(),
@@ -161,7 +163,10 @@ fn preflight(
                 .installed
                 .as_ref()
                 .zip(change.next.as_ref())
-                .is_none_or(|(old, new)| platform::same_listener(&old.documents, &new.documents)));
+                .is_none_or(|(old, new)| {
+                    old.sha256 == new.sha256
+                        && platform::same_listener(&old.documents, &new.documents)
+                }));
     if let Some(next) = next {
         for a in next.accounts.iter().filter(|a| a.enabled) {
             if let Some(proof) = change.proofs.get(&a.id) {
@@ -357,12 +362,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         files::write(&Fence::path(), &serde_json::to_string(&fence)?, 0o644, 0)?;
     }
     if opts.is_some() {
-        #[cfg(target_os = "macos")]
-        if journal.pending.as_ref().unwrap().stage == Stage::Staging {
-            stage_daemons(&mut journal, &check, &mut artifact)?;
-        }
-        prepare(&mut journal, &check)?;
-        apply(&mut journal, &check, &mut artifact)?;
+        provision(&mut journal, &check, &mut artifact)?;
     } else {
         remove(&journal, &check.jobs)?;
     }
@@ -451,6 +451,8 @@ fn rollback(journal: &mut Journal) -> Result<()> {
         next,
         journal.installed.as_ref().map(|d| &d.machine),
         &pending.original_units,
+        #[cfg(target_os = "macos")]
+        platform::Upgrade::pending(journal),
     )?;
     #[cfg(target_os = "macos")]
     if journal.installed.is_none() {
@@ -497,13 +499,32 @@ fn stage_daemons(journal: &mut Journal, check: &Preflight, artifact: &mut Artifa
     journal.save()
 }
 
-fn prepare(journal: &mut Journal, check: &Preflight) -> Result<()> {
+fn provision(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if journal.pending.as_ref().unwrap().stage == Stage::Staging {
+        stage_daemons(journal, check, artifact)?;
+    }
     platform::prepare_paths()?;
     let pending = journal.pending.as_ref().unwrap();
     let machine = &pending.next.as_ref().unwrap().machine;
-    if !check.reserved
-        && let Err(failure) = platform::reserve(machine, &check.jobs)
-    {
+    let claim = if check.reserved {
+        Ok(())
+    } else {
+        #[cfg(target_os = "linux")]
+        {
+            platform::reserve(machine, &check.jobs)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            platform::reserve(
+                machine,
+                &check.jobs,
+                platform::Upgrade::pending(journal).filter(|_| pending.stage == Stage::Claiming),
+                artifact,
+            )
+        }
+    };
+    if let Err(failure) = claim {
         if pending.stage == Stage::Claiming {
             rollback(journal).with_context(|| {
                 format!("listener handover failed ({failure:#}); rollback not verified")
@@ -517,6 +538,10 @@ fn prepare(journal: &mut Journal, check: &Preflight) -> Result<()> {
         pending.stage = Stage::Provisioning;
         pending.original_units.clear();
         journal.save()?;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(upgrade) = platform::Upgrade::pending(journal) {
+        upgrade.finish()?;
     }
     let change = journal.pending.as_ref().unwrap();
     let machine = &change.next.as_ref().unwrap().machine;
@@ -542,7 +567,7 @@ fn prepare(journal: &mut Journal, check: &Preflight) -> Result<()> {
         journal.pending.as_mut().unwrap().stage = Stage::Ready;
         journal.save()?;
     }
-    Ok(())
+    apply(journal, check, artifact)
 }
 
 fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> Result<()> {

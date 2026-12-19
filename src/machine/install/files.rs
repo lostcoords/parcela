@@ -174,10 +174,13 @@ impl Artifact {
     }
 
     pub fn install(&mut self) -> Result<()> {
-        let target = Path::new(EXECUTABLE);
-        if inspect(target)?.is_some() && hash(&admin_file(target)?)? == self.sha256 {
-            return Ok(());
+        if !installed_artifact(&self.sha256)? {
+            self.install_at(Path::new(EXECUTABLE))?;
         }
+        Ok(())
+    }
+
+    pub(super) fn install_at(&mut self, target: &Path) -> Result<()> {
         self.source.rewind()?;
         let mut stage = NamedTempFile::new_in(target.parent().unwrap())?;
         io::copy(&mut self.source, &mut stage)?;
@@ -191,7 +194,10 @@ impl Artifact {
 }
 
 pub fn installed_artifact(sha256: &str) -> Result<bool> {
-    let path = Path::new(EXECUTABLE);
+    artifact_at(Path::new(EXECUTABLE), sha256)
+}
+
+pub(super) fn artifact_at(path: &Path, sha256: &str) -> Result<bool> {
     Ok(inspect(path)?.is_some() && hash(&admin_file(path)?)? == sha256)
 }
 
