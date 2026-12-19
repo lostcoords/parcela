@@ -21,7 +21,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{edge_policy, wait_for_policy};
+pub(crate) use macos::{edge_policy, identities::verify_roles, wait_for_policy};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod plan;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

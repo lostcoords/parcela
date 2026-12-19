@@ -1,6 +1,6 @@
 //! Private authenticated Unix channels. A successful connect is never proof
 //! of identity. Check the OS principal before writing the first frame.
-use super::policy::Account;
+use super::policy::{Account, Machine};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -25,16 +25,34 @@ pub fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-pub fn role(expected: u32) -> Result<()> {
+pub fn role(machine: &Machine, expected: u32) -> Result<()> {
     // SAFETY: the kernel identity queries have no arguments.
     let exact_role = unsafe {
         libc::getuid() == expected && libc::getgid() == expected && libc::getegid() == expected
     };
     ensure!(
-        expected != 0 && expected == uid() && exact_role,
+        expected != 0
+            && expected == uid()
+            && exact_role
+            && [machine.edge_uid, machine.issuer_uid].contains(&expected),
         "wrong_service_identity"
     );
     super::policy::require_installed_executable()?;
+    #[cfg(target_os = "macos")]
+    {
+        // launchd is configured with InitGroups disabled. Reject extra
+        // credentials even if the directory changed after a job was loaded.
+        let mut groups = [0; 16];
+        // SAFETY: the initialized buffer holds the requested number of gids.
+        let count = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
+        ensure!(
+            groups
+                .get(..count as usize)
+                .is_some_and(|g| g.iter().all(|id| *id == expected)),
+            "unexpected supplementary service groups"
+        );
+        super::install::verify_roles(machine)?;
+    }
     Ok(())
 }
 

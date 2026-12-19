@@ -154,6 +154,40 @@ reject '' as_user "$bob" /bin/test -r "$probe"
 rm "$probe"
 echo 'PASS two non-login roles, ACL boundaries, key separation and stable reconciliation'
 
+# Keep both accounts disabled for login. A changed shell on the *other*
+# service identity must still stop a new issuer before it opens the key.
+ready=$state/run/issuer/sign.ready
+launchctl bootout "system/$issuer"
+if [[ -S $ready && ! -L $ready ]]; then as_user _parcela_issuer /bin/rm "$ready"; fi
+[[ ! -e $ready && ! -L $ready ]]
+drift=/usr/bin/parcela-no-such-shell
+[[ ! -e $drift && ! -L $drift ]]
+restore_role() { dscl . -change /Users/_parcela_edge UserShell "$drift" /usr/bin/false; }
+dscl . -change /Users/_parcela_edge UserShell /usr/bin/false "$drift"
+trap restore_role EXIT
+reject 'service identity _parcela_edge has changed' "$first" install --plan
+launchctl bootstrap system "/Library/LaunchDaemons/$issuer.plist"
+startup_refused() {
+    launchctl print "system/$issuer" | awk '$1=="last" && $2=="exit" && $3=="code" && $5+0>0 {failed=1} END {exit !failed}'
+}
+for _ in {1..60}; do
+    if startup_refused; then break; fi
+    sleep 0.25
+done
+startup_refused
+[[ ! -e $ready && ! -L $ready ]]
+restore_role
+trap - EXIT
+launchctl kickstart -k "system/$issuer"
+for _ in {1..60}; do
+    if [[ -S $ready ]]; then break; fi
+    sleep 0.25
+done
+[[ -S $ready ]]
+"$first" install >"$results/role-recovered"
+[[ $(field "$results/role-recovered" changed) == false ]]
+echo 'PASS service startup refused changed role settings with unchanged UID and UUID'
+
 # Occupy only the private claim pathname. The edge receives both TCP
 # descriptors, fails before acknowledging them and is restarted by launchd.
 # The old build must come back without committing any requested changes.

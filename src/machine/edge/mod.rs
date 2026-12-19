@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 pub async fn issuer() -> Result<()> {
     let machine = Machine::load()?;
-    ipc::role(machine.issuer_uid)?;
+    ipc::role(&machine, machine.issuer_uid)?;
     let path = Path::new(ISSUER_SOCKET);
     let _lock = Lock::acquire(&path.with_extension("lock"))?;
     let signer = Signer::open(Path::new(SIGNER))?;
@@ -138,7 +138,7 @@ pub async fn run() -> Result<()> {
     let machine = install::edge_policy()?;
     #[cfg(not(target_os = "macos"))]
     let machine = Machine::load()?;
-    ipc::role(machine.edge_uid)?;
+    ipc::role(&machine, machine.edge_uid)?;
     let path = Path::new(EDGE_SOCKET);
     let _lock = Lock::acquire(&path.with_extension("lock"))?;
     let sockets = install::listeners(&machine)?

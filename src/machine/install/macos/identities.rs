@@ -184,6 +184,19 @@ impl Identities {
         Ok(())
     }
 
+    fn service_records(
+        &self,
+        edge: u32,
+        issuer: u32,
+        principals: ServiceIds,
+        create: bool,
+    ) -> Result<Vec<Action>> {
+        let mut missing = Vec::new();
+        self.role(EDGE, edge, principals.edge, create, &mut missing)?;
+        self.role(ISSUER, issuer, principals.issuer, create, &mut missing)?;
+        Ok(missing)
+    }
+
     pub fn prepare(
         &self,
         roles: Roles,
@@ -191,21 +204,7 @@ impl Identities {
         create: bool,
         _: &BTreeMap<Uuid, String>,
     ) -> Result<Vec<Action>> {
-        let mut missing = Vec::new();
-        self.role(
-            EDGE,
-            roles.edge,
-            roles.principals.edge,
-            create,
-            &mut missing,
-        )?;
-        self.role(
-            ISSUER,
-            roles.issuer,
-            roles.principals.issuer,
-            create,
-            &mut missing,
-        )?;
+        let missing = self.service_records(roles.edge, roles.issuer, roles.principals, create)?;
         if missing.is_empty() {
             roles.principals.verify(roles.edge, roles.issuer)?;
         }
@@ -220,6 +219,21 @@ impl Identities {
         }
         Ok(missing)
     }
+}
+
+/// Re-read the actual local records before either service opens a registry,
+/// signer or listener. The kernel's UUID mapping alone cannot detect a shell,
+/// login authority or group-membership change on the same local record.
+pub(crate) fn verify_roles(machine: &Machine) -> Result<()> {
+    Identities::load()?.service_records(
+        machine.edge_uid,
+        machine.issuer_uid,
+        machine.service_ids,
+        false,
+    )?;
+    machine
+        .service_ids
+        .verify(machine.edge_uid, machine.issuer_uid)
 }
 
 pub fn provision(actions: &[Action]) -> Result<()> {
@@ -263,21 +277,28 @@ mod tests {
     }
 
     #[test]
-    fn changed_role_uuid_login_or_extra_group_member_is_rejected() -> Result<()> {
-        let id = 478;
-        let [user, group] = [Uuid::new_v4(), Uuid::new_v4()];
+    fn service_startup_rejects_login_or_membership_drift_even_with_the_same_uuids() -> Result<()> {
+        let principals = ServiceIds::new();
+        let [user, group] = principals.edge;
+        let [signer, signers] = principals.issuer;
         let good = json!([
             {"RecordName":[EDGE], "GeneratedUID":[group], "PrimaryGroupID":["478"]},
             {"RecordName":[EDGE], "GeneratedUID":[user], "UniqueID":["478"], "PrimaryGroupID":["478"],
                 "NFSHomeDirectory":["/var/empty"], "UserShell":["/usr/bin/false"],
-                "IsHidden":["1"],"AuthenticationAuthority":[";DisabledUser;"]}
+                "IsHidden":["1"],"AuthenticationAuthority":[";DisabledUser;"]},
+            {"RecordName":[ISSUER], "GeneratedUID":[signers], "PrimaryGroupID":["479"]},
+            {"RecordName":[ISSUER], "GeneratedUID":[signer], "UniqueID":["479"], "PrimaryGroupID":["479"],
+                "NFSHomeDirectory":["/var/empty"], "UserShell":["/usr/bin/false"],
+                "IsHidden":["1"],"AuthenticationAuthority":[";DisabledUser;"]},
+            {"RecordName":["other"], "GeneratedUID":[Uuid::new_v4()], "PrimaryGroupID":["77"]}
         ]);
         let validate = |rows| -> Result<()> {
             let ids = Identities {
                 rows: serde_json::from_value(rows)?,
                 reserved: HashSet::new(),
             };
-            ids.role(EDGE, id, [user, group], false, &mut Vec::new())
+            assert!(ids.service_records(478, 479, principals, false)?.is_empty());
+            Ok(())
         };
         validate(good.clone())?;
         for (n, key, value) in [
@@ -286,11 +307,24 @@ mod tests {
             (1, "UserShell", json!(["/bin/sh"])),
             (1, "GeneratedUID", json!([Uuid::new_v4()])),
             (1, "AuthenticationAuthority", json!([])),
+            (
+                3,
+                "AuthenticationAuthority",
+                json!([";DisabledUser;", ";basic;"]),
+            ),
+            (3, "IsHidden", json!(["0"])),
+            (3, "NFSHomeDirectory", json!(["/Users/other"])),
+            (4, "GroupMembership", json!([EDGE])),
+            (4, "GroupMembers", json!([signer])),
+            (4, "NestedGroups", json!([signers])),
         ] {
             let mut changed = good.clone();
             changed[n][key] = value;
             assert!(validate(changed).is_err());
         }
+        let mut missing = good;
+        missing.as_array_mut().unwrap().remove(3);
+        assert!(validate(missing).is_err());
         Ok(())
     }
 }
