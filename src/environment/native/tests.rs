@@ -72,37 +72,34 @@ impl Fixture {
             "TEST_SERVER".into(),
             std::env::current_exe().unwrap().to_str().unwrap().into(),
         );
-        // A kernel-selected free port can be offered to another concurrent
-        // fixture before our hook finishes. Keep a namespace-local lease.
-        let mut leases = Vec::new();
-        let reserved: Vec<_> = (0..manifest.services.len() + manifest.ports.len())
-            .map(|_| {
-                loop {
-                    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-                    let addr = socket.local_addr().unwrap();
-                    #[cfg(target_os = "linux")]
-                    let lease = {
-                        let name = format!("parcela-graph-test-{}", addr.port());
-                        let address =
-                            std::os::unix::net::SocketAddr::from_abstract_name(name).unwrap();
-                        Lease::bind_addr(&address)
-                    };
-                    #[cfg(target_os = "macos")]
-                    let lease = Lease::bind(addr);
-                    match lease {
-                        Ok(lease) => {
-                            leases.push(lease);
-                            break socket;
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
-                        Err(e) => panic!("cannot reserve fixture port: {e}"),
+        // Keep these out of the ephemeral range used by concurrent tests.
+        // Lease across processes, then probe with bind only. A TCP listener
+        // can survive close until another test's fork finishes exec.
+        let count = manifest.services.len() + manifest.ports.len();
+        let offset = (uuid::Uuid::new_v4().as_u128() % 1_500) as u16;
+        let (reserved, leases): (Vec<_>, Vec<_>) = (0..1_500)
+            .map(|i| 27_500 + (offset + i) % 1_500)
+            .filter_map(|port| {
+                #[cfg(target_os = "linux")]
+                let lease = {
+                    let name = format!("parcela-graph-test-{port}");
+                    let address = std::os::unix::net::SocketAddr::from_abstract_name(name).unwrap();
+                    Lease::bind_addr(&address)
+                };
+                #[cfg(target_os = "macos")]
+                let lease = Lease::bind(("127.0.0.1", port));
+                match lease {
+                    Ok(lease) => {
+                        crate::state::ports::available_for_project(port).then_some((port, lease))
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => None,
+                    Err(e) => panic!("cannot reserve fixture port: {e}"),
                 }
             })
-            .collect();
-        let mut leased = reserved
-            .iter()
-            .map(|socket| socket.local_addr().unwrap().port());
+            .take(count)
+            .unzip();
+        assert_eq!(reserved.len(), count, "not enough free fixture ports");
+        let mut leased = reserved.into_iter();
         let endpoints = manifest
             .services
             .keys()
