@@ -110,11 +110,14 @@ deadline changes. Review the files before the next start.
 | `preparation_pending` | Check `parcela doctor` and the edge in **Settings**. The account agent checks the reservation when it reconnects. No supervisor has reported a run. |
 | `cleanup_uncertain` | Inspect the saved launch and supervisor records. To withdraw an active grant use `parcela -w ID unshare --if-run RUN` on the host. A mismatch blocks commands for that run. |
 | `status_details_omitted` | The service report exceeded the display budget. Inspect `parcela -w ID logs`. |
-| `retirement_pending` | Restore edge connectivity, open **Environments**, choose **Finish retirement** and review the ID again. The old names may already be retired. |
+| `teardown_active` | Inspect `parcela -w ID logs hooks_teardown`. Stopping this final hook can leave partial effects. |
+| `retirement_pending` | If you ran a [final hook](native-worktrees.md#run-an-optional-final-hook), inspect its outcome first. Open **Environments** and choose **Finish retirement**. Review the ID and all URLs again. The edge may have already retired them. |
 
-The unshipped account catalog uses version 3. It pins the exact launch
-record before starting a supervisor and records a retirement decision
-before contacting the edge. Earlier experimental catalogs are rejected.
+The unshipped account catalog uses version 4. It pins the exact launch
+record before starting a supervisor. Activating an optional final hook
+prevents another start on that registration. A separate retirement
+decision commits before the account asks the edge to retire the names.
+Protocol 6 binds that request to all reviewed reservations. Earlier experimental catalogs are rejected.
 The installer does not migrate or discard them. Use a fresh disposable
 guest for this candidate.
 

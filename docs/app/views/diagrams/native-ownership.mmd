@@ -9,6 +9,7 @@ flowchart TD
     Agent -->|"records launches and retirements"| Catalog["Account catalog"]
     Agent -->|"approved commands"| Owner["Run supervisor"]
     Owner -->|"as the developer"| App["Project service"]
+    Owner -.->|"separate local approval, no routes"| Final["Final teardown hook"]
     Agent -->|"verifies each connection"| App
     Agent -.->|"explicit share and visitor decisions"| Edge
     Visitor["Approved LAN browser"] -.->|"optional private link"| Edge

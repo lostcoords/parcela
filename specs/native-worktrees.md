@@ -40,7 +40,9 @@ Expand a verified checkout under **Environments**. Choose **Browse Git worktrees
 
 Only opening the list or choosing **Refresh list** asks the account agent to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
 
-The agent uses its own tool search path. If Git or jj is unavailable, the list shows registered paths only. A warning identifies an incomplete inventory, including old jj records without a root. The dashboard shows up to 128 paths within a 240 KiB row budget. Use the displayed `parcela -w ID status --worktrees` command in a terminal on the host for the CLI inventory.
+The agent ignores your interactive shell path and global Git configuration. On Linux it searches `/usr/local/bin`, `/usr/bin` and `/bin`. On macOS it uses system Git and checks the ownership and permissions of jj installed by an administrator at `/usr/local/bin/jj` or through Homebrew under `/opt/homebrew` or `/usr/local`. A Homebrew installation owned by a different login is unavailable.
+
+If Git or jj is unavailable, the list shows registered paths only. A warning identifies an incomplete inventory, including old jj records without a root. The dashboard shows up to 128 paths within a 240 KiB row budget. Use the displayed `parcela -w ID status --worktrees` command in a terminal on the host for the CLI inventory.
 
 ## Keep a bookmark after moving a checkout
 
@@ -56,6 +58,20 @@ A fresh registration checks [retained storage](native-installation.md#inspect-re
 
 The catalog reserves the destination while the data inventory verifies the same account, workspace, project, source identity, runtime and data directories. Only its recorded source path can change. A missing inventory record with existing data blocks the operation. After interruption, check status by ID. If it still shows the previous path, repeat the same reconnect with the same destination. A retry recognizes an inventory write that finished before the catalog committed. Retain the original files throughout recovery.
 
+## Run an optional final hook
+
+Most checkouts need only `down`. If the project declares `hooks.teardown`, **Commands & data** shows its command separately from the startup hooks. Both stopping an application and retiring its registration skip this hook.
+
+A teardown command runs with the owner's authority. It can permanently delete local or external data. Back up anything you need first. If you want to transfer a snapshot, save it before teardown and restore it to a fresh sibling of the same project under this enrollment, before that sibling's first start. A directory reserved as empty already has a data record and cannot receive a restore.
+
+1. Stop the observed run. In the local dashboard, expand the verified checkout under **Environments** and choose **Commands & data**.
+2. Choose **Review teardown**. Check the command, checkout, resource ID, data path and private input names. This action needs a matching existing data record. A pending setup, an unreviewed storage decision or a current or recorded Compose binding blocks it. A paired browser cannot approve it.
+3. Choose **Run teardown** only if you intend to end this registration. The supervisor uses one run slot. It allocates no service URLs or ports. Only the final command runs, with the current workspace variables and private inputs. Project variables requiring a service URL or an allocated port cannot resolve here.
+4. Check `parcela -w ID status` and `parcela -w ID logs hooks_teardown`. The agent keeps earlier application logs. If the command fails, is stopped or loses its supervisor, check external data and finish any necessary work manually. A zero exit alone cannot prove that an interrupted command completed.
+5. After activation this registration cannot start again. **Finish retirement** is a separate confirmation. The hook never replays during recovery, stop, retirement or uninstall.
+
+The JSON fields `teardown` and `teardown_error` distinguish the result from `retirement_pending`. An unconfirmed result means Parcela cannot establish completion. Some effects may already have happened.
+
 ## Retire a registration
 
 Stop the workspace, expand it under **Environments** and choose **Retire checkout**. Review the path and registration ID, especially when two worktrees have the same label. If you moved the checkout and want to keep its URLs, cancel and reconnect the original directory.
@@ -65,14 +81,14 @@ The review checks the directory identity and shows the repository check from the
 For a verified checkout, choose **Check Git status** in the expanded
 environment or the retirement review. The agent reads that worktree's
 branch and commit and counts tracked and untracked paths. Counts exclude
-ignored files and submodules. Clean filters or a failed Git check can
+ignored files and submodules. Local ignore rules apply. Your global ignore file can make terminal counts differ. Repository clean filters or a failed Git check can
 leave the counts unknown. For jj, choose **Read jj revision** to see the
 workspace name and last recorded commit. Parcela leaves unrecorded edits
 alone. These are point-in-time observations. Refresh after making changes.
 
 Check **Reserved local URLs** for every address the edge holds for this registration, including services from earlier runs. The review shows when no URLs were reserved or the edge already retired them. If the list is unavailable or changes, use **Refresh review** before confirming. Also check the last recorded teardown declaration, saved data paths, snapshot names and Compose inventory. A missing or unverifiable record cannot establish what remains on disk or on a Docker engine.
 
-Confirmation permanently retires the registration and **all** its reserved local URLs, including names absent from the last run. It runs no hooks and leaves source, data, snapshots, containers, networks and volumes untouched. A new registration gets new IDs and origins. Retained data requires a separate decision before setup.
+Confirmation permanently retires the registration and **all** its reserved local URLs, including names absent from the last run. It runs no hooks and leaves source, data, snapshots, containers, networks and volumes untouched. A new registration gets new IDs and origins. The inventory at `~/.local/share/parcela/resources/<workspace-id>.json` identifies retained data. Treat private inputs and logs in the retained runtime as sensitive. A fresh registration requires a separate decision before setup.
 
 If retirement loses its reply, the registration stays reserved. **Finish
 retirement** fetches the current identity for a fresh confirmation. While

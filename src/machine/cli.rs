@@ -49,7 +49,7 @@ enum Command {
     },
     /// Start locally and wait for verified application readiness.
     Up,
-    /// Stop this run and preserve its source and data.
+    /// Stop this run. Cancelling a final hook cannot undo its effects.
     Down {
         /// Refuse to stop a different or later run.
         #[arg(long, value_name = "ID")]
@@ -64,8 +64,9 @@ enum Command {
         #[arg(long, conflicts_with = "wait")]
         worktrees: bool,
     },
-    /// Show recent service and setup output.
+    /// Show recent service and hook output.
     Logs {
+        /// A service name or hooks_teardown for a final hook.
         service: Option<String>,
         #[arg(short = 'n', long, default_value_t = 100)]
         lines: usize,

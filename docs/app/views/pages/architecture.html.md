@@ -12,7 +12,9 @@ The account agent reserves names and ports with the edge and records the exact l
 
 The owner can set a lower run limit in `~/.config/parcela/config.yaml` and choose home-directory storage for new checkouts. The agent counts pending starts and closing runs in the same transaction that reserves the next run. The edge also enforces the administrator's limit. Each workspace keeps its original data location across a move or a change to the account defaults.
 
-A retirement reserves the checkout until the edge confirms that it retired the names. If the reply is lost, the owner can review the same registration and finish retirement in the dashboard. The source files and data stay in place.
+Owners can inspect Git worktrees or jj workspaces on demand in the dashboard. Retirement shows every reserved local URL, including services dropped from the current project. The edge checks that list again when the owner confirms. If a reply is lost, the owner can review the same registration and finish retirement. Source and data stay in place.
+
+An optional final teardown hook requires a separate local confirmation. It can delete data with the owner's authority. The supervisor reserves a run slot without ports or routes. Once that run is activated the registration can only stop and retire. Recovery never replays a final hook.
 
 The candidate is for disposable test machines. The ordinary build stays on loopback. Optional Linux builds support an [administrator-selected private link](https://github.com/lostcoords/parcela/blob/main/specs/native-lan.md) and a [single embedded device](https://github.com/lostcoords/parcela/blob/main/specs/native-private-access.md). Each app starts locally. The owner can grant one service a private address on one network, approve each browser and revoke access while the app keeps running.
 

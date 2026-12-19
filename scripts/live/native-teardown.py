@@ -22,7 +22,7 @@ hook = """  teardown:
       id -u >> "$PARCELA_DATA_DIR/final"
       echo 'teardown running'
       while [ ! -e finish ]; do sleep 0.1; done
-      exit 0
+      exit {exit_code}
 """
 
 
@@ -34,7 +34,7 @@ def exercise(mode):
     text = guest.MANIFEST.replace("project: sample", "project: final-" + mode)
     text = text.replace("  worker:\n", "  teardown:\n    stop: 'echo stopped >> stop-count'\n")
     text = text.replace("exec /usr/bin/sleep 900", "echo service-running; exec /usr/bin/sleep 900")
-    command = hook.replace("exit 0\n", "exit 9\n") if mode == "failed" else hook
+    command = hook.format(exit_code=9 if mode == "failed" else 0)
     manifest.write_text(text.replace("hooks:\n", "hooks:\n" + command))
     active = guest.cli("alice", "-C", folder, "up")
     uid = active["workspace"]
