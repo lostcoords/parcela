@@ -93,7 +93,20 @@ impl Drop for Fixture {
 }
 
 fn available() -> TcpListener {
-    TcpListener::bind(("127.0.0.1", 0)).unwrap()
+    // Kernel-assigned ports can recur between releasing a probe and
+    // starting its proxy. Use a separate range from the fixture backends
+    // and leave the adjacent port for the two-slot test.
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(32000);
+    loop {
+        let port = NEXT.fetch_add(2, Ordering::Relaxed);
+        assert!(port < 32600, "test port range exhausted");
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(socket) => return socket,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(e) => panic!("cannot reserve fixture port: {e}"),
+        }
+    }
 }
 
 #[test]
