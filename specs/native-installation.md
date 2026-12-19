@@ -130,9 +130,11 @@ The unshipped account catalog uses version 4. It pins the exact launch
 record before starting a supervisor. Activating an optional final hook
 prevents another start on that registration. A separate retirement
 decision commits before the account asks the edge to retire the names.
-The current IPC protocol is 7. Retirement still binds the request to every
-reviewed reservation. Version 7 adds a per-browser application response to
-the owner's visitor list. Older agents cannot control a newer installation.
+IPC version 8 lets **Routes** list all of the account's reserved names.
+An inactive name from an earlier launch still counts toward the quota.
+It has no service to open or share. If the inventory is unavailable, refresh
+the view after the edge reconnects. A retirement request still binds every
+reviewed reservation. Older agents cannot control a newer installation.
 Earlier experimental catalogs are rejected.
 The installer does not migrate or discard them. Use a fresh disposable
 guest for this candidate.

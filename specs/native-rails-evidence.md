@@ -8,6 +8,21 @@ The second run passed all 15 groups, including explicit checks on the form token
 
 The native candidate was based on `52982be8`. The test used Linux 7.2.11, QEMU 11.1.4 with KVM, Ruby 3.4.10, Rails 8.1.4.1, Puma 8.2.0 and Vite 8.4.4.
 
+## One login and two Git worktrees
+
+With the `317a3c30` Linux x86-64 core archive and the `680f16f3` fixture,
+a detached sibling of the same Git checkout started and stopped 100 times
+in 89.5 seconds. The two checkouts had separate workspaces, names and data.
+They shared a single account agent. The edge and the first supervisor kept
+their PIDs. Chromium and Brave applied 12 Vite edits apiece. Their Rails
+streams delivered 894 and 896 consecutive events. Neither page reloaded.
+The original WSS, SSE and HTTP/2 connections survived all 100 cycles.
+
+Both browsers also exercised B8. Each saved files and a live SQLite
+database in WAL mode, restored the snapshot into a stopped Git sibling,
+checked that a second restore could not overwrite data, and reviewed
+a retry after setup was interrupted. These are local Linux owner actions.
+
 ## Reproduce N2 in the browser guest
 
 Use the [Arch Linux browser guest prerequisites](native-installation.md#reproduce-the-linux-check) and a matching x86-64 Arch build environment. The builder needs the packaged Ruby, RubyGems, GCC, binutils, Make, glibc and Linux headers, zlib, libxcrypt, GMP and libatomic. Bundler prepares archives only. From the repository root, with the paths of the signed packages in the variables below, run as an ordinary user.

@@ -47,7 +47,7 @@ enum Command {
         /// Physical path to the moved directory containing parcela.yaml.
         path: PathBuf,
     },
-    /// Start locally and wait for verified application readiness.
+    /// Start locally and wait for the app and its HTTPS routes to be ready.
     Up,
     /// Stop this run. Cancelling a final hook cannot undo its effects.
     Down {
@@ -57,7 +57,7 @@ enum Command {
     },
     /// Show the selected workspace, or all workspaces outside a project.
     Status {
-        /// Wait for the observed run to be ready or end.
+        /// Wait for fresh readiness and route confirmation for this run.
         #[arg(long)]
         wait: bool,
         /// List this repository's checkouts without starting or registering anything.

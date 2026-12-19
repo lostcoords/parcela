@@ -111,4 +111,11 @@ Alice used Chromium 155.0.8059.84 and Bob used Brave with Chromium 156.0.8078.48
 
 For both **Use empty data** and **Keep workspace data**, the test recorded another matching notice after the confirmation opened. Each stale submission returned HTTP 409, showed a visible warning about changed data and removed the confirmation button. The CLI also refused startup. After a new review, the first decision reserved an empty directory. Another notice then blocked setup again. The second decision preserved the directory inode and a file the owner had added. Setup ran exactly once, after the owner explicitly chose **Start environment**.
 
+The extended `680f16f3` fixture passed 20 groups with the `317a3c30` core
+archive. A real guest user manager started the released oneshot. The test
+interrupted disablement and removal and checked that the owner could
+resume. Both loaded HTTP and HTTPS relays stopped, their unit fragments
+were removed and the new HTTPS socket activated the native edge.
+The stale-job fixtures ran separately.
+
 These were process interruptions in a RAM-backed guest. Power loss, a live administrator's service retirement, custom layouts, macOS, system trust changes, remote access and any actual deployment remain unverified here. The stale jobs were controlled fixtures removed individually by the test after checking their identity. Keep the cutover gate closed.

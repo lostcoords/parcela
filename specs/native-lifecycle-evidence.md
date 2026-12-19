@@ -26,6 +26,13 @@ Uninstall publishes the withdrawal marker before the pending journal update. A r
 
 The second boot recovered a spilled SQLite transaction from a killed writer, started HTTPS without a login, and left both user agents and projects stopped. Old browser sessions failed after the users reconnected. User starts retained workspace IDs, HTTPS URLs and completed setup state.
 
+The expanded fixture passed 24 groups over the four boots (9, 7, 4 and 4).
+It staged an uncertain final hook and verified the same boot could not
+release the registration. On the next boot the owner could complete
+retirement. The hook never ran a second time and its result remained
+unconfirmed. This exercises the persisted recovery state. It does not
+sample every possible interruption during a hook.
+
 The third and fourth boots interrupted disablement and removal before systemd's temporary-directory configuration changed. An earlier build failed this case because the new directories in `/run` no longer matched the recorded inodes. The installer now checks the kernel boot ID and validates recreated directories against the old managed tmpfiles definition. It preserves group reservations in the same journal update. Only a verified boot transition can reset volatile identities. The fixture also refused a reassigned group, an occupied archive, a substituted persistent tree and same-device bind mounts before further mutations.
 
 ## N4 · Suspend and resume
