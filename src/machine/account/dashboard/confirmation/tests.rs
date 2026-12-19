@@ -39,7 +39,7 @@ impl Fixture {
                 issued: ipc::stamp()?,
                 enrollment: self.agent.account.id,
                 item: self.item.clone(),
-                launch_hash: None,
+                withdrawing: false,
                 inputs: None,
             },
             command,

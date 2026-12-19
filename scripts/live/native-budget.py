@@ -14,6 +14,7 @@ import sys
 from threading import Event
 import time
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import native_accounts as guest
 from budget_app import BLOCK, TOTAL, block
@@ -375,6 +376,75 @@ def fairness(alice, bob, pids):
     print("PASS N6 holds, denials, renewal, stop, slow worker probes and quota recovery")
 
 
+def damaged_allocation():
+    # Exercise an account-wide pulse after the performance samples. A
+    # damaged but parseable launch must only withdraw its own bindings.
+    healthy = start("alice")
+    churn = guest.home("alice").with_name("churn")
+    active = json.loads(guest.run("alice", "parcela", "--json", "-C", churn, "up"))
+    workspace, run = active["workspace"], active["run"]
+    selector = ("-w", workspace)
+    account = guest.cli("alice", "doctor")["enrollment"]
+    root = Path("/var/lib/parcela/accounts", account, "state/workspaces", workspace)
+    origin, headers = guest.dashboard("alice")
+    api = "/api/workspaces/" + workspace + "/"
+    launch = root / "run.json"
+    approved = launch.read_bytes()
+    before = launch.stat()
+
+    def worker(row):
+        return next(s["pid"] for s in row["services"] if s["name"] == "worker")
+
+    old_pid = worker(active)
+    assert active["ready"] and old_pid > 1
+    app = active["endpoints"][0]["url"]
+
+    def replace(data):
+        staged = root / "run.test"
+        with staged.open("xb") as f:
+            os.fchmod(f.fileno(), 0o600)
+            os.fchown(f.fileno(), before.st_uid, before.st_gid)
+            f.write(data)
+        staged.replace(launch)
+
+    with closing(guest.connect(healthy["endpoints"][0]["url"])) as other:
+        for field in ("endpoints", "binding", "boot"):
+            plan = {"revision": active["revision"], "command": {
+                "action": "restart", "params": {"run": run, "service": "worker"}}}
+            _, approval = guest.request(origin, api + "prepare", plan, headers=headers)
+            changed = json.loads(approved)
+            endpoints = changed["allocation"]["endpoints"]
+            if field == "endpoints":
+                endpoints.clear()
+            elif field == "binding":
+                endpoints["web"][0]["binding"] = str(uuid4())
+            else:
+                changed["boot"] = str(uuid4())
+            try:
+                replace(json.dumps(changed).encode())
+                guest.check_uncertain(guest.cli("alice", *selector, "status"), active)
+                rejected = guest.cli("alice", *selector, "status", "--wait", success=False)
+                assert "cleanup_uncertain" in rejected["error"]
+                guest.request(origin, api + "restart", {"approval": json.loads(approval)["approval"]},
+                              headers=headers, status=409)
+                assert not (root / "restart.json").exists()
+                guest.poll(lambda: guest.request(app, status=None)[0].status == 503)
+                _, response = guest.request(origin, "/api/state", headers=headers)
+                rows = {row["workspace"]: row for row in json.loads(response)["workspaces"]}
+                guest.check_uncertain(rows[workspace], active)
+                assert rows[workspace]["revision"] == active["revision"]
+                assert rows[healthy["workspace"]]["ready"]
+                request(other, "alice")
+            finally:
+                replace(approved)
+            restored = guest.cli("alice", *selector, "status", "--wait")
+            assert restored["run"] == run and worker(restored) == old_pid
+            request(other, "alice")
+    guest.cli("alice", *selector, "down", "--if-run", run)
+    stop("alice", healthy)
+    print("PASS altered endpoint set, binding or boot cannot authorize a restart or interrupt a sibling")
+
+
 def main(edge):
     guest.TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
     record("guest", system=platform.platform(), python=platform.python_version(),
@@ -387,6 +457,7 @@ def main(edge):
     assert alice["endpoints"][0]["url"] != bob["endpoints"][0]["url"]
     performance(alice, {"edge": edge, "alice": alice["agent_pid"]})
     fairness(alice, bob, {"edge": edge, "alice": alice["agent_pid"], "bob": bob["agent_pid"]})
+    damaged_allocation()
 
 
 if __name__ == "__main__":

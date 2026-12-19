@@ -112,7 +112,7 @@ pub(in crate::machine::account) struct Stamp {
     issued: u64,
     enrollment: Uuid,
     item: Item,
-    launch_hash: Option<String>,
+    withdrawing: bool,
     pub(in crate::machine::account) inputs: Option<String>,
 }
 
@@ -139,19 +139,9 @@ impl Stamp {
     pub(in crate::machine::account) async fn begin(self, agent: &Agent, item: &Item) -> Result<()> {
         let account = &agent.account;
         ensure!(
-            self.fresh(ipc::stamp()?)
-                && self.enrollment == account.id
-                && item.checkout == self.item.checkout
-                && item.lease == self.item.lease
-                && item.revision == self.item.revision,
+            self.fresh(ipc::stamp()?) && self.enrollment == account.id && item == &self.item,
             "workspace_changed: review this operation again"
         );
-        if let Some(ref hash) = self.launch_hash {
-            ensure!(
-                policy::digest(launch(account, item)?.document.as_bytes()) == *hash,
-                "run_changed"
-            );
-        }
         let mut catalog = Catalog::open(account, true)?;
         self.authorize(agent, &mut catalog).await
     }
@@ -164,7 +154,13 @@ impl Stamp {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }
             self.session.recheck().await?;
+            agent.browser.check(&self.session)?;
             if catalog.try_advance_checked(self.workspace(), self.item.revision, || {
+                // Recheck the pinned allocation and owner after any wait for
+                // the browser or catalog. Failure rolls back the revision.
+                if !self.withdrawing && self.item.lease.is_some() {
+                    Evidence::for_action(&agent.account, &self.item)?;
+                }
                 ensure!(
                     self.fresh(agent.browser.check(&self.session)?),
                     "confirmation expired"
@@ -186,10 +182,19 @@ impl Agent {
             item.revision == revision,
             "workspace_changed: refresh and review again"
         );
-        Evidence::read(&self.account, &item)?;
+        let withdrawing = matches!(
+            &command,
+            Intent::Unshare { .. }
+                | Intent::Visitor {
+                    decision: Decision::Deny | Decision::Revoke,
+                    ..
+                }
+        );
+        if !withdrawing {
+            Evidence::for_action(&self.account, &item)?;
+        }
         let mut origin = None;
         let mut commands = Vec::new();
-        let mut launch_hash = None;
         let mut publication = None;
         let mut sharing = Value::Null;
         match &command {
@@ -199,7 +204,6 @@ impl Agent {
                 audience,
             } => {
                 let plan = self.share_plan(&item, *run, service, *audience)?;
-                launch_hash = Some(plan.digest);
                 publication = Some((plan.handle, plan.revision));
                 sharing =
                     json!({"url":plan.url,"service":service,"duration":3600,"audience":audience});
@@ -225,7 +229,7 @@ impl Agent {
                 if *decision == Decision::Approve {
                     let service = list["share"]["service"].as_str().context("share_changed")?;
                     let audience = serde_json::from_value(list["share"]["audience"].clone())?;
-                    launch_hash = Some(self.share_plan(&item, *run, service, audience)?.digest);
+                    self.share_plan(&item, *run, service, audience)?;
                 }
                 let request = list["visitors"]
                     .as_array()
@@ -247,9 +251,9 @@ impl Agent {
                 ensure!(item.lease == Some(*run), "run_changed");
                 let record = launch(&self.account, &item)?;
                 let manifest = Manifest::parse(&record.document)?;
-                launch_hash = Some(policy::digest(record.document.as_bytes()));
                 if let Intent::Restart { service, .. } = &command {
-                    item.checkout.confirmed(launch_hash.as_deref())?;
+                    item.checkout
+                        .confirmed(Some(&policy::digest(record.document.as_bytes())))?;
                     ensure!(
                         manifest.compose().is_none(),
                         "compose_cli_required: restart this workspace from the owner terminal"
@@ -310,7 +314,7 @@ impl Agent {
             issued: ipc::stamp()?,
             enrollment: self.account.id,
             item,
-            launch_hash,
+            withdrawing,
             inputs,
         };
         let approval = self.browser.offer(Pending {

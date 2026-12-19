@@ -39,12 +39,13 @@ pub struct Checkout {
     pub repository: Option<RepositoryId>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Item {
     pub checkout: Checkout,
     pub lease: Option<Uuid>,
     pub revision: i64,
     pub activated_boot: Option<String>,
+    launch_digest: Option<String>,
 }
 
 /// The original manifest is kept private for recovery. The current copy
@@ -205,11 +206,31 @@ impl Launch {
         Ok(())
     }
 
+    /// The account index pins the exact bytes prepared from the edge's
+    /// allocation before the supervisor can receive permission to start.
+    /// A damaged run file must not change the bindings in an account pulse.
+    pub fn save(&self, account: &Account) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        ensure!(bytes.len() < 4_000_000, "saved launch too large");
+        private::write_bytes(&runtime(account, self.checkout.id).join("run.json"), &bytes)?;
+        Catalog::open(account, true)?.pin(self.checkout.id, self.allocation.run, &bytes)
+    }
+
     pub fn read(account: &Account, item: &Item) -> Result<Option<Self>> {
-        let path = runtime(account, item.checkout.id).join("run.json");
-        let Some(launch): Option<Self> = optional(&path)? else {
+        if item.lease.is_some() && item.launch_digest.is_none() {
+            ensure!(item.activated_boot.is_none(), "missing launch digest");
             return Ok(None);
+        }
+        let path = runtime(account, item.checkout.id).join("run.json");
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            other => other?,
         };
+        let bytes = private::read_bytes(&path, 4_000_000)?;
+        if let Some(expected) = &item.launch_digest {
+            ensure!(digest(&bytes) == *expected, "saved launch changed");
+        }
+        let launch: Self = serde_json::from_slice(&bytes)?;
         // A stopped run retains the original launch path as history. An
         // active launch must still match the current catalog path exactly.
         let mut expected = item.checkout.clone();
@@ -305,7 +326,7 @@ impl Catalog {
                 // A first initialization can be interrupted between the
                 // atomic database publication and this sync.
                 let db = Self::connect(&path, false)?;
-                let first:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE version=1 AND id=?1) AND NOT EXISTS(SELECT 1 FROM checkouts)",[account.to_string()],|r|r.get(0))?;
+                let first:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE version=2 AND id=?1) AND NOT EXISTS(SELECT 1 FROM checkouts)",[account.to_string()],|r|r.get(0))?;
                 ensure!(first, "missing catalog identity");
                 private::write_json(&marker, &account)?;
             }
@@ -315,9 +336,14 @@ impl Catalog {
             "account registry belongs to a different enrollment"
         );
         let c = Self::connect(&path, write)?;
-        let owner: String = c.query_row("SELECT id FROM account WHERE version=1", [], |row| {
-            row.get(0)
-        })?;
+        let (version, owner): (i64, String) =
+            c.query_row("SELECT version,id FROM account", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        ensure!(
+            version == 2,
+            "unsupported account catalog version {version}"
+        );
         ensure!(
             owner == account.to_string(),
             "account registry belongs to a different enrollment"
@@ -356,17 +382,18 @@ impl Catalog {
     fn initialize(path: &Path, account: Uuid) -> Result<()> {
         let mut c = Self::connect(path, true)?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("CREATE TABLE account(version INTEGER PRIMARY KEY CHECK(version=1), id TEXT NOT NULL) STRICT;
+        tx.execute_batch("CREATE TABLE account(version INTEGER PRIMARY KEY CHECK(version=2), id TEXT NOT NULL) STRICT;
             CREATE TABLE checkouts(
                 id TEXT PRIMARY KEY, source TEXT NOT NULL, identity TEXT NOT NULL,
                 metadata TEXT NOT NULL, lease TEXT, activated_boot TEXT,
+                launch_digest TEXT CHECK(length(launch_digest)=64),
                 revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
                 retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
-                CHECK(activated_boot IS NULL OR lease IS NOT NULL)
+                CHECK(activated_boot IS NULL OR (lease IS NOT NULL AND launch_digest IS NOT NULL))
             ) STRICT;
             CREATE UNIQUE INDEX live_path ON checkouts(source) WHERE retired=0;
             CREATE UNIQUE INDEX live_identity ON checkouts(identity) WHERE retired=0;")?;
-        tx.execute("INSERT INTO account VALUES (1,?1)", [account.to_string()])?;
+        tx.execute("INSERT INTO account VALUES (2,?1)", [account.to_string()])?;
         tx.commit()?;
         Ok(())
     }
@@ -436,12 +463,13 @@ impl Catalog {
             lease: None,
             revision: 0,
             activated_boot: None,
+            launch_digest: None,
         })
     }
 
     fn select(&self, column: &str, value: &str) -> Result<Option<Item>> {
         let sql = format!(
-            "SELECT metadata,lease,revision,activated_boot FROM checkouts WHERE retired=0 AND {column}=?1"
+            "SELECT metadata,lease,revision,activated_boot,launch_digest FROM checkouts WHERE retired=0 AND {column}=?1"
         );
         self.0
             .query_row(&sql, [value], row)
@@ -528,13 +556,13 @@ impl Catalog {
         Ok(item)
     }
     pub fn all(&self, active: bool) -> Result<Vec<Item>> {
-        let mut stmt=self.0.prepare("SELECT metadata,lease,revision,activated_boot FROM checkouts WHERE retired=0 AND (NOT ?1 OR lease IS NOT NULL) ORDER BY source")?;
+        let mut stmt=self.0.prepare("SELECT metadata,lease,revision,activated_boot,launch_digest FROM checkouts WHERE retired=0 AND (NOT ?1 OR lease IS NOT NULL) ORDER BY source")?;
         stmt.query_map([active], row)?.map(|r| decode(r?)).collect()
     }
     pub fn intent(&self, id: Uuid, run: Uuid) -> Result<()> {
         ensure!(
             self.0.execute(
-                "UPDATE checkouts SET revision=revision+1,lease=?1 WHERE id=?2 AND retired=0 AND lease IS NULL",
+                "UPDATE checkouts SET revision=revision+1,lease=?1,launch_digest=NULL WHERE id=?2 AND retired=0 AND lease IS NULL",
                 params![run.to_string(), id.to_string()]
             )? == 1,
             "workspace_busy"
@@ -576,8 +604,27 @@ impl Catalog {
         transaction.commit()?;
         Ok(true)
     }
+    fn pin(&self, id: Uuid, run: Uuid, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            self.0.execute(
+                "UPDATE checkouts SET launch_digest=?3 WHERE id=?1 AND lease=?2 AND retired=0
+             AND activated_boot IS NULL AND launch_digest IS NULL",
+                params![id.to_string(), run.to_string(), digest(bytes)],
+            )? == 1,
+            "run_changed"
+        );
+        Ok(())
+    }
+
     pub fn activate(&self, id: Uuid, run: Uuid, boot: &str) -> Result<()> {
-        ensure!(self.0.execute("UPDATE checkouts SET activated_boot=?3 WHERE id=?1 AND lease=?2 AND retired=0 AND activated_boot IS NULL",params![id.to_string(),run.to_string(),boot])?==1,"run_changed");
+        ensure!(
+            self.0.execute(
+                "UPDATE checkouts SET activated_boot=?3 WHERE id=?1 AND lease=?2 AND retired=0
+             AND activated_boot IS NULL AND launch_digest IS NOT NULL",
+                params![id.to_string(), run.to_string(), boot],
+            )? == 1,
+            "run_changed"
+        );
         Ok(())
     }
     pub fn release(&self, id: Uuid, run: Uuid) -> Result<()> {
@@ -599,16 +646,17 @@ impl Catalog {
     }
 }
 
-type Row = (String, Option<String>, i64, Option<String>);
+type Row = (String, Option<String>, i64, Option<String>, Option<String>);
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
 }
-fn decode((metadata, lease, revision, activated_boot): Row) -> Result<Item> {
+fn decode((metadata, lease, revision, activated_boot, launch_digest): Row) -> Result<Item> {
     Ok(Item {
         checkout: serde_json::from_str(&metadata)?,
         lease: lease.map(|s| s.parse()).transpose()?,
         revision,
         activated_boot,
+        launch_digest,
     })
 }
 
@@ -636,6 +684,61 @@ mod tests {
     }
 
     #[test]
+    fn launch_is_pinned_before_the_owner_can_read_or_activate_it() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let state = root.path().canonicalize()?;
+        let mut machine = crate::machine::policy::tests::fixture();
+        let account = &mut machine.accounts[0];
+        account.fixture_state = Some(state.clone());
+        let mut db = Catalog::open(account, true)?;
+        let document = "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo hello'}\n";
+        fs::write(state.join("parcela.yaml"), document)?;
+        let checkout = db.register(&state, None)?.checkout;
+        let workspace = checkout.id;
+        let run = Uuid::new_v4();
+        let mut launch = Launch {
+            checkout,
+            allocation: Allocation {
+                workspace,
+                run,
+                generation: 1,
+                endpoints: Default::default(),
+                ports: Default::default(),
+            },
+            local_port: 1443,
+            lan_candidate: false,
+            tailnet_candidates: Default::default(),
+            document: document.into(),
+            inputs: None,
+            compose_digest: None,
+            boot: "boot".into(),
+        };
+        let path = runtime(account, workspace).join("run.json");
+        private::directory(path.parent().unwrap())?;
+        db.intent(workspace, run)?;
+        private::write_json(&path, &launch)?;
+        assert!(Launch::read(account, &db.get(workspace)?)?.is_none());
+        assert!(db.activate(workspace, run, &launch.boot).is_err());
+        launch.save(account)?;
+        assert!(Launch::read(account, &db.get(workspace)?)?.is_some());
+        db.activate(workspace, run, &launch.boot)?;
+        let saved = fs::read(&path)?;
+        launch.lan_candidate = true;
+        private::write_json(&path, &launch)?;
+        assert!(Launch::read(account, &db.get(workspace)?).is_err());
+        private::write_bytes(&path, &saved)?;
+        let restored = Launch::read(account, &db.get(workspace)?)?.unwrap();
+        assert!(!restored.lan_candidate);
+        db.release(workspace, run)?;
+        assert!(Launch::read(account, &db.get(workspace)?)?.is_some());
+        db.intent(workspace, Uuid::new_v4())?;
+        assert!(Launch::read(account, &db.get(workspace)?)?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn only_the_matching_run_and_review_can_change_a_lease() -> Result<()> {
         let root = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
@@ -653,6 +756,11 @@ mod tests {
         db.advance(id, item.revision)?;
         assert!(db.advance(id, item.revision).is_err());
         db.intent(id, run)?;
+        assert!(db.activate(id, run, "boot").is_err());
+        assert!(db.pin(id, Uuid::new_v4(), b"wrong").is_err());
+        db.pin(id, run, b"approved")?;
+        assert!(db.pin(id, run, b"replacement").is_err());
+        assert_eq!(db.get(id)?.launch_digest, Some(digest(b"approved")));
         assert!(db.activate(id, Uuid::new_v4(), "boot").is_err());
         db.activate(id, run, "boot")?;
         assert!(db.activate(id, run, "boot").is_err());

@@ -88,6 +88,25 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
+    /// The edge may still hold a grant when the saved records become
+    /// unreadable. Ending that grant never depends on this check.
+    pub(super) fn for_action(account: &Account, item: &Item) -> Result<()> {
+        let evidence = Self::read(account, item)?;
+        ensure!(
+            evidence
+                .report
+                .is_none_or(|report| report.phase != Phase::Uncertain),
+            "cleanup_uncertain: inspect the supervisor and logs"
+        );
+        if item.lease.is_some() {
+            ensure!(
+                item.activated_boot.is_some() && evidence.launch.is_some(),
+                "recovering_preparation"
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn read(account: &Account, item: &Item) -> Result<Self> {
         let root = catalog::runtime(account, item.checkout.id);
         let launch = Launch::read(account, item)
@@ -266,7 +285,7 @@ impl Agent {
             for (name, _) in launch.allocation.endpoints.values() {
                 store::endorse(&self.account, self.issuer_uid, name, false)?;
             }
-            private::write_json(&root.join("run.json"), &launch)?;
+            launch.save(&self.account)?;
             Ok::<_, anyhow::Error>(())
         }
         .await;

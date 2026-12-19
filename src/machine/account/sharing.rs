@@ -18,7 +18,6 @@ pub(super) struct Plan {
     pub url: String,
     pub handle: Uuid,
     pub revision: u64,
-    pub digest: String,
     name: Name,
 }
 
@@ -104,7 +103,6 @@ impl Agent {
         );
         let handle = self.routes.read().expect("routes").handle(run, service)?;
         Ok(Plan {
-            digest,
             url,
             handle,
             name,
