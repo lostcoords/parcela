@@ -81,6 +81,7 @@ impl Task {
     fn reserve(&self, headers: &HeaderMap) -> Result<Option<(Launch, Reservation)>> {
         let state = &self.state;
         let vm = state.execution.as_ref().context("no review runtime")?;
+        state.check_enrollment()?;
         ensure!(self.active(), "review withdrawn");
         // Consume the browser operation on busy as well. No API calls or
         // retry while a different approval holds the installation budget.
@@ -103,6 +104,7 @@ impl Task {
             self.active() && decision.session() == self.session.id,
             "review session changed"
         );
+        state.check_enrollment()?;
         self.run.bind(decision.revocation())?;
         Ok(vm.budget.reserve(approval)?.map(|slot| (decision, slot)))
     }
@@ -168,6 +170,7 @@ impl Task {
                     }
                     let state = &task.state;
                     let vm = state.execution.as_ref().context("missing review runtime")?;
+                    state.check_enrollment()?;
                     let authority = &state.authority;
                     let inputs = state.app.bind(authority)?.prepare(
                         &vm.manifest,
@@ -183,6 +186,7 @@ impl Task {
                     if !task.active() {
                         return Ok(None);
                     }
+                    state.check_enrollment()?;
                     Ok(Some(authorized.start()?))
                 },
                 async {
