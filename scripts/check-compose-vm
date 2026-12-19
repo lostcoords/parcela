@@ -14,11 +14,11 @@ guest="$base/scripts/live/native-compose-guest.sh"
 source "$base/scripts/live/arch-vm.sh"
 cd "$base"
 if (( rootless )); then
-    groups=10
+    groups=11
     [[ -x "$root/usr/bin/rootlesskit" ]] || { echo "Supply signed RootlessKit package" >&2; exit 2; }
     touch "$root/test-rootless"
 else
-    groups=14
+    groups=15
     cargo test --no-run --lib --locked --message-format=json >"$tmp/artifact"
     binary=$(python3 - "$tmp/artifact" <<'PY'
 import json, sys

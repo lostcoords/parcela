@@ -119,6 +119,12 @@ object and records the exact IDs before starting a container. Labels, the
 image and command fingerprint, named volumes, mount destinations and access
 modes, network isolation and the original engine must agree.
 
+Each start uses the [Docker Engine API](https://docs.docker.com/reference/api/engine/)
+over the same verified local socket. The candidate requires API version
+1.44. A daemon rejection stops already started siblings before setup.
+A lost start reply leaves that exact ID pending until the original daemon
+can prove the outcome.
+
 Use `parcela down` to stop the host graph and then the recorded containers.
 If a custom host stop fails, private dependencies can still be running.
 Inspect the failure and retry the exact run. The retry verifies the saved

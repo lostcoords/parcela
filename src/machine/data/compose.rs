@@ -172,6 +172,55 @@ impl Client {
         Ok(())
     }
 
+    /// A bulk CLI exit cannot distinguish a daemon rejection from an
+    /// interrupted request. Use one Engine reply per pinned ID. Transport
+    /// errors and timeouts leave the durable start obligation untouched.
+    fn start(&self, id: &str, before_send: impl FnOnce() -> Result<()>) -> Result<bool> {
+        use http_body_util::Empty;
+        use hyper::{Request, StatusCode, body::Bytes, client::conn::http1};
+        use hyper_util::rt::TokioIo;
+        use tokio::{net::UnixStream, time::timeout};
+
+        ensure!(
+            id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid Docker ID"
+        );
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        ensure!(!remaining.is_zero(), "Docker start timed out");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let result = runtime.block_on(async {
+            timeout(remaining.min(Duration::from_secs(15)), async {
+                let socket = UnixStream::connect(&self.path).await?;
+                ensure!(
+                    self.socket.matches(&self.path)
+                        && socket.peer_cred()?.uid() == fs::symlink_metadata(&self.path)?.uid(),
+                    "Docker socket changed"
+                );
+                let (mut sender, connection) = http1::handshake(TokioIo::new(socket)).await?;
+                tokio::spawn(connection);
+                let request = Request::post(format!("/v1.44/containers/{id}/start"))
+                    .header("host", "docker")
+                    .body(Empty::<Bytes>::new())?;
+                before_send()?;
+                let response = sender.send_request(request).await?;
+                match response.status() {
+                    StatusCode::NO_CONTENT => Ok(true),
+                    StatusCode::NOT_MODIFIED
+                    | StatusCode::BAD_REQUEST
+                    | StatusCode::NOT_FOUND
+                    | StatusCode::INTERNAL_SERVER_ERROR => Ok(false),
+                    _ => anyhow::bail!("unexpected Docker start response"),
+                }
+            })
+            .await
+            .context("Docker start timed out")?
+        })?;
+        ensure!(self.socket.matches(&self.path), "Docker socket changed");
+        Ok(result)
+    }
+
     fn objects(&self, kind: &str, project: &str) -> Result<Vec<String>> {
         let mut args = vec![kind, "ls", "--quiet"];
         if kind == "container" {

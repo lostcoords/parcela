@@ -88,6 +88,16 @@ impl Binding {
         self.program.as_mut().context("unverified Compose recipe")
     }
 
+    fn clear_pending(&mut self) -> Result<()> {
+        self.program_mut()?
+            .active
+            .as_mut()
+            .context("missing active Compose run")?
+            .pending
+            .clear();
+        Ok(())
+    }
+
     fn ids(&self) -> Result<&BTreeMap<String, String>> {
         Ok(&self
             .observed
@@ -269,30 +279,31 @@ impl Session {
             );
             let client = binding.client()?;
             client.before_launch()?;
-            arm()?;
-            let active = Activation {
-                run,
-                boot,
-                generation,
-                pending: states
-                    .into_iter()
-                    .map(|(name, state)| (name, state.started))
-                    .collect(),
-            };
-            binding.program_mut()?.active = Some(active);
-            inv.persist(&mut record, &binding)?;
-            let mut args = vec!["container", "start", "--"];
-            args.extend(binding.ids()?.values().map(String::as_str));
-            client
-                .execute(&args, std::process::Stdio::null(), 15)
-                .context("compose_start: inspect the recorded project")?;
-            binding
-                .program_mut()?
-                .active
-                .as_mut()
-                .context("missing active Compose run")?
-                .pending
-                .clear();
+            // Record only the call about to be sent. A lost reply can
+            // leave one uncertain ID, never unattempted siblings.
+            for (name, state) in states {
+                let started = client
+                    .start(&scope.containers[&name], || {
+                        arm()?;
+                        let active = Activation {
+                            run,
+                            boot: boot.clone(),
+                            generation,
+                            pending: BTreeMap::from([(name.clone(), state.started)]),
+                        };
+                        binding.program_mut()?.active = Some(active);
+                        inv.persist(&mut record, &binding)
+                    })
+                    .context("compose_start: inspect the recorded project")?;
+                if !started {
+                    // An explicit daemon rejection is final even when
+                    // StartedAt remains unchanged. Stop preceding siblings.
+                    binding.clear_pending()?;
+                    inv.persist(&mut record, &binding)?;
+                    bail!("compose_start: Docker rejected dependency {name}");
+                }
+            }
+            binding.clear_pending()?;
             inv.persist(&mut record, &binding)?;
         }
         let session = Self {

@@ -115,7 +115,31 @@ def verify(source, status):
     return ids
 
 
+def rejected_start():
+    checkout = prepare("rejected")
+    invalid = COMPOSE.replace(
+        '[/usr/bin/bash, -c, "printf available >/data/value; exec /usr/bin/sleep 900"]',
+        '[/usr/bin/nonexistent]',
+    )
+    assert invalid != COMPOSE
+    owned(checkout / "compose.yaml", invalid)
+    for _ in range(2):
+        error = cli(checkout, "up", success=False)["error"]
+        assert "compose_start" in error and "Docker rejected dependency writer" in error, error
+        guest.poll(lambda: not cli(checkout, "status")["active"])
+        status = cli(checkout, "status")
+        assert not status["cleanup_failed"] and not (checkout / "setup-count").exists(), status
+        project = inventory(status["workspace"])
+        assert project["program"]["active"] is None
+        ids = project["observed"]["containers"]
+        reader, writer = json.loads(docker("inspect", ids["reader"], ids["writer"]))
+        assert reader["State"]["Status"] == "exited", reader["State"]
+        assert not writer["State"]["Running"] and not docker("ps", "-q")
+    print("PASS a rejected start stops its running sibling without setup or a stranded lease", flush=True)
+
+
 def exercise():
+    rejected_start()
     a, b = prepare("left"), prepare("right")
     settings = a / "compose.yaml"
     owned(settings, COMPOSE.replace("    command:", "    ports: ['5432']\n    command:"))
