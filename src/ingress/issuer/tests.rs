@@ -774,3 +774,25 @@ fn listener_namespaces_and_exact_control_policy_are_disjoint() {
         );
     }
 }
+
+#[test]
+fn maintenance_preflight_authenticates_keys_and_reports_expiry_without_writes()
+-> Result<(), anyhow::Error> {
+    let fixture = Fixture::new();
+    let second = Fixture::new();
+    let path = fixture.signer.join("issuer.pem");
+    let original = fs::read(&path)?;
+    let fingerprint = fixture.anchor.fingerprint();
+    let inspect = |signer: &Path, root: &str, now| {
+        inspect_intermediate(&fixture.maintenance, signer, files::gid(), root, now)
+    };
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let expires = inspect(&fixture.signer, &fingerprint, now)?;
+    assert!(expires > now);
+    assert_eq!(inspect(&fixture.signer, &fingerprint, expires)?, expires);
+    assert!(inspect(&fixture.signer, &second.anchor.fingerprint(), now).is_err());
+    assert!(inspect(&second.signer, &fingerprint, now).is_err());
+    assert!(inspect(&fixture.signer, &fingerprint, fixture.anchor.expires_at()).is_err());
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}

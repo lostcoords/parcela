@@ -10,6 +10,7 @@ mod files;
 mod ipc;
 mod verify;
 
+pub(crate) use authority::inspect_intermediate;
 pub use authority::{Anchor, Signer, provision, rotate_intermediate};
 pub use cache::{Certificates, Slot, Status};
 pub use ipc::Client;

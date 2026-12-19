@@ -295,6 +295,35 @@ pub(super) fn verify_leaf(
     Ok(())
 }
 
+/// Authenticate the existing key pair and its chain without taking a
+/// write lock or creating material. The installer needs the expiry before
+/// it records a transaction that could otherwise strand a rotation.
+pub(crate) fn inspect_intermediate(
+    maintenance: &Path,
+    signer: &Path,
+    signer_gid: u32,
+    expected_root: &str,
+    now: i64,
+) -> Result<i64> {
+    let access = files::signer_access(signer, signer_gid)?;
+    let root = Material::load(&maintenance.join(ROOT), Access::Private(files::uid()), true)?;
+    ensure!(
+        root.valid.contains(now)
+            && (expected_root.is_empty() || root.anchor.fingerprint() == expected_root),
+        "installation root changed or outside its validity period"
+    );
+    let issuer = Material::load(&signer.join(ISSUER), access, false)?;
+    ensure!(
+        issuer.anchor.der == root.cert,
+        "intermediate belongs to a different installation"
+    );
+    ensure!(
+        issuer.valid.start <= now,
+        "intermediate not yet valid, check the clock"
+    );
+    Ok(issuer.valid.end)
+}
+
 /// Provision once and reconcile on subsequent invocations. Both directories
 /// must be protected and pre-created by the installer. Only the public root
 /// should be copied into the edge or CLI configuration. The installer must

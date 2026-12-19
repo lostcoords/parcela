@@ -341,6 +341,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         }
         return Ok(result);
     }
+    check_issuer(&mut journal, opts.is_some_and(|o| o.rotate_intermediate))?;
     let check = preflight(&journal, &owned, &ids, resume)?;
     if plan || !check.changes {
         check_activity(&journal, resume)?;
@@ -373,6 +374,45 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     let result = report(&journal, check.changes, check.resume, false)?;
     commit(&mut journal)?;
     Ok(result)
+}
+
+/// A non-rotation request can straddle expiry while interrupted. Only the
+/// explicit rotation command may then authorize replacing the expired key.
+/// Keep its original transition and account proofs. Pin the digest before
+/// saving intent so a retry after the atomic replacement cannot rotate twice.
+fn check_issuer(journal: &mut Journal, rotate: bool) -> Result<()> {
+    let change = journal.pending.as_mut().unwrap();
+    let Some(target) = &change.next else {
+        return Ok(());
+    };
+    if journal.installed.is_none()
+        && files::inspect(&Path::new(SIGNER).join("issuer.pem"))?.is_none()
+    {
+        ensure!(!rotate, "no intermediate to rotate");
+        return Ok(());
+    }
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let expires = issuer::inspect_intermediate(
+        Path::new(MAINTENANCE),
+        Path::new(SIGNER),
+        target.machine.issuer_uid,
+        &target.fingerprint,
+        now,
+    )?;
+    if expires <= now {
+        let digest = files::signer_digest()?;
+        ensure!(
+            rotate || change.rotate_from.as_ref() == Some(&digest),
+            "intermediate expired, use install --rotate-intermediate --plan and then install --rotate-intermediate"
+        );
+        change.rotate_from = Some(digest);
+    } else {
+        ensure!(
+            !rotate || change.rotate_from.is_some(),
+            "finish the pending installation before rotating"
+        );
+    }
+    Ok(())
 }
 
 fn validate_marker(journal: &Journal, resume: bool) -> Result<bool> {

@@ -146,6 +146,43 @@ echo 'PASS clean uninstall and reinstall retain source, release sockets and rota
 [[ $(ss -H -ltn "sport = :80 or sport = :32443" | wc -l) == 0 ]]
 [[ $(ss -H -lun "sport = :443" | wc -l) == 0 ]]
 python -u /native-waiters.py
+
+# Only this RAM-only, network-free VM advances its real-time clock.
+# Expiry before preflight must leave the installation receipt untouched.
+policy=/etc/parcela/machine.yaml
+journal=/var/lib/parcela/installation.json
+issuer_key=/var/lib/parcela/signer/issuer.pem
+anchor=$(sha256sum /etc/parcela/root.crt)
+advance_clock() { date -u -s "@$(( $(date -u +%s) + 181*86400 ))" >/dev/null; }
+before=$(sha256sum "$policy" "$journal" "$issuer_key")
+advance_clock
+reject parcela install --account bob --max-runs 2 --plan
+grep -Fq 'install --rotate-intermediate' /run/negative
+reject parcela install --account bob --max-runs 2
+[[ $before == "$(sha256sum "$policy" "$journal" "$issuer_key")" ]]
+parcela install --rotate-intermediate | check_change yes
+[[ $anchor == "$(sha256sum /etc/parcela/root.crt)" ]]
+echo 'PASS expired intermediate blocks mutation before journaling and rotates under the same root'
+
+# Keep the final policy pathname busy until an installation has reached
+# Ready. Drop the temporary bind and let its signer expire before retry.
+mount --bind "$policy" "$policy"
+reject parcela install --account bob --max-runs 2
+umount "$policy"
+python -c 'import sys,json; assert json.load(open(sys.argv[1]))["pending"]["stage"]=="ready"' "$journal"
+before=$(sha256sum "$policy" "$journal" "$issuer_key")
+reject parcela install --rotate-intermediate
+advance_clock
+reject parcela install
+grep -Fq 'install --rotate-intermediate' /run/negative
+parcela install --rotate-intermediate --plan >/run/resume
+python -c 'import json; p=json.load(open("/run/resume")); assert p["resuming"] and p["rotate_intermediate"] and p["pending_stage"]=="ready"'
+[[ $before == "$(sha256sum "$policy" "$journal" "$issuer_key")" ]]
+parcela install --rotate-intermediate | check_change yes
+parcela install --account bob --max-runs 2 | check_change no
+[[ $anchor == "$(sha256sum /etc/parcela/root.crt)" ]]
+echo 'PASS expired pending installation resumes only after explicit approval to rotate'
+
 parcela uninstall | check_change yes
 [[ $(ss -H -ltn "sport = :443" | wc -l) == 0 ]]
 echo PARCELA-NATIVE-COMPLETE

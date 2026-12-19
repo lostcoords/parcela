@@ -201,15 +201,19 @@ impl Journal {
         let rotate = opts.is_some_and(|o| o.rotate_intermediate);
         ensure!(
             !rotate
-                || current.is_some()
+                || (current.is_some()
+                    || self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.next.is_some() && p.stage == Stage::Ready))
                     && request.as_ref().is_some_and(Request::empty)
                     && opts.is_some_and(|o| o.policy.is_none()),
             "use --rotate-intermediate on its own after installation"
         );
         if let Some(change) = &self.pending {
             ensure!(
-                !rotate || change.rotate_from.is_some(),
-                "finish the pending installation before rotating"
+                !rotate || change.rotate_from.is_some() || change.stage != Stage::Applied,
+                "commit the applied installation before rotating"
             );
             ensure!(
                 request == change.request
