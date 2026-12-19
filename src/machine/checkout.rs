@@ -21,6 +21,10 @@ pub struct Init {
     /// Print a copyable prompt for adapting an unfamiliar project.
     #[arg(long, conflicts_with_all = ["name", "command", "write"])]
     prompt: bool,
+    /// Register an existing project and print its private environment file path.
+    /// No project commands run. Use a mode 600 JSON file of strings or nulls.
+    #[arg(long, conflicts_with_all = ["prompt", "name", "command", "write"])]
+    pub(super) inputs: bool,
     /// Project label. Defaults to the main checkout's directory name.
     #[arg(long)]
     name: Option<String>,
@@ -35,6 +39,8 @@ pub struct Init {
 const PROMPT: &str = r#"Inspect this checkout and propose a local Parcela configuration. Read the project's documentation, scripts and existing configuration without executing project code or printing secrets. Do not install tools, change trust, start services or expose anything to a network.
 
 Show me the proposed parcela.yaml and explain what each command would do. Use version 1 and a lowercase project label. Keep commands in the manifest. Specify a foreground command for each service. Each HTTP server must bind 127.0.0.1 on its own $PORT, accept $PARCELA_HOSTNAME and return a 2xx response on its http.healthcheck path. Use $PARCELA_URL for its public origin. Leave http off workers. Identify dependencies, readiness checks, setup hooks, credentials and any external effects. Declare extra listeners as named ports. A port named cache supplies $PARCELA_PORT_CACHE.
+
+The account starts with a clean environment. Identify any tool directories and required variable names. Use ${NAME} in manifest env values. Keep secrets out of the checkout. Once the manifest exists, parcela init --inputs prints the private environment file path without launching the project. Only the owner should fill in the file.
 
 Explain which storage is shared and which is private to a checkout. Put local persistent files under $PARCELA_DATA_DIR. Isolate external databases, queues, caches and callback URLs explicitly. Do not copy production credentials or add destructive cleanup.
 

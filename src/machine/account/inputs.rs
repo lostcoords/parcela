@@ -1,0 +1,206 @@
+//! Private inputs belong to an enrollment and an immutable checkout ID.
+//! Neither the project nor the browser selects the credential file. Its
+//! values go directly to the owner's in-memory graph, never into run.json.
+use crate::{environment::native, machine::policy, state::private};
+use anyhow::{Context, Result, ensure};
+use serde::de::{Deserializer, Error, MapAccess, Visitor};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+const LIMIT: usize = 32 * 1024;
+
+pub(super) fn path(root: &Path) -> PathBuf {
+    root.join("environment.json")
+}
+
+#[derive(Default)]
+pub(super) struct Inputs {
+    pub fingerprint: Option<String>,
+    pub launch: native::Inputs,
+}
+
+type Variables = BTreeMap<String, Option<String>>;
+
+struct Object;
+
+impl<'de> Visitor<'de> for Object {
+    type Value = Variables;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("variable names with string or null values")
+    }
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Variables, M::Error> {
+        let mut values = Variables::new();
+        while let Some((key, value)) = map.next_entry::<String, Option<String>>()? {
+            if values.insert(key, value).is_some() {
+                return Err(M::Error::custom("duplicate variable"));
+            }
+        }
+        Ok(values)
+    }
+}
+
+impl Inputs {
+    pub fn load(root: &Path) -> Result<Self> {
+        let path = path(root);
+        match path.symlink_metadata() {
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        }
+        let file = private::credential(&path).with_context(|| {
+            format!(
+                "{} must be a private file owned by this account (mode 600)",
+                path.display()
+            )
+        })?;
+        #[cfg(target_os = "macos")]
+        policy::macos::file_acl(&file, None, false)?;
+        let mut bytes = Vec::new();
+        file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+        Self::parse(&bytes).with_context(|| format!("invalid private inputs in {}", path.display()))
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() <= LIMIT, "environment.json exceeds 32 KiB");
+        // A parser error can quote a supplied value. Do not propagate it
+        // into diagnostics or the dashboard.
+        let mut parser = serde_json::Deserializer::from_slice(bytes);
+        let values = parser
+            .deserialize_map(Object)
+            .and_then(|map| parser.end().map(|_| map))
+            .map_err(|_| {
+                anyhow::anyhow!("expected a JSON object of unique names with string or null values")
+            })?;
+        ensure!(values.len() <= 128, "at most 128 private inputs");
+        for (key, value) in &values {
+            ensure!(
+                !key.is_empty()
+                    && key.len() <= 128
+                    && !key.as_bytes()[0].is_ascii_digit()
+                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                "invalid environment variable name"
+            );
+            ensure!(
+                !key.starts_with("PARCELA_")
+                    && !matches!(
+                        key.as_str(),
+                        "PORT"
+                            | "HOST"
+                            | "COMPOSE_PROJECT_NAME"
+                            | "HOME"
+                            | "TMPDIR"
+                            | "XDG_CACHE_HOME"
+                            | "PWD"
+                    ),
+                "{key} is set by Parcela"
+            );
+            ensure!(
+                value.as_deref().is_none_or(|v| !v.contains('\0')),
+                "{key} contains NUL"
+            );
+            if key == "PATH" {
+                let path = value
+                    .as_deref()
+                    .context("PATH must be an absolute tool search path")?;
+                ensure!(
+                    std::env::split_paths(path).all(|p| p.is_absolute() && p.is_dir()),
+                    "PATH contains a missing or relative tool directory"
+                );
+            }
+        }
+        Ok(Self {
+            fingerprint: Some(policy::digest(bytes)),
+            launch: native::Inputs {
+                environment: values,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn check(&self, expected: &Option<String>) -> Result<()> {
+        ensure!(
+            &self.fingerprint == expected,
+            "environment_changed: review the private inputs and start a new run"
+        );
+        Ok(())
+    }
+
+    pub fn review(&self) -> Value {
+        let (set, unset): (Vec<_>, Vec<_>) = self
+            .launch
+            .environment
+            .keys()
+            .partition(|k| self.launch.environment[*k].is_some());
+        json!({"set": set, "unset": unset})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    #[test]
+    fn only_names_are_displayed_and_even_an_edit_to_one_value_requires_review() -> Result<()> {
+        let first =
+            Inputs::parse(br#"{"PATH":"/usr/bin:/bin","SESSION_KEY":"secret","OMIT":null}"#)?;
+        assert_eq!(
+            first.review(),
+            json!({"set":["PATH","SESSION_KEY"],"unset":["OMIT"]})
+        );
+        first.check(&first.fingerprint)?;
+        let next = Inputs::parse(br#"{"PATH":"/usr/bin:/bin","SESSION_KEY":"other","OMIT":null}"#)?;
+        assert!(next.check(&first.fingerprint).is_err());
+        assert!(Inputs::default().check(&first.fingerprint).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refuse_invalid_inputs_without_quoting_private_values() {
+        for text in [
+            r#"{"DUP":"secret","DUP":null}"#,
+            r#"{"N":["secret"]}"#,
+            r#"{"0N":"secret"}"#,
+            r#"{"PATH":"secret:/bin"}"#,
+            r#"{"PATH":"/bin:"}"#,
+            r#"{"N":"secret\u0000"}"#,
+            r#"{"PORT":"secret"}"#,
+            r#"{"PARCELA_URL":null}"#,
+            r#"{"N":null} "secret""#,
+            r#"{"COMPOSE_PROJECT_NAME":"secret"}"#,
+        ] {
+            let error = Inputs::parse(text.as_bytes()).err().expect("invalid input");
+            assert!(!format!("{error:#}").contains("secret"));
+        }
+        assert!(Inputs::parse(&vec![b' '; LIMIT + 1]).is_err());
+    }
+
+    #[test]
+    fn credentials_must_not_follow_links_or_permit_another_reader() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("private");
+        private::directory(&root)?;
+        assert!(Inputs::load(&root)?.fingerprint.is_none());
+        let input = path(&root);
+        private::write_bytes(&input, b"{}")?;
+        assert!(Inputs::load(&root)?.fingerprint.is_some());
+        fs::set_permissions(&input, fs::Permissions::from_mode(0o640))?;
+        assert!(Inputs::load(&root).is_err());
+        fs::set_permissions(&input, fs::Permissions::from_mode(0o600))?;
+        let copy = dir.path().join("copy");
+        fs::hard_link(&input, &copy)?;
+        assert!(Inputs::load(&root).is_err());
+        fs::remove_file(&input)?;
+        symlink(copy, &input)?;
+        assert!(Inputs::load(&root).is_err());
+        Ok(())
+    }
+}

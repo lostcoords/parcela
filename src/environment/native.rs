@@ -148,15 +148,22 @@ pub(super) fn prepare(nodes: &[Node], runtime: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Per-launch input only. Do not derive Debug or Serialize on credentials.
+#[derive(Default)]
+pub(crate) struct Inputs {
+    pub candidates: BTreeMap<String, Vec<String>>,
+    pub environment: BTreeMap<String, Option<String>>,
+}
+
 /// Plan a trusted local run without running any project code. `runtime` is
 /// the private directory for the immutable workspace ID, never its label.
-pub fn plan(
+pub(crate) fn plan(
     manifest: &Manifest,
     workspace: &Workspace,
     runtime: &Path,
     endpoints: &[Endpoint],
     ports: &BTreeMap<String, u16>,
-    candidates: &BTreeMap<String, Vec<String>>,
+    inputs: &Inputs,
     setup: bool,
 ) -> Result<Vec<Node>> {
     ensure!(
@@ -199,6 +206,7 @@ pub fn plan(
         runtime.file_name().and_then(|name| name.to_str()) == Some(&workspace.id),
         "runtime path must be keyed by the workspace UUID"
     );
+    let candidates = &inputs.candidates;
     validate_bindings(endpoints, ports)?;
     ensure!(
         manifest.services.len() == endpoints.len()
@@ -252,6 +260,13 @@ pub fn plan(
         "COMPOSE_PROJECT_NAME".into(),
         format!("parcela-{}", resource.simple()),
     );
+    for (key, value) in &inputs.environment {
+        if let Some(value) = value {
+            base.insert(key.clone(), value.clone());
+        } else {
+            base.remove(key);
+        }
+    }
     let mut default = None;
     for endpoint in endpoints {
         if manifest.default_service.as_deref() == Some(endpoint.service.as_str()) {
@@ -305,7 +320,11 @@ pub fn plan(
                     key != "COMPOSE_PROJECT_NAME",
                     "COMPOSE_PROJECT_NAME is bound to the workspace UUID"
                 );
-                env.insert(key.clone(), variables::resolve(key, value, &env)?);
+                // An explicit account value (including an unset) applies
+                // to every command, even over a service-specific default.
+                if !inputs.environment.contains_key(key) {
+                    env.insert(key.clone(), variables::resolve(key, value, &env)?);
+                }
             }
             Ok(env)
         },

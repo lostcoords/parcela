@@ -224,14 +224,27 @@ pub(crate) fn resolve(
     value: &str,
     context: &BTreeMap<String, String>,
 ) -> Result<String> {
-    let mut resolved = value.to_owned();
-    for (name, value) in context {
-        resolved = resolved.replace(&format!("${{{name}}}"), value);
+    // Expand only the template. Dollar signs in a resolved credential
+    // are literal, regardless of the order of the environment keys.
+    let mut resolved = String::new();
+    let mut rest = value;
+    let missing = || format!("unresolved placeholder in env {key}");
+    while let Some((prefix, reference)) = rest.split_once("${") {
+        let (name, suffix) = reference.split_once('}').with_context(missing)?;
+        let input = context.get(name).with_context(missing)?;
+        ensure!(
+            resolved.len() + prefix.len() + input.len() <= 128 * 1024,
+            "expanded env {key} exceeds 128 KiB"
+        );
+        resolved.push_str(prefix);
+        resolved.push_str(input);
+        rest = suffix;
     }
     ensure!(
-        !resolved.contains("${"),
-        "unresolved placeholder in env {key}"
+        resolved.len() + rest.len() <= 128 * 1024,
+        "expanded env {key} exceeds 128 KiB"
     );
+    resolved.push_str(rest);
     Ok(resolved)
 }
 pub(crate) fn command_env(command: &mut Command, context: &BTreeMap<String, String>) {
@@ -273,6 +286,22 @@ fn browser(runtime: &std::path::Path) -> PathBuf {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn resolved_inputs_are_literal_and_bounded() {
+        let context = BTreeMap::from([
+            ("A".into(), "${B}".into()),
+            ("B".into(), "secret".into()),
+            ("LONG".into(), "x".repeat(65537)),
+        ]);
+        assert_eq!(
+            resolve("X", "x${A}-${B}!", &context).unwrap(),
+            "x${B}-secret!"
+        );
+        for invalid in ["${UNKNOWN}", "${B", "${LONG}${LONG}"] {
+            assert!(resolve("X", invalid, &context).is_err());
+        }
+    }
 
     /// `tool` prints `version`, from `<root>/<version>/bin`, like one version manager install.
     fn install(root: &Path, version: &str) -> PathBuf {

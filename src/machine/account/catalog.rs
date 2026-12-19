@@ -53,6 +53,7 @@ pub struct Launch {
     pub allocation: Allocation,
     pub local_port: u16,
     pub document: String,
+    pub inputs: Option<String>,
     pub boot: String,
 }
 

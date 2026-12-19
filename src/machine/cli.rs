@@ -235,6 +235,17 @@ fn run(cli: Cli) -> Result<()> {
         } => return account::owner::run(workspace_id, run, recover),
         Command::Init(args) => {
             ensure!(cli.workspace.is_none(), "init takes a checkout directory");
+            if args.inputs {
+                policy::require_installed_executable()?;
+                let Target::Path(source) = selected()? else {
+                    bail!("init --inputs takes a checkout directory");
+                };
+                let path = account::input_file(&ipc::account()?, &source)?;
+                if !json {
+                    return emit(path.to_str().context("non-UTF-8 input path")?);
+                }
+                return output(json!({"environment_file":path}), true);
+            }
             return output(checkout::init(&directory()?, args)?, json);
         }
         Command::Create(args) => {

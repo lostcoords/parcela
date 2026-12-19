@@ -132,7 +132,7 @@ impl Fixture {
             &self.runtime,
             &self.endpoints,
             &self.ports,
-            &BTreeMap::new(),
+            &native::Inputs::default(),
             true,
         )
     }
@@ -161,6 +161,39 @@ fn shutdown(supervisor: &mut Supervisor) {
         supervisor.finished().is_some()
     });
     assert_eq!(supervisor.stop_failure(), None);
+}
+
+#[test]
+fn private_inputs_override_each_command_and_debug_excludes_values() {
+    let fixture = Fixture::new(&format!(
+        "{APP}env: {{SAMPLE: project, SKIP: project, COPY: '${{SAMPLE}}'}}\n"
+    ));
+    let inputs = native::Inputs {
+        environment: BTreeMap::from([
+            ("SAMPLE".into(), Some("private-${PORT}".into())),
+            ("SKIP".into(), None),
+            ("PARC_TEST_SUPERVISOR_ROLE".into(), None),
+        ]),
+        ..Default::default()
+    };
+    let nodes = native::plan(
+        &fixture.manifest,
+        &fixture.workspace,
+        &fixture.runtime,
+        &fixture.endpoints,
+        &fixture.ports,
+        &inputs,
+        true,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 3);
+    for node in nodes {
+        assert_eq!(node.env["SAMPLE"], "private-${PORT}");
+        assert_eq!(node.env["COPY"], "private-${PORT}");
+        assert!(!node.env.contains_key("SKIP"));
+        assert!(!node.env.contains_key("PARC_TEST_SUPERVISOR_ROLE"));
+        assert!(!format!("{node:?}").contains("private-"));
+    }
 }
 
 #[test]
@@ -195,7 +228,10 @@ services:
         &fixture.runtime,
         &fixture.endpoints,
         &fixture.ports,
-        &candidates,
+        &native::Inputs {
+            candidates: candidates.clone(),
+            ..Default::default()
+        },
         true,
     )
     .unwrap();
@@ -268,7 +304,10 @@ fn invalid_reservations_and_unsupported_features_fail_during_planning() {
                 &fixture.runtime,
                 &fixture.endpoints,
                 &fixture.ports,
-                &BTreeMap::from([("web".into(), vec![origin.into()])]),
+                &native::Inputs {
+                    candidates: BTreeMap::from([("web".into(), vec![origin.into()])]),
+                    ..Default::default()
+                },
                 true
             )
             .is_err()

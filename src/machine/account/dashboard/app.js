@@ -778,6 +778,12 @@
       for (const item of review.commands) {
         panel.append(element('h3', '', clean(item.name)), element('pre', 'command', clean(item.command)));
       }
+      if (review.environment && (review.environment.set.length || review.environment.unset.length)) {
+        const names = list => list.map(clean).join(', ') || 'None';
+        panel.append(element('h3', '', 'Private inputs'), fields({
+          Set: code(names(review.environment.set)), Unset: code(names(review.environment.unset))
+        }), note('All commands in this workspace receive these settings. Values stay private.'));
+      }
       if (!review.approval) throw new Error('Review the current state and try again.');
       footer.append(button(label, () => save(workspacePath(ws, action),
         { approval: review.approval }, success), options));
@@ -943,6 +949,10 @@
       }
       panel.append(div('warning', icon('issues'), `These commands run as ${state.account.login}. Review the checkout and only start code you trust.`));
       commands(plan);
+      if (ws.environment_file) {
+        panel.append(element('h3', '', 'Private environment'), code(clean(ws.environment_file)),
+          note('Optional. Save a JSON object here with permissions 600. Strings set variables and null removes them. Trusted commands can read every value. Stop and start to apply edits.'));
+      }
       const ready = dataReview(ws, plan);
       if (ready) {
         await prepare(ws, 'up', { digest }, 'Start environment', 'Start requested', { glyph: 'start', classes: 'primary' });

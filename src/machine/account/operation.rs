@@ -112,7 +112,9 @@ impl Agent {
             return Ok((id, run));
         }
         let guard = Lock::acquire(&root.join("owner.lock"))?;
+        let inputs = super::inputs::Inputs::load(&root)?;
         let digest = if let Some((stamp, digest)) = approved {
+            inputs.check(&stamp.inputs)?;
             stamp.begin(&self.account, &item)?;
             Some(digest)
         } else {
@@ -146,6 +148,7 @@ impl Agent {
                 allocation,
                 local_port: self.port,
                 document,
+                inputs: inputs.fingerprint,
                 boot: process::boot_id()?,
             };
             native::plan(
@@ -154,9 +157,15 @@ impl Agent {
                 &root,
                 &launch.services(),
                 &launch.allocation.ports,
-                &BTreeMap::new(),
+                &inputs.launch,
                 false,
-            )?;
+            )
+            .with_context(|| {
+                format!(
+                    "review project settings and private inputs at {}",
+                    super::inputs::path(&root).display()
+                )
+            })?;
             for (name, _) in launch.allocation.endpoints.values() {
                 store::endorse(&self.account, self.issuer_uid, name, false)?;
             }
@@ -387,6 +396,7 @@ impl Agent {
                 "active":active,"application_ready":application_ready,"revision":item.revision,"cleanup_failed":phase==Some(Phase::CleanupFailed),
                 "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
                 "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,
+                "environment_file":super::inputs::path(root),
                 "ports":launch.map(|l|&l.allocation.ports),"services":processes,
                 "waiting":report.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
                 "last_renewal_ms":routes.last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),

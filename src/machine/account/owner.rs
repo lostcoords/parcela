@@ -240,6 +240,8 @@ fn supervise(
         document == launch.document,
         "plan_changed: cannot start or resume with a changed manifest"
     );
+    let inputs = super::inputs::Inputs::load(root)?;
+    inputs.check(&launch.inputs)?;
     let workspace = launch.workspace(&manifest);
     let endpoints = launch.services();
     let make_graph = |setup| {
@@ -249,7 +251,7 @@ fn supervise(
             root,
             &endpoints,
             &launch.allocation.ports,
-            &BTreeMap::new(),
+            &inputs.launch,
             setup,
         )
     };

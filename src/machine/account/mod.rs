@@ -3,6 +3,7 @@
 //! observation or on seeing a stopped registration.
 mod catalog;
 mod dashboard;
+mod inputs;
 mod link;
 mod operation;
 pub mod owner;
@@ -509,7 +510,15 @@ pub(super) async fn diagnose(machine: &Machine, account: &Account) -> (&'static 
     (edge, agent)
 }
 
-pub fn register(account: &Account, path: &std::path::Path, label: Option<&str>) -> Result<()> {
+/// Prepare a private input path before the first launch. Neither the
+/// account agent nor project commands are required for this step.
+pub(super) fn input_file(account: &Account, path: &std::path::Path) -> Result<std::path::PathBuf> {
+    let id = register(account, path, None)?;
+    Ok(inputs::path(&catalog::runtime(account, id)))
+}
+
+pub fn register(account: &Account, path: &std::path::Path, label: Option<&str>) -> Result<Uuid> {
     let item = Catalog::open(account, true)?.register(path, label)?;
-    private::directory(&catalog::runtime(account, item.checkout.id))
+    private::directory(&catalog::runtime(account, item.checkout.id))?;
+    Ok(item.checkout.id)
 }

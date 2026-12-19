@@ -141,6 +141,7 @@ impl Replacement {
                 doc == launch.document,
                 "plan_changed: restart the workspace for new commands"
             );
+            super::inputs::Inputs::load(root)?.check(&launch.inputs)?;
             graph.prepare_restart(&req.service)
         };
         match start() {

@@ -62,7 +62,7 @@ pub enum Program {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Node {
     pub(super) launch: Option<Arc<native::Launch>>,
     pub name: String,
@@ -78,6 +78,17 @@ pub struct Node {
     /// Run when the graph stops, before the process is signaled, for anything the process
     /// started outside its own process group, like containers.
     pub stop: Option<String>,
+}
+
+// A launch can include private inputs and user-supplied commands.
+impl std::fmt::Debug for Node {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Node")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("depends_on", &self.depends_on)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Node {

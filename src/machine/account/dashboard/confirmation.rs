@@ -3,7 +3,10 @@
 //! at confirmation time. A later state transition fences every previous tab.
 use super::{Agent, ipc, policy};
 use crate::machine::{
-    account::catalog::{Catalog, Checkout, Item, Launch},
+    account::{
+        catalog::{self, Catalog, Checkout, Item, Launch},
+        inputs::Inputs,
+    },
     data::{self, Resolution, SnapshotOrigin},
     policy::Account,
 };
@@ -89,6 +92,7 @@ pub(in crate::machine::account) struct Stamp {
     enrollment: Uuid,
     item: Item,
     launch_hash: Option<String>,
+    pub(in crate::machine::account) inputs: Option<String>,
 }
 
 fn launch(account: &Account, item: &Item) -> Result<Launch> {
@@ -183,11 +187,22 @@ impl Agent {
             }
         }
         let source = json!(origin);
+        let mut inputs = None;
+        let mut environment = Value::Null;
+        if matches!(&command, Intent::Up { .. } | Intent::Restart { .. }) {
+            let approved = Inputs::load(&catalog::runtime(&self.account, id))?;
+            if matches!(&command, Intent::Restart { .. }) {
+                approved.check(&launch(&self.account, &item)?.inputs)?;
+            }
+            environment = approved.review();
+            inputs = approved.fingerprint;
+        }
         let stamp = Stamp {
             issued: ipc::stamp()?,
             enrollment: self.account.id,
             item,
             launch_hash,
+            inputs,
         };
         let approval = self.browser.offer(Pending {
             session,
@@ -196,7 +211,7 @@ impl Agent {
             origin,
         })?;
         Ok(
-            json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source}),
+            json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source,"environment":environment}),
         )
     }
 }

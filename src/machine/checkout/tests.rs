@@ -45,6 +45,7 @@ fn preview_does_not_guess_the_stack_write_files_or_run_commands() {
         "$PORT",
         "http.healthcheck",
         "$PARCELA_DATA_DIR",
+        "parcela init --inputs",
         "--write",
         "parcela up",
         "parcela status --wait",
