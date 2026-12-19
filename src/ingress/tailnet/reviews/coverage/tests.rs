@@ -62,10 +62,17 @@ impl Fixture {
     }
 
     async fn handshake(&self, name: &str) -> Result<Vec<u8>> {
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
+        // Use the same exported root as the isolated browser, separate
+        // from the resolver's in-memory trust store.
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(
+            self.operator.pem.as_bytes(),
+        )?)?;
         let tls = &self.site.0.tls;
         let client = ClientConfig::builder_with_provider(tls.crypto_provider().clone())
             .with_safe_default_protocol_versions()?
-            .with_root_certificates(self.operator.roots.clone())
+            .with_root_certificates(roots)
             .with_no_client_auth();
         let server = TlsAcceptor::from(tls.clone());
         let client = TlsConnector::from(Arc::new(client));
@@ -230,6 +237,27 @@ async fn rotation_uses_the_listener_cache_and_loss_only_retires_the_matching_pre
     assert!(f.handshake(&name).await.is_err());
     assert!(control.active());
     assert_eq!(trusted, f.handshake(CONTROL).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdrawing_the_preview_keeps_the_trusted_control_site_online() -> Result<()> {
+    let f = Fixture::new()?;
+    let coverage = f.coverage()?;
+    let control = coverage.control().await?;
+    let reviewer = f.approve()?;
+    let run = Uuid::new_v4();
+    let launch = reviewer.launch(run, Uuid::new_v4())?;
+    let name = launch.name();
+    let preview = coverage.launch(&reviewer, &name, run).await?;
+    let trusted = f.handshake(CONTROL).await?;
+    assert_ne!(f.handshake(&name).await?, trusted);
+
+    coverage.withdraw_test_preview()?;
+    timeout(TIMEOUT, preview.revoked()).await?;
+    assert!(!preview.active() && f.handshake(&name).await.is_err());
+    assert!(control.admits(&reviewer));
+    assert_eq!(f.handshake(CONTROL).await?, trusted);
     Ok(())
 }
 
