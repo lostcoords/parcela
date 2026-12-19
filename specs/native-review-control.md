@@ -250,3 +250,33 @@ independent GitHub approval, browser consent, representative resource
 measurements and physical reboot and suspend. Optional GitHub Checks
 writes are disabled. See the [evidence ledger](native-ingress-evidence.md)
 for the tested revisions.
+
+### Installed suspend check
+
+Reuse the signed packages from the installed VM check. This mode boots
+one networkless installation and suspends only that outer VM. The host
+driver accepts two ACPI S3 cycles over a private QMP pipe. Each wake
+requires a matching suspend event. The guest compares the Linux boot and
+monotonic clocks to measure time spent asleep.
+
+```sh
+scripts/check-native-device-vm --review-vm --suspend "$BOOTSTRAP" "$PYTHON" "$OPENSSL" \
+  "$SUDO_PACKAGE" "$BUBBLEWRAP" "${QEMU_PACKAGES[@]}"
+```
+
+- Chromium opens the approved fixture and keeps a WebSocket and event
+  stream active. A 23-second sleep exceeds the 20-second reviewer lease
+  while the 75-second guest budget still has time left. The five-second
+  edge lease and 12-second DNS and TLS coverage also expire. This checks
+  the combined withdrawal path.
+- Brave opens a fresh guest. The test pauses the review controller and
+  sleeps for 78 seconds. Both streams must close and both recorded
+  processes must exit while the controller remains paused. The slot must
+  remain occupied until the controller resumes and confirms cleanup.
+
+Each cycle requires denial of a fetch from the original tab immediately
+after wake and again after the trusted site recovers. The driver checks
+both process handles and the durable outcome. B10–B12 and N10 still need
+physical suspend, a real private device, independently approved source
+and consented browsers. The provider and network identities here are
+synthetic.

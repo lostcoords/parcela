@@ -4,6 +4,7 @@
 # No network adapter. Real installed Linux roles and browsers, synthetic SDK.
 set -euo pipefail
 mode=dashboard
+review_suspend=0
 phases=(install reboot)
 previous=
 case ${1:-} in
@@ -17,6 +18,11 @@ case ${1:-} in
     --review-vm)
         mode=$1
         shift
+        if [[ ${1:-} == --suspend ]]; then
+            shift
+            review_suspend=1
+            phases=(install)
+        fi
         KERNEL=/usr/lib/modules/$(uname -r)/vmlinuz
         ulimit -c 0 ;;
     --logout|--reviews) mode=$1; shift ;;
@@ -28,7 +34,7 @@ if [[ $mode == --logout && ${1:-} == --previous ]]; then
     shift 2
 fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--apps|--recovery|--reviews|--review-vm|--mac-client SSH_ALIAS CLIENT_DIR|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--apps|--recovery|--reviews|--review-vm [--suspend]|--mac-client SSH_ALIAS CLIENT_DIR|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -61,6 +67,9 @@ if [[ $mode != dashboard ]]; then
         mv "$root/native-device.py" "$root/private_apps.py"
         install -m644 "$base/scripts/live/native-private-reviews.py" "$root/native-device.py"
         if [[ $mode == --review-vm ]]; then
+            if ((review_suspend)); then
+                install -m644 "$base/scripts/live/native-review-suspend.py" "$root/review_suspend.py"
+            fi
             mv "$root/native-device.py" "$root/reviews.py"
             install -m644 "$base/scripts/live/native-review-installed.py" "$root/native-device.py"
         fi

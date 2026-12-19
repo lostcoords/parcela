@@ -16,6 +16,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 
 import device
@@ -205,6 +206,7 @@ def exercise(executable, mode, execution):
                PARCELA_TEST_CONTROL_PORT="36441", PARCELA_TEST_INSTALLED="1")
     argv = ["node", "/suite/check-control.mjs", "--pipe", mode, execution["manifest_sha256"]]
     handles = []
+    started = time.clock_gettime(time.CLOCK_BOOTTIME)
     before = records()
     issued, revoked = counts()
     assert issued == revoked and pending() is None
@@ -237,6 +239,9 @@ def exercise(executable, mode, execution):
                     # Stop authorizing this service while GitHub is busy.
                     (reviews.CONFIG / "settings.json").chmod(0o400)
                     (PROVIDER / "release").touch()
+                elif command == mode and mode in ("suspend", "watchdog"):
+                    import review_suspend
+                    review_suspend.cycle(mode, execution["max_lifetime_seconds"], started, handles, child, pending)
                 elif command == mode == "dismiss":
                     (PROVIDER / "dismiss").touch()
                 elif command == mode == "peer":
@@ -272,6 +277,10 @@ def exercise(executable, mode, execution):
         check("systemctl", "restart", UNIT)
     else:
         verify_exit(handles)
+        if mode in ("suspend", "watchdog"):
+            added, = set(after) - set(before)
+            assert after[added] == "stopped"
+            print("PASS verified guest exit, confirmed drain and durable slot release after resume")
     if mode == "peer":
         (device.ZONE / "offline-1").unlink()
     if mode == "dismiss":
@@ -294,6 +303,10 @@ def first(policy, assets):
     assert result["review"]["execution"]
     poll(reviews.ready, 25)
     assert reviews.denied(2)
+    if "parcelareviewsuspend" in Path("/proc/cmdline").read_text().split():
+        exercise(CHROMIUM, "suspend", execution)
+        exercise(BRAVE, "watchdog", execution)
+        return
     exercise(CHROMIUM, "stop", execution)
     exercise(BRAVE, "dismiss", execution)
     exercise(CHROMIUM, "peer", execution)

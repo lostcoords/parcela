@@ -417,6 +417,34 @@ async function deliver(context, page) {
     console.log('PASS concurrent inspection refused and original tab stopped the VM after the app tab closed');
     return;
   }
+  if (mode === 'suspend' || mode === 'watchdog') {
+    assert(pipe && process.env.PARCELA_TEST_INSTALLED === '1');
+    assert(await app.evaluate(() => ws.readyState === WebSocket.OPEN && events.readyState === EventSource.OPEN));
+    assert.equal(await line(mode), 'resumed');
+    // The old tab still has the browser grant. Try to use it immediately
+    // and again after the trusted review site has recovered its TLS lease.
+    const denied = async () => {
+      const status = await app.evaluate(async () => {
+        if (ws.readyState === WebSocket.OPEN) ws.send('live');
+        try {
+          const reply = await fetch('/api', { cache: 'no-store', signal: AbortSignal.timeout(2000) });
+          return reply.status;
+        } catch (error) {
+          // Retiring the exact preview certificate can close the transport.
+          if (error.name === 'TypeError' && error.message === 'Failed to fetch') return 'closed';
+          throw error;
+        }
+      });
+      assert([403, 421, 503, 'closed'].includes(status), 'stale preview returned ' + status);
+    };
+    await Promise.all([denied(), app.waitForFunction(() => window.lost === 2 &&
+      ws.readyState === WebSocket.CLOSED && events.readyState === EventSource.CLOSED, null, { timeout: 2000 })]);
+    assert.equal(await app.evaluate(() => window.active), 2, 'expired WebSocket echoed after wake');
+    assert.equal(await line('drained'), 'ok');
+    await waitForState('2 2 false false');
+    await denied();
+    return;
+  }
   if (mode === 'renewal') {
     assert.equal(await line('renewal'), 'ok');
     await waitForState('2 2 true true', 12500);

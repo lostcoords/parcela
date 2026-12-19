@@ -116,7 +116,8 @@ run_guest() {
     local seconds=$1 cpus=$2 output=${3:-$tmp}
     # A writable raw disk requires a file limit covering its final offset.
     local file_limit=1048576
-    local -a disk=()
+    local -a disk=() qmp_driver=() console=(-serial stdio -machine accel=kvm)
+    local marker=
     if [[ -n ${5:-} ]]; then
         [[ $5 =~ ^[a-z]+-[a-z]+$ && -f task.raw ]] || return 2
         file_limit=$((128 * 1024 * 1024))
@@ -131,6 +132,12 @@ run_guest() {
             disk+=(-chardev "pipe,id=brave,path=browser" -device virtio-serial-pci
                    -device "virtserialport,chardev=brave,name=parcela.test-brave")
         fi
+        if [[ ${mode:-} == --review-vm && ${review_suspend:-0} == 1 ]]; then
+            [[ $5 == device-install ]] || return 2
+            qmp_driver=(python3 -IB "$base/scripts/live/native-s3.py" review)
+            console=()
+            marker=' parcelareviewsuspend'
+        fi
         # Recheck the remaining lease immediately before launching the VM.
         local remaining
         remaining=$((${6:?missing task deadline} - $(boot_centiseconds)))
@@ -139,11 +146,11 @@ run_guest() {
             printf -v seconds '%d.%02d' "$((remaining/100))" "$((remaining%100))"
         fi
     fi
-    env -i PATH="$PATH" HOME="$tmp" timeout -k 3 "$seconds" \
+    env -i PATH="$PATH" HOME="$tmp" timeout -k 3 "$seconds" "${qmp_driver[@]}" \
         setpriv --pdeathsig KILL prlimit --fsize="$file_limit:$file_limit" -- \
-        qemu-system-x86_64 -nodefaults -nic none -display none -serial stdio \
-        -no-reboot -pidfile "$output/qemu.pid" -machine accel=kvm -cpu host -m "${guest_memory_mb:-3072}" -smp "$cpus" \
+        qemu-system-x86_64 -nodefaults -nic none -display none "${console[@]}" \
+        -no-reboot -pidfile "$output/qemu.pid" -cpu host -m "${guest_memory_mb:-3072}" -smp "$cpus" \
         -kernel "$kernel" -initrd "$tmp/root.cpio" \
-        -append "console=ttyS0${4:+ parcelacount=$4} quiet panic=1 parcelavm systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no" \
+        -append "console=ttyS0${4:+ parcelacount=$4} quiet panic=1 parcelavm$marker systemd.firstboot=no systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no" \
         "${disk[@]}" </dev/null >"$output/log" 2>&1
 }

@@ -19,68 +19,13 @@ for module in inet_diag tcp_diag; do
 done
 pack_guest
 cd "$tmp"
-env -i PATH="$PATH" HOME="$tmp" timeout -k 3 110 python3 -IB - "$kernel" <<'PY'
-import json
-from pathlib import Path
-import select
-import subprocess
-import sys
-import time
-
-
-def command(name):
-    machine.stdin.write(json.dumps({"execute": name}).encode() + b"\n")
-    machine.stdin.flush()
-
-
-# The child has the only QMP endpoint, on anonymous pipes. Wake it only
-# after a genuine SUSPEND event and a full lease interval in S3.
-with subprocess.Popen([
-    "setpriv", "--pdeathsig", "KILL", "prlimit", "--fsize=1048576:1048576", "--",
-    "qemu-system-x86_64", "-nodefaults", "-nic", "none", "-display", "none",
-    "-serial", "file:console", "-qmp", "stdio", "-no-reboot", "-machine", "pc,accel=kvm",
-    "-global", "PIIX4_PM.disable_s3=0", "-cpu", "host", "-m", "3072", "-smp", "4",
-    "-smbios", "type=1,product=ParcelaNativeSuspend", "-kernel", sys.argv[1],
-    "-initrd", "root.cpio", "-append", "console=ttyS0 quiet panic=-1 parcelasuspend "
-    "systemd.unit=parcela-check.service systemd.firstboot=no "
-    "systemd.condition_first_boot=no systemd.show_status=no",
-], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as machine:
-    console = Path("console")
-    events = []
-    wake_at = None
-    try:
-        while True:
-            wait = None if wake_at is None else max(0, wake_at - time.monotonic())
-            if not select.select([machine.stdout], [], [], wait)[0]:
-                command("system_wakeup")
-                wake_at = None
-                continue
-            line = machine.stdout.readline()
-            if not line:
-                break
-            reply = json.loads(line)
-            if "error" in reply:
-                sys.exit(f"QMP command failed: {reply}")
-            if "QMP" in reply:
-                command("qmp_capabilities")
-            event = reply.get("event")
-            if event in ("SUSPEND", "WAKEUP"):
-                events.append(event)
-                if event == "SUSPEND":
-                    wake_at = time.monotonic() + 8
-                elif wake_at is not None:
-                    sys.exit("unexpected early guest wake")
-        if machine.wait(timeout=4) or events != ["SUSPEND", "WAKEUP"] * 2:
-            sys.exit(f"guest failed or missed S3 transitions: {events}")
-        log = console.read_text(errors="replace").splitlines()
-        if "PARCELA-NATIVE-SUSPEND-COMPLETE" not in log:
-            sys.exit("incomplete guest checks")
-        for line in log:
-            if line.startswith(("GUEST ", "PASS ")):
-                print(line)
-    finally:
-        if machine.poll() is None:
-            machine.kill()
-        if sys.exc_info()[0] and console.exists():
-            print(console.read_text(errors="replace")[-3000:], file=sys.stderr)
-PY
+if ! env -i PATH="$PATH" HOME="$tmp" timeout -k 3 110 python3 -IB "$base/scripts/live/native-s3.py" routes \
+    setpriv --pdeathsig KILL prlimit --fsize=1048576:1048576 -- \
+    qemu-system-x86_64 -nodefaults -nic none -display none -no-reboot -cpu host -m 3072 -smp 4 \
+    -kernel "$kernel" -initrd root.cpio \
+    -append "console=ttyS0 quiet panic=-1 parcelasuspend systemd.unit=parcela-check.service systemd.firstboot=no systemd.condition_first_boot=no systemd.show_status=no" \
+    >log || ! grep -Eq '^PARCELA-NATIVE-SUSPEND-COMPLETE[[:space:]]*$' log; then
+    tail -c 3000 log >&2
+    exit 1
+fi
+grep -E '^(GUEST|PASS) ' log
