@@ -93,9 +93,35 @@ def late_retention(guest):
     print("PASS late retention blocks health-gated setup, releases dependencies and requires fresh review", flush=True)
 
 
+def interrupted_setup(guest):
+    source = delayed_setup(guest, "interrupted", guest.STOP)
+    guest.owned(source / "permit-stop", "yes")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        start = pool.submit(guest.cli, source, "up", success=False)
+        status = blocked(guest, source)
+        os.kill(status["owner_pid"], signal.SIGKILL)
+        error = start.result()["error"]
+        assert "setup_uncertain" in error, error
+    waiting = guest.cli(source, "status")
+    assert waiting["active"] and waiting["cleanup_failed"] and not (source / "stop-count").exists(), waiting
+    run = status["run"]
+    assert guest.inventory(status["workspace"])["program"]["active"]["run"] == run
+    stopped = guest.cli(source, "down", "--if-run", run)
+    assert not stopped["active"] and stopped["state"] == "stopped", stopped
+    assert "run_changed" in guest.cli(source, "down", "--if-run", run, success=False)["error"]
+    assert (source / "stop-count").read_text() == "attempt\n"
+    resource = guest.resource(status["workspace"])
+    assert resource["setup"] == {"status": "pending", "generation": status["generation"]}
+    assert not resource["compose"]["program"]["active"] and not guest.docker("ps", "-q")
+    assert "setup_uncertain" in guest.cli(source, "up", success=False)["error"]
+    assert not (source / "setup-count").exists()
+    print("PASS missing setup registration permits one exact cleanup and leaves setup for explicit resolution", flush=True)
+
+
 def exercise(guest):
     assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
     late_retention(guest)
+    interrupted_setup(guest)
     accounts = guest.guest
     source = guest.prepare("probes")
     service_names = [f"worker{i}" for i in range(6)]

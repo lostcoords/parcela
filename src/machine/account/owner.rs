@@ -369,7 +369,14 @@ fn supervise(
     };
     let setup = start.setup();
     if recover && setup && !report.children.contains_key("setup") {
-        anyhow::bail!("setup_uncertain: inspect the saved data before retrying");
+        // A missing setup registration never authorizes replay. A proven
+        // stop can still adopt recorded children and run their stop hooks.
+        // Keep Pending for explicit resolution after this lease closes.
+        ensure!(
+            report.phase == Phase::Stopping || stopping(root, report.run)?,
+            "setup_uncertain: inspect the saved data before retrying"
+        );
+        report.phase = Phase::Stopping;
     }
     let nodes = make_graph(setup, &inputs.launch)?;
     let mut graph = if recover {

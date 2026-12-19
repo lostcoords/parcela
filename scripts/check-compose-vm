@@ -16,11 +16,11 @@ guest_memory_mb=4096
 source "$base/scripts/live/arch-vm.sh"
 cd "$base"
 if (( rootless )); then
-    groups=18
+    groups=19
     [[ -x "$root/usr/bin/rootlesskit" ]] || { echo "Supply signed RootlessKit package" >&2; exit 2; }
     touch "$root/test-rootless"
 else
-    groups=20
+    groups=21
     cargo test --no-run --lib --locked --message-format=json >"$tmp/artifact"
     binary=$(python3 - "$tmp/artifact" <<'PY'
 import json, sys
