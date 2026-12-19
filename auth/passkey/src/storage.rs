@@ -66,6 +66,8 @@ impl Binding {
 
 /// For explicit reconciliation. An interrupted replacement may still have
 /// either the old or the new dispatch binding. Neither may sign in.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Status {
     pub binding: Binding,
     pub active: bool,

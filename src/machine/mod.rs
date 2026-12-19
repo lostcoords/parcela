@@ -8,3 +8,6 @@ pub mod install;
 pub mod ipc;
 pub mod policy;
 pub mod trust;
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub mod control;

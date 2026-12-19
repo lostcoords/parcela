@@ -198,7 +198,9 @@ pub(super) async fn respond(
     Ok(())
 }
 
-pub async fn read<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
+pub async fn read<T: DeserializeOwned>(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<T> {
     let length = stream.read_u32().await? as usize;
     ensure!((1..=LIMIT).contains(&length), "invalid_frame");
     let mut bytes = vec![0; length];
