@@ -1,0 +1,47 @@
+# N1 · Native core on Linux x86-64
+
+[Installation contract](native-ingress-contract.md#what-one-installation-includes) · [Disposable guest guide](native-installation.md)
+
+## Reproduce
+
+Use an ordinary account on an Arch Linux x86-64 builder with KVM, QEMU, the running kernel and its TCP diagnostics and dummy network modules, the Arch keyring, Cargo, rustc, binutils, bsdtar, cpio and zstd. Build a previous, compatible native candidate in its own checkout. Both builds in this test speak IPC version 2.
+
+```sh
+# In the earlier checkout
+PARCELA_BUILD_REVISION=20261219.e4436800 cargo build --locked --release --features native --bin parcela
+
+# In the candidate checkout
+scripts/check-native-core-vm /absolute/path/to/earlier/target/release/parcela \
+  /path/to/archlinux-bootstrap-x86_64.tar.zst \
+  /path/to/python-3.14.8-1-x86_64.pkg.tar.zst \
+  /path/to/openssl-3.6.5-1-x86_64.pkg.tar.zst
+```
+
+The driver verifies all three Arch inputs against adjacent detached signatures. It builds the current candidate with the same flags and compiles the [tiny HTTP fixture](../scripts/live/native-macos-app.rs) with rustc. Supply only a trusted previous build. Both candidates run as administrator inside a disposable guest. No host installation, accounts, trust changes, persistent disk, shared folders or network adapter are involved.
+
+## What the guest measures
+
+The machine uses systemd socket activation on exactly `127.0.0.1:32443` and `[::1]:32443`. Project backends can use ports 38300–38331. Provisioning checks a running systemd, `systemctl`, `systemd-sysusers` and `groupdel`. Project scripts use `/bin/sh`. The Linux agent needs process and socket information from procfs and TCP diagnostics. These are OS requirements.
+
+The [guest](../scripts/live/native-core.sh) removes the package manager, OpenSSL executable, Python entry points, curl, ps and ss from the system directories. It checks for Caddy, other common proxies, Node, Ruby, lsof, VCS tools, version managers, Docker and Tailscale before installation. This covers the clean PATH used by the agent as well as the login PATH. A private [observer](../scripts/live/native-core.py) under `/root` uses Python and the OpenSSL libraries to drive commands, authenticate to the dashboard and verify TLS against the exported CA and each URL's DNS name. Only the root observer can run the relocated Python interpreter and ss listener probe. The compiled fixture only serves the developer UID and process ID on IPv4 loopback.
+
+QEMU starts with `-nic none`. Inside the guest an isolated Linux dummy interface receives both default routes and the configured DNS resolver's traffic. The observer requires the transmit count to increase on separate IPv4 TCP, IPv6 TCP and DNS probes. It then measures the entire lifecycle with update and telemetry opt-outs unset. This detects emitted packets even when the caller ignores a failed connection. It cannot count calls rejected before transmission, traffic on loopback or activity after the test window.
+
+## Linux observations on 19 December 2026
+
+All seven guest checks passed. An AMD Ryzen 7 5800X host with 32 GiB RAM ran QEMU 11.1.4 with KVM, four host-model vCPUs and 3 GiB guest RAM. The guest used Arch Linux x86-64, kernel 7.2.11-arch1-1 and systemd 262.2-1. The release profile and fixture used rustc 1.95.0. The observer used Python 3.14.8 and OpenSSL 3.6.5. The candidate's ELF dependencies were `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` and `ld-linux-x86-64.so.2`.
+
+At `ded1f71e` two fresh boots reproduced a failed first launch immediately after restarting both services. Although `doctor` could reach the new edge, the agent tried to send the next request on its previous Unix socket and got a broken pipe. Waiting one second in a diagnostic run allowed the agent's heartbeat to detect the disconnect. The [agent](../src/machine/account/link.rs) now checks an idle channel before creating a request. It never retries a command after sending it. The recorded check launches immediately after confirming the new edge is reachable.
+
+| Native Rust sources | Release executable SHA-256 |
+| --- | --- |
+| Previous `e4436800` | `573b44272188d5a60ea94fec55bb9d1b9394870811948b4138d29a19004b33be` |
+| Candidate `f75bd1c4` | `3091be2f7716da6cdbf081d6bafce4a8eca41f7f2af4545f81851514b913567e` |
+
+- Fresh provisioning refused developer-owned copies at `/usr/bin/parcela` and `/usr/local/bin/parcela`. The staged installer preserved those files. A developer copy of the installed binary could not run `doctor`. Reapplying the protected policy kept the executable, configuration, journal, CA, service definitions and service PIDs unchanged.
+- The edge and issuer ran the managed binary under distinct service accounts. The account agent, supervisor and HTTP fixture ran as Alice. Alice owned the files in her home and active account state. The fixture used no VCS. Previewing and writing `init`, setup, `up`, `logs`, `status`, `doctor`, dual-stack HTTPS, dashboard login, dashboard assets and generation-checked `down` all worked. Status and stop by ID still worked after moving the checkout.
+- Stopping released the backend port and returned 503 for the saved URL. Restarting issuer, edge and app kept the URL without rerunning setup. Uninstall released both HTTPS sockets. Reinstall provisioned a fresh CA. Upgrading the previous build replaced the agent and retained the stopped project's workspace ID, CA and URL on the next launch.
+- Both setups wrote markers in their own data directories. Uninstall preserved both in protected retirement storage. Alice could no longer read those paths. A launch against the previous enrollment's project returned `retained_data` before setup. The upgrade test used a distinct project ID.
+- Four calibration packets reached the dummy device. The transmit counter stayed at four through both removals. The Arch TLS bundle was byte-identical and no Parcela system anchor appeared. The terminal trust guard was enabled throughout.
+
+**N1 remains open.** This run covers two locally built Linux x86-64 release-profile candidates on one distribution. Signed distribution packages, migration from the released Caddy installation, explicit system trust changes, a cold host reboot, graphical browsers, Linux arm64 and macOS require separate evidence.

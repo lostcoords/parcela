@@ -1,0 +1,38 @@
+#!/bin/bash
+# N1. Build the candidate and test a real binary upgrade in a RAM-only guest.
+set -euo pipefail
+[[ $# == 4 && $EUID != 0 && -f $1 && -x $1 ]] || {
+    echo "Usage (non-root): $0 PREVIOUS_NATIVE_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
+    exit 2
+}
+previous=$1
+shift
+export PARCELA_NO_TRUST=1
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-core.sh"
+# shellcheck source=scripts/live/arch-vm.sh
+native_release=1 source "$base/scripts/live/arch-vm.sh"
+stage="$root/opt/parcela/staging"
+if cmp -s "$previous" "$stage/parcela"; then
+    echo "The previous native binary must differ from the candidate" >&2
+    exit 2
+fi
+install -m755 "$previous" "$stage/previous"
+rustc --edition=2024 -O "$base/scripts/live/native-macos-app.rs" -o "$stage/fixture"
+install -m600 "$base/scripts/live/native-core.py" "$root/root/"
+install -m600 "$base/scripts/live/native-accounts.py" "$root/root/native_accounts.py"
+for module in net/ipv4/{inet_diag,tcp_diag} drivers/net/dummy; do
+    file="$(dirname "$kernel")/kernel/$module.ko.zst"
+    if [[ -r $file ]]; then zstd -dc "$file" >"$root/${module##*/}.ko"; fi
+done
+echo 'TimeoutStartSec=160' >>"$root/etc/systemd/system/parcela-check.service"
+pack_guest
+rustc --version
+qemu-system-x86_64 --version | head -1
+sha256sum "$stage"/{previous,parcela}
+readelf -d "$stage/parcela" | grep '(NEEDED)'
+if ! run_guest 180 4 || ! grep -q '^PARCELA-CORE-COMPLETE' "$tmp/log"; then
+    tail -n 75 "$tmp/log" >&2
+    exit 1
+fi
+grep -E '^(PASS |GUEST )' "$tmp/log"
