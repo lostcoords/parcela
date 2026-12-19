@@ -509,13 +509,18 @@ impl Channel {
 
     /// Finalize only a suspended reservation after local deletion succeeds.
     /// Credential digests stay retired even after the node is released.
-    pub fn unbind(&self, binding: &Binding) -> Result<()> {
+    pub fn unbind(&self, binding: &Binding) -> Result<Monitor> {
         self.run(true, |db, p, _| {
             ensure!(
                 binding.scope() == &p.scope(self.enrollment)?,
                 "wrong_account"
             );
-            db.unbind(p, binding)
+            let monitor = db
+                .get(p, binding.node())?
+                .context("binding_unavailable")?
+                .monitor;
+            db.unbind(p, binding)?;
+            Ok(monitor)
         })
     }
 }

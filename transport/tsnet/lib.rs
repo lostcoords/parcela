@@ -76,7 +76,7 @@ pub struct Peer {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
-    id: NonZeroU64,
+    pub id: NonZeroU64,
     pub node: String,
     pub user: NonZeroU64,
 }

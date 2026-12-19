@@ -98,10 +98,7 @@ fn device_zone(fqdn: &str) -> Option<&str> {
 }
 
 fn validate_zones(zones: &HashMap<Uuid, String>) -> Result<()> {
-    ensure!(
-        (1..=1024).contains(&zones.len()),
-        "invalid number of account zones"
-    );
+    ensure!(zones.len() <= 1024, "invalid number of account zones");
     for (account, zone) in zones {
         ensure!(
             !account.is_nil()
