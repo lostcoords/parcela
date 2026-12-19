@@ -1,5 +1,5 @@
 //! One process list for saved owner reports and both status commands.
-use super::{State, Supervisor};
+use super::{State, Supervisor, exit_message};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -16,7 +16,17 @@ pub(crate) struct Service {
     name: String,
     status: ServiceState,
     pid: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
     restartable: bool,
+}
+
+impl Service {
+    pub(crate) fn failure(&self) -> Option<String> {
+        let code = self.exit_code?;
+        (matches!(self.status, ServiceState::Exited) && code != 0)
+            .then(|| exit_message(&self.name, code))
+    }
 }
 
 fn service_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -66,6 +76,7 @@ impl Supervisor {
                     name: node.name.clone(),
                     status,
                     pid,
+                    exit_code: slot.service_exit(node),
                     restartable: allow_restart && self.restart_index(&node.name).is_ok(),
                 }
             })
@@ -99,6 +110,7 @@ fn only_bounded_supervisor_service_rows_can_reach_status() {
         ("status", json!("s".repeat(270 * 1024))),
         ("pid", json!(0)),
         ("pid", json!(u64::MAX)),
+        ("exit_code", json!("PRIVATE_FIELD")),
         ("restartable", json!({})),
         ("extra", json!("PRIVATE_FIELD")),
     ] {

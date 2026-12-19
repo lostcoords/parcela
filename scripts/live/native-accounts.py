@@ -678,17 +678,56 @@ with socket.socket(socket.AF_UNIX) as control:
     assert (home("alice")/"worker-stops").read_text().splitlines()==["stop","stop"]
     assert (home("alice")/"web-stops").read_text().splitlines()==["done"]
     print("PASS a failed custom stop holds its lease until a run-checked retry of unfinished stops",flush=True)
-    manifest.write_text(MANIFEST.replace("exec /usr/bin/sleep 900","while ! test -f fail-worker; do sleep 0.1; done; exit 23"))
-    active=cli("alice","up")
-    apid=check_app("alice",active)
-    run("alice","touch",str(home("alice")/"fail-worker"))
-    poll(lambda:cli("alice","status")["reason"]=="service_unhealthy")
-    os.kill(active["owner_pid"],signal.SIGKILL)
-    poll(lambda:cli("alice","status")["owner_pid"] not in (None,active["owner_pid"]))
-    poll(lambda:cli("alice","status")["endpoints"][0]["route"]=="published")
-    _,body=request(active["endpoints"][0]["url"])
-    assert json.loads(body)["pid"]==apid
-    assert cli("alice","down")["state"]=="stopped"
+    origin, headers = dashboard("alice")
+
+    def check_exit(active, code, state, web_pid=None):
+        reason = f"worker exited with code {code}" if code else None
+        path = f'/api/workspaces/{active["workspace"]}'
+        _, data = request(origin, "/api/state", headers=headers)
+        dashboard_row = next(row for row in json.loads(data)["workspaces"] if row["workspace"] == active["workspace"])
+        for row in (cli("alice", "status"), dashboard_row):
+            assert row["state"] == state and row["reason"] == reason and row["run"] == active["run"], row
+            assert not row["waiting"] and not row["ready"]
+            worker = next(s for s in row["services"] if s["name"] == "worker")
+            assert worker["exit_code"] == code
+            if web_pid is not None:
+                assert row["active"] and row["endpoints"][0]["route"] == "published"
+        if web_pid is not None:
+            _, body = request(active["endpoints"][0]["url"])
+            assert json.loads(body)["pid"] == web_pid
+        if code:
+            assert reason in run("alice", "parcela", "-C", home("alice"), "status")
+            _, logs = request(origin, path + "/logs", headers=headers)
+            for lines in (cli("alice", "logs", "worker")["worker"], json.loads(logs)["worker"]):
+                assert reason in lines[-1], lines
+
+    # Release each worker only after the owner has advertised readiness.
+    for code in (7, 0):
+        manifest.write_text(f"""version: 1
+project: sample
+services:
+  worker:
+    command: while ! test -f finish-{code}; do sleep 0.1; done; exit {code}
+""")
+        active = cli("alice", "up")
+        assert active["ready"]
+        run("alice", "touch", home("alice") / f"finish-{code}")
+        poll(lambda: not cli("alice", "status")["active"])
+        check_exit(active, code, "failed" if code else "stopped")
+
+    manifest.write_text(MANIFEST.replace("exec /usr/bin/sleep 900", "while ! test -f fail-worker; do sleep 0.1; done; exit 23"))
+    active = cli("alice", "up")
+    apid = check_app("alice", active)
+    run("alice", "touch", home("alice") / "fail-worker")
+    poll(lambda: cli("alice", "status")["reason"] == "worker exited with code 23")
+    check_exit(active, 23, "unavailable", apid)
+    os.kill(active["owner_pid"], signal.SIGKILL)
+    poll(lambda: cli("alice", "status")["owner_pid"] not in (None, active["owner_pid"]))
+    poll(lambda: cli("alice", "status")["reason"] == "worker exited with code 23")
+    poll(lambda: cli("alice", "status")["endpoints"][0]["route"] == "published")
+    check_exit(active, 23, "unavailable", apid)
+    stopped = cli("alice", "down", "--if-run", active["run"])
+    assert stopped["state"] == "stopped" and not stopped["reason"], stopped
     print("PASS a replacement owner revalidates a healthy sibling after a different service fails",flush=True)
 
     old=cli("alice","status")["agent_pid"]

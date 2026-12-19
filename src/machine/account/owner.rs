@@ -33,6 +33,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -105,6 +108,49 @@ impl Report {
         self.processes.as_ref().map(|p| p.services.as_slice())
     }
 
+    pub(super) fn reason(&self) -> Option<String> {
+        // A failed service can be replaced while siblings keep running.
+        // Do not turn that transient problem into a failed explicit stop.
+        if self.phase == Phase::Degraded && self.error.is_none() {
+            return self.services()?.iter().find_map(Service::failure);
+        }
+        self.error.clone()
+    }
+
+    fn update_phase(&mut self, graph: &mut Supervisor, timed_out: bool) -> bool {
+        let pending = graph.waiting();
+        let failure = graph.failure(!self.reached_ready).or_else(|| {
+            (!self.reached_ready && !pending.is_empty() && timed_out)
+                .then(|| format!("readiness_timeout: {}", pending.join(", ")))
+        });
+        // Stop on a startup failure or when the last service has exited.
+        // A replacement can briefly leave the graph without live children.
+        let finished = graph.finished();
+        let phase = if (!self.reached_ready && failure.is_some())
+            || (self.replacing.is_none() && finished.is_some())
+        {
+            self.error = failure.or_else(|| {
+                finished
+                    .filter(|code| *code != 0)
+                    .map(|_| "A process exited without a recorded status".into())
+            });
+            graph.stop();
+            Phase::Stopping
+        } else if self.replacing.is_some() || failure.is_some() {
+            Phase::Degraded
+        } else if pending.is_empty() {
+            self.reached_ready = true;
+            Phase::Ready
+        } else if self.reached_ready {
+            Phase::Degraded
+        } else {
+            Phase::Starting
+        };
+        let changed = self.phase != phase;
+        self.phase = phase;
+        changed
+    }
+
     // The control channel limits a response to 256 KiB. Keep service and
     // waiting lists bounded on display, without limiting the supervised graph
     // or dropping process identities needed during recovery.
@@ -151,7 +197,11 @@ impl Report {
         if let Some(graph) = graph {
             self.children = graph.children();
             self.processes = Some(graph.process_list(!self.compose_owed));
-            self.waiting = graph.waiting();
+            self.waiting = if self.phase.done() || self.phase == Phase::Stopping {
+                Vec::new()
+            } else {
+                graph.waiting()
+            };
         }
         self.observed = observed;
         private::write_json(&root.join("owner.json"), self)
@@ -461,7 +511,6 @@ fn supervise(
     // Only this fresh owner can prove it never permitted setup. An
     // interrupted owner's missing setup record is still uncertain.
     let mut setup_permitted = recover || !setup;
-    let mut ready_once = report.reached_ready;
     let mut last = Instant::now();
     let mut waiting = Duration::ZERO;
     let limit = Duration::from_secs(manifest.readiness_timeout_seconds);
@@ -558,7 +607,7 @@ fn supervise(
             Err(error) => return Err(error),
         };
         drop(setup_lock);
-        if report.phase != Phase::Stopping && ready_once && dependencies.is_none() {
+        if report.phase != Phase::Stopping && report.reached_ready && dependencies.is_none() {
             changed |= super::restart::Replacement::tick(
                 &mut replacement,
                 root,
@@ -629,31 +678,7 @@ fn supervise(
                     .get("teardown")
                     .and_then(|child| child.exit);
             }
-            let pending = graph.waiting();
-            let failure = graph.failure(!ready_once).or_else(|| {
-                (!ready_once && !pending.is_empty() && waiting > limit)
-                    .then(|| format!("readiness_timeout: {}", pending.join(", ")))
-            });
-            let phase = if let Some(error) = failure {
-                report.error = Some(error);
-                graph.stop();
-                Phase::Stopping
-            } else if replacement.is_some() {
-                Phase::Degraded
-            } else if graph.finished().is_some() {
-                graph.stop();
-                Phase::Stopping
-            } else if pending.is_empty() {
-                ready_once = true;
-                report.reached_ready = true;
-                Phase::Ready
-            } else if ready_once {
-                Phase::Degraded
-            } else {
-                Phase::Starting
-            };
-            changed |= report.phase != phase;
-            report.phase = phase;
+            changed |= report.update_phase(&mut graph, waiting > limit);
         }
         if changed || now >= heartbeat {
             report.save_at(root, Some(&graph), observed)?;

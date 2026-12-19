@@ -393,6 +393,25 @@ struct Slot {
     stop: Stop,
 }
 
+impl Slot {
+    // A native service can be stopped for a live replacement. Never
+    // mistake the resulting signal for a spontaneous failure.
+    fn service_exit(&self, node: &Node) -> Option<i32> {
+        if node.launch.is_some()
+            && node.kind == Kind::Service
+            && self.terminated.is_none()
+            && let State::Exited(code) = self.state
+        {
+            return code;
+        }
+        None
+    }
+}
+
+fn exit_message(name: &str, code: i32) -> String {
+    format!("{name} exited with code {code}")
+}
+
 pub struct Supervisor {
     nodes: Vec<Node>,
     slots: Vec<Slot>,
@@ -755,7 +774,18 @@ impl Supervisor {
             if !self.stopping && node.kind == Kind::Service {
                 match code {
                     Some(code) => {
-                        crate::paint::Paint::note(&format!("{} exited with code {code}", node.name))
+                        let message = exit_message(&node.name, code);
+                        crate::paint::Paint::note(&message);
+                        // The detached native owner has no foreground console.
+                        // Failure to append a diagnostic must not stop siblings.
+                        if code != 0
+                            && slot.service_exit(node).is_some()
+                            && let Ok(mut log) =
+                                crate::environment::logs::open(&self.logs, &node.name)
+                        {
+                            use std::io::Write;
+                            let _ = writeln!(log, "[parcela] {message}");
+                        }
                     }
                     None => crate::paint::Paint::note(&format!("{} exited", node.name)),
                 }
@@ -886,6 +916,9 @@ impl Supervisor {
             .filter_map(|(node, slot)| {
                 let ready = match &slot.state {
                     State::Exited(Some(0)) => node.probe.is_none() || slot.healthy,
+                    // A final native failure is reported by failure(). It
+                    // can no longer become healthy by waiting for a probe.
+                    State::Exited(_) if slot.service_exit(node).is_some() => return None,
                     State::Running(_) => node.kind == Kind::Publisher || slot.healthy,
                     _ => false,
                 };
@@ -903,9 +936,9 @@ impl Supervisor {
             .any(|(node, slot)| node.kind == Kind::Hook && matches!(slot.state, State::Running(_)))
     }
 
-    /// Why the run cannot become ready: a hook that failed or could not run, or, until the run
-    /// was first ready (`starting`), an HTTP service that stopped, a process that failed, or one
-    /// that could not start. A literal `run` reports its exit code through `finished` instead.
+    /// Startup failures, or a native service that failed after readiness.
+    /// A late failure degrades a native run while its siblings keep serving.
+    /// A literal `run` reports its exit code through `finished` instead.
     pub fn failure(&self, starting: bool) -> Option<String> {
         self.nodes.iter().zip(&self.slots).find_map(|(node, slot)| {
             let dependency = || {
@@ -937,6 +970,10 @@ impl Supervisor {
                     node.name,
                     dependency()
                 )),
+                _ if !starting && !self.stopping => slot
+                    .service_exit(node)
+                    .filter(|code| *code != 0)
+                    .map(|code| exit_message(&node.name, code)),
                 _ if !starting || matches!(node.program, Program::Argv(_)) => None,
                 // A one-shot process, like an asset build, may finish during startup.
                 (Kind::Service, State::Exited(Some(0) | None))

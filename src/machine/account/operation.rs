@@ -586,7 +586,7 @@ impl Agent {
         let alive = owner_alive && report.is_some_and(|r| ipc::fresh(r.observed));
         let active = item.lease.is_some();
         let details = report.filter(|r| r.displayable());
-        let mut reason = details.and_then(|r| r.error.clone());
+        let mut reason = details.and_then(Report::reason);
         let stop = evidence.stopping;
         let routes = self.routes.read().expect("routes");
         let application_ready =

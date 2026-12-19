@@ -248,6 +248,10 @@
     return ws.checkout_state !== 'verified' || ws.release_pending || !!ws.reason || ['uncertain', 'failed', 'unavailable'].includes(ws.state);
   }
 
+  function failedService(ws) {
+    return ws.services?.find(service => service.status === 'exited' && service.exit_code);
+  }
+
   function sidebar() {
     const nav = $('nav');
     if (!nav.childElementCount) {
@@ -545,6 +549,7 @@
       body.append(element('h3', '', ws.active ? 'Services' : 'Last run'));
       for (const service of ws.services) {
         const row = div('service', code(service.name), badge(service.status),
+          service.exit_code ? text(`Exit code ${service.exit_code}`, 'muted') : null,
           service.pid && ws.active ? text(`PID ${service.pid}`, 'muted') : null);
         if (canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service.restartable) {
           row.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', key: `restart-${ws.run}-${service.name}` }));
@@ -969,6 +974,8 @@
       return problem + ' ' + next;
     }
     if (ws.reason?.startsWith('setup_uncertain')) return 'Setup was interrupted. Inspect the data and setup commands before deciding how to continue.';
+    const service = failedService(ws);
+    if (service) return `Check the ${service.name} logs before restarting.`;
     if (ws.state === 'unavailable') return 'At least one route is unavailable. Inspect its publication status and the service logs.';
     return 'Inspect the service logs and review commands before restarting.';
   }
@@ -1739,7 +1746,7 @@
         const fresh = await api(workspacePath(ws, 'logs'));
         if (id !== modal || !state) return;
         data = fresh;
-        const current = service.value;
+        const current = service.value || failedService(ws)?.name;
         service.replaceChildren(...Object.keys(data).map(name => new Option(clean(name), name)));
         if (Object.hasOwn(data, current)) service.value = current;
         filterLogs();
