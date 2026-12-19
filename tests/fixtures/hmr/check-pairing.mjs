@@ -209,14 +209,20 @@ async function test() {
   console.log('PASS two browser profiles, explicit consent, denial, revocation, SSE and WSS, no stale cookie or backend credentials');
 }
 
-const timer = setTimeout(() => { console.error('Pairing deadline exceeded'); edge?.kill(); }, 45000);
+let timer;
+const deadline = new Promise((_, reject) => {
+  timer = setTimeout(() => reject(new Error('Pairing deadline exceeded')), 45000);
+});
 try {
-  await test();
+  await Promise.race([test(), deadline]);
 } finally {
   clearTimeout(timer);
   await Promise.all(contexts.map(c => c.close()));
   edge?.stdin.end();
-  if (edge && edge.exitCode === null && !edge.signalCode) await once(edge, 'exit');
+  if (edge && edge.exitCode === null && !edge.signalCode) {
+    const reap = setTimeout(() => edge.kill('SIGKILL'), 2500);
+    try { await once(edge, 'exit'); } finally { clearTimeout(reap); }
+  }
   for (const socket of sockets) socket.destroy();
   app.close();
   local.close();
