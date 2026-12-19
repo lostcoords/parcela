@@ -12,7 +12,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -20,15 +20,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Prepare native test tools
+        run: |
+          scripts/ci-tools --jj-only
+          echo "TMPDIR=$(cd "${TMPDIR:-/tmp}" && pwd -P)/" >> "$GITHUB_ENV"
       - run: scripts/check-native
-      - name: Vite HMR over trusted HTTPS
+      - name: Verify Apple listener ownership and read-only trust checks
+        if: runner.os == 'macOS'
+        run: |
+          scripts/check-native-listener
+          scripts/check-native-trust-macos
+      - name: Vite HMR, isolated CA rotation and the account dashboard
         if: runner.os == 'Linux'
-        working-directory: tests/fixtures/hmr
         run: |
           sudo apt-get install -y libnss3-tools
-          npm ci --ignore-scripts
-          npx playwright install --with-deps chromium
-          node check.mjs ../../../target/debug/examples/native-ingress
+          (cd tests/fixtures/hmr && npm ci --ignore-scripts && npx playwright install --with-deps chromium)
+          cargo build --locked --example native-issuer
+          node tests/fixtures/hmr/check.mjs target/debug/examples/native-ingress
+          node tests/fixtures/hmr/check-issuer.mjs target/debug/examples/native-issuer 32641
+          node tests/fixtures/hmr/check-dashboard.mjs
   reference-streams:
     runs-on: ubuntu-latest
     timeout-minutes: 5

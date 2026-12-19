@@ -17,9 +17,11 @@ get() {
   curl --proto '=https' --tlsv1.2 -fsSL "$1" | tar -xz -C "$BIN" "$2"
 }
 get "https://github.com/jj-vcs/jj/releases/download/v$JJ_VERSION/jj-v$JJ_VERSION-$jj.tar.gz" ./jj
-get "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_$caddy.tar.gz" caddy
 if [ -n "${GITHUB_PATH:-}" ]; then
   echo "$BIN" >> "$GITHUB_PATH"
 fi
 "$BIN/jj" --version
-"$BIN/caddy" version
+if [ "${1:-}" != --jj-only ]; then
+  get "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_$caddy.tar.gz" caddy
+  "$BIN/caddy" version
+fi
