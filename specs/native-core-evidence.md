@@ -78,3 +78,37 @@ listener checks, and three opt-in Darwin tests also passed. No account,
 system keychain, launch daemon, privileged listener or login item was
 changed. This cannot verify the macOS installation or trust lifecycle.
 N1, D and F remain open.
+
+## Archive checks at `161dae782944`
+
+The next local, unsigned candidates use IPC 8 and catalog 4. Each
+archive passed `scripts/package-native --verify` with its exact feature
+set. The tests below used the extracted executables. No release was
+published or installed on a working computer.
+
+| Target and options | Bytes | Rust source links | Archive SHA-256 |
+| --- | ---: | ---: | --- |
+| Linux x86-64 core | 7,670,798 | 136 | `e527f1d7246d8f2d5993865d1991f387e41ffebc02b0b14875de9f062d1f60b7` |
+| Linux x86-64 LAN and embedded tailnet | 18,641,737 | 244 | `787d396334366c8a80cf535d6169d868a2e02e15068b2b6d14c8eb2a6d6b726d` |
+| macOS arm64 core | 6,904,076 | 133 | `54912478755c854ff77d03950932824ff4a1f949574d1c8e24186aec344fd6c0` |
+
+- The Linux core passed all seven groups. Reinstall preserved data.
+  Upgrade from the earlier catalog 4 build retained the root CA and the
+  checkout origin. Only the four calibration packets reached the dummy
+  interface. The system trust bundle stayed unchanged.
+- The same core archive passed the [Git worktree test](native-rails-evidence.md#one-login-and-two-git-worktrees)
+  and the [20-group rehearsal](native-cutover.md#gate-f-browser-decisions)
+  with a real v0.14 release, including both dashboard retention decisions.
+- The combined archive passed 42 installed groups with two busy developer
+  accounts, an initially idle third account, Git and jj. The same archive
+  passed the [device preflight](native-private-access.md#optional-mac-client-and-disposable-device)
+  through two boots with headless Brave on the Mac. It received no enrollment
+  key. No device, public hostname or private route was created.
+- On macOS arm64, SHA-256 and executable bits matched 897 tracked files
+  with no additional build inputs. Extraction, help, the version check
+  and unprivileged checks passed. The listener and trust tests made no
+  changes to login items, system trust, users or host services.
+
+The table omits Linux arm64 and macOS x86-64. Their native builds have
+not been verified. N1 still requires clean macOS hosts, system trust and
+the remaining target installations.

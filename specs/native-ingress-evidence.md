@@ -20,6 +20,29 @@ enable an external audience based on a fixture.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
 
+## Integrated checks at `161dae782944`
+
+The Linux and Mac runs used the same source. The counts below overlap
+between feature sets. Each number is a test count for one suite, never
+a count of completed product requirements.
+
+| Check | Result |
+| --- | --- |
+| Linux x86-64 | `scripts/check` passed, including 470 library tests and 48 Python cases with two skipped. The separate native, private ingress, tailnet plus LAN, private review and VM selections passed 374, 169, 471, 490 and 119 respectively. The status schema, listener namespace, trust and two-browser checks passed. |
+| macOS 26.7.3 arm64 | The ordinary run passed 439 library tests. Python ran 48 cases with six skipped. The native selection passed 248 library tests. The listener, read-only trust and three opt-in installer checks passed. |
+| Linux release-profile guests | The [archives](native-core-evidence.md#archive-checks-at-161dae782944) passed core installation and upgrade, 42 multi-user installation groups, 100 Git sibling cycles and 20 retirement groups. |
+| Documentation site | Rails passed 24 tests with 1,513 assertions. All nine JavaScript tests passed. The production build, social cards and browser test succeeded. |
+
+An earlier `317a3c30` archive returned HTTP 502 once immediately after
+resuming a supervisor. The exact upstream error was unavailable. A
+regression test separately reproduced a stale agent observation being
+reported ready after the supervisor renewed its report on disk. The
+new status checks bind both reports to the same process, owner lock,
+generation and listener. A fresh wait requires a later heartbeat and
+edge acknowledgment. The development build and the combined archive
+passed an immediate HTTPS request to the original PID after resuming.
+Neither test retries that request.
+
 ## A · Linux reference on 19 December 2026
 
 Tower ran Arch Linux x86-64, kernel 7.2.11-arch1-1, AMD Ryzen 7 5800X with 16 logical CPUs and 31 GiB RAM. The test used Rust 1.95.0, Node 26.8.2, Chromium 155.0.8059.84, Caddy 2.11.9 and a checksum-verified published v0.14.0 Linux x86-64 archive. The reference executable is from the release archive. The Rust counts use a debug build of local main at `9d7203aa`.

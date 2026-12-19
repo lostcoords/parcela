@@ -23,6 +23,11 @@ database in WAL mode, restored the snapshot into a stopped Git sibling,
 checked that a second restore could not overwrite data, and reviewed
 a retry after setup was interrupted. These are local Linux owner actions.
 
+The `161dae782944` core archive repeated this test with matching source
+and guest scripts. The 100 cycles took 90.6 seconds. Both browsers saw
+906 consecutive events and all 12 edits without reconnecting or reloading.
+The two snapshot and restore checks also passed.
+
 ## Reproduce N2 in the browser guest
 
 Use the [Arch Linux browser guest prerequisites](native-installation.md#reproduce-the-linux-check) and a matching x86-64 Arch build environment. The builder needs the packaged Ruby, RubyGems, GCC, binutils, Make, glibc and Linux headers, zlib, libxcrypt, GMP and libatomic. Bundler prepares archives only. From the repository root, with the paths of the signed packages in the variables below, run as an ordinary user.
