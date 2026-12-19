@@ -274,3 +274,85 @@ fn unclaimed_or_replaced_data_sources_and_private_roots_are_never_adopted() -> R
     assert_eq!(fs::read_to_string(data.join("kept"))?, "keep this file");
     Ok(())
 }
+
+/// The private cluster is created and destroyed by scripts/check-native-data.
+/// SQL belongs to this fixture. No service is inferred from an app manifest.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires scripts/check-native-data with a signed PostgreSQL package"]
+fn retained_postgres() -> Result<()> {
+    use std::process::Command;
+    let host_ns = std::env::var_os("PARCELA_TEST_HOST_NS").context("missing private cluster")?;
+    assert_ne!(fs::read_link("/proc/self/ns/net")?.as_os_str(), host_ns);
+    let sql = |login: &str, database: &str, statement: &str| -> Result<String> {
+        let output = Command::new("/usr/bin/psql")
+            .env_clear()
+            .args([
+                "--no-psqlrc",
+                "-Atw",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-h",
+                "/tmp/cluster",
+                "-p",
+                "36425",
+                "-U",
+                login,
+                "-d",
+                database,
+                "-c",
+                statement,
+            ])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "query failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().to_string())
+    };
+    let admin = |statement: &str| sql("fixture", "postgres", statement);
+    assert_eq!(admin("SHOW data_directory")?, "/tmp/cluster/server");
+    assert_eq!(admin("SHOW listen_addresses")?, "");
+
+    let mut f = Fixture::new()?;
+    let mut a = f.workspace("a")?;
+    let b = f.workspace("b")?;
+    let create = |workspace: &Workspace, marker: &str| -> Result<String> {
+        let launch = f.inventory.clone().begin(workspace, &f.manifest)?;
+        assert!(launch.setup());
+        let id = format!("shop_{}", Uuid::parse_str(&workspace.id)?.simple());
+        admin(&format!("CREATE ROLE {id} LOGIN"))?;
+        admin(&format!("CREATE DATABASE {id} OWNER {id}"))?;
+        admin(&format!("REVOKE ALL ON DATABASE {id} FROM PUBLIC"))?;
+        sql(
+            &id,
+            &id,
+            &format!("CREATE TABLE items(label TEXT); INSERT INTO items VALUES ('{marker}')"),
+        )?;
+        launch.setup_completed()?;
+        Ok(id)
+    };
+    let first = create(&a, "first")?;
+    let second = create(&b, "second")?;
+    let read = "SELECT label FROM items";
+    assert_ne!(first, second);
+    assert_eq!(sql(&first, &first, read)?, "first");
+    assert_eq!(sql(&second, &second, read)?, "second");
+    assert!(sql(&first, &second, read).is_err() && sql(&second, &first, read).is_err());
+    a.generation += 1;
+    assert!(!f.inventory.clone().begin(&a, &f.manifest)?.setup());
+    f.inventory.enrollment = Uuid::new_v4();
+    f.inventory.state = f.root.path().canonicalize()?.join("new-state");
+    private::directory(&f.inventory.state)?;
+    let replacement = f.workspace("a")?;
+    assert!(
+        f.inventory
+            .clone()
+            .begin(&replacement, &f.manifest)
+            .is_err()
+    );
+    assert_eq!(sql(&first, &first, read)?, "first");
+    assert_eq!(sql(&second, &second, read)?, "second");
+    Ok(())
+}

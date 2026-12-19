@@ -1,0 +1,60 @@
+#!/bin/bash
+# Run only with a signed PostgreSQL server package. The guest gets an
+# isolated PID/mount/network namespace and an empty tmpfs. No host server,
+# Docker socket, credential file, system trust or installed tool is changed.
+set -euo pipefail
+[[ $EUID != 0 && $# == 1 ]] || {
+    echo "Usage (non-root Linux): $0 postgresql-VER.pkg.tar.zst" >&2
+    exit 2
+}
+package=$(realpath "$1")
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -r -- "$work"' EXIT
+cp -- "$package" "$work/server.tar.zst"
+cp -- "$package.sig" "$work/server.sig"
+export GNUPGHOME=$work/gpg PARCELA_NO_TRUST=1
+mkdir -m700 "$GNUPGHOME"
+gpg --batch --dearmor -o "$work/keyring" /usr/share/pacman/keyrings/archlinux.gpg
+gpgv --keyring "$work/keyring" "$work/server.sig" "$work/server.tar.zst"
+cargo test --locked --lib --no-run --message-format=json >"$work/build"
+artifact=$(python3 - "$work/build" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    binary, = (o["executable"] for o in map(json.loads, f)
+               if o.get("target", {}).get("name") == "parcela" and o.get("executable"))
+print(binary)
+PY
+)
+host_ns=$(readlink /proc/self/ns/net)
+unshare --user --map-root-user --map-auto --net --mount --pid --mount-proc --fork --kill-child \
+    bash -es -- "$host_ns" "$EUID" 3<"$work/server.tar.zst" 4<"$artifact" <<'NAMESPACE'
+    set -euo pipefail
+    [[ $(readlink /proc/self/ns/net) != "$1" ]]
+    mount -t tmpfs -o size=384M,mode=1777 tmpfs /tmp
+    cd /tmp
+    umask 022
+    bsdtar -xf - --no-same-owner 'usr/*' <&3
+    cat <&4 >/tmp/check
+    exec 3<&- 4<&-
+    chmod 755 /tmp/check
+    install -dm700 -o "$2" -g "$2" /tmp/cluster
+    exec setpriv --reuid="$2" --regid="$2" --clear-groups --no-new-privs \
+        env -i HOME=/tmp/cluster PATH=/tmp/usr/bin:/usr/bin LANG=C \
+        PARCELA_NO_TRUST=1 PARCELA_TEST_HOST_NS="$1" \
+        PGHOST=/tmp/cluster PGPORT=36425 PGUSER=fixture PGDATABASE=postgres \
+        bash -ec '
+            set -euo pipefail
+            umask 077
+            cd "$HOME"
+            initdb -D server --no-locale --encoding=UTF8 --auth-local=trust --auth-host=reject --no-sync -U fixture >/dev/null
+            pg_ctl -D server -l log -o "-k /tmp/cluster -p 36425 -c listen_addresses= -c shared_buffers=8MB" -w -t 20 start || { tail -n 20 log; exit 1; }
+            trap "pg_ctl -D server -w -t 20 stop" EXIT
+            postgres --version
+            case_name=machine::data::tests::retained_postgres
+            /tmp/check --ignored --nocapture --test-threads=1 --exact "$case_name" | grep -F "test $case_name ... ok"
+            pg_ctl -D server -w -t 20 stop
+            trap - EXIT
+            [[ ! -e /tmp/cluster/.s.PGSQL.36425 ]]
+        '
+NAMESPACE
