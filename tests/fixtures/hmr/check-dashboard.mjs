@@ -70,7 +70,7 @@ const plan = {
   hooks: [{ name: 'setup', command: 'bin/setup' }], ports: ['cache'],
   data: { resource: null, retained: [], usage: null, teardown_declared: false }
 };
-const resource = { id: workspaceId(50), source: workspaces[3].path, data: '/home/ari/.local/share/parcela/data/' + workspaceId(50),
+const resource = { id: workspaceId(50), project: 'docs', external: false, source: workspaces[3].path, data: '/home/ari/.local/share/parcela/data/' + workspaceId(50),
   declared: { files: ['old-uploads'], sqlite: [] }, snapshots: {}, setup: { status: 'pending', generation: 7 } };
 const dir = await mkdtemp(join(tmpdir(), 'parcela-dashboard-browser-'));
 const failures = [];
@@ -263,12 +263,16 @@ try {
   await click('Review', dialog);
   await dialog.getByText('/home/ari/original').waitFor();
   await confirm('Restore snapshot', docs + 'restore', { digest: plan.digest, name: 'initial' });
-  plan.data.retained = [resource];
+  const notice = {id: 'a'.repeat(64), project: 'shop', source: '/home/ari/moved', data: '/backup/retained', external: true};
+  plan.data.retained = [resource, notice];
   await click('Start', env('docs'));
   await dialog.getByText(resource.id, { exact: true }).waitFor();
+  await dialog.getByText(/Unmanaged data may belong/).waitFor();
+  await dialog.getByText(notice.data, { exact: true }).waitFor();
   assert.equal(await by('Start environment', dialog).count(), 0);
+  assert.equal(await by('Restore snapshot', dialog).count(), 0);
   await click('Use empty data', dialog);
-  await confirm('Use empty data', docs + 'fresh', { digest: plan.digest, retained: [resource.id] });
+  await confirm('Use empty data', docs + 'fresh', { digest: plan.digest, retained: [resource.id, notice.id] });
   plan.data.retained = [];
   plan.data.resource = resource;
   await click('Start', env('docs'));

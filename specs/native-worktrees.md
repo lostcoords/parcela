@@ -34,6 +34,8 @@ A successful reconnect keeps the original workspace and service reservations, lo
 
 Parcela checks the original directory inode and creation time, project ID, VCS kind, checkout root, VCS control directory and shared repository directory. The workspace must be stopped and the new path free. A redirected path, copy, different repository, cross-filesystem copy or missing creation time cannot prove continuity. A native VCS registration made before repository identities were recorded also lacks this proof. Never reassign its data or browser identity to a replacement directory.
 
+A fresh registration checks [retained storage](native-installation.md#inspect-retained-storage-before-setup) before setup, including owner-recorded storage outside the installation.
+
 The catalog reserves the destination while the data inventory verifies the same account, workspace, project, source identity, runtime and data directories. Only its recorded source path can change. A missing inventory record with existing data blocks the operation. After interruption, check status by ID. If it still shows the previous path, repeat the same reconnect with the same destination. A retry recognizes an inventory write that finished before the catalog committed. Retain the original files throughout recovery.
 
 To retire a missing registration, inspect it in the dashboard and explicitly confirm retirement. Retirement ends its local URL reservations permanently and leaves the source and data on disk. A new checkout gets new IDs and origins. Retained data requires a separate decision before setup.

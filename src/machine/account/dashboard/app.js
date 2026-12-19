@@ -1150,7 +1150,9 @@
     if (retained.length) {
       panel.append(element('h3', '', 'Retained resources'));
       for (const item of retained) {
-        panel.append(fields({ ID: code(item.id), Source: code(clean(item.source)), Data: code(clean(item.data)) }));
+        if (item.external) panel.append(note('Unmanaged data may belong to this checkout. Check the original storage and backups before continuing.'));
+        panel.append(fields({ [item.external ? 'Notice' : 'ID']: code(item.id),
+          Project: code(clean(item.project)), Source: code(clean(item.source)), Data: code(clean(item.data)) }));
       }
     }
     if (!writable) {
@@ -1164,7 +1166,7 @@
       panel.append(div('warning', icon('issues'), 'Setup was interrupted. Inspect this generation’s logs and data before choosing a recovery action.'),
         div('actions', button('Allow retry', () => resolve('retry')), button('Mark completed', () => resolve('completed'))));
     } else if (chooseFresh) {
-      panel.append(note('These resources belong to earlier registrations. They cannot be reused automatically.'),
+      panel.append(note('Parcela will leave these resources untouched. Check any setup commands that use external data.'),
         button('Use empty data', () => confirmAction(ws, 'Use empty workspace data?',
           'Keep every listed resource untouched and reserve new, empty data for this checkout. Setup can run on the next start.',
           'Use empty data', 'fresh', { digest, retained: retained.map(r => r.id) }, 'Empty data reserved')));

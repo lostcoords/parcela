@@ -117,6 +117,14 @@ Project `env` entries can reference an input with `${APP_MODE}`. Missing referen
 
 All trusted project commands can read and print their environment. Keep credentials out of the manifest, command arguments, logs and screenshots. Review each checkout before granting it access to any private input. Never use production secrets.
 
+## Inspect retained storage before setup
+
+The account agent looks in the enrolled owner’s `~/.local/share/parcela/resources` directory. A new workspace cannot start, run setup or restore a snapshot over a match from an earlier installation. Match by project ID, full source path or stable directory identity. A worktree rename alone cannot bypass the check.
+
+For `retained_data`, open **Start** on the stopped checkout in the local dashboard. Inspect each resource, its original source path, any archived data directories, external databases and volumes. Check the setup hook for references to existing data. Only choose **Use empty data** if a new, independent workspace is intended. The confirmation reserves a new private data directory. It neither edits the retained paths nor authorizes a setup run. A changed match list requires another review.
+
+For unmanaged storage the owner can record a retention notice. It is an inventory warning only. Place one private regular file named `<sha256>.retained` next to the managed resource records. The name is the lowercase SHA-256 of its exact bytes. Use a private regular file with one link owned by the account, shorter than 64 KiB. The five required JSON fields are `schema` (1), `project` (stable ID), `source` (absolute path), `checkout_identity` (recorded directory identity) and `data` (absolute storage path). The agent never opens those locations from the notice. A malformed notice blocks new setup until the owner repairs the inventory. No storage discovery is possible for unrecorded external data.
+
 ## Ownership and failure boundaries
 
 ```mermaid

@@ -207,15 +207,18 @@ fn replacement_stops_before_setup_until_owner_selects_empty_data() -> Result<()>
     assert!(inv.clone().begin(&new, &f.manifest).is_err());
     assert!(inv.review_and_restore(&new, &f.manifest, "backup").is_err());
     assert!(
-        inv.choose_fresh(&new, &f.manifest, &[Uuid::new_v4()])
+        inv.choose_fresh(&new, &f.manifest, &[Uuid::new_v4().to_string()])
             .is_err()
     );
     let fresh = inv.runtime(Uuid::parse_str(&new.context.id)?).join("data");
     assert!(!fresh.exists());
-    inv.choose_fresh(&new, &f.manifest, &[old.id])?;
+    inv.choose_fresh(&new, &f.manifest, &[old.id.to_string()])?;
     assert!(inv.clone().begin(&new, &f.manifest)?.setup());
     assert_eq!(fs::read_dir(&fresh)?.count(), 0);
-    assert!(inv.choose_fresh(&new, &f.manifest, &[old.id]).is_err());
+    assert!(
+        inv.choose_fresh(&new, &f.manifest, &[old.id.to_string()])
+            .is_err()
+    );
     assert!(saved.path.starts_with(old_state) && saved.path.is_dir());
     assert_eq!(
         fs::read_to_string(data.join("uploads/file.txt"))?,
@@ -225,6 +228,91 @@ fn replacement_stops_before_setup_until_owner_selects_empty_data() -> Result<()>
         db.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))?,
         1
     );
+    Ok(())
+}
+
+fn put_notice(inv: &Inventory, record: &serde_json::Value) -> Result<(PathBuf, String)> {
+    let _lock = inv.lock()?;
+    let bytes = serde_json::to_vec(record)?;
+    let id = crate::machine::policy::digest(&bytes);
+    let path = inv
+        .home
+        .join(".local/share/parcela/resources")
+        .join(format!("{id}.retained"));
+    private::write_bytes(&path, &bytes)?;
+    Ok((path, id))
+}
+
+#[test]
+fn retained_notices_match_path_project_or_checkout_without_opening_external_data() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("new")?;
+    let data = inv.runtime(Uuid::parse_str(&a.context.id)?).join("data");
+    let other = serde_json::json!({
+        "schema":1, "project":"other", "source":"/gone",
+        "checkout_identity":"born:201:901", "data":"/absent/offline"
+    });
+    put_notice(inv, &other)?;
+    inv.inspect(&a, &f.manifest)?.allow_start()?;
+    for (field, value) in [
+        ("project", serde_json::json!(f.manifest.project.id)),
+        ("source", serde_json::json!(a.context.source)),
+        ("checkout_identity", serde_json::json!(a.identity)),
+    ] {
+        let mut notice = other.clone();
+        notice[field] = value;
+        let (path, id) = put_notice(inv, &notice)?;
+        let view = inv.inspect(&a, &f.manifest)?;
+        assert!(view.resource.is_none() && view.retained.len() == 1);
+        assert!(view.retained[0].external && view.retained[0].id == id);
+        assert!(view.allow_start().unwrap_err().to_string().contains(&id));
+        assert!(inv.clone().begin(&a, &f.manifest).is_err());
+        assert!(!data.exists() && inv.list()?.is_empty());
+        fs::remove_file(path)?;
+    }
+    let mut updated = other;
+    updated["source"] = serde_json::json!(a.context.source);
+    let (before, stale) = put_notice(inv, &updated)?;
+    fs::remove_file(before)?;
+    updated["data"] = serde_json::json!("/different/backup");
+    let (after, current) = put_notice(inv, &updated)?;
+    assert!(inv.choose_fresh(&a, &f.manifest, &[stale]).is_err());
+    assert!(!data.exists());
+    inv.choose_fresh(&a, &f.manifest, &[current])?;
+    assert!(inv.clone().begin(&a, &f.manifest)?.setup());
+    assert!(after.is_file() && data.is_dir());
+    assert_eq!(fs::read_dir(data)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn invalid_retention_notice_blocks_setup_instead_of_disappearing() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("new")?;
+    let mut notice = serde_json::json!({
+        "schema":1,"project":"other","source":"/old", "checkout_identity":"born:201:901",
+        "data":"/backup", "commands":["unexpected"]
+    });
+    let (path, _) = put_notice(inv, &notice)?;
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
+    fs::remove_file(&path)?;
+    notice.as_object_mut().unwrap().remove("commands");
+    let (path, _) = put_notice(inv, &notice)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let other = path.with_extension("copy");
+    fs::hard_link(&path, &other)?;
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
+    fs::remove_file(&other)?;
+    notice["project"] = serde_json::json!("changed");
+    private::write_json(&path, &notice)?;
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
+    fs::rename(&path, &other)?;
+    symlink(&other, &path)?;
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
     Ok(())
 }
 

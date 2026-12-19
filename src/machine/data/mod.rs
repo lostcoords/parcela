@@ -8,6 +8,8 @@
 
 pub mod compose;
 mod inventory;
+mod retained;
+pub use retained::Retained;
 
 use super::{checkout::Workspace, policy::Account};
 use crate::{
@@ -73,7 +75,7 @@ impl Resource {
 #[derive(Debug, Serialize)]
 pub struct Preview {
     pub resource: Option<Resource>,
-    pub retained: Vec<Resource>,
+    pub retained: Vec<Retained>,
     pub usage: Option<Usage>,
     pub teardown_declared: bool,
 }
@@ -175,13 +177,13 @@ pub fn preview(account: &Account, workspace: &Workspace, manifest: &Manifest) ->
     })
 }
 
-/// After showing every retained UUID to the owner, reserve a new, empty data
+/// After showing every retained record to the owner, reserve a new, empty data
 /// directory on explicit confirmation. Never move or consume the old record.
 pub fn choose_fresh(
     account: &Account,
     workspace: &Workspace,
     manifest: &Manifest,
-    retained: &[Uuid],
+    retained: &[String],
 ) -> Result<()> {
     Inventory::open(account)?.choose_fresh(workspace, manifest, retained)
 }
@@ -306,18 +308,14 @@ impl Inventory {
         &self,
         workspace: &Workspace,
         manifest: &Manifest,
-        expected: &[Uuid],
+        expected: &[String],
     ) -> Result<()> {
         let _lock = self.lock()?;
         let view = self.inspect(workspace, manifest)?;
         ensure!(
             view.resource.is_none()
                 && !view.retained.is_empty()
-                && view
-                    .retained
-                    .iter()
-                    .map(|r| r.id)
-                    .eq(expected.iter().copied()),
+                && view.retained.iter().map(|r| &r.id).eq(expected.iter()),
             "retained data changed, inspect it again before choosing a fresh workspace"
         );
         let record = self.claim(workspace, manifest, None)?;

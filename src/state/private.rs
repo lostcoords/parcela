@@ -233,7 +233,11 @@ pub(crate) fn stable_identity(metadata: &fs::Metadata) -> String {
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
-    let mut file = OpenOptions::new()
+    Ok(serde_json::from_slice(&read_bytes(path, 4_000_000)?)?)
+}
+
+pub(crate) fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
@@ -243,14 +247,18 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
         metadata.is_file()
             && metadata.uid() == unsafe { libc::getuid() }
             && metadata.mode() & 0o077 == 0
-            && metadata.len() < 4_000_000,
+            && metadata.len() < limit,
         "invalid private metadata: {}",
         path.display()
     );
     use std::io::Read;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    file.take(limit).read_to_end(&mut bytes)?;
+    ensure!(
+        (bytes.len() as u64) < limit,
+        "private metadata exceeds size limit"
+    );
+    Ok(bytes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

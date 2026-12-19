@@ -1,4 +1,7 @@
-use super::{Account, Manifest, Resource, Setup, Workspace, checkout_identity, private};
+use super::{
+    Account, Manifest, Resource, Retained, Setup, Workspace, checkout_identity, private,
+    retained::Notice,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, DirBuilder, File},
@@ -18,7 +21,7 @@ pub(super) struct Inventory {
 pub(super) struct View {
     pub id: Uuid,
     pub resource: Option<Resource>,
-    pub retained: Vec<Resource>,
+    pub retained: Vec<Retained>,
 }
 
 impl View {
@@ -36,8 +39,8 @@ impl View {
             );
         } else if let Some(first) = self.retained.first() {
             anyhow::bail!(
-                "retained_data: inspect ~/.local/share/parcela/resources/{}.json and confirm a new empty workspace before setup",
-                first.id
+                "retained_data: review {} in the dashboard and confirm empty workspace data before setup",
+                first.filename()
             );
         }
         Ok(())
@@ -105,10 +108,15 @@ impl Inventory {
     }
 
     pub fn list(&self) -> Result<Vec<Resource>> {
+        self.records().map(|(resources, _)| resources)
+    }
+
+    fn records(&self) -> Result<(Vec<Resource>, Vec<Notice>)> {
         let Some(dir) = self.directory(false)? else {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         };
         let mut list = Vec::new();
+        let mut notices = Vec::new();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "json") {
@@ -119,10 +127,12 @@ impl Inventory {
                     path.display()
                 );
                 list.push(resource);
+            } else if path.extension().is_some_and(|ext| ext == "retained") {
+                notices.push(Notice::read(&path)?);
             }
         }
         list.sort_by_key(|r| r.id);
-        Ok(list)
+        Ok((list, notices))
     }
 
     pub fn get(&self, id: Uuid) -> Result<Option<Resource>> {
@@ -215,7 +225,8 @@ impl Inventory {
             resource: None,
             retained: Vec::new(),
         };
-        for record in self.list()? {
+        let (resources, notices) = self.records()?;
+        for record in resources {
             if record.id == id {
                 ensure!(
                     record.enrollment == self.enrollment && record.project == context.project_id,
@@ -233,9 +244,14 @@ impl Inventory {
                 || record.checkout_identity == workspace.identity
                 || (record.enrollment != self.enrollment && record.project == context.project_id)
             {
-                view.retained.push(record);
+                view.retained.push(Retained::from(record));
             }
         }
+        view.retained
+            .extend(notices.into_iter().filter_map(|notice| {
+                notice.matching(&context.source, &workspace.identity, &context.project_id)
+            }));
+        view.retained.sort_by(|a, b| a.id.cmp(&b.id));
         if view.resource.is_none() {
             let runtime = self.runtime(id);
             let parent = self.state.join("workspaces");
