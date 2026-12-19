@@ -28,7 +28,7 @@ pub(in crate::review::control) struct Registry {
 }
 
 struct Registration {
-    id: Uuid,
+    reviewer: Uuid,
     process: ipc::Peer,
     link: Uuid,
     revoked: Revocation,
@@ -37,8 +37,10 @@ struct Registration {
 #[derive(Clone)]
 pub(in crate::review::control) struct Peer(Arc<Registration>);
 impl Peer {
+    /// The service's login identity is fresh on every registration, even
+    /// if a subsequent edge connection presents the same reviewer UUID.
     pub fn id(&self) -> Uuid {
-        self.0.id
+        self.0.link
     }
     pub fn active(&self) -> bool {
         !self.0.revoked.ended()
@@ -114,7 +116,7 @@ impl Registry {
         self.peers
             .lock()
             .expect("review peers")
-            .get(&peer.id())
+            .get(&peer.0.reviewer)
             .is_some_and(|p| Arc::ptr_eq(&p.0, &peer.0))
             && peer.active()
     }
@@ -134,10 +136,11 @@ impl Registry {
         mut stream: UnixStream,
         caller: ipc::Peer,
         reviewer: Uuid,
-        closed: &Revocation,
+        state: &State,
     ) -> Result<()> {
+        let closed = &state.closed;
         let peer = Peer(Arc::new(Registration {
-            id: reviewer,
+            reviewer,
             process: caller,
             link: Uuid::new_v4(),
             revoked: Revocation::new(),
@@ -161,6 +164,7 @@ impl Registry {
             }
         }
         peer.0.revoked.revoke();
+        state.authority.expire_peer(peer.id());
         self.peers.lock().expect("review peers").remove(&reviewer);
         Ok(())
     }
@@ -215,7 +219,7 @@ impl State {
         match hello.purpose {
             Purpose::Attach => {
                 self.links
-                    .attach(stream, caller, hello.reviewer, &self.closed)
+                    .attach(stream, caller, hello.reviewer, &self)
                     .await
             }
             Purpose::Stream { link, run } => {

@@ -146,9 +146,16 @@ async fn only_the_current_registration_and_process_can_open_a_browser() -> Resul
     closed(service.send(&foreign).await?).await?;
     assert!(registry.admits(&original));
 
+    let authority = &service.control.0.state.authority;
+    for _ in 0..32 {
+        authority.begin(original.id())?;
+    }
+    assert!(authority.begin(original.id()).is_err());
     drop(monitor);
     timeout(SHORT, original.revoked()).await?;
     let (_monitor, current) = service.attach().await?;
+    assert_ne!(original.id(), current.id());
+    authority.begin(current.id())?;
     assert!(!registry.admits(&original));
     closed(service.send(&browser(link)).await?).await?;
     let mut browser = service.send(&browser(current.0.link)).await?;

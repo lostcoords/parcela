@@ -168,9 +168,14 @@ impl State {
                 if session.is_some() {
                     return self.home(pull, session.as_deref());
                 }
-                authority
-                    .begin_for(peer.id(), pull)
-                    .map_or_else(|_| page::denied(), page::login)
+                let redirect = authority.begin_for(peer.id(), pull);
+                // Detach may have removed challenges between our initial
+                // admission check and the insertion. Retire this link only.
+                if !self.admits(&peer) {
+                    authority.expire_peer(peer.id());
+                    return page::denied();
+                }
+                redirect.map_or_else(|_| page::denied(), page::login)
             }
             Action::Callback => {
                 let url = format!(

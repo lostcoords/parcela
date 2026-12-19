@@ -15,8 +15,8 @@ EDGE, SERVICE, BROWSER = 1511, 1512, 1513
 SOCKET = Path("/run/parcela/review/control.sock")
 IMAGE = Path("/image")
 ENV = {"PATH": "/usr/bin", "PARCELA_NO_TRUST": "1", "PARCELA_TEST_CONTROL_PORT": "36448"}
-CASES = ("listing", "stop", "peer", "shutdown", "hold", "head", "access", "dismiss", "logout", "renewal")
-COMMANDS = {"state", "peer", "shutdown", "hold", "release", "head", "dismiss", "access", "renewal"}
+CASES = ("listing", "stop", "peer", "shutdown", "hold", "withdraw", "changed", "head", "access", "dismiss", "logout", "renewal")
+COMMANDS = {"state", "peer", "shutdown", "hold", "postboot", "withdraw", "release", "head", "dismiss", "access", "renewal"}
 
 
 def digest(path):
@@ -149,7 +149,7 @@ def exercise(executable, mode, qemu_hash, review_hash):
                     print("CONTROL closed", file=client.stdin, flush=True)
                     break
                 assert command in COMMANDS
-                reply = control(listener if command == "peer" else broker, command)
+                reply = control(listener if command in ("peer", "withdraw") else broker, command)
                 print(reply, file=client.stdin, flush=True)
             else:
                 raise RuntimeError("browser exited before driver shutdown")
