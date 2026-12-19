@@ -19,7 +19,7 @@ use std::{
     future::poll_fn,
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
     task::{Context, Poll, ready},
     time::Duration,
 };
@@ -101,6 +101,9 @@ async fn flushed(completions: &Completions) {
     }
 }
 
+// Check each 1xx at submission. h2 cannot retract an accepted hint without
+// resetting the stream, which would prevent a pre-final withdrawal's 503.
+// The reset guard below takes over when final headers are queued.
 fn send_interim(respond: &mut SendResponse<Bytes>, hint: Interim) -> Result<(), h2::Error> {
     if hint.op.active() {
         respond.send_informational(hint.response)?;
@@ -108,11 +111,41 @@ fn send_interim(respond: &mut SendResponse<Bytes>, hint: Interim) -> Result<(), 
     Ok(())
 }
 
+// The connection and the stream task can wake in either order. Retain the
+// reset handle for exactly as long as the stream task owns its operation.
+#[derive(Default)]
+struct ResponseGuard(Mutex<Option<(Arc<Operation>, SendResponse<Bytes>)>>);
+
+impl ResponseGuard {
+    fn send(
+        &self,
+        mut respond: SendResponse<Bytes>,
+        response: Response<()>,
+        finished: bool,
+        op: Option<&Arc<Operation>>,
+    ) -> Result<SendStream<Bytes>, h2::Error> {
+        let mut active = self.0.lock().expect("HTTP/2 stream");
+        let out = respond.send_response(response, finished)?;
+        if let Some(op) = op {
+            *active = Some((op.clone(), respond));
+        }
+        Ok(out)
+    }
+
+    fn reset_if(&self, reason: Reason, check: impl FnOnce(&Operation) -> bool) {
+        let mut active = self.0.lock().expect("HTTP/2 stream");
+        if let Some((_, mut respond)) = active.take_if(|(op, _)| check(op)) {
+            respond.send_reset(reason);
+        }
+    }
+}
+
 async fn serve_stream(
     req: Request<RecvStream>,
     mut respond: SendResponse<Bytes>,
     conn: Arc<Connection>,
     completions: Completions,
+    guard: Arc<ResponseGuard>,
 ) {
     let head = req.method() == hyper::Method::HEAD;
     let (tx, mut hints) = mpsc::channel(4);
@@ -132,9 +165,11 @@ async fn serve_stream(
             return;
         }
     }
-    let op = reply.extensions_mut().remove::<Arc<Operation>>();
+    let mut op = reply.extensions_mut().remove::<Arc<Operation>>();
     if op.as_ref().is_some_and(|op| !op.active()) {
+        // The local 503 must survive cancellation of the upstream reply.
         reply = forward::empty(StatusCode::SERVICE_UNAVAILABLE);
+        op = None;
     }
     *reply.version_mut() = Version::HTTP_2;
     let finished = head
@@ -146,7 +181,12 @@ async fn serve_stream(
     let (mut parts, body) = reply.into_parts();
     // HTTP/2 carries trailing fields in their own HEADERS block.
     parts.headers.remove(header::TRANSFER_ENCODING);
-    let Ok(mut out) = respond.send_response(Response::from_parts(parts, ()), finished) else {
+    let Ok(mut out) = guard.send(
+        respond,
+        Response::from_parts(parts, ()),
+        finished,
+        op.as_ref(),
+    ) else {
         return;
     };
     if let Some(op) = op {
@@ -160,7 +200,7 @@ async fn serve_stream(
             } => result,
         };
         if let Err(reason) = result {
-            out.send_reset(reason);
+            guard.reset_if(reason, |_| true);
             flushed(&completions).await;
         }
         drop(op);
@@ -204,6 +244,7 @@ pub(super) async fn serve<T: AsyncRead + AsyncWrite + Unpin>(io: T, conn: Arc<Co
     };
     tokio::pin!(progress);
     let mut tasks = JoinSet::new();
+    let mut guards = Vec::<Weak<ResponseGuard>>::new();
     let (tx, mut rx) = mpsc::channel(64);
     let mut pending = Vec::new();
     loop {
@@ -211,6 +252,16 @@ pub(super) async fn serve<T: AsyncRead + AsyncWrite + Unpin>(io: T, conn: Arc<Co
             while let Poll::Ready(Some(waiter)) = rx.poll_recv(cx) {
                 pending.push(waiter);
             }
+            // h2 can discard frames still queued on an individual stream.
+            // Once poll_accept hands them to the connection codec or the
+            // transport, a stream reset cannot recall those bytes.
+            guards.retain(|weak| {
+                let Some(guard) = weak.upgrade() else {
+                    return false;
+                };
+                guard.reset_if(Reason::CANCEL, |op| !op.active());
+                true
+            });
             flush.begin();
             let result = session.poll_accept(cx);
             if flush.complete() {
@@ -226,6 +277,11 @@ pub(super) async fn serve<T: AsyncRead + AsyncWrite + Unpin>(io: T, conn: Arc<Co
             break;
         };
         while tasks.try_join_next().is_some() {}
-        tasks.spawn(serve_stream(req, respond, conn.clone(), tx.clone()));
+        let guard = Arc::new(ResponseGuard::default());
+        guards.push(Arc::downgrade(&guard));
+        tasks.spawn(serve_stream(req, respond, conn.clone(), tx.clone(), guard));
     }
 }
+
+#[cfg(test)]
+mod tests;
