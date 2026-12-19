@@ -6,7 +6,7 @@ Run `parcela up --detach` in the main checkout of a web project named `shop`. By
 
 The first HTTP environment starts a background server under your OS user. `parcela ui` can start it too and gives you a private dashboard link. `parcela server` reports its status without starting it. You need no Parcela account.
 
-A [shared machine](/docs/shared-machines) can have one installation of the CLI and a server per user. For team URLs, a separate [front proxy](/docs/shared-machines#route-a-shared-domain) can route HTTPS requests to the right user’s server.
+A [shared machine](/docs/shared-machines) can have one CLI installation and a server per user. Each account manages its own Caddy. A separate front proxy is optional. [Compare the listeners](/docs/shared-machines#how-the-listeners-fit-together) before choosing how to share.
 
 ## The pieces
 
@@ -56,8 +56,8 @@ Sharing is off by default. Choose a flag for the run or set a default with `parc
 
 ![The LAN, domain and tailnet routes reach the same app. Approval is required for LAN and optional for domain routes.](../diagrams/sharing.mmd)
 
-- **`--lan`** publishes `shop.local` over mDNS with `dns-sd` or Avahi. Approve a device before it can reach the app. The default URL uses port 1443. The optional `parcela relay install --lan` redirects port 443 on the LAN address.
-- **`--domain dev.example.com`** gives your own front proxy a plain HTTP listener on `127.0.0.1:1480` by default. Your proxy handles TLS and decides who can reach `shop.dev.example.com`. Parcela keeps the listener on loopback. Enable [browser approval](/docs/shared-machines#choose-who-can-open-the-app) for an extra check before forwarding.
+- **`--lan`** advertises `shop.local` over mDNS using Bonjour or Avahi. Each browser needs approval. Use the account’s port (1443 by default), the macOS redirect or a [shared Linux LAN relay](/docs/shared-machines#share-on-the-lan) on port 443.
+- **`--domain dev.example.com`** publishes `shop.dev.example.com`. A [front proxy](/docs/shared-machines#route-a-shared-domain) can forward HTTP to `127.0.0.1:1480`. With a [Tailscale Service](/docs/shared-machines#use-a-tailscale-service), encrypted traffic goes straight to your account’s Caddy. Either way, you can require [browser approval](/docs/shared-machines#choose-who-can-open-the-app).
 - **`--tailscale`** runs Tailscale Serve for each HTTP service. Tailnet devices use the returned `.ts.net` URLs. Caddy checks the requested host and the current run’s lease on a private socket before forwarding traffic. Tailnet policy controls access. Parcela never uses Funnel.
 
 ## Lifecycle

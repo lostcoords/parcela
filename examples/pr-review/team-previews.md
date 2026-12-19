@@ -83,8 +83,8 @@ credential. A new commit invalidates the old session, even at the same URL.
 | Principal | Allowed actions |
 | --- | --- |
 | Contributor or agent | Open a PR, request review, read the GitHub check |
-| Authenticated team member with repository access | View the check and request a session for an approved revision |
-| Authorized reviewer | Approve an exact revision, confirm a launch, grant an interactive session, stop a preview |
+| Authenticated team member with repository access | View the check and request read-only frames for an approved revision |
+| Authorized reviewer | Approve an exact revision, confirm a launch, control the guest, approve one read-only observer, stop a preview |
 | Review service | Verify policy, fetch pinned inputs, enforce quotas, start and destroy guests, update the check |
 | Guest | Serve the approved app to its isolated browser with no host mounts, credentials or external network |
 

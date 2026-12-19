@@ -108,7 +108,15 @@ The [Node CA options](https://nodejs.org/api/cli.html#node_extra_ca_certsfile) a
 
 ## Upgrade Parcela
 
-Read the [changelog](https://github.com/lostcoords/parcela/blob/main/CHANGELOG.md) for release-specific steps. Then use the method that installed Parcela.
+**Moving from 0.13 or earlier to 0.14 requires a short outage.** The account server now owns all Caddy updates. It refuses to take over while an older supervisor can still change routes.
+
+1. In each account, run `parcela status`. Note the running HTTP checkouts and their sharing settings. Run `parcela down` in each of those checkouts. This keeps source and data. Leave worker-only environments alone.
+2. Update the CLI with the original installation method below. With [shared mise](/docs/shared-machines#share-one-cli), the operator changes the pin once for the machine. If you already installed the new version, stop the affected runs before continuing.
+3. Run `parcela server refresh` once per account. A stopped server stays stopped.
+4. In each checkout you want back, run `parcela up --detach --no-share` for local access or review the intended flags with [`parcela sharing`](/docs/cli#sharing) before starting a shared run. Verify with `parcela status --current`.
+5. Use `parcela ui` to sign in again. Pair LAN browsers again. Linux LAN sharing now needs a running Avahi daemon and `libavahi-client.so.3`.
+
+Check the [changelog](https://github.com/lostcoords/parcela/blob/main/CHANGELOG.md) for other release-specific steps.
 
 | Installation | Command |
 | --- | --- |
@@ -116,7 +124,7 @@ Read the [changelog](https://github.com/lostcoords/parcela/blob/main/CHANGELOG.m
 | Homebrew | `brew upgrade parcela` |
 | Cargo | `cargo install --git https://github.com/lostcoords/parcela --locked --force` |
 
-An update can briefly interrupt URLs while the proxy refreshes. Your app processes keep running. See [upgrade](/docs/cli#upgrade) for nightly builds, update prompts and how to disable them.
+For compatible upgrades, the proxy refresh briefly interrupts URLs while app processes keep running. See [upgrade](/docs/cli#upgrade) for nightly builds, update prompts and how to disable them.
 
 ## Remove Parcela
 
@@ -135,7 +143,7 @@ Save any data you need before removing state. A configured `hooks.teardown` can 
    parcela trust --remove
    ```
 
-4. If you installed the port 443 relay, run `parcela relay uninstall`. If you enabled autostart, run `parcela autostart disable`.
+4. If you installed the loopback relay or macOS redirect, run `parcela relay uninstall`. The Linux shared LAN relay serves multiple accounts. Only its operator should remove it with `parcela relay uninstall --shared-lan` after checking with those accounts. If you enabled autostart, run `parcela autostart disable`.
 5. Stop the proxy.
 
    ```sh

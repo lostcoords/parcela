@@ -88,6 +88,8 @@ This opens GitHub in your browser. Parcela never fetches, pushes or submits a pu
 
 Read the diff before running a branch. A linked worktree shares repository state and runs hooks and services with your OS permissions. `--no-share` only controls network publishing. If you trust the revision, [start a local worktree](#run-several-agents-at-once) and optionally [limit its lifetime](/docs/cli#time-limits-for-previews). For other revisions, use an isolated VM without host mounts or personal credentials.
 
+For shared reviews, use the experimental [team viewer](/docs/shared-machines#team-review-workflow) with separate GitHub sign-in. The steps below cover your **personal dashboard**. Neither flow creates a worktree or runs code when someone opens a PR.
+
 Parcela can list the 20 most recently updated open PRs in one repository. Choose credentials for the tasks you need.
 
 | Goal | Credential | Repository permission |
@@ -270,9 +272,13 @@ $ parcela up --detach --lan
             https://api-hello.local:1443
 ```
 
-Each service also answers at a `.local` name, which the device on your network resolves over mDNS. Parcela publishes the names with `dns-sd` on macOS or `avahi-publish` on Linux, and Caddy listens on this machine's LAN address with the same port. Devices on the network reach only the environments started with `--lan`, and only once you approve them. The first time a phone opens a `.local` name it shows a page that waits for approval; approve it on the dashboard at `parcela-dashboard.localhost` or with `parcela devices approve ID`, and the page opens the app. See [`devices`](/docs/cli#devices).
+Each HTTP service gets a `.local` name on the selected network. Parcela uses Bonjour on macOS or a running Avahi daemon and `libavahi-client.so.3` on Linux. Direct shares use the account’s HTTPS port. For distinct names on a shared machine or port 443, see [LAN aliases and relays](/docs/shared-machines#share-on-the-lan).
 
-The device does not trust Parcela's certificate authority, so it warns first. To install the certificate, tap "Download the certificate" on the waiting page and follow "How to install it", or open `/_parcela/certificate` on any `.local` name. Whether that stops the warning on a phone is not verified yet: on an iPhone with the root installed, Brave still showed the page as not trusted. Compare the fingerprint it shows with `parcela trust --fingerprint` before you trust it, and read [what that allows](/docs/faq#what-does-trusting-the-certificate-authority-allow). If the network changes, run `parcela restart --lan`. `--lan-ip IP` picks the address when the detected one is wrong, for example behind a VPN, and turns on `--lan` by itself. `--lan` needs `dns-sd` or `avahi-publish` on `PATH` and refuses a public address, so a machine with one, such as a cloud VM, cannot serve its app to the internet this way. To drop the `:1443` from `.local` URLs, run `parcela relay install --lan` once, then restart the environment; see [`relay`](/docs/cli#relay). `PARCELA_LAN=1` in the environment works like `--lan`, and `PARCELA_TAILSCALE=1` like `--tailscale`. To share every primary checkout in your account, for example a remote dev box you reach over the tailnet, run `parcela config set sharing.tailscale true` or `sharing.lan true`.
+Open the URL on the phone. Compare the certificate fingerprint with `parcela trust --fingerprint` on the host before trusting it. The waiting page links to `/_parcela/certificate` with instructions. Read [what trust allows](/docs/faq#what-does-trusting-the-certificate-authority-allow). Some mobile browsers may still warn after installation.
+
+Compare the waiting code and hostname with **Browser access** in the dashboard. Approve the request there or run `parcela devices approve ID`. The browser opens the app. [Deny or revoke access](/docs/cli#devices) from the same view.
+
+After changing networks, run `parcela restart --detach --lan`. To select a private address behind a VPN, use `--lan-ip IP`. This also enables LAN sharing. `PARCELA_LAN=1` and `PARCELA_TAILSCALE=1` enable the corresponding transports. Review [account defaults](/docs/cli#sharing) before enabling them for all primary checkouts.
 
 ### Share on your tailnet
 
@@ -296,7 +302,7 @@ $ parcela up --detach --domain dev.example.com
             https://api-hello.dev.example.com
 ```
 
-If two accounts use the same machine, [assign each a wildcard domain and port](/docs/shared-machines#route-a-shared-domain). For example, Alice's preview API could be `api-review-hello.alice.example.com`.
+Choose how the domain reaches the account. For a stable tailnet address, an operator can bind [one Tailscale Service per account](/docs/shared-machines#use-a-tailscale-service). Use the assigned suffix with `--domain` and omit `--domain-port`. The following instructions cover the alternative [shared front proxy](/docs/shared-machines#route-a-shared-domain).
 
 Point `*.dev.example.com` at the address of your front proxy. Each new environment gets a single label under this wildcard. Your proxy handles TLS and access policy. Parcela serves plain HTTP on loopback port 1480 by default. Use `--domain-port N` to change it.
 

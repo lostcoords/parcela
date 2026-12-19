@@ -33,7 +33,7 @@ Run `parcela doctor` to see which setting selected the port. If another process 
 
 Run `parcela status --current` and `parcela doctor`. If another listener took the domain port during startup, Parcela keeps local HTTPS working and retries the domain automatically. The JSON field `live.unavailable_domains` lists each affected domain and its port. A run waiting for that port can start sharing again. Use `parcela restart --detach --no-share` to keep it local.
 
-If the port belongs to someone else, choose a distinct one and update the [front proxy](/docs/shared-machines#route-a-shared-domain). If the URL appears in `shared` and still fails, check the front proxy's hostname and upstream port, DNS and certificate separately.
+For an HTTP bridge, choose a free port and update the [front proxy](/docs/shared-machines#route-a-shared-domain). With a [Tailscale Service](/docs/shared-machines#use-a-tailscale-service), ask the operator to verify the binding, TCP forward and grants. If the URL appears in `shared` and still fails, check the front proxy's hostname and upstream port, DNS and certificate separately.
 
 ## `up` times out
 
@@ -74,7 +74,13 @@ The environment is registered but not running, or it is still starting. In a bro
 
 ## Another device cannot open a shared URL
 
-Run `parcela status --current` and look at the `parcela-lan-*` and `parcela-tailscale-*` processes. `parcela logs parcela-tailscale-web` shows why one stopped.
+Check the app, the route and the receiving device separately. Run `parcela status --current` and `parcela doctor`. If you have jq, inspect the [route report](/docs/cli#status) for each service.
+
+```sh
+parcela --json status --current | jq '.live.endpoints[]?.routes[]?'
+```
+
+A ready app can have an unavailable route. For `binding_changed`, check the assigned Service and account settings before restarting. For `renewal_pending`, have the operator verify the new chain and key before the loaded certificate expires. If the route is published, open the exact URL from the intended client. A local check cannot test that client’s network policy.
 
 - **A `.local` name does not resolve.** The device must be on the same network, and some guest or office Wi-Fi blocks mDNS. After the laptop changes networks, run `parcela restart --detach --lan`.
 - **The page says the host is not allowed.** The dev server refuses the shared name. Add `PARCELA_SHARE_HOSTS` to its allowed hosts, as shown in [the sharing guide](/docs/worktrees#let-the-dev-server-accept-the-names).
@@ -120,7 +126,9 @@ parcela: no logs yet; run parcela up first
 parcela: the running proxy is from Parcela <old>, older than this <new>; run `parcela server restart` to update it
 ```
 
-After replacing the CLI, inspect the running version with `parcela server`. Run `parcela server refresh` to update an older proxy. Check `parcela status --current` in each checkout, then run `parcela ui` for a fresh private sign-in link. Existing apps keep their previous owner until restarted. Use `parcela restart --detach` to move an app to the new owner when ready, repeating any sharing flags you still need. Keep the account’s state directory and CA in place.
+When upgrading from 0.13 or earlier to 0.14, [stop older HTTP environments before refreshing](/docs/faq#upgrade-parcela). A forced restart cannot migrate their supervisors.
+
+For a compatible upgrade, inspect the running version with `parcela server`. Run `parcela server refresh` to update an older proxy. Check `parcela status --current` in each checkout, then run `parcela ui` for a fresh private sign-in link. Existing apps keep their previous owner until restarted. Use `parcela restart --detach` to move an app to the new owner when ready, repeating any sharing flags you still need. Keep the account’s state directory and CA in place.
 
 If automatic refresh fails, Parcela prints the reason. Check that Caddy 2 is available on PATH. Missing prerequisites leave the working proxy alone; unknown or unverifiable ownership is never taken over. `parcela server restart` remains available for an explicit restart.
 

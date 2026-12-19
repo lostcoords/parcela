@@ -25,6 +25,8 @@ Parcela starts your app, API and workers together. Keep your main checkout at `h
 
 Parcela is experimental and supports macOS and Linux. It supervises native processes and uses [Caddy](https://caddyserver.com) for TLS and routing.
 
+**Upgrading from 0.13 or earlier?** [Stop running HTTP environments before installing 0.14](https://parcela.run/docs/faq#upgrade-parcela). Each account then refreshes its server and starts the checkouts it needs.
+
 ## Start an existing app
 
 **Using a coding agent?** [Copy the setup prompt](https://parcela.run/docs/getting-started#install-it-with-your-agent) and paste it into your agent in the project root. If Parcela is already installed, run `parcela init --prompt`. The agent inspects the app and proposes how to separate your databases, jobs and uploads. For PostgreSQL, try [one development server with a database per worktree](examples/shared-postgres).

@@ -18,6 +18,8 @@ The guest app sees the clicks and keys you send. Never enter passwords or real c
 
 If you enable [check reporting](/docs/worktrees#report-preview-status-on-github), a GitHub App publishes preview status on the reviewed commit. The check excludes private dashboard links and screenshots.
 
+The optional [team viewer](/docs/shared-machines#team-review-workflow) polls one repository every minute and uses GitHub sign-in to check identity and repository access. Sessions last up to 15 minutes. User tokens stay in memory. An approved observer can see frames for the current run. The host records acknowledged check IDs on disk to close interrupted checks. Enabling `publish_links` discloses the viewer URL in GitHub check details. The link does not grant access.
+
 ## CLI telemetry
 
 After the first run, the CLI can send a command event to parcela.run. The site checks the fields and forwards valid events to PostHog in the US. A random install ID groups events from one installation. Events include the command name, flag names, duration range and exit code. They exclude paths, flag values and logs.

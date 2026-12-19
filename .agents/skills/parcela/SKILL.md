@@ -140,7 +140,9 @@ parcela --workspace "$ENVIRONMENT_ID" down
 
 ## CLI updates
 
-`parcela upgrade` updates an install.sh installation and refreshes an older running proxy automatically. Homebrew and Cargo installations print their own update command; `parcela server refresh` or the next `up`, full `restart`, `run` or `ui` refreshes an older proxy after that update. App PIDs, data, hooks, the CA, and the front door stay in the same run. URLs briefly disconnect while routes return. Stopped proxies stay stopped. Do not run an extra proxy restart as an upgrade step.
+For upgrades from 0.13 or earlier to 0.14, plan an interruption. Follow https://parcela.run/docs/faq#upgrade-parcela. With permission, stop each affected HTTP checkout with `parcela down` before updating, then run `parcela server refresh` once per account. Restart only the requested environments with the intended sharing flags. Sign in to the dashboard again and pair LAN browsers again.
+
+For compatible upgrades, `parcela upgrade` updates an install.sh installation and refreshes an older running proxy automatically. Homebrew and Cargo installations print their own update command; `parcela server refresh` or the next `up`, full `restart`, `run` or `ui` refreshes an older proxy after that update. App PIDs, data, hooks, the CA, and the front door stay in the same run. URLs briefly disconnect while routes return. Stopped proxies stay stopped. Do not run an extra proxy restart as an upgrade step.
 
 Mise installations use the version selected by mise and skip release prompts. `parcela doctor` identifies the selected executable and running proxy version. Switching between builds of the same version keeps the proxy until an explicit `parcela server refresh`, which ends dashboard sessions.
 

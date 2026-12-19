@@ -12,7 +12,7 @@ App ports on loopback are reachable by other local users. Use this arrangement w
 
 ## Share one CLI
 
-Keep the executable read-only for ordinary users. On a machine managed with mise, pin the release in the system configuration and update it there. Parcela skips automatic updates for mise installations.
+Keep the executable read-only for ordinary users. On a machine managed with mise, pin the release in the system configuration and update it there. Parcela skips automatic updates for mise installations. Before upgrading a shared CLI, coordinate [the 0.14 migration](/docs/faq#upgrade-parcela) with every account running HTTP services.
 
 Check each account’s shell. A personal copy in `~/.local/bin` can take precedence over the system installation.
 
@@ -42,6 +42,17 @@ For team-owned work, choose **one** account. If your team already shares a trust
 
 For a private team repository, the experimental [team viewer](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/team-previews.md) on Linux x86-64 runs separately with `parcela server reviews --config FILE`. Route only the configured viewer origin to its private socket and preserve the original Host. Each reviewer signs in with GitHub. Keep the local Parcela dashboard private. An operator must separately configure the GitHub App, trusted guest image and network access.
 
+### Team review workflow
+
+Use the [operator guide](https://github.com/lostcoords/parcela/blob/main/examples/pr-review/team-previews.md) to provision one private repository, a GitHub App for sign-in, an offline image and a private HTTPS origin. The viewer polls GitHub once a minute. It runs separately from personal apps, with capacity for one or two concurrent previews.
+
+1. **Reviewer.** Sign in with GitHub. Review and approve the exact commit on GitHub. The allowed reviewer must have Maintain or Admin access and be distinct from the allowed author. Only non-draft PRs from the same repository into its default branch qualify.
+2. **Launch.** Choose **Inspect approval** and compare the base, commit, source and guest image. Confirm **Launch offline VM** within 60 seconds. Each VM runs the app and browser together without external networking. The initiating browser alone controls the guest. Opening a link, commenting or approving on GitHub never starts a VM by itself.
+3. **Observer.** Sign in, open the PR and choose **Request access**. The reviewer can approve or deny that browser in **Access requests**. One approved observer can see frames from that run. The observer can withdraw a pending request. The reviewer can remove an observer without stopping the VM.
+4. **Finish.** Choose **Stop VM**. The VM also expires after 60 seconds idle or five minutes total. A changed revision or loss of authorization ends access on detection. Never enter secrets in the guest.
+
+Optional GitHub Checks report status on the commit. A separate Checks writer can include a viewer link only with `publish_links` enabled. Recipients still have to sign in. For continued work on a trusted change, [create a worktree](/docs/worktrees#run-several-agents-at-once). The review VM is disposable.
+
 ## Pick one port per account
 
 With the default settings, the first proxy listens on port 1443. The second refuses to take over the port. Each account has its own settings, certificate authority and registry, so the second proxy cannot reuse the first one's routes.
@@ -61,13 +72,15 @@ Use `parcela server status` in each account to check the listener. Changing `pro
 
 ## How the listeners fit together
 
-Parcela’s optional relay passes connections to one local account. For shared domains, an operator runs a separate HTTPS front proxy, such as Caddy, for the entire machine. A front proxy bound to the machine’s tailnet IP can use port 443 while a local relay listens on loopback 443. A wildcard bind on all addresses can conflict with both. Only the front proxy selects an account by hostname.
+A local relay forwards to one account. A shared LAN relay selects the account from the TLS server name. For a custom domain, choose either a shared proxy that reads the hostname or a dedicated Tailscale Service IP for each account. Use distinct listener addresses. A wildcard bind on port 443 can conflict with all of them.
 
 | Browser address | First listener | Next hop |
 | --- | --- | --- |
 | `https://shop.localhost:1443` | The first user’s Caddy on loopback | The app |
 | `https://shop.localhost:2443` | The second user’s Caddy on loopback | The other app |
 | `https://shop.localhost` | Optional loopback relay on 443 | One chosen user’s HTTPS port |
+| `https://shop-alice.local` | Optional Linux shared LAN relay on the LAN address, port 443 | Alice’s private socket, then her Caddy handles TLS |
+| `https://shop.alice.example.com` | Alice’s Tailscale Service IP, port 443 | Encrypted TCP to Alice’s Caddy on loopback, for example port 24443 |
 | `https://shop.alice.example.com` | A separate front proxy on the tailnet IP, port 443 | The selected user’s loopback HTTP port |
 
 ## Check the other ports and certificates

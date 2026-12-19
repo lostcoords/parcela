@@ -117,11 +117,11 @@ parcela sharing [--name NAME | --primary] [--lan] [--lan-ip IP] [--tailscale] [-
 
 Preview the sharing choices for a **new** [up](#up) in this checkout. Pass the sharing flags you intend to use. The preview reads the manifest and account settings. It runs no project commands, starts no proxy, writes no state and sends no telemetry. It checks the requested settings without testing network interfaces, publisher availability, DNS or connectivity. Use [status](#status) for a live run.
 
-JSON includes `role` (primary or preview), `pair_domains`, `tailscale_socket`, `http` (whether the project has HTTP services), `no_share`, `domains`, `domain_port`, `lan`, `lan_ip`, `tailscale` and `sources`. The `domain_urls` map lists the planned HTTPS URLs for each service. They are available only after a successful start and front proxy setup. Each entry in `sources` names the flag, environment variable, account setting or default behind that choice. The domain port and LAN address are null when unused. With LAN enabled, a null address means detection happens at startup.
+JSON includes `role` (primary or preview), `pair_domains`, `tailscale_socket`, `http` (whether the project has HTTP services), `no_share`, `domains`, `domain_port`, `service` (the assigned Tailscale Service), `lan`, `lan_ip`, `lan_alias`, `lan_relay`, `tailscale` and `sources`. The `domain_urls` map lists the planned HTTPS URLs for each service. They are available only after a successful start and network setup. Each entry in `sources` names the flag, environment variable, account setting or default behind that choice. The domain port and LAN address are null when unused. With LAN enabled, a null address means detection happens at startup.
 
 Use `parcela sharing --name review` to check preview defaults before registration. A registered checkout uses its saved role. A plain [restart](#restart) of a live environment preserves its existing sharing choices. Check `parcela status --current` for those URLs.
 
-A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. The port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. Positive flags and environment variables together select the complete set of transports. For example, `--lan` alone skips a saved domain. On a new run, a port alone selects only eligible saved domains. On an active restart, it can move an existing domain listener and cannot add a domain. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
+A domain flag replaces the whole list from `PARCELA_DOMAIN`, which in turn replaces `sharing.domains`. With a [Service binding](/docs/shared-machines#use-a-tailscale-service), only the assigned suffix is allowed. The binding fixes the TLS port and excludes `--domain-port`. For an HTTP bridge, the port is chosen separately from `--domain-port`, `PARCELA_DOMAIN_PORT`, `sharing.domain_port` or 1480, in that order. Positive flags and environment variables together select the complete set of transports. For example, `--lan` alone skips a saved domain. On a new run, a port alone selects only eligible saved domains. On an active restart, it can move an existing domain listener and cannot add a domain. A false environment value leaves an enabled account default in place. A saved `sharing.lan_ip` selects the address only when LAN is enabled. The flag `--lan-ip` also turns LAN on.
 
 Use `--no-share` on its own to disable all three for one run. Combining it with explicit sharing options is an error. A worker-only project ignores account sharing defaults and rejects explicit requests to share. See the [preview examples](/docs/worktrees#preview-sharing).
 
@@ -153,8 +153,8 @@ Registers the checkout on first use and starts the configured services. If HTTP 
 | `--lan` | Shares this run at `.local` names on the LAN, to [paired devices](#devices) only. Also set by `PARCELA_LAN=1`. |
 | `--lan-ip IP` | Chooses the LAN IPv4 address and turns on `--lan`. It must belong to a network interface and be private or link-local. |
 | `--tailscale` | Shares this run through `tailscale serve`. Also set by `PARCELA_TAILSCALE=1`. Never uses Funnel. |
-| `--domain DOMAIN` | Also serves each service at `<name>.DOMAIN`, in plain HTTP on loopback for your own HTTPS proxy. Repeat it for more domains; they share `--domain-port`. Also set by `PARCELA_DOMAIN`, comma-separated. |
-| `--domain-port N` | The loopback port for `--domain`, 1480 by default, minimum 1024. Also set by `PARCELA_DOMAIN_PORT`. |
+| `--domain DOMAIN` | Publish each service at `<name>.DOMAIN`. Use a [bound Tailscale Service](/docs/shared-machines#use-a-tailscale-service) or a [loopback HTTP bridge](/docs/shared-machines#route-a-shared-domain). Only the bridge supports multiple domains. Also set by `PARCELA_DOMAIN`, comma-separated. |
+| `--domain-port N` | The HTTP bridge port for `--domain`, 1480 by default, minimum 1024. Also set by `PARCELA_DOMAIN_PORT`. |
 | `--no-share` | Disables all sharing for this run, including host defaults and environment variables. Use `restart --no-share` for an already shared run. |
 
 `hooks.prestart` runs on every new start after setup. A hook failure, an HTTP service exit, or a nonzero process exit before first readiness stops startup. A non-HTTP process may finish with code 0. If it declares a healthcheck, the check must pass before the process exits.
@@ -231,7 +231,17 @@ With no selection, shows an overview of registered environments across projects,
 
 For Git worktrees the CLI shows the branch and short commit. The optional `git` object in both detailed and overview JSON has `branch` and `head`. A detached worktree has a null branch. A branch with no commits has a null head. Git details also appear on the authenticated local dashboard and approved local apps. Shared previews omit them.
 
-In detailed JSON, `live.endpoints.<service>.shared_kinds` maps each shared URL to `domain`, `paired_domain`, `lan` or `tailscale`. For a LAN run, `live.lan_published` reports whether the proxy owns the route and listens at the LAN address. For Tailscale, `live.tailscale_published` requires running publishers and loaded Caddy sockets. It does not test remote connectivity. Older running environments may lack these fields until restarted.
+In detailed JSON, `live.endpoints.<service>.routes[]` reports each requested share. The **Routes** view and `parcela doctor` help [diagnose publication failures](/docs/troubleshooting#another-device-cannot-open-a-shared-url).
+
+| Field | Meaning |
+| --- | --- |
+| `account_uid`, `authority` | Account that owns the route and the hostname with any explicit port. |
+| `transport` | `lan_direct`, `lan_relay`, `serve`, `domain_http` (front proxy) or `domain_tls` (Service). |
+| `approval` | `required` for browser pairing or `network` for the network access policy alone. |
+| `state`, `reason` | `published` or `unavailable`, with a diagnostic when applicable. A published route can report `renewal_pending` while the previous certificate still works. |
+| `reachability` | `unverified`. Test from the other device to verify DNS, access and certificate trust. |
+
+`live.endpoints.<service>.shared_kinds` maps each shared URL to `domain`, `paired_domain`, `lan` or `tailscale`. For a LAN run, `live.lan_published` reports whether the proxy owns the route and listens at the LAN address. For Tailscale, `live.tailscale_published` requires running publishers and loaded Caddy sockets. It does not test remote connectivity. Older running environments may lack these fields until restarted.
 
 | Environment state | Meaning |
 | --- | --- |
@@ -518,7 +528,7 @@ Manages browser approvals for LAN shares and [paired domains](/docs/shared-machi
 
 | Subcommand | Effect |
 | --- | --- |
-| `list` | The default. Lists pending and paired devices with their id, host, address and browser. JSON is `{devices}`, each with `id`, `standing` (`pending` or `approved`), `host`, `address`, `user_agent`, `scope`, `requested_at_unix_ms`, `pending_until_unix_ms`, `expires_at_unix_ms` and `decided_at_unix_ms`. |
+| `list` | The default. Lists pending and paired devices with their id, host, address and browser. JSON is `{devices}`, each with `id`, `standing` (`pending` or `approved`), `host`, `address`, `user_agent`, `scope`, `lan_scope`, `requested_at_unix_ms`, `pending_until_unix_ms`, `expires_at_unix_ms` and `decided_at_unix_ms`. |
 | `approve ID` | Lets the browser open the requested host. |
 | `deny ID` | Declines this pending request. The browser can ask again by reloading. |
 | `revoke ID` | Forgets the device, pending or approved. Its next page load asks again. |
@@ -526,9 +536,9 @@ Manages browser approvals for LAN shares and [paired domains](/docs/shared-machi
 
 The dashboard at `parcela-dashboard.localhost` shows the same list under **Browser access**. Compare the displayed code and hostname with the waiting browser. Choose **Approve** or **Deny** for a pending request and **Revoke** for an approved browser. Only the dashboard's own name decides, with the same same-origin rule as its other actions. LAN names never reach the dashboard, so a device cannot approve itself.
 
-A paired domain uses a separate `__Host-parcela_device` cookie for each host. Parcela checks it against the current run and expires it after 12 hours. Restarting the environment or revoking approval ends access on the next request. The front proxy supplies the certificate.
+A paired domain uses a separate `__Host-parcela_device` cookie for each host. Parcela checks it against the current run and expires it after 12 hours. Restarting the environment or revoking approval ends access on the next request. The front proxy supplies the certificate for an HTTP bridge. With a Tailscale Service, the account’s Caddy supplies it.
 
-On the LAN, approval is per device and `.local` name: browsers keep no cookie across single-label `.local` domains, so a phone that opens `shop.local` and `api-shop.local` is approved for each. The cookie, `parcela_device`, is `Secure`, `HttpOnly` and `SameSite=Lax`, lasts 400 days, and never reaches the app. Parcela stores a SHA-256 hash of its token in `proxy/devices.json` in the state directory. At most 20 requests stay pending; older ones make room, so 20 page loads without a cookie can push out a real request. Approve the id the device's page shows, and if it is no longer listed, reload the page there to ask again. Revoking a device stops its next request, but a WebSocket it already opened stays open until either side closes it.
+LAN approval matches the browser, `.local` hostname, environment, service and delivery method (direct or relay). It survives a restart with the same scope. Pair again after switching delivery methods or upgrading from hostname-only grants. Approve `shop.local` and `api-shop.local` separately. The cookie, `parcela_device`, is `Secure`, `HttpOnly` and `SameSite=Lax`, lasts 400 days, and never reaches the app. Parcela stores a SHA-256 hash of its token in `proxy/devices.json` in the state directory. At most 20 requests stay pending; older ones make room, so 20 page loads without a cookie can push out a real request. Approve the id the device's page shows, and if it is no longer listed, reload the page there to ask again. Revoking a device stops its next request, but a WebSocket it already opened stays open until either side closes it.
 
 The LAN waiting page offers the root certificate as a one-tap download and links to `/_parcela/certificate`, which every `.local` name serves before pairing: the certificate's SHA-256 fingerprint, which should match `parcela trust --fingerprint` on this machine, and install steps for iPhone, Android and desktop browsers. `/_parcela/ca.crt` downloads the certificate in DER as `application/x-x509-ca-cert`; the private key is never served. Both are HTTPS only: plain `http://` on the LAN is redirected to HTTPS before any route, so the first visit shows the browser's warning. Read [what trusting the certificate authority allows](/docs/faq#what-does-trusting-the-certificate-authority-allow) first. Certificate trust on a phone is not verified working yet: after the root was installed on an iPhone, Brave on iOS still showed the `.local` page as not trusted. The cause has not been investigated.
 
@@ -557,7 +567,7 @@ The optional relay makes local URLs work without a port. Only `parcela relay ins
 
 Use the account and proxy port that installed the loopback relay to change or remove it. If the port changed, restore its original setting first. On Linux, uninstall also works when only HTTPS was installed because another listener held port 80. Restart running environments after either change so their URLs update.
 
-The LAN redirect sends ports 443 and 80 on one interface's address to the proxy's port on that same address. Caddy listens there only while a run is shared with `--lan`, and only for that run's `.local` names, so it never reaches loopback-only environments. It is a pf anchor, `com.apple/parcela`, loaded at boot by a launchd daemon that also turns pf on; `/etc/pf.conf` is not edited. The rules are plain `rdr`, so your own pf filter rules still apply. On this Mac itself the port-less `.local` URL does not connect: pf does not redirect the machine's own connections to its LAN address. Use `<name>.localhost` there, or `<name>.local:<proxy port>`. Linux is not supported: there `install --lan` refuses and `.local` URLs keep the port. pf checks the rules before the password prompt; if a later step fails, the install removes what it put in place and shows pf's error. It refuses when something already answers on port 443 at that address and skips port 80 when something answers there. Shared `.local` URLs drop the port only while the redirect targets this proxy's port on the interface that holds the run's LAN address. Uninstalling flushes the anchor but leaves pf on until the next boot. Verified live from an iPhone and from another host on the LAN, through port 443.
+The LAN redirect sends ports 443 and 80 on one interface's address to the proxy's port on that same address. Caddy listens there only while a run is shared with `--lan`, and only for that run's `.local` names, so it never reaches loopback-only environments. It is a pf anchor, `com.apple/parcela`, loaded at boot by a launchd daemon that also turns pf on; `/etc/pf.conf` is not edited. The rules are plain `rdr`, so your own pf filter rules still apply. On this Mac itself the port-less `.local` URL does not connect: pf does not redirect the machine's own connections to its LAN address. Use `<name>.localhost` there, or `<name>.local:<proxy port>`. On Linux, use the [shared LAN relay](/docs/shared-machines#share-on-the-lan) for port 443 or keep the explicit port. pf checks the rules before the password prompt; if a later step fails, the install removes what it put in place and shows pf's error. It refuses when something already answers on port 443 at that address and skips port 80 when something answers there. Shared `.local` URLs drop the port only while the redirect targets this proxy's port on the interface that holds the run's LAN address. Uninstalling flushes the anchor but leaves pf on until the next boot. Verified live from an iPhone and from another host on the LAN, through port 443.
 
 ## autostart
 
@@ -598,7 +608,9 @@ Adds Caddy's local CA to the system trust store using `caddy trust`, starting th
 parcela upgrade [--nightly]
 ```
 
-For shell-installer installations, downloads and runs the installer. Installs the latest release, or with `--nightly` the newest build of `main`. A successful installation refreshes an older running proxy on its existing port. Application processes, data, and setup hooks keep their current run. URLs briefly disconnect while owners republish their routes. A deliberately stopped proxy stays stopped, and an older CLI never replaces a newer proxy.
+**Upgrading to 0.14 from an older release?** Follow the [migration steps](/docs/faq#upgrade-parcela) before accepting an update. Stop older HTTP environments first.
+
+For shell-installer installations, downloads and runs the installer. Installs the latest release, or with `--nightly` the newest build of `main`. A successful installation refreshes an older running proxy on its existing port. On compatible upgrades, app processes keep running while the server reloads their routes. URLs briefly disconnect. A deliberately stopped proxy stays stopped, and an older CLI never replaces a newer proxy.
 
 Bare `parcela`, `up`, `restart`, `run`, `status`, `ls`, `logs`, `url`, `open` and `ui` check for a stable release at most once a day when stdin, stdout and stderr are all terminals. Shell-installer installations offer **Update now? [Y/n]**. Accepting installs the release, refreshes the running proxy, and resumes the original command with the new CLI. Declining continues the command and suppresses another prompt for a day. Offline release checks do not block the command.
 
@@ -633,7 +645,7 @@ Shows or changes this machine's settings. Without a subcommand, or with `list` (
 | `updates` | `false` turns off release checks, like `PARCELA_NO_UPDATE=1`. |
 | `github.repository` | Pin one [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request) to `OWNER/REPO#NUMERIC_ID`. Unset to disable it. |
 | `github.reviewers` | Comma-separated numeric IDs allowed to own the configured token. Its owner needs Maintain or Admin access. Any signed-in local dashboard session can request a refresh. |
-| `github.token_file` | Absolute path to a [reviewer token file](/docs/worktrees#connect-a-reviewer). Required for VM previews. Takes precedence over the App for dashboard refreshes. |
+| `github.token_file` | Absolute path to a [reviewer token file](/docs/worktrees#connect-a-reviewer). Required for personal dashboard VM previews. The [team viewer](/docs/shared-machines#team-review-workflow) uses GitHub sign-in. Takes precedence over the App for dashboard refreshes. |
 | `github.inbox_file` | Absolute path to a private [GitHub App JSON file](/docs/worktrees#list-pull-requests-with-a-github-app). Enables `parcela server inbox` and dashboard listing on Linux. May share the file used for checks. |
 | `github.checks_file` | Absolute path to a private JSON file configuring an optional [GitHub App check](/docs/worktrees#report-preview-status-on-github). Unset by default. |
 | `github.preview_authors` | Comma-separated numeric GitHub author IDs eligible for [offline capture](/docs/worktrees#capture-an-offline-pr-preview). Empty by default. |

@@ -125,6 +125,8 @@ The browser checks the route with `HEAD /_parcela/unavailable`. Caddy answers th
 
 ## Offline pull request capture
 
+The [team viewer](/docs/shared-machines#team-review-workflow) has its own sign-in and queue. The following describes the private dashboard.
+
 The [GitHub inbox](/docs/worktrees#reviewing-an-agents-pull-request) reads one pinned repository on demand. A GitHub App can list pull requests. A separate reviewer token identifies the human whose approval Parcela checks before launch. Publishing a check uses optional GitHub App write access.
 
 The [VM preview](/docs/worktrees#capture-an-offline-pr-preview) starts from a signed-in local dashboard after explicit confirmation. GitHub receives no dashboard credential or preview URL. No guest listener is published on the host.
@@ -169,7 +171,7 @@ A domain name can be reachable by other people, so its `/_parcela/*` carries `X-
 
 Sharing is off by default. Each column shows one optional path from another device to the same service. The diagram uses the default LAN and domain ports and omits badge injection.
 
-![LAN clients need device approval. Domain traffic passes through your front proxy. Tailscale Serve connects to Caddy through a private Unix socket.](../diagrams/sharing.mmd)
+![LAN clients need device approval. Domains use a front proxy or a dedicated Tailscale Service. Tailscale Serve connects to Caddy through a private Unix socket.](../diagrams/sharing.mmd)
 
 The LAN path requires browser approval. The owner publishes account-qualified mDNS names on the chosen link. Each LAN listener has its own address and routes. Direct LAN uses the account HTTPS port, or the macOS redirect when configured. The optional Linux shared LAN relay uses TLS SNI on 443 to select a private account socket. The account Caddy terminates TLS. Neither arrangement exposes dashboard controls.
 
@@ -188,6 +190,8 @@ Publishers belong to the process graph and stop with the run. Foreground Tailsca
 For [shared bookmarks](/docs/shared-machines#reopen-a-stopped-shared-bookmark), the domain router strips the reserved `X-Parcela-Route` response header from upstream apps and marks its own unmatched 404 responses. An optional Caddy front proxy snippet can show static instructions on a marked miss or a failed upstream connection. The page sends no request to a dashboard. A separate OS login authorizes access to the CLI. Its confirmation code exists only for one prompt. The CLI compares the reviewed checkout, launch configuration, account settings and previous session with a fresh inspection, then pins that session through the launch and ownership locks.
 
 ## Durable state and sockets
+
+If a supervisor dies during a registry write, the next registry access can finish SQLite’s rollback, even for `parcela status`. Leave the journal beside the database. This restores a consistent registry. Check [recovery instructions](/docs/cli#status) separately for surviving processes or stale reservations.
 
 The state directory follows this precedence:
 
