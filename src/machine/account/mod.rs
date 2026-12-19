@@ -13,6 +13,7 @@ mod operation;
 pub mod owner;
 mod restart;
 mod routes;
+mod scans;
 mod sharing;
 
 use super::{
@@ -31,6 +32,7 @@ use link::Link;
 pub use operation::Target;
 use owner::{Phase, Report};
 use routes::{Observation, Routes};
+use scans::Scans;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -48,6 +50,8 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 use uuid::Uuid;
+
+const PULSE_INTERVAL: Duration = Duration::from_millis(400);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -262,43 +266,14 @@ impl Agent {
         Ok(())
     }
 
-    async fn observations(&self) -> Result<(Vec<Observation>, Vec<Item>)> {
-        let mut scans = JoinSet::new();
-        for item in Catalog::open(&self.account, false)?.all(true)? {
-            let account = self.account.clone();
-            scans.spawn_blocking(move || {
-                let state = Self::observe(&account, &item);
-                (item, state)
-            });
-        }
-        let mut observations = Vec::new();
-        let mut unresolved = Vec::new();
-        while let Some(done) = scans.join_next().await {
-            let (item, observed) = done?;
-            match observed {
-                Ok(Some(proof)) => observations.push(proof),
-                _ => unresolved.push(item),
-            }
-        }
-        Ok((observations, unresolved))
-    }
-
-    async fn pulse(&self) -> Result<()> {
+    async fn pulse(&self, scans: &mut Scans) -> Result<()> {
         let mut retried = false;
         let (reply, withdrawals, unresolved, order) = loop {
-            let (observations, unresolved) = self.observations().await?;
-            let withdrawals = observations
-                .iter()
-                .filter_map(|o| {
-                    o.report
-                        .withdrawal
-                        .map(|id| (o.report.run, o.root.join("withdrawn.json"), id))
-                })
-                .collect::<Vec<_>>();
+            let (observations, unresolved) = scans.observations(&self.account).await?;
             // Apply a Pulse and its share snapshot in order with explicit
             // share changes. Never let an old reply resurrect a grant.
             let order = self.publications.lock().await;
-            let runs = self.routes.write().expect("routes").refresh(observations);
+            let (runs, withdrawals) = self.routes.write().expect("routes").refresh(observations);
             let reply = self
                 .link
                 .request(Action::Pulse {
@@ -355,7 +330,8 @@ impl Agent {
     }
 
     async fn monitor(self: Arc<Self>) -> Result<()> {
-        let mut ticks = interval(Duration::from_millis(400));
+        let mut scans = Scans::default();
+        let mut ticks = interval(PULSE_INTERVAL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let signals = Signals::new()?;
         #[cfg(target_os = "linux")]
@@ -366,7 +342,7 @@ impl Agent {
                 return Ok(());
             }
             self.refresh_policy()?;
-            match self.pulse().await {
+            match self.pulse(&mut scans).await {
                 Err(e) => self.routes.write().expect("routes").lost(&e.to_string()),
                 #[cfg(target_os = "linux")]
                 // The first successful heartbeat can still be waiting

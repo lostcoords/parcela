@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -34,6 +34,8 @@ pub struct Observation {
     pub services: BTreeMap<String, (Uuid, VerifiedListener)>,
 }
 
+type Withdrawal = (Uuid, PathBuf, Uuid);
+
 struct Target {
     service: String,
     root: PathBuf,
@@ -47,6 +49,7 @@ struct Target {
 #[derive(Default)]
 pub struct Routes {
     targets: HashMap<Uuid, Target>,
+    closed: HashSet<Uuid>,
     pub last_ack: Option<u64>,
     pub dashboard: Option<Name>,
     pub error: Option<String>,
@@ -54,14 +57,23 @@ pub struct Routes {
 }
 
 impl Routes {
-    pub fn refresh(&mut self, observations: Vec<Observation>) -> Vec<Run> {
+    pub fn refresh(&mut self, observations: Vec<Observation>) -> (Vec<Run>, Vec<Withdrawal>) {
         let mut stale = std::mem::take(&mut self.targets);
         let mut known = HashMap::new();
         for (id, t) in &stale {
             known.insert((t.report.run, t.service.clone()), *id);
         }
         let mut runs = Vec::new();
+        let mut withdrawals = Vec::new();
         for obs in observations {
+            // Scans run outside the publication lock. A stop can commit
+            // while a sibling is still scanning, or a proof can expire.
+            if self.closed.contains(&obs.report.run) || !ipc::fresh(obs.report.observed) {
+                continue;
+            }
+            if let Some(id) = obs.report.withdrawal {
+                withdrawals.push((obs.report.run, obs.root.join("withdrawn.json"), id));
+            }
             let mut bindings = BTreeMap::new();
             let report = Arc::new(obs.report);
             let run = report.run;
@@ -96,9 +108,11 @@ impl Routes {
                 runs.push(Run { run, bindings });
             }
         }
-        runs
+        self.closed.clear();
+        (runs, withdrawals)
     }
     pub fn close(&mut self, run: Uuid) {
+        self.closed.insert(run);
         self.targets.retain(|_, t| t.report.run != run);
         self.shares.retain(|s| s.run != run);
     }
@@ -121,6 +135,7 @@ impl Routes {
         }
     }
     pub fn lost(&mut self, error: &str) {
+        self.closed.clear();
         self.shares.clear();
         self.last_ack = None;
         self.dashboard = None;
@@ -246,5 +261,45 @@ async fn forward(agent: &Agent, stream: &mut UnixStream, open: &Open, proof: Uui
             tokio::io::copy_bidirectional(stream, &mut app).await?;
             Ok(())
         } => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::account::Phase;
+    use serde_json::json;
+
+    #[test]
+    fn stop_and_stale_evidence_suppress_only_their_own_withdrawals() -> Result<()> {
+        let observed = ipc::stamp()?;
+        let scan = |run: Uuid, observed: u64| -> Result<Observation> {
+            Ok(Observation {
+                root: PathBuf::from(run.to_string()),
+                report: serde_json::from_value(json!({
+                    "run": run, "observed": observed, "phase": Phase::Ready,
+                    "owner": {"pid": 10, "boot": "test", "birth": 1},
+                    "lock": {"device": 1, "inode": 2},
+                    "reached_ready": true, "waiting": [], "children": {},
+                    "withdrawal": Uuid::new_v4()
+                }))?,
+                generation: 1,
+                services: BTreeMap::new(),
+            })
+        };
+        let closed = Uuid::new_v4();
+        let sibling = Uuid::new_v4();
+        let observations = vec![
+            scan(closed, observed)?,
+            scan(sibling, observed)?,
+            scan(Uuid::new_v4(), u64::MAX)?,
+        ];
+        let mut routes = Routes::default();
+        routes.close(closed);
+        let (_, withdrawals) = routes.refresh(observations);
+        assert_eq!(withdrawals.len(), 1);
+        assert_eq!(withdrawals[0].0, sibling);
+        assert!(routes.closed.is_empty());
+        Ok(())
     }
 }
