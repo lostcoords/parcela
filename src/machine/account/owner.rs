@@ -467,7 +467,7 @@ fn supervise(
     };
     let checked_plan = || -> Result<_> {
         let (manifest, inputs) = approved_commands(root, launch)?;
-        let workspace = launch.workspace(&manifest);
+        let workspace = launch.workspace();
         let project =
             data::compose::Project::read(&workspace, &manifest, &inputs.launch.environment)?;
         ensure!(
@@ -685,7 +685,7 @@ fn supervise(
                         account,
                         &workspace,
                         &manifest,
-                        workspace.context.generation,
+                        workspace.generation,
                         data::Resolution::Retry,
                     )?;
                 }

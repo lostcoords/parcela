@@ -227,6 +227,7 @@ impl Inventory {
     pub fn check_home(&self, workspace: &Workspace) -> Result<()> {
         ensure!(
             workspace
+                .checkout
                 .data_home
                 .as_ref()
                 .is_none_or(|home| home.as_os_str() == self.home.as_os_str()),
@@ -235,20 +236,23 @@ impl Inventory {
         Ok(())
     }
 
-    pub fn data_parent(&self, workspace: &Workspace, id: Uuid) -> Result<PathBuf> {
+    pub fn data_parent(&self, workspace: &Workspace) -> Result<PathBuf> {
         self.check_home(workspace)?;
-        if workspace.data_home.is_some() {
+        let id = workspace.checkout.id;
+        ensure!(!id.is_nil(), "invalid workspace identity");
+        if workspace.checkout.data_home.is_some() {
             return Ok(home_workspace(&self.home, id));
         }
         Ok(self.runtime(id))
     }
 
-    pub fn prepare_parent(&self, workspace: &Workspace, id: Uuid) -> Result<PathBuf> {
-        let parent = self.data_parent(workspace, id)?;
+    pub fn prepare_parent(&self, workspace: &Workspace) -> Result<PathBuf> {
+        let id = workspace.checkout.id;
+        let parent = self.data_parent(workspace)?;
         private::existing_directory(&self.state)?;
         private::existing_directory(&self.state.join("workspaces"))?;
         private::existing_directory(&self.runtime(id))?;
-        if workspace.data_home.is_some() {
+        if workspace.checkout.data_home.is_some() {
             let root = self
                 .owner_directory("workspaces", true)?
                 .context("missing home workspace directory")?;
@@ -314,7 +318,7 @@ impl Inventory {
         let Some(mut record) = view.resource else {
             return view.allow_start();
         };
-        if record.source != workspace.context.source {
+        if record.source != workspace.checkout.source {
             record.source.clone_from(&workspace.verified()?.source);
             self.save(&record)?;
         }
@@ -327,15 +331,15 @@ impl Inventory {
         manifest: &Manifest,
         previous: Option<&Path>,
     ) -> Result<View> {
-        let context = workspace.verified()?;
-        let id = resource_id(&context.id)?;
+        let checkout = workspace.verified()?;
+        let id = checkout.id;
         ensure!(
-            context.project_id == manifest.project.id,
+            checkout.project_id == manifest.project.id,
             "project identity changed"
         );
         let mut view = View {
             id,
-            parent: self.data_parent(workspace, id)?,
+            parent: self.data_parent(workspace)?,
             resource: None,
             retained: Vec::new(),
         };
@@ -343,12 +347,12 @@ impl Inventory {
         for record in resources {
             if record.id == id {
                 ensure!(
-                    record.enrollment == self.enrollment && record.project == context.project_id,
+                    record.enrollment == self.enrollment && record.project == checkout.project_id,
                     "resource belongs to another enrollment or project"
                 );
                 ensure!(
-                    record.checkout_identity == workspace.identity
-                        && (record.source == context.source
+                    record.checkout_identity == checkout.identity
+                        && (record.source == checkout.source
                             || Some(record.source.as_path()) == previous),
                     "the checkout was moved or replaced, inspect its data before proceeding"
                 );
@@ -357,16 +361,16 @@ impl Inventory {
                     "workspace data path changed"
                 );
                 view.resource = Some(record);
-            } else if record.source == context.source
-                || record.checkout_identity == workspace.identity
-                || (record.enrollment != self.enrollment && record.project == context.project_id)
+            } else if record.source == checkout.source
+                || record.checkout_identity == checkout.identity
+                || (record.enrollment != self.enrollment && record.project == checkout.project_id)
             {
                 view.retained.push(Retained::from(record));
             }
         }
         view.retained
             .extend(notices.into_iter().filter_map(|notice| {
-                notice.matching(&context.source, &workspace.identity, &context.project_id)
+                notice.matching(&checkout.source, &checkout.identity, &checkout.project_id)
             }));
         view.retained.sort_by(|a, b| a.id.cmp(&b.id));
         self.check_paths(id, view.resource.as_ref())?;
@@ -381,10 +385,10 @@ impl Inventory {
         manifest: &Manifest,
         restored: Option<&str>,
     ) -> Result<Resource> {
-        let context = workspace.verified()?;
-        let id = resource_id(&context.id)?;
+        let checkout = workspace.verified()?;
+        let id = checkout.id;
         let runtime = self.runtime(id);
-        let parent = self.prepare_parent(workspace, id)?;
+        let parent = self.prepare_parent(workspace)?;
         let data = parent.join("data");
         if restored.is_none() {
             DirBuilder::new().mode(0o700).create(&data)?;
@@ -394,9 +398,9 @@ impl Inventory {
         let record = Resource {
             id,
             enrollment: self.enrollment,
-            project: context.project_id.clone(),
-            source: context.source.clone(),
-            checkout_identity: workspace.identity.clone(),
+            project: checkout.project_id.clone(),
+            source: checkout.source.clone(),
+            checkout_identity: checkout.identity.clone(),
             runtime_identity: checkout_identity(&runtime)?,
             data_identity: checkout_identity(&data)?,
             data,
@@ -432,15 +436,6 @@ fn read(path: &Path) -> Result<Resource> {
         record.id
     );
     Ok(record)
-}
-
-fn resource_id(value: &str) -> Result<Uuid> {
-    let id = Uuid::parse_str(value)?;
-    ensure!(
-        !id.is_nil() && id.to_string() == value,
-        "invalid workspace identity"
-    );
-    Ok(id)
 }
 
 fn exists(path: &Path) -> Result<bool> {

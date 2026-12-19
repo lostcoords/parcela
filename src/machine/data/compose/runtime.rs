@@ -278,7 +278,7 @@ impl Session {
         mut arm: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
         let mut record = inv.ensure_record(ws, manifest, recover)?;
-        let generation = ws.context.generation;
+        let generation = ws.generation;
         ensure!(
             !run.is_nil()
                 && generation > 0

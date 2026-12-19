@@ -8,7 +8,7 @@ use crate::{
     },
     machine::checkout::Workspace,
     project::config::Manifest,
-    state::registry::{self, Endpoint, Role},
+    state::registry::{Endpoint, Role},
 };
 use std::{
     collections::BTreeMap,
@@ -59,19 +59,9 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("checkout");
         fs::create_dir(&source).unwrap();
-        let id = uuid::Uuid::new_v4().to_string();
-        let runtime = dir.path().join(&id);
-        let workspace = Workspace::fixture(registry::Workspace {
-            id,
-            project_id: "shop".into(),
-            source,
-            role: Role::Preview,
-            label: "signup".into(),
-            hostname: "obsolete.localhost".into(),
-            generation: 8,
-            vcs: "git".into(),
-        })
-        .unwrap();
+        let id = uuid::Uuid::new_v4();
+        let runtime = dir.path().join(id.to_string());
+        let workspace = Workspace::fixture(id, source, "shop", Role::Preview, "signup", 8).unwrap();
         let mut manifest = Manifest::parse(yaml).unwrap();
         manifest.environment.insert(
             "TEST_SERVER".into(),
@@ -176,7 +166,7 @@ fn a_final_hook_gets_only_the_reviewed_workspace_and_account_environment() -> an
     inputs
         .environment
         .insert("OWNER_OPTION".into(), Some("one".into()));
-    f.workspace.data_home = Some(f.runtime.parent().unwrap().join("owner"));
+    f.workspace.checkout.data_home = Some(f.runtime.parent().unwrap().join("owner"));
     let nodes = native::teardown(&f.manifest, &f.workspace, &f.runtime, &inputs)?;
     assert_eq!(nodes.len(), 1);
     let node = &nodes[0];
@@ -186,7 +176,7 @@ fn a_final_hook_gets_only_the_reviewed_workspace_and_account_environment() -> an
     assert_eq!(node.env["OWNER_OPTION"], "one");
     assert!(
         node.env["PARCELA_DATA_DIR"]
-            .ends_with(&format!("/workspaces/{}/data", f.workspace.context.id))
+            .ends_with(&format!("/workspaces/{}/data", f.workspace.checkout.id))
     );
     for key in [
         "PORT",
@@ -228,9 +218,9 @@ services:
     let home = fixture._dir.path().join("owner");
     let data = home
         .join(".local/share/parcela/workspaces")
-        .join(&fixture.workspace.context.id)
+        .join(fixture.workspace.checkout.id.to_string())
         .join("data");
-    fixture.workspace.data_home = Some(home);
+    fixture.workspace.checkout.data_home = Some(home);
     let nodes = fixture.plan()?;
     assert!(!data.exists() && !fixture.runtime.exists());
     crate::state::private::directory(&data)?;
@@ -333,6 +323,14 @@ services:
     for endpoint in &fixture.endpoints {
         let service = env(&endpoint.service);
         assert_eq!(service["BASE"], endpoint.public_url);
+        assert_eq!(service["PARCELA_GENERATION"], "8");
+        assert_eq!(
+            service["PARCELA_ENVIRONMENT_ID"],
+            fixture.workspace.checkout.id.to_string()
+        );
+        assert_eq!(service["PARCELA_ENVIRONMENT_NAME"], "signup");
+        assert_eq!(service["PARCELA_ROLE"], "preview");
+        assert_eq!(service["PARCELA_PROJECT_ID"], "shop");
         assert_eq!(service["PARCELA_HOSTNAME"], endpoint.hostname);
         assert_eq!(service["PORT"], endpoint.backend_port.to_string());
         assert_eq!(
@@ -369,8 +367,8 @@ services:
     let other = Fixture::new(APP);
     let other_plan = other.plan().unwrap();
     assert_eq!(
-        fixture.workspace.context.label,
-        other.workspace.context.label
+        fixture.workspace.checkout.label,
+        other.workspace.checkout.label
     );
     for key in [
         "PARCELA_ENVIRONMENT_ID",
@@ -884,7 +882,7 @@ services:
     stop: 'check stop'
 "#,
     );
-    let bin = fixture.workspace.context.source.join("bin");
+    let bin = fixture.workspace.checkout.source.join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(
         bin.join("check"),
@@ -927,12 +925,12 @@ services:
     working_dir: service
 "#,
     );
-    let inside = fixture.workspace.context.source.join("service");
+    let inside = fixture.workspace.checkout.source.join("service");
     let other = fixture._dir.path().join("other");
     fs::create_dir(&inside).unwrap();
     fs::create_dir(&other).unwrap();
     let mut supervisor = fixture.start();
-    fs::rename(&inside, fixture.workspace.context.source.join("old")).unwrap();
+    fs::rename(&inside, fixture.workspace.checkout.source.join("old")).unwrap();
     std::os::unix::fs::symlink(&other, inside).unwrap();
     let err = supervisor.tick(|_| Ok(())).unwrap_err();
     assert!(err.to_string().contains("working directory"), "{err}");
@@ -1079,9 +1077,9 @@ services:
     command: 'touch "$PARCELA_DATA_DIR/service"'
 "#,
     );
-    let control = fixture.workspace.context.source.join(".git");
+    let control = fixture.workspace.checkout.source.join(".git");
     fs::create_dir(&control).unwrap();
-    fixture.workspace = Workspace::fixture(fixture.workspace.context).unwrap();
+    fixture.workspace = fixture.workspace.repin().unwrap();
     let mut supervisor = fixture.start();
     supervisor.tick(|_| Ok(())).unwrap();
     until(|| fixture.file("setup").exists());
@@ -1144,7 +1142,7 @@ fn interrupted_registration(replace: bool) {
                     if replace {
                         // The parent still has the ability to withhold the
                         // command and inputs from the idle session leader.
-                        fs::create_dir(fixture.workspace.context.source.join(".git"))?;
+                        fs::create_dir(fixture.workspace.checkout.source.join(".git"))?;
                         return Ok(());
                     }
                     std::thread::sleep(Duration::from_millis(50));
@@ -1255,15 +1253,16 @@ fn crash_owner(phase: &str) {
     (fixture.endpoints, fixture.ports) =
         serde_json::from_str(&std::env::var("FIXTURE_RESERVATIONS").unwrap()).unwrap();
     fixture.runtime = std::env::var_os("FIXTURE_RUNTIME").unwrap().into();
-    fixture.workspace.context.source = fixture.runtime.parent().unwrap().join("checkout");
-    fixture.workspace.context.id = fixture
+    fixture.workspace.checkout.source = fixture.runtime.parent().unwrap().join("checkout");
+    fixture.workspace.checkout.id = fixture
         .runtime
         .file_name()
         .unwrap()
         .to_str()
         .unwrap()
-        .into();
-    fixture.workspace = Workspace::fixture(fixture.workspace.context).unwrap();
+        .parse()
+        .unwrap();
+    fixture.workspace = fixture.workspace.repin().unwrap();
     let mut supervisor = fixture.start();
     if phase == "http" {
         fs::write(fixture.file("allow"), "yes").unwrap();
@@ -1342,11 +1341,11 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
                 assert_eq!(ids().count(), 2);
                 assert!(ids().all(|id| id.alive()));
                 fs::rename(
-                    &fixture.workspace.context.source,
+                    &fixture.workspace.checkout.source,
                     fixture._dir.path().join("moved"),
                 )
                 .unwrap();
-                fs::create_dir(&fixture.workspace.context.source).unwrap();
+                fs::create_dir(&fixture.workspace.checkout.source).unwrap();
                 native::rescue(&children).unwrap();
                 assert!(!fixture.file("stop").exists());
             }

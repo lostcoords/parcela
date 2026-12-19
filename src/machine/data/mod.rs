@@ -123,7 +123,7 @@ impl Start {
         let generation = self.generation;
         ensure!(
             self.setup
-                && workspace.context.generation == generation
+                && workspace.generation == generation
                 && view
                     .resource
                     .as_ref()
@@ -178,17 +178,17 @@ pub(super) fn retirement(
 
 impl Inventory {
     fn retirement(&self, workspace: &Workspace) -> Result<Option<serde_json::Value>> {
-        let context = &workspace.context;
-        let id = context.id.parse()?;
-        let parent = self.data_parent(workspace, id)?;
+        let checkout = &workspace.checkout;
+        let id = checkout.id;
+        let parent = self.data_parent(workspace)?;
         let Some(record) = self.get(id)? else {
             return Ok(None);
         };
         ensure!(
             record.enrollment == self.enrollment
-                && record.project == context.project_id
-                && record.checkout_identity == workspace.identity
-                && record.source == context.source
+                && record.project == checkout.project_id
+                && record.checkout_identity == checkout.identity
+                && record.source == checkout.source
                 && record.data == parent.join("data"),
             "data record does not match the registration"
         );
@@ -378,7 +378,7 @@ impl Inventory {
         authorize: impl FnOnce() -> Result<()>,
     ) -> Result<Start> {
         let _lock = self.lock()?;
-        let generation = workspace.context.generation;
+        let generation = workspace.generation;
         ensure!(generation > 0, "missing workspace generation");
         let view = self.inspect(workspace, manifest)?;
         view.allow_start()?;
@@ -418,7 +418,7 @@ impl Inventory {
             .inspect(workspace, manifest)?
             .resource
             .context("missing data inventory")?;
-        let generation = workspace.context.generation;
+        let generation = workspace.generation;
         ensure!(
             generation > 0 && generation == record.generation,
             "stale workspace generation"
@@ -489,11 +489,13 @@ impl Inventory {
             .resource
             .context("no workspace data to save")?;
         let parent = record.data.parent().context("missing data parent")?;
+        let checkout = workspace.verified()?;
+        let id = checkout.id.to_string();
         let info =
-            snapshots::save_stopped(&self.state, parent, manifest, workspace.verified()?, name)?;
+            snapshots::save_stopped(&self.state, parent, manifest, &id, &checkout.source, name)?;
         let snapshot = Snapshot::open(&self.state, manifest, name)?;
         let (origin, seal) = snapshot.provenance()?;
-        ensure!(origin == workspace.context.id, "snapshot source changed");
+        ensure!(origin == id, "snapshot source changed");
         let _lock = self.lock()?;
         let mut current = self
             .inspect(workspace, manifest)?
@@ -521,7 +523,7 @@ impl Inventory {
             .context("unknown snapshot owner")?;
         ensure!(
             source.enrollment == self.enrollment
-                && source.project == workspace.context.project_id
+                && source.project == workspace.checkout.project_id
                 && source.snapshots.get(name) == Some(&seal),
             "snapshot does not belong to this account and project"
         );
@@ -564,7 +566,7 @@ impl Inventory {
             "snapshot source changed, review the transfer again"
         );
         let runtime = self.runtime(view.id);
-        let parent = self.prepare_parent(workspace, view.id)?;
+        let parent = self.prepare_parent(workspace)?;
         let pinned = checkout_identity(&runtime)?;
         let destination = checkout_identity(&parent)?;
         let staged = snapshot.stage_restore(&parent, manifest)?;

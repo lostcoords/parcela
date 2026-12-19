@@ -3,7 +3,7 @@ use crate::{
     project::config::Manifest,
     share::Share,
     state::private,
-    state::registry::{Endpoint, Registry, Session, Workspace},
+    state::registry::{Endpoint, Registry, Role, Session, Workspace},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -120,7 +120,15 @@ pub fn build(
     ports: &BTreeMap<String, u16>,
     share: &Share,
 ) -> Result<BTreeMap<String, String>> {
-    let mut context = workspace_context(workspace, runtime)?;
+    let mut context = WorkspaceContext {
+        id: &workspace.id,
+        project_id: &workspace.project_id,
+        role: workspace.role,
+        label: &workspace.label,
+        source: &workspace.source,
+        generation: workspace.generation,
+    }
+    .variables(runtime)?;
     context.extend([
         ("PARCELA_URL".into(), url.into()),
         ("PARCELA_HOSTNAME".into(), workspace.hostname.clone()),
@@ -181,41 +189,47 @@ pub fn build(
     Ok(context)
 }
 
-pub(super) fn workspace_context(
-    workspace: &Workspace,
-    runtime: &Path,
-) -> Result<BTreeMap<String, String>> {
-    Ok(BTreeMap::from([
-        ("PARCELA_PROJECT_ID".into(), workspace.project_id.clone()),
-        ("PARCELA_ROLE".into(), workspace.role.as_str().into()),
-        ("PARCELA_ENVIRONMENT_ID".into(), workspace.id.clone()),
-        (
-            "PARCELA_GENERATION".into(),
-            workspace.generation.to_string(),
-        ),
-        (
-            "PARCELA_RUNTIME_DIR".into(),
-            runtime.to_str().context("non-UTF-8 runtime path")?.into(),
-        ),
-        (
-            "PARCELA_DATA_DIR".into(),
-            runtime
-                .join("data")
-                .to_str()
-                .context("non-UTF-8 runtime path")?
-                .into(),
-        ),
-        ("PARCELA_ENVIRONMENT_NAME".into(), workspace.label.clone()),
-        (
-            "PARCELA_PRIMARY_DIR".into(),
-            crate::project::config::main_checkout(&workspace.source)
-                .unwrap_or_else(|| workspace.source.clone())
-                .to_str()
-                .context("non-UTF-8 checkout path")?
-                .into(),
-        ),
-        ("HOST".into(), "127.0.0.1".into()),
-    ]))
+/// The shared process environment has no routing or registry state.
+pub(super) struct WorkspaceContext<'a> {
+    pub id: &'a str,
+    pub project_id: &'a str,
+    pub role: Role,
+    pub label: &'a str,
+    pub source: &'a Path,
+    pub generation: i64,
+}
+
+impl WorkspaceContext<'_> {
+    pub fn variables(self, runtime: &Path) -> Result<BTreeMap<String, String>> {
+        Ok(BTreeMap::from([
+            ("PARCELA_PROJECT_ID".into(), self.project_id.into()),
+            ("PARCELA_ROLE".into(), self.role.as_str().into()),
+            ("PARCELA_ENVIRONMENT_ID".into(), self.id.into()),
+            ("PARCELA_GENERATION".into(), self.generation.to_string()),
+            (
+                "PARCELA_RUNTIME_DIR".into(),
+                runtime.to_str().context("non-UTF-8 runtime path")?.into(),
+            ),
+            (
+                "PARCELA_DATA_DIR".into(),
+                runtime
+                    .join("data")
+                    .to_str()
+                    .context("non-UTF-8 runtime path")?
+                    .into(),
+            ),
+            ("PARCELA_ENVIRONMENT_NAME".into(), self.label.into()),
+            (
+                "PARCELA_PRIMARY_DIR".into(),
+                crate::project::config::main_checkout(self.source)
+                    .unwrap_or_else(|| self.source.to_owned())
+                    .to_str()
+                    .context("non-UTF-8 checkout path")?
+                    .into(),
+            ),
+            ("HOST".into(), "127.0.0.1".into()),
+        ]))
+    }
 }
 
 fn placeholder(value: &str) -> Option<(&str, &str, &str)> {

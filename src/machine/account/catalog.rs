@@ -1,8 +1,9 @@
 //! Each enrollment has a private index. A lease intent is durable before
 //! contacting the edge. Only a confirmed release clears it. Names, labels,
 //! checkout paths and branch names are never resource identifiers.
+pub(super) use super::super::checkout::Checkout;
 use super::super::{
-    checkout::{Repository, RepositoryId, Workspace},
+    checkout::{Repository, Workspace},
     edge::store::{Allocation, Plan},
     policy::{Account, digest},
 };
@@ -11,7 +12,7 @@ use crate::{
     project::config::{self, Manifest},
     state::{
         private,
-        registry::{self, Endpoint, Role, checkout_identity},
+        registry::{Endpoint, Role, checkout_identity},
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -25,23 +26,6 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Checkout {
-    pub id: Uuid,
-    pub source: PathBuf,
-    pub label: String,
-    pub project_id: String,
-    pub role: Role,
-    pub vcs: String,
-    pub identity: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repository: Option<RepositoryId>,
-    // A choice at registration, never a path from a project's manifest.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data_home: Option<PathBuf>,
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Item {
@@ -166,10 +150,6 @@ impl Checkout {
         Ok(checkout)
     }
 
-    pub fn validate(&self) -> Result<()> {
-        self.resource().verified().map(|_| ())
-    }
-
     pub fn state(&self) -> &'static str {
         match self.source.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing",
@@ -232,24 +212,6 @@ impl Checkout {
             ports: manifest.ports.clone(),
         }
     }
-
-    pub fn resource(&self) -> Workspace {
-        Workspace {
-            context: registry::Workspace {
-                id: self.id.to_string(),
-                project_id: self.project_id.clone(),
-                source: self.source.clone(),
-                role: self.role,
-                label: self.label.clone(),
-                hostname: String::new(),
-                generation: 0,
-                vcs: self.vcs.clone(),
-            },
-            identity: self.identity.clone(),
-            repository: self.repository.clone(),
-            data_home: self.data_home.clone(),
-        }
-    }
 }
 
 impl Launch {
@@ -262,7 +224,7 @@ impl Launch {
         inputs: &native::Inputs,
         setup: bool,
     ) -> Result<Vec<Node>> {
-        let workspace = self.workspace(manifest);
+        let workspace = self.workspace();
         if self.teardown.is_some() {
             ensure!(
                 !setup
@@ -365,17 +327,11 @@ impl Launch {
             })
             .collect()
     }
-    pub fn workspace(&self, manifest: &Manifest) -> Workspace {
-        let mut w = self.checkout.resource();
-        w.context.generation = self.allocation.generation;
-        if let Some((name, _)) = manifest
-            .default_service
-            .as_ref()
-            .and_then(|key| self.allocation.endpoints.get(key))
-        {
-            w.context.hostname = name.hostname.clone();
+    pub fn workspace(&self) -> Workspace {
+        Workspace {
+            checkout: self.checkout.clone(),
+            generation: self.allocation.generation,
         }
-        w
     }
 }
 

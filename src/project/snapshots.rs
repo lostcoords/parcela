@@ -229,7 +229,8 @@ pub fn save(
         registry.state_path(),
         &registry.runtime_path(workspace),
         manifest,
-        workspace,
+        &workspace.id,
+        &workspace.source,
         name,
     )
 }
@@ -240,7 +241,8 @@ pub(crate) fn save_stopped(
     state: &Path,
     runtime: &Path,
     manifest: &Manifest,
-    workspace: &Workspace,
+    environment: &str,
+    checkout: &Path,
     name: &str,
 ) -> Result<Info> {
     config::dns_label(name)?;
@@ -282,8 +284,8 @@ pub(crate) fn save_stopped(
     let metadata = Metadata {
         format: 1,
         project: manifest.project.id.clone(),
-        environment: workspace.id.clone(),
-        source: workspace.source.clone(),
+        environment: environment.to_owned(),
+        source: checkout.to_owned(),
         data: manifest.data.clone(),
         entries,
     };

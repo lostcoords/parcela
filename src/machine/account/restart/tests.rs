@@ -94,7 +94,7 @@ impl Fixture {
         catalog.activate(launch.checkout.id, run, &launch.boot, false)?;
         let nodes = native::plan(
             &manifest,
-            &launch.workspace(&manifest),
+            &launch.workspace(),
             &root,
             &launch.services(),
             &launch.allocation.ports,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::registry::{self, Role};
+use crate::state::registry::Role;
 use rusqlite::Connection;
 use std::{
     fs,
@@ -50,16 +50,14 @@ impl Fixture {
         private::directory(&source)?;
         let id = Uuid::new_v4();
         private::directory(&self.inventory.runtime(id))?;
-        Workspace::fixture(registry::Workspace {
-            id: id.to_string(),
-            project_id: self.manifest.project.id.clone(),
+        Workspace::fixture(
+            id,
             source,
-            role: Role::Preview,
-            label: "signup".into(),
-            hostname: "shop-aa.localhost".into(),
-            generation: 1,
-            vcs: "none".into(),
-        })
+            &self.manifest.project.id,
+            Role::Preview,
+            "signup",
+            1,
+        )
     }
 
     fn seeded(&self, workspace: &Workspace) -> Result<(Connection, PathBuf)> {
@@ -116,12 +114,12 @@ fn home_data_and_runtime_stay_bound_through_setup_recovery_and_retirement() -> R
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let mut ws = f.workspace("first")?;
-    let id = ws.context.id.parse()?;
+    let id = ws.checkout.id;
     let runtime = inv.runtime(id);
     let data = inv
         .home
         .join(format!(".local/share/parcela/workspaces/{id}/data"));
-    ws.data_home = Some(inv.home.clone());
+    ws.checkout.data_home = Some(inv.home.clone());
     inv.inspect(&ws, &f.manifest)?.allow_start()?;
     assert!(!inv.home.join(".local").exists());
     let start = inv.clone().begin(&ws, &f.manifest)?;
@@ -136,7 +134,7 @@ fn home_data_and_runtime_stay_bound_through_setup_recovery_and_retirement() -> R
         Some(f.root.path().join("elsewhere")),
     ] {
         let mut other = ws.clone();
-        other.data_home = changed;
+        other.checkout.data_home = changed;
         assert!(inv.clone().recover(&other, &f.manifest).is_err());
         assert!(start.authorize_setup(&other, &f.manifest).is_err());
         assert!(inv.retirement(&other).is_err());
@@ -144,7 +142,7 @@ fn home_data_and_runtime_stay_bound_through_setup_recovery_and_retirement() -> R
     let recovered = inv.clone().recover(&ws, &f.manifest)?;
     drop(recovered.authorize_setup(&ws, &f.manifest)?);
     recovered.setup_completed()?;
-    ws.context.generation += 1;
+    ws.generation += 1;
     assert!(!inv.clone().begin(&ws, &f.manifest)?.setup());
     assert_eq!(
         inv.retirement(&ws)?.unwrap()["data"],
@@ -169,7 +167,7 @@ fn home_storage_rejects_unsafe_ancestors_and_orphans_in_either_location() -> Res
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let mut ws = f.workspace("first")?;
-    ws.data_home = Some(inv.home.clone());
+    ws.checkout.data_home = Some(inv.home.clone());
     let outside = f.root.path().join("outside");
     private::directory(&outside)?;
     let mut path = inv.home.clone();
@@ -178,7 +176,7 @@ fn home_storage_rejects_unsafe_ancestors_and_orphans_in_either_location() -> Res
         "share",
         "parcela",
         "workspaces",
-        &ws.context.id,
+        &ws.checkout.id.to_string(),
         "data",
     ] {
         path.push(part);
@@ -193,11 +191,11 @@ fn home_storage_rejects_unsafe_ancestors_and_orphans_in_either_location() -> Res
     }
     fs::write(path.join("orphan"), "preserve")?;
     assert!(inv.clone().begin(&ws, &f.manifest).is_err());
-    ws.data_home = None;
+    ws.checkout.data_home = None;
     assert!(inv.clone().begin(&ws, &f.manifest).is_err());
     let mut other = f.workspace("second")?;
-    other.data_home = Some(inv.home.clone());
-    private::directory(&inv.runtime(other.context.id.parse()?).join("data"))?;
+    other.checkout.data_home = Some(inv.home.clone());
+    private::directory(&inv.runtime(other.checkout.id).join("data"))?;
     assert!(inv.clone().begin(&other, &f.manifest).is_err());
     assert!(inv.list()?.is_empty());
     assert_eq!(fs::read_to_string(path.join("orphan"))?, "preserve");
@@ -209,24 +207,24 @@ fn home_snapshots_restore_only_to_the_fresh_registered_location() -> Result<()> 
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let mut source = f.workspace("source")?;
-    source.data_home = Some(inv.home.clone());
+    source.checkout.data_home = Some(inv.home.clone());
     let (_database, original) = f.seeded(&source)?;
     let info = inv.snapshot(&source, &f.manifest, "baseline")?;
     assert!(info.path.starts_with(&inv.state));
     for (name, home) in [("local", None), ("home-target", Some(inv.home.clone()))] {
         let mut target = f.workspace(name)?;
-        target.data_home = home;
-        let id = target.context.id.parse()?;
+        target.checkout.data_home = home;
+        let id = target.checkout.id;
         inv.review_and_restore(&target, &f.manifest, "baseline")?;
         let record = inv.inspect(&target, &f.manifest)?.resource.unwrap();
         assert_eq!(record.restored_from.as_deref(), Some("baseline"));
         assert_eq!(
             record.data.starts_with(&inv.home),
-            target.data_home.is_some()
+            target.checkout.data_home.is_some()
         );
         assert_eq!(
             inv.runtime(id).join("data").exists(),
-            target.data_home.is_none()
+            target.checkout.data_home.is_none()
         );
         let db = Connection::open(record.data.join("shop.sqlite"))?;
         assert_eq!(
@@ -287,16 +285,15 @@ fn generation_and_enrollment_bind_initial_setup_across_crash_and_rename() -> Res
     interrupted.setup_completed()?;
     interrupted.setup_completed()?;
     let mut successor = a.clone();
-    successor.context.generation += 1;
-    successor.context.label = "renamed".into();
-    successor.context.hostname = "new-name.localhost".into();
+    successor.generation += 1;
+    successor.checkout.label = "renamed".into();
     assert!(!inv.clone().begin(&successor, &f.manifest)?.setup());
     assert!(start.setup_completed().is_err());
     assert!(inv.clone().recover(&a, &f.manifest).is_err());
     assert!(!inv.clone().recover(&successor, &f.manifest)?.setup());
     let record = inv.list()?.pop().unwrap();
     assert_eq!(record.generation, 2);
-    assert_eq!(record.id.to_string(), a.context.id);
+    assert_eq!(record.id, a.checkout.id);
     assert!(record.data.is_dir());
     let encoded = serde_json::to_string(&record)?;
     assert!(
@@ -304,7 +301,7 @@ fn generation_and_enrollment_bind_initial_setup_across_crash_and_rename() -> Res
             && !encoded.contains("shop-aa")
             && !encoded.contains("do-not-print-me")
     );
-    a.context.id = "../other".into();
+    a.checkout.id = Uuid::nil();
     assert!(inv.inspect(&a, &f.manifest).is_err());
     Ok(())
 }
@@ -314,14 +311,10 @@ fn interrupted_setup_only_allows_the_exact_reviewed_decision() -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let mut ws = f.workspace("review")?;
-    ws.context.generation = 0;
+    ws.generation = 0;
     assert!(inv.clone().begin(&ws, &f.manifest).is_err());
-    assert!(
-        !inv.runtime(Uuid::parse_str(&ws.context.id)?)
-            .join("data")
-            .exists()
-    );
-    ws.context.generation = 1;
+    assert!(!inv.runtime(ws.checkout.id).join("data").exists());
+    ws.generation = 1;
     let lost = inv.clone().begin(&ws, &f.manifest)?;
     assert!(lost.setup());
     assert!(
@@ -332,7 +325,7 @@ fn interrupted_setup_only_allows_the_exact_reviewed_decision() -> Result<()> {
     inv.resolve_setup(&ws, &f.manifest, 1, Resolution::Retry)?;
     assert!(lost.setup_completed().is_err());
     assert!(inv.clone().begin(&ws, &f.manifest).is_err());
-    ws.context.generation = 2;
+    ws.generation = 2;
     assert!(inv.clone().begin(&ws, &f.manifest)?.setup());
     assert!(
         inv.resolve_setup(&ws, &f.manifest, 1, Resolution::Retry)
@@ -344,7 +337,7 @@ fn interrupted_setup_only_allows_the_exact_reviewed_decision() -> Result<()> {
         inv.resolve_setup(&ws, &f.manifest, 2, Resolution::Retry)
             .is_err()
     );
-    ws.context.generation = 3;
+    ws.generation = 3;
     assert!(!inv.clone().begin(&ws, &f.manifest)?.setup());
     Ok(())
 }
@@ -355,7 +348,7 @@ fn independent_workspaces_with_identical_labels_get_private_data() -> Result<()>
     let a = f.workspace("a")?;
     let b = f.workspace("b")?;
     let inventory = &f.inventory;
-    assert_eq!(a.context.label, b.context.label);
+    assert_eq!(a.checkout.label, b.checkout.label);
     let (first, second) = std::thread::scope(|s| {
         let start = |ws: &Workspace| inventory.clone().begin(ws, &f.manifest);
         let a = s.spawn(move || start(&a));
@@ -397,13 +390,13 @@ fn replacement_stops_before_setup_until_owner_selects_empty_data() -> Result<()>
     assert!(inv.clone().begin(&new, &f.manifest).is_err());
     assert!(inv.review_and_restore(&new, &f.manifest, "backup").is_err());
     assert!(inv.choose_fresh(&new, &f.manifest, "stale").is_err());
-    let fresh = inv.runtime(Uuid::parse_str(&new.context.id)?).join("data");
+    let fresh = inv.runtime(new.checkout.id).join("data");
     assert!(!fresh.exists());
     let view = inv.inspect(&new, &f.manifest)?;
     assert_eq!(view.retained[0].id, old.id.to_string());
     let choice = view.review()?.unwrap().token;
     let mut changed = new.clone();
-    changed.data_home = Some(inv.home.clone());
+    changed.checkout.data_home = Some(inv.home.clone());
     assert!(inv.choose_fresh(&changed, &f.manifest, &choice).is_err());
     inv.choose_fresh(&new, &f.manifest, &choice)?;
     assert!(inv.clone().begin(&new, &f.manifest)?.setup());
@@ -438,7 +431,7 @@ fn retained_notices_match_path_project_or_checkout_without_opening_external_data
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let a = f.workspace("new")?;
-    let data = inv.runtime(Uuid::parse_str(&a.context.id)?).join("data");
+    let data = inv.runtime(a.checkout.id).join("data");
     let other = serde_json::json!({
         "schema":1, "project":"other", "source":"/gone",
         "checkout_identity":"born:201:901", "data":"/absent/offline"
@@ -447,8 +440,8 @@ fn retained_notices_match_path_project_or_checkout_without_opening_external_data
     inv.inspect(&a, &f.manifest)?.allow_start()?;
     for (field, value) in [
         ("project", serde_json::json!(f.manifest.project.id)),
-        ("source", serde_json::json!(a.context.source)),
-        ("checkout_identity", serde_json::json!(a.identity)),
+        ("source", serde_json::json!(a.checkout.source)),
+        ("checkout_identity", serde_json::json!(a.checkout.identity)),
     ] {
         let mut notice = other.clone();
         notice[field] = value;
@@ -462,7 +455,7 @@ fn retained_notices_match_path_project_or_checkout_without_opening_external_data
         fs::remove_file(path)?;
     }
     let mut updated = other;
-    updated["source"] = serde_json::json!(a.context.source);
+    updated["source"] = serde_json::json!(a.checkout.source);
     let (before, _) = put_notice(inv, &updated)?;
     let review =
         || -> Result<String> { Ok(inv.inspect(&a, &f.manifest)?.review()?.unwrap().token) };
@@ -499,13 +492,13 @@ fn setup_gate_checks_late_retention_and_the_exact_pending_generation() -> Result
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let mut ws = f.workspace("delayed")?;
-    ws.data_home = Some(inv.home.clone());
+    ws.checkout.data_home = Some(inv.home.clone());
     let start = inv.clone().begin(&ws, &f.manifest)?;
     drop(start.authorize_setup(&ws, &f.manifest)?);
     let (_, id) = put_notice(
         inv,
         &serde_json::json!({
-            "schema":1, "project":"archived", "source":ws.context.source,
+            "schema":1, "project":"archived", "source":ws.checkout.source,
             "checkout_identity":"born:201:901", "data":"/absent/offline"
         }),
     )?;
@@ -522,7 +515,7 @@ fn setup_gate_checks_late_retention_and_the_exact_pending_generation() -> Result
     inv.resolve_setup(&ws, &f.manifest, 1, Resolution::Retry)?;
     let review = inv.inspect(&ws, &f.manifest)?.review()?.unwrap();
     inv.choose_fresh(&ws, &f.manifest, &review.token)?;
-    ws.context.generation = 2;
+    ws.generation = 2;
     let next = inv.clone().begin(&ws, &f.manifest)?;
     assert!(start.authorize_setup(&ws, &f.manifest).is_err());
     drop(next.authorize_setup(&ws, &f.manifest)?);
@@ -537,9 +530,9 @@ fn later_setup_after_a_run_without_a_hook_requires_review_and_keeps_existing_dat
     let mut no_hook = Manifest::parse(MANIFEST)?;
     no_hook.hooks.setup = None;
     assert!(!inv.clone().begin(&a, &no_hook)?.setup());
-    let data = inv.runtime(a.context.id.parse()?).join("data");
+    let data = inv.runtime(a.checkout.id).join("data");
     fs::write(data.join("preserve"), "original")?;
-    a.context.generation += 1;
+    a.generation += 1;
     let mut notice = serde_json::json!({
         "schema":1, "project":"shop", "source":"/gone",
         "checkout_identity":"device:10:200", "data":"/archived"
@@ -622,7 +615,7 @@ fn snapshot_contains_declared_files_and_wal_and_cannot_overwrite() -> Result<()>
     assert!(!info.path.join("data/.env").exists());
     let b = f.workspace("second")?;
     inv.review_and_restore(&b, &f.manifest, "baseline")?;
-    let target = inv.runtime(Uuid::parse_str(&b.context.id)?).join("data");
+    let target = inv.runtime(b.checkout.id).join("data");
     assert!(!target.join(".env").exists());
     assert_eq!(
         fs::read_to_string(target.join("uploads/file.txt"))?,
@@ -651,7 +644,7 @@ fn tampered_snapshot_cannot_replace_manifest_or_publish_partial_data() -> Result
     let (_db, _data) = f.seeded(&a)?;
     let info = inv.snapshot(&a, &f.manifest, "baseline")?;
     let b = f.workspace("next")?;
-    let restored = inv.runtime(Uuid::parse_str(&b.context.id)?).join("data");
+    let restored = inv.runtime(b.checkout.id).join("data");
     let path = info.path.join("manifest.json");
     let original = fs::read(&path)?;
     let mut altered: serde_json::Value = serde_json::from_slice(&original)?;
@@ -688,7 +681,7 @@ fn restore_neither_publishes_nor_removes_a_replacement_staging_directory() -> Re
     let snapshot = Snapshot::open(&inv.state, &f.manifest, "baseline")?;
     let source = inv.source(&target, &snapshot, "baseline")?;
     let publish = inv.prepare_restore(&target, &f.manifest, "baseline", &source)?;
-    let runtime = inv.runtime(target.context.id.parse()?);
+    let runtime = inv.runtime(target.checkout.id);
     let path = fs::read_dir(&runtime)?.next().unwrap()?.path();
     fs::rename(&path, runtime.join("saved"))?;
     private::directory(&path)?;
@@ -700,7 +693,7 @@ fn restore_neither_publishes_nor_removes_a_replacement_staging_directory() -> Re
     );
     assert_eq!(fs::read_to_string(path.join("owner-file"))?, "preserve");
     assert!(!runtime.join("data").exists());
-    assert!(inv.get(target.context.id.parse()?)?.is_none());
+    assert!(inv.get(target.checkout.id)?.is_none());
     Ok(())
 }
 
@@ -711,9 +704,9 @@ fn restore_while_replacing(home: bool) -> Result<()> {
     let (_db, _data) = f.seeded(&a)?;
     inv.snapshot(&a, &f.manifest, "baseline")?;
     let mut b = f.workspace("target")?;
-    b.data_home = home.then(|| inv.home.clone());
-    let parent = inv.prepare_parent(&b, b.context.id.parse()?)?;
-    let replace = if home { &parent } else { &b.context.source };
+    b.checkout.data_home = home.then(|| inv.home.clone());
+    let parent = inv.prepare_parent(&b)?;
+    let replace = if home { &parent } else { &b.checkout.source };
     let snapshot = Snapshot::open(&inv.state, &f.manifest, "baseline")?;
     let source = inv.source(&b, &snapshot, "baseline")?;
     let publish = inv.prepare_restore(&b, &f.manifest, "baseline", &source)?;
@@ -736,7 +729,7 @@ fn restore_while_replacing(home: bool) -> Result<()> {
         assert_eq!(fs::read_dir(&parent)?.count(), 0);
     }
     assert!(!parent.join("data").exists());
-    assert!(inv.get(Uuid::parse_str(&b.context.id)?)?.is_none());
+    assert!(inv.get(b.checkout.id)?.is_none());
     Ok(())
 }
 
@@ -746,24 +739,24 @@ fn data_claim_and_recovery_require_the_original_checkout_and_repository() -> Res
     let inv = &f.inventory;
     let fresh = f.workspace("first")?;
     inv.inspect(&fresh, &f.manifest)?.allow_start()?;
-    let original = &fresh.context.source;
+    let original = &fresh.checkout.source;
     fs::rename(original, original.with_file_name("saved"))?;
     private::directory(original)?;
     assert!(inv.clone().begin(&fresh, &f.manifest).is_err());
     assert!(inv.list()?.is_empty());
-    assert!(!inv.runtime(fresh.context.id.parse()?).join("data").exists());
+    assert!(!inv.runtime(fresh.checkout.id).join("data").exists());
 
     let plain = f.workspace("second")?;
-    let control = plain.context.source.join(".git");
+    let control = plain.checkout.source.join(".git");
     private::directory(&control)?;
-    let git = Workspace::fixture(plain.context)?;
+    let git = plain.repin()?;
     inv.inspect(&git, &f.manifest)?.allow_start()?;
     let moved = control.with_file_name("original");
     fs::rename(&control, &moved)?;
     private::directory(&control)?;
     assert!(inv.claim(&git, &f.manifest, None).is_err());
     assert!(inv.list()?.is_empty());
-    assert!(!inv.runtime(git.context.id.parse()?).join("data").exists());
+    assert!(!inv.runtime(git.checkout.id).join("data").exists());
     fs::remove_dir(&control)?;
     fs::rename(&moved, &control)?;
     inv.clone().begin(&git, &f.manifest)?;
@@ -780,7 +773,7 @@ fn malformed_setup_and_linked_inventory_entries_block_reuse() -> Result<()> {
     let ws = f.workspace("target")?;
     let start = inv.clone().begin(&ws, &f.manifest)?;
     let dir = inv.home.join(".local/share/parcela/resources");
-    let path = dir.join(format!("{}.json", ws.context.id));
+    let path = dir.join(format!("{}.json", ws.checkout.id));
     let mut record = inv.list()?.pop().unwrap();
     record.generation += 1;
     private::write_json(&path, &record)?;
@@ -800,7 +793,7 @@ fn unclaimed_or_replaced_data_sources_and_private_roots_are_never_adopted() -> R
     let inv = &f.inventory;
     let a = f.workspace("first")?;
     let b = f.workspace("second")?;
-    let data = inv.runtime(Uuid::parse_str(&a.context.id)?).join("data");
+    let data = inv.runtime(a.checkout.id).join("data");
     private::directory(&data)?;
     fs::write(data.join("kept"), "keep this file")?;
     assert!(inv.clone().begin(&a, &f.manifest).is_err());
@@ -810,8 +803,8 @@ fn unclaimed_or_replaced_data_sources_and_private_roots_are_never_adopted() -> R
     assert!(inv.inspect(&b, &f.manifest).is_err());
     let c = f.workspace("third")?;
     inv.clone().begin(&c, &f.manifest)?.setup_completed()?;
-    fs::rename(&c.context.source, c.context.source.with_file_name("prev"))?;
-    private::directory(&c.context.source)?;
+    fs::rename(&c.checkout.source, c.checkout.source.with_file_name("prev"))?;
+    private::directory(&c.checkout.source)?;
     assert!(inv.inspect(&c, &f.manifest).is_err());
     let bad = inv.home.join(".local");
     fs::set_permissions(&bad, fs::Permissions::from_mode(0o777))?;
@@ -869,7 +862,7 @@ fn retained_postgres() -> Result<()> {
     let create = |workspace: &Workspace, marker: &str| -> Result<String> {
         let launch = f.inventory.clone().begin(workspace, &f.manifest)?;
         assert!(launch.setup());
-        let id = format!("shop_{}", Uuid::parse_str(&workspace.context.id)?.simple());
+        let id = format!("shop_{}", workspace.checkout.id.simple());
         admin(&format!("CREATE ROLE {id} LOGIN"))?;
         admin(&format!("CREATE DATABASE {id} OWNER {id}"))?;
         admin(&format!("REVOKE ALL ON DATABASE {id} FROM PUBLIC"))?;
@@ -888,11 +881,11 @@ fn retained_postgres() -> Result<()> {
     assert_eq!(sql(&first, &first, read)?, "first");
     assert_eq!(sql(&second, &second, read)?, "second");
     assert!(sql(&first, &second, read).is_err() && sql(&second, &first, read).is_err());
-    let original = a.context.source.clone();
-    a.context.source = original.with_file_name("renamed");
-    fs::rename(&original, &a.context.source)?;
+    let original = a.checkout.source.clone();
+    a.checkout.source = original.with_file_name("renamed");
+    fs::rename(&original, &a.checkout.source)?;
     f.inventory.reconnect(&original, &a, &f.manifest)?;
-    a.context.generation += 1;
+    a.generation += 1;
     assert!(!f.inventory.clone().begin(&a, &f.manifest)?.setup());
     assert_eq!(sql(&first, &first, read)?, "first");
     f.inventory.enrollment = Uuid::new_v4();
@@ -925,7 +918,7 @@ fn retirement_only_reports_the_registration_owners_saved_inventory() -> Result<(
     assert!(inv.retirement(&workspace)?.is_none());
     let (_db, data) = f.seeded(&workspace)?;
     inv.snapshot(&workspace, &f.manifest, "baseline")?;
-    let mut record = inv.get(workspace.context.id.parse()?)?.unwrap();
+    let mut record = inv.get(workspace.checkout.id)?.unwrap();
     let mut binding = serde_json::json!({
         "context":"rootless", "daemon":"test-engine-01234567", "project":record.compose_project(),
         "enrollment":record.enrollment, "resource":record.id, "claim":Uuid::new_v4(),
@@ -935,7 +928,7 @@ fn retirement_only_reports_the_registration_owners_saved_inventory() -> Result<(
     });
     record.compose = Some(serde_json::from_value(binding.clone())?);
     inv.save(&record)?;
-    let source = &workspace.context.source;
+    let source = &workspace.checkout.source;
     fs::rename(source, source.with_file_name("moved"))?;
     let saved = inv.retirement(&workspace)?.unwrap();
     assert_eq!(saved["data"], serde_json::json!(data));
@@ -964,11 +957,11 @@ fn same_label_cannot_substitute_an_unreviewed_source() -> Result<()> {
     inv.snapshot(&a, &f.manifest, "baseline")?;
     let snap = Snapshot::open(&inv.state, &f.manifest, "baseline")?;
     let source = inv.source(&b, &snap, "baseline")?;
-    assert_eq!(source.path, a.context.source);
-    assert_eq!(source.workspace.to_string(), a.context.id);
+    assert_eq!(source.path, a.checkout.source);
+    assert_eq!(source.workspace, a.checkout.id);
     let mut other = source.clone();
-    other.path = c.context.source;
-    other.workspace = c.context.id.parse()?;
+    other.path = c.checkout.source;
+    other.workspace = c.checkout.id;
     assert!(inv.restore(&b, &f.manifest, "baseline", &other).is_err());
     other = source.clone();
     other.seal.clear();
@@ -984,9 +977,9 @@ fn reconnect_updates_only_the_recorded_path_and_retries_after_interruption() -> 
     let (_conn, data) = f.seeded(&workspace)?;
     inventory.snapshot(&workspace, &f.manifest, "saved")?;
     let mut original = inventory.list()?.pop().unwrap();
-    let previous = workspace.context.source.clone();
-    workspace.context.source = previous.with_file_name("new");
-    fs::rename(&previous, &workspace.context.source)?;
+    let previous = workspace.checkout.source.clone();
+    workspace.checkout.source = previous.with_file_name("new");
+    fs::rename(&previous, &workspace.checkout.source)?;
     assert!(inventory.inspect(&workspace, &f.manifest).is_err());
     assert!(inventory.reconnect(&data, &workspace, &f.manifest).is_err());
     // The process can die after the new inventory file is durable but
@@ -998,7 +991,7 @@ fn reconnect_updates_only_the_recorded_path_and_retries_after_interruption() -> 
         .inspect(&workspace, &f.manifest)?
         .resource
         .unwrap();
-    original.source = workspace.context.source.clone();
+    original.source = workspace.checkout.source.clone();
     assert_eq!(
         serde_json::to_value(record)?,
         serde_json::to_value(original)?
@@ -1007,7 +1000,7 @@ fn reconnect_updates_only_the_recorded_path_and_retries_after_interruption() -> 
         fs::read_to_string(data.join("uploads/file.txt"))?,
         "original"
     );
-    workspace.context.generation += 1;
+    workspace.generation += 1;
     assert!(!inventory.clone().begin(&workspace, &f.manifest)?.setup());
     Ok(())
 }
@@ -1019,21 +1012,24 @@ fn reconnect_cannot_adopt_retained_or_replaced_data() -> Result<()> {
     let a = f.workspace("first")?;
     let (_conn, data) = f.seeded(&a)?;
     let mut new = f.workspace("next")?;
-    let prev = new.context.source.clone();
-    fs::rename(&a.context.source, a.context.source.with_file_name("saved"))?;
-    fs::rename(&prev, &a.context.source)?;
-    new.context.source = a.context.source.clone();
+    let prev = new.checkout.source.clone();
+    fs::rename(
+        &a.checkout.source,
+        a.checkout.source.with_file_name("saved"),
+    )?;
+    fs::rename(&prev, &a.checkout.source)?;
+    new.checkout.source = a.checkout.source.clone();
     let err = inv.reconnect(&prev, &new, &f.manifest).unwrap_err();
     assert!(err.to_string().contains("retained_data"));
     assert_eq!(inv.list()?.len(), 1);
     let mut moved = a.clone();
-    moved.context.source = a.context.source.with_file_name("saved");
+    moved.checkout.source = a.checkout.source.with_file_name("saved");
     fs::rename(&data, data.with_file_name("retained"))?;
     private::directory(&data)?;
     assert!(
-        inv.reconnect(&a.context.source, &moved, &f.manifest)
+        inv.reconnect(&a.checkout.source, &moved, &f.manifest)
             .is_err()
     );
-    assert_eq!(inv.list()?[0].source, a.context.source);
+    assert_eq!(inv.list()?[0].source, a.checkout.source);
     Ok(())
 }

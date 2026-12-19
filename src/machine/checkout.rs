@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 pub(super) use inspection::inspect;
 pub use repository::Workspace;
-pub(super) use repository::{Repository, RepositoryId};
+pub(super) use repository::{Checkout, Repository};
 use serde_json::{Value, json};
 use std::{
     fs,

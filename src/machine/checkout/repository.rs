@@ -1,6 +1,6 @@
 //! Pin directories that survive branch changes and VCS-managed moves.
 //! Routine checks must work without a Git or jj executable in the agent.
-use crate::state::registry::{self, checkout_identity};
+use crate::state::registry::{Role, checkout_identity};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,6 +9,7 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
+use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,21 +27,28 @@ impl RepositoryId {
     }
 }
 
-/// A native workspace always carries the original catalog proof. Never
-/// infer it from the path when planning, claiming data or starting commands.
-#[derive(Clone, Debug)]
-pub struct Workspace {
-    pub(crate) context: registry::Workspace,
-    pub(crate) identity: String,
-    pub(crate) repository: Option<RepositoryId>,
-    /// Account home at registration, only for owner-selected home data.
-    pub(crate) data_home: Option<PathBuf>,
+/// The identity and storage choice captured when the account registered this checkout.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Checkout {
+    pub id: Uuid,
+    pub source: PathBuf,
+    pub label: String,
+    pub project_id: String,
+    pub role: Role,
+    pub vcs: String,
+    pub identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<RepositoryId>,
+    // A choice at registration, never a path from a project's manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_home: Option<PathBuf>,
 }
 
-impl Workspace {
-    pub(crate) fn verified(&self) -> Result<&registry::Workspace> {
-        let workspace = &self.context;
-        let id = &workspace.id;
+impl Checkout {
+    pub fn validate(&self) -> Result<()> {
+        let id = self.id;
+        ensure!(!id.is_nil(), "invalid workspace identity");
         ensure!(
             self.identity.starts_with("born:")
                 && self
@@ -50,31 +58,80 @@ impl Workspace {
             "checkout_unverifiable: workspace {id} requires directory creation times for the checkout and repository"
         );
         ensure!(
-            checkout_identity(&workspace.source)
+            checkout_identity(&self.source)
                 .with_context(|| format!("checkout_unavailable: inspect parcela -w {id} status"))?
                 == self.identity,
             "checkout_replaced: inspect parcela -w {id} status before using this path"
         );
-        let repo = Repository::locate(&workspace.source)?;
+        let repo = Repository::locate(&self.source)?;
         ensure!(
-            workspace.vcs == repo.vcs && self.repository == repo.identity,
+            self.vcs == repo.vcs && self.repository == repo.identity,
             "repository_changed: cannot verify the original {} checkout for {id}",
-            workspace.vcs
+            self.vcs
         );
-        Ok(workspace)
+        Ok(())
+    }
+
+    pub fn resource(&self) -> Workspace {
+        Workspace {
+            checkout: self.clone(),
+            generation: 0,
+        }
+    }
+}
+
+/// Carry the original checkout proof into each launch. Only the edge
+/// allocation supplies a running generation, endpoints and public names.
+#[derive(Clone, Debug)]
+pub struct Workspace {
+    pub(crate) checkout: Checkout,
+    pub(crate) generation: i64,
+}
+
+impl Workspace {
+    pub(crate) fn verified(&self) -> Result<&Checkout> {
+        self.checkout.validate()?;
+        Ok(&self.checkout)
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(mut context: registry::Workspace) -> Result<Self> {
-        context.source = context.source.canonicalize()?;
-        let repo = Repository::locate(&context.source)?;
-        context.vcs = repo.vcs.to_owned();
+    pub(crate) fn fixture(
+        id: Uuid,
+        source: PathBuf,
+        project_id: &str,
+        role: Role,
+        label: &str,
+        generation: i64,
+    ) -> Result<Self> {
+        let source = source.canonicalize()?;
+        let repo = Repository::locate(&source)?;
         Ok(Self {
-            identity: checkout_identity(&context.source)?,
-            repository: repo.identity,
-            data_home: None,
-            context,
+            checkout: Checkout {
+                id,
+                project_id: project_id.into(),
+                role,
+                label: label.into(),
+                identity: checkout_identity(&source)?,
+                repository: repo.identity,
+                vcs: repo.vcs.to_owned(),
+                data_home: None,
+                source,
+            },
+            generation,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn repin(self) -> Result<Self> {
+        let c = self.checkout;
+        Self::fixture(
+            c.id,
+            c.source,
+            &c.project_id,
+            c.role,
+            &c.label,
+            self.generation,
+        )
     }
 }
 

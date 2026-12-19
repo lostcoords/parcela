@@ -126,7 +126,7 @@ pub(super) fn prepare(nodes: &[Node], runtime: &Path) -> Result<()> {
     if nodes
         .first()
         .and_then(|node| node.launch.as_ref())
-        .is_some_and(|launch| launch.workspace.data_home.is_none())
+        .is_some_and(|launch| launch.workspace.checkout.data_home.is_none())
     {
         private::directory(&runtime.join("data"))?;
     }
@@ -166,18 +166,22 @@ fn workspace_environment(
         workspace.source.is_absolute() && runtime.is_absolute(),
         "absolute checkout and runtime paths required"
     );
-    let resource = uuid::Uuid::parse_str(&workspace.id).context("invalid workspace ID")?;
+    let id = workspace.id.to_string();
     ensure!(
-        !resource.is_nil() && workspace.id == resource.to_string(),
-        "expected a canonical workspace UUID"
-    );
-    ensure!(
-        runtime.file_name().and_then(|name| name.to_str()) == Some(&workspace.id),
+        runtime.file_name().and_then(|name| name.to_str()) == Some(&id),
         "runtime path must be keyed by the workspace UUID"
     );
-    let mut base = variables::workspace_context(workspace, runtime)?;
-    if let Some(home) = &approved.data_home {
-        let data = crate::machine::data::home_workspace(home, resource).join("data");
+    let mut base = variables::WorkspaceContext {
+        id: &id,
+        project_id: &workspace.project_id,
+        role: workspace.role,
+        label: &workspace.label,
+        source: &workspace.source,
+        generation: approved.generation,
+    }
+    .variables(runtime)?;
+    if let Some(home) = &workspace.data_home {
+        let data = crate::machine::data::home_workspace(home, workspace.id).join("data");
         base.insert(
             "PARCELA_DATA_DIR".into(),
             data.to_str().context("non-UTF-8 data path")?.into(),
@@ -202,7 +206,7 @@ fn workspace_environment(
     // resource name from the branch, checkout path or mutable display name.
     base.insert(
         "COMPOSE_PROJECT_NAME".into(),
-        format!("parcela-{}", resource.simple()),
+        format!("parcela-{}", workspace.id.simple()),
     );
     for (key, value) in &inputs.environment {
         if let Some(value) = value {
@@ -264,7 +268,7 @@ pub(crate) fn teardown(
         name: "teardown".into(),
         kind: supervisor::Kind::Hook,
         program: supervisor::Program::Shell(hook.command.clone()),
-        working_dir: approved.context.source.clone(),
+        working_dir: approved.checkout.source.clone(),
         env,
         depends_on: Vec::new(),
         probe: None,
@@ -299,7 +303,7 @@ pub(crate) fn plan(
     );
     manifest.check_native_commands()?;
     let mut base = workspace_environment(approved, runtime, inputs)?;
-    let workspace = &approved.context;
+    let workspace = &approved.checkout;
     let candidates = &inputs.candidates;
     validate_bindings(endpoints, ports)?;
     ensure!(

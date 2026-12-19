@@ -113,16 +113,14 @@ fn isolated_engine() -> Result<()> {
     let workspace = |n: u128| -> Result<Workspace> {
         let source = inv.home.join(format!("checkout-{n}"));
         private::directory(&source)?;
-        Workspace::fixture(crate::state::registry::Workspace {
-            id: Uuid::from_u128(n).to_string(),
-            project_id: manifest.project.id.clone(),
+        Workspace::fixture(
+            Uuid::from_u128(n),
             source,
-            label: "identical-label".into(),
-            role: Role::Preview,
-            hostname: "shop.example".into(),
-            generation: 1,
-            vcs: "none".into(),
-        })
+            &manifest.project.id,
+            Role::Preview,
+            "identical-label",
+            1,
+        )
     };
     let a = workspace(2)?;
     let b = workspace(3)?;
@@ -139,12 +137,12 @@ fn isolated_engine() -> Result<()> {
         Ok(())
     };
     let create = |ws: &Workspace| -> Result<Cleanup> {
-        let id = Uuid::parse_str(&ws.context.id)?;
+        let id = ws.checkout.id;
         private::directory(&inv.runtime(id))?;
         inv.clone().begin(ws, &manifest)?;
         let assignment = inv.bind(ws, &manifest, Engine::Machine)?;
-        let file = ws.context.source.join("compose.yaml");
-        let overlay = ws.context.source.join("ownership.json");
+        let file = ws.checkout.source.join("compose.yaml");
+        let overlay = ws.checkout.source.join("ownership.json");
         let service = json!({"image":"parcela-fixture:offline","command":["never-start"],"network_mode":"none","volumes":["items:/data"]});
         private::write_json(
             &file,
@@ -226,13 +224,9 @@ fn isolated_engine() -> Result<()> {
                     "stopped and private",
                 ),
             ] {
-                let owner = inv
-                    .get(Uuid::parse_str(&ws.context.id)?)?
-                    .unwrap()
-                    .compose
-                    .unwrap();
+                let owner = inv.get(ws.checkout.id)?.unwrap().compose.unwrap();
                 let mut labels = owner.labels();
-                if ws.context.id == a.context.id {
+                if ws.checkout.id == a.checkout.id {
                     labels.insert("run.parcela.claim", Uuid::new_v4().to_string());
                 }
                 labels.insert("com.docker.compose.service", "worker".into());
@@ -259,16 +253,14 @@ fn isolated_engine() -> Result<()> {
 fn project_never_passes_release_scripts_or_ambient_context_to_the_graph() -> Result<()> {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir()?;
-    let ws = Workspace::fixture(crate::state::registry::Workspace {
-        id: Uuid::new_v4().to_string(),
-        project_id: "sample".into(),
-        source: root.path().to_owned(),
-        label: "example".into(),
-        role: Role::Primary,
-        hostname: "example.localhost".into(),
-        generation: 1,
-        vcs: "none".into(),
-    })?;
+    let ws = Workspace::fixture(
+        Uuid::new_v4(),
+        root.path().to_owned(),
+        "sample",
+        Role::Primary,
+        "example",
+        1,
+    )?;
     let text = "version: 1
 project: sample
 services:
@@ -278,7 +270,7 @@ hooks:
   setup: {command: 'do-setup', depends_on: [cache]}
 ";
     let manifest = Manifest::parse(text)?;
-    let source = ws.context.source.join("compose.yaml");
+    let source = ws.checkout.source.join("compose.yaml");
     let body = "services:\n  items:\n    image: demo:local\n    network_mode: none\n    volumes: [items:/data]\nvolumes: {items: {}}\n";
     fs::write(&source, body)?;
     for target in [
@@ -353,7 +345,7 @@ hooks:
         fs::write(&source, candidate)?;
         assert!(read(&inputs).is_err());
     }
-    let old = ws.context.source.join("old.yaml");
+    let old = ws.checkout.source.join("old.yaml");
     fs::write(&old, body)?;
     fs::remove_file(&source)?;
     symlink(old, &source)?;
