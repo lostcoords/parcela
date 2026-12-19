@@ -415,6 +415,7 @@ fn socket_ready(path: &str, uid: u32) -> bool {
                     && fields.next() == Some("0001")
                     && fields.next() == Some("01")
                     && fields.nth(1) == Some(path)
+                    && fields.next().is_none()
             })
     })
 }
@@ -717,8 +718,18 @@ fn a_stale_socket_filename_is_not_a_ready_service() {
     let path = path.to_str().unwrap();
     assert!(socket_ready(path, uid));
     assert!(!socket_ready(path, uid.wrapping_add(1)));
+    let copy = listener.try_clone().unwrap();
     drop(listener);
-    assert!(!socket_ready(path, uid));
+    assert!(socket_ready(path, uid));
+    drop(copy);
+    let _similar = std::os::unix::net::UnixListener::bind(format!("{path} other")).unwrap();
+    // A concurrent test can fork while the socket is open. Until its
+    // close-on-exec copy is gone the listener genuinely is still live.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while socket_ready(path, uid) {
+        assert!(Instant::now() < deadline, "stale socket reported ready");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[cfg(test)]
