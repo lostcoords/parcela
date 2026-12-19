@@ -1,5 +1,6 @@
 // This is Alice's supervised application in the VM. Vite serves the checkout.
 import { createServer } from 'vite';
+import { watchFile } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 const hostname = new URL(process.env.PARCELA_URL).hostname;
@@ -48,4 +49,8 @@ function handle(req, res, next) {
   } else next();
 }
 await vite.listen();
+// The installed dashboard test can fail just Vite after both routes are up.
+watchFile('.fail-web', { interval: 100, persistent: false }, marker => {
+  if (marker.isFile()) process.exit(23);
+});
 console.log('Alice only <img src=x onerror="window.leaked=true">');

@@ -427,9 +427,10 @@
   // On a paired device localhost would open a different machine.
   function address(ws, endpoint) {
     if (privateDevice || !network.hidden || state.health.edge !== 'connected') return null;
-    // A different unpublished endpoint can make the whole workspace unready.
+    // The agent verifies publication per service. A failed or restarting
+    // sibling makes the workspace unavailable without withdrawing this URL.
     if (ws.account !== state.account.alias || ws.checkout_state !== 'verified' ||
-        !ws.active || !ws.run || !ws.application_ready) return null;
+        !ws.active || !ws.run || !ws.owner_pid || !['ready', 'unavailable'].includes(ws.state)) return null;
     const { hostname, url, route, transport, admission } = endpoint;
     if (route !== 'published' || transport !== 'loopback' || admission !== 'local') return null;
     const expected = localUrl(hostname);
@@ -1110,6 +1111,7 @@
     if (ws.reason?.startsWith('setup_uncertain')) return 'Setup was interrupted. Inspect the data and setup commands before deciding how to continue.';
     const service = failedService(ws);
     if (service) return `Check the ${service.name} logs before restarting.`;
+    if (ws.reason === 'service_restarting') return 'A service is restarting. Check its logs if it does not return.';
     if (ws.state === 'unavailable') return 'At least one route is unavailable. Inspect its publication status and the service logs.';
     return 'Inspect the service logs and review commands before restarting.';
   }

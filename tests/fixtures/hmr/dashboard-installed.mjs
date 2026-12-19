@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { web, guard } from './workspace-installed.mjs';
 
 const cookie = '__Host-parcela-session';
@@ -166,6 +166,39 @@ async function expand(page) {
   if (!(await row(page).locator('.details').count())) await row(page).locator('.disclosure').click();
 }
 
+async function checkSurvivingRoute(page, project, cli, before) {
+  const marker = project + '/.fail-web';
+  writeFileSync(marker, '', { flag: 'wx' });
+  try {
+    await row(page).getByText('Exit code 23').waitFor();
+  } finally {
+    unlinkSync(marker);
+  }
+  const current = cli('status');
+  assert.equal(current.run, before.run);
+  assert.equal(current.state, 'unavailable');
+  assert(!current.ready && !current.application_ready);
+  assert.notEqual(current.endpoints.find(e => e.service === 'web').route, 'published');
+  const rails = current.endpoints.find(e => e.service === 'rails');
+  assert.equal(rails.route, 'published');
+  assert.equal(guard(current, 'rails'), guard(before, 'rails'));
+  const link = row(page).getByRole('link', { name: 'Open', exact: true });
+  assert.equal(await link.getAttribute('href'), rails.url);
+  assert.equal(await control(row(page), 'Copy URL').getAttribute('aria-describedby'), 'local-' + rails.hostname);
+  assert.equal(await row(page).locator('a[href="' + web(before) + '"]').count(), 0);
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
+  await tab.getByRole('button', { name: 'Save' }).waitFor();
+  assert.equal(tab.url(), rails.url + '/');
+  await tab.close();
+  await click(row(page).locator('.service').filter({ hasText: 'web' }), 'Restart');
+  await confirm(page, 'Restart service', 'restart');
+  const recovered = cli('status', '--wait');
+  assert.equal(recovered.run, before.run);
+  assert.equal(guard(recovered, 'rails'), guard(before, 'rails'));
+  assert.equal(web(recovered), web(before));
+  console.log('PASS installed dashboard opens Rails while Vite has failed and restarts only Vite');
+}
+
 export async function exerciseControls([chrome, brave], a, project, cli, otherLaunch) {
   const alice = chrome.dashboard;
   const other = brave.dashboard;
@@ -190,6 +223,8 @@ export async function exerciseControls([chrome, brave], a, project, cli, otherLa
   const path = 'workspaces/' + a.workspace + '/restart';
   assert.equal((await api(alice, path, restart.request().postDataJSON(), csrf)).status, 409);
   console.log('PASS B1 account-specific logs as text, confirmed service restart and denied confirmation replay');
+
+  await checkSurvivingRoute(alice, project, cli, after);
 
   // The service restart advanced the workspace revision. Review that revision
   // in both browsers before deliberately leaving one confirmation open.

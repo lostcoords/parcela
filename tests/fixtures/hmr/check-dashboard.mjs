@@ -405,7 +405,8 @@ try {
 
   // No actions on unpublished, nonlocal or credential-bearing addresses.
   storefront.endpoints = [
-    { route: 'verifying' }, { route: 'stopped' }, { admission: 'paired' }, { transport: 'lan' },
+    { route: 'verifying' }, { route: 'stopped' }, { route: 'revoked' }, { route: 'edge_unavailable' },
+    { admission: 'paired' }, { transport: 'lan' },
     { url: web.url + '/#login=' + ticket }, { url: web.url + '?token=' + csrf },
     { url: web.url.replace('https://', 'https://user@') }, { hostname: new URL(origin).hostname, url: origin }
   ].map(overrides => ({ ...web, ...overrides }));
@@ -424,7 +425,45 @@ try {
   await click('Refresh');
   await copy.waitFor();
   assert.equal(await openLocal.getAttribute('href'), web.url);
-  storefront.endpoints.pop();
+
+  // The agent keeps healthy siblings published if one service exits or is
+  // replaced. Put the unavailable endpoint first to exercise the row link.
+  const other = storefront.endpoints.pop();
+  const [running] = storefront.services;
+  const degraded = {
+    ...storefront, application_ready: false, reason: 'other exited with code 7',
+    endpoints: [{ ...other, route: 'not_published' }, { ...web, lan_candidate: true }],
+    services: [{ name: 'other', status: 'exited', exit_code: 7, restartable: true }, running]
+  };
+  state.capabilities.lan = true;
+  workspaces[0] = degraded;
+  await click('Refresh');
+  const shop = env('storefront');
+  await shop.getByText('Exit code 7').waitFor();
+  assert.equal(await shop.getByRole('link', { name: web.hostname }).getAttribute('href'), web.url);
+  assert.equal(await openLocal.getAttribute('href'), web.url);
+  assert.equal(await by('Share on LAN', shop).count(), 0);
+  await copy.click();
+  assert.deepEqual(await copied(), [web.url, web.url]);
+  degraded.reason = 'service_restarting';
+  degraded.services[0] = { name: 'other', status: 'restarting', restartable: false };
+  await click('Refresh');
+  await shop.getByText(/A service is restarting/).waitFor();
+  assert.equal(await openLocal.getAttribute('href'), web.url);
+  assert.equal(await copy.count(), 1);
+  for (const [change, visible] of [
+    [{ state: 'stopping' }, 'Stopping'],
+    [{ owner_pid: null }, 'No live owner reported'],
+    [{ endpoints: [{ ...web, route: 'verifying' }] }, 'Verifying']
+  ]) {
+    workspaces[0] = { ...degraded, ...change };
+    await click('Refresh');
+    await shop.getByText(visible, { exact: true }).waitFor();
+    assert.equal(await copy.count(), 0);
+    assert.equal(await shop.getByRole('link').count(), 0);
+  }
+  state.capabilities.lan = false;
+  workspaces[0] = storefront;
   storefront.ready = true;
   storefront.state = 'ready';
   await click('Refresh');
@@ -1018,10 +1057,10 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   assert.equal(await openLocal.getAttribute('href'), web.url);
-  assert.deepEqual(await copied(), [web.url]);
+  const beforeRouteCopy = await copied();
   await copy.click();
   await page.getByRole('status').filter({ hasText: 'Local URL copied' }).waitFor();
-  assert.deepEqual(await copied(), [web.url, web.url]);
+  assert.deepEqual(await copied(), [...beforeRouteCopy, web.url]);
   await page.setViewportSize({ width: 1366, height: 900 });
   await click('Manage access');
   await page.getByText('237-761', { exact: true }).waitFor();
