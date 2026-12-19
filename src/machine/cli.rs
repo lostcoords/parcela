@@ -86,6 +86,9 @@ enum Command {
         revoke: Option<String>,
     },
     /// Inspect the installation and account without starting anything.
+    #[command(
+        after_help = "Optional owner settings in ~/.config/parcela/config.yaml can lower max_runs and choose data_location (installation or home) for new registrations. Existing checkouts keep their data location."
+    )]
     Doctor,
     /// Share one live HTTP service on an approved private network. Each visitor needs approval.
     Share {
@@ -527,6 +530,18 @@ fn doctor_summary(report: &Value) -> String {
             trust["sha256"].as_str().unwrap_or("unavailable")
         ),
     ];
+    let settings = &report["account_settings"];
+    if settings["status"] == "configured" {
+        lines.push(format!(
+            "Account   up to {} active runs · new checkout data in {}",
+            settings["max_runs"],
+            if settings["data_location"] == "home" {
+                "your home directory"
+            } else {
+                "installation state"
+            }
+        ));
+    }
     if let Some(withdrawals) = report["private_withdrawals"].as_object() {
         for (name, reason) in withdrawals {
             lines.push(format!(
@@ -640,6 +655,8 @@ fn run(cli: Cli) -> Result<()> {
             ensure!(cli.workspace.is_none(), "create takes a checkout directory");
             policy::require_installed_executable()?;
             let account = ipc::account()?;
+            // Reject invalid owner defaults before creating a sibling.
+            account::Settings::load(&account)?;
             let registered = account::catalog::Catalog::registrations(&account)?
                 .into_iter()
                 .map(|i| i.checkout.source)

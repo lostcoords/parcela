@@ -120,8 +120,15 @@ impl Launch {
 /// Prepare only the current workspace's owner-private runtime.
 pub(super) fn prepare(nodes: &[Node], runtime: &Path) -> Result<()> {
     private::directory(runtime)?;
-    for path in ["home", "tmp", "cache", "hooks", "data", "log"] {
+    for path in ["home", "tmp", "cache", "hooks", "log"] {
         private::directory(&runtime.join(path))?;
+    }
+    if nodes
+        .first()
+        .and_then(|node| node.launch.as_ref())
+        .is_some_and(|launch| launch.workspace.data_home.is_none())
+    {
+        private::directory(&runtime.join("data"))?;
     }
     // Only the markers of hooks actually scheduled for a fresh generation.
     // Adoption still needs the previous generation's completion evidence.
@@ -229,6 +236,13 @@ pub(crate) fn plan(
         ports: ports.clone(),
     });
     let mut base = variables::workspace_context(workspace, runtime)?;
+    if let Some(home) = &approved.data_home {
+        let data = crate::machine::data::home_workspace(home, resource).join("data");
+        base.insert(
+            "PARCELA_DATA_DIR".into(),
+            data.to_str().context("non-UTF-8 data path")?.into(),
+        );
+    }
     base.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
     for (key, directory) in [
         ("HOME", "home"),

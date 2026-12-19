@@ -512,12 +512,17 @@
     return item;
   }
 
+  function dataLocation(location) {
+    return { home: 'Home directory', installation: 'Installation state' }[location];
+  }
+
   function details(ws) {
     const body = div('details');
     if (hasIssue(ws)) body.append(div('warning', icon('issues'), remedy(ws)));
     body.append(fields({
       Project: ws.project,
       Checkout: code(clean(ws.path)),
+      ...(ws.data_location ? { 'Data location': dataLocation(ws.data_location) } : {}),
       Type: checkoutType(ws),
       'Workspace ID': code(ws.workspace),
       'Run owner': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live owner reported',
@@ -999,6 +1004,9 @@
     const trust = health.trusted === true ? 'Trusted' : health.trusted === false ? 'Not trusted' : 'Unknown';
     const expiry = time => time ? new Date(time * 1000).toLocaleString() : 'Unknown';
     const quota = (key, limit) => `${health.usage?.[key] ?? 'Unknown'} / ${limit}`;
+    const personal = health.account_settings;
+    const invalid = personal?.status === 'invalid';
+    const runLimit = personal?.max_runs ?? health.max_runs;
     const certificate = health.dashboard_certificate;
     const issuer = health.issuer === 'reachable' ? 'connected' : health.issuer;
     const issuerNote = {
@@ -1031,15 +1039,23 @@
           health.tailnet_apps && 'Tailnet · ' + clean(health.tailnet_apps)].filter(Boolean).join(', ') || 'Unavailable',
         'Remote dashboard': health.remote_dashboard?.ready ? badge('ready') : 'Unavailable'
       }), note('Only the installation administrator can change machine policy.')),
+      personal && personal.status !== 'default' ? section('Account defaults',
+        code(clean(personal.path)),
+        invalid ? note('Fix the account file before starting new runs.') : fields({
+          'New checkout data': dataLocation(personal.data_location),
+          'Run limit': runLimit,
+          'Administrator limit': health.max_runs
+        }),
+        note('Registered workspaces keep their original data location.')) : null,
       section('Account quotas', fields({
-        'Active runs': quota('runs', health.max_runs),
+        'Active runs': invalid ? 'Blocked by account settings' : quota('runs', runLimit),
         'Reserved names': quota('names', health.max_names),
         'App streams': quota('streams', health.streams),
         'Dashboard streams': quota('control_streams', health.control_streams)
       }), note(health.usage
         ? 'Stopped workspaces keep their names. Dashboard controls have separate capacity.'
         : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
-      health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
+      !invalid && health.usage?.runs >= runLimit ? note('Stop a run before starting another.') : null),
       section('Certificates', fields({
         Dashboard: badge(certificate?.state),
         'Dashboard expires': expiry(certificate?.expires_at),

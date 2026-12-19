@@ -228,7 +228,32 @@ fn details(
         warnings.push("Private app withdrawal is unconfirmed. Admission has closed. The affected names remain blocked until the device confirms cleanup.");
         out["private_withdrawals"] = json!(edge.withdrawals);
     }
+    let settings = match super::Settings::load(account) {
+        Ok(settings) => settings.report(account.max_runs),
+        Err(error) => {
+            let message = error.to_string();
+            if out["ready"] == true {
+                out["ready"] = json!(false);
+                out["reason"] = json!("account_config_invalid");
+                out["next"] =
+                    json!("Check ~/.config/parcela/config.yaml and run parcela doctor again.");
+            }
+            json!({"status":"invalid","path":super::settings::FILE,"error":message})
+        }
+    };
+    if let Some(error) = settings["error"].as_str() {
+        warnings.push(error);
+    }
     out["warnings"] = json!(warnings);
+    if let Some(limit) = settings["max_runs"].as_u64()
+        && edge
+            .and_then(|h| h.usage.as_ref())
+            .is_some_and(|u| u.runs as u64 >= limit)
+        && out["ready"] == true
+    {
+        out["next"] = json!("Run parcela status to review active runs before starting another.");
+    }
+    out["account_settings"] = settings;
     out["revision"] = json!(machine.revision);
     out["backend"] = json!(machine.backend);
     out["max_runs"] = json!(account.max_runs);

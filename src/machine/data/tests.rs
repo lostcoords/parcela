@@ -64,10 +64,7 @@ impl Fixture {
 
     fn seeded(&self, workspace: &Workspace) -> Result<(Connection, PathBuf)> {
         let start = self.inventory.clone().begin(workspace, &self.manifest)?;
-        let data = self
-            .inventory
-            .runtime(Uuid::parse_str(&workspace.context.id)?)
-            .join("data");
+        let data = start.data.clone();
         private::directory(&data.join("uploads"))?;
         fs::write(data.join("uploads/file.txt"), "original")?;
         fs::write(data.join(".env"), "do-not-copy")?;
@@ -79,6 +76,144 @@ impl Fixture {
         start.setup_completed()?;
         Ok((database, data))
     }
+}
+
+#[test]
+fn home_data_and_runtime_stay_bound_through_setup_recovery_and_retirement() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let mut ws = f.workspace("first")?;
+    let id = ws.context.id.parse()?;
+    let runtime = inv.runtime(id);
+    let data = inv
+        .home
+        .join(format!(".local/share/parcela/workspaces/{id}/data"));
+    ws.data_home = Some(inv.home.clone());
+    inv.inspect(&ws, &f.manifest)?.allow_start()?;
+    assert!(!inv.home.join(".local").exists());
+    let start = inv.clone().begin(&ws, &f.manifest)?;
+    assert!(start.setup());
+    assert_eq!(start.data, data);
+    assert!(!runtime.join("data").exists());
+    assert_eq!(data.metadata()?.mode() & 0o777, 0o700);
+    fs::write(data.join("kept"), "saved")?;
+    for changed in [
+        None,
+        Some(inv.home.join(".")),
+        Some(f.root.path().join("elsewhere")),
+    ] {
+        let mut other = ws.clone();
+        other.data_home = changed;
+        assert!(inv.clone().recover(&other, &f.manifest).is_err());
+        assert!(start.authorize_setup(&other, &f.manifest).is_err());
+        assert!(inv.retirement(&other).is_err());
+    }
+    let recovered = inv.clone().recover(&ws, &f.manifest)?;
+    drop(recovered.authorize_setup(&ws, &f.manifest)?);
+    recovered.setup_completed()?;
+    ws.context.generation += 1;
+    assert!(!inv.clone().begin(&ws, &f.manifest)?.setup());
+    assert_eq!(
+        inv.retirement(&ws)?.unwrap()["data"],
+        serde_json::json!(data)
+    );
+    for dir in [&runtime, &data] {
+        let moved = dir.with_file_name("moved");
+        fs::rename(dir, &moved)?;
+        private::directory(dir)?;
+        assert!(inv.inspect(&ws, &f.manifest).is_err());
+        fs::remove_dir(dir)?;
+        fs::rename(moved, dir)?;
+    }
+    private::directory(&runtime.join("data"))?;
+    assert!(inv.inspect(&ws, &f.manifest).is_err());
+    assert_eq!(fs::read_to_string(data.join("kept"))?, "saved");
+    Ok(())
+}
+
+#[test]
+fn home_storage_rejects_unsafe_ancestors_and_orphans_in_either_location() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let mut ws = f.workspace("first")?;
+    ws.data_home = Some(inv.home.clone());
+    let outside = f.root.path().join("outside");
+    private::directory(&outside)?;
+    let mut path = inv.home.clone();
+    for part in [
+        ".local",
+        "share",
+        "parcela",
+        "workspaces",
+        &ws.context.id,
+        "data",
+    ] {
+        path.push(part);
+        symlink(&outside, &path)?;
+        assert!(inv.clone().begin(&ws, &f.manifest).is_err());
+        assert_eq!(fs::read_dir(&outside)?.count(), 0);
+        fs::remove_file(&path)?;
+        private::directory(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777))?;
+        assert!(inv.clone().begin(&ws, &f.manifest).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    }
+    fs::write(path.join("orphan"), "preserve")?;
+    assert!(inv.clone().begin(&ws, &f.manifest).is_err());
+    ws.data_home = None;
+    assert!(inv.clone().begin(&ws, &f.manifest).is_err());
+    let mut other = f.workspace("second")?;
+    other.data_home = Some(inv.home.clone());
+    private::directory(&inv.runtime(other.context.id.parse()?).join("data"))?;
+    assert!(inv.clone().begin(&other, &f.manifest).is_err());
+    assert!(inv.list()?.is_empty());
+    assert_eq!(fs::read_to_string(path.join("orphan"))?, "preserve");
+    Ok(())
+}
+
+#[test]
+fn home_snapshots_restore_only_to_the_fresh_registered_location() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let mut source = f.workspace("source")?;
+    source.data_home = Some(inv.home.clone());
+    let (_database, original) = f.seeded(&source)?;
+    let info = inv.snapshot(&source, &f.manifest, "baseline")?;
+    assert!(info.path.starts_with(&inv.state));
+    for (name, home) in [("local", None), ("home-target", Some(inv.home.clone()))] {
+        let mut target = f.workspace(name)?;
+        target.data_home = home;
+        let id = target.context.id.parse()?;
+        inv.review_and_restore(&target, &f.manifest, "baseline")?;
+        let record = inv.inspect(&target, &f.manifest)?.resource.unwrap();
+        assert_eq!(record.restored_from.as_deref(), Some("baseline"));
+        assert_eq!(
+            record.data.starts_with(&inv.home),
+            target.data_home.is_some()
+        );
+        assert_eq!(
+            inv.runtime(id).join("data").exists(),
+            target.data_home.is_none()
+        );
+        let db = Connection::open(record.data.join("shop.sqlite"))?;
+        assert_eq!(
+            db.query_row("SELECT label FROM items", [], |row| row.get::<_, String>(0))?,
+            "wal record"
+        );
+        let file = record.data.join("uploads/file.txt");
+        fs::write(&file, "changed")?;
+        assert!(
+            inv.review_and_restore(&target, &f.manifest, "baseline")
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(file)?, "changed");
+        assert!(inv.clone().begin(&target, &f.manifest)?.setup());
+    }
+    assert_eq!(
+        fs::read_to_string(original.join("uploads/file.txt"))?,
+        "original"
+    );
+    Ok(())
 }
 
 #[test]
@@ -234,6 +369,9 @@ fn replacement_stops_before_setup_until_owner_selects_empty_data() -> Result<()>
     let view = inv.inspect(&new, &f.manifest)?;
     assert_eq!(view.retained[0].id, old.id.to_string());
     let choice = view.review()?.unwrap().token;
+    let mut changed = new.clone();
+    changed.data_home = Some(inv.home.clone());
+    assert!(inv.choose_fresh(&changed, &f.manifest, &choice).is_err());
     inv.choose_fresh(&new, &f.manifest, &choice)?;
     assert!(inv.clone().begin(&new, &f.manifest)?.setup());
     assert_eq!(fs::read_dir(&fresh)?.count(), 0);
@@ -328,6 +466,7 @@ fn setup_gate_checks_late_retention_and_the_exact_pending_generation() -> Result
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let mut ws = f.workspace("delayed")?;
+    ws.data_home = Some(inv.home.clone());
     let start = inv.clone().begin(&ws, &f.manifest)?;
     drop(start.authorize_setup(&ws, &f.manifest)?);
     let (_, id) = put_notice(
@@ -497,6 +636,15 @@ fn tampered_snapshot_cannot_replace_manifest_or_publish_partial_data() -> Result
 
 #[test]
 fn checkout_replaced_during_copy_never_receives_data() -> Result<()> {
+    restore_while_replacing(false)
+}
+
+#[test]
+fn replaced_home_destination_cannot_receive_an_in_progress_restore() -> Result<()> {
+    restore_while_replacing(true)
+}
+
+fn restore_while_replacing(home: bool) -> Result<()> {
     use std::time::{Duration, Instant};
 
     let f = Fixture::new()?;
@@ -504,28 +652,35 @@ fn checkout_replaced_during_copy_never_receives_data() -> Result<()> {
     let a = f.workspace("first")?;
     let (_db, _data) = f.seeded(&a)?;
     inv.snapshot(&a, &f.manifest, "baseline")?;
-    let b = f.workspace("target")?;
-    let runtime = inv.runtime(Uuid::parse_str(&b.context.id)?);
+    let mut b = f.workspace("target")?;
+    b.data_home = home.then(|| inv.home.clone());
+    let parent = inv.prepare_parent(&b, b.context.id.parse()?)?;
+    let replace = if home { &parent } else { &b.context.source };
     let guard = inv.lock()?;
     std::thread::scope(|scope| -> Result<()> {
         let restoring = scope.spawn(|| inv.review_and_restore(&b, &f.manifest, "baseline"));
         // Hold publication at the inventory lock until staging has started.
         let end = Instant::now() + Duration::from_secs(3);
-        while fs::read_dir(&runtime)?.next().is_none() {
+        while fs::read_dir(&parent)?.next().is_none() {
             ensure!(
                 Instant::now() < end && !restoring.is_finished(),
                 "restore did not stage"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        fs::rename(&b.context.source, b.context.source.with_file_name("moved"))?;
-        private::directory(&b.context.source)?;
+        fs::rename(replace, replace.with_file_name("moved"))?;
+        private::directory(replace)?;
         drop(guard);
         let err = restoring.join().unwrap().unwrap_err();
-        assert!(err.to_string().contains("checkout_replaced"), "{err:#}");
+        let reason = if home {
+            "workspace changed during restore"
+        } else {
+            "checkout_replaced"
+        };
+        assert!(err.to_string().contains(reason), "{err:#}");
         Ok(())
     })?;
-    assert_eq!(fs::read_dir(&runtime)?.count(), 0);
+    assert_eq!(fs::read_dir(&parent)?.count(), 0);
     assert!(inv.get(Uuid::parse_str(&b.context.id)?)?.is_none());
     Ok(())
 }

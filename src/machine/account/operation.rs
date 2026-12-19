@@ -183,7 +183,11 @@ impl Agent {
             // the owner is editing its manifest. Only a new start parses it.
             Target::Path(source) => match db.by_path(source)? {
                 Some(registered) => registered,
-                None => db.register(source, None)?,
+                None => {
+                    let (policy, _) = self.enrolled()?;
+                    let settings = super::Settings::load(policy.account(self.account.uid)?)?;
+                    db.register_at(source, None, settings.data_home)?
+                }
             },
             Target::Id(id) => db.get(*id)?,
         };
@@ -246,7 +250,10 @@ impl Agent {
         data::preflight(&self.account, &item.checkout.resource(), &manifest)?;
         let run = Uuid::new_v4();
         let plan = item.checkout.plan(&manifest, run);
-        db.intent(id, run)?;
+        let (policy, _) = self.enrolled()?;
+        let current = policy.account(self.account.uid)?;
+        let settings = super::Settings::load(current)?;
+        db.reserve(id, run, settings.max_runs)?;
         drop(db);
         let prepared = async {
             let Applied::Allocation(allocation) = self.link.request(Action::Prepare(plan)).await?
@@ -659,6 +666,7 @@ impl Agent {
         Ok(
             json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
                 "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
+                "data_location": if checkout.data_home.is_some() {"home"} else {"installation"},
                 "active":active,"application_ready":application_ready,"revision":item.revision,"cleanup_failed":phase==Some(Phase::CleanupFailed),
                 "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
                 "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,

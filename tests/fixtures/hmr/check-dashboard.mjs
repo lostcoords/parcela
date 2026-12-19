@@ -44,7 +44,7 @@ function checkout(i, name, project, state, role = 'primary') {
 }
 
 const workspaces = [
-  checkout(1, 'storefront', 'storefront', 'ready'),
+  { ...checkout(1, 'storefront', 'storefront', 'ready'), data_location: 'home' },
   checkout(2, 'payments', 'storefront', 'ready', 'preview'),
   checkout(3, 'api', 'platform', 'starting'),
   checkout(4, 'docs', 'docs', 'stopped'),
@@ -250,6 +250,7 @@ try {
   }
   await page.getByRole('searchbox').clear();
   await env('storefront').locator('.disclosure').click();
+  await env('storefront').getByText('Home directory', { exact: true }).waitFor();
   await env('storefront').getByText(workspaceId(1), { exact: true }).waitFor();
   await env('storefront').getByText('parcela -w ' + workspaceId(1) + ' status --worktrees', { exact: true }).waitFor();
   await click('Check Git status', env('storefront'));
@@ -490,6 +491,18 @@ try {
   await page.getByText('2 / 120', { exact: true }).waitFor();
   await page.getByText(state.health.trust_fingerprint, { exact: true }).waitFor();
   const settingsWrites = writes.length;
+  state.health.account_settings = {
+    status: 'configured', path: '~/.config/parcela/config.yaml', max_runs: 4, data_location: 'installation'
+  };
+  await click('Refresh');
+  await page.getByText('4 / 4', { exact: true }).waitFor();
+  await page.getByText('Installation state', { exact: true }).waitFor();
+  await page.getByText('Stop a run before starting another.', { exact: true }).waitFor();
+  state.health.account_settings = { status: 'invalid', path: '~/.config/parcela/config.yaml' };
+  await click('Refresh');
+  await page.getByText('Blocked by account settings', { exact: true }).waitFor();
+  assert.equal(await page.getByText('4 / 10', { exact: true }).count(), 0);
+  delete state.health.account_settings;
   Object.assign(state.health, { max_runs: 3, revision: 42, issuer: 'unavailable', issuer_version: null, issuer_expires_at: null });
   await click('Refresh');
   await page.getByText('4 / 3', { exact: true }).waitFor();

@@ -137,6 +137,8 @@ SHELL_A_ONLY=private SSH_AUTH_SOCK=/run/no-credentials-here python -u /native-ac
 python -u /native-health.py
 python -u /native-inputs.py
 as_user alice python -u /native-worktrees.py
+parcela install --account alice --max-runs 2 >/run/personal-policy
+as_user alice python -u /native-settings.py
 first=$(sha256sum /etc/parcela/root.crt)
 as_user alice touch /home/alice/kept
 parcela uninstall --plan | check_change yes

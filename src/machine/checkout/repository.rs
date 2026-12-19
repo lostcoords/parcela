@@ -33,6 +33,8 @@ pub struct Workspace {
     pub(crate) context: registry::Workspace,
     pub(crate) identity: String,
     pub(crate) repository: Option<RepositoryId>,
+    /// Account home at registration, only for owner-selected home data.
+    pub(crate) data_home: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -70,6 +72,7 @@ impl Workspace {
         Ok(Self {
             identity: checkout_identity(&context.source)?,
             repository: repo.identity,
+            data_home: None,
             context,
         })
     }

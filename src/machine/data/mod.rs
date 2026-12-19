@@ -29,6 +29,11 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) fn home_workspace(home: &Path, id: Uuid) -> PathBuf {
+    home.join(".local/share/parcela/workspaces")
+        .join(id.to_string())
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "status")]
 pub enum Setup {
@@ -89,6 +94,7 @@ pub struct Preview {
 pub struct Start {
     inventory: Inventory,
     id: Uuid,
+    data: PathBuf,
     generation: i64,
     setup: bool,
 }
@@ -115,6 +121,7 @@ impl Start {
                     .resource
                     .as_ref()
                     .is_some_and(|record| record.id == self.id
+                        && record.data == self.data
                         && record.generation == generation
                         && record.setup == Setup::Pending { generation }),
             "setup decision changed, inspect the workspace again"
@@ -138,11 +145,12 @@ impl Start {
         ensure!(
             record.generation == generation
                 && record.enrollment == self.inventory.enrollment
+                && record.data == self.data
                 && (record.setup == Setup::Pending { generation }
                     || record.setup == Setup::Complete { generation }),
             "setup completion belongs to an earlier run"
         );
-        self.inventory.check_paths(&record)?;
+        self.inventory.check_paths(record.id, Some(&record))?;
         record.setup = Setup::Complete { generation };
         self.inventory.save(&record)
     }
@@ -164,7 +172,9 @@ pub(super) fn retirement(
 impl Inventory {
     fn retirement(&self, workspace: &Workspace) -> Result<Option<serde_json::Value>> {
         let context = &workspace.context;
-        let Some(record) = self.get(context.id.parse()?)? else {
+        let id = context.id.parse()?;
+        let parent = self.data_parent(workspace, id)?;
+        let Some(record) = self.get(id)? else {
             return Ok(None);
         };
         ensure!(
@@ -172,7 +182,7 @@ impl Inventory {
                 && record.project == context.project_id
                 && record.checkout_identity == workspace.identity
                 && record.source == context.source
-                && record.data == self.runtime(record.id).join("data"),
+                && record.data == parent.join("data"),
             "data record does not match the registration"
         );
         let compose = record
@@ -342,6 +352,7 @@ impl Inventory {
         Ok(Start {
             inventory: self,
             id: record.id,
+            data: record.data,
             generation,
             setup,
         })
@@ -367,6 +378,7 @@ impl Inventory {
         Ok(Start {
             inventory: self,
             id: record.id,
+            data: record.data,
             generation,
             setup,
         })
@@ -422,9 +434,9 @@ impl Inventory {
             .inspect(workspace, manifest)?
             .resource
             .context("no workspace data to save")?;
-        let runtime = self.runtime(record.id);
+        let parent = record.data.parent().context("missing data parent")?;
         let info =
-            snapshots::save_stopped(&self.state, &runtime, manifest, workspace.verified()?, name)?;
+            snapshots::save_stopped(&self.state, parent, manifest, workspace.verified()?, name)?;
         let snapshot = Snapshot::open(&self.state, manifest, name)?;
         let (origin, seal) = snapshot.provenance()?;
         ensure!(origin == workspace.context.id, "snapshot source changed");
@@ -448,6 +460,7 @@ impl Inventory {
         snapshot: &Snapshot,
         name: &str,
     ) -> Result<SnapshotOrigin> {
+        self.check_home(workspace)?;
         let (origin, seal) = snapshot.provenance()?;
         let source = self
             .get(Uuid::parse_str(origin)?)?
@@ -484,16 +497,19 @@ impl Inventory {
             "snapshot source changed, review the transfer again"
         );
         let runtime = self.runtime(view.id);
-        private::existing_directory(&runtime)?;
+        let parent = self.prepare_parent(workspace, view.id)?;
         let pinned = checkout_identity(&runtime)?;
-        let staged = snapshot.stage_restore(&runtime, manifest)?;
+        let destination = checkout_identity(&parent)?;
+        let staged = snapshot.stage_restore(&parent, manifest)?;
         // Hold the account inventory lock only across revalidation and
         // publication. Copying a large database need not block other starts.
         let _lock = self.lock()?;
         let current = self.inspect(workspace, manifest)?;
         current.allow_start()?;
         ensure!(
-            current.resource.is_none() && checkout_identity(&runtime)? == pinned,
+            current.resource.is_none()
+                && checkout_identity(&runtime)? == pinned
+                && checkout_identity(&parent)? == destination,
             "workspace changed during restore, no data restored"
         );
         ensure!(

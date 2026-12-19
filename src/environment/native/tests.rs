@@ -169,6 +169,54 @@ fn shutdown(supervisor: &mut Supervisor) {
 }
 
 #[test]
+fn home_data_is_separate_from_the_runtime_for_hooks_and_services() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new(
+        r#"
+version: 1
+project: shop
+env: {STORE: '${PARCELA_DATA_DIR}'}
+hooks:
+  setup: {command: 'echo "$HOME" > "$STORE/setup"'}
+services:
+  jobs:
+    command: 'echo "$PARCELA_RUNTIME_DIR" > "$PARCELA_DATA_DIR/jobs" && exec /bin/sleep 20'
+    healthcheck: 'test -s "$STORE/jobs"'
+    stop: 'echo "$PARCELA_DATA_DIR" > "$STORE/stop"'
+"#,
+    );
+    let home = fixture._dir.path().join("owner");
+    let data = home
+        .join(".local/share/parcela/workspaces")
+        .join(&fixture.workspace.context.id)
+        .join("data");
+    fixture.workspace.data_home = Some(home);
+    let nodes = fixture.plan()?;
+    assert!(!data.exists() && !fixture.runtime.exists());
+    crate::state::private::directory(&data)?;
+    let mut supervisor = Supervisor::new(nodes, &fixture.runtime)?;
+    until(|| {
+        supervisor.tick(|_| Ok(())).unwrap();
+        assert_eq!(supervisor.failure(true), None);
+        supervisor.waiting().is_empty()
+    });
+    shutdown(&mut supervisor);
+    for (file, expected) in [
+        ("setup", fixture.runtime.join("home")),
+        ("jobs", fixture.runtime.clone()),
+        ("stop", data.clone()),
+    ] {
+        assert_eq!(
+            fs::read_to_string(data.join(file))?.trim(),
+            expected.to_str().unwrap()
+        );
+    }
+    assert!(fixture.runtime.join("hooks").is_dir());
+    assert!(fixture.runtime.join("log").is_dir());
+    assert!(!fixture.runtime.join("data").exists());
+    Ok(())
+}
+
+#[test]
 fn private_inputs_override_each_command_and_debug_excludes_values() {
     let fixture = Fixture::new(&format!(
         "{APP}env: {{SAMPLE: project, SKIP: project, COPY: '${{SAMPLE}}'}}\n"

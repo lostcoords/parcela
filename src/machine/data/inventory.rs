@@ -1,6 +1,6 @@
 use super::{
-    Account, Manifest, Resource, Retained, Setup, Workspace, checkout_identity, private,
-    retained::Notice,
+    Account, Manifest, Resource, Retained, Setup, Workspace, checkout_identity, home_workspace,
+    private, retained::Notice,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -20,6 +20,7 @@ pub(super) struct Inventory {
 
 pub(super) struct View {
     pub id: Uuid,
+    parent: PathBuf,
     pub resource: Option<Resource>,
     pub retained: Vec<Retained>,
 }
@@ -45,6 +46,7 @@ impl View {
         };
         let token = crate::machine::policy::digest(&serde_json::to_vec(&(
             self.id,
+            &self.parent,
             &self.resource,
             &matches,
         ))?);
@@ -118,11 +120,15 @@ impl Inventory {
         Ok(inventory)
     }
 
+    fn directory(&self, create: bool) -> Result<Option<PathBuf>> {
+        self.owner_directory("resources", create)
+    }
+
     /// Check every path component before walking into it. Existing .local
     /// and share directories can be public but only this UID can edit them.
-    fn directory(&self, create: bool) -> Result<Option<PathBuf>> {
+    fn owner_directory(&self, leaf: &str, create: bool) -> Result<Option<PathBuf>> {
         let mut dir = self.home.clone();
-        for part in ["", ".local", "share", "parcela", "resources"] {
+        for part in ["", ".local", "share", "parcela", leaf] {
             if !part.is_empty() {
                 dir.push(part);
             }
@@ -214,26 +220,78 @@ impl Inventory {
         private::write_bytes(&path, &encoded)
     }
 
-    pub fn check_paths(&self, record: &Resource) -> Result<()> {
-        let runtime = self.runtime(record.id);
+    pub fn check_home(&self, workspace: &Workspace) -> Result<()> {
         ensure!(
-            runtime.join("data") == record.data,
-            "workspace data path changed"
+            workspace
+                .data_home
+                .as_ref()
+                .is_none_or(|home| home.as_os_str() == self.home.as_os_str()),
+            "account home changed, inspect the original workspace data before proceeding"
         );
-        for path in [
-            &self.state,
-            &self.state.join("workspaces"),
-            &runtime,
-            &record.data,
-        ] {
-            private::existing_directory(path)?;
+        Ok(())
+    }
+
+    pub fn data_parent(&self, workspace: &Workspace, id: Uuid) -> Result<PathBuf> {
+        self.check_home(workspace)?;
+        if workspace.data_home.is_some() {
+            return Ok(home_workspace(&self.home, id));
         }
-        ensure!(
-            record.runtime_identity == checkout_identity(&runtime)?
-                && record.data_identity == checkout_identity(&record.data)?,
-            "workspace data was replaced, inspect {} before proceeding",
-            record.data.display()
-        );
+        Ok(self.runtime(id))
+    }
+
+    pub fn prepare_parent(&self, workspace: &Workspace, id: Uuid) -> Result<PathBuf> {
+        let parent = self.data_parent(workspace, id)?;
+        private::existing_directory(&self.state)?;
+        private::existing_directory(&self.state.join("workspaces"))?;
+        private::existing_directory(&self.runtime(id))?;
+        if workspace.data_home.is_some() {
+            let root = self
+                .owner_directory("workspaces", true)?
+                .context("missing home workspace directory")?;
+            private::directory(&parent)?;
+            File::open(root)?.sync_all()?;
+        }
+        Ok(parent)
+    }
+
+    /// Only the recorded directory can hold data. A second directory under
+    /// the other root is ambiguous even if the current registration is fresh.
+    pub fn check_paths(&self, id: Uuid, record: Option<&Resource>) -> Result<()> {
+        private::existing_directory(&self.state)?;
+        let workspaces = self.state.join("workspaces");
+        if exists(&workspaces)? {
+            private::existing_directory(&workspaces)?;
+        }
+        self.owner_directory("workspaces", false)?;
+        let runtime = self.runtime(id);
+        let mut found = false;
+        for parent in [&runtime, &home_workspace(&self.home, id)] {
+            if !exists(parent)? {
+                continue;
+            }
+            private::existing_directory(parent)?;
+            let data = parent.join("data");
+            if !exists(&data)? {
+                continue;
+            }
+            ensure!(
+                record.is_some_and(|r| r.data.as_os_str() == data.as_os_str()),
+                "retained_data: {} lacks a matching inventory record, inspect before setup",
+                data.display()
+            );
+            private::existing_directory(&data)?;
+            found = true;
+        }
+        if let Some(record) = record {
+            private::existing_directory(&runtime)?;
+            ensure!(
+                found
+                    && record.runtime_identity == checkout_identity(&runtime)?
+                    && record.data_identity == checkout_identity(&record.data)?,
+                "workspace data was replaced, inspect {} before proceeding",
+                record.data.display()
+            );
+        }
         Ok(())
     }
 
@@ -273,6 +331,7 @@ impl Inventory {
         );
         let mut view = View {
             id,
+            parent: self.data_parent(workspace, id)?,
             resource: None,
             retained: Vec::new(),
         };
@@ -289,7 +348,10 @@ impl Inventory {
                             || Some(record.source.as_path()) == previous),
                     "the checkout was moved or replaced, inspect its data before proceeding"
                 );
-                self.check_paths(&record)?;
+                ensure!(
+                    record.data == view.parent.join("data"),
+                    "workspace data path changed"
+                );
                 view.resource = Some(record);
             } else if record.source == context.source
                 || record.checkout_identity == workspace.identity
@@ -303,21 +365,7 @@ impl Inventory {
                 notice.matching(&context.source, &workspace.identity, &context.project_id)
             }));
         view.retained.sort_by(|a, b| a.id.cmp(&b.id));
-        if view.resource.is_none() {
-            let runtime = self.runtime(id);
-            let parent = self.state.join("workspaces");
-            if exists(&parent)? {
-                private::existing_directory(&parent)?;
-                if exists(&runtime)? {
-                    private::existing_directory(&runtime)?;
-                    ensure!(
-                        !exists(&runtime.join("data"))?,
-                        "retained_data: {} lacks a matching inventory record, inspect before setup",
-                        runtime.join("data").display()
-                    );
-                }
-            }
-        }
+        self.check_paths(id, view.resource.as_ref())?;
         Ok(view)
     }
 
@@ -332,12 +380,11 @@ impl Inventory {
         let context = workspace.verified()?;
         let id = resource_id(&context.id)?;
         let runtime = self.runtime(id);
-        private::existing_directory(&self.state.join("workspaces"))?;
-        private::existing_directory(&runtime)?;
-        let data = runtime.join("data");
+        let parent = self.prepare_parent(workspace, id)?;
+        let data = parent.join("data");
         if restored.is_none() {
             DirBuilder::new().mode(0o700).create(&data)?;
-            File::open(&runtime)?.sync_all()?;
+            File::open(&parent)?.sync_all()?;
         }
         private::existing_directory(&data)?;
         let record = Resource {

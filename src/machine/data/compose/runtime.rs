@@ -144,9 +144,10 @@ impl Inventory {
         let mut fresh = self
             .get(previous.id)?
             .context("missing Compose inventory")?;
-        self.check_paths(&fresh)?;
+        self.check_paths(fresh.id, Some(&fresh))?;
         ensure!(
             fresh.enrollment == self.enrollment
+                && fresh.data == previous.data
                 && fresh.generation == previous.generation
                 && fresh.compose == previous.compose,
             "Compose assignment changed"

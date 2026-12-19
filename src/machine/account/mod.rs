@@ -14,6 +14,8 @@ pub mod owner;
 mod restart;
 mod routes;
 mod scans;
+mod settings;
+pub(super) use settings::Settings;
 mod sharing;
 
 use super::{
@@ -634,7 +636,8 @@ pub(super) fn input_file(account: &Account, path: &std::path::Path) -> Result<st
 }
 
 pub fn register(account: &Account, path: &std::path::Path, label: Option<&str>) -> Result<Uuid> {
-    let item = Catalog::open(account, true)?.register(path, label)?;
+    let settings = Settings::load(account)?;
+    let item = Catalog::open(account, true)?.register_at(path, label, settings.data_home)?;
     private::directory(&catalog::runtime(account, item.checkout.id))?;
     Ok(item.checkout.id)
 }

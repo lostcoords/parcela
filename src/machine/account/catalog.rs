@@ -37,6 +37,9 @@ pub struct Checkout {
     pub identity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<RepositoryId>,
+    // A choice at registration, never a path from a project's manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_home: Option<PathBuf>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -194,6 +197,7 @@ impl Checkout {
             },
             identity: self.identity.clone(),
             repository: self.repository.clone(),
+            data_home: self.data_home.clone(),
         }
     }
 }
@@ -424,7 +428,17 @@ impl Catalog {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn register(&mut self, source: &Path, label: Option<&str>) -> Result<Item> {
+        self.register_at(source, label, None)
+    }
+
+    pub(super) fn register_at(
+        &mut self,
+        source: &Path,
+        label: Option<&str>,
+        data_home: Option<PathBuf>,
+    ) -> Result<Item> {
         let identity = checkout_identity(source)?;
         let source_text = source.to_str().context("non-UTF-8 checkout path")?;
         let manifest = Manifest::parse(&document(source)?)?;
@@ -461,6 +475,7 @@ impl Catalog {
             project_id: manifest.project.id.clone(),
             vcs: repo.vcs.to_owned(),
             repository: repo.identity,
+            data_home,
             role: if preview {
                 Role::Preview
             } else {
@@ -592,7 +607,30 @@ impl Catalog {
         let mut stmt=self.0.prepare("SELECT metadata,lease,revision,activated_boot,launch_digest,retiring FROM checkouts WHERE retired=0 AND (NOT ?1 OR lease IS NOT NULL) ORDER BY source")?;
         stmt.query_map([active], row)?.map(|r| decode(r?)).collect()
     }
-    pub fn intent(&self, id: Uuid, run: Uuid) -> Result<()> {
+    /// The account's optional lower limit covers pending reservations and
+    /// teardown. Count and reserve under the same writer lock so competing
+    /// checkouts cannot both take the last slot. The edge still enforces
+    /// the administrator's quota independently.
+    pub(super) fn reserve(&mut self, id: Uuid, run: Uuid, limit: Option<usize>) -> Result<()> {
+        let Some(max_runs) = limit else {
+            return self.intent(id, run);
+        };
+        let tx = rusqlite::Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
+        let active: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM checkouts WHERE lease IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            usize::try_from(active)? < max_runs,
+            "personal_run_limit: max_runs is {max_runs}. Stop a run or check the account configuration"
+        );
+        self.intent(id, run)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(in crate::machine) fn intent(&self, id: Uuid, run: Uuid) -> Result<()> {
         ensure!(
             self.0.execute(
                 "UPDATE checkouts SET revision=revision+1,lease=?1,launch_digest=NULL WHERE id=?2 AND retired=0 AND retiring=0 AND lease IS NULL",
