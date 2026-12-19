@@ -12,6 +12,7 @@ use super::{
 };
 use crate::project::config::dns_label;
 use anyhow::{Result, ensure};
+pub use git::bundle::{MAX_BUNDLE, Record, records};
 pub use git::{Kind, Object, Objects, Request};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

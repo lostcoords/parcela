@@ -1,6 +1,7 @@
 //! Only Git's canonical uncompressed object bodies enter this parser. It
 //! never resolves refs, follows commit parents, applies filters or consults
 //! local Git state.
+pub(super) mod bundle;
 use super::{Launch, Policy, digest, hex};
 use anyhow::{Context, Result, bail, ensure};
 use sha1::{Digest, Sha1};
@@ -262,6 +263,11 @@ impl<O: Objects> Reader<'_, O> {
     }
 }
 
+fn supported(data: &[u8]) -> bool {
+    !data.starts_with(b"version https://git-lfs.github.com/spec/")
+        && !data.starts_with(b"version https://hawser.github.com/spec/")
+}
+
 pub(super) fn export(
     objects: &mut impl Objects,
     policy: &Policy,
@@ -291,15 +297,11 @@ pub(super) fn export(
     let mut files = Vec::new();
     reader.list(&tree, "", 1, &mut files)?;
     files.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut bytes = b"PARCELA1\n".to_vec();
+    let mut bytes = bundle::MAGIC.to_vec();
     let mut remaining = MAX_TOTAL;
     for file in &files {
         let data = reader.read(Kind::Blob, &file.id, MAX_FILE.min(remaining))?;
-        ensure!(
-            !data.starts_with(b"version https://git-lfs.github.com/spec/")
-                && !data.starts_with(b"version https://hawser.github.com/spec/"),
-            UNSUPPORTED
-        );
+        ensure!(supported(data), UNSUPPORTED);
         remaining -= data.len();
         bytes.extend_from_slice(&(file.name.len() as u32).to_be_bytes());
         bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());

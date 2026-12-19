@@ -322,6 +322,12 @@ fn exact_commits_trees_and_binary_files_produce_three_immutable_descriptors() ->
     verify_descriptor(boot.kernel(), KERNEL)?;
     verify_descriptor(boot.initrd(), INITRD)?;
     verify_descriptor(boot.source(), BUNDLE)?;
+    let files = records(BUNDLE, &boot.snapshot().sha256)?;
+    assert_eq!(files[0].path, "lib.txt");
+    assert!(!files[0].executable);
+    assert_eq!(files[1].path, "lib/run");
+    assert!(files[1].executable);
+    assert_eq!(files[1].bytes, b"\xc3\0\xff");
     let snapshot = boot.snapshot();
     assert_eq!(snapshot.run, f.launch.run());
     assert_eq!((snapshot.files, snapshot.bytes), (2, BUNDLE.len()));
