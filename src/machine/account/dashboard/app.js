@@ -198,7 +198,7 @@
       }
       const first = !state;
       const render = first || !network.hidden || changed(state, data);
-      if (view === 'routes' && (reason === 'manual' || state?.health.usage?.names !== data.health.usage?.names)) {
+      if (view === 'routes' && !first && (reason === 'manual' || reservationsChanged(state, data))) {
         readReservations();
       }
       state = data;
@@ -683,7 +683,19 @@
     }
   }
 
-  // Read once on entry, on manual refresh or when quota usage changes.
+  // A retirement and another checkout's allocation between polls can
+  // leave the total unchanged. Ignore ordinary heartbeat and health churn.
+  function reservationsChanged(previous, next) {
+    return previous.health.usage?.names !== next.health.usage?.names ||
+      previous.workspaces.length !== next.workspaces.length ||
+      previous.workspaces.some((before, i) => {
+        const after = next.workspaces[i];
+        return before.workspace !== after.workspace || before.run !== after.run ||
+          retirementPending(before) !== retirementPending(after);
+      });
+  }
+
+  // Read on entry, manual refresh or a change to the workspace inventory.
   // A late response must not replace a newer inventory.
   async function readReservations() {
     const request = reservations = { loading: true };

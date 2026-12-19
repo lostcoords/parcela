@@ -625,6 +625,27 @@ try {
   assert.equal(reservationReads, 1);
   await search.clear();
   await page.locator('[data-key="filter-all"]').click();
+  // The last retirement and a new allocation can leave the quota unchanged.
+  const previousNames = reserved[workspaceId(4)];
+  const replacements = ['added-web-abcdefghij.localhost', 'added-api-abcdefghij.localhost'];
+  assert.equal(previousNames.length, replacements.length);
+  const pollInventory = () => Promise.all([page.waitForResponse('**/api/reservations'),
+    page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))]);
+  workspaces[3].reason = 'retirement_pending';
+  delete reserved[workspaceId(4)];
+  reserved[workspaceId(1)].push(...replacements);
+  await pollInventory();
+  await page.getByText(replacements[0], { exact: true }).waitFor();
+  assert.equal(await page.getByText(previousNames[1], { exact: true }).count(), 0);
+  const removed = workspaces.splice(3, 1)[0];
+  await pollInventory();
+  workspaces.splice(3, 0, removed);
+  delete workspaces[3].reason;
+  reserved[workspaceId(4)] = previousNames;
+  reserved[workspaceId(1)].splice(-replacements.length);
+  await pollInventory();
+  await page.getByText(previousNames[1], { exact: true }).waitFor();
+  assert.equal(await page.getByText(replacements[0], { exact: true }).count(), 0);
   await page.route('**/api/reservations', route => route.fulfill({ status: 409, json: { error: 'edge_unavailable' } }), { times: 1 });
   await click('Refresh');
   await page.getByText(/Some reserved names could not be checked/).waitFor();

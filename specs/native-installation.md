@@ -131,7 +131,9 @@ record before starting a supervisor. Activating an optional final hook
 prevents another start on that registration. A separate retirement
 decision commits before the account asks the edge to retire the names.
 IPC version 8 lets **Routes** list all of the account's reserved names.
-An inactive name from an earlier launch still counts toward the quota.
+Expand a published local route for **Open** and **Copy URL**. On a paired
+device, a loopback URL is marked **Host only**. An inactive name from an
+earlier launch still counts toward the quota.
 It has no service to open or share. If the inventory is unavailable, refresh
 the view after the edge reconnects. A retirement request still binds every
 reviewed reservation. Older agents cannot control a newer installation.
