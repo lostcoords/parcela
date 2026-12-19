@@ -117,6 +117,8 @@ impl Selection {
             apps: grants(&self.apps)?,
             zones,
             services,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+            review: None,
         })
     }
 }

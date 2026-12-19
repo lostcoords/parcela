@@ -23,6 +23,11 @@ pub use macos::ServiceIds;
 #[cfg(target_os = "macos")]
 use macos::local_user;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+pub(super) mod review;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+pub use review::Review;
+
 pub const EXECUTABLE: &str = "/opt/parcela/bin/parcela";
 pub(super) const MAX_RUNS: usize = 1024;
 pub(super) const MAX_NAMES: usize = 2048;

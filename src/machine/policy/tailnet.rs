@@ -120,6 +120,9 @@ pub struct Tailnet {
     pub apps: BTreeSet<Uuid>,
     pub zones: BTreeMap<Uuid, Zone>,
     pub services: BTreeMap<String, Service>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<super::Review>,
 }
 
 pub(in crate::machine) fn device_directory() -> PathBuf {
