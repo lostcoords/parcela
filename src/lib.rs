@@ -12,6 +12,7 @@ pub mod environment;
 mod fuzz;
 pub mod http;
 pub mod ingress;
+pub mod machine;
 pub mod paint;
 pub mod process;
 pub mod project;
