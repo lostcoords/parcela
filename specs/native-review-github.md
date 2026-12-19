@@ -199,10 +199,11 @@ must be private regular files, mode 0600 or 0400 with one link.
 | `github.pem` | The test App RSA private key |
 | `github-fixture.json` | A private fixture record described below |
 
-The exact JSON fields are `synthetic` set to true, numeric `repository`,
+The required JSON fields are `synthetic` set to true, numeric `repository`,
 `author` and `pull`, `slug` in the form `owner/parcela-private-review-fixture-NAME`,
-and full Git IDs `base`, `head`, `root`, `preview` and `page`. Require one open
-non-draft PR against `main` with no reviews. The last three IDs identify
+and full Git IDs `base`, `head`, `root`, `preview` and `page`. By default the only
+open PR must be the pinned non-draft PR against `main` with no reviews.
+The last three IDs identify
 the head tree, its final `preview` subtree and the sole `index.html` file
 under that directory. Use these UTF-8 contents with LF after each line.
 
@@ -215,6 +216,31 @@ under that directory. Use these UTF-8 contents with LF after each line.
 <p>This synthetic page belongs to the approved preview revision.</p>
 </html>
 ```
+
+### Optional second PR
+
+Keep the first PR open and unreviewed. In the same disposable personal
+repository, use two consenting people with separate GitHub accounts.
+
+1. A collaborator makes a distinct commit on a new branch from the pinned
+   `main` base, reproducing the first PR's exact file tree. The collaborator
+   opens a non-draft PR against `main` from that branch in the same repository.
+2. The owner who opened the first PR independently reviews the second
+   PR and submits an approval on its exact head. Leave only these two PRs open.
+3. Add an `approved` object to `github-fixture.json`. Set `pull` to the second
+   PR number, `pull_id` to its immutable numeric ID, `author` to the
+   collaborator's numeric user ID, `reviewer` to the first author's numeric
+   user ID, `review_id` to that approval's numeric ID and `head` to the full
+   second commit ID. Run the same check.
+
+The second PR must share the pinned base, tree and inert page. The check
+reads both PRs, verifies both sets of objects and requires the pinned
+approval to be the reviewer's latest review on the second PR. A replacement
+approval needs a new review ID. This proves only what the installation
+can read. It checks no current reviewer permissions, signs nobody in and
+cannot authorize an export or launch. B10–B12 remain unverified.
+
+### Recorded single-PR evidence
 
 At `49c3033e` on 19 December 2026 UTC, the private fixture passed in
 17.63 seconds. The client verified one listing, unchanged revisions,
