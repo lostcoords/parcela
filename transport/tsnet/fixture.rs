@@ -1,0 +1,268 @@
+//! The synthetic Go test owns the device and drives browser requests. It
+//! links this module into its process, so Device::accept calls exactly the
+//! exported production ABI. There is no interprocess listener or proxy.
+use super::{Destination, Device, KeyPair, Naming, Peer, Publication};
+use anyhow::{Context, Result, ensure};
+use parcela::ingress::{
+    Access, Backend, Channel, Grant, Lease, Opening, Publication as Run, tailnet,
+};
+use rustls::{
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    server::ResolvesServerCertUsingSni,
+    sign::CertifiedKey,
+};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    mem::ManuallyDrop,
+    net::IpAddr,
+    num::NonZeroU64,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    runtime::Runtime,
+    task::JoinSet,
+};
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+struct Route {
+    name: String,
+    publication: Option<Publication>,
+    ips: Option<Vec<IpAddr>>,
+    wildcard: Option<KeyPair>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    Start {
+        device: NonZeroU64,
+        naming: Naming,
+        routes: Vec<Route>,
+    },
+    Accept,
+    Approve {
+        name: String,
+        peer: Peer,
+        grant: u32,
+    },
+    Revoke {
+        grant: u32,
+    },
+    Withdraw {
+        name: String,
+    },
+    Stop,
+}
+
+struct Fixture {
+    // Go keeps the real transport alive across the edge-restart test.
+    device: ManuallyDrop<Device>,
+    listener: tailnet::Listener,
+    leases: HashMap<String, Lease>,
+    grants: HashMap<u32, Grant>,
+    tasks: JoinSet<()>,
+    runtime: Runtime,
+}
+
+impl Fixture {
+    fn start(generation: NonZeroU64, naming: Naming, routes: Vec<Route>) -> Result<Self> {
+        let device = ManuallyDrop::new(Device {
+            generation,
+            closed: false,
+        });
+        let identity = device.status(None)?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut certs = ResolvesServerCertUsingSni::new();
+        let mut bindings = Vec::new();
+        let mut zones = HashMap::new();
+        for route in routes {
+            ensure!(
+                matches!(naming, Naming::Services) == route.publication.is_some(),
+                "route conflicts with transport naming policy"
+            );
+            let owner = Uuid::new_v4();
+            let (chain, key, service) = if let Some(p) = route.publication {
+                ensure!(device.status(Some(p))? == identity, "different device");
+                let cert = device.certificate(Some(p))?;
+                let service = tailnet::Service {
+                    publication: p.0,
+                    ips: route.ips.context("missing Service addresses")?,
+                };
+                (cert.chain, cert.key, Some(service))
+            } else {
+                let (_, zone) = route.name.split_once('.').context("missing test zone")?;
+                zones.insert(owner, zone.to_owned());
+                let cert = route.wildcard.context("missing private wildcard")?;
+                (cert.chain, zeroize::Zeroizing::new(cert.key), None)
+            };
+            let key = PrivateKeyDer::from_pem_slice(key.as_bytes())?;
+            let chain =
+                CertificateDer::pem_slice_iter(chain.as_bytes()).collect::<Result<_, _>>()?;
+            certs.add(&route.name, CertifiedKey::from_der(chain, key, &provider)?)?;
+            bindings.push((owner, route.name, service));
+        }
+        let naming = match naming {
+            Naming::Services => tailnet::Naming::Services,
+            Naming::Domains => tailnet::Naming::Domains(zones),
+        };
+        let listener = tailnet::Listener::new(
+            tailnet::Device {
+                tailnet: identity.tailnet,
+                fqdn: identity.fqdn,
+                ips: identity.ips,
+            },
+            naming,
+            Arc::new(certs),
+            provider,
+        )?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let mut leases = HashMap::new();
+        for (owner, name, service) in bindings {
+            let claim = listener.reserve(&name, owner, Uuid::new_v4(), 1, service)?;
+            let app = Arc::new(App(name.clone()));
+            let run = Run {
+                run: 1,
+                revision: 1,
+            };
+            for wrong in [Access::Local, Access::Dashboard] {
+                ensure!(
+                    claim.bind(run, app.clone(), wrong).is_err(),
+                    "unpaired route admitted"
+                );
+            }
+            leases.insert(name, claim.bind(run, app, Access::Paired)?);
+        }
+        Ok(Self {
+            device,
+            listener,
+            leases,
+            grants: HashMap::new(),
+            tasks: JoinSet::new(),
+            runtime,
+        })
+    }
+
+    fn apply(&mut self, command: Command) -> Result<()> {
+        let _entered = self.runtime.enter();
+        while let Some(result) = self.tasks.try_join_next() {
+            result?;
+        }
+        ensure!(self.leases.values().all(Lease::renew), "test route expired");
+        match command {
+            Command::Accept => {
+                let stream = self.device.accept()?.context("no verified connection")?;
+                let service = match stream.listener {
+                    Destination::Node => None,
+                    Destination::Service { publication, fqdn } => Some((publication.0, fqdn)),
+                };
+                let evidence = tailnet::Evidence {
+                    peer: self.listener.peer(&stream.peer.node, stream.peer.user)?,
+                    source: stream.source,
+                    destination: stream.destination,
+                    service,
+                };
+                self.tasks
+                    .spawn(self.listener.accept(stream.tls, evidence)?);
+            }
+            Command::Approve { name, peer, grant } => {
+                let lease = self.leases.get(&name).context("missing route")?;
+                let peer = self.listener.peer(&peer.node, peer.user)?;
+                ensure!(!self.grants.contains_key(&grant), "duplicate test grant");
+                let token = format!("{grant:032}");
+                self.grants.insert(
+                    grant,
+                    lease.approve(&peer.identity(), &token, Duration::from_secs(60))?,
+                );
+            }
+            Command::Revoke { grant } => {
+                let grant = self.grants.remove(&grant).context("missing grant")?;
+                self.runtime.block_on(grant.revoke())?;
+            }
+            Command::Withdraw { name } => {
+                let lease = self.leases.remove(&name).context("missing route")?;
+                self.runtime.block_on(lease.withdraw())?;
+            }
+            _ => anyhow::bail!("unexpected fixture command"),
+        }
+        Ok(())
+    }
+}
+
+// One in-memory HTTP/1 app per test account. Echo the exact request seen by
+// the selected app, or hold its response open until the stream is cancelled.
+struct App(String);
+
+impl Backend for App {
+    fn open(&self) -> Opening<'_> {
+        Box::pin(async move {
+            let (client, server) = tokio::io::duplex(8192);
+            let name = self.0.clone();
+            tokio::spawn(async move {
+                let mut app = BufReader::new(server);
+                let mut body = String::new();
+                while !body.ends_with("\r\n\r\n") {
+                    if app.read_line(&mut body).await? == 0 {
+                        return Ok::<_, std::io::Error>(());
+                    }
+                }
+                if body.starts_with("GET /stream ") {
+                    app.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nopen")
+                        .await?;
+                    let _ = app.read(&mut [0]).await?;
+                } else {
+                    let body = format!("{name}\n{body}");
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nCache-Control: public\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    app.write_all(response.as_bytes()).await?;
+                }
+                Ok(())
+            });
+            Ok(Box::new(client) as Channel)
+        })
+    }
+}
+
+fn command(input: &[u8]) -> Result<()> {
+    static EDGE: Mutex<Option<Fixture>> = Mutex::new(None);
+    let mut edge = EDGE.lock().expect("fixture");
+    match serde_json::from_slice(input)? {
+        Command::Start {
+            device,
+            naming,
+            routes,
+        } => {
+            ensure!(edge.is_none(), "edge already running");
+            *edge = Some(Fixture::start(device, naming, routes)?);
+        }
+        Command::Stop => *edge = None,
+        op => edge.as_mut().context("edge stopped")?.apply(op)?,
+    }
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ParcelaSyntheticEdge(data: *const u8, len: i32) -> i32 {
+    if data.is_null() || !(1..=65536).contains(&len) {
+        return -1;
+    }
+    // SAFETY: the Go fixture lends this byte slice only for the synchronous
+    // call. All decoded fields are owned before any asynchronous work starts.
+    let input = unsafe { std::slice::from_raw_parts(data, len as usize) };
+    match std::panic::catch_unwind(|| command(input)) {
+        Ok(Ok(())) => 0,
+        Ok(Err(err)) => {
+            eprintln!("synthetic edge failed: {err:#}");
+            -1
+        }
+        Err(_) => -1,
+    }
+}

@@ -319,9 +319,16 @@ func (f tunnel) closed(t *testing.T) {
 	}
 }
 
-func TestOriginalDestination(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
-	defer cancel()
+type testNetwork struct {
+	control *testcontrol.Server
+	hostKey key.NodePublic
+	n       *node
+	client  *tsnet.Server
+	peer    *ipnstate.Status
+}
+
+func serviceNetwork(t *testing.T, ctx context.Context) (testNetwork, serviceRequest, serviceRequest) {
+	t.Helper()
 	const firstName = "app-abcdef2345.tail-test.ts.net"
 	const secondName = "app-uvwxyz4567.tail-test.ts.net"
 	control := newTestNetwork(t, firstName, secondName)
@@ -362,6 +369,15 @@ func TestOriginalDestination(t *testing.T) {
 	check(t, err)
 	conf := config{Name: host.Hostname, Names: "services", Dashboard: true}
 	n := testAttach(t, host, conf, h, id)
+	return testNetwork{control, hostKey, n, client, c}, first, second
+}
+
+func TestOriginalDestination(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	net, first, second := serviceNetwork(t, ctx)
+	control, hostKey, n, client, c := net.control, net.hostKey, net.n, net.client, net.peer
+	host, conf, id := n.server, n.policy, n.identity
 	assertAds(t, n)
 	dashboardPair := cachedCertificate(t, n, 0, id.FQDN)
 	dashboard := through(t, ctx, n, client, c, id.IPs[0], 0, "").tlsWith(t, ctx, id.FQDN, dashboardPair)
@@ -388,7 +404,7 @@ func TestOriginalDestination(t *testing.T) {
 	if _, err = n.publish(rejected); err != errBinding {
 		t.Fatalf("overlap: %v", err)
 	}
-	missing := serviceRequest{"app-xxxxxxxxxx." + control.MagicDNSDomain, []netip.Addr{netip.MustParseAddr("100.93.14.16")}, h.Self.ID}
+	missing := serviceRequest{"app-xxxxxxxxxx." + control.MagicDNSDomain, []netip.Addr{netip.MustParseAddr("100.93.14.16")}, id.Node}
 	if _, err = n.publish(missing); err != errApproval {
 		t.Fatalf("missing approval: %v", err)
 	}
@@ -456,7 +472,7 @@ func TestOriginalDestination(t *testing.T) {
 	two.closed(t)
 	dashboard.closed(t)
 	// Removal of the installation's identity closes all listener generations.
-	self = control.Node(hostKey)
+	self := control.Node(hostKey)
 	self.StableTailnetID = "different"
 	control.UpdateNode(self)
 	select {
@@ -515,9 +531,8 @@ func TestOriginalDestination(t *testing.T) {
 	}
 }
 
-func TestDomainStreamsWithoutServices(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
-	defer cancel()
+func domainNetwork(t *testing.T, ctx context.Context) testNetwork {
+	t.Helper()
 	control := newTestNetwork(t)
 	host, h := startTestNode(t, ctx, control, fixtureName, 32479)
 	client, c := startTestNode(t, ctx, control, "fixture-client", 32480)
@@ -537,8 +552,16 @@ func TestDomainStreamsWithoutServices(t *testing.T) {
 	id, err := identify(h, host.Hostname)
 	check(t, err)
 	n := testAttach(t, host, config{Name: host.Hostname, Names: "domains"}, h, id)
+	return testNetwork{control, h.Self.PublicKey, n, client, c}
+}
+
+func TestDomainStreamsWithoutServices(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	net := domainNetwork(t, ctx)
+	n, client, c, id := net.n, net.client, net.peer, net.n.identity
 	assertAds(t, n)
-	if _, err = n.certificate(0); err != errPolicy {
+	if _, err := n.certificate(0); err != errPolicy {
 		t.Fatal("disabled dashboard requested a certificate")
 	}
 	a := through(t, ctx, n, client, c, id.IPs[0], 0, "").tls(t, ctx, "shop-abcdefghij.dev-a.example")

@@ -40,7 +40,13 @@ fn main() {
         .expect("the transport build requires Go 1.27.5 or later and a C compiler");
     assert!(built.success(), "could not build the tsnet archive");
     println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=parcela_tsnet");
+    // The synthetic Go test owns the process and exports the real ABI. Do
+    // not pack a second copy of its Go runtime into the Rust test archive.
+    if cfg!(feature = "synthetic-edge") {
+        println!("cargo:rustc-link-lib=static:-bundle=parcela_tsnet");
+    } else {
+        println!("cargo:rustc-link-lib=static=parcela_tsnet");
+    }
     if target.ends_with("-apple-darwin") {
         for framework in ["CoreFoundation", "Security", "SystemConfiguration"] {
             println!("cargo:rustc-link-lib=framework={framework}");

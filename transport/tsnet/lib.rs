@@ -17,7 +17,10 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[cfg(feature = "synthetic-edge")]
+mod fixture;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Naming {
     Domains,

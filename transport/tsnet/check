@@ -2,6 +2,10 @@
 # Build and exercise the isolated archive. Never contact a real tailnet.
 set -eu
 umask 077
+case "$*" in
+  ""|--edge) ;;
+  *) echo "usage: $0 [--edge]" >&2; exit 2 ;;
+esac
 cd "$(dirname "$0")"
 out="$(cd ../.. && pwd)/target/tsnet"
 mkdir -p "$out"
@@ -26,14 +30,30 @@ if test "$(uname -s)" != Linux; then
   exit 1
 fi
 
+tags="synthetic,$tags"
+ldflags=""
+if test "${1:-}" = --edge; then
+  cargo clippy --locked --features synthetic-edge --all-targets -- -D warnings
+  cargo clippy --locked --manifest-path ../../Cargo.toml --features tailnet-fixture --all-targets -- -D warnings
+  cargo test --locked --manifest-path ../../Cargo.toml --features tailnet-fixture --lib -- ingress::tailnet::
+  cargo rustc --locked --features synthetic-edge --lib --crate-type staticlib
+  tags="rustedge,$tags"
+  go vet -mod=readonly -tags "$tags" ./...
+  # Go cannot see changes to Rust source through the external archive.
+  # Include its content digest in the link action to prevent stale tests.
+  archive=$(sha256sum "$CARGO_TARGET_DIR/debug/libparcela_tsnet.a")
+  ldflags="-buildid=${archive%% *}"
+fi
+
 testroot=$(mktemp -d "$out/network.XXXXXXXX")
 trap 'rm -r -- "$testroot"' EXIT
-go test -mod=readonly -race -tags "synthetic,$tags" -c -o "$testroot/transport.test" .
+go test -mod=readonly -race -tags "$tags" -ldflags "$ldflags" -c -o "$testroot/transport.test" .
 cd "$testroot"
 # Fail rather than run the synthetic control plane, relay or clients in the
 # host namespace. The test binary also checks that only loopback exists.
 env -i HOME="$testroot" TMPDIR="$testroot" PATH=/usr/bin:/bin GOMAXPROCS="$GOMAXPROCS" \
-  TS_NO_LOGS_NO_SUPPORT=true unshare --user --map-root-user --net sh -ec '
+  PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 TS_NO_LOGS_NO_SUPPORT=true \
+  unshare --user --map-root-user --net sh -ec '
     ip link set lo up
-    exec ./transport.test -test.timeout=60s -test.v
+    exec ./transport.test -test.timeout=120s -test.v
   '
