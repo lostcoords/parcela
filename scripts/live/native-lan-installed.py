@@ -91,7 +91,7 @@ def setup():
 
 
 def publish(login):
-    state = cli(login, "share", "lan")
+    state = cli(login, "share", "lan", "web")
     share, = state["shares"]
     assert share["state"] in ("announcing", "published"), share
     def ready():
@@ -251,11 +251,11 @@ def consent(a, b, share):
     interrupted(*opened)
     poll(lambda: closed(url))
     assert not announced(url)
-    assert "lan_not_permitted" in cli("alice", "share", "lan", success=False)["error"]
+    assert "lan_not_permitted" in cli("alice", "share", "lan", "web", success=False)["error"]
     policy("alice", True)
     assert closed(url)
     policy("bob", True)
-    assert "restart_required" in cli("bob", "share", "lan", success=False)["error"]
+    assert "restart_required" in cli("bob", "share", "lan", "web", success=False)["error"]
     assert local.check_app("bob", cli("bob", "status"))
     print("PASS policy removal ends streams, re-enabling never restores access or changes running origins")
 
@@ -366,7 +366,7 @@ def delayed_withdrawal(a, url):
             error = cli("alice", "unshare", "--if-run", a["run"], success=False)["error"]
             assert "mdns_withdrawal_pending" in error, error
         assert closed(url)
-        assert "mdns_withdrawal_pending" in cli("alice", "share", "lan", success=False)["error"]
+        assert "mdns_withdrawal_pending" in cli("alice", "share", "lan", "web", success=False)["error"]
     finally:
         os.kill(daemon, signal.SIGCONT)
     def done():
@@ -424,9 +424,11 @@ def exercise():
     endpoint = a["endpoints"][0]
     url = endpoint["url"].replace(".localhost:", ".local:")
     assert endpoint["lan_candidate"] and not b["endpoints"][0]["lan_candidate"]
+    missing = cli("alice", "share", "lan", success=False)["error"]
+    assert "share lan SERVICE (web)" in missing
     assert closed(url) and not announced(url)
-    assert "lan_not_permitted" in cli("bob", "share", "lan", success=False)["error"]
-    assert "tailnet_unavailable" in cli("alice", "share", "tailnet", success=False)["error"]
+    assert "lan_not_permitted" in cli("bob", "share", "lan", "web", success=False)["error"]
+    assert "tailnet_unavailable" in cli("alice", "share", "tailnet", "web", success=False)["error"]
     print("PASS explicit policy, both accounts start local, no LAN listener or advertisement")
     share = publish("alice")
     assert share["url"] == url and share["service"] == "web" and share["run"] == a["run"]

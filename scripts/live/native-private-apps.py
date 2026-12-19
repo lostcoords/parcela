@@ -81,7 +81,7 @@ def expect(login, expected="published"):
 
 
 def share(login, expected="published"):
-    grant, = cli(login, "share", "tailnet")["shares"]
+    grant, = cli(login, "share", "tailnet", "web")["shares"]
     current = expect(login, expected)
     assert grant["id"] == current["id"]
     return current
@@ -166,11 +166,11 @@ def services():
     local = cli("alice", "up")
     assert not local["shares"] and not local["endpoints"][0].get("tailnet_candidate")
     pid = accounts.check_app("alice", local)
-    assert "tailnet_not_permitted" in cli("alice", "share", "tailnet", success=False)["error"]
+    assert "tailnet_not_permitted" in cli("alice", "share", "tailnet", "web", success=False)["error"]
     policy.update(apps=PEERS)
     apply(policy)
     same_local("alice", pid)
-    assert "restart_required" in cli("alice", "share", "tailnet", success=False)["error"]
+    assert "restart_required" in cli("alice", "share", "tailnet", "web", success=False)["error"]
     cli("alice", "down")
     assignments = {login: app(login) for login in PEERS}
     names = [assignments[login][0] for login in PEERS]
@@ -179,7 +179,9 @@ def services():
     for slot, login in enumerate(PEERS, start=1):
         name = assignments[login][0]
         assert re.fullmatch(r"app-[a-z2-7]{10}\.tail-test\.ts\.net", name)
-        problem = cli(login, "share", "tailnet", success=False)["error"]
+        missing = cli(login, "share", "tailnet", success=False)["error"]
+        assert "share tailnet SERVICE (web)" in missing
+        problem = cli(login, "share", "tailnet", "web", success=False)["error"]
         assert all(part in problem for part in ("service_approval_required", name, "vm-device")), problem
         assert closed(slot)
         certificate(name, "service-" + str(slot))
@@ -232,7 +234,7 @@ def main():
     policy.update(names="domains", apps=["alice"], zones=[zone])
     apply(policy)
     same_local("alice", assignments["alice"][1])
-    assert "restart_required" in cli("alice", "share", "tailnet", success=False)["error"]
+    assert "restart_required" in cli("alice", "share", "tailnet", "web", success=False)["error"]
     cli("alice", "down")
     domain = app("alice")
     assert domain[0].endswith(".private.example") and unavailable(0, domain[0])

@@ -91,6 +91,7 @@ enum Command {
     Share {
         #[arg(value_enum)]
         audience: Audience,
+        /// Required with --json or without a terminal. Omit to select interactively.
         service: Option<String>,
     },
     /// End all grants for this run, keeping the local app running.
@@ -249,7 +250,7 @@ fn summary(value: &Value) -> String {
 fn select_http(
     current: &Value,
     service: Option<String>,
-    json: bool,
+    interactive: bool,
     audience: Audience,
 ) -> Result<String> {
     let names: Vec<_> = current["endpoints"]
@@ -266,7 +267,7 @@ fn select_http(
         );
         return Ok(name);
     }
-    if let [name] = names.as_slice() {
+    if interactive && let [name] = names.as_slice() {
         return Ok((*name).to_owned());
     }
     ensure!(!names.is_empty(), "no running HTTP service");
@@ -276,7 +277,7 @@ fn select_http(
     };
     let choices = names.join(", ");
     ensure!(
-        !json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        interactive,
         "choose a service with parcela share {network} SERVICE ({choices})"
     );
     eprint!("Share which service ({choices})? ");
@@ -721,7 +722,12 @@ fn run(cli: Cli) -> Result<()> {
             UserCommand::Share(
                 target,
                 run,
-                select_http(&current, name, json, audience)?,
+                select_http(
+                    &current,
+                    name,
+                    !json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+                    audience,
+                )?,
                 audience,
             )
         }
@@ -806,7 +812,15 @@ mod tests {
              {"route":"published","service":"admin"},
              {"route":"down","service":"old"}]});
         for (audience, name) in [(Audience::Lan, "lan"), (Audience::Tailnet, "tailnet")] {
-            let pick = |service| select_http(&status, service, true, audience);
+            let one = json!({"endpoints":[{"route":"published","service":"web"}]});
+            assert_eq!(select_http(&one, None, true, audience).unwrap(), "web");
+            assert!(
+                select_http(&one, None, false, audience)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(&format!("share {name} SERVICE (web)"))
+            );
+            let pick = |service| select_http(&status, service, false, audience);
             assert!(
                 pick(None)
                     .unwrap_err()

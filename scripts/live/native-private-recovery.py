@@ -76,7 +76,7 @@ def main():
     assert grant["id"] == old["id"]
     assert diagnosis("alice")["private_withdrawals"] == {name:"tailnet_withdrawal_pending"}
     assert not diagnosis("bob").get("private_withdrawals")
-    pending(["share", "tailnet"])
+    pending(["share", "tailnet", "web"])
     assert status("alice")["shares"][0]["id"] == old["id"]
     assert request(2, assignments["bob"][0]) == 403
     assert fresh(sibling)["ready"]
@@ -90,7 +90,7 @@ def main():
     denied.unlink()
     stop_grant("alice", run, 1, name, pid)
     activation = marker("slow-publish-1")
-    grant, = cli("alice", "share", "tailnet")["shares"]
+    grant, = cli("alice", "share", "tailnet", "web")["shares"]
     assert grant["state"] == "verifying"
     time.sleep(0.2)
     pending(["unshare"])
@@ -130,7 +130,7 @@ def main():
     assert diagnosis("alice")["private_withdrawals"] == {name:"tailnet_withdrawal_failed"}
     same, pid, next_run = app("alice")
     assert same == name and next_run != run and closed(1)
-    pending(["share", "tailnet"], "tailnet_withdrawal_failed")
+    pending(["share", "tailnet", "web"], "tailnet_withdrawal_failed")
     # A failed advertisement closes the whole embedded device. Bob may
     # have his own unconfirmed withdrawal, never a record of Alice's.
     bob = diagnosis("bob").get("private_withdrawals", {})

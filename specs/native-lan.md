@@ -50,9 +50,9 @@ parcela status
 parcela ui
 ```
 
-Use the checkout directory or select `-w ID`. With one running HTTP
-service the service name is optional. An interactive terminal can choose
-between several. Scripts should specify a service. The dashboard offers
+Use the checkout directory or select `-w ID`. Always name the service in
+scripts and with `--json`. In a terminal, omitting the name selects the
+only running HTTP service or prompts you to choose among several. The dashboard offers
 **Share on LAN** in the environment and its route details.
 
 At startup an eligible process receives its exact additional origin and

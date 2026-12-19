@@ -74,6 +74,9 @@ actual hostname. It leaves a rejected request rejected.
   listener. Missing, expired, mis-scoped or untrusted credentials prevent
   publication. The edge never substitutes a Service or the local issuer.
 
+Name the service in scripts and with `--json`. A terminal can select the
+only running HTTP service or prompt for a choice.
+
 For one approved endpoint, use **Share on tailnet** in the dashboard or
 `parcela share tailnet SERVICE`. For the [LAN path](native-lan.md) use
 `parcela share lan SERVICE` and verify the installation trust fingerprint
