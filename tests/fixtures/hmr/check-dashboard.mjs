@@ -113,6 +113,7 @@ const exampleVisitors = [
 ];
 let authenticated = false;
 let stale = false;
+let reloading;
 
 async function respond(route) {
   const request = route.request();
@@ -204,6 +205,10 @@ async function respond(route) {
       assert.equal(pending.workspace, ws.workspace);
       assert.equal(pending.action, action);
       approvals.delete(data.approval);
+      if (action === 'visitor' && pending.params.decision === 'revoke') {
+        ws.revision++;
+        reloading.committed = true;
+      }
       writes.push([path, pending.params]);
     } else writes.push([path, data]);
     if (path === '/api/login') {
@@ -219,7 +224,13 @@ async function respond(route) {
   }
   if (path === '/api/state') polls++;
   if (!authenticated) return expired();
-  if (path === '/api/state') return ok(state);
+  if (path === '/api/state') {
+    if (reloading?.committed) {
+      reloading.awaiting.resolve();
+      await reloading.release.promise;
+    }
+    return ok(state);
+  }
   if (path === '/api/workspaces/' + workspaces[0].workspace + '/visitors/' + exampleShare.id) {
     return ok({ workspace: workspaces[0].workspace, share: exampleShare, visitors: exampleVisitors });
   }
@@ -825,7 +836,19 @@ try {
   await click('Deny request');
   await confirm('Deny request', manage + 'visitor', { ...end, visitor: exampleVisitors[0].id, decision: 'deny' });
   await click('Revoke access');
-  await confirm('Revoke access', manage + 'visitor', { ...end, visitor: exampleVisitors[1].id, decision: 'revoke' });
+  // Simulate a slow state read after the server advances the revision.
+  // End sharing must never be offered against the pre-revocation state.
+  reloading = { awaiting: Promise.withResolvers(), release: Promise.withResolvers() };
+  const revoked = confirm('Revoke access', manage + 'visitor', { ...end, visitor: exampleVisitors[1].id, decision: 'revoke' });
+  try {
+    await Promise.race([reloading.awaiting.promise, revoked.then(() => assert.fail('closed before state refresh'))]);
+    assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+    assert(await by('Revoke access', dialog).isDisabled());
+  } finally {
+    reloading.release.resolve();
+    await revoked;
+    reloading = null;
+  }
   await page.setViewportSize({ width: 1366, height: 900 });
   await click('End sharing');
   await confirm('End sharing', manage + 'unshare', end);

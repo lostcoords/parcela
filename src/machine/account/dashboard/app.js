@@ -184,8 +184,8 @@
     return visible(a) !== visible(b);
   }
 
-  async function refresh(manual = false) {
-    if (polling === revision || saving || session.signal.aborted) return;
+  async function refresh(reason = 'poll') {
+    if (polling === revision || (saving && reason !== 'saved') || session.signal.aborted) return;
     const request = revision;
     polling = request;
     try {
@@ -211,7 +211,7 @@
       } else if (view === 'settings') {
         $('#renewal').textContent = renewal();
       }
-      if (manual) notify('Updated just now');
+      if (reason === 'manual') notify('Updated just now');
     } catch (error) {
       if (session.signal.aborted || request !== revision) return;
       if (!state) end(error.message);
@@ -297,7 +297,7 @@
     document.title = views[view] + ' · Parcela';
     $('#heading').textContent = views[view];
     const actions = $('#actions');
-    actions.replaceChildren(button('Refresh', () => refresh(true), { glyph: 'refresh', only: true, classes: 'quiet' }));
+    actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, classes: 'quiet' }));
     if (view === 'environments' || view === 'projects') {
       actions.append(button('Add checkout', addCheckout, { glyph: 'plus', classes: 'primary' }));
     }
@@ -1170,6 +1170,9 @@
     try {
       result = await api(path, body);
       done = true;
+      // The agent has advanced this workspace's revision. Keep the dialog
+      // busy through the state read so the next action uses the new revision.
+      if (path !== '/logout') await refresh('saved');
     } catch (error) {
       if (!session.signal.aborted) {
         if (confirmation) {
@@ -1189,8 +1192,10 @@
     if (done) {
       if (confirmation) closeDialog();
       notify(success);
+      if (view === 'access') document.querySelectorAll('.visitors').forEach(updateVisitors);
+    } else {
+      await refresh();
     }
-    await refresh();
     if (done && path.endsWith('/worktree') && state?.workspaces.some(ws => ws.workspace === result?.workspace)) {
       navigate('environments', null, result.workspace);
       $('.expanded .disclosure')?.focus();
