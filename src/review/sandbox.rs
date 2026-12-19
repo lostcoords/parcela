@@ -214,9 +214,11 @@ impl Runtime {
         }
         let (renew, approvals) = watch::channel(deadline.min(decision.valid_until()));
         let monitor = channel.clone();
+        let login = decision.session_revocation();
         tokio::spawn(async move {
             tokio::select! {
                 _ = monitor.closed() => return,
+                _ = login.revoked() => (),
                 _ = revoked.revoked() => (),
                 _ = approval_ended(approvals) => (),
             }

@@ -38,8 +38,10 @@ management. A digest for the emulator does not authenticate its dependencies.
    inputs before handing `Guest::channel` to the edge. Repeat before every
    renewal. Cap the edge lease at `Guest::valid_until` and monitor Stop,
    logout, approval and peer loss throughout. A separate task closes the
-   channel on approval expiry or decision revocation, including copies held
-   by the edge. The private watchdog limits the VM even if the broker stalls.
+   channel, including copies held by the edge, when either the login or the
+   decision is revoked or the approval expires. Logout, peer expiry and
+   service shutdown can end a login without changing the review decision.
+   The private watchdog limits the VM even if the broker stalls.
 4. Revoke the decision, withdraw the edge route, await stream drain, then
    call `Guest::stop`. This consumes the handle, so even a failed audit
    invokes the process guard. The library closes and drains its channel,
@@ -157,7 +159,7 @@ invalid frames, excess credit, stale IDs, half-close, RESET, unread data
 and peer loss. Controlled guest checks hold verification open to test
 concurrent traffic, cancellation, late results and the independent limit.
 
-On 2026-12-20 the debug fixture passed all nine live checks across four
+On 2026-12-20 the debug fixture passed all ten live checks across four
 boots on Linux 7.2.11 x86-64, KVM, QEMU 11.1.4, Rust 1.95.0 and Python
 3.14.8. These are single-run observations.
 
@@ -168,10 +170,19 @@ boots on Linux 7.2.11 x86-64, KVM, QEMU 11.1.4, Rust 1.95.0 and Python
 | Concurrent assets | Eight requests crossed a barrier while SSE stayed live and the 8 MiB download stalled. |
 | Client cancellation | The guest app recorded the SSE disconnect after 121 ms. |
 | Request and response | A 256 KiB POST echoed byte-for-byte after a half-close and retained the escaped query. |
-| Upgrade and withdrawal | A masked WebSocket echo passed. Withdrawal through verified QEMU exit took 102 ms. |
+| Upgrade and withdrawal | A masked WebSocket echo passed. Withdrawal through verified QEMU exit took 100 ms. |
 | Fresh VM and peer loss | PR 43 ran different source with no file, SQLite row or environment marker from PR 42. Losing QEMU closed an active stream and rejected new opens. |
 | Protocol failure | A third guest reflected OPEN. The broker rejected it and closed the channel while QEMU was still alive. |
 | Wrong digest | The fourth launcher rejected a deliberately flipped digest, validated the unchanged bytes with that bit restored and verified empty scratch. Timeout, parser failure or early exit fails the test. |
+| Login loss | Revoking only the login closed the retained backend and its active stream while QEMU was still alive. |
+
+The fourth guest also tests login loss. The driver retains the open
+diagnostic stream and a channel handle, then drops the authority. This
+ends the login while the decision remains unrevoked and QEMU stays alive.
+Before the fix the channel stayed open past the two-second test deadline.
+With the login monitor it closed within that deadline, the stream failed
+and new opens were refused before the driver called Stop. No controller
+poll, recheck or explicit withdrawal participated.
 
 The normal and negative checks use separate pinned fixture recipes.
 Only the guest test launcher flips a bit of the supplied digest, then

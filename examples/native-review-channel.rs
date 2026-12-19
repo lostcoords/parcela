@@ -247,12 +247,37 @@ async fn main() -> anyhow::Result<()> {
     ensure!(!backend.available() && bad.alive());
     bad.stop().await?;
     println!("PASS broker rejected a guest-initiated OPEN while QEMU remained alive");
-    let (_owner4, refusal) = guest(42, Fault::Digest).await?;
-    let mut diagnostic = timeout(LIMIT, refusal.channel()?.open()).await??;
+    let (owner, refusal) = guest(42, Fault::Digest).await?;
+    let retained = refusal.channel()?;
+    let mut diagnostic = timeout(LIMIT, retained.open()).await??;
     let mut marker = [0; 8];
     timeout(LIMIT, diagnostic.read_exact(&mut marker)).await??;
     ensure!(&marker == b"BADHASH!", "missing source digest rejection");
-    refusal.stop().await?;
     println!("PASS guest refused mismatched source digest before writing files");
+
+    // Dropping the authority ends only the login. Keep the guest, a
+    // channel clone and the open diagnostic stream. No controller loop
+    // calls recheck, revoke, close or stop before observing withdrawal.
+    let login = refusal.decision().session_revocation();
+    let decision = refusal.decision().revocation();
+    ensure!(retained.available() && !login.ended() && !decision.ended());
+    drop(owner);
+    ensure!(
+        login.ended() && !decision.ended(),
+        "expected login-only revocation"
+    );
+    timeout(LIMIT, retained.closed())
+        .await
+        .context("retained channel outlived login")?;
+    ensure!(
+        timeout(LIMIT, diagnostic.read_u8()).await?.is_err()
+            && retained.open().await.is_err()
+            && !retained.available()
+            && !decision.ended()
+            && refusal.alive(),
+        "login loss did not close the retained backend independently"
+    );
+    refusal.stop().await?;
+    println!("PASS login loss closed a retained channel and stream before guest shutdown");
     Ok(())
 }

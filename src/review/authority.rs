@@ -131,6 +131,12 @@ impl Launch {
         self.pin.revoked.clone()
     }
 
+    /// Logout, peer expiry and service shutdown can end the login while
+    /// the individual review decision remains valid.
+    pub fn session_revocation(&self) -> Revocation {
+        self.revoked.clone()
+    }
+
     pub fn checked_at(&self) -> Duration {
         self.checked_at
     }
