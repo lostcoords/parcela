@@ -3,9 +3,11 @@
 use super::*;
 use crate::review::{
     authority::{GitHubApp, Policy},
+    budget::{Approved, Budget},
     channel::tests::Peer as GuestPeer,
     control::Control,
     installation::Installation,
+    provision::{ExecutionIssue, Loaded, Maintenance},
 };
 use rustls::pki_types::PrivatePkcs8KeyDer;
 
@@ -19,7 +21,7 @@ struct Service {
 }
 
 impl Service {
-    async fn open(edge_uid: u32) -> Result<Self> {
+    fn clients() -> Result<(Policy, GitHubApp, Installation)> {
         let policy = Policy {
             control: HOST.into(),
             client_id: "Iv1Fixture".into(),
@@ -36,6 +38,11 @@ impl Service {
             23,
             PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
         )?;
+        Ok((policy, github, installation))
+    }
+
+    async fn open(edge_uid: u32) -> Result<Self> {
+        let (policy, github, installation) = Self::clients()?;
         let dir = tempfile::tempdir()?;
         let mut endpoint = Endpoint::fixture(HOST, policy.account, dir.path().join("review.sock"));
         endpoint.assignment.edge_uid = edge_uid;
@@ -74,6 +81,96 @@ impl Service {
         assert!(registry.admits(&peer));
         Ok((stream, peer))
     }
+}
+
+#[tokio::test]
+async fn unavailable_vm_keeps_pinned_maintenance_under_exclusive_enrollment() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir()?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    let id = Budget::provision_pinned(dir.path())?;
+    let budget = Budget::open_pinned(dir.path(), id)?;
+    let run = Uuid::new_v4();
+    let _slot = budget
+        .reserve(Approved {
+            confirm_by: crate::review::boot_time()? + Duration::from_secs(60),
+            run,
+            account: Uuid::new_v4(),
+            repository: 1,
+            pull: 2,
+            actor: 3,
+            head: "1".repeat(40),
+            base: "2".repeat(40),
+            image: "a".repeat(64),
+        })?
+        .context("slot busy")?;
+    let db = rusqlite::Connection::open(dir.path().join("review.sqlite3"))?;
+    // Simulate a previous boot and one expired audit.
+    db.execute(
+        "UPDATE runs SET audit=replace(audit,?1,?2)",
+        [crate::process::boot_id()?, Uuid::new_v4().to_string()],
+    )?;
+    let age = || {
+        db.execute(
+            "INSERT INTO runs(run,audit,finished,outcome) VALUES ('old','{}',1,'cancelled')",
+            [],
+        )
+    };
+    let expired = || {
+        db.query_one(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE finished=1)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    age()?;
+    let inputs = || -> Result<_> {
+        let (policy, github, app) = Service::clients()?;
+        let endpoint = Endpoint::fixture(HOST, policy.account, dir.path().join("review.sock"));
+        let inputs = Loaded {
+            policy,
+            github,
+            app,
+            maintenance: Some(Maintenance {
+                budget: Budget::validate_pinned(dir.path(), id)?,
+                recover_after_reboot: Some(run),
+            }),
+            execution: None,
+            execution_issue: Some(ExecutionIssue::Runtime),
+        };
+        Ok((inputs, endpoint))
+    };
+
+    let (withdrawn, endpoint) = inputs()?;
+    assert!(
+        Control::open_installed(withdrawn, endpoint, || anyhow::bail!("withdrawn"))
+            .await
+            .is_err()
+    );
+    assert!(expired()? && budget.pending()?.is_some());
+
+    let (loaded, endpoint) = inputs()?;
+    let lock = endpoint.socket.with_extension("lock");
+    let service = Control::open_installed(loaded, endpoint, move || {
+        ensure!(Lock::try_acquire(&lock)?.is_none(), "service lock missing");
+        Ok(())
+    })
+    .await?;
+    let state = &service.0.state;
+    assert!(state.execution.is_none());
+    assert!(!expired()? && budget.pending()?.is_none());
+    age()?;
+    state.maintain(None).await?;
+    assert!(!expired()? && state.execution.is_none());
+    age()?;
+    db.execute(
+        "UPDATE budget_identity SET id=?1",
+        [Uuid::new_v4().to_string()],
+    )?;
+    assert!(state.maintain(None).await.is_err());
+    assert!(expired()?);
+    service.shutdown().await
 }
 
 async fn closed(mut stream: UnixStream) -> Result<()> {

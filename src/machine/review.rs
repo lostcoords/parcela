@@ -23,6 +23,12 @@ pub(super) fn current(machine_id: uuid::Uuid, review: &Review) -> Result<()> {
     Ok(())
 }
 
+fn check_enrollment(machine_id: uuid::Uuid, review: &Review) -> Result<()> {
+    current(machine_id, review)?;
+    review.settings()?;
+    Ok(())
+}
+
 pub(super) async fn run() -> Result<()> {
     let machine = Machine::load()?;
     let review = machine.review().context("reviews are disabled")?;
@@ -35,16 +41,14 @@ pub(super) async fn run() -> Result<()> {
     let signals = Signals::new()?;
     let assignment = review.assignment(&machine);
     let inputs = review.settings()?.load(&assignment)?;
+    check_enrollment(machine.id, review)?;
     if let Some(issue) = inputs.execution_issue {
         eprintln!("Private inbox only. {issue}.");
     }
-    let service = Control::open(
-        inputs.policy,
-        inputs.github,
-        inputs.app,
-        Endpoint::new(assignment)?,
-        inputs.execution,
-    )
+    let enrolled = review.clone();
+    let service = Control::open_installed(inputs, Endpoint::new(assignment)?, move || {
+        check_enrollment(machine.id, &enrolled)
+    })
     .await?;
     let mut next = tokio::time::Instant::now();
     let result = loop {
@@ -55,7 +59,7 @@ pub(super) async fn run() -> Result<()> {
             break Err(anyhow::anyhow!("private review service stopped"));
         }
         if tokio::time::Instant::now() >= next {
-            if let Err(error) = current(machine.id, review).and_then(|_| review.settings()) {
+            if let Err(error) = check_enrollment(machine.id, review) {
                 break Err(error);
             }
             next = tokio::time::Instant::now() + Duration::from_secs(2);

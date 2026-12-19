@@ -135,20 +135,34 @@ fn credentials_bind_both_clients_and_execution_failure_retains_the_inbox() -> Re
     let budget = state.path().join("budget");
     let loaded = open(settings.clone(), &state)?;
     assert_eq!(loaded.execution_issue, Some(ExecutionIssue::Budget));
-    assert!(loaded.execution.is_none() && !budget.exists());
+    assert!(loaded.execution.is_none() && loaded.maintenance.is_none() && !budget.exists());
     private_dir(&budget)?;
     let loaded = open(settings.clone(), &state)?;
     assert_eq!(loaded.execution_issue, Some(ExecutionIssue::Budget));
+    assert!(loaded.maintenance.is_none());
     assert!(fs::read_dir(&budget)?.next().is_none());
     let id = Budget::provision_pinned(&budget)?;
-    assert_eq!(
-        open(settings.clone(), &state)?.execution_issue,
-        Some(ExecutionIssue::Budget)
-    );
-    settings.execution.as_mut().unwrap().budget_id = id;
+    let db = rusqlite::Connection::open(budget.join("review.sqlite3"))?;
+    db.execute(
+        "INSERT INTO runs(run,audit,finished,outcome) VALUES ('old','{}',1,'cancelled')",
+        [],
+    )?;
+    let loaded = open(settings.clone(), &state)?;
+    assert_eq!(loaded.execution_issue, Some(ExecutionIssue::Budget));
+    assert!(loaded.maintenance.is_none() && loaded.execution.is_none());
+    let vm = settings.execution.as_mut().unwrap();
+    vm.budget_id = id;
+    let run = Uuid::new_v4();
+    vm.recover_after_reboot = Some(run);
     let loaded = open(settings.clone(), &state)?;
     assert_eq!(loaded.execution_issue, Some(ExecutionIssue::Image));
     assert!(loaded.execution.is_none());
+    let maintenance = loaded.maintenance.unwrap();
+    assert_eq!(maintenance.recover_after_reboot, Some(run));
+    assert!(maintenance.budget.pending()?.is_none());
+    // Loading a policy does not own the service lock yet.
+    let count: u32 = db.query_one("SELECT count(*) FROM runs", [], |r| r.get(0))?;
+    assert_eq!(count, 1);
     let authority = Authority::new(loaded.policy, loaded.github)?;
     loaded.app.bind(&authority)?;
 
@@ -157,7 +171,7 @@ fn credentials_bind_both_clients_and_execution_failure_retains_the_inbox() -> Re
     assert!(document.get("execution").is_none());
     let loaded = open(serde_json::from_value(document)?, &state)?;
     assert_eq!(loaded.execution_issue, None);
-    assert!(loaded.execution.is_none());
+    assert!(loaded.execution.is_none() && loaded.maintenance.is_none());
     Ok(())
 }
 

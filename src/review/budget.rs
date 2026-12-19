@@ -226,12 +226,22 @@ impl Budget {
 
     /// Isolated callers without an installation pin.
     pub fn open(root: &Path) -> Result<Self> {
-        Self::open_with_identity(root, None)
+        let budget = Self::open_with_identity(root, None)?;
+        budget.prune()?;
+        Ok(budget)
     }
 
     /// Require the identity returned at provisioning, including on reopen
     /// after the original file identity is no longer available.
     pub fn open_pinned(root: &Path, expected: Uuid) -> Result<Self> {
+        let budget = Self::validate_pinned(root, expected)?;
+        budget.prune()?;
+        Ok(budget)
+    }
+
+    /// The installed service must acquire exclusive ownership and recheck
+    /// enrollment before it may prune records or reconcile an old run.
+    pub(super) fn validate_pinned(root: &Path, expected: Uuid) -> Result<Self> {
         ensure!(!expected.is_nil(), "invalid review database identity");
         Self::open_with_identity(root, Some(expected))
     }
@@ -245,7 +255,6 @@ impl Budget {
             expected,
         };
         budget.pending()?;
-        budget.prune()?;
         Ok(budget)
     }
 

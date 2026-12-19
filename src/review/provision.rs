@@ -56,9 +56,16 @@ pub struct Loaded {
     pub policy: Policy,
     pub github: GitHubApp,
     pub app: Installation,
+    /// Available independently of the VM, only after checking the policy pin.
+    pub(super) maintenance: Option<Maintenance>,
     pub execution: Option<Execution>,
     /// None for both a healthy runtime and an intentionally read-only inbox.
     pub execution_issue: Option<ExecutionIssue>,
+}
+
+pub(super) struct Maintenance {
+    pub budget: Budget,
+    pub recover_after_reboot: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,21 +147,30 @@ impl Settings {
         let github = GitHubApp::new(&policy, secret.to_owned())?;
         let pem = bounded(private::credential(&credentials.join("github.pem"))?, 16384)?;
         let app = Installation::new(&policy, self.installation, signing_key(&pem)?)?;
-        let (execution, execution_issue) = match self
-            .execution
-            .map(|vm| vm.open(&policy, uid, state, assets))
-            .transpose()
-        {
-            Ok(vm) => (vm, None),
-            Err(issue) => (None, Some(issue)),
-        };
-        Ok(Loaded {
+        let mut loaded = Loaded {
             policy,
             github,
             app,
-            execution,
-            execution_issue,
-        })
+            maintenance: None,
+            execution: None,
+            execution_issue: None,
+        };
+        let Some(vm) = self.execution else {
+            return Ok(loaded);
+        };
+        let Ok(budget) = Budget::validate_pinned(&state.join("budget"), vm.budget_id) else {
+            loaded.execution_issue = Some(ExecutionIssue::Budget);
+            return Ok(loaded);
+        };
+        loaded.maintenance = Some(Maintenance {
+            budget: budget.clone(),
+            recover_after_reboot: vm.recover_after_reboot,
+        });
+        match vm.open(&loaded.policy, uid, assets, budget) {
+            Ok(execution) => loaded.execution = Some(execution),
+            Err(issue) => loaded.execution_issue = Some(issue),
+        }
+        Ok(loaded)
     }
 }
 
@@ -197,11 +213,9 @@ impl ExecutionSettings {
         self,
         policy: &Policy,
         uid: u32,
-        state: &Path,
         assets: &Path,
+        budget: Budget,
     ) -> Result<Execution, ExecutionIssue> {
-        let budget = Budget::open_pinned(&state.join("budget"), self.budget_id)
-            .map_err(|_| ExecutionIssue::Budget)?;
         let (manifest, kernel, initrd) = self
             .images(policy, |name| admin_file(&assets.join(name)))
             .map_err(|_| ExecutionIssue::Image)?;
@@ -210,7 +224,6 @@ impl ExecutionSettings {
             .map_err(|_| ExecutionIssue::Runtime)?;
         runtime.probe().map_err(|_| ExecutionIssue::Runtime)?;
         Ok(Execution {
-            recover_after_reboot: self.recover_after_reboot,
             budget,
             runtime,
             manifest,

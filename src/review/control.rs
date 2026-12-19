@@ -20,6 +20,7 @@ use super::{
     authority::{Authority, Browser, GitHubApp, Policy, Revocation},
     budget::Budget,
     installation::{Installation, TokenIssue},
+    provision::Loaded,
     sandbox::Runtime,
     source::Manifest,
 };
@@ -41,8 +42,6 @@ use uuid::Uuid;
 /// The broker checks the contents of both descriptors against the manifest
 /// again on every launch, before reading any source.
 pub struct Execution {
-    /// An operator may acknowledge one interrupted run on a later boot.
-    pub recover_after_reboot: Option<Uuid>,
     pub budget: Budget,
     pub runtime: Runtime,
     pub manifest: Manifest,
@@ -80,6 +79,8 @@ struct State {
     authority: Authority<GitHubApp>,
     app: Installation,
     warning: Mutex<Option<TokenWarning>>,
+    enrollment: Box<dyn Fn() -> Result<()> + Send + Sync>,
+    maintenance: Option<Budget>,
     execution: Option<Execution>,
     sessions: Mutex<HashMap<[u8; 32], Arc<Session>>>,
     work: Arc<Semaphore>,
@@ -88,6 +89,33 @@ struct State {
 }
 
 impl State {
+    fn check_enrollment(&self) -> Result<()> {
+        (self.enrollment)()
+    }
+
+    /// Keep the registry's exclusive lock alive throughout blocking I/O.
+    /// Only startup supplies an explicitly approved recovery UUID.
+    async fn maintain(self: &Arc<Self>, recover: Option<Uuid>) -> Result<()> {
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || {
+            state.check_enrollment()?;
+            let Some(budget) = &state.maintenance else {
+                return Ok(());
+            };
+            budget.prune()?;
+            if let Some(run) = recover
+                && budget.pending()?.is_some()
+                && budget.reconcile_after_reboot(run).is_err()
+            {
+                eprintln!(
+                    "Review cleanup unconfirmed. Verify the pending run and boot before retrying."
+                );
+            }
+            Ok(())
+        })
+        .await?
+    }
+
     fn warning(&self, error: &anyhow::Error, run: Option<Uuid>) -> Option<TokenIssue> {
         let issue = *error.downcast_ref::<TokenIssue>()?;
         *self.warning.lock().expect("token warning") = Some(TokenWarning { issue, run });
@@ -129,14 +157,8 @@ impl State {
                 return Ok(());
             }
             let now = super::boot_time()?;
-            if now >= next
-                && let Some(vm) = &self.execution
-            {
-                let budget = vm.budget.clone();
-                if !matches!(
-                    tokio::task::spawn_blocking(move || budget.prune()).await,
-                    Ok(Ok(()))
-                ) {
+            if now >= next && self.maintenance.is_some() {
+                if self.maintain(None).await.is_err() {
                     self.close();
                     anyhow::bail!("review retention maintenance failed");
                 }
@@ -281,8 +303,7 @@ impl Drop for Owner {
 #[derive(Clone)]
 pub struct Control(Arc<Owner>);
 impl Control {
-    /// Open once, before routing connections. The installation owns the App
-    /// registration and exact DNS and certificate scopes.
+    /// An isolated controller has no installed maintenance authority.
     pub async fn open(
         policy: Policy,
         github: GitHubApp,
@@ -290,6 +311,36 @@ impl Control {
         endpoint: Endpoint,
         execution: Option<Execution>,
     ) -> Result<Self> {
+        Self::open_installed(
+            Loaded {
+                policy,
+                github,
+                app,
+                maintenance: None,
+                execution,
+                execution_issue: None,
+            },
+            endpoint,
+            || Ok(()),
+        )
+        .await
+    }
+
+    /// Open once, before routing connections. Recheck the installed policy
+    /// after acquiring the service lock and before any budget maintenance.
+    pub async fn open_installed(
+        inputs: Loaded,
+        endpoint: Endpoint,
+        enrollment: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let Loaded {
+            policy,
+            github,
+            app,
+            execution,
+            maintenance,
+            ..
+        } = inputs;
         ensure!(
             execution
                 .as_ref()
@@ -302,23 +353,15 @@ impl Control {
         app.bind(&authority)?;
         let (links, listener) =
             Registry::listen(endpoint, account, &authority.policy().control).await?;
-        // The service holds the one exclusive lock. No handler can yet
-        // acquire capacity. Same-boot ambiguity must survive a restart.
-        if let Some(vm) = &execution
-            && let Some(run) = vm.recover_after_reboot
-            && !matches!(vm.budget.pending(), Ok(None))
-            && vm.budget.reconcile_after_reboot(run).is_err()
-        {
-            eprintln!(
-                "Review cleanup unconfirmed. Verify the pending run and boot before retrying."
-            );
-        }
+        let recover = maintenance.as_ref().and_then(|m| m.recover_after_reboot);
         let state = Arc::new(State {
             account,
             slug,
             links,
             app,
             warning: Mutex::new(None),
+            enrollment: Box::new(enrollment),
+            maintenance: maintenance.map(|m| m.budget),
             execution,
             authority,
             sessions: Mutex::new(HashMap::new()),
@@ -326,6 +369,7 @@ impl Control {
             closed: Revocation::new(),
             tasks: tasks::Tasks::new(),
         });
+        state.maintain(recover).await?;
         state.tasks.start(state.clone().accept(listener))?;
         state.tasks.start(state.clone().monitor())?;
         Ok(Self(Arc::new(Owner { state })))
