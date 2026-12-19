@@ -6,7 +6,9 @@ use crate::{
     state::private,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-use std::{fs, io::Read, net::TcpListener, os::unix::fs::MetadataExt, path::Path};
+use std::{
+    collections::BTreeSet, fs, io::Read, net::TcpListener, os::unix::fs::MetadataExt, path::Path,
+};
 use x509_parser::{prelude::FromDer, public_key::RSAPublicKey};
 
 const CONTROL: &str = "review.parcela.test";
@@ -110,7 +112,14 @@ fn serve() -> Result<()> {
     let server = Server::new(TcpListener::bind(("127.0.0.1", 443))?, chain, key)?;
     let data = Repository::new();
     private::write_bytes(&root.join("counts"), b"0 0\n")?;
+    let source = format!(
+        "GET /repos/acme/shop/git/commits/{} HTTP/1.1",
+        data.heads[0]
+    );
+    let mut reads = 0;
+    private::write_bytes(&root.join("head-reads"), b"0\n")?;
     let mut provider = Provider::default();
+    let mut racing = BTreeSet::new();
     provider.listen(server, move |state, request| {
         state.dismissed = root.join("dismiss").try_exists()?;
         state.changed = root.join("head").try_exists()?;
@@ -118,6 +127,16 @@ fn serve() -> Result<()> {
         state.hold = root.join("hold").try_exists()? && !root.join("release").try_exists()?;
         let before = state.counts();
         let response = dispatch(state, request, &public, &data)?;
+        if request.line == source {
+            reads += 1;
+            private::write_bytes(&root.join("head-reads"), format!("{reads}\n").as_bytes())?;
+        }
+        // The guest arms this barrier only after both browser offers. Each
+        // confirmation has passed the early busy check before GET /user.
+        if request.line == USER && root.join("race").try_exists()? {
+            ensure!(racing.insert(state.users[bearer(request)?].1.id));
+            state.hold_user = Some(Box::new(|| true));
+        }
         let (issued, revoked) = state.counts();
         if before != (issued, revoked) {
             private::write_bytes(
@@ -130,8 +149,16 @@ fn serve() -> Result<()> {
 
     private::write_bytes(&root.join("ready"), b"")?;
     let holding = root.join("holding");
+    let paired = root.join("paired");
     while !root.join("stop").try_exists()? {
-        if provider.holding() {
+        if root.join("race").try_exists()? {
+            if provider.state.lock().unwrap().held.len() == 2 && !paired.try_exists()? {
+                private::write_bytes(&paired, b"")?;
+            }
+        } else if paired.try_exists()? {
+            provider.hold_contents(false);
+            fs::remove_file(&paired)?;
+        } else if provider.holding() {
             if !holding.try_exists()? {
                 private::write_bytes(&holding, b"")?;
             }

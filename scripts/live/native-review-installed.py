@@ -10,11 +10,9 @@ import select
 import shutil
 import signal
 import socket
-import sqlite3
 import stat
 import struct
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
@@ -22,14 +20,9 @@ import uuid
 import device
 import reviews
 from accounts import poll, run
-from reviews import CREDS, ROLE, STATE, UNIT, check
-
-ASSETS = Path("/opt/parcela/review")
-BUDGET = STATE / "budget"
-PROVIDER = Path("/run/provider")
-CHROMIUM = "/usr/lib/chromium/chromium"
-BRAVE = "/opt/brave-bin/brave"
-ENV = {"PATH": "/usr/bin", "PARCELA_NO_TRUST": "1"}
+from reviews import CREDS, ROLE, UNIT, check
+from review_browsers import (ASSETS, BRAVE, BUDGET, CHROMIUM, ENV, PROVIDER,
+                             audit, browser, counts, pending, race, records)
 
 
 def digest(path):
@@ -79,17 +72,6 @@ def provision_budget():
                             env={**ENV, "PARCELA_TEST_REVIEW_BUDGET": str(BUDGET)},
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     return str(uuid.UUID(result.stdout.strip()))
-
-
-def records():
-    with contextlib.closing(sqlite3.connect(f"file:{BUDGET}/review.sqlite3?mode=ro", uri=True)) as db:
-        return dict(db.execute("SELECT run, outcome FROM runs"))
-
-
-def pending():
-    active = [run for run, outcome in records().items() if outcome is None]
-    assert len(active) <= 1
-    return active[0] if active else None
 
 
 def answer(sock):
@@ -155,19 +137,12 @@ def provider():
             assert driver.wait(timeout=5) == 0
 
 
-def counts():
-    issued, revoked = (PROVIDER / "counts").read_text().split()
-    return int(issued), int(revoked)
-
-
-def watch_guest(execution):
-    with contextlib.closing(sqlite3.connect(f"file:{BUDGET}/review.sqlite3?mode=ro", uri=True)) as db:
-        raw, = db.execute("SELECT audit FROM runs WHERE finished IS NULL").fetchone()
-    audit = json.loads(raw)
-    assert audit["approved"]["image"] == execution["manifest_sha256"]
-    assert audit["approved"]["actor"] == 2 and audit["approved"]["pull"] == 42
-    assert audit["controller"]["pid"] == reviews.pid()
-    running = audit["phase"]["running"]
+def watch_guest(execution, actor=2):
+    active = audit(pending())
+    assert active["approved"]["image"] == execution["manifest_sha256"]
+    assert active["approved"]["actor"] == actor and active["approved"]["pull"] == 42
+    assert active["controller"]["pid"] == reviews.pid()
+    running = active["phase"]["running"]
     uid = pwd.getpwnam(ROLE).pw_uid
     group = Path("/sys/fs/cgroup/system.slice", UNIT)
     assert (group / "pids.max").read_text().strip() == "128"
@@ -197,22 +172,13 @@ def verify_exit(handles):
 
 
 def exercise(executable, mode, execution):
-    observer = pwd.getpwnam("observer")
-    uid, gid = observer.pw_uid, observer.pw_gid
-    folder = Path(tempfile.mkdtemp(dir="/tmp"))
-    shutil.copyfile(device.ROOT, folder / "operator.pem")
-    os.chown(folder, uid, gid)
-    env = dict(ENV, HOME=str(folder), PARCELA_CHROMIUM_EXECUTABLE=executable,
-               PARCELA_TEST_CONTROL_PORT="36441", PARCELA_TEST_INSTALLED="1")
-    argv = ["node", "/suite/check-control.mjs", "--pipe", mode, execution["manifest_sha256"]]
     handles = []
     started = time.clock_gettime(time.CLOCK_BOOTTIME)
     before = records()
     issued, revoked = counts()
     assert issued == revoked and pending() is None
     print("GUEST installed", Path(executable).name, mode)
-    with subprocess.Popen(argv, user=uid, group=gid, extra_groups=[], cwd=folder, env=env,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+    with browser(executable, mode, execution) as child:
         try:
             print("CONTROL ready", file=child.stdin, flush=True)
             for line in child.stdout:
@@ -296,9 +262,10 @@ def exercise(executable, mode, execution):
 
 def first(policy, assets):
     execution = dict(assets, budget_id=provision_budget())
-    policy.update(names="domains", review={**reviews.POLICY, "github": {
+    policy.update(names="domains", review={**reviews.POLICY,
+        "peers": {**reviews.POLICY["peers"], "vm-peer-3": 203}, "github": {
         "client_id": "Iv1ReviewFixture", "repository": 1, "slug": "acme/shop",
-        "installation": 23, "authors": [3], "reviewers": [2], "execution": execution}})
+        "installation": 23, "authors": [3], "reviewers": [2, 4], "execution": execution}})
     result = device.provision(policy)
     assert result["review"]["execution"]
     poll(reviews.ready, 25)
@@ -307,6 +274,7 @@ def first(policy, assets):
         exercise(CHROMIUM, "suspend", execution)
         exercise(BRAVE, "watchdog", execution)
         return
+    race(execution, watch_guest, verify_exit)
     exercise(CHROMIUM, "stop", execution)
     exercise(BRAVE, "dismiss", execution)
     exercise(CHROMIUM, "peer", execution)

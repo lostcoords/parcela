@@ -72,6 +72,7 @@ if [[ $mode != dashboard ]]; then
             fi
             mv "$root/native-device.py" "$root/reviews.py"
             install -m644 "$base/scripts/live/native-review-installed.py" "$root/native-device.py"
+            install -m644 "$base/scripts/live/native-review-browsers.py" "$root/review_browsers.py"
         fi
         install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
     fi

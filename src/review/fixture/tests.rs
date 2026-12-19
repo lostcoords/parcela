@@ -12,7 +12,7 @@ use std::{fs::Permissions, io::Read, os::unix::fs::PermissionsExt, time::Instant
 
 const CONTROL: &str = "review.parcela.test";
 
-fn login(authority: &mut Authority<GitHubApp>, peer: Uuid, valid: bool) -> Result<HeaderMap> {
+fn login(authority: &Authority<GitHubApp>, peer: Uuid, prefix: &str) -> Result<HeaderMap> {
     fn headers(cookie: &str) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
         headers.insert(COOKIE, cookie.split_once(';').unwrap().0.parse()?);
@@ -25,8 +25,8 @@ fn login(authority: &mut Authority<GitHubApp>, peer: Uuid, valid: bool) -> Resul
     let challenge = challenge
         .strip_suffix("&code_challenge_method=S256")
         .unwrap();
-    let code = if valid { challenge } else { "wrong" };
-    let callback = format!("https://{CONTROL}/github/callback?state={state}&code=fixture_{code}");
+    let callback =
+        format!("https://{CONTROL}/github/callback?state={state}&code={prefix}{challenge}");
     let browser = Browser {
         peer,
         headers: &headers(&start.set_cookie)?,
@@ -34,16 +34,73 @@ fn login(authority: &mut Authority<GitHubApp>, peer: Uuid, valid: bool) -> Resul
     headers(&authority.callback(browser, &callback)?.set_cookie)
 }
 
+#[cfg(feature = "private-ingress")]
+#[test]
+fn overlapping_confirmations_preserve_both_reviewers_and_reserve_only_one_slot() -> Result<()> {
+    let (mut policy, app, _, provider) = provider(CONTROL)?;
+    policy.reviewers.insert(4);
+    let authority = Authority::new(policy, app)?;
+    let inputs = Inputs {
+        scope: "offline-v1".into(),
+        image: "c".repeat(64),
+    };
+    let [first, other] = [Uuid::new_v4(), Uuid::new_v4()];
+    let first = Browser {
+        peer: first,
+        headers: &login(&authority, first, "fixture_")?,
+    };
+    let other = Browser {
+        peer: other,
+        headers: &login(&authority, other, "fixture_other_")?,
+    };
+    let one = authority.inspect(first, 42, &inputs)?;
+    let two = authority.inspect(other, 42, &inputs)?;
+    assert_eq!((one.details.actor, one.details.review_id), (2, 72));
+    assert_eq!((two.details.actor, two.details.review_id), (4, 74));
+    assert_eq!(one.details.head, two.details.head);
+    let root = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()?;
+    Budget::provision(root.path())?;
+    let budget = Budget::open(root.path())?;
+    let reserve = |browser, operation| {
+        let (approved, launch) = authority.confirm(browser, operation, true, &inputs)?;
+        Ok::<_, anyhow::Error>((budget.reserve(approved)?, launch))
+    };
+    provider.hold_user();
+    let [(one_slot, one_launch), (two_slot, two_launch)] = thread::scope(|scope| {
+        let a = scope.spawn(|| reserve(first, one.operation));
+        let b = scope.spawn(|| reserve(other, two.operation));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while provider.state.lock().unwrap().held.len() != 2 {
+            ensure!(Instant::now() < deadline, "confirmations did not overlap");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(budget.pending()?.is_none());
+        provider.hold_contents(false);
+        Ok::<_, anyhow::Error>([a.join().unwrap()?, b.join().unwrap()?])
+    })?;
+    assert!(!one_launch.revocation().ended() && !two_launch.revocation().ended());
+    let (slot, actor, run) = match (one_slot, two_slot) {
+        (Some(slot), None) => (slot, 2, one.operation),
+        (None, Some(slot)) => (slot, 4, two.operation),
+        _ => anyhow::bail!("expected one reservation"),
+    };
+    let approved = budget.pending()?.unwrap().approved;
+    assert_eq!((approved.actor, approved.run), (actor, run));
+    slot.cancel()
+}
+
 #[test]
 fn changed_inbox_head_dismissal_and_role_loss_withdraw_authority() -> Result<()> {
     let (policy, app, installation, provider) = provider(CONTROL)?;
     let account = policy.account;
-    let mut authority = Authority::new(policy, app)?;
+    let authority = Authority::new(policy, app)?;
     let peer = Uuid::new_v4();
-    assert!(login(&mut authority, peer, false).is_err());
+    assert!(login(&authority, peer, "fixture_wrong_").is_err());
     let browser = Browser {
         peer,
-        headers: &login(&mut authority, peer, true)?,
+        headers: &login(&authority, peer, "fixture_")?,
     };
     let inputs = Inputs {
         scope: "offline-v1".into(),
@@ -90,11 +147,11 @@ fn cancellation_revokes_the_token_during_a_stalled_read() -> Result<()> {
 
 fn export(cancel: bool) -> Result<()> {
     let (policy, app, installation, provider) = provider(CONTROL)?;
-    let mut authority = Authority::new(policy, app)?;
+    let authority = Authority::new(policy, app)?;
     let peer = Uuid::new_v4();
     let browser = Browser {
         peer,
-        headers: &login(&mut authority, peer, true)?,
+        headers: &login(&authority, peer, "fixture_")?,
     };
 
     let mut image = tempfile::tempfile()?;

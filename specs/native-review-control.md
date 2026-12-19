@@ -195,7 +195,7 @@ Linux systemd machine twice without a network adapter. It keeps installation
 state on a disposable disk. A temporary issuer signs the local HTTPS
 provider, control site and wildcard. Only the staged binary trusts this
 issuer. A fixed loopback DNS responder supplies the guest's private zone.
-The GitHub App key, signed-in reviewer, source, peer and device are
+The GitHub App key, signed-in reviewers, source, peers and device are
 synthetic. The host supplies no repository credentials.
 
 The administrator chooses one owner and one private review policy. The
@@ -244,6 +244,24 @@ processes in the cgroup. An interrupted cleanup cannot release the slot
 without verified evidence. A controller crash keeps the slot occupied. An exact acknowledgment on a
 later boot reconciles the audit without reopening the app. See
 [capacity and recovery](native-review-budget.md) for the decision rules.
+
+The [browser race](../scripts/live/native-review-browsers.py) runs Chromium
+as `observer` and Brave as `bob` with private profiles. Each uses a
+different fixture peer and a different approved GitHub user for PR 42.
+Both see a free slot and confirm the same revision. The provider holds
+both identity checks until the driver sees both confirmations in flight
+and an empty budget. It then pauses the first source read so the driver
+can match the single reservation to the winning browser's operation
+and reviewer while the other browser sees **Guest slot busy**.
+
+The driver checks one contents token, one head read, one audited emulator
+and one working preview. The second reviewer cannot open its URL. After
+Stop closes the streams and both process handles signal exit, the second
+reviewer checks approval again and confirms a fresh operation on a new
+origin. This exercises two Linux browser accounts against a single
+installation with Alice as the configured owner. The dedicated review
+account runs the service. Multi-owner installations and live GitHub or
+tailnet identities remain outside this check.
 
 Keep B10–B12 and N10 open for actual private DNS and device coverage,
 independent GitHub approval, browser consent, representative resource

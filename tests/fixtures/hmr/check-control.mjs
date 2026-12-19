@@ -17,6 +17,10 @@ assert.equal(process.env.PARCELA_NO_TRUST, '1');
 const reviewPort = Number(process.env.PARCELA_TEST_CONTROL_PORT);
 const host = 'https://review.parcela.test';
 const item = host + '/acme/shop/pull/42';
+const racing = mode === 'race';
+if (racing) assert(pipe && process.env.PARCELA_TEST_INSTALLED === '1' && [36441, 36443].includes(reviewPort));
+const otherReviewer = racing && reviewPort === 36443;
+const launched = /^https:\/\/pr-[a-z2-7]{16}\.apps\.preview\.test\/$/;
 // In the role VM only the trusted supervisor starts the two drivers. It
 // supplies the public digest for consent and no emulator configuration.
 const digest = pipe ? manifest : process.env.PARCELA_TEST_REVIEW_HASH;
@@ -99,7 +103,7 @@ async function login(context) {
     assert.equal(query.get('code_challenge_method'), 'S256');
     const callback = new URL(query.get('redirect_uri'));
     callback.searchParams.set('state', query.get('state'));
-    callback.searchParams.set('code', 'fixture_' + query.get('code_challenge'));
+    callback.searchParams.set('code', (otherReviewer ? 'fixture_other_' : 'fixture_') + query.get('code_challenge'));
     const document = '<a href="' + callback.href + '">Approve fixture identity</a>';
     await github.send('Fetch.fulfillRequest', {
       requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
@@ -150,6 +154,7 @@ async function exercise() {
   assert.equal(await line(), 'ready');
   const context = await profile('reviewer');
   const page = await login(context);
+  if (racing) return compete(context, page);
   await waitForState('0 0 false false');
   if (mode === 'inbox') {
     assert.equal(await line('lose-revoke'), 'ok');
@@ -205,7 +210,7 @@ try {
   }
 }
 
-async function launch(context, page) {
+async function launch(context, page, retry = false) {
   if (mode === 'tabs') {
     const concurrent = await context.newPage();
     await concurrent.goto(item);
@@ -218,12 +223,12 @@ async function launch(context, page) {
     assert.equal(await line('release'), 'ok');
     await first;
   } else {
-    await button(page, 'Check approval').click();
+    await button(page, retry ? 'Check approval again' : 'Check approval').click();
   }
   await page.getByRole('heading', { name: 'Review this revision' }).waitFor();
   const busy = contexts.length > 1;
   await readiness(page, {
-    'Inbox access': busy ? 'Refresh to check' : 'Last refresh succeeded · Read only',
+    'Inbox access': busy || racing ? 'Refresh to check' : 'Last refresh succeeded · Read only',
     'Independent approval': 'Verified for this revision',
     'Trusted source': 'Scope pinned · Files pending verification',
     'Disposable VM': 'Configured · Image pending verification',
@@ -246,6 +251,11 @@ async function launch(context, page) {
   assert.equal(await accept.isChecked(), false);
   assert.equal(await accept.evaluate(el => el.form.checkValidity()), false);
   await accept.check();
+  if (racing) {
+    assert(offer.includes(otherReviewer ? 'GitHub user 4 · Review 74' : 'GitHub user 2 · Review 72'));
+    const operation = await page.locator('#confirm input[name="operation"]').inputValue();
+    assert.equal(await line('armed ' + operation), 'launch');
+  }
   if (mode === 'stop' && contexts.length === 1) {
     // Cancel a single submission to model a suppressed progress tab.
     await page.locator('#confirm').evaluate(form => {
@@ -267,6 +277,40 @@ async function launch(context, page) {
   ]);
   await button(page, 'Stop preview').waitFor();
   return progress;
+}
+
+async function slotBusy(progress) {
+  await progress.getByRole('heading', { name: 'Guest slot busy' }).waitFor();
+  await button(progress, 'Check approval again').waitFor();
+  assert.match(await content(progress), /Nothing was queued/);
+  assert.equal(await button(progress, 'Launch and open').count(), 0);
+}
+
+async function compete(context, page) {
+  let app = await launch(context, page);
+  const result = await line('submitted');
+  if (result === 'busy') {
+    await slotBusy(app);
+    assert.equal(postbacks.length, 0);
+    const copied = await line('busy');
+    assert.match(copied, launched);
+    const visitor = await context.newPage();
+    assert.equal((await visitor.goto(copied)).status(), 403);
+    await visitor.close();
+    assert.equal(await line('denied'), 'retry');
+    assert.equal(postbacks.length, 0);
+    await page.close();
+    page = app;
+    app = await launch(context, page, true);
+    assert.equal(await line('submitted'), 'ready');
+  } else {
+    assert.equal(result, 'ready');
+  }
+  const preview = await verifyApp(app, page);
+  assert.equal(await line('running ' + preview.href), 'stop');
+  await button(page, 'Stop preview').click();
+  await app.waitForFunction(() => window.lost === 2, null, { timeout: 14000 });
+  await page.getByRole('heading', { name: 'Preview stopped' }).waitFor();
 }
 
 async function deliver(context, page) {
@@ -330,10 +374,18 @@ async function deliver(context, page) {
     }
     return;
   }
-  const launched = /^https:\/\/pr-[a-z2-7]{16}\.apps\.preview\.test\/$/;
+  const preview = await verifyApp(app, page);
+  await waitForState('2 2 true false');
+  if (pipe && process.env.PARCELA_TEST_INSTALLED === '1') {
+    assert.equal(await line('running'), 'ok');
+  }
+  console.log('PASS verified approval, exact source, private one-use POST, guest root, cookie, POST, reload, WSS and SSE');
+  await withdraw(context, page, app, preview);
+}
+
+async function verifyApp(app, page) {
   await app.waitForURL(launched, { timeout: 38000 });
   await app.getByText('ready', { exact: true }).waitFor();
-  await waitForState('2 2 true false');
   assert.equal(postbacks.length, 1);
   const admission = postbacks[0];
   const headers = await admission.allHeaders();
@@ -374,10 +426,10 @@ async function deliver(context, page) {
     events.onerror = () => { events.close(); window.lost++; };
   });
   await app.waitForFunction(() => window.active === 2);
-  if (pipe && process.env.PARCELA_TEST_INSTALLED === '1') {
-    assert.equal(await line('running'), 'ok');
-  }
-  console.log('PASS verified approval, exact source, private one-use POST, guest root, cookie, POST, reload, WSS and SSE');
+  return preview;
+}
+
+async function withdraw(context, page, app, preview) {
   if (mode === 'stop') {
     const other = await profile('second');
     const copied = await (await other.newPage()).goto(preview.href);
@@ -385,10 +437,7 @@ async function deliver(context, page) {
     const second = await login(other);
     assert.equal(await button(second, 'Stop preview').count(), 0);
     const busy = await launch(other, second);
-    await busy.getByRole('heading', { name: 'Guest slot busy' }).waitFor();
-    await button(busy, 'Check approval again').waitFor();
-    assert.match(await content(busy), /Nothing was queued/);
-    assert.equal(await button(busy, 'Launch and open').count(), 0);
+    await slotBusy(busy);
     await waitForState('2 2 true false');
     const confirmed = await page.locator('dt + dd code').first().innerText();
     await page.goto(host + '/acme/shop/pull/43');

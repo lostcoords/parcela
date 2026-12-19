@@ -1,7 +1,8 @@
 //! Loopback-only GitHub App and installation for the trusted browser tests.
 //! Both use the real HTTPS adapters with per-test TLS roots. A browser
 //! intercepts GitHub's authorization redirect and echoes its S256 challenge
-//! as code=fixture_<challenge> alongside the original state.
+//! as code=fixture_<challenge> alongside the original state. The second
+//! synthetic maintainer uses fixture_other_<challenge>.
 #[cfg(feature = "private-ingress")]
 mod installed;
 mod repository;
@@ -34,9 +35,36 @@ use uuid::Uuid;
 const CLIENT: &str = "Iv1ReviewFixture";
 const SECRET: &str = "disposable";
 const EXCHANGE: &str = "POST /login/oauth/access_token HTTP/1.1";
+const USER: &str = "GET /user HTTP/1.1";
 const DENIED: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
 const DELETED: &str = "HTTP/1.1 204 No Content\r\n\r\n";
 type Reply = (StreamOwned<ServerConnection, TcpStream>, String);
+
+#[derive(Clone, Copy)]
+struct Reviewer {
+    id: u64,
+    login: &'static str,
+    review: u64,
+}
+
+const REVIEWERS: [Reviewer; 2] = [
+    Reviewer {
+        id: 2,
+        login: "reviewer",
+        review: 72,
+    },
+    Reviewer {
+        id: 4,
+        login: "other",
+        review: 74,
+    },
+];
+
+impl Reviewer {
+    fn user(self) -> Value {
+        json!({"id":self.id,"login":self.login})
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -44,13 +72,13 @@ struct State {
     dismissed: bool,
     changed: bool,
     lost: bool,
-    users: BTreeMap<String, String>,
+    users: BTreeMap<String, (String, Reviewer)>,
     issued: usize,
     active: BTreeMap<String, &'static str>,
     hold: bool,
     lose_revoke: bool,
     hold_user: Option<Box<dyn Fn() -> bool + Send>>,
-    held: Option<Reply>,
+    held: Vec<Reply>,
 }
 
 #[derive(Default)]
@@ -102,7 +130,7 @@ impl Provider {
     fn listen(
         &mut self,
         server: Server,
-        answer: impl Fn(&mut State, &Seen) -> Result<String> + Send + 'static,
+        mut answer: impl FnMut(&mut State, &Seen) -> Result<String> + Send + 'static,
     ) -> Result<()> {
         let addr = server.listener.local_addr()?;
         let shared = self.state.clone();
@@ -119,13 +147,14 @@ impl Provider {
                 let result = answer(&mut state, &request);
                 // Park only the reply. In particular, the client must still be
                 // able to DELETE its contents token while this read is stalled.
-                if state.held.is_none()
-                    && ((state.hold && request.line.starts_with("GET /repos/acme/shop/git/"))
-                        || (request.line == "GET /user HTTP/1.1"
-                            && state.hold_user.as_ref().is_some_and(|hold| hold())))
+                if ((state.hold
+                    && state.held.is_empty()
+                    && request.line.starts_with("GET /repos/acme/shop/git/"))
+                    || (request.line == USER
+                        && state.hold_user.as_ref().is_some_and(|hold| hold())))
                     && let Ok(reply) = result
                 {
-                    state.held = Some((stream, reply));
+                    state.held.push((stream, reply));
                     continue;
                 }
                 drop(state);
@@ -171,14 +200,17 @@ impl Provider {
         let mut state = self.state.lock().unwrap();
         state.hold = hold;
         state.hold_user = None;
-        if !hold && let Some(reply) = state.held.take() {
+        if !hold {
+            let replies = std::mem::take(&mut state.held);
             drop(state);
-            respond(reply);
+            for reply in replies {
+                respond(reply);
+            }
         }
     }
 
     pub(crate) fn holding(&self) -> bool {
-        self.state.lock().unwrap().held.is_some()
+        !self.state.lock().unwrap().held.is_empty()
     }
 
     /// Installation tokens issued and revoked, including inbox refreshes.
@@ -247,31 +279,40 @@ impl State {
                 })
                 .and_then(|s| s.split_once("&code_verifier="))
                 .context("invalid test grant")?;
-            ensure!(
-                code == URL_SAFE_NO_PAD.encode(Sha256::digest(verifier))
-                    && !self.users.values().any(|used| used == code)
-            );
+            let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
+            let actor = if code == challenge {
+                REVIEWERS[0]
+            } else {
+                ensure!(code.strip_prefix("other_") == Some(challenge.as_str()));
+                REVIEWERS[1]
+            };
+            ensure!(!self.users.values().any(|(used, _)| used == &challenge));
             let token = format!("ghu_{}", Uuid::new_v4().simple());
-            self.users.insert(token.clone(), code.to_owned());
+            self.users.insert(token.clone(), (challenge, actor));
             return Ok(ok(
                 &json!({"access_token":token,"token_type":"bearer","scope":""}).to_string(),
             ));
         }
-        ensure!(self.users.contains_key(bearer(request)?) && request.body.is_empty());
-        let actor = json!({"id":2,"login":"reviewer"});
+        ensure!(request.body.is_empty());
+        let (_, actor) = self
+            .users
+            .get(bearer(request)?)
+            .context("unissued user token")?;
         let body = match request.line.as_str() {
-            "GET /user HTTP/1.1" => actor,
+            USER => actor.user(),
             "GET /repos/acme/shop HTTP/1.1" => repo(),
-            "GET /repos/acme/shop/collaborators/reviewer/permission HTTP/1.1" => {
-                json!({"permission":"write","role_name":if self.lost {"write"} else {"maintain"},"user":actor})
+            line if line == format!("GET /repos/acme/shop/collaborators/{}/permission HTTP/1.1", actor.login) => {
+                json!({"permission":"write","role_name":if self.lost {"write"} else {"maintain"},"user":actor.user()})
             }
             "GET /repos/acme/shop/pulls/42 HTTP/1.1" => self.pull(data),
-            "GET /repos/acme/shop/pulls/42/reviews?per_page=100 HTTP/1.1" => json!([{
-                "id":if self.changed {73} else {72},"user":actor,
+            // Every reader must see both approvals. An incomplete list can
+            // revoke the other reviewer's concurrent decision.
+            "GET /repos/acme/shop/pulls/42/reviews?per_page=100 HTTP/1.1" => Value::from(REVIEWERS.map(|reviewer| json!({
+                "id":reviewer.review + u64::from(self.changed),"user":reviewer.user(),
                 "state":if self.dismissed {"DISMISSED"} else {"APPROVED"},
                 "commit_id":data.heads[usize::from(self.changed)],"submitted_at":"2026-12-01T00:00:00Z",
                 "pull_request_url":"https://api.github.com/repos/acme/shop/pulls/42"
-            }]),
+            }))),
             _ => anyhow::bail!("unexpected test user request"),
         };
         Ok(ok(&body.to_string()))
