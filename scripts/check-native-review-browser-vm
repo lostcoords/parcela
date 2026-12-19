@@ -21,15 +21,19 @@ source "$base/scripts/live/native-review-channel-image.sh"
 mkdir -m700 budget
 export PARCELA_TEST_REVIEW_BUDGET="$PWD/budget"
 "$test_driver" --provision
-steps=(stale sealed approved boot-expiry late-attach cancel crash stop access head dismiss peer signal expiry)
+steps=(stale sealed approved boot-expiry late-attach cancel crash stop access head dismiss peer signal expiry site)
 if [[ $review_vite == yes ]]; then steps=(hmr); fi
 for step in "${steps[@]}"; do
     echo "Review case: $step"
     mkdir -m700 "$step"
     ln kernel initrd "$step/"
     (
-        if [[ $step == late-attach ]]; then
-            sed 's/python-http-v1/slow-preface-v1/' manifest.json >"$step/manifest.json"
+        if [[ $step == late-attach || $step == site ]]; then
+            if [[ $step == site ]]; then
+                sed -e 's/"root":"web"/"root":"preview"/' -e 's/python-http-v1/static-site-v1/' manifest.json
+            else
+                sed 's/python-http-v1/slow-preface-v1/' manifest.json
+            fi >"$step/manifest.json"
             chmod 400 "$step/manifest.json"
             PARCELA_TEST_REVIEW_HASH=$(sha256sum "$step/manifest.json" | cut -d' ' -f1)
         else

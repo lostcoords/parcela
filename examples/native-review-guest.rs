@@ -66,11 +66,11 @@ async fn main() -> anyhow::Result<()> {
         return std::future::pending().await;
     }
     let command = match mode {
-        "static-index-v1" => vec![
+        "static-site-v1" => vec![
             "/usr/bin/python3".into(),
             "-ISB".into(),
             "-c".into(),
-            include_str!("native_review/static_index.py").into(),
+            include_str!("native_review/static_site.py").into(),
         ],
         "vite-hmr-v1" => vec!["/usr/bin/node".into(), "/vite/serve.mjs".into()],
         "python-http-v1" | "slow-preface-v1" => vec![
@@ -132,12 +132,9 @@ fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
     use anyhow::{Context, ensure};
     use parcela::review::source::MAX_BUNDLE;
     use std::{
-        fs::{self, DirBuilder, File, OpenOptions},
-        io::{Read, Write},
-        os::{
-            fd::FromRawFd,
-            unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-        },
+        fs::{self, File},
+        io::Read,
+        os::{fd::FromRawFd, unix::fs::MetadataExt},
         path::Path,
     };
 
@@ -186,14 +183,14 @@ fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
             // corrupt bundle or an early guest exit cannot pass this test.
             let files = parcela::review::source::records(&data, expected)?;
             ensure!(files.len() == 1 && files[0].path == "readme.txt" && !files[0].executable);
-            ensure!(static_index(&files).is_err(), "accepted a missing index");
+            ensure!(static_site(&files).is_err(), "accepted a missing index");
             ensure!(app.read_dir()?.next().is_none(), "scratch changed");
             return Ok(Some(b"NOINDEX!"));
         }
-        "static-index-v1" | "vite-hmr-v1" => {
+        "static-site-v1" | "vite-hmr-v1" => {
             let files = parcela::review::source::records(&data, expected)?;
-            if mode == "static-index-v1" {
-                static_index(&files)?;
+            if mode == "static-site-v1" {
+                static_site(&files)?;
             } else {
                 vite_recipe(&files)?;
             }
@@ -204,15 +201,32 @@ fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
         }
         _ => anyhow::bail!("unsupported offline recipe"),
     };
-    // No project process exists yet. All directories are new, private
-    // and owned by this unprivileged guest user.
+    write_source(app, &files)?;
+    Ok(None)
+}
+
+/// The full bundle and recipe were verified before creating any path.
+/// No project process exists yet. Create each private directory exactly
+/// once, parent first, and never accept a preexisting tree.
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+fn write_source(
+    app: &std::path::Path,
+    files: &[parcela::review::source::Record<'_>],
+) -> anyhow::Result<()> {
+    use std::{
+        collections::BTreeSet,
+        fs::{DirBuilder, OpenOptions},
+        io::Write,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+        path::Path,
+    };
     let root = app.join("source");
-    DirBuilder::new().mode(0o700).create(&root)?;
-    if matches!(
-        mode,
-        "python-http-v1" | "slow-preface-v1" | "unsolicited-open-v1"
-    ) {
-        DirBuilder::new().mode(0o700).create(root.join("data"))?;
+    let directories: BTreeSet<_> = files
+        .iter()
+        .flat_map(|entry| Path::new(entry.path).ancestors().skip(1))
+        .collect();
+    for directory in directories {
+        DirBuilder::new().mode(0o700).create(root.join(directory))?;
     }
     for entry in files {
         let mut file = OpenOptions::new()
@@ -223,15 +237,51 @@ fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
             .open(root.join(entry.path))?;
         file.write_all(entry.bytes)?;
     }
-    Ok(None)
+    Ok(())
 }
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
-fn static_index(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        files.len() == 1 && files[0].path == "index.html" && !files[0].executable,
-        "expected a single non-executable index.html"
+fn static_site(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    ensure!(
+        files.iter().any(|f| f.path == "index.html"),
+        "missing index.html"
     );
+    for entry in files {
+        // Only literal URL paths from the operator-selected public tree.
+        // Do not expose hidden files, source maps or project metadata.
+        ensure!(
+            !entry.executable
+                && entry.path.split('/').all(|part| !part.is_empty()
+                    && !part.starts_with('.')
+                    && part.bytes().all(
+                        |b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~')
+                    ))
+                && matches!(
+                    std::path::Path::new(entry.path)
+                        .extension()
+                        .and_then(|s| s.to_str()),
+                    Some(
+                        "html"
+                            | "css"
+                            | "js"
+                            | "mjs"
+                            | "wasm"
+                            | "png"
+                            | "jpg"
+                            | "jpeg"
+                            | "webp"
+                            | "avif"
+                            | "gif"
+                            | "ico"
+                            | "svg"
+                            | "woff"
+                            | "woff2"
+                    )
+                ),
+            "unsupported static file"
+        );
+    }
     Ok(())
 }
 
@@ -282,16 +332,59 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
-    fn static_recipe_requires_exactly_one_plain_index() {
-        let entry = |path, executable| Record {
+    fn static_recipe_publishes_only_a_complete_web_tree() -> anyhow::Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let entry = |path| Record {
             path,
-            executable,
-            bytes: b"<title>fixture</title>",
+            executable: false,
+            bytes: b"fixture",
         };
-        assert!(static_index(&[entry("index.html", false)]).is_ok());
-        assert!(static_index(&[entry("index.html", true)]).is_err());
-        assert!(static_index(&[entry("preview/index.html", false)]).is_err());
-        assert!(static_index(&[entry("app.py", false), entry("index.html", false)]).is_err());
+        let files = [
+            entry("assets/cards/tag.svg"),
+            entry("assets/theme.css"),
+            entry("index.html"),
+            entry("main-a1_b.mjs"),
+        ];
+        static_site(&files)?;
+        static_site(&[entry("index.html")])?;
+        assert!(static_site(&[entry("preview/index.html")]).is_err());
+        let mut executable = entry("main.js");
+        executable.executable = true;
+        assert!(static_site(&[entry("index.html"), executable]).is_err());
+        for extra in [
+            "app.py",
+            ".state/key.js",
+            "assets/.env.css",
+            "assets/a%20b.js",
+            "x#y.css",
+            "a?b.js",
+            "bundle.js.map",
+            "package.json",
+            "image",
+        ] {
+            assert!(
+                static_site(&[entry("index.html"), entry(extra)]).is_err(),
+                "{extra}"
+            );
+        }
+        let app = tempfile::tempdir()?;
+        write_source(app.path(), &files)?;
+        let root = app.path().join("source");
+        for entry in files.iter() {
+            let file = root.join(entry.path);
+            assert_eq!(fs::read(&file)?, entry.bytes);
+            assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                file.parent().unwrap().metadata()?.permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        assert!(write_source(app.path(), &files).is_err());
+        let fresh = tempfile::tempdir()?;
+        std::os::unix::fs::symlink(&root, fresh.path().join("source"))?;
+        assert!(write_source(fresh.path(), &[entry("new.js")]).is_err());
+        assert!(!root.join("new.js").exists());
+        Ok(())
     }
 
     #[test]

@@ -246,26 +246,53 @@ async fn main() -> anyhow::Result<()> {
     second.stop().await?;
     println!("PASS no file, SQLite row or environment marker reused and peer loss closed streams");
 
-    let (_index_owner, index) = guest(44, Fault::StaticIndex).await?;
+    let (_index_owner, index) = guest(44, Fault::StaticSite).await?;
     let backend = &index.channel()?;
     for path in ["/", "/index.html", "/?file=app.py", "/index.html?x=%2F"] {
         ensure!(response(get(backend, path).await?).await? == repository::INDEX);
     }
-    let mut head = backend.open().await?;
-    head.write_all(
-        format!("HEAD / HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes(),
-    )
-    .await?;
-    until(&mut head, b"HTTP/1.1 200 ").await?;
-    until(&mut head, b"Content-Type: text/html; charset=utf-8\r\n").await?;
-    until(
-        &mut head,
-        format!("Content-Length: {}\r\n\r\n", repository::INDEX.len()).as_bytes(),
-    )
-    .await?;
-    ensure!(head.read(&mut [0]).await? == 0, "unexpected HEAD body");
+    for (path, content_type, body) in [
+        ("/", "text/html; charset=utf-8", repository::INDEX),
+        (
+            "/assets/app.mjs?v=44",
+            "text/javascript; charset=utf-8",
+            repository::MODULE,
+        ),
+        (
+            "/assets/theme.css",
+            "text/css; charset=utf-8",
+            repository::STYLE,
+        ),
+        ("/assets/cards/tag.svg", "image/svg+xml", repository::ICON),
+    ] {
+        ensure!(response(get(backend, path).await?).await? == body);
+        let mut head = backend.open().await?;
+        head.write_all(
+            format!("HEAD {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await?;
+        until(&mut head, b"HTTP/1.1 200 ").await?;
+        until(&mut head, b"X-Content-Type-Options: nosniff\r\n").await?;
+        until(
+            &mut head,
+            format!("Content-Type: {content_type}\r\n").as_bytes(),
+        )
+        .await?;
+        until(
+            &mut head,
+            format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes(),
+        )
+        .await?;
+        ensure!(head.read(&mut [0]).await? == 0, "unexpected HEAD body");
+    }
     for path in [
         "/app.py",
+        "/assets/",
+        "/assets/cards/",
+        "/assets%2Fapp.mjs",
+        "/assets/cards/../theme.css",
+        "/assets//theme.css",
+        "/assets/theme.css.map",
         "/preview/",
         "/preview/index.html",
         "//index.html",
@@ -279,7 +306,9 @@ async fn main() -> anyhow::Result<()> {
         );
     }
     index.stop().await?;
-    println!("PASS static preview served only the approved HTML at / and /index.html with queries");
+    println!(
+        "PASS static site served the exact approved HTML, module, CSS and nested image for GET and HEAD"
+    );
 
     let (_missing_owner, missing) = guest(45, Fault::MissingIndex).await?;
     let mut check = timeout(LIMIT, missing.channel()?.open()).await??;

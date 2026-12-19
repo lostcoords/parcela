@@ -21,16 +21,21 @@ const post = "document.forms[0].submit()";
 const hash = createHash('sha256').update(post).digest('base64');
 const command = process.argv[2];
 const mode = process.argv[3] || '--stop';
-assert(['--stop', '--approved', '--boot-expiry', '--late-attach', '--sealed', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale', '--hmr'].includes(mode));
+assert(['--stop', '--approved', '--boot-expiry', '--late-attach', '--sealed', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale', '--site', '--hmr'].includes(mode));
 // The script runs the crash case immediately before Stop. Check a second
 // approved revision of this repository on the same installation afterward.
 const hmr = mode === '--hmr';
-const pull = hmr ? 46 : mode === '--stop' ? 43 : 42;
+const site = mode === '--site';
+const pull = hmr ? 46 : site ? 44 : mode === '--stop' ? 43 : 42;
+const recipe = { '--hmr': 'vite-hmr-v1', '--site': 'static-site-v1', '--late-attach': 'slow-preface-v1' }[mode] ?? 'python-http-v1';
 const item = '/acme/shop/pull/' + pull;
 const cleanCallback = "location.replace('" + item + "')";
 const cleanHash = createHash('sha256').update(cleanCallback).digest('base64');
-const script = await readFile(new URL(hmr ? './review/main.js' : '../../../scripts/live/native-review-channel-app.py', import.meta.url));
-const index = hmr && await readFile(new URL('./review/index.html', import.meta.url));
+const fixture = path => readFile(new URL(path, import.meta.url));
+const script = await fixture(site ? './review/site/assets/app.mjs' : hmr ? './review/main.js' : '../../../scripts/live/native-review-channel-app.py');
+const index = (site || hmr) && await fixture(site ? './review/site/index.html' : './review/index.html');
+const style = site && await fixture('./review/site/assets/theme.css');
+const icon = site && await fixture('./review/site/assets/cards/tag.svg');
 
 // Reproduce the fixture IDs independently of the Rust source reader. No
 // repository, developer configuration or actual Git subprocess is involved.
@@ -39,10 +44,16 @@ function revision(number) {
     const bytes = Buffer.concat(parts.map(part => Buffer.from(part)));
     return createHash('sha1').update(kind + ' ' + bytes.length + '\0').update(bytes).digest();
   };
-  const code = hmr ? script : Buffer.concat([Buffer.from('# synthetic pull ' + number + '\n'), script]);
+  const code = site ? index : hmr ? script : Buffer.concat([Buffer.from('# synthetic pull ' + number + '\n'), script]);
   const app = object('blob', code);
   let tree;
-  if (hmr) {
+  if (site) {
+    const cards = object('tree', '100644 tag.svg\0', object('blob', icon));
+    const assets = object('tree', '100644 app.mjs\0', object('blob', script), '40000 cards\0', cards,
+      '100644 theme.css\0', object('blob', style));
+    const preview = object('tree', '40000 assets\0', assets, '100644 index.html\0', app);
+    tree = object('tree', '40000 preview\0', preview);
+  } else if (hmr) {
     const web = object('tree', '100644 index.html\0', object('blob', index), '100644 main.js\0', app);
     tree = object('tree', '40000 web\0', web);
   } else {
@@ -71,6 +82,34 @@ async function port(socket) {
   socket.listen(0, ip);
   await once(socket, 'listening');
   return socket.address().port;
+}
+
+// Inspect the browser's actual root and subresource loads, including the
+// query strings. A fallback that returns HTML for every path must fail.
+async function checkSite(app, preview, replies) {
+  for (const [path, type, bytes] of [
+    ['/', 'text/html', index],
+    ['/assets/app.mjs?v=44', 'text/javascript', script],
+    ['/assets/theme.css?v=44', 'text/css', style],
+    ['/assets/cards/tag.svg?v=44', 'image/svg+xml', icon],
+  ]) {
+    const reply = replies.get(preview + path);
+    assert(reply, 'missing response for ' + path);
+    assert.equal(reply.status(), 200, path);
+    assert.equal(reply.headers()['content-type']?.split(';')[0], type, path);
+    assert.deepEqual(await reply.headerValues('set-cookie'), [], path);
+    assert.deepEqual(await reply.body(), bytes, path);
+  }
+  assert.equal(await app.title(), 'Review fixture 44');
+  assert.equal(await app.locator('#app').innerText(), 'ready');
+  assert.equal(await app.locator('#app').evaluate(el => getComputedStyle(el).color), 'rgb(24, 92, 68)');
+  const tag = app.getByRole('img', { name: 'Tag' });
+  await tag.waitFor();
+  assert.deepEqual(await tag.evaluate(async img => {
+    await img.decode();
+    return [img.naturalWidth, img.naturalHeight];
+  }), [24, 24]);
+  console.log('PASS approved PR 44 HTML, module, stylesheet and nested SVG loaded and rendered');
 }
 
 // Count the actual Vite protocol frames separately from the visible
@@ -215,8 +254,8 @@ async function test() {
       assert.equal(offer.base, approved.base);
       assert.match(offer.image, /^[0-9a-f]{64}$/);
       assert.equal(offer.image, process.env.PARCELA_TEST_REVIEW_HASH);
-      assert.equal(offer.root, 'web');
-      assert.equal(offer.recipe, hmr ? 'vite-hmr-v1' : mode === '--late-attach' ? 'slow-preface-v1' : 'python-http-v1');
+      assert.equal(offer.root, site ? 'preview' : 'web');
+      assert.equal(offer.recipe, recipe);
       assert.equal(offer.repository, 'acme/shop');
       assert.equal(offer.branch, 'main');
       assert.equal(offer.pull, pull);
@@ -341,10 +380,12 @@ async function test() {
   const { context, page } = await signIn('reviewer');
   const strangerBrowser = early || mode === '--stale' ? null : await signIn('other');
   let submission, bootstrap, rootReply;
+  const siteReplies = new Map();
   context.on('request', r => {
     if (r.url() === preview + admission && r.method() === 'POST') submission = r;
   });
   context.on('response', r => {
+    if (site && r.url().startsWith(preview + '/') && r.request().method() === 'GET') siteReplies.set(r.url(), r);
     if (r.url() === preview + admission && r.request().method() === 'POST') bootstrap = r;
     if (r.url() === preview + '/' && r.request().method() === 'GET') rootReply = r;
   });
@@ -416,9 +457,9 @@ async function test() {
   assert.equal(await page.locator('#app').count(), 0);
   assert.equal(page.url(), controller + item);
   assert.equal(await rootReply.headerValue('alt-svc'), null);
-  assert.deepEqual(await rootReply.headerValues('set-cookie'), hmr ? [] : ['session=fixture; Path=/; Secure; HttpOnly; SameSite=Strict']);
+  assert.deepEqual(await rootReply.headerValues('set-cookie'), hmr || site ? [] : ['session=fixture; Path=/; Secure; HttpOnly; SameSite=Strict']);
   const jar = await context.cookies(preview);
-  assert.deepEqual(jar.map(c => c.name).sort(), hmr ? ['__Host-parcela-access'] : ['__Host-parcela-access', 'session']);
+  assert.deepEqual(jar.map(c => c.name).sort(), hmr || site ? ['__Host-parcela-access'] : ['__Host-parcela-access', 'session']);
   const grant = jar.find(c => c.name === '__Host-parcela-access');
   assert(grant.secure && grant.httpOnly && grant.path === '/' && grant.sameSite === 'Strict' && grant.domain === name);
   assert(grant.value !== issued);
@@ -430,9 +471,11 @@ async function test() {
   assert.equal(await probe({ path: '/api', method: 'POST', headers: { Cookie: auth, Origin: controller } }), 403);
   assert.equal(await probe({ path: '/api', method: 'POST', headers: { Cookie: auth } }), 403);
   const { context: other, page: stranger } = strangerBrowser;
-  const copied = await (await other.newPage()).goto(preview + '/');
+  const visitor = await other.newPage();
+  const copied = await visitor.goto(preview + '/');
   assert.equal(copied.status(), 403);
   assert.match(await copied.text(), /^This preview is private/);
+  if (site) assert.equal((await visitor.goto(preview + '/assets/cards/tag.svg?v=44')).status(), 403);
   assert.deepEqual(await other.cookies(preview), []);
   const [refused] = await Promise.all([
     stranger.waitForResponse(r => r.url() === controller + '/stop'),
@@ -442,22 +485,24 @@ async function test() {
   assert(!stopped && !cancelled);
   console.log('PASS another synthetic control session cannot stop the guest');
   console.log('PASS separate top-level POST, exact origin, single use, private cookie and copied link denied');
-  if (hmr) {
+  if (hmr || site) {
     inspectBudget('--busy');
-    const socket = await exerciseVite(preview);
+    if (site) await checkSite(app, preview, siteReplies);
+    const socket = hmr && await exerciseVite(preview);
     assert.equal(await line({ action: 'refresh' }), 'checked');
     const started = performance.now();
     await Promise.all([
-      once(socket, 'close'),
+      socket && once(socket, 'close'),
       page.getByRole('button', { name: 'Stop' }).click(),
       page.getByText('Guest stopped').waitFor(),
     ]);
-    const elapsed = Math.ceil(performance.now() - started);
-    assert(elapsed <= 2000, 'HMR cancellation took ' + elapsed + 'ms');
-    assert.equal(await probe({ headers: { Cookie: auth } }), 503);
     inspectBudget('--idle');
+    const elapsed = Math.ceil(performance.now() - started);
+    assert(elapsed <= 2000, mode.slice(2) + ' cancellation took ' + elapsed + 'ms');
+    assert.equal(await probe({ headers: { Cookie: auth } }), 503);
+    if (site) assert.equal(await probe({ path: '/assets/cards/tag.svg?v=44', headers: { Cookie: auth } }), 503);
     assert(!failures.length);
-    console.log('PASS Vite socket closed, guest reaped and reservation released in ' + elapsed + 'ms');
+    console.log('PASS ' + (hmr ? 'Vite socket closed, ' : '') + 'guest reaped and reservation released in ' + elapsed + 'ms');
     return;
   }
   const api = await app.evaluate(() => window.fixture);

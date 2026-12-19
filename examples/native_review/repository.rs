@@ -14,7 +14,10 @@ use std::{
 
 pub const SLUG: &str = "acme/shop";
 pub const RECIPE: &str = "python-http-v1";
-pub const INDEX: &[u8] = b"<!doctype html>\n<title>Synthetic pull 44</title>\n";
+pub const INDEX: &[u8] = include_bytes!("../../tests/fixtures/hmr/review/site/index.html");
+pub const MODULE: &[u8] = include_bytes!("../../tests/fixtures/hmr/review/site/assets/app.mjs");
+pub const STYLE: &[u8] = include_bytes!("../../tests/fixtures/hmr/review/site/assets/theme.css");
+pub const ICON: &[u8] = include_bytes!("../../tests/fixtures/hmr/review/site/assets/cards/tag.svg");
 const VITE_INDEX: &[u8] = include_bytes!("../../tests/fixtures/hmr/review/index.html");
 const VITE_MODULE: &[u8] = include_bytes!("../../tests/fixtures/hmr/review/main.js");
 const APP: &[u8] = include_bytes!("../../scripts/live/native-review-channel-app.py");
@@ -33,7 +36,7 @@ pub enum Fault {
     None,
     Open,
     Digest,
-    StaticIndex,
+    StaticSite,
     MissingIndex,
 }
 
@@ -42,7 +45,7 @@ pub fn manifest(fault: Fault) -> Result<Manifest> {
         Fault::None => ("web", RECIPE, "PARCELA_TEST_REVIEW_HASH"),
         Fault::Open => ("web", "unsolicited-open-v1", "PARCELA_TEST_OPEN_HASH"),
         Fault::Digest => ("web", "wrong-digest-v1", "PARCELA_TEST_DIGEST_HASH"),
-        Fault::StaticIndex => ("preview", "static-index-v1", "PARCELA_TEST_INDEX_HASH"),
+        Fault::StaticSite => ("preview", "static-site-v1", "PARCELA_TEST_INDEX_HASH"),
         Fault::MissingIndex => ("preview", "missing-index-v1", "PARCELA_TEST_MISSING_HASH"),
     };
     let name = match fault {
@@ -52,11 +55,14 @@ pub fn manifest(fault: Fault) -> Result<Manifest> {
     let mut data = Vec::new();
     open(&name)?.take(8193).read_to_end(&mut data)?;
     let result = Manifest::verify(&data, &env::var(pin)?)?;
+    let actual = (result.root(), result.recipe());
     ensure!(
-        result.root() == root
-            && (result.recipe() == recipe
-                || (matches!(fault, Fault::None)
-                    && matches!(result.recipe(), "slow-preface-v1" | "vite-hmr-v1"))),
+        actual == (root, recipe)
+            || (matches!(fault, Fault::None)
+                && matches!(
+                    actual,
+                    ("web", "slow-preface-v1" | "vite-hmr-v1") | ("preview", "static-site-v1")
+                )),
         "wrong offline recipe"
     );
     Ok(result)
@@ -126,15 +132,36 @@ impl Source {
             );
             object("tree", [b"40000 web\0".as_slice(), &web].concat())
         } else {
-            let name = if pull == 44 {
-                "index.html"
+            let preview = if pull == 44 {
+                let module = object("blob", MODULE.to_vec());
+                let style = object("blob", STYLE.to_vec());
+                let icon = object("blob", ICON.to_vec());
+                let cards = object("tree", [b"100644 tag.svg\0".as_slice(), &icon].concat());
+                let assets = object(
+                    "tree",
+                    [
+                        b"100644 app.mjs\0".as_slice(),
+                        &module,
+                        b"40000 cards\0",
+                        &cards,
+                        b"100644 theme.css\0",
+                        &style,
+                    ]
+                    .concat(),
+                );
+                object(
+                    "tree",
+                    [
+                        b"40000 assets\0".as_slice(),
+                        &assets,
+                        b"100644 index.html\0",
+                        &app,
+                    ]
+                    .concat(),
+                )
             } else {
-                "readme.txt"
+                object("tree", [b"100644 readme.txt\0".as_slice(), &app].concat())
             };
-            let preview = object(
-                "tree",
-                [format!("100644 {name}\0").as_bytes(), &app].concat(),
-            );
             object("tree", [b"40000 preview\0".as_slice(), &preview].concat())
         };
         let base = hex(&object(

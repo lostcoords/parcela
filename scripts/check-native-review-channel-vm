@@ -19,13 +19,13 @@ for recipe in unsolicited-open-v1 wrong-digest-v1; do
     sed "s/python-http-v1/$recipe/" manifest.json >"$recipe.json"
     chmod 400 "$recipe.json"
 done
-for recipe in static-index-v1 missing-index-v1; do
+for recipe in static-site-v1 missing-index-v1; do
     sed -e 's/"root":"web"/"root":"preview"/' -e "s/python-http-v1/$recipe/" manifest.json >"$recipe.json"
     chmod 400 "$recipe.json"
 done
 PARCELA_TEST_OPEN_HASH=$(sha256sum unsolicited-open-v1.json | cut -d' ' -f1)
 PARCELA_TEST_DIGEST_HASH=$(sha256sum wrong-digest-v1.json | cut -d' ' -f1)
-PARCELA_TEST_INDEX_HASH=$(sha256sum static-index-v1.json | cut -d' ' -f1)
+PARCELA_TEST_INDEX_HASH=$(sha256sum static-site-v1.json | cut -d' ' -f1)
 PARCELA_TEST_MISSING_HASH=$(sha256sum missing-index-v1.json | cut -d' ' -f1)
 export PARCELA_TEST_OPEN_HASH PARCELA_TEST_DIGEST_HASH PARCELA_TEST_INDEX_HASH PARCELA_TEST_MISSING_HASH
 mkdir -m700 budget
