@@ -208,6 +208,7 @@ impl ExecutionSettings {
         let runtime = self
             .runtime(uid, &assets.join("runtime"))
             .map_err(|_| ExecutionIssue::Runtime)?;
+        runtime.probe().map_err(|_| ExecutionIssue::Runtime)?;
         Ok(Execution {
             recover_after_reboot: self.recover_after_reboot,
             budget,
