@@ -193,7 +193,7 @@ impl Fixture {
         let bytes = serde_json::to_vec(&config(root))?;
         let manifest = Manifest::verify(&bytes, &sha256(&bytes))?;
         let dismissed = Rc::new(Cell::new(false));
-        let mut authority = Authority::new(
+        let authority = Authority::new(
             Reviewer {
                 control: "review.example.org".into(),
                 client_id: "Iv1Fixture".into(),

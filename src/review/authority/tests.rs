@@ -1,3 +1,4 @@
+mod concurrency;
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hyper::header::{COOKIE, ORIGIN};
@@ -149,7 +150,7 @@ impl BrowserState {
     }
 }
 
-fn begin(auth: &mut Authority<Fake>, peer: Uuid) -> (BrowserState, String, String) {
+fn begin(auth: &Authority<impl GitHub>, peer: Uuid) -> (BrowserState, String, String) {
     let redirect = auth.begin(peer).unwrap();
     assert!(
         redirect
@@ -260,9 +261,9 @@ fn policy_pins_control_site_and_rejects_injected_query_fields() {
 
 #[test]
 fn callback_is_exact_bound_unique_and_short_lived() {
-    let mut auth = service();
+    let auth = service();
     let peer = Uuid::new_v4();
-    let (b, url, _) = begin(&mut auth, peer);
+    let (b, url, _) = begin(&auth, peer);
     for bad in [
         url.replace("https:", "http:"),
         url.replace("review.example.org", "preview.example.org"),
@@ -275,16 +276,16 @@ fn callback_is_exact_bound_unique_and_short_lived() {
     ] {
         assert!(auth.callback(b.browser(), &bad).is_err());
     }
-    let (other, _, _) = begin(&mut auth, peer);
+    let (other, _, _) = begin(&auth, peer);
     assert!(auth.callback(other.browser(), &url).is_err());
     assert!(auth.callback(b.browser(), &url).is_err());
-    let (mut b, url, _) = begin(&mut auth, peer);
+    let (mut b, url, _) = begin(&auth, peer);
     b.peer = Uuid::new_v4();
     assert!(auth.callback(b.browser(), &url).is_err());
-    let (mut b, url, _) = begin(&mut auth, peer);
+    let (mut b, url, _) = begin(&auth, peer);
     b.headers.append(COOKIE, b.headers[COOKIE].clone());
     assert!(auth.callback(b.browser(), &url).is_err());
-    let (b, url, _) = begin(&mut auth, peer);
+    let (b, url, _) = begin(&auth, peer);
     advance(300);
     assert!(auth.callback(b.browser(), &url).is_err());
     assert_eq!(auth.client.exchange_count.get(), 0);
@@ -293,16 +294,16 @@ fn callback_is_exact_bound_unique_and_short_lived() {
 #[test]
 fn failed_or_delayed_exchange_consumes_the_challenge_and_redacts_provider_errors() {
     let mut auth = service();
-    let (b, url, _) = begin(&mut auth, Uuid::new_v4());
+    let (b, url, _) = begin(&auth, Uuid::new_v4());
     auth.client.exchange_error = true;
     let err = auth.callback(b.browser(), &url).err().unwrap();
     assert!(!format!("{err:#}").contains("sensitive_provider_response"));
     auth.client.exchange_error = false;
     assert!(auth.callback(b.browser(), &url).is_err());
-    let (b, url, _) = begin(&mut auth, b.peer);
+    let (b, url, _) = begin(&auth, b.peer);
     auth.client.exchange_delay = 300;
     assert!(auth.callback(b.browser(), &url).is_err());
-    assert!(auth.sessions.is_empty());
+    assert!(auth.state().sessions.is_empty());
 }
 
 #[test]
@@ -321,7 +322,7 @@ fn membership_requires_private_pin_allowlisted_actor_and_exact_role() {
     ];
     for change in changes {
         let mut auth = service();
-        let (b, url, _) = begin(&mut auth, Uuid::new_v4());
+        let (b, url, _) = begin(&auth, Uuid::new_v4());
         auth.client.access = Some(*change);
         assert!(auth.callback(b.browser(), &url).is_err());
     }
@@ -592,7 +593,7 @@ async fn explicit_stop_logout_and_peer_loss_never_reopen_a_launch() -> Result<()
     assert!(!launch.live());
     let (b, _) = login(&mut auth, b.peer);
     let (other, _) = login(&mut auth, Uuid::new_v4());
-    let (pending, url, _) = begin(&mut auth, b.peer);
+    let (pending, url, _) = begin(&auth, b.peer);
     let launch = serving(&mut auth, &b)?;
     auth.expire_peer(b.peer);
     assert!(!launch.live());

@@ -106,7 +106,7 @@ fn oauth_pkce_and_fresh_authority_checks_over_verified_https() -> Result<()> {
             .replace("APPROVED", "DISMISSED"),
     );
     let (github, calls) = scripted(replies)?;
-    let mut service = Authority::new(policy(), github)?;
+    let service = Authority::new(policy(), github)?;
     let peer = Uuid::new_v4();
     let start = service.begin(peer)?;
     let (_, query) = start.destination.split_once("&state=").unwrap();

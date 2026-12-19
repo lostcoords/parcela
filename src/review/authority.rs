@@ -20,7 +20,7 @@ use login::{Challenge, Session};
 pub use login::{Login, Redirect, Revocation};
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
 use uuid::Uuid;
@@ -82,10 +82,27 @@ type Pins = HashMap<u64, Vec<Weak<Pin>>>;
 pub struct Authority<G: GitHub> {
     client: G,
     policy: Policy,
-    challenges: HashMap<Key, Challenge>,
-    sessions: HashMap<Key, Session<G::User>>,
-    pins: Pins,
+    state: Mutex<State<G::User>>,
     now: Clock,
+}
+
+// Only the bounded in-memory transitions below share a lock. In particular,
+// no observer, callback or lease check carries a guard into a GitHub call.
+struct State<U> {
+    challenges: HashMap<Key, Challenge>,
+    sessions: HashMap<Key, Session<U>>,
+    pins: Pins,
+}
+
+enum Action {
+    Idle,
+    Inspecting {
+        operation: Uuid,
+        pull: u64,
+        evidence: github::Overlap,
+    },
+    Offered(Arc<Pin>),
+    Confirming(Uuid),
 }
 
 #[derive(PartialEq, Eq)]
@@ -275,76 +292,120 @@ impl<G: GitHub> Authority<G> {
         Ok(Self {
             policy,
             client,
-            challenges: HashMap::new(),
-            sessions: HashMap::new(),
-            pins: HashMap::new(),
+            state: Mutex::new(State {
+                challenges: HashMap::new(),
+                sessions: HashMap::new(),
+                pins: HashMap::new(),
+            }),
             now: elapsed,
         })
     }
 
+    fn state(&self) -> MutexGuard<'_, State<G::User>> {
+        self.state.lock().expect("review authority")
+    }
+
     /// Create a fresh short-lived decision for display. Only the server copy
     /// is authoritative. Preparing another offer replaces the previous one.
-    pub fn inspect(&mut self, browser: Browser<'_>, pull: u64, inputs: &Inputs) -> Result<Offer> {
+    pub fn inspect(&self, browser: Browser<'_>, pull: u64, inputs: &Inputs) -> Result<Offer> {
         let start = (self.now)()?;
-        let key = self.authenticate(browser, start)?;
-        let session = self.sessions.get_mut(&key).context("review session lost")?;
-        session.offer = None;
-        let session = self.sessions.get(&key).context("review session lost")?;
-        let details = self.decision(session, pull, inputs)?;
-        let session = self.sessions.get_mut(&key).context("review session lost")?;
+        let operation = Uuid::new_v4();
+        let (key, reviewer) = {
+            let mut state = self.state();
+            let (key, session) = self.identify(&mut state, browser, start)?;
+            session.action = Action::Inspecting {
+                operation,
+                pull,
+                evidence: github::Overlap::default(),
+            };
+            (key, session.reviewer.clone())
+        };
+        let result = self.decision(&reviewer, pull, inputs);
+        let mut state = self.state();
         let now = (self.now)()?;
+        let session = state
+            .sessions
+            .get_mut(&key)
+            .context("review session lost")?;
+        let current =
+            matches!(session.action, Action::Inspecting { operation: id, .. } if id == operation);
+        if current {
+            session.action = Action::Idle;
+        }
+        let details = result?;
         ensure!(
-            session.active(now) && now < start + CHECK,
+            current && reviewer.active(now) && (start..start + CHECK).contains(&now),
             "review inspection expired"
         );
         let offer = Offer {
-            operation: Uuid::new_v4(),
+            operation,
             details,
-            expires_at: (start + CONFIRM).min(session.until),
+            expires_at: (start + CONFIRM).min(reviewer.until),
         };
         let pin = Arc::new(Pin {
             offer: offer.clone(),
             revoked: Revocation::new(),
         });
-        self.pins.retain(|_, pins| {
+        session.action = Action::Offered(pin.clone());
+        state.pins.retain(|_, pins| {
             pins.retain(|pin| pin.strong_count() != 0);
             !pins.is_empty()
         });
-        self.pins
+        state
+            .pins
             .entry(pull)
             .or_default()
             .push(Arc::downgrade(&pin));
-        session.offer = Some(pin);
         Ok(offer)
     }
 
     /// Consume once on an explicit same-origin action, including on denial
     /// or an interrupted provider check. Reserve immediately or discard.
     pub fn confirm(
-        &mut self,
+        &self,
         browser: Browser<'_>,
         operation: Uuid,
         accept_browser_code: bool,
         inputs: &Inputs,
     ) -> Result<(Approved, Launch)> {
         let start = (self.now)()?;
-        let key = self.authenticate(browser, start)?;
-        let session = self.sessions.get_mut(&key).context("review session lost")?;
-        let pin = session
-            .offer
-            .take_if(|p| p.offer.operation == operation)
-            .context("stale review operation")?;
+        let (key, pin, reviewer) = {
+            let mut state = self.state();
+            let (key, session) = self.identify(&mut state, browser, start)?;
+            let Action::Offered(pin) = &session.action else {
+                anyhow::bail!("stale review operation")
+            };
+            ensure!(pin.offer.operation == operation, "stale review operation");
+            let pin = pin.clone();
+            session.action = Action::Idle;
+            ensure!(
+                accept_browser_code && !pin.revoked.ended() && start < pin.offer.expires_at,
+                "explicit review consent required"
+            );
+            session.action = Action::Confirming(operation);
+            (key, pin, session.reviewer.clone())
+        };
+        let result = self.verify(key, &pin.offer.details, inputs, start, pin.offer.expires_at);
+        let mut state = self.state();
+        let session = state
+            .sessions
+            .get_mut(&key)
+            .context("review session lost")?;
         ensure!(
-            accept_browser_code && !pin.revoked.ended() && start < pin.offer.expires_at,
-            "explicit review consent required"
+            matches!(session.action, Action::Confirming(current) if current == operation),
+            "stale review operation"
         );
-        let id = session.id;
-        let revoked = session.revoked.clone();
-        let until = session.until;
-        self.verify(key, &pin.offer.details, inputs, start, pin.offer.expires_at)?;
-        ensure!(!pin.revoked.ended(), "review approval revoked");
+        session.action = Action::Idle;
+        let until = result?;
+        let now = (self.now)()?;
+        ensure!(
+            reviewer.active(now)
+                && !pin.revoked.ended()
+                && (start..until.min(pin.offer.expires_at)).contains(&now),
+            "review approval revoked"
+        );
         let d = &pin.offer.details;
-        let confirm_by = (start + CONFIRM).min(until);
+        let confirm_by = (start + CONFIRM).min(reviewer.until);
         let approved = Approved {
             confirm_by,
             run: operation,
@@ -362,9 +423,9 @@ impl<G: GitHub> Authority<G> {
                 account: self.policy.account,
                 pin,
                 key,
-                session: id,
+                session: reviewer.id,
                 peer: browser.peer,
-                revoked,
+                revoked: reviewer.revoked.clone(),
                 stage: Stage::Reserved,
                 sequence: 0,
                 checked_at: start,
@@ -441,16 +502,24 @@ impl<G: GitHub> Authority<G> {
         start: Duration,
         prior: Duration,
     ) -> Result<Duration> {
-        let session = self.sessions.get(&key).context("review session lost")?;
+        let reviewer = self
+            .state()
+            .sessions
+            .get(&key)
+            .context("review session lost")?
+            .reviewer
+            .clone();
         ensure!(
-            session.active(start) && expected.inputs == *inputs,
+            reviewer.active(start) && expected.inputs == *inputs,
             "review inputs changed"
         );
-        let current = self.decision(session, expected.pull, inputs)?;
+        let current = self.decision(&reviewer, expected.pull, inputs)?;
         let now = (self.now)()?;
-        let until = (start + CHECK).min(session.until);
+        let until = (start + CHECK).min(reviewer.until);
         ensure!(
-            session.active(now) && now < prior && now < until && current == *expected,
+            reviewer.active(now)
+                && (start..prior.min(until)).contains(&now)
+                && current == *expected,
             "review changed or expired"
         );
         Ok(until)

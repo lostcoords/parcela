@@ -5,7 +5,7 @@ mod app;
 pub(super) mod metadata;
 pub use app::{GitHubApp, GitHubUser};
 
-use super::{Authority, Inputs, Policy, Session};
+use super::{Action, Authority, Inputs, Policy, State, login::Reviewer};
 use crate::project::config::dns_label;
 use anyhow::{Result, ensure};
 
@@ -216,15 +216,77 @@ impl Policy {
     }
 }
 
-impl<G: GitHub> Authority<G> {
-    pub(in crate::review) fn observe(&self, evidence: Evidence<'_>) {
+// While an inspection is waiting it has no pin yet. Remember only the
+// overlapping facts that its result must match. Conflicts discard the action
+// permanently, including a changed head followed by restoration.
+#[derive(Default)]
+pub(super) struct Overlap {
+    branch: Option<String>,
+    revision: Option<(u64, u64, String, String)>,
+    approval: Option<(u64, Inputs)>,
+}
+
+fn agrees<T: PartialEq>(slot: &mut Option<T>, value: T) -> bool {
+    if let Some(first) = slot {
+        return *first == value;
+    }
+    *slot = Some(value);
+    true
+}
+
+impl Overlap {
+    fn branch(&mut self, name: &str) -> bool {
+        (1..=255).contains(&name.len()) && agrees(&mut self.branch, name.to_owned())
+    }
+
+    fn accepts(&mut self, number: u64, repository: u64, event: Evidence<'_>) -> bool {
+        match event {
+            Evidence::DefaultBranch(branch) => self.branch(branch),
+            Evidence::Pull(pr) if pr.number == number => {
+                pr.open
+                    && !pr.draft
+                    && pr.head_repository == repository
+                    && pr.base_repository == repository
+                    && self.branch(&pr.base_branch)
+                    && digest(&pr.head, 40)
+                    && digest(&pr.base, 40)
+                    && agrees(
+                        &mut self.revision,
+                        (pr.id, pr.author, pr.head.clone(), pr.base.clone()),
+                    )
+            }
+            _ => true,
+        }
+    }
+}
+
+impl<U> State<U> {
+    fn observe(&mut self, policy: &Policy, evidence: Evidence<'_>) {
+        match evidence {
+            Evidence::RepositoryLost => self.deny_callbacks(None),
+            Evidence::ReviewerLost(user) if policy.reviewers.contains(&user) => {
+                self.deny_callbacks(Some(user))
+            }
+            _ => {}
+        }
         let lost = |actor| match evidence {
             Evidence::RepositoryLost => true,
             Evidence::ReviewerLost(user) => user == actor,
             _ => false,
         };
-        for session in self.sessions.values().filter(|s| lost(s.actor)) {
-            session.revoked.revoke();
+        for session in self.sessions.values_mut() {
+            if lost(session.reviewer.actor) {
+                session.reviewer.revoked.revoke();
+            }
+            if let Action::Inspecting {
+                pull,
+                evidence: pending,
+                ..
+            } = &mut session.action
+                && !pending.accepts(*pull, policy.repository, evidence)
+            {
+                session.action = Action::Idle;
+            }
         }
         for pin in self
             .pins
@@ -253,6 +315,12 @@ impl<G: GitHub> Authority<G> {
                 pin.revoked.revoke();
             }
         }
+    }
+}
+
+impl<G: GitHub> Authority<G> {
+    pub(in crate::review) fn observe(&self, evidence: Evidence<'_>) {
+        self.state().observe(&self.policy, evidence);
     }
 
     pub(super) fn check_access(&self, user: &G::User) -> Result<Access> {
@@ -283,7 +351,7 @@ impl<G: GitHub> Authority<G> {
 
     pub(super) fn decision(
         &self,
-        session: &Session<G::User>,
+        session: &Reviewer<G::User>,
         number: u64,
         inputs: &Inputs,
     ) -> Result<Details> {
@@ -301,6 +369,7 @@ impl<G: GitHub> Authority<G> {
                 Ok(access)
             })
             .inspect_err(|_| session.revoked.revoke())?;
+        ensure!(session.active((self.now)()?), "review session lost");
         let pull = self
             .client
             .pull(&session.user, &self.policy.slug, number, &|event| {
@@ -315,7 +384,21 @@ impl<G: GitHub> Authority<G> {
             self.policy
                 .details(pull, number, &access.default_branch, reviewer, inputs)
         };
-        if let Some(decisions) = self.pins.get(&number) {
+        let mut state = self.state();
+        if let Ok(pr) = &pull {
+            state.observe(&self.policy, Evidence::Pull(pr));
+        }
+        for session in state.sessions.values_mut() {
+            if let Action::Inspecting { pull, evidence, .. } = &mut session.action
+                && *pull == number
+                && !current(session.reviewer.actor).is_ok_and(|details| {
+                    agrees(&mut evidence.approval, (details.review_id, details.inputs))
+                })
+            {
+                session.action = Action::Idle;
+            }
+        }
+        if let Some(decisions) = state.pins.get(&number) {
             for pin in decisions.iter().filter_map(std::sync::Weak::upgrade) {
                 let expected = &pin.offer.details;
                 if !current(expected.actor).is_ok_and(|details| details == *expected) {

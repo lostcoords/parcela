@@ -1,12 +1,12 @@
 //! Public state goes to GitHub. The browser receives an independent random
 //! cookie. Keep the PKCE verifier and opaque GitHub user handle in memory.
-use super::{Authority, Browser, Exchange, GitHub, Key, Pin};
+use super::{Action, Authority, Browser, Exchange, GitHub, Key, State};
 use crate::ingress::grant::unique_cookie;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hyper::header::ORIGIN;
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::sync::watch;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -67,21 +67,28 @@ pub(super) struct Challenge {
     peer: Uuid,
     pull: Option<u64>,
     binding: Key,
-    verifier: Zeroizing<String>,
+    // Take exactly once, retaining the slot until exchange completes so
+    // pruning, peer loss and membership loss can invalidate a pending login.
+    verifier: Option<Zeroizing<String>>,
+    denied: BTreeSet<u64>,
     until: Duration,
 }
 
 pub(super) struct Session<U> {
+    pub reviewer: Arc<Reviewer<U>>,
+    pub action: Action,
+}
+
+pub(super) struct Reviewer<U> {
     pub id: Uuid,
     pub user: U,
     pub actor: u64,
-    pub offer: Option<Arc<Pin>>,
     pub until: Duration,
     pub revoked: Revocation,
     peer: Uuid,
 }
 
-impl<U> Session<U> {
+impl<U> Reviewer<U> {
     pub fn active(&self, now: Duration) -> bool {
         now < self.until && !self.revoked.ended()
     }
@@ -89,7 +96,8 @@ impl<U> Session<U> {
 
 impl<U> Drop for Session<U> {
     fn drop(&mut self) {
-        self.revoked.revoke();
+        // A slow reader may retain credentials but never login authority.
+        self.reviewer.revoked.revoke();
     }
 }
 
@@ -138,36 +146,51 @@ impl Browser<'_> {
     }
 }
 
-impl<G: GitHub> Authority<G> {
+impl<U> State<U> {
     fn expire(&mut self, now: Duration) {
         self.challenges.retain(|_, challenge| now < challenge.until);
-        self.sessions.retain(|_, session| session.active(now));
+        self.sessions
+            .retain(|_, session| session.reviewer.active(now));
     }
 
+    pub(super) fn deny_callbacks(&mut self, actor: Option<u64>) {
+        self.challenges.retain(|_, challenge| {
+            if challenge.verifier.is_none() {
+                let Some(actor) = actor else { return false };
+                challenge.denied.insert(actor);
+            }
+            true
+        });
+    }
+}
+
+impl<G: GitHub> Authority<G> {
     /// Discard expired server-side handles during idle service maintenance.
-    pub fn prune(&mut self) -> Result<()> {
-        self.expire((self.now)()?);
+    pub fn prune(&self) -> Result<()> {
+        self.state().expire((self.now)()?);
         Ok(())
     }
 
-    pub fn expire_peer(&mut self, peer: Uuid) {
-        self.challenges.retain(|_, c| c.peer != peer);
-        self.sessions.retain(|_, s| s.peer != peer);
+    pub fn expire_peer(&self, peer: Uuid) {
+        let mut state = self.state();
+        state.challenges.retain(|_, c| c.peer != peer);
+        state.sessions.retain(|_, s| s.reviewer.peer != peer);
     }
 
-    pub fn begin(&mut self, peer: Uuid) -> Result<Redirect> {
+    pub fn begin(&self, peer: Uuid) -> Result<Redirect> {
         self.begin_for(peer, None)
     }
 
-    pub fn begin_for(&mut self, peer: Uuid, pull: Option<u64>) -> Result<Redirect> {
+    pub fn begin_for(&self, peer: Uuid, pull: Option<u64>) -> Result<Redirect> {
         ensure!(
             pull.is_none_or(super::github::safe_id),
             "invalid review number"
         );
+        let mut entries = self.state();
         let now = (self.now)()?;
-        self.expire(now);
+        entries.expire(now);
         ensure!(
-            !peer.is_nil() && self.challenges.len() < LIMIT && self.sessions.len() < LIMIT,
+            !peer.is_nil() && entries.challenges.len() < LIMIT && entries.sessions.len() < LIMIT,
             "review login unavailable"
         );
         let state = random()?;
@@ -179,13 +202,14 @@ impl<G: GitHub> Authority<G> {
             "https://github.com/login/oauth/authorize?client_id={}&redirect_uri=https%3A%2F%2F{host}%2Fgithub%2Fcallback&state={state}&code_challenge={challenge}&code_challenge_method=S256",
             self.policy.client_id
         );
-        self.challenges.insert(
+        entries.challenges.insert(
             key(state.as_bytes()),
             Challenge {
                 peer,
                 pull,
                 binding: key(binding.as_bytes()),
-                verifier,
+                verifier: Some(verifier),
+                denied: BTreeSet::new(),
                 until: now + LOGIN_TIME,
             },
         );
@@ -199,49 +223,82 @@ impl<G: GitHub> Authority<G> {
 
     /// The controller supplies the exact HTTPS URL on the reserved callback
     /// route, without normalization, fragment, forwarded authority or logging.
-    pub fn callback(&mut self, browser: Browser<'_>, url: &str) -> Result<Login> {
+    pub fn callback(&self, browser: Browser<'_>, url: &str) -> Result<Login> {
         let now = (self.now)()?;
-        self.expire(now);
         let (endpoint, query) = url.split_once('?').context("missing GitHub response")?;
         let callback = format!("https://{}/github/callback", self.policy.control);
         ensure!(endpoint == callback, "wrong review callback");
         let (state, code) = params(query)?;
-        let challenge = self
-            .challenges
-            .remove(&state)
-            .context("stale GitHub callback")?;
-        ensure!(
-            self.sessions.len() < LIMIT
-                && challenge.peer == browser.peer
-                && unique_cookie(browser.headers, BINDING).map(key) == Some(challenge.binding),
-            "unbound GitHub callback"
-        );
-        let user = self
+        let verifier = {
+            let mut entries = self.state();
+            entries.expire(now);
+            let available = entries.sessions.len() < LIMIT;
+            let challenge = entries
+                .challenges
+                .get_mut(&state)
+                .context("stale GitHub callback")?;
+            let verifier = challenge.verifier.take().context("stale GitHub callback")?;
+            if !available
+                || challenge.peer != browser.peer
+                || unique_cookie(browser.headers, BINDING).map(key) != Some(challenge.binding)
+            {
+                entries.challenges.remove(&state);
+                anyhow::bail!("unbound GitHub callback")
+            }
+            verifier
+        };
+        let result = self
             .client
             .exchange(Exchange {
                 client_id: &self.policy.client_id,
                 repository_id: self.policy.repository,
                 redirect_uri: &callback,
                 code,
-                code_verifier: &challenge.verifier,
+                code_verifier: &verifier,
             })
-            .map_err(|_| anyhow::anyhow!("GitHub exchange failed"))?;
-        let actor = self.check_access(&user)?.actor;
-        ensure!((self.now)()? < challenge.until, "GitHub callback expired");
+            .map_err(|_| anyhow::anyhow!("GitHub exchange failed"))
+            .and_then(|user| {
+                let current = (self.now)()?;
+                ensure!(
+                    self.state()
+                        .challenges
+                        .get(&state)
+                        .is_some_and(|c| current < c.until),
+                    "GitHub callback expired"
+                );
+                Ok((self.check_access(&user)?.actor, user))
+            });
+
+        let mut entries = self.state();
+        let challenge = entries
+            .challenges
+            .remove(&state)
+            .context("stale GitHub callback")?;
+        let (actor, user) = result?;
+        let current = (self.now)()?;
+        entries.expire(current);
+        ensure!(
+            (now..challenge.until).contains(&current)
+                && entries.sessions.len() < LIMIT
+                && !challenge.denied.contains(&actor),
+            "GitHub callback expired"
+        );
         let secret = random()?;
         let session = Uuid::new_v4();
         let expires_at = now + SESSION_TIME;
         let revocation = Revocation::new();
-        self.sessions.insert(
+        entries.sessions.insert(
             key(secret.as_bytes()),
             Session {
-                id: session,
-                user,
-                actor,
-                peer: browser.peer,
-                offer: None,
-                until: expires_at,
-                revoked: revocation.clone(),
+                reviewer: Arc::new(Reviewer {
+                    id: session,
+                    user,
+                    actor,
+                    peer: browser.peer,
+                    until: expires_at,
+                    revoked: revocation.clone(),
+                }),
+                action: Action::Idle,
             },
         );
         Ok(Login {
@@ -260,31 +317,39 @@ impl<G: GitHub> Authority<G> {
     /// Check a trusted control action without re-running GitHub approval.
     /// Stop must address the same browser session even when GitHub is down.
     pub fn control_session(&self, browser: Browser<'_>) -> Result<Uuid> {
-        Ok(self.identify(browser, (self.now)()?)?.1)
+        Ok(self
+            .identify(&mut self.state(), browser, (self.now)()?)?
+            .1
+            .reviewer
+            .id)
     }
 
     /// A listing uses a different credential from a reviewer read. Revalidate
     /// membership before using it on behalf of a signed-in browser.
     pub fn authorize_inbox(&self, browser: Browser<'_>) -> Result<()> {
-        let (key, _) = self.identify(browser, (self.now)()?)?;
-        let session = &self.sessions[&key];
-        self.check_access(&session.user)
+        let reviewer = self
+            .identify(&mut self.state(), browser, (self.now)()?)?
+            .1
+            .reviewer
+            .clone();
+        self.check_access(&reviewer.user)
             .and_then(|access| {
                 ensure!(
-                    access.actor == session.actor && session.active((self.now)()?),
+                    access.actor == reviewer.actor && reviewer.active((self.now)()?),
                     "reviewer changed"
                 );
                 Ok(())
             })
-            .inspect_err(|_| session.revoked.revoke())
+            .inspect_err(|_| reviewer.revoked.revoke())
     }
 
-    pub(super) fn authenticate(&mut self, browser: Browser<'_>, now: Duration) -> Result<Key> {
-        self.expire(now);
-        Ok(self.identify(browser, now)?.0)
-    }
-
-    fn identify(&self, browser: Browser<'_>, now: Duration) -> Result<(Key, Uuid)> {
+    pub(super) fn identify<'a>(
+        &self,
+        state: &'a mut State<G::User>,
+        browser: Browser<'_>,
+        now: Duration,
+    ) -> Result<(Key, &'a mut Session<G::User>)> {
+        state.expire(now);
         let mut origins = browser.headers.get_all(ORIGIN).iter();
         let origin = format!("https://{}", self.policy.control);
         ensure!(
@@ -295,17 +360,18 @@ impl<G: GitHub> Authority<G> {
             "expected exact review origin"
         );
         let key = browser.session_key().context("missing review session")?;
-        let session = self
+        let session = state
             .sessions
-            .get(&key)
-            .filter(|s| s.peer == browser.peer && s.active(now))
+            .get_mut(&key)
+            .filter(|s| s.reviewer.peer == browser.peer && s.reviewer.active(now))
             .context("unbound review session")?;
-        Ok((key, session.id))
+        Ok((key, session))
     }
 
-    pub fn logout(&mut self, browser: Browser<'_>) -> Result<()> {
-        let key = self.authenticate(browser, (self.now)()?)?;
-        self.sessions.remove(&key);
+    pub fn logout(&self, browser: Browser<'_>) -> Result<()> {
+        let mut state = self.state();
+        let (key, _) = self.identify(&mut state, browser, (self.now)()?)?;
+        state.sessions.remove(&key);
         Ok(())
     }
 }
