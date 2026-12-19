@@ -1,5 +1,7 @@
 //! GitHub App web flow and read-only reviewer metadata. Only the trusted
 //! review service can construct the opaque user handle.
+#[cfg(test)]
+mod live;
 mod response;
 #[cfg(test)]
 mod tests;
@@ -211,38 +213,51 @@ impl GitHub for GitHubApp {
         let api = self.reader(user, slug)?;
         let path = format!("/repos/{slug}/pulls/{number}");
         let pr: PullRequest = api.get(&path, 1024 * 1024)?;
-        ensure!(
-            pr.number == number
-                && matches!(pr.state.as_str(), "open" | "closed")
-                && [&pr.head, &pr.base].iter().all(|rev| {
-                    rev.repo.id == self.repository
-                        && rev.repo.private
-                        && rev.repo.full_name.eq_ignore_ascii_case(slug)
-                        && super::digest(&rev.sha, 40)
-                }),
-            UNAVAILABLE
-        );
-        let body = api.client.get(
-            &format!("{path}/reviews?per_page=100"),
-            api.bearer,
-            8 * 1024 * 1024,
-            api.end.check()?,
-        )?;
-        let reviews = response::reviews(&body, &format!("https://api.github.com{path}"))?;
+        let pull = observation(self.repository, slug, number, pr, || {
+            api.client.get(
+                &format!("{path}/reviews?per_page=100"),
+                api.bearer,
+                8 * 1024 * 1024,
+                api.end.check()?,
+            )
+        })?;
         api.end.check()?;
-        Ok(Pull {
-            id: pr.id,
-            number: pr.number,
-            author: pr.user.id,
-            open: pr.state == "open",
-            draft: pr.draft,
-            head_repository: pr.head.repo.id,
-            base_repository: pr.base.repo.id,
-            base_branch: pr.base.branch,
-            head: pr.head.sha,
-            base: pr.base.sha,
-            reviews,
-            complete: true,
-        })
+        Ok(pull)
     }
+}
+
+fn observation(
+    repository: u64,
+    slug: &str,
+    number: u64,
+    pr: PullRequest,
+    read: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<Pull> {
+    let path = format!("/repos/{slug}/pulls/{number}");
+    ensure!(
+        pr.number == number
+            && matches!(pr.state.as_str(), "open" | "closed")
+            && [&pr.head, &pr.base].iter().all(|rev| {
+                rev.repo.id == repository
+                    && rev.repo.private
+                    && rev.repo.full_name.eq_ignore_ascii_case(slug)
+                    && super::digest(&rev.sha, 40)
+            }),
+        UNAVAILABLE
+    );
+    let reviews = response::reviews(&read()?, &format!("https://api.github.com{path}"))?;
+    Ok(Pull {
+        id: pr.id,
+        number: pr.number,
+        author: pr.user.id,
+        open: pr.state == "open",
+        draft: pr.draft,
+        head_repository: pr.head.repo.id,
+        base_repository: pr.base.repo.id,
+        base_branch: pr.base.branch,
+        head: pr.head.sha,
+        base: pr.base.sha,
+        reviews,
+        complete: true,
+    })
 }

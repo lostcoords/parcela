@@ -1,7 +1,8 @@
 //! Small synchronous adapter for the review workers. Always authenticate the
 //! two public GitHub origins with WebPKI. No URL, proxy, retry or redirect API.
 #[cfg(test)]
-pub(super) mod fixture;
+pub(in crate::review) mod fixture;
+pub(in crate::review) mod json;
 #[cfg(test)]
 mod tests;
 
@@ -100,7 +101,6 @@ impl Client {
 
     // The source reader owns installation credentials. No reviewer handle
     // or installation credential is retained by the transport.
-    #[allow(dead_code)]
     pub(crate) fn post(
         &self,
         path: &str,
@@ -112,7 +112,6 @@ impl Client {
         self.send(Endpoint::Install(path), Some(bearer), json, limit, deadline)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn revoke(&self, bearer: &str, deadline: Instant) -> Result<()> {
         self.send(Endpoint::Revoke, Some(bearer), Vec::new(), 0, deadline)?;
         Ok(())
@@ -279,13 +278,14 @@ fn read_path(path: &str) -> bool {
         && match tail {
             [] => true,
             ["collaborators", user, "permission"] => segment(user),
+            ["pulls?state=open&per_page=100"] => true,
             ["pulls", id] | ["pulls", id, "reviews?per_page=100"] => number(id),
             ["git", "commits" | "trees" | "blobs", sha] => digest(sha, 40),
             _ => false,
         }
 }
 
-pub(super) fn valid_bearer(value: &str) -> bool {
+pub(in crate::review) fn valid_bearer(value: &str) -> bool {
     let data = value.trim_end_matches('=');
     !data.is_empty()
         && value.len() <= 4096

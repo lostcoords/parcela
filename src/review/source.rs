@@ -2,6 +2,9 @@
 //! interface is a bounded Git object reader. No local repository, executable,
 //! ref, environment lookup or host extraction path is involved.
 mod git;
+mod github;
+#[cfg(test)]
+pub(in crate::review) use github::probe;
 mod sealed;
 #[cfg(test)]
 mod tests;

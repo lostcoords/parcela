@@ -16,6 +16,8 @@ fn paths_and_credentials_are_validated_before_connect() -> Result<()> {
         "https://api.github.com/user",
         "/repos/acme/../pulls/1",
         "/repos/a/b/collaborators/../permission",
+        "/repos/a/b/pulls?state=open&per_page=100&page=2",
+        "/repos/a/b/pulls?state=all&per_page=100",
         "/repos/a/b/pulls/+1",
         "/repos/a/b/pulls/01",
         "/repos/a/b/pulls/0",

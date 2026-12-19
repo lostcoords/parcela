@@ -1,0 +1,27 @@
+#!/bin/bash
+# Dedicated private synthetic fixture only. No CLI credential required.
+set -eu
+if [ "$#" -ne 1 ] || [ ! -d "$1" ] || [ "$(uname -sm)" != "Linux x86_64" ] || [ "$(id -u)" = 0 ]; then
+    echo "Usage (Linux x86-64, non-root) $0 PRIVATE_FIXTURE_DIRECTORY" >&2
+    exit 2
+fi
+umask 077
+ulimit -c 0
+directory=$(cd "$1" && pwd -P)
+cd "$(dirname "$0")/.."
+build=$(mktemp)
+trap 'rm -f -- "$build"' EXIT
+cargo test --offline --locked --features native --lib --no-run --message-format=json >"$build"
+binary=$(python3 -I -S - "$build" <<'PY'
+import json,sys
+with open(sys.argv[1],encoding="utf-8") as source:
+    (path,)=[item["executable"] for item in map(json.loads,source)
+             if item.get("target",{}).get("name")=="parcela" and item.get("executable")
+             and item["profile"]["test"] and "lib" in item["target"]["kind"]]
+print(path)
+PY
+)
+test_name=review::authority::github::app::live::private_github_fixture
+env -i "$binary" --ignored --list --exact "$test_name" | grep -Fxq "$test_name: test"
+env -i PARCELA_TEST_REVIEW_INSTALLATION="$directory" \
+    "$binary" --ignored --exact "$test_name" --nocapture

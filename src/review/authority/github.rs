@@ -100,7 +100,7 @@ pub(super) fn segment(value: &str) -> bool {
 }
 
 impl Policy {
-    pub(super) fn validate(&self, fixture: bool) -> Result<()> {
+    pub(in crate::review) fn validate(&self, fixture: bool) -> Result<()> {
         let host = if fixture {
             let (host, port) = self
                 .control

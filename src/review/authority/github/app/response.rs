@@ -2,6 +2,8 @@
 //! duplicate fields, but Serde normally accepts positional arrays too. Require
 //! a named object at every relevant level, including each review.
 use super::UNAVAILABLE;
+pub(super) use crate::review::authority::https::json::decode;
+use crate::review::authority::https::json::object;
 use crate::review::authority::{
     Review,
     github::{digest, safe_id},
@@ -10,32 +12,11 @@ use crate::review::authority::{
 use anyhow::{Result, ensure};
 use serde::{
     Deserialize, Deserializer,
-    de::{Error, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
+    de::{Error, SeqAccess, Visitor},
 };
-use std::{collections::BTreeSet, fmt, marker::PhantomData};
+use std::{collections::BTreeSet, fmt};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zeroize::Zeroizing;
-
-fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<T, D::Error> {
-    struct Fields<T>(PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Fields<T> {
-        type Value = T;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("GitHub object")
-        }
-        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
-            T::deserialize(MapAccessDeserializer::new(map))
-        }
-    }
-    de.deserialize_map(Fields(PhantomData))
-}
-
-pub(super) fn decode<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T> {
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    let value = object(&mut de).map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
-    de.end().map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
-    Ok(value)
-}
 
 pub(super) fn user_token(bytes: &[u8]) -> Result<Zeroizing<String>> {
     #[derive(Deserialize)]
