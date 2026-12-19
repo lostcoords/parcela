@@ -67,7 +67,14 @@ pub struct Report {
 
 impl Report {
     pub(super) fn saved(root: &Path) -> Result<Option<Self>> {
-        catalog::optional(&root.join("owner.json"))
+        let record = catalog::optional::<Self>(&root.join("owner.json"))?;
+        if let Some(report) = &record {
+            ensure!(
+                valid_processes(&report.processes),
+                "invalid saved supervisor process list"
+            );
+        }
+        Ok(record)
     }
 
     pub fn load(root: &Path, run: Uuid) -> Result<Option<Self>> {
@@ -114,6 +121,41 @@ impl Report {
         self.observed = observed;
         private::write_json(&root.join("owner.json"), self)
     }
+}
+
+// Supervisor::list returns JSON. Until the graph is available the report
+// carries null. Once populated, both dashboards iterate these service rows.
+fn valid_processes(processes: &Value) -> bool {
+    processes.is_null()
+        || processes["services"].as_array().is_some_and(|services| {
+            services.iter().all(|s| {
+                s["name"].is_string()
+                    && s["status"].is_string()
+                    && (s["pid"].is_null() || s["pid"].is_u64())
+                    && s["restartable"].is_boolean()
+            })
+        })
+}
+
+#[test]
+fn supervisor_process_list_must_contain_service_rows() {
+    use serde_json::json;
+
+    let mut processes = json!({"services": [
+        {"name":"web","status":"running","pid":42,"restartable":true},
+        {"name":"worker","status":"pending","pid":null,"restartable":false}
+    ]});
+    assert!(valid_processes(&Value::Null));
+    assert!(valid_processes(&processes));
+    for key in ["name", "status", "pid", "restartable"] {
+        let mut invalid = processes.clone();
+        invalid["services"][0][key] = json!({});
+        assert!(!valid_processes(&invalid));
+    }
+    processes["services"][0] = Value::Null;
+    assert!(!valid_processes(&processes));
+    processes["services"] = json!("not a list");
+    assert!(!valid_processes(&processes));
 }
 
 pub(super) fn stop_request(root: &Path) -> Result<Option<Uuid>> {

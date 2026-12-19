@@ -195,6 +195,25 @@ def damaged_workspace(active, runtime, peer):
     restored = cli("alice", "status", "--wait")
     assert restored["owner_pid"] == active["owner_pid"] and restored["run"] == active["run"]
 
+    # A syntactically valid supervisor record can still contain a service
+    # list that a dashboard cannot render. Pause writes while checking it.
+    owner = restored["owner_pid"]
+    os.kill(owner, signal.SIGSTOP)
+    try:
+        poll(lambda: "State:\tT" in Path("/proc", str(owner), "status").read_text())
+        report = runtime / "owner.json"
+        original = report.read_bytes()
+        broken = json.loads(original)
+        broken["processes"]["services"] = "PRIVATE_BAD_SHAPE"
+        try:
+            report.write_text(json.dumps(broken))
+            check(restored, peer)
+        finally:
+            report.write_bytes(original)
+    finally:
+        os.kill(owner, signal.SIGCONT)
+    assert cli("alice", "status", "--wait")["owner_pid"] == owner
+
     # This installation allows only one live run. Damage the stopped peer's
     # history and restart the healthy run's worker through the dashboard.
     report = Path(peer["environment_file"]).parent / "owner.json"
