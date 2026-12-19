@@ -15,16 +15,41 @@ import { browser } from './browser.mjs';
 assert(process.env.PARCELA_TEST_REVIEW_HASH && process.env.PARCELA_NO_TRUST === '1');
 const ip = '127.0.0.1';
 const controlName = 'review.localhost';
-const item = '/acme/shop/pull/42';
 const admission = '/_parcela/admit';
-const cleanCallback = "location.replace('" + item + "')";
-const cleanHash = createHash('sha256').update(cleanCallback).digest('base64');
 const post = "document.forms[0].submit()";
 const hash = createHash('sha256').update(post).digest('base64');
 const command = process.argv[2];
 const mode = process.argv[3] || '--stop';
-assert(['--stop', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale'].includes(mode));
-const early = mode === '--cancel';
+assert(['--stop', '--sealed', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale'].includes(mode));
+// The script runs the crash case immediately before Stop. Check a second
+// approved revision of this repository on the same installation afterward.
+const pull = mode === '--stop' ? 43 : 42;
+const item = '/acme/shop/pull/' + pull;
+const cleanCallback = "location.replace('" + item + "')";
+const cleanHash = createHash('sha256').update(cleanCallback).digest('base64');
+const script = await readFile(new URL('../../../scripts/live/native-review-channel-app.py', import.meta.url));
+
+// Reproduce the fixture IDs independently of the Rust source reader. No
+// repository, developer configuration or actual Git subprocess is involved.
+function revision(number) {
+  const object = (kind, ...parts) => {
+    const bytes = Buffer.concat(parts.map(part => Buffer.from(part)));
+    return createHash('sha1').update(kind + ' ' + bytes.length + '\0').update(bytes).digest();
+  };
+  const code = Buffer.concat([Buffer.from('# synthetic pull ' + number + '\n'), script]);
+  const app = object('blob', code);
+  const seed = object('blob', [0, 255, number]);
+  const data = object('tree', '100644 seed.bin\0', seed);
+  const web = object('tree', '100644 app.py\0', app, '40000 data\0', data);
+  const tree = object('tree', '100644 sibling\0', Buffer.alloc(20, 1), '40000 web\0', web);
+  const author = 'author Test <test@example.test> 1 +0000\ncommitter Test <test@example.test> 1 +0000\n\nfixture\n';
+  const base = object('commit', 'tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n', author).toString('hex');
+  const head = object('commit', 'tree ' + tree.toString('hex') + '\nparent ' + base + '\n', author).toString('hex');
+  return { base, head, code: createHash('sha256').update(code).digest('hex') };
+}
+const approved = revision(pull);
+const sealed = mode === '--sealed';
+const early = sealed || mode === '--cancel';
 const crash = mode === '--crash';
 const inspectBudget = (...args) => execFileSync(command, args, { timeout: 5000, stdio: ['ignore', 'ignore', 'inherit'] });
 const server = createServer();
@@ -43,7 +68,7 @@ async function test() {
   const edgePort = await port(hold);
   await new Promise(resolve => hold.close(resolve));
   const controller = 'https://' + controlName + ':' + controlPort;
-  driver = spawn(command, [String(edgePort), String(controlPort)], {
+  driver = spawn(command, [String(edgePort), String(controlPort), String(pull)], {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: { PATH: process.env.PATH, HOME: process.cwd(), PARCELA_NO_TRUST: '1',
       PARCELA_TEST_REVIEW_BUDGET: process.env.PARCELA_TEST_REVIEW_BUDGET,
@@ -130,11 +155,14 @@ async function test() {
       if (offer.denied) return deny();
       assert.match(offer.operation, /^[0-9a-f-]{36}$/);
       assert.match(offer.head, /^[0-9a-f]{40}$/);
-      assert.match(offer.base, /^[0-9a-f]{40}$/);
+      assert.equal(offer.base, approved.base);
       assert.match(offer.image, /^[0-9a-f]{64}$/);
+      assert.equal(offer.image, process.env.PARCELA_TEST_REVIEW_HASH);
+      assert.equal(offer.root, 'web');
+      assert.equal(offer.recipe, 'python-http-v1');
       assert.equal(offer.repository, 'acme/shop');
       assert.equal(offer.branch, 'main');
-      assert.equal(offer.pull, 42);
+      assert.equal(offer.pull, pull);
       assert.equal(offer.actor, 2);
       assert.equal(offer.scope, 'signed-offline-fixture-v1');
       if (!name) {
@@ -145,7 +173,8 @@ async function test() {
       }
       return res.end('<!doctype html><title>Review</title><main><p>' + offer.repository + ' PR ' + offer.pull +
         '</p><p>Head <code id="head">' + offer.head + '</code> against ' + offer.branch + ' ' + offer.base +
-        '</p><p>Source policy ' + offer.scope + '</p><p>Boot manifest ' + offer.image +
+        '</p><p>Source policy ' + offer.scope + ' (directory ' + offer.root +
+        ')</p><p>Offline recipe ' + offer.recipe + '</p><p>Boot manifest ' + offer.image +
         '</p><p>Guest expires in five minutes.</p>' +
         '<form method="post" target="_blank" rel="noopener" action="/confirm">' +
         '<input type="hidden" name="operation" value="' + offer.operation + '">' +
@@ -158,8 +187,8 @@ async function test() {
       assert.deepEqual([...form.keys()], ['operation', 'accept']);
       launch = line({ action: 'confirm', proof, operation: form.get('operation'), accept: form.get('accept') === 'on' }).then(async value => {
         if (value === 'cancelled') return value;
-        assert.equal(value, 'booting');
-        booted = true;
+        assert.equal(value, sealed ? 'sealed' : 'booting');
+        booted = value === 'booting';
         assert.equal(await probe(), 503);
         started.resolve();
         return line();
@@ -233,7 +262,7 @@ async function test() {
     await page.getByRole('link', { name: 'Continue to fixture provider' }).click();
     await page.getByRole('button', { name: 'Inspect revision' }).click();
     await page.getByRole('button', { name: 'Approve isolated preview' }).waitFor();
-    assert.equal(await page.locator('#head').textContent(), 'a'.repeat(40));
+    assert.equal(await page.locator('#head').textContent(), approved.head);
     assert.equal(exchanges, 1);
     // Restore the browser's unmodified network stack before measuring
     // cross-site navigation headers and guest traffic.
@@ -260,6 +289,7 @@ async function test() {
   await page.getByRole('button', { name: 'Approve isolated preview' }).click();
   assert(!launch);
   if (mode === '--stale') assert((await rpc({ action: 'stale_at_boot' })).armed);
+  if (sealed) assert((await rpc({ action: 'pause_before_boot' })).armed);
   await consent.check();
   const [app] = await Promise.all([
     context.waitForEvent('page', { timeout: 25000 }),
@@ -275,7 +305,7 @@ async function test() {
   }
   if (early) {
     await started.promise;
-    inspectBudget('--busy');
+    inspectBudget(sealed ? '--reserved' : '--busy');
     const start = performance.now();
     await Promise.all([
       page.getByRole('button', { name: 'Stop' }).click(),
@@ -286,7 +316,10 @@ async function test() {
     assert(elapsed <= 2000, 'boot cancellation took ' + elapsed + 'ms');
     assert(cancelled && !issued && !submission && !bootstrap && !failures.length);
     assert.equal(await launch, 'cancelled');
-    console.log('PASS Stop during verified guest boot in ' + elapsed + 'ms, no ticket or handoff');
+    assert.equal(booted, !sealed);
+    inspectBudget('--idle');
+    const phase = sealed ? 'after sealing and before spawn' : 'during verified guest boot';
+    console.log('PASS Stop ' + phase + ' in ' + elapsed + 'ms, no ticket or handoff');
     return;
   }
   await app.waitForURL(preview + '/', { timeout: 30000 });
@@ -335,6 +368,10 @@ async function test() {
   assert.equal(api.forwarded_proto, 'https');
   assert.equal(api.path, '/api');
   assert.deepEqual(api.state, [false, false, false]);
+  assert.equal(api.source, approved.code);
+  assert.equal(api.pull, pull);
+  assert.equal(api.uid, 1501);
+  console.log('PASS exact approved PR ' + pull + ' source and binary seed in clean scratch as UID 1501');
   const roundTrip = await app.evaluate(async () => {
     const result = await fetch('/api', { method: 'POST', body: 'private to guest' });
     return [await result.json(), await (await fetch('/echo/a%2Fb?x=a%26b&x=%23')).json()];
@@ -388,7 +425,7 @@ async function test() {
         stranger.getByRole('button', { name: 'Inspect revision' }).click(),
       ]);
       assert.equal(answer.status(), mode === '--head' ? 200 : 403);
-      if (mode === '--head') assert.equal(await stranger.locator('#head').textContent(), 'd'.repeat(40));
+      if (mode === '--head') assert.equal(await stranger.locator('#head').textContent(), revision(43).head);
     } else if (mode === '--signal') {
       assert(driver.kill('SIGTERM'));
     } else if (mode === '--expiry') {

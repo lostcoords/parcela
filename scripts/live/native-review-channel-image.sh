@@ -54,12 +54,13 @@ for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
     if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
 done
+firmware="$(dirname "$kernel")/kernel/drivers/firmware/qemu_fw_cfg.ko.zst"
+if [[ -r $firmware ]]; then zstd -dc "$firmware" >"$root/qemu_fw_cfg.ko"; fi
 (
     cd "$base"
     install -m755 "${CARGO_TARGET_DIR:-target}/debug/examples/native-review-guest" "$root/launcher"
 )
 install -m755 "$base/scripts/live/native-review-channel-init.sh" "$root/init"
-install -m644 "$base/scripts/live/native-review-channel-app.py" "$root/app.py"
 (
     cd "$root"
     mkdir -p dev proc sys tmp
@@ -78,5 +79,14 @@ chmod 400 "$tmp/initrd"
 # Fixture will hash the sealed copies again immediately before launch.
 cd "$tmp"
 export PARCELA_TEST_QEMU_USR="$emulator"
-PARCELA_TEST_REVIEW_HASH=$(sha256sum kernel initrd | cut -d' ' -f1 | paste -sd:)
+# This synthetic manifest is local evidence only. Neither source revision
+# nor recipe selection is supplied by a browser or an application.
+cat >manifest.json <<EOF
+{"version":1,"account":"00000000-0000-0000-0000-000000000001","repository":1,"slug":"acme/shop",
+"scope":"signed-offline-fixture-v1","root":"web","recipe":"python-http-v1",
+"kernel":{"bytes":$(stat -c %s kernel),"sha256":"$(sha256sum kernel | cut -d' ' -f1)"},
+"initrd":{"bytes":$(stat -c %s initrd),"sha256":"$(sha256sum initrd | cut -d' ' -f1)"}}
+EOF
+chmod 400 manifest.json
+PARCELA_TEST_REVIEW_HASH=$(sha256sum manifest.json | cut -d' ' -f1)
 export PARCELA_TEST_REVIEW_HASH

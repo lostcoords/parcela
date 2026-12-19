@@ -1,6 +1,6 @@
 //! Fixed, offline GitHub responses for a disposable browser. All commands
 //! arrive over the trusted parent pipe. No URLs are fetched or passed to a guest.
-use super::capacity;
+use super::repository::{self, SLUG, Source};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hyper::{
@@ -11,21 +11,19 @@ use parcela::review::{
     authority::{
         Access, Authority, Browser, Exchange, GitHub, Launch, Policy, Pull, Review, Revocation,
     },
-    budget::Approved,
+    budget::{Approved, Reservation},
+    source::{Boot, Manifest},
 };
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
-    rc::Rc,
+    sync::{Arc, Mutex},
 };
 use uuid::Uuid;
 
 const CLIENT: &str = "Iv1ReviewFixture";
-const REPO: &str = "acme/shop";
-const PULL: u64 = 42;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +70,7 @@ pub enum Command {
     Dismiss,
     PeerLost,
     StaleAtBoot,
+    PauseBeforeBoot,
 }
 
 impl Command {
@@ -92,15 +91,24 @@ enum State {
 #[derive(Clone)]
 struct Provider {
     callback: String,
-    exchange: Rc<RefCell<Option<(String, String)>>>,
-    state: Rc<Cell<State>>,
+    exchange: Arc<Mutex<Option<(String, String)>>>,
+    state: Arc<Mutex<State>>,
+    pull: u64,
+    head: String,
+    alternate: String,
+    base: String,
 }
 
 impl GitHub for Provider {
     type User = ();
 
     fn exchange(&self, request: Exchange<'_>) -> Result<Self::User> {
-        let (code, challenge) = self.exchange.take().context("unissued callback")?;
+        let (code, challenge) = self
+            .exchange
+            .lock()
+            .unwrap()
+            .take()
+            .context("unissued callback")?;
         ensure!(
             request.client_id == CLIENT
                 && request.redirect_uri == self.callback
@@ -113,27 +121,32 @@ impl GitHub for Provider {
     }
 
     fn access(&self, _: &(), slug: &str) -> Result<Access> {
-        ensure!(slug == REPO, "wrong fixture repository");
+        ensure!(slug == SLUG, "wrong fixture repository");
         Ok(Access {
             actor: 2,
             permission_user: 2,
-            role_name: if self.state.get() == State::LostAccess {
+            role_name: if *self.state.lock().unwrap() == State::LostAccess {
                 "write"
             } else {
                 "maintain"
             }
             .into(),
             repository: 1,
-            slug: REPO.into(),
+            slug: SLUG.into(),
             private: true,
             default_branch: "main".into(),
         })
     }
 
     fn pull(&self, _: &(), slug: &str, number: u64) -> Result<Pull> {
-        ensure!(slug == REPO && number == PULL, "wrong fixture pull");
-        let changed = self.state.get() == State::NewHead;
-        let head = if changed { "d" } else { "a" }.repeat(40);
+        ensure!(slug == SLUG && number == self.pull, "wrong fixture pull");
+        let state = *self.state.lock().unwrap();
+        let changed = state == State::NewHead;
+        let head = if changed {
+            self.alternate.clone()
+        } else {
+            self.head.clone()
+        };
         Ok(Pull {
             id: 100,
             number,
@@ -144,13 +157,13 @@ impl GitHub for Provider {
             base_repository: 1,
             base_branch: "main".into(),
             head: head.clone(),
-            base: "b".repeat(40),
+            base: self.base.clone(),
             complete: true,
             reviews: vec![Review {
                 id: if changed { 73 } else { 72 },
                 actor: 2,
                 commit: head,
-                state: if self.state.get() == State::Dismissed {
+                state: if state == State::Dismissed {
                     "DISMISSED"
                 } else {
                     "APPROVED"
@@ -167,6 +180,8 @@ pub struct Control {
     peer: Uuid,
     logins: HashMap<Uuid, Revocation>,
     stale_at_boot: bool,
+    pub pause_before_boot: bool,
+    manifest: Manifest,
 }
 
 pub struct Confirmed {
@@ -176,19 +191,25 @@ pub struct Confirmed {
 }
 
 impl Control {
-    pub fn new(port: u16) -> Result<Self> {
+    pub fn new(port: u16, pull: u64) -> Result<Self> {
         let control = format!("review.localhost:{port}");
+        let source = Source::new(pull)?;
+        let alternate = Source::new(if pull == 42 { 43 } else { 42 })?;
         let provider = Provider {
             callback: format!("https://{control}/github/callback"),
-            exchange: Rc::default(),
-            state: Rc::new(Cell::new(State::Approved)),
+            exchange: Arc::default(),
+            state: Arc::new(Mutex::new(State::Approved)),
+            pull,
+            head: source.head,
+            alternate: alternate.head,
+            base: source.base,
         };
         let policy = Policy {
             control,
             client_id: CLIENT.into(),
-            account: Uuid::new_v4(),
+            account: Uuid::from_u128(1),
             repository: 1,
-            slug: REPO.into(),
+            slug: SLUG.into(),
             reviewers: BTreeSet::from([2]),
             authors: BTreeSet::from([3]),
         };
@@ -198,6 +219,8 @@ impl Control {
             peer: Uuid::new_v4(),
             logins: HashMap::new(),
             stale_at_boot: false,
+            pause_before_boot: false,
+            manifest: repository::manifest()?,
         })
     }
 
@@ -214,7 +237,9 @@ impl Control {
                 ensure!(
                     self.provider
                         .exchange
-                        .replace(Some((code, challenge)))
+                        .lock()
+                        .unwrap()
+                        .replace((code, challenge))
                         .is_none(),
                     "pending exchange"
                 );
@@ -247,7 +272,7 @@ impl Control {
                     },
                     operation,
                     accept,
-                    &capacity::inputs()?,
+                    self.manifest.inputs(),
                 ) {
                     Ok((approval, launch)) => {
                         let login = self
@@ -262,6 +287,10 @@ impl Control {
                     }
                     Err(_) => json!({"denied":true}),
                 }
+            }
+            Command::PauseBeforeBoot => {
+                self.pause_before_boot = true;
+                json!({"armed":true})
             }
             Command::StaleAtBoot => {
                 self.stale_at_boot = true;
@@ -279,14 +308,17 @@ impl Control {
             peer: self.peer,
             headers: &headers,
         };
-        let Ok(offer) = self.authority.inspect(browser, PULL, &capacity::inputs()?) else {
+        let Ok(offer) = self
+            .authority
+            .inspect(browser, self.provider.pull, self.manifest.inputs())
+        else {
             return Ok(json!({"denied":true}));
         };
         let d = offer.details;
         Ok(
             json!({"operation":offer.operation,"head":d.head,"base":d.base,"branch":d.base_branch,
             "repository":d.slug,"pull":d.pull,"actor":d.actor,"review":d.review_id,
-            "scope":d.inputs.scope,"image":d.inputs.image}),
+            "scope":d.inputs.scope,"image":d.inputs.image,"root":self.manifest.root(),"recipe":self.manifest.recipe()}),
         )
     }
 
@@ -302,36 +334,105 @@ impl Control {
             == Some(session))
     }
 
-    pub fn before_boot(&self, launch: &mut Launch) -> Result<bool> {
-        if self.stale_at_boot {
-            self.provider.state.set(State::NewHead);
+    pub fn boot(
+        &self,
+        launch: &mut Launch,
+        slot: &mut Reservation,
+        ready: impl FnOnce() -> bool,
+    ) -> Result<Option<Boot>> {
+        let mut source = Source::new(self.provider.pull)?;
+        let prepared = self.manifest.prepare(
+            launch,
+            slot,
+            &repository::open("kernel")?,
+            &repository::open("initrd")?,
+            &mut source,
+        )?;
+        if !ready() {
+            return Ok(None);
         }
-        let result = self
-            .authority
-            .before_boot(launch, self.peer, &capacity::inputs()?);
+        if self.stale_at_boot {
+            *self.provider.state.lock().unwrap() = State::NewHead;
+        }
+        let result = prepared.before_boot(&self.authority, self.peer);
         if self.stale_at_boot {
             ensure!(
                 result.is_err() && launch.revocation().ended(),
                 "changed review allowed to boot"
             );
-            return Ok(false);
+            return Ok(None);
         }
-        result?;
-        Ok(true)
+        Ok(Some(result?))
+    }
+
+    /// Control-only channel proof. The browser driver instead performs real
+    /// sign-in navigation and explicit consent through the local control site.
+    pub fn channel_fixture(&mut self) -> Result<Confirmed> {
+        let peer = self.peer;
+        let start = self.authority.begin(peer)?;
+        let query = |field: &str| -> Result<&str> {
+            start
+                .destination
+                .split('&')
+                .find_map(|part| part.strip_prefix(field))
+                .context("missing fixture challenge")
+        };
+        let code = "SyntheticFixture";
+        *self.provider.exchange.lock().unwrap() =
+            Some((code.into(), query("code_challenge=")?.into()));
+        let headers = |cookie: &str| {
+            Proof {
+                cookie: cookie.split_once(';').unwrap().0.into(),
+                origin: self
+                    .provider
+                    .callback
+                    .strip_suffix("/github/callback")
+                    .unwrap()
+                    .into(),
+            }
+            .headers()
+        };
+        let login = self.authority.callback(
+            Browser {
+                peer,
+                headers: &headers(&start.set_cookie)?,
+            },
+            &format!(
+                "{}?state={}&code={code}",
+                self.provider.callback,
+                query("state=")?
+            ),
+        )?;
+        let browser = Browser {
+            peer,
+            headers: &headers(&login.set_cookie)?,
+        };
+        let inputs = self.manifest.inputs();
+        let offer = self
+            .authority
+            .inspect(browser, self.provider.pull, inputs)?;
+        let (approval, launch) = self
+            .authority
+            .confirm(browser, offer.operation, true, inputs)?;
+        Ok(Confirmed {
+            approval,
+            launch,
+            login: login.revocation,
+        })
     }
 
     pub fn recheck(&self, launch: &mut Launch) -> Result<()> {
         self.authority
-            .recheck(launch, self.peer, &capacity::inputs()?)?;
+            .recheck(launch, self.peer, self.manifest.inputs())?;
         ensure!(launch.live(), "review expired");
         Ok(())
     }
 
     pub fn change(&mut self, command: Command) -> Result<()> {
         match command {
-            Command::ChangeHead => self.provider.state.set(State::NewHead),
-            Command::Dismiss => self.provider.state.set(State::Dismissed),
-            Command::LoseAccess => self.provider.state.set(State::LostAccess),
+            Command::ChangeHead => *self.provider.state.lock().unwrap() = State::NewHead,
+            Command::Dismiss => *self.provider.state.lock().unwrap() = State::Dismissed,
+            Command::LoseAccess => *self.provider.state.lock().unwrap() = State::LostAccess,
             Command::PeerLost => self.authority.expire_peer(self.peer),
             _ => anyhow::bail!("unexpected authority change"),
         }

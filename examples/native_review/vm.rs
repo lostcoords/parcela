@@ -1,21 +1,16 @@
 //! Disposable fixture only. The caller has already staged signed packages
 //! with scripts/live/native-review-channel-image.sh. No user guest or PR inputs.
+use super::control::Control;
 use anyhow::{Context, Result, ensure};
 use parcela::{
     process::{self, Identity},
-    review::{budget::Reservation, channel::ReviewChannel},
+    review::{authority::Launch, budget::Reservation, channel::ReviewChannel, source::Boot},
 };
-use sha2::{Digest, Sha256};
 use std::{
-    env,
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Seek},
+    env, fs, io,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{
-            fs::{MetadataExt, OpenOptionsExt},
-            process::CommandExt,
-        },
+        fd::{AsRawFd, OwnedFd},
+        unix::{fs::MetadataExt, process::CommandExt},
     },
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -23,10 +18,18 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::net::UnixStream;
-use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fault {
+    None,
+    Open,
+    Digest,
+}
 
 pub struct Fixture {
     pub channel: Arc<ReviewChannel>,
+    pub decision: Launch,
+    slot: Reservation,
     guest: Guest,
 }
 
@@ -61,105 +64,92 @@ impl Drop for Guest {
 }
 
 impl Fixture {
-    pub async fn start(launch: Uuid) -> Result<Self> {
-        Self::start_until(launch, std::future::pending(), || Ok(true), || {}, None)
-            .await?
-            .context("unexpected cancellation")
-    }
-
-    /// Exercise an untrusted bridge violation independently of peer death.
-    pub async fn reject_guest_open() -> Result<()> {
-        use parcela::ingress::Backend;
-        use tokio::time::timeout;
-
-        let mut bad = Self::boot(
-            Uuid::new_v4(),
-            true,
-            std::future::pending(),
-            || Ok(true),
-            || {},
-            None,
-        )
-        .await?
-        .context("unexpected cancellation")?;
-        let limit = Duration::from_secs(2);
-        ensure!(
-            matches!(timeout(limit, bad.channel.open()).await?, Err(e) if e.kind() == io::ErrorKind::ConnectionAborted)
-        );
-        timeout(limit, bad.channel.closed()).await?;
-        ensure!(
-            !bad.channel.available() && bad.guest.emulator.as_ref().is_some_and(Identity::alive)
-        );
-        bad.stop()
-    }
-
     pub async fn start_until(
-        launch: Uuid,
+        controller: Arc<Control>,
+        mut decision: Launch,
+        mut slot: Reservation,
         cancel: impl Future<Output = Result<()>>,
-        authorize: impl FnOnce() -> Result<bool>,
         started: impl FnOnce(),
-        slot: Option<&mut Reservation>,
-    ) -> Result<Option<Self>> {
-        Self::boot(launch, false, cancel, authorize, started, slot).await
-    }
-
-    async fn boot(
-        launch: Uuid,
-        fault: bool,
-        cancel: impl Future<Output = Result<()>>,
-        authorize: impl FnOnce() -> Result<bool>,
-        started: impl FnOnce(),
-        mut slot: Option<&mut Reservation>,
+        fault: Fault,
     ) -> Result<Option<Self>> {
         tokio::pin!(cancel);
-        ensure!(!launch.is_nil(), "empty test launch");
-        // SAFETY: geteuid has no arguments.
-        ensure!(unsafe { libc::geteuid() } != 0, "refusing host root");
-        let expected = env::var("PARCELA_TEST_REVIEW_HASH").context("missing signed test image")?;
-        let mut seal = tokio::task::spawn_blocking(move || {
-            let (kernel_hash, initrd_hash) =
-                expected.split_once(':').context("invalid test manifest")?;
-            let kernel = sealed("kernel", 32 << 20, kernel_hash)?;
-            let initrd = sealed("initrd", 384 << 20, initrd_hash)?;
-            anyhow::Ok((kernel, initrd))
+        let launch = decision.run();
+        // Resolve the test runner and private channel before committing to
+        // a possible spawn. Up to that point a failure can cancel the slot.
+        let setup = || {
+            // SAFETY: geteuid has no arguments.
+            ensure!(unsafe { libc::geteuid() } != 0, "refusing host root");
+            let emulator =
+                PathBuf::from(env::var_os("PARCELA_TEST_QEMU_USR").context("missing QEMU")?);
+            let expected = fs::metadata(emulator.join("bin/qemu-system-x86_64"))?;
+            let (broker, peer) = std::os::unix::net::UnixStream::pair()?;
+            broker.set_nonblocking(true)?;
+            let peer = OwnedFd::from(peer);
+            anyhow::Ok((emulator, expected, UnixStream::from_std(broker)?, peer))
+        };
+        let (emulator, expected, mut broker, peer) = match setup() {
+            Ok(resources) => resources,
+            Err(error) => {
+                slot.cancel()?;
+                return Err(error);
+            }
+        };
+        // The blocking worker keeps the launch and slot borrowed by the
+        // staged inputs. Stop remains available while sealing the image.
+        // The worker cannot cross the durable start boundary until released.
+        let pause = controller.pause_before_boot;
+        let revoked = decision.revocation();
+        let (ready, staged) = tokio::sync::oneshot::channel();
+        let (allow, permission) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            let result = controller.boot(&mut decision, &mut slot, || {
+                ready.send(()).is_ok() && permission.recv().is_ok()
+            });
+            (decision, slot, result)
         });
-        let (kernel, initrd) = tokio::select! {
+        let cancelled = tokio::select! {
             biased;
             signal = &mut cancel => {
-                signal?;
-                drop(seal.await??);
-                if let Some(slot)=slot {slot.cancel()?;}
-                return Ok(None);
-            },
-            images = &mut seal => images??,
-        };
-        let emulator = PathBuf::from(env::var_os("PARCELA_TEST_QEMU_USR").context("missing QEMU")?);
-        let expected = fs::metadata(emulator.join("bin/qemu-system-x86_64"))?;
-        let (broker, peer) = std::os::unix::net::UnixStream::pair()?;
-        broker.set_nonblocking(true)?;
-        let peer = OwnedFd::from(peer);
-        // No source or guest resources leave the controller if the last
-        // reviewer check fails after image verification.
-        let decision = authorize();
-        if !matches!(decision, Ok(true)) {
-            drop((kernel, initrd, broker, peer));
-            if let Some(slot) = slot {
-                slot.cancel()?;
+                revoked.revoke();
+                Some(signal)
             }
-            decision?;
+            ready = staged => {
+                if pause && ready.is_ok() {
+                    // Exercise Stop deterministically while the three sealed
+                    // inputs still belong to an unstarted reservation.
+                    println!("sealed");
+                    let signal = tokio::time::timeout(Duration::from_secs(10), &mut cancel).await;
+                    revoked.revoke();
+                    Some(signal.context("missing pre-boot Stop").and_then(|result| result))
+                } else {
+                    if ready.is_ok() { allow.send(())?; }
+                    None
+                }
+            }
+        };
+        drop(allow);
+        let (decision, mut slot, result) = worker.await?;
+        if let Some(signal) = cancelled {
+            slot.cancel()?;
+            signal?;
             return Ok(None);
         }
-        if let Some(slot) = slot.as_deref_mut() {
-            slot.starting()?;
-        }
+        let boot = match result {
+            Ok(Some(boot)) => boot,
+            other => {
+                slot.cancel()?;
+                other?;
+                return Ok(None);
+            }
+        };
+        ensure!(boot.snapshot().run == launch, "source launch changed");
         let mut guest = Guest {
-            child: launch_guest(&kernel, &initrd, &emulator, peer, fault)?,
+            child: launch_guest(&boot, &emulator, peer, fault)?,
             emulator: None,
         };
+        drop(boot);
         let owner = Identity::read(guest.child.id())?.context("test guest failed to start")?;
-        if let Some(slot) = slot.as_deref_mut() {
-            slot.launched(&owner)?;
-        }
+        slot.launched(&owner)?;
         // Between spawn and identity discovery a crash must leave an
         // occupied slot. Keep an ordinary Stop queued through that boundary.
         let identity = tokio::time::timeout(Duration::from_secs(2), async {
@@ -197,36 +187,63 @@ impl Fixture {
                 "unexpected QEMU network socket"
             );
         }
-        if let Some(slot) = slot.as_deref_mut() {
-            slot.running(guest.emulator.as_ref().context("missing emulator")?)?;
-        }
+        slot.running(guest.emulator.as_ref().context("missing emulator")?)?;
         started();
-        let attach = ReviewChannel::attach(launch, UnixStream::from_std(broker)?);
-        let channel = tokio::select! {
+        if fault == Fault::Digest {
+            // The test launcher reports a failed transfer before creating
+            // any files. Require its precise diagnostic, never just EOF.
+            use tokio::io::AsyncReadExt;
+            let mut marker = [0; 8];
+            tokio::time::timeout(Duration::from_secs(20), broker.read_exact(&mut marker)).await??;
+            ensure!(&marker == b"BADHASH!", "unexpected guest admission");
+            drop(broker);
+            slot.drained()?;
+            guest.stop()?;
+            slot.finish()?;
+            println!("PASS guest refused mismatched source digest before writing files");
+            return Ok(None);
+        }
+        let attach = ReviewChannel::attach(launch, broker);
+        let attached = tokio::select! {
             biased;
-            signal=&mut cancel=>{
-                signal?;
+            signal = &mut cancel => signal.map(|_| None),
+            channel = attach => channel.map(Some).map_err(Into::into),
+        };
+        let channel = match attached {
+            Ok(Some(channel)) => Arc::new(channel),
+            other => {
                 // No route or stream was admitted during attach.
-                if let Some(slot)=slot {
-                    slot.drained()?;
-                    guest.stop()?;
-                    slot.finish()?;
-                }else{guest.stop()?;}
+                slot.drained()?;
+                guest.stop()?;
+                slot.finish()?;
+                other?;
                 return Ok(None);
-            },
-            channel=attach=>Arc::new(channel?),
+            }
         };
         ensure!(
             guest.child.try_wait()?.is_none()
                 && guest.emulator.as_ref().is_some_and(Identity::alive),
             "guest changed during attachment"
         );
-        Ok(Some(Self { channel, guest }))
+        Ok(Some(Self {
+            channel,
+            decision,
+            slot,
+            guest,
+        }))
     }
 
-    pub fn stop(&mut self) -> Result<()> {
+    pub async fn stop(&mut self) -> Result<()> {
+        self.decision.stop();
         self.channel.close();
-        self.guest.stop()
+        tokio::time::timeout(Duration::from_secs(3), self.channel.closed()).await?;
+        self.slot.drained()?;
+        self.guest.stop()?;
+        self.slot.finish()
+    }
+
+    pub fn alive(&self) -> bool {
+        self.guest.emulator.as_ref().is_some_and(Identity::alive)
     }
 
     /// Simulate loss of the process, without notifying the channel.
@@ -241,60 +258,17 @@ impl Drop for Fixture {
     }
 }
 
-fn sealed(name: &str, cap: u64, digest: &str) -> Result<File> {
-    let source = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(name)?;
-    let info = source.metadata()?;
-    ensure!(
-        info.is_file() && (1..=cap).contains(&info.len()),
-        "invalid test boot input"
-    );
-    // SAFETY: static C string. Check the returned descriptor before taking ownership.
-    let fd = unsafe {
-        libc::memfd_create(
-            c"review-fixture".as_ptr(),
-            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-        )
-    };
-    ensure!(fd >= 0, "sealed test image unavailable");
-    // SAFETY: memfd_create returned a new, owned descriptor.
-    let mut copy = unsafe { File::from_raw_fd(fd) };
-    ensure!(
-        io::copy(&mut source.take(cap + 1), &mut copy)? == info.len(),
-        "boot input changed"
-    );
-    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
-    // SAFETY: valid fd owned by copy, integer seal flags.
-    ensure!(
-        unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } == 0,
-        "unable to seal test image"
-    );
-    copy.rewind()?;
-    let mut hash = Sha256::new();
-    let mut block = [0; 64 * 1024];
-    loop {
-        let n = copy.read(&mut block)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&block[..n]);
-    }
-    let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    ensure!(actual == digest, "test image changed");
-    copy.rewind()?;
-    Ok(copy)
-}
-
 fn launch_guest(
-    kernel: &File,
-    initrd: &File,
+    boot: &Boot,
     emulator: &std::path::Path,
     peer: OwnedFd,
-    fault: bool,
+    fault: Fault,
 ) -> Result<Child> {
-    let fds = [kernel.as_raw_fd(), initrd.as_raw_fd()];
+    let fds = [
+        boot.kernel().as_raw_fd(),
+        boot.initrd().as_raw_fd(),
+        boot.source().as_raw_fd(),
+    ];
     let mut command = Command::new("/usr/bin/bwrap");
     command
         .current_dir("/")
@@ -344,6 +318,9 @@ fn launch_guest(
             "--ro-bind-data",
             &fds[1].to_string(),
             "/initrd",
+            "--ro-bind-data",
+            &fds[2].to_string(),
+            "/source",
         ]);
     for resource in ["bin/qemu-system-x86_64", "lib", "share/qemu"] {
         command
@@ -405,16 +382,26 @@ fn launch_guest(
         "/kernel",
         "-initrd",
         "/initrd",
+        "-fw_cfg",
+        "name=opt/parcela/source,file=/source",
         "-append",
-        if fault {
-            "quiet panic=1 parcela_review_fixture unsolicited_open"
-        } else {
-            "quiet panic=1 parcela_review_fixture"
-        },
+        &format!(
+            "quiet panic=1 parcela_review_fixture parcela_source_sha256={}{}",
+            if fault == Fault::Digest {
+                "0".repeat(64)
+            } else {
+                boot.snapshot().sha256.clone()
+            },
+            if fault == Fault::Open {
+                " unsolicited_open"
+            } else {
+                ""
+            }
+        ),
     ]);
     let parent = std::process::id();
     // SAFETY: only async-signal-safe Linux syscalls between fork and exec.
-    // The two sealed descriptors stay close-on-exec in every other child.
+    // The three sealed descriptors stay close-on-exec in every other child.
     unsafe {
         command.pre_exec(move || {
             let core = libc::rlimit {
@@ -431,6 +418,7 @@ fn launch_guest(
                 || libc::setrlimit(libc::RLIMIT_AS, &space) != 0
                 || libc::fcntl(fds[0], libc::F_SETFD, 0) != 0
                 || libc::fcntl(fds[1], libc::F_SETFD, 0) != 0
+                || libc::fcntl(fds[2], libc::F_SETFD, 0) != 0
             {
                 return Err(io::Error::last_os_error());
             }

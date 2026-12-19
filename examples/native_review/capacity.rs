@@ -2,11 +2,7 @@
 //! A second trusted process uses the same private directory to exercise
 //! contention and post-crash recovery without a long-lived system service.
 use anyhow::{Context, Result, ensure};
-use parcela::review::{
-    authority::Inputs,
-    budget::{Approved, Budget, Phase, Reservation},
-};
-use sha2::{Digest, Sha256};
+use parcela::review::budget::{Approved, Budget, Phase, Reservation};
 use std::{
     env,
     path::PathBuf,
@@ -21,17 +17,6 @@ fn root() -> Result<PathBuf> {
     ensure!(dir.is_absolute(), "expected absolute fixture path");
     Ok(dir)
 }
-pub fn inputs() -> Result<Inputs> {
-    let manifest = env::var("PARCELA_TEST_REVIEW_HASH")?;
-    Ok(Inputs {
-        scope: "signed-offline-fixture-v1".into(),
-        image: Sha256::digest(manifest.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    })
-}
-
 pub fn reserve(decision: Approved) -> Result<Reservation> {
     Budget::open(&root()?)?
         .reserve(decision)?
@@ -49,7 +34,7 @@ pub fn command() -> Result<bool> {
             Budget::open(&dir)?.pending()?.is_none(),
             "review slot still occupied"
         ),
-        "--busy" => {
+        "--busy" | "--reserved" => {
             let budget = Budget::open(&dir)?;
             let record = budget.pending()?.context("missing audit")?;
             let decision = Approved {
@@ -61,7 +46,10 @@ pub fn command() -> Result<bool> {
                 budget.reserve(decision)?.is_none(),
                 "a second account acquired the slot"
             );
-            ensure!(matches!(record.phase, Phase::Running { .. }));
+            ensure!(matches!(
+                (action.as_str(), record.phase),
+                ("--busy", Phase::Running { .. }) | ("--reserved", Phase::Reserved)
+            ));
             ensure!(
                 budget.reconcile(record.approved.run).is_err(),
                 "live controller was reconciled"

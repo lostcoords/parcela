@@ -7,6 +7,7 @@ import socket
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if (os.getuid() != 1501 or os.getcwd() != '/app' or
@@ -14,6 +15,17 @@ if (os.getuid() != 1501 or os.getcwd() != '/app' or
         'parcela_review_fixture' not in open('/proc/cmdline').read().split()):
     raise SystemExit('requires the review guest')
 
+source = Path(__file__)
+seed = source.with_name('data') / 'seed.bin'
+if (source != Path('/app/source/app.py') or Path('/app.py').exists() or
+        any(path.stat().st_uid != 1501 for path in (source, seed)) or
+        set(os.environ) - {'PORT', 'PATH', 'HOME', 'LC_CTYPE'}):
+    raise SystemExit('requires the extracted private fixture')
+payload = seed.read_bytes()
+if payload[:2] != b'\x00\xff' or payload[2:] not in (b'*', b'+'):
+    raise SystemExit('wrong binary source')
+pull = payload[2]
+source_sha256 = hashlib.sha256(source.read_bytes()).hexdigest()
 launch = os.urandom(16).hex()
 assets = threading.Barrier(8, timeout=4)
 cancelled = threading.Event()
@@ -53,6 +65,7 @@ class App(BaseHTTPRequestHandler):
                                   cookie=self.headers.get('Cookie'),
                                   forwarded_proto=self.headers.get('X-Forwarded-Proto'),
                                   body=body.decode(), launch=launch, state=state,
+                                  source=source_sha256, pull=pull, uid=os.getuid(),
                                   cancelled=cancelled.is_set())).encode(), 'application/json')
 
     def do_POST(self):

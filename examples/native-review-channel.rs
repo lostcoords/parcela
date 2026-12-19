@@ -6,8 +6,17 @@ fn main() {
 }
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_review/capacity.rs"]
+pub mod capacity;
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_review/control.rs"]
+pub mod control;
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_review/repository.rs"]
+pub mod repository;
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/vm.rs"]
-mod vm;
+pub mod vm;
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[tokio::main(flavor = "current_thread")]
@@ -18,6 +27,7 @@ async fn main() -> anyhow::Result<()> {
         review::channel::{MAX_STREAMS, ReviewChannel},
     };
     use serde_json::Value;
+    use std::sync::Arc;
     use std::{
         io,
         time::{Duration, Instant},
@@ -27,7 +37,7 @@ async fn main() -> anyhow::Result<()> {
         task::JoinSet,
         time::{sleep, timeout},
     };
-    use uuid::Uuid;
+    use vm::Fault;
 
     const HOST: &str = "shop.preview.example";
     const LIMIT: Duration = Duration::from_secs(2);
@@ -91,7 +101,50 @@ async fn main() -> anyhow::Result<()> {
         .map_err(Into::into)
     }
 
-    let mut first = vm::Fixture::start(Uuid::new_v4()).await?;
+    async fn attempt(
+        pull: u64,
+        fault: Fault,
+    ) -> Result<(Arc<control::Control>, Option<vm::Fixture>)> {
+        let mut control = control::Control::new(14443, pull)?;
+        let confirmed = control.channel_fixture()?;
+        let slot = capacity::reserve(confirmed.approval)?;
+        let control = Arc::new(control);
+        let fixture = vm::Fixture::start_until(
+            control.clone(),
+            confirmed.launch,
+            slot,
+            std::future::pending(),
+            || {},
+            fault,
+        )
+        .await?;
+        Ok((control, fixture))
+    }
+
+    async fn guest(pull: u64, fault: Fault) -> Result<(Arc<control::Control>, vm::Fixture)> {
+        let (control, fixture) = attempt(pull, fault).await?;
+        let mut fixture = fixture.context("unexpected boot cancellation")?;
+        control.recheck(&mut fixture.decision)?;
+        Ok((control, fixture))
+    }
+
+    fn exact(reply: &Value, pull: u64) -> Result<()> {
+        ensure!(
+            reply["source"] == repository::Source::new(pull)?.code
+                && reply["pull"] == pull
+                && reply["uid"] == 1501
+                && reply["state"] == serde_json::json!([false, false, false]),
+            "wrong revision, privilege or initial state"
+        );
+        Ok(())
+    }
+
+    if capacity::command()? {
+        return Ok(());
+    }
+    let (_owner, mut first) = guest(42, Fault::None).await?;
+    exact(&api(&first.channel).await?, 42)?;
+    println!("PASS verified PR 42 Python and binary seed under UID 1501 in empty scratch");
     let backend = &first.channel;
     let mut slow = fill(backend).await?;
     println!("PASS {MAX_STREAMS} streams, refusal at capacity, cancellation and reuse");
@@ -164,16 +217,18 @@ async fn main() -> anyhow::Result<()> {
     timeout(LIMIT, backend.closed()).await?;
     ensure!(!backend.available() && backend.open().await.is_err());
     ensure!(websocket.read_u8().await.is_err());
-    first.stop()?;
+    first.stop().await?;
     println!(
         "PASS WebSocket echo, withdrawal and verified QEMU exit in {} ms",
         start.elapsed().as_millis()
     );
 
-    let mut second = vm::Fixture::start(Uuid::new_v4()).await?;
+    let (_owner2, mut second) = guest(43, Fault::None).await?;
     let mut active = get(&second.channel, "/events").await?;
     until(&mut active, b"data: ready\n\n").await?;
     let other = api(&second.channel).await?;
+    exact(&other, 43)?;
+    ensure!(other["source"] != echo["source"]);
     ensure!(
         other["launch"]
             .as_str()
@@ -184,9 +239,16 @@ async fn main() -> anyhow::Result<()> {
     second.interrupt()?;
     timeout(LIMIT, second.channel.closed()).await?;
     ensure!(active.read_u8().await.is_err() && second.channel.open().await.is_err());
-    second.stop()?;
+    second.stop().await?;
     println!("PASS no file, SQLite row or environment marker reused and peer loss closed streams");
-    vm::Fixture::reject_guest_open().await?;
+    let (_owner3, mut bad) = guest(42, Fault::Open).await?;
+    ensure!(
+        matches!(timeout(LIMIT, bad.channel.open()).await?, Err(e) if e.kind() == io::ErrorKind::ConnectionAborted)
+    );
+    timeout(LIMIT, bad.channel.closed()).await?;
+    ensure!(!bad.channel.available() && bad.alive());
+    bad.stop().await?;
     println!("PASS broker rejected a guest-initiated OPEN while QEMU remained alive");
+    ensure!(attempt(42, Fault::Digest).await?.1.is_none());
     Ok(())
 }

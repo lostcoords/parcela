@@ -8,13 +8,16 @@ fn main() {
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/capacity.rs"]
-mod capacity;
+pub mod capacity;
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/control.rs"]
-mod control;
+pub mod control;
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "common/pki.rs"]
 pub mod pki;
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_review/repository.rs"]
+pub mod repository;
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/vm.rs"]
 pub mod vm;
@@ -40,26 +43,26 @@ async fn main() -> anyhow::Result<()> {
     if capacity::command()? {
         return Ok(());
     }
-    let [port, control]: [u16; 2] = std::env::args()
+    let [port, control, pull]: [u16; 3] = std::env::args()
         .skip(1)
         .map(|s| s.parse())
         .collect::<Result<Vec<_>, _>>()?
         .try_into()
         .ok()
-        .context("supply edge and control ports")?;
+        .context("supply edge and control ports and fixture PR")?;
     ensure!(
         port >= 1024 && control >= 1024 && port != control,
         "expected two test ports"
     );
     let issuer = pki::authority(Some("review.localhost"))?;
-    let mut controller = Control::new(control)?;
+    let mut controller = Control::new(control, u64::from(pull))?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     // The private pipe is the only link between the synthetic control site
     // and the broker. No decision, cookie or ticket goes to a log.
     println!("ready");
     let Confirmed {
         approval,
-        launch: mut decision,
+        launch: decision,
         login,
     } = tokio::time::timeout(Duration::from_secs(45), async {
         while let Some(line) = lines.next_line().await? {
@@ -74,7 +77,7 @@ async fn main() -> anyhow::Result<()> {
     let session = decision.session();
     let account = approval.account;
     let approval_signal = decision.revocation();
-    let mut slot = capacity::reserve(approval)?;
+    let slot = capacity::reserve(approval)?;
     let mut launch = Launch::local_fixture(id, session, control)?;
     let name = launch.name();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -86,8 +89,11 @@ async fn main() -> anyhow::Result<()> {
     let mut serving = tokio::spawn(listener.run());
     let signals = Signals::new()?;
     let start = Instant::now();
+    let controller = Arc::new(controller);
     let pending = vm::Fixture::start_until(
-        id,
+        controller.clone(),
+        decision,
+        slot,
         async {
             loop {
                 tokio::select! {
@@ -108,32 +114,32 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         },
-        || controller.before_boot(&mut decision),
         || println!("booting"),
-        Some(&mut slot),
+        vm::Fault::None,
     )
     .await?;
-    let Some(fixture) = pending else {
+    let Some(mut fixture) = pending else {
         ensure!(registry.retire(&claim), "claim changed");
         println!("cancelled");
         serving.abort();
         return Ok(());
     };
+    let mut controller = Arc::into_inner(controller).context("review worker still active")?;
     // A negative first check and a later authorization failure both need
     // verified guest destruction. A failed drain keeps the slot occupied.
     let ready = launch.start_check().and_then(|check| {
-        controller.recheck(&mut decision)?;
+        controller.recheck(&mut fixture.decision)?;
         launch.ready(
             &claim,
             fixture.channel.clone(),
-            check.cap_at(decision.valid_until()),
+            check.cap_at(fixture.decision.valid_until()),
         )
     });
     let (mut owner, ticket) = match ready {
         Ok(ready) => ready,
         Err(error) => {
             ensure!(registry.retire(&claim), "claim changed");
-            teardown(fixture, slot)?;
+            fixture.stop().await?;
             return Err(error);
         }
     };
@@ -150,7 +156,7 @@ async fn main() -> anyhow::Result<()> {
                 _ = login.revoked() => break,
                 _ = approval_signal.revoked() => break,
                 _ = heartbeat.tick() => {
-                    if signals.received() != 0 || !decision.live() || !owner.heartbeat() { break; }
+                    if signals.received() != 0 || !fixture.decision.live() || !owner.heartbeat() { break; }
                     continue;
                 },
                 outcome = &mut serving => { outcome??; anyhow::bail!("listener exited") },
@@ -160,8 +166,8 @@ async fn main() -> anyhow::Result<()> {
             match Command::parse(&line)? {
                 Command::Refresh => {
                     let check = owner.start_check()?;
-                    controller.recheck(&mut decision)?;
-                    owner.verified(check.cap_at(decision.valid_until()))?;
+                    controller.recheck(&mut fixture.decision)?;
+                    owner.verified(check.cap_at(fixture.decision.valid_until()))?;
                     println!("checked");
                 }
                 Command::Inspect { proof } => println!("{}", controller.inspect(proof)?),
@@ -174,7 +180,7 @@ async fn main() -> anyhow::Result<()> {
                 Command::LoseAccess => {
                     controller.change(Command::LoseAccess)?;
                     ensure!(
-                        controller.recheck(&mut decision).is_err() && login.ended(),
+                        controller.recheck(&mut fixture.decision).is_err() && login.ended(),
                         "membership loss not observed"
                     );
                 }
@@ -190,9 +196,9 @@ async fn main() -> anyhow::Result<()> {
     }
     .await;
     let stop = Instant::now();
-    decision.stop();
+    fixture.decision.stop();
     owner.withdraw().await?;
-    teardown(fixture, slot)?;
+    fixture.stop().await?;
     result?;
     eprintln!(
         "Review withdrawal through verified guest exit in {}ms",
@@ -204,15 +210,4 @@ async fn main() -> anyhow::Result<()> {
     ensure!(registry.retire(&claim), "claim changed");
     serving.abort();
     Ok(())
-}
-
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
-fn teardown(
-    mut fixture: vm::Fixture,
-    mut slot: parcela::review::budget::Reservation,
-) -> anyhow::Result<()> {
-    slot.drained()?;
-    fixture.stop()?;
-    drop(fixture);
-    slot.finish()
 }
