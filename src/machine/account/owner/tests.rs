@@ -185,7 +185,7 @@ fn worker_failure_is_visible_until_a_healthy_sibling_is_stopped() -> Result<()> 
 #[test]
 fn a_service_ended_by_its_stop_command_has_no_spontaneous_exit() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (root, mut graph) = start_graph(
+    let (root, nodes) = plan_graph(
         &dir.path().canonicalize()?,
         r#"version: 1
 project: demo
@@ -195,6 +195,7 @@ services:
     stop: ': > finish; until test -f drained; do /bin/sleep 0.02; done'
 "#,
     )?;
+    let mut graph = Supervisor::new(nodes.clone(), &root)?;
     until(|| {
         graph.tick(|_| Ok(()))?;
         Ok(graph.waiting().is_empty())
@@ -204,6 +205,13 @@ services:
         graph.tick(|_| Ok(()))?;
         Ok(graph.children()["worker"].exit.is_some())
     })?;
+    let saved = serde_json::from_slice(&serde_json::to_vec(&graph.children())?)?;
+    let recovered = Supervisor::adopt(nodes, &root, &saved);
+    assert_eq!(
+        recovered.list(),
+        graph.list(),
+        "stop command still draining"
+    );
     fs::write(dir.path().join("checkout/drained"), "")?;
     until(|| {
         graph.tick(|_| Ok(()))?;
@@ -287,6 +295,66 @@ services:
     until(|| {
         owner.tick(|_| Ok(()))?;
         Ok(owner.finished().is_some())
+    })
+}
+
+#[test]
+fn a_completed_worker_can_still_unblock_dependents_after_recovery() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().canonicalize()?;
+    let source = state.join("checkout");
+    let (root, nodes) = plan_graph(
+        &state,
+        r#"version: 1
+project: demo
+services:
+  worker:
+    command: until test -f finish; do /bin/sleep 0.02; done
+    healthcheck: 'true'
+  slow:
+    command: exec /bin/sleep 60
+    healthcheck: test -f ready
+  final:
+    depends_on: [worker, slow]
+    command: 'exit 0'
+"#,
+    )?;
+    let mut graph = Supervisor::new(nodes.clone(), &root)?;
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(!graph
+            .waiting()
+            .iter()
+            .any(|line| line.starts_with("worker:")))
+    })?;
+    fs::write(source.join("finish"), "")?;
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.children()["worker"].exit == Some(0))
+    })?;
+    assert!(!graph.children().contains_key("final"));
+    let saved = serde_json::from_slice(&serde_json::to_vec(&graph.children())?)?;
+    let mut recovered = Supervisor::adopt(nodes, &root, &saved);
+    recovered.tick(|_| Ok(()))?;
+    assert!(
+        recovered.failure(true).is_none(),
+        "{:?}",
+        recovered.failure(true)
+    );
+    assert!(!recovered.children().contains_key("final"));
+    fs::write(source.join("ready"), "")?;
+    until(|| {
+        recovered.tick(|_| Ok(()))?;
+        Ok(recovered
+            .children()
+            .get("final")
+            .is_some_and(|child| child.exit == Some(0)))
+    })?;
+    assert!(recovered.waiting().is_empty());
+    graph.stop();
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.finished().is_some())
     })
 }
 

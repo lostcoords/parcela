@@ -38,6 +38,10 @@ pub struct Activity {
     /// Never use this as a readiness proof for a running process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(in crate::environment) completed_probe: bool,
+    /// A terminal service result came from shutdown or replacement.
+    /// Persist the outcome, never an Instant or a signal authorization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::environment) intentional_exit: bool,
     /// The owner withdrew this listener and must never re-pin it on recovery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::environment) lost_listener: Option<process::ListenerStamp>,

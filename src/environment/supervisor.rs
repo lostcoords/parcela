@@ -414,7 +414,6 @@ struct Slot {
     identity: Option<Identity>,
     started: bool,
     healthy: bool,
-    completed_probe: bool,
     listener: Option<VerifiedListener>,
     lost_listener: Option<(Instant, ListenerStamp)>,
     restarts: u32,
@@ -470,7 +469,7 @@ impl Slot {
             let issue = match (code, &node.probe) {
                 (None, _) => Some(ExitIssue::StatusUnavailable),
                 (Some(0), Some(Probe::Http { .. })) => Some(ExitIssue::HttpStopped),
-                (Some(0), Some(Probe::Exec(_))) if !self.completed_probe => {
+                (Some(0), Some(Probe::Exec(_))) if !self.healthy => {
                     Some(ExitIssue::ProbeIncomplete)
                 }
                 _ => None,
@@ -562,13 +561,17 @@ impl Supervisor {
                     _ => State::Exited(hook_code(runtime, node)),
                 };
                 Slot {
-                    completed_probe: matches!(state, State::Exited(Some(0)))
+                    // A completed worker's check still satisfies dependencies.
+                    // Never restore a running process's readiness from disk.
+                    healthy: matches!(state, State::Exited(Some(0)))
                         && matches!(node.probe, Some(Probe::Exec(_)))
-                        && activity.is_some_and(|a| a.completed_probe),
+                        && activity.is_some_and(|a| a.completed_probe && !a.intentional_exit),
+                    terminated: (matches!(state, State::Exited(_))
+                        && activity.is_some_and(|a| a.intentional_exit))
+                    .then_some(now),
                     state,
                     identity: child.and_then(|child| child.identity.clone()),
                     started: child.is_some(),
-                    healthy: false,
                     listener: None,
                     lost_listener: activity
                         .and_then(|a| a.lost_listener.as_ref())
@@ -579,7 +582,6 @@ impl Supervisor {
                     probe: activity
                         .and_then(|a| a.probe.as_ref())
                         .map(|guard| (adopt(guard), now)),
-                    terminated: None,
                     stop: if let Some(guard) = activity.and_then(|a| a.stop.as_ref()) {
                         Stop::Running(adopt(guard), now)
                     } else if activity.is_some_and(|a| a.stop_failed) {
@@ -632,7 +634,13 @@ impl Supervisor {
                         restarts: slot.restarts,
                         stopped: matches!(slot.stop, Stop::Done(Some(0))),
                         native: native::Activity {
-                            completed_probe: slot.completed_probe,
+                            completed_probe: node.launch.is_some()
+                                && matches!(slot.state, State::Exited(Some(0)))
+                                && slot.healthy
+                                && matches!(node.probe, Some(Probe::Exec(_))),
+                            intentional_exit: node.launch.is_some()
+                                && matches!(slot.state, State::Exited(_))
+                                && slot.terminated.is_some(),
                             lost_listener: slot
                                 .lost_listener
                                 .as_ref()
@@ -777,7 +785,6 @@ impl Supervisor {
             let was_started = slot.started;
             slot.identity = Some(task.guard.identity.clone());
             slot.healthy = false;
-            slot.completed_probe = false;
             slot.listener = None;
             slot.lost_listener = None;
             slot.probe_failure = None;
@@ -873,7 +880,9 @@ impl Supervisor {
                 if self.stopping && node.kind == Kind::Service {
                     slot.terminated.get_or_insert_with(Instant::now);
                 }
-                slot.completed_probe = slot.terminated.is_none()
+                // A completed, successful exec check can unblock a later
+                // dependent. Never retain health from a failed command.
+                slot.healthy = slot.terminated.is_none()
                     && code == Some(0)
                     && slot.healthy
                     && matches!(node.probe, Some(Probe::Exec(_)));
