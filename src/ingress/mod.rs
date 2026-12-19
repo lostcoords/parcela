@@ -1,5 +1,7 @@
 //! Native HTTPS. The released CLI stays on its maintained backend while
 //! the machine and account boundaries are exercised independently.
+pub(crate) const DASHBOARD_STREAMS: usize = 8;
+
 mod backend;
 mod forward;
 mod framing;
@@ -230,7 +232,7 @@ impl Registry {
                     // An unapproved visitor must never exhaust the local
                     // controls needed to deny requests or end a share.
                     control_connections: Arc::new(Semaphore::new(12)),
-                    control_streams: Arc::new(quota::Quota::new(8)),
+                    control_streams: Arc::new(quota::Quota::new(DASHBOARD_STREAMS)),
                     private_connections: Arc::new(Semaphore::new(32)),
                 })
             })
@@ -261,13 +263,14 @@ impl Registry {
         Ok(claim)
     }
 
-    pub(crate) fn streams_in_use(&self, account: Uuid) -> usize {
+    pub(crate) fn streams_in_use(&self, account: Uuid) -> (usize, usize) {
         self.names
             .read()
             .expect("route directory")
             .accounts
             .get(&account)
-            .map_or(0, |limits| limits.streams.used())
+            .map(|limits| (limits.streams.used(), limits.control_streams.used()))
+            .unwrap_or_default()
     }
 
     pub(crate) fn quota(&self, account: Uuid, streams: usize) {

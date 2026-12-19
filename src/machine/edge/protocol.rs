@@ -52,6 +52,7 @@ pub(crate) struct Usage {
     pub runs: usize,
     pub names: usize,
     pub streams: usize,
+    pub control_streams: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

@@ -148,12 +148,14 @@ pub(super) async fn diagnose(
         edge.issuer_check.read(machine),
         tokio::task::spawn_blocking(move || store.usage(account, revision))
     );
+    let (streams, control_streams) = edge.directory.streams_in_use(account);
     let (usage, dashboard) = match counts {
         Ok(Ok((runs, names, dashboard))) => (
             Some(Usage {
                 runs,
                 names,
-                streams: edge.directory.streams_in_use(account),
+                streams,
+                control_streams,
             }),
             dashboard,
         ),

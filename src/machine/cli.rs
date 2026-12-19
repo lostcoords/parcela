@@ -383,14 +383,16 @@ fn doctor_summary(report: &Value) -> String {
         ),
         format!("Agent     {}", role("agent", "agent_version")),
         format!(
-            "Policy    revision {} · {}/{} runs · {}/{} names · {}/{} streams",
+            "Policy    revision {} · {}/{} runs · {}/{} names · {}/{} app streams · {}/{} dashboard streams",
             report["revision"],
             usage("runs"),
             report["max_runs"],
             usage("names"),
             report["max_names"],
             usage("streams"),
-            report["streams"]
+            report["streams"],
+            usage("control_streams"),
+            report["control_streams"]
         ),
         format!("Root CA   {trusted}{}", expires(&trust["expires_at"])),
         format!(

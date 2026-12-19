@@ -59,8 +59,8 @@ const state = {
     version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
     edge_version: '2.3.0-native.1', protocol: 2, issuer: 'reachable', issuer_version: '2.3.0-native.1',
     dashboard_certificate: { state: 'ready', expires_at: 1893456000 }, issuer_expires_at: 1903456000,
-    revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2 },
-    max_runs: 10, max_names: 50, streams: 120 },
+    revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2, control_streams: 1 },
+    max_runs: 10, max_names: 50, streams: 120, control_streams: 8 },
   capabilities: { lan: false, tailnet: false, remote: false, reviews: false }
 };
 const plan = {

@@ -152,6 +152,7 @@ fn details(out: &mut Value, machine: &Machine, account: &Account, edge: Option<&
     out["max_runs"] = json!(account.max_runs);
     out["max_names"] = json!(account.max_names);
     out["streams"] = json!(account.streams);
+    out["control_streams"] = json!(crate::ingress::DASHBOARD_STREAMS);
     out["lan"] = json!(machine.lan.as_ref().filter(|_| account.allow_lan));
     out["usage"] = json!(edge.and_then(|h| h.usage.as_ref()));
     out["protocol"] = json!(ipc::VERSION);
@@ -304,7 +305,7 @@ fn next_step(edge: Option<&Health>, account: &Account) -> &'static str {
             return "The name limit is reached. Review stopped workspaces in parcela ui or ask the administrator for a higher limit.";
         }
         if usage.streams >= account.streams {
-            return "The stream limit is reached. Close an open stream or retry shortly.";
+            return "The app stream limit is reached. Close an open stream or retry shortly.";
         }
     }
     "Run parcela up in a checkout."
@@ -375,6 +376,7 @@ mod tests {
                 runs: 0,
                 names: 0,
                 streams: 0,
+                control_streams: 0,
             }),
             dashboard: None,
             certificate: None,

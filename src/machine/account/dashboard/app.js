@@ -805,7 +805,8 @@
       section('Account quotas', fields({
         'Active runs': quota('runs', health.max_runs),
         'Reserved names': quota('names', health.max_names),
-        'Open streams': quota('streams', health.streams)
+        'App streams': quota('streams', health.streams),
+        'Dashboard streams': quota('control_streams', health.control_streams)
       }), note(health.usage
         ? 'Stopped workspaces keep their names. Dashboard controls have separate capacity.'
         : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),

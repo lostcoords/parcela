@@ -131,7 +131,7 @@ impl Directory {
         self.registry.quota(owner, streams)
     }
 
-    pub(super) fn streams_in_use(&self, owner: Uuid) -> usize {
+    pub(super) fn streams_in_use(&self, owner: Uuid) -> (usize, usize) {
         self.registry.streams_in_use(owner)
     }
 

@@ -42,7 +42,7 @@ for _ in range(2):
     assert cold["agent"] == "not_running" and cold["agent_version"] is None
     assert cold["ready"] and cold["issuer"] == "reachable"
     assert cold["listeners"] == {"ipv4": "tcp_reachable", "ipv6": "tcp_reachable"}
-    assert cold["dashboard_certificate"] is None and cold["usage"] == {"runs": 0, "names": 0, "streams": 0}
+    assert cold["dashboard_certificate"] is None and cold["usage"] == {"runs": 0, "names": 0, "streams": 0, "control_streams": 0}
     assert cold["trust"]["valid"] and not any(cold["capabilities"].values())
 print("PASS cold diagnostics verify both sockets without allocating a name or starting the agent")
 
@@ -61,7 +61,8 @@ assert report["ready"] and report["listeners"] == {"ipv4": "verified", "ipv6": "
 assert report["agent_protocol"] == report["edge_protocol"] == report["protocol"]
 assert report["cli_version"] == report["edge_version"] == report["issuer_version"] == report["agent_version"]
 assert report["usage"]["runs"] == 0 and report["usage"]["names"] == 1
-assert before["usage"]["streams"] >= 1 and before["dashboard_certificate"]["state"] == "ready"
+assert before["usage"]["streams"] == 0 and before["dashboard_certificate"]["state"] == "ready"
+assert 1 <= before["usage"]["control_streams"] <= before["control_streams"] == 8
 assert report["trust"]["sha256"] == before["trust_fingerprint"]
 assert report["issuer_expires_at"] == before["issuer_expires_at"] > time.time()
 human = fixture.run("bob", "parcela", "doctor")
@@ -78,7 +79,9 @@ try:
         assert quotas(limited) == (2, 17, 1) and limited["usage"]["streams"] == 1
         assert limited["usage"]["runs"] == 1
         fixture.request(app, status=429)
-        fixture.request(origin, "/api/state", headers=headers, status=429)
+        live = health()
+        assert live["usage"]["streams"] == 1 and live["usage"]["control_streams"] >= 1
+        assert "app stream limit" in limited["next"]
         assert events.readline().strip() == b"" and events.readline().startswith(b"data:")
     held.close()
     fixture.poll(lambda: doctor("bob")["usage"]["streams"] == 0)
@@ -120,7 +123,7 @@ finally:
     change_limits(*quotas(before))
     fixture.cli("bob", "down", "--if-run", running["run"])
 assert quotas(health()) == quotas(before)
-print("PASS live limits reject new streams, preserve the existing one and refresh one account's dashboard")
+print("PASS live limits reject new app streams and preserve the existing one and dashboard access")
 
 # An unresponsive issuer retains its socket. Cached leaves should keep working.
 pid = int(subprocess.check_output(["systemctl", "show", "-P", "MainPID", "parcela-issuer"]))
