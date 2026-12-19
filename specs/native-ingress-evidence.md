@@ -50,7 +50,7 @@ Testing exposed two false assumptions. A fixed test port can be in use by a conc
 
 ## Installed browser and isolation checks on 19 December 2026
 
-At `67e4d5b1` the [offline browser guest](native-installation.md#reproduce-the-linux-check) passed 12 groups. Chromium 155.0.8059.84 and Brave with Chromium 156.0.8078.48 first rejected the untrusted CA. Both then used isolated NSS profiles with the exported CA. With the systemd edge and two accounts, 100 supervised start/stop cycles took 89.2 seconds. Each browser applied 12 Vite updates. There were zero reloads, WebSocket, SSE or HTTP/2 reconnects or edge restarts. The SSE source here was a fixture. Rails streaming is a separate N2 check.
+At `67e4d5b1` the [offline browser guest](native-installation.md#reproduce-the-linux-check) passed 12 groups. Chromium 155.0.8059.84 and Brave with Chromium 156.0.8078.48 first rejected the untrusted CA. Both then used isolated NSS profiles with the exported CA. With the systemd edge and two accounts, 100 supervised start/stop cycles took 89.2 seconds. Each browser applied 12 Vite updates. There were zero reloads, WebSocket, SSE or HTTP/2 reconnects or edge restarts. The original SSE source was a fixture. The [installed Rails and Vite test](native-rails-evidence.md) later passed with live Puma streams, real form submissions, redirects and application cookies on both browsers.
 
 The dashboard denied cross-account reads, writes, framing, opener access, stale confirmations and replay. A stopped bookmark kept the navigation target in the app tab. Session loss was scoped to the affected account. A persistent profile retained old browser state through checkout retirement, re-enrollment and reinstall. Fresh origins saw separate cookies, storage, IndexedDB, Cache Storage and service worker state. Retiring a hostname does not erase data already stored by a browser.
 
@@ -62,3 +62,11 @@ At `e4436800` the installed systemd guest passed 28 groups, including a valid st
 | macOS 26.7.3 arm64 | 551 / 6 | 28 / 5 | 293 / 5 |
 
 These suites overlap. `scripts/check` includes a live Caddy reference test. `scripts/check-native` runs the replacement modules and wire tests under a Caddy invocation trap. For installed N6 and N7 results, including the first latency miss, see [the systemd budget fixture](native-budget-evidence.md). The [socket ownership tests](native-listener-evidence.md) and [trust checks](native-ingress-issuer.md) cover additional opt-ins. Real macOS service installation, two installed Mac logins and system trust remain unverified. The remote dashboard, sharing, VM review and release switch remain disabled.
+
+## Installation recovery and updates
+
+The installed Linux guest at `a9c79ab5` passed 31 groups. The additional checks cover a still-running login holding a removed enrollment GID, an expired intermediate and interruption before the first policy commit. Only the disposable guest clock advanced. Explicit rotation preserved the root and resumed the interrupted installation.
+
+The [four-boot Linux fixture](native-lifecycle-evidence.md) at `017fa231` passed 22 groups, including resuming interrupted disablement and uninstall, assignment of new runtime identities, persistent directory checks, retained groups and the cold-boot session boundary. The [clean core guest](native-core-evidence.md) tested an actual upgrade from an earlier native build and checked for unsolicited network activity. These measurements use separate fixtures and their counts overlap. No released installation was reset.
+
+With the private input and worktree changes integrated, the [installation guest](native-installation.md) passed 35 groups. Alice and Bob each launched a workspace through an authenticated dashboard request. They used different private values, literal dollar signs, an explicit unset and a checkout-specific executable search path. An invalid mode and changed inputs blocked approval. Moving the checkout and removing the inputs still allowed run-checked stop by ID. A second checkout received no private inputs or inherited shell marker. The same guest verified [plain, Git and jj moves](native-worktrees.md) and tool-free discovery.

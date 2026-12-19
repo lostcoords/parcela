@@ -10,7 +10,16 @@ On an Arch Linux x86-64 builder with KVM, QEMU, a matching kernel and TCP diagno
 scripts/check-install-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
 ```
 
-For the installed browser suite, first seed the local npm cache with `npm ci --ignore-scripts` in `tests/fixtures/hmr`. Run `scripts/check-native-browser-vm "$BOOTSTRAP" "$PYTHON" "$OPENSSL"`. The script requires the Arch Chromium, Brave, Node, NSS tools and Noto Sans files listed in the script and 6 GiB guest memory. It builds an offline fixture with new browser profiles. No host profile or trust database is copied.
+For Git and jj move coverage, include their signed packages and runtime dependencies as in the [worktree checks](native-worktrees.md#verification). The [four-boot fixture](native-lifecycle-evidence.md) exercises interrupted installation and removal. The [clean core fixture](native-core-evidence.md) uses a previous native release build to check upgrades.
+
+The [installed browser suite](native-rails-evidence.md) needs the listed browser and Ruby build prerequisites, 6 GiB guest memory and signed packages. Prepare the pinned archives as the ordinary builder user. The guest builds native extensions offline. It uses fresh profiles and its own CA.
+
+```sh
+(cd tests/fixtures/hmr && npm ci --ignore-scripts --no-audit --no-fund)
+BUNDLE_IGNORE_CONFIG=1 BUNDLE_FROZEN=1 bundle cache --no-install \
+  --gemfile "$PWD/tests/fixtures/rails/Gemfile" --cache-path "$PWD/target/rails-cache" --quiet
+scripts/check-native-browser-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
+```
 
 ## macOS verification status
 
@@ -59,7 +68,7 @@ parcela ui
 
 The first successful run reserves a unique URL for each HTTP endpoint. Use the full returned name and port. A local URL and its backend are reachable by trusted peers on this machine. Application authentication is still the project's responsibility. Each account's dashboard has its own origin and private login. Open the short-lived link yourself. Never send a launch URL, credential or raw log to another person or a chat transcript.
 
-Use `parcela create signup` to prepare a sibling checkout without running code. Git uses a detached local HEAD, so commit the project configuration first. A jj workspace uses the current working copy. Use your VCS for another revision. Select a checkout with `-C PATH`. To address an existing registration by ID, use `-w ID` including when its path no longer exists.
+Use `parcela status --worktrees` to find siblings and their registration IDs without starting the agent. Use `parcela create signup` to prepare a sibling checkout without running code. Git uses a detached local HEAD, so commit the project configuration first. A jj workspace uses the current working copy. Use your VCS for another revision. Select a checkout with `-C PATH`. To address an existing registration by ID, use `-w ID` including when its path no longer exists. After moving a stopped checkout, repair any VCS links and use `parcela -w ID reconnect PATH`. See [verified moves and their limits](native-worktrees.md).
 
 ```sh
 parcela -w "$WORKSPACE" status
@@ -67,6 +76,24 @@ parcela -w "$WORKSPACE" down --if-run "$RUN"
 ```
 
 Use the workspace and run IDs returned in JSON. A later run invalidates an earlier stop. A failed cleanup holds its lease until an explicit retry for that run. If a stop is pending while the edge is down, check status again when service returns. Missing ownership evidence requires inspection. Never delete the registry, ownership logs or data to force a fresh start.
+
+### Optional private inputs
+
+A project runs with its own HOME, temporary directory and cache. Tool lookup starts with `/usr/local/bin:/usr/bin:/bin`. Login shell settings, credential agents and version managers are not inherited. If the project needs more, use `parcela init --inputs` from a configured checkout. This registers the checkout and prints the owner-only path to `environment.json`. It runs no project commands. Both `parcela --json status` and the dashboard show the path.
+
+Create the file as the enrolled user with permissions 600 and no symlinks or hard links. The optional JSON object holds up to 128 unique variable names in 32 KiB. A string sets a literal value on **every** project command, including hooks and probes. A null removes a variable, even if a service supplies a default. A custom PATH must contain only existing absolute directories. For example, adapt these values to a test account.
+
+```json
+{
+  "PATH": "/opt/my-tools/bin:/usr/bin:/bin",
+  "APP_MODE": "development",
+  "OLD_SETTING": null
+}
+```
+
+Project `env` entries can reference an input with `${APP_MODE}`. Missing references stop startup before setup. Values supplied by the owner are literal, including any dollar signs. The dashboard confirmation lists variable names. Changes invalidate an outstanding start approval. To apply edits, stop the old run and start a new one. Keep the approved file and checkout available for recovery and any custom cleanup.
+
+All trusted project commands can read and print their environment. Keep credentials out of the manifest, command arguments, logs and screenshots. Review each checkout before granting it access to any private input. Never use production secrets.
 
 ## Ownership and failure boundaries
 
@@ -88,7 +115,7 @@ The machine allocates names and ports before setup. The supervisor registers eac
 
 ## Changing or removing the installation
 
-Use `install --plan` with the intended options before applying a change. Stop affected runs before an upgrade, disabling an account or removal. A maintenance fence blocks new reservations without blocking stop or release. Re-run the same plan after interruption. When `resuming` is true, `pending_stage` identifies the step recorded by the installer. A null stage means there is no outstanding work in the journal after this command. An interrupted listener handover rolls back before a new attempt. Resolve ownership or artifact conflicts before proceeding.
+Use `install --plan` with the intended options before applying a change. Stop affected runs before an upgrade, disabling an account or removal. A maintenance fence blocks new reservations without blocking stop or release. Re-run the same plan after interruption. When `resuming` is true, `pending_stage` identifies the step recorded by the installer. A null stage means there is no outstanding work in the journal after this command. The `retirements` list identifies the source, destination and current status of each directory move. A status of `lost_on_reboot` applies only to a vanished Linux runtime directory. An interrupted listener handover rolls back before a new attempt. Resolve ownership or artifact conflicts before proceeding.
 
 - `install --disable alice` retires the enrollment and retains its private state.
 - `install --reenroll alice` issues a new identity with empty state.
