@@ -64,6 +64,19 @@ pub struct Info {
     pub entries: usize,
 }
 
+/// A verified private copy. Discarding it before publication leaves the
+/// destination absent if checkout ownership changed during the copy.
+pub(crate) struct StagedRestore {
+    staging: tempfile::TempDir,
+    destination: PathBuf,
+}
+
+impl StagedRestore {
+    pub(crate) fn publish(self) -> Result<()> {
+        publish(self.staging.path(), &self.destination)
+    }
+}
+
 pub struct Snapshot {
     path: PathBuf,
     metadata: Metadata,
@@ -127,12 +140,18 @@ impl Snapshot {
     ) -> Result<()> {
         let _locks = registry.lock_stopped(workspace)?;
         registry.check_source(workspace)?;
-        self.restore_stopped(&registry.runtime_path(workspace), manifest)
+        let staged = self.stage_restore(&registry.runtime_path(workspace), manifest)?;
+        registry.check_source(workspace)?;
+        staged.publish()
     }
 
     /// The caller holds the target's lifecycle locks and has verified its
     /// checkout, stopped state and ownership of this runtime.
-    pub(crate) fn restore_stopped(&self, runtime: &Path, manifest: &Manifest) -> Result<()> {
+    pub(crate) fn stage_restore(
+        &self,
+        runtime: &Path,
+        manifest: &Manifest,
+    ) -> Result<StagedRestore> {
         ensure!(
             self.metadata.project == manifest.project.id && self.metadata.data == manifest.data,
             "snapshot project or data policy differs from the new checkout"
@@ -168,8 +187,10 @@ impl Snapshot {
                 }
             }
         }
-        publish(staging.path(), &destination)?;
-        Ok(())
+        Ok(StagedRestore {
+            staging,
+            destination,
+        })
     }
 }
 

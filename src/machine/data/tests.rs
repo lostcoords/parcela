@@ -283,6 +283,65 @@ fn tampered_snapshot_cannot_replace_manifest_or_publish_partial_data() -> Result
 }
 
 #[test]
+fn checkout_replaced_during_copy_never_receives_data() -> Result<()> {
+    use std::time::{Duration, Instant};
+
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("first")?;
+    let (_db, _data) = f.seeded(&a)?;
+    inv.snapshot(&a, &f.manifest, "baseline")?;
+    let b = f.workspace("target")?;
+    let runtime = inv.runtime(Uuid::parse_str(&b.id)?);
+    let guard = inv.lock()?;
+    std::thread::scope(|scope| -> Result<()> {
+        let restoring = scope.spawn(|| inv.restore(&b, &f.manifest, "baseline"));
+        // Hold publication at the inventory lock until staging has started.
+        let end = Instant::now() + Duration::from_secs(3);
+        while fs::read_dir(&runtime)?.next().is_none() {
+            ensure!(
+                Instant::now() < end && !restoring.is_finished(),
+                "restore did not stage"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fs::rename(&b.source, b.source.with_file_name("moved"))?;
+        private::directory(&b.source)?;
+        drop(guard);
+        let err = restoring.join().unwrap().unwrap_err();
+        assert!(
+            err.to_string().contains("workspace changed during restore"),
+            "{err:#}"
+        );
+        Ok(())
+    })?;
+    assert_eq!(fs::read_dir(&runtime)?.count(), 0);
+    assert!(inv.get(Uuid::parse_str(&b.id)?)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn malformed_setup_and_linked_inventory_entries_block_reuse() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let ws = f.workspace("target")?;
+    let start = inv.clone().begin(&ws, &f.manifest)?;
+    let dir = inv.home.join(".local/share/parcela/resources");
+    let path = dir.join(format!("{}.json", ws.id));
+    let mut record = inv.list()?.pop().unwrap();
+    record.generation += 1;
+    private::write_json(&path, &record)?;
+    assert!(inv.list().is_err());
+    assert!(start.setup_completed().is_err());
+    record.generation -= 1;
+    private::write_json(&path, &record)?;
+    fs::hard_link(&path, dir.join("second"))?;
+    assert!(inv.list().is_err());
+    assert!(start.setup_completed().is_err());
+    Ok(())
+}
+
+#[test]
 fn unclaimed_or_replaced_data_sources_and_private_roots_are_never_adopted() -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;

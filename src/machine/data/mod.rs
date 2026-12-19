@@ -202,7 +202,7 @@ impl Inventory {
         view.allow_start()?;
         let mut record = match view.resource {
             Some(record) => record,
-            None => self.claim(workspace, manifest, None)?,
+            None => self.claim(workspace, manifest, &view.checkout, None)?,
         };
         ensure!(generation > record.generation, "stale workspace generation");
         let setup = manifest.hooks.setup.is_some() && record.setup == Setup::Fresh;
@@ -288,7 +288,7 @@ impl Inventory {
                     .eq(expected.iter().copied()),
             "retained data changed, inspect it again before choosing a fresh workspace"
         );
-        let record = self.claim(workspace, manifest, None)?;
+        let record = self.claim(workspace, manifest, &view.checkout, None)?;
         self.save(&record)
     }
 
@@ -337,13 +337,20 @@ impl Inventory {
         let runtime = self.runtime(view.id);
         private::existing_directory(&runtime)?;
         let pinned = checkout_identity(&runtime)?;
-        snapshot.restore_stopped(&runtime, manifest)?;
+        let staged = snapshot.stage_restore(&runtime, manifest)?;
+        // Hold the account inventory lock only across revalidation and
+        // publication. Copying a large database need not block other starts.
         let _lock = self.lock()?;
+        let current = self.inspect(workspace, manifest)?;
+        current.allow_start()?;
         ensure!(
-            checkout_identity(&runtime)? == pinned && self.get(view.id)?.is_none(),
-            "workspace changed during restore, inspect data before using it"
+            current.resource.is_none()
+                && current.checkout == view.checkout
+                && checkout_identity(&runtime)? == pinned,
+            "workspace changed during restore, no data restored"
         );
-        let record = self.claim(workspace, manifest, Some(name))?;
+        staged.publish()?;
+        let record = self.claim(workspace, manifest, &view.checkout, Some(name))?;
         self.save(&record)
     }
 }

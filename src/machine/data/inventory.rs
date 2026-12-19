@@ -17,6 +17,7 @@ pub(super) struct Inventory {
 
 pub(super) struct View {
     pub id: Uuid,
+    pub checkout: String,
     pub resource: Option<Resource>,
     pub retained: Vec<Resource>,
 }
@@ -182,9 +183,9 @@ impl Inventory {
             workspace.project_id == manifest.project.id,
             "project identity changed"
         );
-        let checkout = checkout_identity(&workspace.source)?;
         let mut view = View {
             id,
+            checkout: checkout_identity(&workspace.source)?,
             resource: None,
             retained: Vec::new(),
         };
@@ -195,13 +196,13 @@ impl Inventory {
                     "resource belongs to another enrollment or project"
                 );
                 ensure!(
-                    record.checkout_identity == checkout && record.source == workspace.source,
+                    record.checkout_identity == view.checkout && record.source == workspace.source,
                     "the checkout was moved or replaced, inspect its data before proceeding"
                 );
                 self.check_paths(&record)?;
                 view.resource = Some(record);
             } else if record.source == workspace.source
-                || record.checkout_identity == checkout
+                || record.checkout_identity == view.checkout
                 || (record.enrollment != self.enrollment && record.project == workspace.project_id)
             {
                 view.retained.push(record);
@@ -231,9 +232,14 @@ impl Inventory {
         &self,
         workspace: &Workspace,
         manifest: &Manifest,
+        checkout: &str,
         restored: Option<&str>,
     ) -> Result<Resource> {
         let id = resource_id(workspace)?;
+        ensure!(
+            checkout_identity(&workspace.source)? == checkout,
+            "checkout changed while claiming data"
+        );
         let runtime = self.runtime(id);
         private::existing_directory(&self.state.join("workspaces"))?;
         private::existing_directory(&runtime)?;
@@ -248,7 +254,7 @@ impl Inventory {
             enrollment: self.enrollment,
             project: workspace.project_id.clone(),
             source: workspace.source.clone(),
-            checkout_identity: checkout_identity(&workspace.source)?,
+            checkout_identity: checkout.to_owned(),
             runtime_identity: checkout_identity(&runtime)?,
             data_identity: checkout_identity(&data)?,
             data,
@@ -272,6 +278,15 @@ fn read(path: &Path) -> Result<Resource> {
     ensure!(
         !record.id.is_nil() && !record.enrollment.is_nil(),
         "invalid inventory ownership"
+    );
+    ensure!(
+        match record.setup {
+            Setup::Fresh => record.generation >= 0,
+            Setup::Pending { generation } => generation > 0 && generation == record.generation,
+            Setup::Complete { generation } => generation > 0 && generation <= record.generation,
+        },
+        "invalid setup record for {}",
+        record.id
     );
     Ok(record)
 }
