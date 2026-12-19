@@ -17,10 +17,16 @@ pub(super) const FILE: &str = "~/.config/parcela/config.yaml";
 #[serde(deny_unknown_fields)]
 struct Document {
     version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "run_limit")]
     max_runs: Option<usize>,
     #[serde(default)]
     data_location: Location,
+}
+
+// Omission inherits the operator quota. Explicit null is not a positive
+// integer and must not silently disable the owner's limit.
+fn run_limit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<usize>, D::Error> {
+    usize::deserialize(input).map(Some)
 }
 
 #[derive(Default, Deserialize)]
@@ -133,6 +139,7 @@ impl Settings {
             "path": FILE,
             "data_location": if self.data_home.is_some() { "home" } else { "installation" },
             "max_runs": self.max_runs.unwrap_or(ceiling),
+            "personal_limit": self.max_runs,
         })
     }
 }
@@ -175,6 +182,7 @@ mod tests {
         for body in [
             "version: 2",
             "version: 1\nmax_runs: 0",
+            "version: 1\nmax_runs: null",
             "version: 1\nmax_runs: 3",
             "version: 1\nmax_runs: 1\nmax_runs: 2",
             "version: 1\ndata_location: /secret",

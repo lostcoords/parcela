@@ -68,7 +68,7 @@ const plan = {
   services: [{ name: 'web', command: 'bin/serve --port $PORT', working_dir: 'web', stop: 'bin/stop',
     depends_on: ['cache'], healthcheck: 'curl localhost:$PORT' }],
   hooks: [{ name: 'setup', command: 'bin/setup' }], ports: ['cache'],
-  data: { resource: null, retained: [], usage: null, teardown_declared: false }
+  data: { resource: null, directory: '/home/ari/new-workspace/data', retained: [], usage: null, teardown_declared: false }
 };
 const resource = { id: workspaceId(50), project: 'docs', external: false, source: workspaces[3].path, data: '/home/ari/.local/share/parcela/data/' + workspaceId(50),
   declared: { files: ['old-uploads'], sqlite: [] }, snapshots: {}, setup: { status: 'pending', generation: 7 } };
@@ -302,11 +302,13 @@ try {
   await click('Start', env('docs'));
   await confirm('Start environment', docs + 'up', { digest: plan.digest });
   await click('Start', env('docs'));
+  await dialog.getByText(plan.data.directory, { exact: true }).waitFor();
   await click('Restore snapshot', dialog);
   await dialog.getByText('new-uploads').waitFor();
   await dialog.getByPlaceholder('Snapshot name').fill('initial');
   await click('Review', dialog);
   await dialog.getByText('/home/ari/original').waitFor();
+  await dialog.getByText(plan.data.directory, { exact: true }).waitFor();
   await confirm('Restore snapshot', docs + 'restore', { digest: plan.digest, name: 'initial' });
   const notice = {id: 'a'.repeat(64), project: 'shop', source: '/home/ari/moved', data: '/backup/retained', external: true};
   plan.data.retained = [resource, notice];
@@ -318,6 +320,7 @@ try {
   assert.equal(await by('Start environment', dialog).count(), 0);
   assert.equal(await by('Restore snapshot', dialog).count(), 0);
   await click('Use empty data', dialog);
+  await dialog.getByText(plan.data.directory, { exact: true }).waitFor();
   await confirm('Use empty data', docs + 'fresh', { digest: plan.digest, review: 'selection-1' });
   plan.data.retention_review = 'selection-2';
   plan.data.retained = [notice];
@@ -492,16 +495,18 @@ try {
   await page.getByText(state.health.trust_fingerprint, { exact: true }).waitFor();
   const settingsWrites = writes.length;
   state.health.account_settings = {
-    status: 'configured', path: '~/.config/parcela/config.yaml', max_runs: 4, data_location: 'installation'
+    status: 'configured', path: '~/.config/parcela/config.yaml', max_runs: 5, data_location: 'installation',
+    personal_limit: 5, reserved_runs: 5
   };
   await click('Refresh');
-  await page.getByText('4 / 4', { exact: true }).waitFor();
+  await page.getByText('5 / 5', { exact: true }).waitFor();
+  await page.getByText('4 / 10', { exact: true }).waitFor();
   await page.getByText('Installation state', { exact: true }).waitFor();
-  await page.getByText('Stop a run before starting another.', { exact: true }).waitFor();
+  await page.getByText(/All personal slots are reserved/).waitFor();
   state.health.account_settings = { status: 'invalid', path: '~/.config/parcela/config.yaml' };
   await click('Refresh');
-  await page.getByText('Blocked by account settings', { exact: true }).waitFor();
-  assert.equal(await page.getByText('4 / 10', { exact: true }).count(), 0);
+  await page.getByText(/Fix the account file/).waitFor();
+  assert.equal(await page.getByText('5 / 5', { exact: true }).count(), 0);
   delete state.health.account_settings;
   Object.assign(state.health, { max_runs: 3, revision: 42, issuer: 'unavailable', issuer_version: null, issuer_expires_at: null });
   await click('Refresh');

@@ -315,6 +315,14 @@ impl Catalog {
 
     /// Discovery may be the first CLI command on an enrollment.
     pub fn registrations(account: &Account) -> Result<Vec<Item>> {
+        Self::existing(account)?.map_or_else(|| Ok(Vec::new()), |db| db.all(false))
+    }
+
+    pub(super) fn reserved(account: &Account) -> Result<usize> {
+        Self::existing(account)?.map_or(Ok(0), |db| db.reservations())
+    }
+
+    fn existing(account: &Account) -> Result<Option<Self>> {
         let state = account.state();
         private::existing_directory(&state)?;
         if !state.join("catalog-id").try_exists()?
@@ -322,9 +330,9 @@ impl Catalog {
             && (!state.join("workspaces").try_exists()?
                 || fs::read_dir(state.join("workspaces"))?.next().is_none())
         {
-            return Ok(Vec::new());
+            return Ok(None);
         }
-        Self::open(account, false)?.all(false)
+        Self::open(account, false).map(Some)
     }
 
     fn at(state: &Path, account: Uuid, write: bool) -> Result<Self> {
@@ -607,6 +615,15 @@ impl Catalog {
         let mut stmt=self.0.prepare("SELECT metadata,lease,revision,activated_boot,launch_digest,retiring FROM checkouts WHERE retired=0 AND (NOT ?1 OR lease IS NOT NULL) ORDER BY source")?;
         stmt.query_map([active], row)?.map(|r| decode(r?)).collect()
     }
+    fn reservations(&self) -> Result<usize> {
+        let active: i64 = self.0.query_row(
+            "SELECT COUNT(*) FROM checkouts WHERE lease IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(active.try_into()?)
+    }
+
     /// The account's optional lower limit covers pending reservations and
     /// teardown. Count and reserve under the same writer lock so competing
     /// checkouts cannot both take the last slot. The edge still enforces
@@ -616,13 +633,8 @@ impl Catalog {
             return self.intent(id, run);
         };
         let tx = rusqlite::Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
-        let active: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM checkouts WHERE lease IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )?;
         ensure!(
-            usize::try_from(active)? < max_runs,
+            self.reservations()? < max_runs,
             "personal_run_limit: max_runs is {max_runs}. Stop a run or check the account configuration"
         );
         self.intent(id, run)?;
@@ -857,7 +869,9 @@ mod tests {
         let run = Uuid::new_v4();
         db.advance(id, item.revision)?;
         assert!(db.advance(id, item.revision).is_err());
-        db.intent(id, run)?;
+        assert_eq!(db.reservations()?, 0);
+        db.reserve(id, run, Some(1))?;
+        assert_eq!(db.reservations()?, 1);
         assert!(db.activate(id, run, "boot").is_err());
         assert!(db.pin(id, Uuid::new_v4(), b"wrong").is_err());
         db.pin(id, run, b"approved")?;
@@ -868,7 +882,12 @@ mod tests {
         assert!(db.activate(id, run, "boot").is_err());
         db.release(id, Uuid::new_v4())?;
         assert_eq!(db.get(id)?.activated_boot.as_deref(), Some("boot"));
+        // Opening the account after a reboot still counts the lease until
+        // recovery can confirm the stop, even if the edge has no plan.
+        let after_reboot = Catalog::at(&state, account, false)?;
+        assert_eq!(after_reboot.reservations()?, 1);
         db.release(id, run)?;
+        assert_eq!(after_reboot.reservations()?, 0);
         assert!(db.get(id)?.activated_boot.is_none());
         Ok(())
     }

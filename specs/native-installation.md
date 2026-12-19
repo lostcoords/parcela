@@ -83,6 +83,20 @@ parcela -w "$WORKSPACE" down --if-run "$RUN"
 
 Use the workspace and run IDs returned in JSON. A later run invalidates an earlier stop. A failed cleanup holds its lease until an explicit retry for that run. If a stop is pending while the edge is down, check status again when service returns. Missing ownership evidence requires inspection. Never delete the registry, ownership logs or data to force a fresh start.
 
+### Set personal limits and storage
+
+No account file is required. In a clean account, an owner can put the following in `~/.config/parcela/config.yaml`. Use a real directory owned by the account with mode `0700` for `~/.config/parcela` and a private regular file with mode `0600`. The home directory and `.config` must also belong to the account and allow only the owner to write. Leave old settings in the [cutover inventory](native-cutover.md) until their owner reviews them.
+
+```yaml
+version: 1
+max_runs: 1
+data_location: home
+```
+
+Both settings are optional. The agent reads the enrolled home on each start. Shell overrides and checkout settings cannot select this file. `max_runs` must be between one and the administrator's limit. The personal limit counts reserved slots from the first pending start until a confirmed stop. **Settings** shows these slots separately from active runs at the edge. A reservation can outlive an edge restart. If a slot stays occupied, check `parcela status` and the logs for an unfinished stop. Reducing the limit leaves current runs alone. An invalid file blocks new starts. Use `parcela doctor` or **Settings** to check the file and limits. Existing runs can still be inspected and stopped.
+
+`data_location` defaults to `installation`. Choose `home` to give each newly registered checkout its own `~/.local/share/parcela/workspaces/<workspace-id>/data`. Commands receive that directory as `PARCELA_DATA_DIR`. The registration keeps the choice across edits, moves and restarts. A different default never moves existing files. Logs, runtime state, snapshot archives and external services keep their usual locations. Check the workspace details in the dashboard or the `data_location` field in `parcela --json status`.
+
 ### Understand an interrupted operation
 
 An existing run uses its original commands and private inputs. If you edit

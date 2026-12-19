@@ -81,6 +81,7 @@ impl Resource {
 
 #[derive(Debug, Serialize)]
 pub struct Preview {
+    pub directory: PathBuf,
     pub resource: Option<Resource>,
     pub retained: Vec<Retained>,
     pub retention_review: Option<String>,
@@ -253,6 +254,7 @@ pub fn preview(account: &Account, workspace: &Workspace, manifest: &Manifest) ->
     let view = Inventory::open(account)?.inspect(workspace, manifest)?;
     let usage = view.resource.as_ref().map(|r| usage(&r.data));
     Ok(Preview {
+        directory: view.directory(),
         retention_review: view.review()?.map(|r| r.token),
         resource: view.resource,
         retained: view.retained,

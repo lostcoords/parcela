@@ -89,3 +89,9 @@ the slowest stop took 697 ms rounded up. Descriptor counts recovered.
 For 1,000 warm requests the direct and proxied p95s were 0.206 and
 1.176 ms. The 256 MiB transfer checks added at most 1,040 KiB on this
 sample. Both cancellation checks completed in under 1 ms.
+
+## Independent checkout recovery at d0527e29
+
+A blocked checkout had previously stalled the dashboard for four seconds under an installed test. The replacement gives status reads a shared time budget and retains at most one pending read per checkout. A controlled worker delay returned `status_unavailable` for the slow checkout. A sibling remained visible and both returned after the delay. A separate worker test covered renewal. These tests do not reproduce an actual blocked filesystem after the fix.
+
+On the installed Linux fixture without the injected delay, Bob received all 1,800 responses and 743 events. The unloaded p99 was 2.167 ms. The samples with quota exhaustion and with concurrent mutations measured 3.153 and 2.690 ms against a 14.335 ms limit. The test completed 38 mutations and descriptor counts returned to baseline. Across 1,000 warm requests the p95 was 0.164 ms direct and 0.905 ms through the proxy. The largest observed RSS increase across both transfers and cancellation checks was 1,112 KiB.

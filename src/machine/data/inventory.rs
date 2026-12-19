@@ -31,6 +31,10 @@ pub(super) struct Review {
 }
 
 impl View {
+    pub(super) fn directory(&self) -> PathBuf {
+        self.parent.join("data")
+    }
+
     /// Bind consent to the exact list the owner saw. A newly reserved
     /// directory, restore, or intervening run also invalidates the dialog.
     pub fn review(&self) -> Result<Option<Review>> {
@@ -349,7 +353,7 @@ impl Inventory {
                     "the checkout was moved or replaced, inspect its data before proceeding"
                 );
                 ensure!(
-                    record.data == view.parent.join("data"),
+                    record.data == view.directory(),
                     "workspace data path changed"
                 );
                 view.resource = Some(record);

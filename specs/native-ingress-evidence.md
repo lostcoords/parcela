@@ -121,6 +121,8 @@ well. The unprivileged macOS release, native, listener and trust fixtures
 passed. Their temporary keychains and loopback probes do not verify the
 system installation, system trust, or concurrent installed logins.
 
+The personal settings fixture brought the installed Linux check to 40 groups. At `b10cdf0e` two concurrent starts competed for a single personal slot below an administrator limit of two. Only one ran. An invalid limit blocked a new start, while the live app kept its original run and HTTPS URL. Changing the storage default preserved the registered data and setup marker on restart. A fresh checkout used the new default. The separate PostgreSQL 18.6 retention check passed.
+
 ## E · Private access integration on 19 December 2026
 
 These earlier checks exercise independent parts of the design. At the

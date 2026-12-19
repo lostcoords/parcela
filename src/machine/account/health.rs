@@ -60,7 +60,19 @@ impl Agent {
             spawn_blocking(move || Ok::<_, anyhow::Error>((agent.enrolled()?, Trust::read())))
                 .await??;
         let account = machine.account(self.account.uid)?;
-        let edge = probe_edge(&machine, account, proof).await;
+        // Only one diagnostic worker can be waiting for a locked or slow
+        // home. A late result must not become the next request's settings.
+        let owner = async {
+            let guard = self.settings_read.clone().lock_owned().await;
+            let account = account.clone();
+            spawn_blocking(move || {
+                let _guard = guard;
+                OwnerReport::inspect(&account)
+            })
+            .await
+        };
+        let (edge, report) =
+            tokio::join!(probe_edge(&machine, account, proof), timeout(BUDGET, owner));
         let ack = self.routes.read().expect("routes").last_ack;
         let mut health = json!({
             "version": ipc::RELEASE, "agent_pid": std::process::id(),
@@ -74,7 +86,10 @@ impl Agent {
             &machine,
             account,
             edge.as_ref(),
-            home_warning(account),
+            report
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(OwnerReport::unavailable),
         );
         Ok(health)
     }
@@ -159,17 +174,79 @@ fn home_warning(account: &Account) -> Option<&'static str> {
     )
 }
 
+struct OwnerReport {
+    home: Option<&'static str>,
+    settings: Value,
+}
+
+impl OwnerReport {
+    fn inspect(account: &Account) -> Self {
+        let home = home_warning(account);
+        let settings = match super::Settings::load(account) {
+            Ok(settings) => {
+                let mut info = settings.report(account.max_runs);
+                if settings.max_runs.is_some() {
+                    info["reserved_runs"] = json!(super::Catalog::reserved(account).ok());
+                }
+                info
+            }
+            Err(error) => json!({
+                "status":"invalid", "path":super::settings::FILE, "error":error.to_string()
+            }),
+        };
+        Self { home, settings }
+    }
+
+    fn unavailable() -> Self {
+        Self {
+            home: None,
+            settings: json!({
+                "status":"unavailable", "path":super::settings::FILE,
+                "error":"Account settings are unavailable. Check access to your home directory."
+            }),
+        }
+    }
+
+    fn report(self, out: &mut Value) {
+        let settings = self.settings;
+        if out["ready"] == true {
+            if settings["status"] == "invalid" {
+                out["ready"] = json!(false);
+                out["reason"] = json!("account_config_invalid");
+                out["next"] =
+                    json!("Check ~/.config/parcela/config.yaml and run parcela doctor again.");
+            } else if let Some(limit) = settings["personal_limit"].as_u64() {
+                match settings["reserved_runs"].as_u64() {
+                    Some(count) if count >= limit => {
+                        out["next"] = json!(
+                            "Run parcela status to check pending, active and closing runs before starting another."
+                        );
+                    }
+                    None => {
+                        out["ready"] = json!(false);
+                        out["reason"] = json!("reservations_unavailable");
+                        out["next"] =
+                            json!("Check the workspace registry and run parcela doctor again.");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out["account_settings"] = settings;
+    }
+}
+
 fn details(
     out: &mut Value,
     machine: &Machine,
     account: &Account,
     edge: Option<&Health>,
-    home: Option<&str>,
+    owner: OwnerReport,
 ) {
     let issuer = edge.and_then(|h| h.issuer.as_ref());
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let mut warnings = Vec::new();
-    warnings.extend(home);
+    warnings.extend(owner.home);
     out["headless"] = json!(account.headless);
     // Show only the public control origin to the enrolled owner. A link
     // conveys no authority and says nothing about peer or provider health.
@@ -228,32 +305,15 @@ fn details(
         warnings.push("Private app withdrawal is unconfirmed. Admission has closed. The affected names remain blocked until the device confirms cleanup.");
         out["private_withdrawals"] = json!(edge.withdrawals);
     }
-    let settings = match super::Settings::load(account) {
-        Ok(settings) => settings.report(account.max_runs),
-        Err(error) => {
-            let message = error.to_string();
-            if out["ready"] == true {
-                out["ready"] = json!(false);
-                out["reason"] = json!("account_config_invalid");
-                out["next"] =
-                    json!("Check ~/.config/parcela/config.yaml and run parcela doctor again.");
-            }
-            json!({"status":"invalid","path":super::settings::FILE,"error":message})
-        }
-    };
-    if let Some(error) = settings["error"].as_str() {
+    if let Some(error) = owner.settings["error"].as_str() {
         warnings.push(error);
     }
-    out["warnings"] = json!(warnings);
-    if let Some(limit) = settings["max_runs"].as_u64()
-        && edge
-            .and_then(|h| h.usage.as_ref())
-            .is_some_and(|u| u.runs as u64 >= limit)
-        && out["ready"] == true
+    if owner.settings["personal_limit"].is_number() && !owner.settings["reserved_runs"].is_number()
     {
-        out["next"] = json!("Run parcela status to review active runs before starting another.");
+        warnings.push("The number of reserved runs is unavailable. Check the workspace registry.");
     }
-    out["account_settings"] = settings;
+    out["warnings"] = json!(warnings);
+    owner.report(out);
     out["revision"] = json!(machine.revision);
     out["backend"] = json!(machine.backend);
     out["max_runs"] = json!(account.max_runs);
@@ -465,7 +525,7 @@ pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -
         .as_ref()
         .map(|s| s.last_renewal_ms.is_some_and(ipc::fresh));
     let probes = listeners(port, edge, root.as_ref()).await;
-    let home = home_warning(account);
+    let owner = OwnerReport::inspect(account);
     let problem = problem(edge, agent, linked, &trust, probes)
         .or_else(|| {
             (account.headless && agent == "not_running").then_some((
@@ -473,7 +533,7 @@ pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -
                 "Ask the administrator to check the account service and run parcela install again.",
             ))
         })
-        .or_else(|| home.map(|message| ("home_unavailable", message)));
+        .or_else(|| owner.home.map(|message| ("home_unavailable", message)));
     let mut result = json!({
         "schema":1,"version":env!("CARGO_PKG_VERSION"),"cli_version":ipc::RELEASE,
         "account":account.alias,"enrollment":account.id,"https_port":port,
@@ -486,7 +546,7 @@ pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -
         "next":problem.map_or_else(|| next_step(edge,account), |(_, remedy)| remedy),
         "capabilities":{"sharing":false,"remote_dashboard":false,"review_guests":false}
     });
-    details(&mut result, machine, account, edge, home);
+    details(&mut result, machine, account, edge, owner);
     Ok(result)
 }
 
@@ -494,6 +554,24 @@ pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -
 mod tests {
     use super::*;
     use crate::machine::edge::protocol::{Issuer, Usage};
+
+    #[test]
+    fn a_reserved_slot_survives_loss_of_the_edge_plan() {
+        for (count, ready, message) in [
+            (Some(0), true, "parcela up"),
+            (Some(1), true, "pending, active and closing"),
+            (None, false, "workspace registry"),
+        ] {
+            let mut out = json!({"ready":true,"usage":{"runs":0},"next":"parcela up"});
+            OwnerReport {
+                home: None,
+                settings: json!({"status":"configured", "personal_limit":1, "reserved_runs":count}),
+            }
+            .report(&mut out);
+            assert_eq!(out["ready"], ready);
+            assert!(out["next"].as_str().unwrap().contains(message));
+        }
+    }
 
     fn live_edge() -> Health {
         Health {

@@ -87,7 +87,7 @@ enum Command {
     },
     /// Inspect the installation and account without starting anything.
     #[command(
-        after_help = "Optional owner settings in ~/.config/parcela/config.yaml can lower max_runs and choose data_location (installation or home) for new registrations. Existing checkouts keep their data location."
+        after_help = "Optional ~/.config/parcela/config.yaml (directory 0700, file 0600) requires version: 1. Set max_runs to lower your run limit or choose data_location (installation or home) for new registrations. Existing checkouts keep their data location."
     )]
     Doctor,
     /// Share one live HTTP service on an approved private network. Each visitor needs approval.
@@ -540,6 +540,14 @@ fn doctor_summary(report: &Value) -> String {
             } else {
                 "installation state"
             }
+        ));
+    }
+    if let Some(limit) = settings["personal_limit"].as_u64() {
+        lines.push(format!(
+            "Reserved  {} / {limit} personal slots including pending and closing runs",
+            settings["reserved_runs"]
+                .as_u64()
+                .map_or_else(|| "unknown".into(), |n| n.to_string())
         ));
     }
     if let Some(withdrawals) = report["private_withdrawals"].as_object() {

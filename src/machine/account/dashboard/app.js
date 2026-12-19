@@ -1006,7 +1006,7 @@
     const quota = (key, limit) => `${health.usage?.[key] ?? 'Unknown'} / ${limit}`;
     const personal = health.account_settings;
     const invalid = personal?.status === 'invalid';
-    const runLimit = personal?.max_runs ?? health.max_runs;
+    const full = personal?.personal_limit != null && personal.reserved_runs >= personal.personal_limit;
     const certificate = health.dashboard_certificate;
     const issuer = health.issuer === 'reachable' ? 'connected' : health.issuer;
     const issuerNote = {
@@ -1041,21 +1041,24 @@
       }), note('Only the installation administrator can change machine policy.')),
       personal && personal.status !== 'default' ? section('Account defaults',
         code(clean(personal.path)),
-        invalid ? note('Fix the account file before starting new runs.') : fields({
-          'New checkout data': dataLocation(personal.data_location),
-          'Run limit': runLimit,
-          'Administrator limit': health.max_runs
-        }),
+        invalid ? note('Fix the account file before starting new runs.') :
+          personal.status === 'unavailable' ? note('Cannot read account settings.') : fields({
+            'New checkout data': dataLocation(personal.data_location),
+            ...(personal.personal_limit != null ? {
+              'Personal run slots': `${personal.reserved_runs ?? 'Unknown'} / ${personal.personal_limit}`
+            } : {})
+          }),
+        full ? note('All personal slots are reserved. Check pending, active and closing runs.') : null,
         note('Registered workspaces keep their original data location.')) : null,
       section('Account quotas', fields({
-        'Active runs': invalid ? 'Blocked by account settings' : quota('runs', runLimit),
+        'Active runs': quota('runs', health.max_runs),
         'Reserved names': quota('names', health.max_names),
         'App streams': quota('streams', health.streams),
         'Dashboard streams': quota('control_streams', health.control_streams)
       }), note(health.usage
         ? 'Stopped workspaces keep their names. Dashboard controls have separate capacity.'
         : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
-      !invalid && health.usage?.runs >= runLimit ? note('Stop a run before starting another.') : null),
+      health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
       section('Certificates', fields({
         Dashboard: badge(certificate?.state),
         'Dashboard expires': expiry(certificate?.expires_at),
@@ -1247,6 +1250,7 @@
         'Initialize this fresh checkout with a snapshot belonging to your account and this project.' :
         'Save the declared files and SQLite databases for this checkout.',
         title, restore ? 'restore' : 'snapshot', { digest, name }, restore ? 'Snapshot restored' : 'Snapshot saved');
+      panel.append(dataDirectory(plan));
     }, { classes: 'primary' });
     submit.disabled = true;
     input.addEventListener('input', () => { submit.disabled = !input.value.trim(); });
@@ -1254,6 +1258,10 @@
       note(restore ? 'Enter the exact name of a saved snapshot from this project.' : 'Choose a unique name for this snapshot.'), input);
     footer.append(submit);
     input.focus();
+  }
+
+  function dataDirectory(plan) {
+    return fields({ 'Data directory': code(clean(plan.data.directory)) });
   }
 
   function dataReview(ws, plan) {
@@ -1274,8 +1282,9 @@
         Snapshots: Object.keys(resource.snapshots).map(clean).join(', ') || 'None',
         'Restored from': resource.restored_from || '—'
       }));
-    } else if (!review) {
-      panel.append(note('The first start will create a new data directory for this checkout.'));
+    } else {
+      panel.append(dataDirectory(plan));
+      if (!review) panel.append(note('The first start will create a new data directory for this checkout.'));
     }
     if (teardown_declared) panel.append(note('This project declares a teardown hook.'));
     if (retained.length) {
@@ -1302,8 +1311,11 @@
         ? 'Keep the current workspace directory and its contents. Setup can run on the next start.'
         : 'Reserve new, empty data for this checkout. Setup can run on the next start.';
       panel.append(note('Check the listed resources and any setup commands that use external data.'),
-        button(action, () => confirmAction(ws, action + '?', detail, action, 'fresh', { digest, review },
-          resource ? 'Retained resources reviewed' : 'Empty data reserved')));
+        button(action, () => {
+          confirmAction(ws, action + '?', detail, action, 'fresh', { digest, review },
+            resource ? 'Retained resources reviewed' : 'Empty data reserved');
+          panel.append(dataDirectory(plan));
+        }));
     } else {
       panel.append(button(resource ? 'Save snapshot' : 'Restore snapshot', () => snapshot(ws, plan, !resource)));
     }

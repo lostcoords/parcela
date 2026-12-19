@@ -10,6 +10,8 @@ B using its full workspace and run IDs. After B restarts, the previous
 command returns `run_changed` and leaves the new run alone. Use the UUID
 from `parcela status --worktrees` in place of B.
 
+The [account storage choice](native-installation.md#set-personal-limits-and-storage) applies at registration. Check **Data location** before preparing a sibling. A move keeps the original directory and any completed setup. To share one database server, give each workspace a separate database and role.
+
 ## Find and create checkouts
 
 From a trusted project, list the checkouts known to Git or jj and their Parcela registrations.

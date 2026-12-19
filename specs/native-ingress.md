@@ -160,6 +160,8 @@ sequenceDiagram
 | Project · `parcela.yaml` | Services, dependencies, tasks, hooks, runtime variables, health checks, declared data and optional tenant support | Sharing grants, arbitrary proxy targets, CA policy or review authority |
 | Run | Explicit selection, generation, desired audience and deadline | Permission beyond operator policy |
 
+The candidate keeps the account file optional. It accepts version 1 with `max_runs` and `data_location` only. The agent checks the owner file on each new launch and saves the data choice with the first registration. The dashboard saves appearance preferences separately. See [account limits and storage](native-installation.md#set-personal-limits-and-storage).
+
 Ship one typed schema per file with examples, validation, field-level errors and a stable plan format. The installer generates the machine file. A laptop user should never need to edit it. Account and project config never enter a privileged configuration parser as executable instructions.
 
 ## Sharing and identity

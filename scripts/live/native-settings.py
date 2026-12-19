@@ -53,6 +53,7 @@ a, b = checkout("settings-a"), checkout("settings-b")
 write_config("data_location: home\nmax_runs: 1\n")
 diagnosis = guest.cli("doctor")
 assert diagnosis["max_runs"] == 2 and diagnosis["account_settings"]["max_runs"] == 1
+assert diagnosis["account_settings"]["reserved_runs"] == 0
 with ThreadPoolExecutor(max_workers=2) as pool:
     results = list(pool.map(start, [a, b]))
 winner, = [r for r in results if not r[1]]
@@ -60,6 +61,9 @@ loser, = [r for r in results if r[1]]
 assert "personal_run_limit" in loser[2]["error"], loser
 folder, _, running = winner
 guest.check_https(running)
+full = guest.cli("doctor")
+assert full["account_settings"]["reserved_runs"] == 1
+assert "pending, active and closing" in full["next"]
 uid, run = running["workspace"], running["run"]
 data = home / ".local/share/parcela/workspaces" / uid / "data"
 assert running["data_location"] == "home" and data_dir(running) == data

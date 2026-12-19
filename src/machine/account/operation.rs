@@ -537,6 +537,7 @@ impl Agent {
         Ok(json!({
             "schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
             "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
+            "data_location": if checkout.data_home.is_some() {"home"} else {"installation"},
             "active":item.lease.is_some(),"run":item.lease,"revision":item.revision,
             "state":"uncertain","reason":reason,"ready":false,"application_ready":false,
             "endpoints":[],"shares":[],"services":null,"ports":null,"waiting":null,
