@@ -91,7 +91,7 @@ fn policy_replacement_retires_the_enrollment_and_disabling_the_owner_withdraws_r
 }
 
 #[test]
-fn reject_incomplete_or_overlapping_sites_and_any_installed_execution_request() {
+fn reject_incomplete_or_overlapping_sites_and_unpinned_execution() {
     for (field, bad) in [
         ("owner", json!("bob")),
         ("zone", json!("untrusted.parcela.test")),
@@ -114,6 +114,39 @@ fn reject_incomplete_or_overlapping_sites_and_any_installed_execution_request() 
     execution["tailnet"]["review"]["github"]["execution"] = json!({
         "manifest_sha256":"a".repeat(64),"emulator_sha256":"c".repeat(64),"max_lifetime_seconds":120});
     assert!(plan(execution, None).is_err());
+}
+
+#[test]
+fn execution_needs_the_isolated_build_and_an_explicit_pinned_selection() -> Result<()> {
+    let mut value = selection();
+    let inbox = plan(value.clone(), None)?;
+    let previous = inbox.review().unwrap();
+    assert!(!previous.execution);
+    let id = Uuid::new_v4();
+    value["tailnet"]["review"]["github"]["execution"] = json!({
+        "budget_id":id,"manifest_sha256":"a".repeat(64),
+        "emulator_sha256":"c".repeat(64),"max_lifetime_seconds":120});
+    let planned = plan(value.clone(), Some(&inbox));
+    if !cfg!(feature = "native-review-vm") {
+        assert!(planned.is_err());
+        let mut forged = serde_json::to_value(inbox)?;
+        forged["tailnet"]["review"]["execution"] = json!(true);
+        assert!(Machine::parse(&forged.to_string()).is_err());
+        return Ok(());
+    }
+    let machine = planned?;
+    let policy = machine.review().unwrap();
+    assert!(policy.execution);
+    assert_ne!(policy.grant, previous.grant);
+    assert_ne!(policy.settings_sha256, previous.settings_sha256);
+    assert_eq!(policy.peers_sha256, previous.peers_sha256);
+    assert!(!serde_json::to_string(&machine)?.contains(&id.to_string()));
+    let repeated = plan(value, Some(&machine))?;
+    assert_eq!(machine.review(), repeated.review());
+    let disabled = plan(selection(), Some(&machine))?;
+    assert!(!disabled.review().unwrap().execution);
+    assert_ne!(disabled.review().unwrap().grant, policy.grant);
+    Ok(())
 }
 
 #[test]

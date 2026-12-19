@@ -43,6 +43,10 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionSettings {
+    /// Persisted separately from the database under administrator control.
+    pub budget_id: uuid::Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recover_after_reboot: Option<uuid::Uuid>,
     pub manifest_sha256: String,
     pub emulator_sha256: String,
     pub max_lifetime_seconds: u64,
@@ -101,7 +105,9 @@ impl Settings {
         );
         if let Some(vm) = &self.execution {
             ensure!(
-                digest(&vm.manifest_sha256, 64)
+                !vm.budget_id.is_nil()
+                    && vm.recover_after_reboot.is_none_or(|run| !run.is_nil())
+                    && digest(&vm.manifest_sha256, 64)
                     && digest(&vm.emulator_sha256, 64)
                     && (1..=300).contains(&vm.max_lifetime_seconds),
                 "invalid review execution policy"
@@ -194,7 +200,8 @@ impl ExecutionSettings {
         state: &Path,
         assets: &Path,
     ) -> Result<Execution, ExecutionIssue> {
-        let budget = Budget::open(&state.join("budget")).map_err(|_| ExecutionIssue::Budget)?;
+        let budget = Budget::open_pinned(&state.join("budget"), self.budget_id)
+            .map_err(|_| ExecutionIssue::Budget)?;
         let (manifest, kernel, initrd) = self
             .images(policy, |name| admin_file(&assets.join(name)))
             .map_err(|_| ExecutionIssue::Image)?;
@@ -202,6 +209,7 @@ impl ExecutionSettings {
             .runtime(uid, &assets.join("runtime"))
             .map_err(|_| ExecutionIssue::Runtime)?;
         Ok(Execution {
+            recover_after_reboot: self.recover_after_reboot,
             budget,
             runtime,
             manifest,

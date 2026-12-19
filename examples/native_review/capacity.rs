@@ -29,7 +29,7 @@ pub fn command() -> Result<bool> {
     };
     let dir = root()?;
     match action.as_str() {
-        "--provision" => Budget::provision(&dir)?,
+        "--provision" => println!("{}", Budget::provision_pinned(&dir)?),
         "--idle" => ensure!(
             Budget::open(&dir)?.pending()?.is_none(),
             "review slot still occupied"

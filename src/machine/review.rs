@@ -35,12 +35,15 @@ pub(super) async fn run() -> Result<()> {
     let signals = Signals::new()?;
     let assignment = review.assignment(&machine);
     let inputs = review.settings()?.load(&assignment)?;
+    if let Some(issue) = inputs.execution_issue {
+        eprintln!("Private inbox only. {issue}.");
+    }
     let service = Control::open(
         inputs.policy,
         inputs.github,
         inputs.app,
         Endpoint::new(assignment)?,
-        None,
+        inputs.execution,
     )
     .await?;
     let mut next = tokio::time::Instant::now();

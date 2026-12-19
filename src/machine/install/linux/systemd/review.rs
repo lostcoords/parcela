@@ -1,5 +1,5 @@
-//! The optional inbox runs under an existing, exclusive non-login UID.
-//! Nothing here grants VM access or manages the operator's credentials.
+//! The optional inbox runs under an exclusive, existing non-login UID.
+//! Only the installed VM test build can opt into a single hardware device.
 use super::{APPROVALS, EDGE_JOB, EDGE_STATE, MAINTENANCE, SIGNER, STATE, files};
 use crate::machine::policy::{Machine, Review};
 
@@ -16,8 +16,8 @@ pub fn retirement(old: &Machine, next: Option<&Machine>) -> Option<String> {
 }
 
 pub(super) fn service(machine: &Machine, review: &Review) -> String {
-    // The private inbox uses HTTPS and DNS. It only accepts local IPC
-    // from the edge. No listener, device access or writable state tree.
+    // Never give an inbox-only installation a writable database, access
+    // to KVM or the user namespaces required by the guest sandbox.
     let mut restrictions = format!(
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 KillMode=control-group
@@ -26,7 +26,6 @@ StandardInput=null
 StandardOutput=null
 StandardError=journal
 ProtectProc=invisible
-RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 UnsetEnvironment=SSH_AUTH_SOCK GITHUB_TOKEN GH_TOKEN TS_AUTHKEY TSNET_AUTHKEY TS_CLIENT_SECRET SSL_CERT_FILE SSL_CERT_DIR HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/accounts -{} -{root}/edge -{root}/issuer -{root}/retired",
@@ -39,8 +38,30 @@ InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/a
             account.runtime().display()
         ));
     }
+    let executable = review.execution && cfg!(feature = "native-review-vm");
+    if executable {
+        // PrivateDevices remains enabled. If prerequisites are absent the
+        // service can still read the inbox. It must probe before offering a VM.
+        restrictions.push_str(
+            "
+RestrictNamespaces=user mnt pid ipc net uts cgroup
+BindPaths=-/dev/kvm
+DeviceAllow=/dev/kvm rw
+ReadWritePaths=-/var/lib/parcela/review/budget
+TasksMax=128
+CPUQuota=200%
+MemoryMax=2304M
+MemorySwapMax=0",
+        );
+    } else {
+        restrictions.push_str("\nRestrictNamespaces=yes");
+    }
     super::service(
-        "review inbox",
+        if executable {
+            "private review (isolated test)"
+        } else {
+            "review inbox"
+        },
         &review.uid.to_string(),
         "__review",
         &format!("After={EDGE_JOB}\n"),

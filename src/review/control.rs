@@ -41,6 +41,8 @@ use uuid::Uuid;
 /// The broker checks the contents of both descriptors against the manifest
 /// again on every launch, before reading any source.
 pub struct Execution {
+    /// An operator may acknowledge one interrupted run on a later boot.
+    pub recover_after_reboot: Option<Uuid>,
     pub budget: Budget,
     pub runtime: Runtime,
     pub manifest: Manifest,
@@ -300,6 +302,17 @@ impl Control {
         app.bind(&authority)?;
         let (links, listener) =
             Registry::listen(endpoint, account, &authority.policy().control).await?;
+        // The service holds the one exclusive lock. No handler can yet
+        // acquire capacity. Same-boot ambiguity must survive a restart.
+        if let Some(vm) = &execution
+            && let Some(run) = vm.recover_after_reboot
+            && !matches!(vm.budget.pending(), Ok(None))
+            && vm.budget.reconcile_after_reboot(run).is_err()
+        {
+            eprintln!(
+                "Review cleanup unconfirmed. Verify the pending run and boot before retrying."
+            );
+        }
         let state = Arc::new(State {
             account,
             slug,

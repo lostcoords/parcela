@@ -13,6 +13,9 @@ pub struct Review {
     pub zone: String,
     pub peers_sha256: String,
     pub settings_sha256: String,
+    /// Derived from the hashed service policy. Required for the systemd
+    /// sandbox even though the edge cannot read the private settings.
+    pub execution: bool,
 }
 
 impl Machine {
@@ -60,7 +63,8 @@ impl Review {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         };
         ensure!(
-            tailnet.names == Naming::Domains
+            (!self.execution || cfg!(feature = "native-review-vm"))
+                && tailnet.names == Naming::Domains
                 && (1..=999).contains(&self.uid)
                 && self.uid != machine.edge_uid
                 && self.uid != machine.issuer_uid
@@ -100,8 +104,9 @@ impl Review {
     pub(in crate::machine) fn settings(&self) -> Result<Settings> {
         let settings: Settings = read(SETTINGS, self.uid, &self.settings_sha256)?;
         ensure!(
-            settings.execution.is_none(),
-            "installed reviews support only the read-only inbox"
+            settings.execution.is_some() == self.execution
+                && (!self.execution || cfg!(feature = "native-review-vm")),
+            "review service capability does not match the installed policy"
         );
         Ok(settings)
     }

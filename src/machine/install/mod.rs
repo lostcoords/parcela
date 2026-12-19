@@ -104,8 +104,21 @@ pub struct Install {
     /// Apply a root-owned declarative policy from this absolute path.
     /// Linux native-headless builds support accounts[].headless for boot startup only.
     #[cfg_attr(
-        all(target_os = "linux", target_arch = "x86_64", feature = "native-review"),
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            feature = "native-review",
+            not(feature = "native-review-vm")
+        ),
         doc = " Linux native-review accepts tailnet.review for a read-only inbox with operator domains. Guest execution is disabled."
+    )]
+    #[cfg_attr(
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            feature = "native-review-vm"
+        ),
+        doc = " This isolated test build accepts a pinned review VM policy on the private site. Never use it for a live installation."
     )]
     #[arg(long, value_name = "FILE")]
     policy: Option<PathBuf>,

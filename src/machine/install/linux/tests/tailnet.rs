@@ -66,6 +66,7 @@ fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory()
         zone: "preview.example".into(),
         peers_sha256: SHA256.into(),
         settings_sha256: SHA256.into(),
+        execution: false,
     };
     machine.tailnet.as_mut().unwrap().review = Some(assignment);
     let job = review::JOB;
@@ -78,6 +79,33 @@ fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory()
     assert_eq!(links(&machine)[&link], fragment);
     let docs = documents(&machine);
     let service = &docs[&fragment];
+    assert!(service.contains("RestrictNamespaces=yes"));
+    assert!(!service.contains("/dev/kvm") && !service.contains("/review/budget"));
+    if cfg!(feature = "native-review-vm") {
+        let mut explicit = machine.clone();
+        explicit
+            .tailnet
+            .as_mut()
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap()
+            .execution = true;
+        let execution = &documents(&explicit)[&fragment];
+        for line in [
+            "PrivateDevices=yes",
+            "BindPaths=-/dev/kvm",
+            "DeviceAllow=/dev/kvm rw",
+            "CapabilityBoundingSet=",
+            "NoNewPrivileges=yes",
+            "MemoryMax=2304M",
+            "ReadWritePaths=-/var/lib/parcela/review/budget",
+        ] {
+            assert!(execution.lines().any(|v| v == line), "missing {line}");
+        }
+        assert!(!execution.contains("RestrictNamespaces=yes"));
+        assert!(!execution.contains("SupplementaryGroups"));
+    }
     for line in [
         "Type=exec",
         "User=888",

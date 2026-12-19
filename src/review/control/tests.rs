@@ -221,6 +221,7 @@ fn machine(budget: Budget) -> Result<Execution> {
         Duration::from_secs(75),
     )?;
     Ok(Execution {
+        recover_after_reboot: None,
         budget,
         runtime,
         manifest,

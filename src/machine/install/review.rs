@@ -30,7 +30,7 @@ impl Selection {
     fn documents(&self) -> Result<[(String, &'static str); 2]> {
         device::validate(&self.peers)?;
         ensure!(
-            self.github.execution.is_none(),
+            self.github.execution.is_none() || cfg!(feature = "native-review-vm"),
             "installed reviews support only the read-only inbox"
         );
         let peers = serde_json::to_string(&self.peers)?;
@@ -63,6 +63,7 @@ impl Selection {
             grant: old.map_or_else(Uuid::new_v4, |previous| previous.grant),
             peers_sha256: digest(peers.as_bytes()),
             settings_sha256: digest(settings.as_bytes()),
+            execution: self.github.execution.is_some(),
         };
         if !same_device || old.is_some_and(|previous| *previous != review) {
             review.grant = Uuid::new_v4();
@@ -146,11 +147,24 @@ pub(super) fn report(
     let paths = out["files"].as_array_mut().expect("installation files");
     paths.extend([json!(PEERS), json!(SETTINGS)]);
     out["review"] = json!({
-        "uid":site.uid,"inbox":selected.is_some(),"execution":false,
+        "uid":site.uid,"inbox":selected.is_some(),"execution":selected.is_some_and(|s| s.execution),
         "ready":null, "site":format!("https://{}/",site.control),
         "next":if selected.is_some(){"Check the private site from an assigned device. Sign in to verify GitHub access."}
             else {"The review site will be withdrawn. Review the retained account and credentials separately."}
     });
+    if previous
+        .and_then(Machine::review)
+        .is_some_and(|s| s.execution)
+        && selected.is_none_or(|s| !s.execution)
+    {
+        out["retained"]
+            .as_array_mut()
+            .expect("retention list")
+            .extend([
+                json!("/var/lib/parcela/review/budget"),
+                json!("/opt/parcela/review"),
+            ]);
+    }
     if selected.is_none() {
         out["retained"]
             .as_array_mut()

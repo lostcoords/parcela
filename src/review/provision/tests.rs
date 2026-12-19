@@ -29,6 +29,8 @@ fn settings() -> Settings {
         reviewers: [7].into(),
         authors: [5].into(),
         execution: Some(ExecutionSettings {
+            budget_id: uuid::Uuid::new_v4(),
+            recover_after_reboot: None,
             manifest_sha256: "b".repeat(64),
             emulator_sha256: "a".repeat(64),
             max_lifetime_seconds: 300,
@@ -100,6 +102,8 @@ fn assignment_and_operator_policy_are_separate_and_strict() -> Result<()> {
         );
     }
     for (field, value) in [
+        ("budget_id", json!(uuid::Uuid::nil())),
+        ("recover_after_reboot", json!(uuid::Uuid::nil())),
         ("max_lifetime_seconds", json!(301)),
         ("max_lifetime_seconds", json!(0)),
         ("manifest_sha256", json!("0".repeat(64))),
@@ -136,7 +140,12 @@ fn credentials_bind_both_clients_and_execution_failure_retains_the_inbox() -> Re
     let loaded = open(settings.clone(), &state)?;
     assert_eq!(loaded.execution_issue, Some(ExecutionIssue::Budget));
     assert!(fs::read_dir(&budget)?.next().is_none());
-    Budget::provision(&budget)?;
+    let id = Budget::provision_pinned(&budget)?;
+    assert_eq!(
+        open(settings.clone(), &state)?.execution_issue,
+        Some(ExecutionIssue::Budget)
+    );
+    settings.execution.as_mut().unwrap().budget_id = id;
     let loaded = open(settings.clone(), &state)?;
     assert_eq!(loaded.execution_issue, Some(ExecutionIssue::Image));
     assert!(loaded.execution.is_none());
