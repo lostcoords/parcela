@@ -120,6 +120,8 @@ impl Journal {
             state.tailnet_enrollment.is_none() || state.installed.is_some(),
             "orphan tailnet enrollment"
         );
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        super::enrollment::validate_removal(&state)?;
         for item in state.owned() {
             item.machine.validate()?;
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
@@ -184,7 +186,8 @@ impl Journal {
                 }
                 Scope::Accounts(affected)
             }
-            _ => Scope::Machine,
+            None => Scope::Uninstall,
+            Some(_) => Scope::Machine,
         };
         let transition = digest(&serde_json::to_vec(&(
             old,

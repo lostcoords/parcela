@@ -107,6 +107,7 @@ the guest. For the browser modes use the binaries supported by
 scripts/check-native-device-vm "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
 scripts/check-native-device-vm --apps "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
 scripts/check-native-device-vm --recovery "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
+scripts/check-native-device-vm --logout "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
 transport/tsnet/check --edge
 ```
 
@@ -123,6 +124,7 @@ with the real archive linked and no enrollment.
 | Two boots | Two account agents without interactive logins, independent browser credentials, interrupted approval, targeted revocation, offline suspension and cold reconnect |
 | `--apps` | Two Services, exact peer and destination routing, distinct app approval, cookie boundaries, SSE revocation, absent and wrong operator PEMs, wildcard publication and withdrawal |
 | `--recovery` | Missing Service approval, cancellation during activation, delayed withdrawal, an unaffected sibling event stream and account, failed withdrawal, local reuse and verified device reopen |
+| `--logout` | Busy workspace refusal, failed sign-out, cold boot during removal, retry, policy disablement, a lost reply and explicit administrator confirmation for the matching device only |
 | `--edge` | Isolated SDK peers, live and persisted advertisement state, publication failure and completion receipts under the Go race detector |
 
 N9 and N12 remain closed. Required external checks include a dedicated

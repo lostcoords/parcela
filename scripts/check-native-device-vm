@@ -4,10 +4,11 @@ set -euo pipefail
 mode=dashboard
 phases=(install reboot)
 case ${1:-} in
+    --logout) mode=$1; shift ;;
     --apps|--recovery) mode=$1; phases=(install); shift ;;
 esac
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--apps|--recovery] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--apps|--recovery|--logout] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,7 +16,7 @@ guest="$base/scripts/live/native-lifecycle-guest.sh"
 suite=device
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"
-if [[ $mode != --recovery ]]; then
+if [[ $mode == dashboard || $mode == --apps ]]; then
     # shellcheck source=scripts/live/native-browser-runtime.sh
     source "$base/scripts/live/native-browser-runtime.sh"
     guest_memory_mb=6144
@@ -23,7 +24,11 @@ fi
 install -m644 "$base"/scripts/live/native-{app,device}.py "$root/"
 if [[ $mode != dashboard ]]; then
     mv "$root/native-device.py" "$root/device.py"
-    install -m644 "$base/scripts/live/native-private-apps.py" "$root/native-device.py"
+    if [[ $mode == --logout ]]; then
+        install -m644 "$base/scripts/live/native-private-logout.py" "$root/native-device.py"
+    else
+        install -m644 "$base/scripts/live/native-private-apps.py" "$root/native-device.py"
+    fi
     if [[ $mode == --recovery ]]; then
         mv "$root/native-device.py" "$root/private_apps.py"
         install -m644 "$base/scripts/live/native-private-recovery.py" "$root/native-device.py"

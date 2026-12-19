@@ -74,6 +74,8 @@ Remove a marker before triggering the same event again.
 | `rekey-1` | Rotate peer 1's key once and signal transport loss. |
 | `identity-1` | Signal identity loss for peer 1 and refuse connections until removed. |
 | `offline-device` | Close all sockets, including the dashboard. Refuse to open the embedded device until removed. |
+| `fail-logout` | Close the helper without signing out. Leave the private record in place for retry. |
+| `lose-logout-reply` | Remove the synthetic device record and fail the reply. A retry cannot re-enroll or infer successful logout. |
 | `slow-publish-1` | Hold slot 1 activation for 2.6 seconds before binding sockets. |
 | `slow-withdraw-1` | Close slot 1 sockets and bridges immediately, then delay confirmation for 2.6 seconds. |
 | `fail-withdraw-1` | Fail slot 1 withdrawal with `publisher_failed` and close the entire device. Recovery requires reopening the enrolled identity. |

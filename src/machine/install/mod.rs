@@ -101,6 +101,11 @@ pub struct Install {
 
 #[derive(Args, Default)]
 pub struct Uninstall {
+    /// After an uncertain logout or interrupted enrollment, attest to the
+    /// exact device name independently removed by the tailnet administrator.
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[arg(long, value_name = "NAME")]
+    confirm_removed_device: Option<String>,
     /// Show affected units, identities, paths and retained state without writes.
     #[arg(long)]
     plan: bool,
@@ -112,7 +117,7 @@ pub fn install(opts: Install) -> Result<Value> {
         return enrollment::operator(opts.plan);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    return provision::reconcile(Some(&opts), opts.plan);
+    return provision::reconcile(provision::Operation::Install(&opts));
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = opts;
@@ -124,7 +129,7 @@ pub fn install(opts: Install) -> Result<Value> {
 
 pub fn uninstall(opts: Uninstall) -> Result<Value> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    return provision::reconcile(None, opts.plan);
+    return provision::reconcile(provision::Operation::Uninstall(&opts));
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = opts;

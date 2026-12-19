@@ -3,7 +3,7 @@ use crate::machine::{
     ipc,
     policy::{
         EXECUTABLE, Machine,
-        tailnet::{device_directory, valid_device_name},
+        tailnet::{device_directory, valid_device_name, validate_device},
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -24,10 +24,16 @@ use std::{
     time::Duration,
 };
 
+pub(super) enum Task<'a> {
+    Enroll(Key),
+    Recover,
+    Logout(&'a Identity),
+}
+
 pub(super) fn run(
     uid: u32,
     name: &str,
-    key: Option<Key>,
+    task: Task<'_>,
     reserve: impl FnOnce() -> Result<()>,
 ) -> Result<Identity> {
     ensure!(
@@ -76,22 +82,19 @@ pub(super) fn run(
         .spawn()
         .context("cannot start dedicated tailnet enrollment")?;
     drop(command); // close the parent's duplicate of the edge endpoint
-    let result = exchange(&mut admin, key, reserve);
+    let result = exchange(&mut admin, task, reserve);
     if result.is_err() {
         let _ = child.kill();
     }
     let status = child.wait()?;
     let id = result?;
-    ensure!(
-        status.success(),
-        "tailnet enrollment did not finish. Retry without a key"
-    );
+    ensure!(status.success(), "tailnet device helper did not finish");
     Ok(id)
 }
 
 fn exchange(
     admin: &mut UnixStream,
-    key: Option<Key>,
+    task: Task<'_>,
     reserve: impl FnOnce() -> Result<()>,
 ) -> Result<Identity> {
     let mut ready = [0u8; 1];
@@ -99,17 +102,33 @@ fn exchange(
         .read_exact(&mut ready)
         .context("tailnet enrollment helper refused the installation")?;
     ensure!(ready == [1], "unexpected enrollment helper");
-    if let Some(key) = key {
-        reserve()?;
-        admin.write_all(b"E")?;
-        admin.write_all(key.text().as_bytes())?;
-    } else {
-        admin.write_all(b"R")?;
-    }
+    let expected = match task {
+        Task::Enroll(key) => {
+            reserve()?;
+            admin.write_all(b"E")?;
+            admin.write_all(key.text().as_bytes())?;
+            None
+        }
+        Task::Recover => {
+            admin.write_all(b"R")?;
+            None
+        }
+        Task::Logout(identity) => {
+            admin.write_all(b"L")?;
+            serde_json::to_writer(&mut *admin, identity)?;
+            Some(identity)
+        }
+    };
     admin.shutdown(Shutdown::Write)?;
     let mut bytes = Vec::new();
     admin.take(4097).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 4096, "invalid device receipt");
+    if let Some(expected) = expected {
+        let returned: Identity = serde_json::from_slice(&bytes)
+            .map_err(|_| anyhow::anyhow!("device logout not confirmed"))?;
+        ensure!(&returned == expected, "unexpected device logout receipt");
+        return Ok(returned);
+    }
     serde_json::from_slice(&bytes).map_err(|_| {
         anyhow::anyhow!("tailnet enrollment incomplete. Retry without a key for offline recovery and verify the device in the tailnet")
     })
@@ -148,7 +167,7 @@ pub(super) fn worker(name: &str) -> Result<()> {
     let machine = Machine::load()?;
     ipc::role(&machine, machine.edge_uid)?;
     ensure!(
-        machine.tailnet.is_none() && valid_device_name(name),
+        valid_device_name(name),
         "invalid tailnet enrollment request"
     );
     let config = Config {
@@ -161,7 +180,7 @@ pub(super) fn worker(name: &str) -> Result<()> {
     let mut action = [0u8; 1];
     channel.read_exact(&mut action)?;
     let result = match action[0] {
-        b'E' => {
+        b'E' if machine.tailnet.is_none() => {
             let key = Key::read(&mut channel)?;
             // New enrollment never adopts a preexisting directory, even an
             // empty one. Clear the inherited setgid bit via the open handle.
@@ -179,7 +198,26 @@ pub(super) fn worker(name: &str) -> Result<()> {
             dir.set_permissions(fs::Permissions::from_mode(0o700))?;
             Device::enroll(&config, key.text())
         }
-        b'R' => Device::recorded_identity(&config),
+        b'R' if machine.tailnet.is_none() => Device::recorded_identity(&config),
+        b'L' => {
+            // Use the root journal pin even after policy was disabled.
+            // Never request a listener, Service or certificate to sign out.
+            let mut bytes = Vec::new();
+            (&mut channel).take(4097).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= 4096, "invalid device logout request");
+            let expected: Identity = serde_json::from_slice(&bytes)?;
+            validate_device(name, &expected)?;
+            ensure!(
+                machine
+                    .tailnet
+                    .as_ref()
+                    .is_none_or(|active| active.name == name && active.device == expected),
+                "policy device mismatch"
+            );
+            Device::open(&config, &expected)
+                .and_then(Device::logout)
+                .map(|()| expected)
+        }
         _ => anyhow::bail!("unknown enrollment operation"),
     }
     .map_err(|_| anyhow::anyhow!("tailnet enrollment failed"))?;
@@ -202,7 +240,7 @@ mod tests {
         );
         edge.write_all(&[1])?;
         let input = Key::read(KEY.as_bytes())?;
-        let result = exchange(&mut admin, Some(input), || {
+        let result = exchange(&mut admin, Task::Enroll(input), || {
             anyhow::bail!("receipt not durable")
         });
         assert!(
@@ -219,6 +257,32 @@ mod tests {
     }
 
     #[test]
+    fn logout_requires_an_exact_response_and_never_sends_a_key() -> Result<()> {
+        let expected = Identity {
+            tailnet: "team".into(),
+            node: "test-1".into(),
+            fqdn: "test-1.team.ts.net".into(),
+            ips: vec!["100.68.0.1".parse()?],
+        };
+        let mut wrong = expected.clone();
+        wrong.node = "other".into();
+        for reply in [None, Some(&wrong), Some(&expected)] {
+            let (mut admin, mut edge) = UnixStream::pair()?;
+            edge.write_all(&[1])?;
+            if let Some(value) = reply {
+                serde_json::to_writer(&mut edge, value)?;
+            }
+            edge.shutdown(Shutdown::Write)?;
+            let result = exchange(&mut admin, Task::Logout(&expected), || panic!());
+            assert_eq!(result.is_ok(), reply == Some(&expected));
+            let mut sent = String::new();
+            edge.read_to_string(&mut sent)?;
+            assert_eq!(sent, format!("L{}", serde_json::to_string(&expected)?));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn lost_reply_and_recovery_never_resend_a_key() -> Result<()> {
         for recover in [false, true] {
             let (mut admin, mut edge) = UnixStream::pair()?;
@@ -227,10 +291,14 @@ mod tests {
             edge.write_all(KEY.as_bytes())?;
             edge.shutdown(Shutdown::Write)?;
             let input = (!recover).then(|| Key::read(KEY.as_bytes())).transpose()?;
-            let result = exchange(&mut admin, input, || {
-                assert!(!recover);
-                Ok(())
-            });
+            let result = exchange(
+                &mut admin,
+                input.map_or(Task::Recover, Task::Enroll),
+                || {
+                    assert!(!recover);
+                    Ok(())
+                },
+            );
             let error = format!("{:#}", result.unwrap_err());
             assert!(!error.contains(KEY) && error.contains("offline recovery"));
             let mut sent = String::new();

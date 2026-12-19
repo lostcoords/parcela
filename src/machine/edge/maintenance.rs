@@ -18,13 +18,14 @@ use uuid::Uuid;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Scope {
     Machine,
+    Uninstall,
     Accounts(BTreeSet<Uuid>),
 }
 
 impl Scope {
     fn includes(&self, id: Uuid) -> bool {
         match self {
-            Self::Machine => true,
+            Self::Machine | Self::Uninstall => true,
             Self::Accounts(ids) => ids.contains(&id),
         }
     }
@@ -114,8 +115,10 @@ mod tests {
                 .require_idle(&BTreeSet::from([alice, bob]))
                 .is_err()
         );
-        fence.scope = Scope::Machine;
-        assert!(fence.permit(installation, bob).is_err());
-        assert!(fence.scope.require_idle(&BTreeSet::from([bob])).is_err());
+        for scope in [Scope::Machine, Scope::Uninstall] {
+            fence.scope = scope;
+            assert!(fence.permit(installation, bob).is_err());
+            assert!(fence.scope.require_idle(&BTreeSet::from([bob])).is_err());
+        }
     }
 }

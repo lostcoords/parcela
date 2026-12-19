@@ -322,19 +322,28 @@ fn report(
         if !removing && let Some(policy) = &machine.tailnet {
             output["tailnet"] = json!({"policy":policy,"ready":null,
                 "next":"Only local readiness is checked here. Verify private connectivity and approval separately."});
-        } else if journal.tailnet_enrollment.is_some() {
-            output["tailnet"] = json!({"enabled":false,"next": if removing {
-                "Retired private state is locked. Remove the device, service assignments and DNS separately."
+        } else if let Some(receipt) = &journal.tailnet_enrollment {
+            output["tailnet"] = if removing {
+                receipt.removal_report()
             } else {
-                "The device receipt and private state are retained. Review external approvals separately."
-            }});
+                json!({"enabled":false,"next":"The device receipt and private state are retained. Review external approvals separately."})
+            };
         }
         output
     };
     Ok(result)
 }
 
-pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
+pub(super) enum Operation<'a> {
+    Install(&'a Install),
+    Uninstall(&'a super::Uninstall),
+}
+
+pub(super) fn reconcile(operation: Operation<'_>) -> Result<Value> {
+    let (opts, plan) = match operation {
+        Operation::Install(opts) => (Some(opts), opts.plan),
+        Operation::Uninstall(opts) => (None, opts.plan),
+    };
     // SAFETY: integer-only process identity queries.
     ensure!(
         unsafe { libc::geteuid() == 0 && libc::getuid() == 0 },
@@ -369,6 +378,13 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
             .as_ref()
             .is_none_or(|j| j.installed.is_none() && j.pending.is_none())
     {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        if let Operation::Uninstall(args) = operation {
+            ensure!(
+                args.confirm_removed_device.is_none(),
+                "no enrolled tailnet device"
+            );
+        }
         Jobs::load(false)?;
         return Ok(
             json!({"schema": 1, "operation":"uninstall", "plan":plan, "changed":false, "resuming":false, "pending_stage":null}),
@@ -382,6 +398,14 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     let owned = journal.owned().cloned().collect::<Vec<_>>();
     let resume = journal.pending.is_some();
     journal.begin(opts, &mut ids, &artifact.sha256)?;
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if let Operation::Uninstall(args) = operation {
+        super::enrollment::prepare_removal(
+            &mut journal,
+            args.confirm_removed_device.as_deref(),
+            plan,
+        )?;
+    }
     let retirement = retirement::Plan::prepare(&mut journal, resume)?;
     if journal
         .pending
@@ -435,7 +459,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     if opts.is_some() {
         provision(&mut journal, &check, &mut artifact, &retirement)?;
     } else {
-        remove(&journal, &check.jobs, &retirement)?;
+        remove(&mut journal, &check.jobs, &retirement)?;
     }
     let result = report(&journal, &retirement, check.changes, check.resume, false)?;
     commit(&mut journal)?;
@@ -759,12 +783,11 @@ fn apply(
     )
 }
 
-fn remove(journal: &Journal, jobs: &Jobs, retirement: &retirement::Plan) -> Result<()> {
+fn remove(journal: &mut Journal, jobs: &Jobs, retirement: &retirement::Plan) -> Result<()> {
     let previous = journal
         .installed
         .as_ref()
         .context("no deployment to remove")?;
-    let machine = &previous.machine;
     let archived = Path::new(ARCHIVE).join(format!("{}.crt", previous.fingerprint));
     if files::inspect(Path::new(ANCHOR))?.is_some() {
         files::parents(Path::new(ARCHIVE))?;
@@ -777,6 +800,9 @@ fn remove(journal: &Journal, jobs: &Jobs, retirement: &retirement::Plan) -> Resu
     #[cfg(target_os = "linux")]
     platform::agents::deactivate(previous, None, jobs)?;
     platform::stop(jobs)?;
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    super::enrollment::sign_out(journal)?;
+    let machine = &journal.installed.as_ref().unwrap().machine;
     for path in platform::links(machine).keys() {
         files::remove(Path::new(path))?;
     }

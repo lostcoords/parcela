@@ -5,6 +5,7 @@ pub(super) mod apps;
 use super::{
     control::Broker,
     dispatch::{Policy, Registry},
+    maintenance::{Fence, Scope},
 };
 use crate::{
     ingress::{
@@ -97,6 +98,14 @@ async fn refresh(device: Arc<Device>, slot: Slot, publication: Option<Publicatio
 
 impl Online {
     fn open(machine: &Machine, epoch: Uuid) -> Result<Arc<Self>> {
+        // Unit files can survive a crash after shutdown or logout. Do
+        // not reopen the device on reboot while uninstall is pending.
+        if let Some(fence) = Fence::read()? {
+            ensure!(
+                fence.installation == machine.id && fence.scope != Scope::Uninstall,
+                "private transport suspended during removal"
+            );
+        }
         let policy = machine
             .tailnet
             .as_ref()

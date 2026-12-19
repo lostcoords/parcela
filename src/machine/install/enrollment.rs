@@ -3,6 +3,8 @@
 //! point of no return. Even a lost reply may only trigger an offline lookup.
 mod helper;
 mod key;
+mod logout;
+pub(super) use logout::{prepare_removal, sign_out, validate_removal};
 
 use super::{
     files::{self, Directory},
@@ -30,6 +32,8 @@ pub(super) struct Receipt {
     installation: Uuid,
     name: String,
     device: Option<Identity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removal: Option<logout::Removal>,
 }
 
 impl Receipt {
@@ -43,6 +47,7 @@ impl Receipt {
             installation,
             name,
             device: None,
+            removal: None,
         })
     }
 
@@ -154,7 +159,8 @@ pub(super) fn operator(plan: bool) -> Result<Value> {
         journal.tailnet_enrollment = Some(Receipt::new(machine.id)?);
     }
     let name = &journal.tailnet_enrollment.as_ref().unwrap().name;
-    let identity = helper::run(uid, name, key, || journal.save())?;
+    let task = key.map_or(helper::Task::Recover, helper::Task::Enroll);
+    let identity = helper::run(uid, name, task, || journal.save())?;
     journal
         .tailnet_enrollment
         .as_mut()

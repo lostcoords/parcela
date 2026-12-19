@@ -86,7 +86,15 @@ Use a fresh private test installation. Follow the [owner and browser steps](nati
 
 ## Withdraw and verify
 
-Apply `schema: 1` with `tailnet: false` to withdraw persistent network authority. The device receipt and private state remain available for later explicit approval. Uninstall locks the retired edge tree. Review device removal, Service assignments and DNS in their respective administration systems.
+Apply `schema: 1` with `tailnet: false` to withdraw persistent network authority. The device receipt and private state remain available for later explicit approval. Disabling access keeps the installation enrolled.
+
+### Remove the installation
+
+Stop all runs. As the administrator, review `parcela uninstall --plan` and compare the name, node, IPs and tailnet with the operator's record. The plan makes no network request. `parcela uninstall` stops the jobs, then contacts the tailnet to [sign out](https://pkg.go.dev/tailscale.com/client/local#Client.Logout) even if private access was disabled. The restricted helper opens only the pinned embedded store. It requests no HTTPS listener, Service, certificate or new enrollment. The administrator records `logged_out` before retiring the private tree. Separately review the device record, Service assignments, DNS and client trust.
+
+If logout fails or its reply is lost, the machine keeps the receipt and state. A pending removal blocks new runs and the private listener, including after reboot. Retry `parcela uninstall`. For an incomplete enrollment, first attempt offline recovery with `install --enroll-tailnet` and no key.
+
+If the pinned device cannot reconnect, independently remove it from the tailnet. Match the entire receipt, including any DNS collision suffix. For an interrupted enrollment check for every registration associated with that reserved name and revoke any unused key. Only when the operator has confirmed the device is gone, repeat the plan with `--confirm-removed-device NAME` using the exact generated `parcela-…` name. Applying that option records `operator_confirmed` without an SDK acknowledgement. Never substitute the machine's own Tailscale name or sign out the system daemon.
 
 Only an enabled policy removes the edge unit's local IP restriction to permit DNS, control-plane, peer and relay connectivity. It keeps the edge unprivileged and leaves the signer restricted to Unix sockets. A transport policy change restarts the edge while PID 1 keeps the loopback sockets. The installer checks local readiness. Check private connectivity, browser admission and revocation separately.
 

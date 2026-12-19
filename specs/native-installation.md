@@ -142,6 +142,6 @@ Use `install --plan` with the intended options before applying a change. Stop af
 - `install --disable alice` retires the enrollment and retains its private state.
 - `install --reenroll alice` issues a new identity with empty state.
 - `install --rotate-intermediate` replaces the signing intermediate under the existing root.
-- `uninstall --plan` lists affected resources. `uninstall` withdraws owned services and preserves source and data. System trust removal needs separate confirmation with the exact archived fingerprint.
+- `uninstall --plan` lists affected resources. `uninstall` withdraws owned services and preserves source and data. If an embedded device was enrolled, review [sign-out and interrupted removal](native-tailnet-enrollment.md#remove-the-installation) even after private access was disabled. System trust removal needs separate confirmation with the exact archived fingerprint.
 
 The ordinary local build keeps private networking, Compose execution and PR execution disabled. The optional Linux network builds require explicit administrator policy and user consent. The [evidence log](native-ingress-evidence.md) separates tests of individual components from installed behavior. This procedure does not authorize cutover on a real machine.

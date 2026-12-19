@@ -400,7 +400,15 @@ fn maintenance_scope_covers_upgrades_removal_and_replaced_enrollments() -> Resul
         upgrade.clone(),
     ] {
         let fence = change.fence()?.unwrap();
-        assert_eq!(fence.scope, Scope::Machine);
+        let removing = change.pending.as_ref().unwrap().next.is_none();
+        assert_eq!(
+            fence.scope,
+            if removing {
+                Scope::Uninstall
+            } else {
+                Scope::Machine
+            }
+        );
         let resumed: Journal = serde_json::from_slice(&serde_json::to_vec(&change)?)?;
         assert_eq!(resumed.fence()?.unwrap(), fence);
     }

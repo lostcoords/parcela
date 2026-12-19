@@ -131,8 +131,16 @@ func (d *device) close(logout bool) result {
 	if len(d.queue) > 0 {
 		return fail("authority_gap")
 	}
-	if logout && (os.Remove(record) != nil || d.dir.Sync() != nil) {
-		return fail("state_unavailable")
+	if logout {
+		if failed, ok := marker("fail-logout"); !ok || failed || d.config.Dashboard || d.config.Names != "services" {
+			return fail("publisher_failed")
+		}
+		if os.Remove(record) != nil || d.dir.Sync() != nil {
+			return fail("state_unavailable")
+		}
+		if lost, ok := marker("lose-logout-reply"); !ok || lost {
+			return fail("device_closed")
+		}
 	}
 	return result{}
 }

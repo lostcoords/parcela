@@ -600,3 +600,49 @@ func TestDomainStreamsWithoutServices(t *testing.T) {
 	b.echo(t, "owner B")
 	assertAds(t, n)
 }
+
+// Reopen an already enrolled profile without any private listener. The
+// postcondition is checked from disk after the SDK closes, not by asking
+// the test control server whether it believes the device is still online.
+func TestUninstallSignsOutOnlyThePinnedProfile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	file := filepath.Join(t.TempDir(), "tailscaled.state")
+	disk, err := store.NewFileStore(logger.Discard, file)
+	check(t, err)
+	f, _, _ := serviceNetworkWithStore(t, ctx, disk)
+	n := f.n
+	_, err = dispatch(request{Op: "close", Device: n.generation}, -1)
+	check(t, err)
+
+	disk, err = store.NewFileStore(logger.Discard, file)
+	check(t, err)
+	check(t, recoverStore(disk, n.identity, f.control.HTTPTestServer.URL))
+	host, st := startWithStore(t, ctx, f.control, fixtureName, 32479, disk)
+	if st.Self.PublicKey != f.hostKey {
+		t.Fatal("device changed before sign-out")
+	}
+	logout := testAttach(t, host, config{Name: fixtureName, Names: "services"}, st, n.identity)
+	if logout.device != nil || len(logout.services) != 0 {
+		t.Fatal("logout helper acquired a private listener")
+	}
+	if _, err := dispatch(request{Op: "logout", Device: n.generation}, -1); err != errClosed {
+		t.Fatal("retired generation signed out a successor")
+	}
+	assertAds(t, logout)
+	_, err = dispatch(request{Op: "logout", Device: logout.generation}, -1)
+	check(t, err)
+	disk, err = store.NewFileStore(logger.Discard, file)
+	check(t, err)
+	if recoverStore(disk, n.identity, f.control.HTTPTestServer.URL) != errState {
+		t.Fatal("signed out device reopened without a new enrollment")
+	}
+	peer, err := f.client.LocalClient()
+	check(t, err)
+	other, err := peer.StatusWithoutPeers(ctx)
+	check(t, err)
+	if other.BackendState != "Running" || other.Self.PublicKey != f.peer.Self.PublicKey {
+		t.Fatal("another client was signed out or replaced")
+	}
+	noHostForwarders(t)
+}
