@@ -45,7 +45,7 @@ impl Target {
             Self::Path(source) => {
                 let Some(item) = db.by_path(source)? else {
                     db.check_move(source)?;
-                    bail!("not_started: run parcela up");
+                    bail!("not_started: review with parcela init, then run parcela up");
                 };
                 item.checkout.validate()?;
                 Ok(item)

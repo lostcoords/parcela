@@ -38,7 +38,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Preview a project configuration or save it with --write.
+    /// Review the current project or preview a new parcela.yaml.
     Init(checkout::Init),
     /// Create a sibling Git worktree or jj workspace without starting it.
     Create(checkout::Create),
@@ -156,7 +156,7 @@ fn emit(text: &str) -> Result<()> {
 fn summary(value: &Value) -> String {
     if let Some(items) = value.as_array() {
         if items.is_empty() {
-            return "No registered workspaces. Run parcela up in a checkout.".into();
+            return "No registered workspaces. Review a checkout with parcela init, then run parcela up.".into();
         }
         return items.iter().map(summary).collect::<Vec<_>>().join("\n");
     }
@@ -428,6 +428,9 @@ fn output(value: Value, json: bool) -> Result<()> {
         if let Some(url) = value["launch"].as_str() {
             return emit(url);
         }
+        if value["plan"].is_object() && value["written"] == false {
+            return emit(&checkout::plan::summary(&value));
+        }
         if let Some(yaml) = value["yaml"].as_str() {
             emit(yaml)?;
             if value["written"] == false {
@@ -436,8 +439,11 @@ fn output(value: Value, json: bool) -> Result<()> {
                 );
             }
             return emit(&format!(
-                "Saved {}. Start with parcela up.",
-                value["path"].as_str().unwrap_or("parcela.yaml")
+                "Saved {}. Review with parcela init. Start with parcela up.",
+                value["path"]
+                    .as_str()
+                    .unwrap_or("parcela.yaml")
+                    .escape_debug()
             ));
         }
     }

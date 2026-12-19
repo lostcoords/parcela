@@ -101,6 +101,93 @@ fn preview_matches_atomic_write_even_for_yaml_metacharacters() {
 }
 
 #[test]
+fn review_existing_project_is_offline_and_hides_environment_values() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let nested = root.join("child");
+    fs::create_dir(&nested)?;
+    let file = root.join("parcela.yaml");
+    let source = r#"version: 1
+project: shop
+ports: [cache]
+env: { TOKEN: private-value }
+data: { files: [uploads], sqlite: [store.sqlite] }
+services:
+  front:
+    command: 'touch should-not-run "$PORT"'
+    working_dir: child
+    http: {healthcheck: /check}
+    env: { API_KEY: service-secret }
+    depends_on: [jobs]
+  jobs:
+    command: bin/jobs
+    healthcheck: bin/probe
+    stop: bin/stop
+hooks:
+  setup: {command: touch setup-ran, depends_on: [jobs]}
+  prestart: {command: bin/prepare}
+  teardown: {command: bin/clean}
+"#;
+    fs::write(&file, source)?;
+    let review = init(&nested, Init::default())?;
+    assert_eq!(review["path"], json!(file));
+    assert_eq!(review["written"], false);
+    assert_eq!(
+        review["plan"],
+        plan::commands(&Manifest::parse_native(source)?)
+    );
+    assert!(review.get("yaml").is_none());
+    let summary = plan::summary(&review);
+    for term in ["private-value", "service-secret"] {
+        assert!(!summary.contains(term) && !review.to_string().contains(term));
+    }
+    for term in [
+        "TOKEN",
+        "API_KEY",
+        "cache",
+        "front · HTTP · default",
+        "jobs · worker",
+        "child",
+        "Requires  jobs",
+        "GET /check returns 2xx",
+        "bin/probe",
+        "bin/stop",
+        "uploads",
+        "store.sqlite",
+        "once for fresh data",
+        "each start",
+        "separate approval",
+        "bin/clean",
+        "parcela init --inputs",
+        "parcela up",
+        r#""$PORT""#,
+    ] {
+        assert!(summary.contains(term), "{term} missing in {summary}");
+    }
+    assert!(init(&root, write("replacement")).is_err());
+    assert_eq!(fs::read_to_string(&file)?, source);
+    assert_eq!(fs::read_dir(&root)?.count(), 2);
+    assert_eq!(fs::read_dir(&nested)?.count(), 0);
+    fs::write(&file, format!("{source}\nsharing: {{}}"))?;
+    assert!(init(&nested, Init::default()).is_err());
+    fs::create_dir(nested.join(".git"))?;
+    let preview = init(&nested, Init::default())?;
+    assert_eq!(preview["example"], true);
+    assert_eq!(preview["path"], json!(nested.join("parcela.yaml")));
+    Ok(())
+}
+
+#[test]
+fn review_escapes_terminal_controls_in_all_declared_commands() {
+    let review = json!({"project": "demo", "path": "/tmp/\n", "plan": {
+        "services": [{"name":"web", "role":"http", "command":"echo \\n\n\u{1b}[2J\r\u{202e}"}]
+    }});
+    let summary = plan::summary(&review);
+    assert!(!summary.contains(['\u{1b}', '\r', '\u{202e}']));
+    assert!(summary.contains(r"echo \\n\n"));
+}
+
+#[test]
 fn dangling_symlinks_and_concurrent_writers_never_get_overwritten() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("parcela.yaml");

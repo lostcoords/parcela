@@ -1,5 +1,6 @@
 //! Local preparation and inspection never run project commands.
 mod inspection;
+pub(super) mod plan;
 mod repository;
 mod worktrees;
 use crate::project::{
@@ -22,7 +23,7 @@ pub(super) use worktrees::{inspect_worktrees, worktrees};
 #[derive(Args, Default)]
 #[command(
     about = "Preview parcela.yaml without running project commands",
-    after_help = "Example\n  parcela init --command './dev --host 127.0.0.1 --port \"$PORT\"'\n\nReplace ./dev and its flags with your project's command. Review the preview, then repeat with --write."
+    after_help = "Run without flags to inspect an existing project, including commands, readiness checks and snapshot paths. This does not register or start the checkout.\n\nExample\n  parcela init --command './dev --host 127.0.0.1 --port \"$PORT\"'\n\nReplace ./dev and its flags with your project's command. Review the preview, then repeat with --write."
 )]
 pub struct Init {
     /// Print a copyable prompt for adapting an unfamiliar project.
@@ -64,6 +65,25 @@ pub fn init(path: &Path, args: Init) -> Result<Value> {
         .canonicalize()
         .with_context(|| format!("resolve {}", path.display()))?;
     ensure!(dir.is_dir(), "select a project directory with -C");
+    if !args.write
+        && args.command.is_none()
+        && args.name.is_none()
+        && let Some(root) = checkout::native_project_root(&dir)?
+    {
+        let file = root.join("parcela.yaml");
+        ensure!(file.to_str().is_some(), "project path must be valid UTF-8");
+        let document = super::account::catalog::document(&root)?;
+        let manifest = Manifest::parse_native(&document)
+            .with_context(|| format!("invalid {}", file.display()))?;
+        return Ok(json!({
+            "path": file,
+            "project": manifest.project.id,
+            "written": false,
+            "plan": plan::commands(&manifest),
+            "teardown": manifest.hooks.teardown.as_ref().map(|hook| &hook.command),
+            "next": "Use parcela init --inputs to register without starting and locate the private environment file. Run parcela up when ready.",
+        }));
+    }
     let file = dir.join("parcela.yaml");
     ensure!(file.to_str().is_some(), "project path must be valid UTF-8");
     match file.symlink_metadata() {

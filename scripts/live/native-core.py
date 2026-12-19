@@ -201,6 +201,16 @@ accounts: [{login: alice}]
     print("PASS managed release, role owners, unchanged policy rerun and untrusted exported CA")
 
     prepare(PROJECT)
+    before = (PROJECT / "parcela.yaml").read_bytes()
+    review = guest.cli("alice", "init")
+    assert review["path"] == str(PROJECT / "parcela.yaml") and review["written"] is False
+    assert "yaml" not in review and review["plan"]["default_service"] == "web"
+    assert review["plan"]["hooks"][0]["name"] == "setup"
+    text = guest.run("alice", "parcela", "-C", PROJECT, "init")
+    assert "GET / returns 2xx" in text and "once for fresh data" in text and "parcela init --inputs" in text
+    guest.cli("alice", "init", "--write", "--command", "false", success=False)
+    assert (PROJECT / "parcela.yaml").read_bytes() == before and not (PROJECT / "setup-count").exists()
+    assert guest.cli("alice", "doctor")["agent"] == "not_running"
     run, origin, pid = start()
     dashboard, headers = guest.dashboard("alice")
     assert dashboard != origin
