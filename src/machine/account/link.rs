@@ -112,12 +112,17 @@ impl Link {
         self.active.subscribe()
     }
 
-    async fn connect(&self) -> Result<Connection> {
+    fn policy(&self) -> Result<Machine> {
         let m = Machine::load()?;
         ensure!(
             m.id == self.installation && m.account(self.account.uid)?.id == self.account.id,
             "account_changed"
         );
+        Ok(m)
+    }
+
+    async fn connect(&self) -> Result<Connection> {
+        let m = self.policy()?;
         let mut stream = ipc::connect(Path::new(EDGE_SOCKET), m.edge_uid)
             .await
             .context("edge_unavailable")?;
@@ -169,10 +174,20 @@ impl Link {
                 .await
                 .context("edge_handshake_timeout")??,
         };
+        // A mutation can be the first request following an administrator
+        // change. Use the current revision before sending it. If an update
+        // races this read, fail explicitly without replaying the operation.
+        let revision = if matches!(action, Action::Pulse { .. }) {
+            conn.revision
+        } else {
+            let revision = self.policy()?.revision;
+            ensure!(revision >= conn.revision, "policy_changed");
+            revision
+        };
         conn.sequence = conn.sequence.checked_add(1).context("reconnect_required")?;
         let req = Request {
             session: conn.auth.session,
-            revision: conn.revision,
+            revision,
             sequence: conn.sequence,
             operation: Uuid::new_v4(),
             observed: ipc::stamp()?,

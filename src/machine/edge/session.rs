@@ -57,7 +57,29 @@ impl Drop for Agent {
     }
 }
 
+// Reserve against the latest policy after a potentially slow identity
+// or database lookup. Keep the guard until the directory has a quota
+// that a subsequent reload can resize.
+fn reserve_current(
+    policy: &tokio::sync::watch::Sender<Arc<Machine>>,
+    verified: &Account,
+    reserve: impl FnOnce(&Account) -> Result<()>,
+) -> Result<u64> {
+    let current = policy.borrow();
+    let account = current.account(verified.uid)?;
+    ensure!(account.id == verified.id, "account_changed");
+    reserve(account)?;
+    Ok(current.revision)
+}
+
 impl Agent {
+    fn reserve(&self, name: &Name) -> Result<u64> {
+        reserve_current(&self.edge.policy, &self.account, |owner| {
+            self.edge.directory.load(owner, name, true)?;
+            Ok(())
+        })
+    }
+
     fn current(&self) -> Result<Arc<Machine>> {
         let machine = self.edge.policy.borrow().clone();
         ensure!(
@@ -89,6 +111,7 @@ impl Agent {
 
     async fn apply(&mut self, req: Request) -> Result<Applied> {
         let machine = self.current()?;
+        ensure!(machine.revision == req.revision, "policy_changed");
         let store = self.edge.store.clone();
         let account = machine.account(self.account.uid)?.clone();
         let owner = account.id;
@@ -99,11 +122,7 @@ impl Agent {
                     spawn_blocking(move || store.prepare(&machine, &account, &plan)).await??;
                 self.current()?;
                 for (name, _) in allocation.endpoints.values() {
-                    self.edge.directory.load(
-                        &self.current()?.account(self.account.uid)?.clone(),
-                        name,
-                        true,
-                    )?;
+                    self.reserve(name)?;
                 }
                 self.runs.insert(allocation.run, allocation.clone());
                 Ok(Applied::Allocation(allocation))
@@ -145,17 +164,25 @@ impl Agent {
                         let a = spawn_blocking(move || store.allocation(owner, run)).await??;
                         self.current()?;
                         for (name, _) in a.endpoints.values() {
-                            self.edge.directory.load(&account, name, true)?;
+                            self.reserve(name)?;
                         }
                         self.runs.insert(run, a);
                     }
                     let a = &self.runs[&run];
-                    for (service, handle) in item.services {
-                        let (name, _) =
-                            a.endpoints.get(&service).context("service_not_reserved")?;
+                    ensure!(
+                        item.bindings.len() <= a.endpoints.len(),
+                        "service_not_reserved"
+                    );
+                    for (binding, handle) in item.bindings {
+                        ensure!(
+                            a.endpoints
+                                .values()
+                                .any(|(name, _)| name.binding == binding),
+                            "service_not_reserved"
+                        );
                         ensure!(
                             desired
-                                .insert(name.binding, (run, u64::try_from(a.generation)?, handle))
+                                .insert(binding, (run, u64::try_from(a.generation)?, handle))
                                 .is_none(),
                             "duplicate_binding"
                         );
@@ -344,14 +371,12 @@ pub(super) async fn serve(
         runs: HashMap::new(),
         live: HashMap::new(),
     };
-    agent.current()?;
-    edge.directory
-        .load(&agent.account, &agent.dashboard, true)?;
+    let revision = agent.reserve(&agent.dashboard)?;
     let welcome = Welcome {
         dashboard: agent.dashboard.clone(),
         protocol: ipc::VERSION,
         session,
-        revision: policy.revision,
+        revision,
     };
     timeout(Duration::from_secs(1), ipc::send(&mut stream, &welcome)).await??;
     let mut seq = 0u64;
@@ -425,6 +450,28 @@ pub(super) async fn serve(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn cold_dashboard_reservation_uses_the_revision_after_proof_lookup() -> Result<()> {
+        let mut next = crate::machine::policy::tests::fixture();
+        let policy = tokio::sync::watch::channel(Arc::new(next.clone())).0;
+        let caller = next.accounts[0].clone();
+        // The handshake pauses for the directory lookup. There is no
+        // quota to resize when the new policy takes effect.
+        next.revision += 1;
+        next.accounts[0].streams = 1;
+        policy.send_replace(Arc::new(next.clone()));
+        let revision = reserve_current(&policy, &caller, |account| {
+            assert_eq!(account.streams, 1);
+            Ok(())
+        })?;
+        assert_eq!(revision, next.revision);
+        next.accounts[0].id = Uuid::new_v4();
+        next.revision += 1;
+        policy.send_replace(Arc::new(next));
+        assert!(reserve_current(&policy, &caller, |_| panic!("replaced account")).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_timed_out_lookup_cannot_recycle_its_slot_or_starve_other_accounts() -> Result<()> {

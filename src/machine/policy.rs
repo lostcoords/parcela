@@ -21,6 +21,7 @@ use macos::local_user;
 
 pub const EXECUTABLE: &str = "/opt/parcela/bin/parcela";
 pub(super) const MAX_RUNS: usize = 1024;
+pub(super) const MAX_NAMES: usize = 2048;
 
 #[cfg(not(target_os = "macos"))]
 mod paths {
@@ -211,7 +212,7 @@ impl Machine {
             ensure!(
                 (1..=4096).contains(&a.streams)
                     && (1..=MAX_RUNS).contains(&a.max_runs)
-                    && (1..=2048).contains(&a.max_names),
+                    && (1..=MAX_NAMES).contains(&a.max_names),
                 "invalid streams, max_runs or max_names for {}",
                 a.login
             );
@@ -612,7 +613,7 @@ pub(super) fn read_admin(path: &Path) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[cfg(not(target_os = "macos"))]
@@ -621,7 +622,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     const GROUP: &str = "parcela-123:x:990:alice\n";
 
-    fn fixture() -> Machine {
+    pub(crate) fn fixture() -> Machine {
         Machine {
             schema: 1,
             id: Uuid::new_v4(),

@@ -108,7 +108,7 @@ try:
     try:
         change_limits(1, 17, 8)
         denied = checkout("blocked", "up", success=False)
-        assert denied["error"] == "run_quota_exceeded"
+        assert denied["error"] == "run_quota_exceeded", denied
         assert not (fixture.home("bob").with_name("blocked") / "setup-count").exists()
         assert health()["usage"]["runs"] == 2 and doctor("bob")["max_runs"] == 1
         fixture.request(second["endpoints"][0]["url"])

@@ -31,7 +31,7 @@ pub struct Observation {
     pub root: PathBuf,
     pub report: Report,
     pub generation: u64,
-    pub services: BTreeMap<String, VerifiedListener>,
+    pub services: BTreeMap<String, (Uuid, VerifiedListener)>,
 }
 
 struct Target {
@@ -61,10 +61,10 @@ impl Routes {
         }
         let mut runs = Vec::new();
         for obs in observations {
-            let mut services = BTreeMap::new();
+            let mut bindings = BTreeMap::new();
             let report = Arc::new(obs.report);
             let run = report.run;
-            for (service, proof) in obs.services {
+            for (service, (binding, proof)) in obs.services {
                 let old = known
                     .remove(&(run, service.clone()))
                     .and_then(|id| stale.remove(&id).map(|t| (id, t)))
@@ -77,7 +77,7 @@ impl Routes {
                     Some((id, t)) => (id, t.lifetime, t.health),
                     None => (Uuid::new_v4(), watch::channel(()).0, "verifying".into()),
                 };
-                services.insert(service.clone(), id);
+                bindings.insert(binding, id);
                 self.targets.insert(
                     id,
                     Target {
@@ -91,8 +91,8 @@ impl Routes {
                     },
                 );
             }
-            if !services.is_empty() {
-                runs.push(Run { run, services });
+            if !bindings.is_empty() {
+                runs.push(Run { run, bindings });
             }
         }
         runs

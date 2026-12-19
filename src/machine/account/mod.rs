@@ -139,6 +139,19 @@ impl Agent {
         let Some(services) = listeners else {
             return Ok(None);
         };
+        // Preserve the name-to-listener association in this account. The
+        // edge needs only the binding it issued, never the service label.
+        let services = services
+            .into_iter()
+            .map(|(service, listener)| {
+                let (name, _) = launch
+                    .allocation
+                    .endpoints
+                    .get(&service)
+                    .context("unknown_binding")?;
+                Ok((service, (name.binding, listener)))
+            })
+            .collect::<Result<_>>()?;
         if !report.publishable(&root) {
             return Ok(None);
         }

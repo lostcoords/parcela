@@ -97,7 +97,7 @@ pub enum Action {
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub run: Uuid,
-    pub services: BTreeMap<String, Uuid>,
+    pub bindings: BTreeMap<Uuid, Uuid>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -127,4 +127,64 @@ pub struct Open {
     pub protocol: u32,
     pub session: Session,
     pub handle: Uuid,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::{
+        ipc,
+        policy::{MAX_NAMES, MAX_RUNS},
+    };
+
+    #[tokio::test]
+    async fn a_full_account_can_renew_every_route_in_one_frame() -> anyhow::Result<()> {
+        let mut routes = (0..MAX_NAMES).map(|_| (Uuid::new_v4(), Uuid::new_v4()));
+        let mut states = BTreeMap::new();
+        let runs = (0..MAX_RUNS)
+            .map(|i| {
+                let bindings: BTreeMap<_, _> =
+                    routes.by_ref().take((MAX_NAMES + i) / MAX_RUNS).collect();
+                states.extend(
+                    bindings
+                        .values()
+                        .map(|id| (*id, "certificate_unavailable".to_owned())),
+                );
+                Run {
+                    run: Uuid::new_v4(),
+                    bindings,
+                }
+            })
+            .collect();
+        assert_eq!(states.len(), MAX_NAMES);
+        let dashboard = Uuid::new_v4();
+        states.insert(dashboard, "published".to_owned());
+        let request = Request {
+            session: Session {
+                epoch: Uuid::new_v4(),
+                id: Uuid::new_v4(),
+            },
+            revision: u64::MAX,
+            sequence: u64::MAX,
+            operation: Uuid::new_v4(),
+            observed: u64::MAX,
+            action: Action::Pulse {
+                dashboard: Some(dashboard),
+                runs,
+            },
+        };
+        let response = Response {
+            operation: request.operation,
+            revision: u64::MAX,
+            result: Ok(Applied::Pulse {
+                dashboard: Some(Name {
+                    binding: Uuid::new_v4(),
+                    hostname: "a".repeat(253),
+                }),
+                states,
+            }),
+        };
+        ipc::send(&mut tokio::io::sink(), &request).await?;
+        ipc::send(&mut tokio::io::sink(), &response).await
+    }
 }

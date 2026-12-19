@@ -101,16 +101,21 @@ impl Edge {
             let changed = next.clone();
             let store = self.store.clone();
             spawn_blocking(move || store.sync_policy(&changed)).await??;
-            for a in old.accounts.iter().filter(|a| a.enabled) {
-                if let Ok(new) = next.account(a.uid)
-                    && new.id == a.id
-                {
-                    self.directory.resize(a.id, new.streams);
-                } else {
-                    self.directory.disable(a.id);
+            // A reservation holds a policy read guard through installation.
+            // Resize and publish together so a first name cannot be created
+            // under the previous limit after resize observed an empty set.
+            self.policy.send_modify(|current| {
+                for a in current.accounts.iter().filter(|a| a.enabled) {
+                    if let Ok(new) = next.account(a.uid)
+                        && new.id == a.id
+                    {
+                        self.directory.resize(a.id, new.streams);
+                    } else {
+                        self.directory.disable(a.id);
+                    }
                 }
-            }
-            self.policy.send_replace(Arc::new(next));
+                *current = Arc::new(next);
+            });
             self.directory.refresh();
         }
     }
