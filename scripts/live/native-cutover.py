@@ -621,6 +621,13 @@ def fresh(accounts_before):
         account.original_checkout()
     print("PASS retained_data before setup, exact account dashboard notices and explicit empty data decision")
     print("PASS both accounts reject stale approvals after reservation and preserve the directory on review")
+    browser_test = Path("/suite/check-retention-installed.mjs")
+    if browser_test.is_file():
+        for account, browser in zip(accounts_before, ("Chromium", "Brave"), strict=True):
+            version = accounts.run(account.login, "node", browser_test, browser).strip()
+            account.verify()
+            print(f"PASS F {browser} {version} rejected stale confirmations, reserved empty data "
+                  "and kept workspace files before explicit setup")
 
 
 def exercise():

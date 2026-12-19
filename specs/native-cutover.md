@@ -84,9 +84,15 @@ scripts/check-native-cutover-vm "$reference/parcela" "$bootstrap" "$python" "$su
 
 The [reference archive checksum](../.github/workflows/check.yml) and pinned executable digest are integrity checks. They supply no independent publisher signature. The harness authenticates the Arch package signatures. It places the old executable and Caddy outside the candidate's search path, boots a RAM-only guest with no NIC or host mounts, and checks named results.
 
+For the installed dashboard checks, allow 6 GiB of guest RAM. The [browser runtime](../scripts/live/native-browser-runtime.sh) stages root-owned Chromium, Brave, Node, NSS tools, libraries and a font. It uses the npm cache for [the pinned Playwright fixture](../tests/fixtures/hmr/package-lock.json). Seed that cache beforehand with `npm ci --ignore-scripts` in `tests/fixtures/hmr`. The VM build runs npm offline. Each guest account uses a new browser profile with the guest CA in its private NSS databases. Neither system trust store changes.
+
+```sh
+scripts/check-native-cutover-vm --browsers "$reference/parcela" "$bootstrap" "$python" "$sudo" "$lsof" "$openssl"
+```
+
 ### Observed on 20 December 2026
 
-Fifteen groups passed with a release-profile native build including the retention reader, the checksum-verified v0.14.0 Linux binary and Caddy 2.11.9. The isolated Arch x86-64 guest ran kernel 7.2.11-arch1-1 and systemd 262.2.
+The default run passed 15 groups. A second run with `--browsers` passed all 17. Both used a release-profile native build, the checksum-verified v0.14.0 Linux binary and Caddy 2.11.9. The isolated Arch x86-64 guests ran kernel 7.2.11-arch1-1 and systemd 262.2.
 
 * Two Linux accounts served real v0.14 applications over TLS. Both ran setup and one launched a timed preview. Their public CA fingerprints, live workspace and port records, locks, and stopped states were checked. The release made real SQLite snapshots. An additional file snapshot survived `rm --data` and blocked retirement until the owner separately archived the unmatched project.
 * Stale system and user jobs with a login activation link blocked retirement. A foreign Caddy admin socket, replacement executable, wrong account, root, changed settings, mixed schema, hardlink, symlink and unsafe ownership were refused. Edits made before review also failed, including mixed Caddy servers, foreign device credentials, a mismatched session or manifest, an invalid expiry and a nonempty setup marker. Unrecognized files introduced before reset and during recovery remained intact.
@@ -95,4 +101,10 @@ Fifteen groups passed with a release-profile native build including the retentio
 * An occupied listener blocked installation. A clean two-account install issued a distinct CA. Fresh checkouts served private HTTPS on separate names, both old HTTPS ports refused connections and the independent Caddy service still answered on 127.0.0.2.
 * Starting each original checkout returned `retained_data` before setup. The account's authenticated dashboard API showed the exact retained resources, rejected stale approval and reserved an empty directory only with approval of every match. A newly recorded external store then blocked startup on both accounts. Reviewing the updated list preserved the directory inode and contents. Each original setup count stayed at one, and the old databases and snapshots remained intact.
 
-These were process interruptions in a RAM-backed guest. Power loss, the browser interaction for this decision, a live administrator's service retirement, custom layouts, macOS, real trust changes, remote access and any actual deployment remain unverified here. The stale jobs were controlled fixtures removed individually by the test after checking their identity. Keep the cutover gate closed.
+### Gate F browser decisions
+
+Alice used Chromium 155.0.8059.84 and Bob used Brave with Chromium 156.0.8078.48. The [installed dashboard test](../tests/fixtures/hmr/check-retention-installed.mjs) gave each owner a separate checkout matching the retired project ID. Both browsers displayed the exact notice IDs, projects, source paths and data paths. The start confirmation stayed unavailable during review.
+
+For both **Use empty data** and **Keep workspace data**, the test recorded another matching notice after the confirmation opened. Each stale submission returned HTTP 409, showed a visible warning about changed data and removed the confirmation button. The CLI also refused startup. After a new review, the first decision reserved an empty directory. Another notice then blocked setup again. The second decision preserved the directory inode and a file the owner had added. Setup ran exactly once, after the owner explicitly chose **Start environment**.
+
+These were process interruptions in a RAM-backed guest. Power loss, a live administrator's service retirement, custom layouts, macOS, system trust changes, remote access and any actual deployment remain unverified here. The stale jobs were controlled fixtures removed individually by the test after checking their identity. Keep the cutover gate closed.

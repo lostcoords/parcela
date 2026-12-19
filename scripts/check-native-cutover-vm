@@ -2,8 +2,10 @@
 # Test the v0.14 release in a private Arch guest. Only the guest creates users,
 # installs units or changes account state. The host never runs the old binary.
 set -euo pipefail
+browsers=0
+if [[ ${1:-} == --browsers ]]; then browsers=1; shift; fi
 [[ $# -ge 5 && $EUID != 0 ]] || {
-    echo "Usage: $0 LEGACY_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE SUDO_PACKAGE LSOF_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--browsers] LEGACY_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE SUDO_PACKAGE LSOF_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 release=$(realpath "$1")
@@ -23,6 +25,11 @@ install -m644 "$base/scripts/live/native-lifecycle.py" "$root/lifecycle.py"
 install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
 install -Dm644 "$base/scripts/retire-v014" "$root/opt/reference/retire-v014"
 install -Dm644 "$base/scripts/live/native-cutover.py" "$root/suite.py"
+if ((browsers)); then
+    # shellcheck source=scripts/live/native-browser-runtime.sh
+    source "$base/scripts/live/native-browser-runtime.sh"
+    guest_memory_mb=6144
+fi
 for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
     if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
@@ -30,8 +37,8 @@ done
 echo 'TimeoutStartSec=300' >>"$root/etc/systemd/system/parcela-check.service"
 pack_guest
 if ! run_guest 330 3 || ! grep -q '^PARCELA-CUTOVER-COMPLETE' "$tmp/log"; then
-    sed -E '/#login=|__Host-parcela-|tskey-|\x1b/d;s/[a-f0-9]{32,}/[redacted]/g;s/\r$//' "$tmp/log" | tail -n 68 >&2
+    sed -E '/<launching>|#login=|__Host-parcela-|tskey-|\x1b/d;s/[a-f0-9]{32,}/[redacted]/g;s/\r$//' "$tmp/log" | tail -n 68 >&2
     exit 1
 fi
 grep -E '^(PASS |GUEST )' "$tmp/log"
-[[ $(grep -c '^PASS ' "$tmp/log") == 15 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == $((15 + browsers * 2)) ]]
