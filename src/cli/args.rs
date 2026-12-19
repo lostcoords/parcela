@@ -12,12 +12,19 @@ const STYLES: Styles = Styles::styled()
     .valid(AnsiColor::Green.on_default())
     .invalid(AnsiColor::Yellow.on_default());
 
-const HELP: &str = "{about}
+const QUICK_START: &str = "Run local services with a separate HTTPS URL for each worktree
 
-{usage-heading} {usage}
+  parcela init              Set up a project, then review parcela.yaml
+  parcela up -d --no-share  Start locally in the background
+  parcela create NAME       Create another worktree
+  parcela status            Check services and URLs
+  parcela logs              Read service output
+  parcela ui                Open the dashboard
+  parcela down              Stop this worktree
 
-  First run     parcela init → review parcela.yaml → parcela up -d --no-share
-  Finish        parcela down
+Run parcela --help for all commands or parcela help <command> for details.";
+
+const REFERENCE: &str = "Run local services with a separate HTTPS URL for each worktree
 
 Commands:
   Run           init  up  restart  down  task  run
@@ -27,15 +34,12 @@ Commands:
   Local setup   config  server  trust  relay  autostart
   Tools         upgrade  telemetry  completion  skill
 
-Options:
-{options}
+Run parcela with no command for this checkout, or parcela help <command> for details.";
 
-Run parcela with no command for this checkout, or parcela help <command> for details.
-";
-
-/// Run local services with a separate HTTPS URL for each worktree
 #[derive(Parser)]
-#[command(version = env!("PARCELA_VERSION"), styles = STYLES, help_template = HELP)]
+#[command(version = env!("PARCELA_VERSION"), styles = STYLES,
+    about = QUICK_START, long_about = REFERENCE,
+    help_template = "{usage-heading} {usage}\n\n{about}\n\nOptions:\n{options}")]
 pub struct Args {
     #[command(flatten)]
     pub global: Global,
@@ -603,7 +607,7 @@ mod tests {
 
     #[test]
     fn command_index_matches_the_public_parser() {
-        let mut listed = HELP
+        let mut listed = REFERENCE
             .split_once("Commands:\n")
             .unwrap()
             .1

@@ -3,11 +3,35 @@ use std::process::Command;
 fn help(path: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_parcela"))
         .args(path)
-        .arg("-h")
+        .arg(if path.is_empty() { "--help" } else { "-h" })
         .output()
         .unwrap();
     assert!(output.status.success(), "{path:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn short_help_prioritizes_daily_work_and_links_to_the_reference() {
+    let output = Command::new(env!("CARGO_BIN_EXE_parcela"))
+        .arg("-h")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for example in [
+        "init",
+        "up -d --no-share",
+        "create NAME",
+        "status",
+        "logs",
+        "ui",
+        "down",
+        "--help",
+    ] {
+        assert!(text.contains(&format!("parcela {example}")), "{text}");
+    }
+    assert!(!text.contains("relay"));
+    assert!(help(&[]).contains("relay"));
 }
 
 /// Every listed command and option has a description, and help avoids internal vocabulary.
@@ -20,7 +44,8 @@ fn every_command_and_flag_is_described_in_plain_words() {
         let text = help(&argv);
         seen += 1;
         let mut section = "";
-        for line in text.lines() {
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
             if line.ends_with(':') && !line.starts_with(' ') {
                 section = line;
                 continue;
@@ -29,12 +54,23 @@ fn every_command_and_flag_is_described_in_plain_words() {
             if !line.starts_with("  ") || entry.is_empty() {
                 continue;
             }
+            if argv.is_empty() && section == "Options:" && !entry.starts_with('-') {
+                continue;
+            }
             if argv.is_empty() && section == "Commands:" {
                 let (_, commands) = entry.split_once("  ").unwrap();
                 pending.extend(commands.split_whitespace().map(|cmd| vec![cmd.into()]));
                 continue;
             }
             let (name, description) = entry.split_once("  ").unwrap_or((entry, ""));
+            // Clap puts root --help descriptions on the following indented line.
+            let description = if argv.is_empty() && description.is_empty() {
+                lines
+                    .next_if(|line| line.starts_with("          "))
+                    .unwrap_or_default()
+            } else {
+                description
+            };
             assert!(
                 !description.trim().is_empty() && !description.trim().starts_with('['),
                 "{argv:?} {section} {name} has no description"
