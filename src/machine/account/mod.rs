@@ -1,7 +1,7 @@
 //! The account agent owns the registration index, protected control socket,
 //! local dashboard and data path. It never launches a project on an HTTP
 //! observation or on seeing a stopped registration.
-mod catalog;
+pub(super) mod catalog;
 mod dashboard;
 mod inputs;
 mod link;
@@ -521,4 +521,33 @@ pub fn register(account: &Account, path: &std::path::Path, label: Option<&str>) 
     let item = Catalog::open(account, true)?.register(path, label)?;
     private::directory(&catalog::runtime(account, item.checkout.id))?;
     Ok(item.checkout.id)
+}
+
+pub(super) fn reconnect(account: &Account, id: Uuid, path: &std::path::Path) -> Result<Value> {
+    let item = Catalog::open(account, false)?.get(id)?;
+    ensure!(
+        item.lease.is_none(),
+        "workspace_busy: run parcela -w {id} down first"
+    );
+    let _locks = operation::stopped_locks(account, id)?;
+    let path = std::path::absolute(path)?;
+    for part in path.ancestors() {
+        ensure!(
+            !part
+                .symlink_metadata()
+                .with_context(|| format!("inspect {part:?}"))?
+                .is_symlink(),
+            "checkout path was redirected. Use the physical path to the moved project"
+        );
+    }
+    let source = path.canonicalize()?;
+    let previous = &item.checkout.source;
+    let checkout =
+        Catalog::open(account, true)?.reconnect(&item, &source, |current, manifest| {
+            super::data::reconnect(account, previous, &current.resource(), manifest)
+        })?;
+    Ok(serde_json::json!({
+        "workspace":id, "state":"reconnected", "name":checkout.label, "path":checkout.source,
+        "previous_path":previous, "vcs":checkout.vcs, "next":format!("parcela -w {id} status"),
+    }))
 }

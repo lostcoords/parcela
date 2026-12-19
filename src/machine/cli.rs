@@ -47,6 +47,11 @@ enum Command {
     Init(checkout::Init),
     /// Create a sibling Git worktree or jj workspace without starting it.
     Create(checkout::Create),
+    /// Reconnect a stopped workspace (-w ID) after moving its original checkout.
+    Reconnect {
+        /// Physical path to the moved directory containing parcela.yaml.
+        path: PathBuf,
+    },
     /// Start locally and wait for verified application readiness.
     Up,
     /// Stop this run and preserve its source and data.
@@ -60,6 +65,9 @@ enum Command {
         /// Wait for the observed run to be ready or end.
         #[arg(long)]
         wait: bool,
+        /// List this repository's checkouts without starting or registering anything.
+        #[arg(long, conflicts_with = "wait")]
+        worktrees: bool,
     },
     /// Show recent service and setup output.
     Logs {
@@ -135,10 +143,15 @@ fn summary(value: &Value) -> String {
         "{}  {}  {}",
         field("name"),
         field("state"),
-        field("path")
+        field("path").escape_debug()
     )];
     if !field("reason").is_empty() {
         lines.push(format!("  {}", field("reason")));
+    }
+    if let Some(state) = value["checkout_state"].as_str()
+        && state != "verified"
+    {
+        lines.push(format!("  Checkout {state}"));
     }
     if let Some(endpoints) = value["endpoints"].as_array() {
         for ep in endpoints {
@@ -159,6 +172,45 @@ fn output(value: Value, json: bool) -> Result<()> {
         if let Some(text) = value.as_str() {
             return emit(text);
         }
+        if let Some(items) = value["worktrees"].as_array() {
+            if let Some(warning) = value["warning"].as_str() {
+                emit(warning)?;
+            }
+            for item in items {
+                let name = item["git"]
+                    .as_object()
+                    .and_then(|_| crate::project::discovery::git_label(item))
+                    .or_else(|| item["jj_workspace"].as_str().map(str::to_owned))
+                    .or_else(|| item["name"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let path = item["path"].as_str().unwrap_or_default();
+                let state = item["state"].as_str().unwrap_or_default();
+                let next = item["next"].as_str().unwrap_or_default();
+                let active = if item["active"] == true {
+                    " · active"
+                } else {
+                    ""
+                };
+                emit(&format!(
+                    "{}  {state}{active}  {}\n  {next}",
+                    name.escape_debug(),
+                    path.escape_debug()
+                ))?;
+            }
+            return Ok(());
+        }
+        if let Some(path) = value["path"].as_str()
+            && value.get("vcs").is_some()
+            && value.get("root").is_some()
+        {
+            let id = value["workspace"]
+                .as_str()
+                .context("missing workspace ID")?;
+            return emit(&format!(
+                "Created {}\nRun parcela -w {id} up",
+                path.escape_debug()
+            ));
+        }
         if value.get("workspace").is_some() || value.is_array() {
             return emit(&summary(&value));
         }
@@ -176,11 +228,6 @@ fn output(value: Value, json: bool) -> Result<()> {
                 "Saved {}. Start with parcela up.",
                 value["path"].as_str().unwrap_or("parcela.yaml")
             ));
-        }
-        if let Some(path) = value["path"].as_str()
-            && value.get("vcs").is_some()
-        {
-            return emit(&format!("Created {path}\nRun parcela -C {path:?} up"));
         }
     }
     emit(&serde_json::to_string_pretty(&value)?)
@@ -205,7 +252,10 @@ fn doctor() -> Result<Value> {
 
 fn run(cli: Cli) -> Result<()> {
     let json = cli.json;
-    let command = cli.command.unwrap_or(Command::Status { wait: false });
+    let command = cli.command.unwrap_or(Command::Status {
+        wait: false,
+        worktrees: false,
+    });
     let directory = || -> Result<PathBuf> {
         match cli.directory.as_ref() {
             Some(dir) => Ok(dir.canonicalize()?),
@@ -252,17 +302,38 @@ fn run(cli: Cli) -> Result<()> {
             ensure!(cli.workspace.is_none(), "create takes a checkout directory");
             policy::require_installed_executable()?;
             let account = ipc::account()?;
-            let created = checkout::create(&directory()?, args)?;
-            account::register(
+            let registered = account::catalog::Catalog::registrations(&account)?
+                .into_iter()
+                .map(|i| i.checkout.source)
+                .collect::<Vec<_>>();
+            let mut created = checkout::create(&directory()?, args, &registered)?;
+            let id = account::register(
                 &account,
                 Path::new(created["path"].as_str().context("missing new path")?),
                 created["name"].as_str(),
-            )?;
+            )
+            .with_context(|| format!("checkout retained at {}", created["path"]))?;
+            created["workspace"] = json!(id);
             return output(created, json);
+        }
+        Command::Reconnect { path } => {
+            let id = cli.workspace.context("use parcela -w ID reconnect PATH")?;
+            policy::require_installed_executable()?;
+            return output(account::reconnect(&ipc::account()?, id, &path)?, json);
         }
         Command::Up => UserCommand::Up(selected()?),
         Command::Down { if_run } => UserCommand::Down(selected()?, if_run),
-        Command::Status { wait } => UserCommand::Status(target()?, wait),
+        Command::Status {
+            worktrees: true, ..
+        } => {
+            policy::require_installed_executable()?;
+            let target = match cli.workspace {
+                Some(id) => Target::Id(id),
+                None => Target::Path(directory()?),
+            };
+            return output(checkout::worktrees(&ipc::account()?, target)?, json);
+        }
+        Command::Status { wait, .. } => UserCommand::Status(target()?, wait),
         Command::Logs { service, lines } => UserCommand::Logs(selected()?, service, lines),
         Command::Ui => UserCommand::Ui,
         Command::Share { .. } => {
@@ -304,5 +375,30 @@ pub fn main() {
             eprintln!("parcela: {error:#}");
         }
         std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_is_not_a_wait_and_reconnect_always_names_an_id_and_a_path() {
+        let id = Uuid::new_v4().to_string();
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("parcela").chain(args.iter().copied()))
+        };
+        assert!(parse(&["-C", "shop", "status", "--worktrees"]).is_ok());
+        assert!(parse(&["-w", &id, "status", "--worktrees"]).is_ok());
+        assert!(parse(&["status", "--wait", "--worktrees"]).is_err());
+        assert!(parse(&["-w", &id, "reconnect", "shop"]).is_ok());
+        assert!(parse(&["-w", &id, "reconnect"]).is_err());
+        assert!(parse(&["-C", "shop", "-w", &id, "reconnect", "."]).is_err());
+        assert!(
+            run(parse(&["reconnect", "."]).unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("-w ID")
+        );
     }
 }

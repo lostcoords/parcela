@@ -1,0 +1,145 @@
+"""Exercise checkout continuity only under native-guest.sh, as the enrolled user."""
+import http.client
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import socket
+import ssl
+import subprocess
+from urllib.parse import urlsplit
+
+MANIFEST = """version: 1
+project: moved
+ports: [cache]
+hooks:
+  setup:
+    command: 'echo started >> "$PARCELA_DATA_DIR/count"'
+services:
+  web:
+    command: exec /usr/bin/python -u /native-app.py
+    http: {healthcheck: /}
+"""
+CLI = "/usr/local/bin/parcela"
+
+
+def cli(*args, failure=None, no_tools=False):
+    env = dict(os.environ, PATH="/no/tools") if no_tools else None
+    result = subprocess.run([CLI, "--json", *args], capture_output=True, timeout=32, text=True, env=env)
+    if failure is not None:
+        assert result.returncode and failure in result.stderr, (args, result.stderr, result.stdout[:500])
+        return
+    assert result.returncode == 0, (args, result.stderr[:600])
+    return json.loads(result.stdout)
+
+
+def check_https(status):
+    origin = status["endpoints"][0]["url"]
+    url = urlsplit(origin)
+    assert url.scheme == "https" and url.hostname.endswith(".localhost") and url.port == 32443
+    context = ssl.create_default_context(cafile="/etc/parcela/root.crt")
+    with socket.create_connection(("127.0.0.1", url.port), timeout=4) as raw:
+        with context.wrap_socket(raw, server_hostname=url.hostname) as stream:
+            stream.sendall(f"GET /after-move HTTP/1.1\r\nHost: {url.netloc}\r\nConnection: close\r\n\r\n".encode())
+            response = http.client.HTTPResponse(stream)
+            response.begin()
+            assert response.status == 200
+            payload = json.loads(response.read())
+    assert payload["url"] == origin and payload["path"] == "/after-move"
+    assert payload["uid"] == os.getuid()
+    return origin
+
+
+def exercise(path, move):
+    first = cli("-C", path, "up")
+    origin = check_https(first)
+    workspace = first["workspace"]
+    item = Path.home() / ".local/share/parcela/resources" / f"{workspace}.json"
+    record = json.loads(item.read_text())
+    count = Path(record["data"]) / "count"
+    assert count.read_text() == "started\n"
+    (path / "my changes").write_text("uncommitted")
+    dest = move()
+    assert not path.exists()
+    assert cli("-w", workspace, "status", no_tools=True)["checkout_state"] == "missing"
+    cli("-w", workspace, "reconnect", dest, failure="workspace_busy")
+    assert cli("-w", workspace, "down", "--if-run", first["run"], no_tools=True)["state"] == "stopped"
+    assert not cli("-w", workspace, "status")["active"]
+    cli("-C", dest, "up", failure="checkout_moved")
+    path.mkdir(parents=True)
+    (path / "parcela.yaml").write_text(MANIFEST)
+    assert cli("-w", workspace, "status")["checkout_state"] == "replaced"
+    cli("-C", path, "up", failure="checkout_replaced")
+    alias = dest.with_name(dest.name + "-alias")
+    alias.symlink_to(dest)
+    cli("-w", workspace, "reconnect", alias, failure="redirected")
+    assert json.loads(item.read_text()) == record
+    view = cli("-C", dest, "status", "--worktrees")
+    row = next(row for row in view["worktrees"] if row["path"] == str(dest))
+    assert row["workspace"] == workspace and row["state"] == "moved", row
+    changed = cli("-w", workspace, "reconnect", dest, no_tools=True)
+    assert changed["path"] == str(dest) and changed["workspace"] == workspace
+    record["source"] = str(dest)
+    assert json.loads(item.read_text()) == record
+    stopped = cli("-C", dest, "status")
+    assert not stopped["active"] and stopped["revision"] > first["revision"]
+    assert stopped["endpoints"][0]["url"] == origin and stopped["run"] == first["run"]
+    assert stopped["checkout_state"] == "verified"
+    second = cli("-C", dest, "up")
+    assert second["workspace"] == workspace and second["run"] != first["run"]
+    assert check_https(second) == origin
+    cli("-w", workspace, "down", "--if-run", first["run"], failure="run_changed")
+    assert cli("-w", workspace, "down", "--if-run", second["run"])["state"] == "stopped"
+    assert count.read_text() == "started\n" and (dest / "my changes").read_text() == "uncommitted"
+    assert (path / "parcela.yaml").read_text() == MANIFEST
+    return workspace
+
+
+def checkout(tool):
+    root = Path.home() / f"repo-{tool}"
+    root.mkdir()
+    (root / "parcela.yaml").write_text(MANIFEST)
+
+    def vcs(*args):
+        subprocess.run([tool, *args], cwd=root, timeout=10, check=True, stdout=subprocess.DEVNULL)
+
+    if tool == "git":
+        vcs("init", "--quiet", "-b", "main")
+        vcs("add", "parcela.yaml")
+        vcs("-c", "user.name=Alice", "-c", "user.email=alice@example.invalid", "commit", "-m", "fixture")
+    else:
+        vcs("git", "init", "--colocate")
+        vcs("describe", "-m", "fixture")
+    created = cli("-C", root, "create", "feature")
+    path = Path(created["path"])
+    assert created["vcs"] == tool and not cli("-C", path, "status")["active"]
+    fallback = cli("-C", root, "status", "--worktrees", no_tools=True)
+    assert fallback["warning"] and any(row["workspace"] == created["workspace"] for row in fallback["worktrees"])
+    moved = root.with_name(f"moved-{tool}")
+
+    def move():
+        if tool == "git":
+            vcs("worktree", "move", path, moved)
+        else:
+            path.rename(moved)
+        cli("-C", root, "create", "feature", failure="path_conflict")
+        return moved
+
+    assert exercise(path, move) == created["workspace"]
+
+
+if __name__ == "__main__":
+    assert pwd.getpwuid(os.getuid()).pw_name == "alice" and Path.home() == Path("/home/alice")
+    assert Path(__file__) == Path("/native-worktrees.py") and "parcelavm" in Path("/proc/cmdline").read_text().split()
+    os.environ.update(JJ_USER="Alice", JJ_EMAIL="alice@example.invalid", PARCELA_NO_TRUST="1")
+    directory = Path.home() / "plain"
+    directory.mkdir()
+    (directory / "parcela.yaml").write_text(MANIFEST)
+    exercise(directory, lambda: directory.rename(Path.home() / "renamed directory"))
+    verified = ["directory"]
+    for tool in ("git", "jj"):
+        if shutil.which(tool):
+            checkout(tool)
+            verified.append(tool)
+    print(f"PASS verified moves preserve dirty files, setup, data and HTTPS bookmarks ({', '.join(verified)})")

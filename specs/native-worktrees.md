@@ -1,0 +1,55 @@
+# Worktrees in the native candidate
+
+Each checkout has its own workspace ID. Starting a sibling gives it its own service URLs and data directory. A branch rename, a new commit, or an edit in the existing checkout keeps that identity. Use the exact URL printed by `up`. Stopping leaves the reservation, data and source in place.
+
+## Find and create checkouts
+
+From a trusted project, list the checkouts known to Git or jj and their Parcela registrations.
+
+```sh
+parcela status --worktrees
+parcela --json status --worktrees
+parcela create signup
+```
+
+The list shows physical project paths, Git branch and commit or jj workspace name, registration IDs, active leases and a next action. In a monorepo, run it from the subproject containing `parcela.yaml`. Parcela checks that relative path in each sibling. A missing or replaced registration stays visible. Use `parcela -w ID status --worktrees` to inspect a registration from outside the checkout.
+
+Discovery opens the account index read-only and never starts the agent. It reads Git's worktree list or jj's workspace list without snapshotting the working copy. No status filters, hooks or project commands run. It makes no claim about uncommitted changes. If the optional VCS tool is unavailable, a warning explains the limited inventory. A plain directory works without either tool.
+
+`create signup` prints the path of a stopped sibling and returns its workspace ID in JSON. Git checks out a detached local HEAD. Commit the project file first. jj uses the current working copy. A registered path stays reserved even when missing on disk. An existing directory or symlink also blocks creation. If a later step fails, inspect the retained checkout. Parcela never rolls back by deleting source.
+
+Use your VCS for other branch or revision choices. Review branch code, commands and data bindings before running `parcela up` there. Trusted worktrees run with your OS account's authority.
+
+## Keep a bookmark after moving a checkout
+
+1. Save the workspace and run IDs from `parcela --json status`. Stop the observed run with `parcela -w ID down --if-run RUN`. If the directory has already moved, use the ID from a listing. A pending release still holds the lease.
+2. Move the checkout with your VCS. For a linked Git worktree, use `git worktree move`. Check the links from both sides after moving a repository. Repair broken VCS links with the VCS itself. Leave dirty files in place.
+3. Run `parcela -w ID reconnect PATH` with the physical path to the directory containing the moved `parcela.yaml`. From inside that directory, `reconnect .` works. Inspect `parcela -w ID status` and review the current manifest before starting again.
+
+A successful reconnect keeps the original workspace and service reservations, logs, data, snapshots and setup history. It invalidates old dashboard confirmations. It starts no processes, changes no branch and copies no files. Reopening a bookmark alone never launches code.
+
+Parcela checks the original directory inode and creation time, project ID, VCS kind, checkout root, VCS control directory and shared repository directory. The workspace must be stopped and the new path free. A redirected path, copy, different repository, cross-filesystem copy or missing creation time cannot prove continuity. A native VCS registration made before repository identities were recorded also lacks this proof. Never reassign its data or browser identity to a replacement directory.
+
+The catalog reserves the destination while the data inventory verifies the same account, workspace, project, source identity, runtime and data directories. Only its recorded source path can change. A missing inventory record with existing data blocks the operation. After interruption, check status by ID. If it still shows the previous path, repeat the same reconnect with the same destination. A retry recognizes an inventory write that finished before the catalog committed. Retain the original files throughout recovery.
+
+To retire a missing registration, inspect it in the dashboard and explicitly confirm retirement. Retirement ends its local URL reservations permanently and leaves the source and data on disk. A new checkout gets new IDs and origins. Retained data requires a separate decision before setup.
+
+## Verification
+
+Use the [offline Linux installation fixture](native-installation.md#reproduce-the-linux-check). Include signed Git, jj and runtime dependency packages to exercise both VCS paths in the guest. The fixture prints exactly which kinds of checkout it tested. The PostgreSQL check uses its own private network, PID and mount namespaces and an explicit local socket.
+
+```sh
+PARCELA_NO_TRUST=1 cargo test --locked --features native --lib -- machine::checkout machine::account::catalog machine::data::tests
+scripts/check-install-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL" "$GIT_PACKAGE" "$JJ_PACKAGE" "$ZLIB_NG"
+scripts/check-native-data "$POSTGRESQL"
+```
+
+### Linux evidence
+
+On 2026-12-19, the offline Arch guest passed 30 installation checks including the worktree fixture with Git 2.56.0 and jj 0.46.0. As the enrolled, unprivileged user, the fixture moved a plain checkout, a linked Git worktree and a jj workspace while each had a live app. Reconnect refused the active lease. An ID-bound stop worked with no tools on PATH. Neither a new directory at the old path nor a symlink to the new path could take the registration. Reconnecting the physical directory kept the workspace ID, dirty file and setup count. A TLS-verified GET on the original service URL at port 32443 reached the successor run. The previous run ID could no longer stop it.
+
+A separate fresh Linux guest listed an unconfigured directory with no tools on PATH. The next doctor check reported that the account agent had never started. All three move cases passed again in that guest.
+
+The isolated PostgreSQL 18.6 check under B8 verified two role-owned databases, a moved source, an unchanged setup decision and access to each original row after a new enrollment was denied the retained data. The native library tests covered Git branch rename, broken and repaired worktree links, a switched jj repository, a path collision, stale revisions, interrupted inventory publication and an unchanged SQLite resource and snapshot record.
+
+These checks cover local continuity under B3 and B8. They do not establish browser-storage retirement, a live Compose transfer, network sharing or macOS support. Copy-based moves, workspace adoption across enrollments and automated VCS repair are unsupported.

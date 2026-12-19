@@ -1,16 +1,20 @@
-//! Local preparation has no machine, account, runtime or trust side effects.
+//! Local preparation and inspection never run project commands.
+mod repository;
+mod worktrees;
 use crate::project::{
     checkout,
     config::{self, Manifest},
 };
 use anyhow::{Context, Result, ensure};
 use clap::Args;
+pub(super) use repository::{Repository, RepositoryId};
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{ErrorKind, Write},
     path::Path,
 };
+pub(super) use worktrees::worktrees;
 
 #[derive(Args, Default)]
 #[command(
@@ -130,8 +134,9 @@ pub struct Create {
     name: String,
 }
 
-pub fn create(path: &Path, args: Create) -> Result<Value> {
-    let created = checkout::create_sibling(path, &args.name)?;
+pub fn create(path: &Path, args: Create, registered: &[std::path::PathBuf]) -> Result<Value> {
+    Repository::locate(&path.canonicalize()?)?;
+    let created = checkout::create_sibling(path, &args.name, registered)?;
     Ok(json!({
         "name": args.name, "path": created.source, "root": created.root,
         "vcs": created.vcs, "revision": created.revision,

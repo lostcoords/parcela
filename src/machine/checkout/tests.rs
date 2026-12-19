@@ -1,4 +1,5 @@
 use super::*;
+use crate::machine::account::{Target, catalog::Catalog};
 use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
@@ -219,7 +220,7 @@ impl Repo {
     }
 
     fn create(&self, name: &str) -> Result<Value> {
-        create(&self.project.join("src"), Create { name: name.into() })
+        create(&self.project.join("src"), Create { name: name.into() }, &[])
     }
 }
 
@@ -294,6 +295,7 @@ fn colocated_jj_creates_a_jj_sibling_from_the_current_working_copy() {
         Create {
             name: "second".into(),
         },
+        &[],
     )
     .unwrap();
     assert_eq!(
@@ -357,4 +359,242 @@ fn clap_keeps_preview_and_create_separate_from_launch() {
     assert!(Preview::try_parse_from(["init", "--prompt"]).is_ok());
     assert!(Sibling::try_parse_from(["create", "trial", "--up"]).is_err());
     assert!(Sibling::try_parse_from(["create", "trial", "--branch", "stable"]).is_err());
+}
+
+#[test]
+fn worktree_inventory_keeps_dirty_git_edits_and_joins_moves_by_identity() -> Result<()> {
+    let repo = Repo::new(false);
+    repo.create("signup")?;
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let old = repo.destination("signup");
+    let project = old.join("apps/web");
+    let item = db.register(&project, Some("signup"))?;
+    let id = item.checkout.id;
+    let branch = repo.run("git", &["branch", "--show-current"]);
+    let moved = repo.destination("renamed with spaces");
+    fs::write(project.join("src/readme"), "dirty")?;
+    repo.run(
+        "git",
+        &[
+            "worktree",
+            "move",
+            old.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    let source = moved.join("apps/web");
+    let overview = worktrees::inventory(Target::Path(repo.project.clone()), &db.all(false)?)?;
+    let rows = overview["worktrees"].as_array().unwrap();
+    let row = |path: &Path| rows.iter().find(|row| row["path"] == json!(path)).unwrap();
+    assert_eq!(row(&repo.project)["state"], "unregistered");
+    assert_eq!(row(&repo.project)["git"]["branch"], branch.trim());
+    assert_eq!(row(&source)["state"], "moved");
+    assert_eq!(row(&source)["workspace"], json!(id));
+    assert_eq!(row(&source)["registered_path"], json!(project));
+    assert!(row(&source)["git"]["branch"].is_null());
+    assert_eq!(
+        row(&source)["git"]["head"],
+        repo.run("git", &["rev-parse", "HEAD"]).trim()
+    );
+    assert_eq!(db.all(false)?.len(), 1);
+    assert_eq!(db.get(id)?.checkout.source, project);
+    assert!(
+        db.register(&source, None)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("reconnect")
+    );
+    let error = create(
+        &repo.project,
+        Create {
+            name: "signup".into(),
+        },
+        std::slice::from_ref(&project),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("path_conflict"));
+    assert!(!old.exists());
+    let connected = db.reconnect(&item, &source, |_, _| Ok(()))?;
+    assert_eq!(connected.id, id);
+    assert_eq!(db.register(&source, None)?.checkout, connected);
+    assert_eq!(db.get(id)?.revision, item.revision + 1);
+    assert_eq!(fs::read_to_string(source.join("src/readme"))?, "dirty");
+    assert!(!source.join("service-ran").exists());
+    Ok(())
+}
+
+#[test]
+fn jj_inventory_does_not_snapshot_or_discard_edits_and_pins_the_repository() -> Result<()> {
+    let repo = Repo::new(true);
+    repo.create("signup")?;
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let main = db.register(&repo.project, None)?;
+    let old = repo.destination("signup");
+    let project = old.join("apps/web");
+    let linked = db.register(&project, Some("signup"))?;
+    let op = || {
+        repo.run(
+            "jj",
+            &[
+                "--ignore-working-copy",
+                "op",
+                "log",
+                "--limit",
+                "1",
+                "--no-graph",
+                "--template",
+                "id",
+            ],
+        )
+    };
+    let before = op();
+    fs::write(repo.project.join("src/readme"), "dirty primary")?;
+    fs::write(project.join("src/readme"), "dirty workspace")?;
+    let view = worktrees::inventory(Target::Id(main.checkout.id), &db.all(false)?)?;
+    let rows = view["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(
+        |row| row["jj_workspace"] == "signup" && row["workspace"] == json!(linked.checkout.id)
+    ));
+    assert_eq!(op(), before);
+    let new = repo.destination("moved");
+    fs::rename(&old, &new)?;
+    let source = new.join("apps/web");
+    let connected = db.reconnect(&linked, &source, |_, _| Ok(()))?;
+    assert_eq!(connected.id, linked.checkout.id);
+    assert_eq!(connected.vcs, "jj");
+    assert_eq!(
+        fs::read_to_string(source.join("src/readme"))?,
+        "dirty workspace"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.project.join("src/readme"))?,
+        "dirty primary"
+    );
+    let other = Repo::new(true);
+    fs::write(
+        new.join(".jj/repo"),
+        other.root.join(".jj/repo").to_str().unwrap(),
+    )?;
+    assert!(connected.validate().is_err());
+    assert!(db.register(&source, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn reconnect_requires_stopped_original_project_and_free_path() -> Result<()> {
+    let repo = Repo::new(false);
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let item = db.register(&repo.project, None)?;
+    let id = item.checkout.id;
+    let before = fs::read(repo.project.join("parcela.yaml"))?;
+    let moved = repo.destination("move");
+    let source = moved.join("apps/web");
+    fs::rename(&repo.root, &moved)?;
+    let alias = repo.destination("linked");
+    symlink(&moved, &alias)?;
+    let invalid = |_: &_, _: &_| panic!("data must stay untouched on a failed verification");
+    assert!(
+        db.reconnect(&item, &alias.join("apps/web"), invalid)
+            .is_err()
+    );
+    fs::create_dir_all(&repo.project)?;
+    fs::write(repo.project.join("parcela.yaml"), &before)?;
+    assert!(db.register(&repo.project, None).is_err());
+    assert_eq!(item.checkout.state(), "replaced");
+    assert!(db.reconnect(&item, &repo.project, invalid).is_err());
+    let file = source.join("parcela.yaml");
+    fs::write(
+        &file,
+        "version: 1\nproject: other\nservices:\n  web: {command: 'false'}\n",
+    )?;
+    assert!(db.reconnect(&item, &source, invalid).is_err());
+    fs::write(&file, &before)?;
+    fs::rename(moved.join(".git"), moved.join(".original"))?;
+    fs::create_dir(moved.join(".git"))?;
+    assert!(db.reconnect(&item, &source, invalid).is_err());
+    fs::remove_dir(moved.join(".git"))?;
+    fs::rename(moved.join(".original"), moved.join(".git"))?;
+    let run = uuid::Uuid::new_v4();
+    db.intent(id, run)?;
+    assert!(db.reconnect(&item, &source, invalid).is_err());
+    let live = db.get(id)?;
+    assert!(db.reconnect(&live, &source, invalid).is_err());
+    db.release(id, run)?;
+    let fresh = db.get(id)?;
+    let mut weaker = fresh.clone();
+    weaker.checkout.identity = "device:123:456".into();
+    assert!(db.reconnect(&weaker, &source, invalid).is_err());
+    assert!(
+        db.reconnect(&fresh, &source, |_, _| anyhow::bail!(
+            "interrupted before commit"
+        ))
+        .is_err()
+    );
+    assert_eq!(db.get(id)?.checkout, item.checkout);
+    let connected = db.reconnect(&fresh, &source, |_, _| Ok(()))?;
+    assert_eq!(connected.id, id);
+    assert_eq!(connected.label, item.checkout.label);
+    assert_eq!(connected.project_id, item.checkout.project_id);
+    assert_eq!(db.get(id)?.checkout.source, source);
+    assert_eq!(fs::read(repo.project.join("parcela.yaml"))?, before);
+    Ok(())
+}
+
+#[test]
+fn cannot_move_into_another_registrations_missing_path() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = root.path().canonicalize()?;
+    let mut db = Catalog::fixture(&base.join("state"))?;
+    let a = base.join("a");
+    let b = base.join("b");
+    for dir in [&a, &b] {
+        fs::create_dir(dir)?;
+        init(
+            dir,
+            Init {
+                name: Some("shop".into()),
+                ..write("serve")
+            },
+        )?;
+    }
+    let first = db.register(&a, None)?;
+    let second = db.register(&b, None)?;
+    fs::rename(&b, base.join("away"))?;
+    fs::rename(&a, &b)?;
+    let error = db
+        .reconnect(&first, &b, |_, _| panic!("no data changes"))
+        .unwrap_err();
+    assert!(error.to_string().contains("path_conflict"));
+    assert_eq!(db.get(first.checkout.id)?.checkout, first.checkout);
+    assert_eq!(db.get(second.checkout.id)?.checkout, second.checkout);
+    let view = worktrees::inventory(Target::Path(b), &db.all(false)?)?;
+    assert_eq!(view["worktrees"][0]["state"], "conflict");
+    Ok(())
+}
+
+#[test]
+fn git_registration_survives_branch_renames_but_rejects_broken_backlinks() -> Result<()> {
+    let repo = Repo::new(false);
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let main = db.register(&repo.project, None)?;
+    repo.run("git", &["branch", "-m", "other-name"]);
+    assert_eq!(main.checkout, db.register(&repo.project, None)?.checkout);
+    repo.create("trial")?;
+    let path = repo.destination("trial");
+    let trial = db.register(&path.join("apps/web"), None)?;
+    let moved = path.with_file_name("renamed");
+    fs::rename(&path, &moved)?;
+    let source = moved.join("apps/web");
+    assert!(
+        db.reconnect(&trial, &source, |_, _| panic!("broken backlink"))
+            .is_err()
+    );
+    repo.run("git", &["worktree", "repair", moved.to_str().unwrap()]);
+    let reconnected = db.reconnect(&trial, &source, |_, _| Ok(()))?;
+    assert_eq!(reconnected.id, trial.checkout.id);
+    assert_eq!(reconnected.role, crate::state::registry::Role::Preview);
+    assert_eq!(main.checkout, db.register(&repo.project, None)?.checkout);
+    Ok(())
 }

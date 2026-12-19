@@ -2,6 +2,7 @@
 //! contacting the edge. Only a confirmed release clears it. Names, labels,
 //! checkout paths and branch names are never resource identifiers.
 use super::super::{
+    checkout::{Repository, RepositoryId},
     edge::store::{Allocation, Plan},
     policy::{Account, digest},
 };
@@ -34,6 +35,8 @@ pub struct Checkout {
     pub role: Role,
     pub vcs: String,
     pub identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<RepositoryId>,
 }
 
 #[derive(Clone)]
@@ -90,10 +93,50 @@ pub fn document(source: &Path) -> Result<String> {
 impl Checkout {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            checkout_identity(&self.source)? == self.identity,
-            "checkout_replaced: inspect the previous workspace before starting this checkout"
+            checkout_identity(&self.source).with_context(|| format!(
+                "checkout_unavailable: inspect parcela -w {} status",
+                self.id
+            ))? == self.identity,
+            "checkout_replaced: inspect parcela -w {} status before using this path",
+            self.id
+        );
+        let repo = Repository::locate(&self.source)?;
+        ensure!(
+            self.vcs == repo.vcs && self.repository == repo.identity,
+            "repository_changed: cannot verify the original {} checkout for {}",
+            self.vcs,
+            self.id
         );
         Ok(())
+    }
+
+    pub fn state(&self) -> &'static str {
+        match self.source.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing",
+            Err(_) => "unavailable",
+            Ok(_) if self.validate().is_err() => "replaced",
+            Ok(_) => "verified",
+        }
+    }
+
+    pub fn moved(&self, source: &Path) -> Result<(Self, Manifest)> {
+        ensure!(
+            self.identity.starts_with("born:")
+                && self
+                    .repository
+                    .as_ref()
+                    .is_none_or(RepositoryId::verifiable),
+            "move_unverifiable: a move requires directory creation times"
+        );
+        ensure!(
+            checkout_identity(&self.source).ok().as_ref() != Some(&self.identity),
+            "already_registered: the original checkout is still at {:?}",
+            self.source
+        );
+        let mut checkout = self.clone();
+        checkout.source = source.to_owned();
+        let (_, manifest) = checkout.confirmed(None)?;
+        Ok((checkout, manifest))
     }
 
     pub fn confirmed(&self, expected: Option<&str>) -> Result<(String, Manifest)> {
@@ -162,8 +205,14 @@ impl Launch {
         let Some(launch): Option<Self> = optional(&path)? else {
             return Ok(None);
         };
+        // A stopped run retains the original launch path as history. An
+        // active launch must still match the current catalog path exactly.
+        let mut expected = item.checkout.clone();
+        if item.lease != Some(launch.allocation.run) {
+            expected.source.clone_from(&launch.checkout.source);
+        }
         ensure!(
-            launch.checkout == item.checkout
+            launch.checkout == expected
                 && launch.allocation.workspace == item.checkout.id
                 && launch.allocation.generation > 0,
             "invalid saved run"
@@ -199,10 +248,29 @@ impl Launch {
 pub struct Catalog(Connection);
 
 impl Catalog {
+    #[cfg(test)]
+    pub(in crate::machine) fn fixture(state: &Path) -> Result<Self> {
+        private::directory(state)?;
+        Self::at(state, Uuid::new_v4(), true)
+    }
     pub fn open(account: &Account, write: bool) -> Result<Self> {
         let state = account.state();
         private::existing_directory(&state)?;
         Self::at(&state, account.id, write)
+    }
+
+    /// Discovery may be the first CLI command on an enrollment.
+    pub fn registrations(account: &Account) -> Result<Vec<Item>> {
+        let state = account.state();
+        private::existing_directory(&state)?;
+        if !state.join("catalog-id").try_exists()?
+            && !state.join("workspaces.sqlite3").try_exists()?
+            && (!state.join("workspaces").try_exists()?
+                || fs::read_dir(state.join("workspaces"))?.next().is_none())
+        {
+            return Ok(Vec::new());
+        }
+        Self::open(account, false)?.all(false)
     }
 
     fn at(state: &Path, account: Uuid, write: bool) -> Result<Self> {
@@ -310,23 +378,13 @@ impl Catalog {
             );
             return Ok(item);
         }
-        let root = source
-            .ancestors()
-            .find(|p| p.join(".jj").exists() || p.join(".git").exists());
-        let vcs = match root {
-            Some(p) if p.join(".jj").is_dir() => "jj",
-            Some(_) => "git",
-            _ => "directory",
-        };
-        let preview = label.is_some()
-            || root
-                .zip(config::main_checkout(source))
-                .is_some_and(|(root, main)| root != main);
+        let repo = Repository::locate(source)?;
+        let preview = label.is_some() || repo.linked;
         let label = if preview {
             label
                 .map(str::to_owned)
                 .or_else(|| {
-                    root.unwrap_or(source)
+                    repo.root
                         .file_name()?
                         .to_str()
                         .and_then(config::sanitize_label)
@@ -342,7 +400,8 @@ impl Catalog {
             identity,
             label,
             project_id: manifest.project.id.clone(),
-            vcs: vcs.to_owned(),
+            vcs: repo.vcs.to_owned(),
+            repository: repo.identity,
             role: if preview {
                 Role::Preview
             } else {
@@ -363,7 +422,8 @@ impl Catalog {
                 item.checkout.validate()?;
                 return Ok(item);
             }
-            bail!("checkout_moved: inspect its previous workspace before assigning a new path");
+            self.check_move(source)?;
+            bail!("workspace_changed: retry with the selected checkout");
         }
         Ok(Item {
             checkout,
@@ -388,6 +448,71 @@ impl Catalog {
             "source",
             source.to_str().context("non-UTF-8 checkout path")?,
         )
+    }
+    pub fn check_move(&self, source: &Path) -> Result<()> {
+        if let Some(item) = self.select("identity", &checkout_identity(source)?)? {
+            let id = item.checkout.id;
+            let stop = item
+                .lease
+                .map(|run| format!("Stop it with parcela -w {id} down --if-run {run}. "))
+                .unwrap_or_default();
+            ensure!(
+                item.checkout.source == source,
+                "checkout_moved: workspace {id} was registered at {:?}. {stop}Run parcela -w {id} reconnect . in the moved project",
+                item.checkout.source
+            );
+        }
+        Ok(())
+    }
+
+    /// The operation and owner locks exclude starts, retirement, and data
+    /// operations. Reserve the destination in SQLite before changing the
+    /// resource record. If interrupted before COMMIT, retry this same move.
+    pub fn reconnect(
+        &mut self,
+        item: &Item,
+        source: &Path,
+        update_data: impl FnOnce(&Checkout, &Manifest) -> Result<()>,
+    ) -> Result<Checkout> {
+        let previous = &item.checkout;
+        let id = previous.id;
+        ensure!(
+            item.lease.is_none(),
+            "workspace_busy: run parcela -w {id} down first"
+        );
+        let path = source.to_str().context("non-UTF-8 checkout path")?;
+        let (checkout, manifest) = previous.moved(source)?;
+        ensure!(
+            self.by_path(source)?.is_none(),
+            "path_conflict: destination is already registered"
+        );
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx
+            .execute(
+                "UPDATE checkouts SET source=?1,metadata=?2,revision=revision+1
+             WHERE id=?3 AND source=?4 AND identity=?5 AND revision=?6
+             AND retired=0 AND lease IS NULL AND activated_boot IS NULL",
+                params![
+                    path,
+                    serde_json::to_string(&checkout)?,
+                    id.to_string(),
+                    previous.source.to_str(),
+                    previous.identity,
+                    item.revision
+                ],
+            )
+            .context("path_conflict: cannot reserve the new checkout path")?;
+        ensure!(
+            changed == 1,
+            "workspace_changed: inspect parcela -w {id} status"
+        );
+        checkout.validate()?;
+        update_data(&checkout, &manifest)?;
+        tx.commit()
+            .context("move_incomplete: verify status and retry the same reconnect")?;
+        Ok(checkout)
     }
     pub fn get(&self, id: Uuid) -> Result<Item> {
         let item = self

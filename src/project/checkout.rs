@@ -79,7 +79,11 @@ pub fn create(
 
 /// A native checkout is always a sibling of the selected repository, even
 /// when the manifest lives below its root or a legacy profile points elsewhere.
-pub(crate) fn create_sibling(path: &Path, name: &str) -> Result<CreatedCheckout> {
+pub(crate) fn create_sibling(
+    path: &Path,
+    name: &str,
+    registered: &[PathBuf],
+) -> Result<CreatedCheckout> {
     config::dns_label(name).context("choose a checkout name like signup")?;
     let path = path
         .canonicalize()
@@ -93,7 +97,19 @@ pub(crate) fn create_sibling(path: &Path, name: &str) -> Result<CreatedCheckout>
     // repository. In either case we could copy an unrelated project.
     for source in path.ancestors().take_while(|dir| dir.starts_with(root)) {
         if regular_manifest(source)? {
-            return create_at(source, Placement::Sibling, name, StartPoint::Revision(None));
+            let main =
+                config::main_checkout(source).context("cannot identify the main checkout")?;
+            let sibling = root.with_file_name(checkout_leaf(&main, name)?);
+            ensure!(
+                !registered.iter().any(|path| path.starts_with(&sibling)),
+                "path_conflict: a registered workspace still owns a path in {sibling:?}. Inspect parcela status --worktrees before creating a new checkout"
+            );
+            return create_at(
+                source,
+                Placement::Sibling(&sibling),
+                name,
+                StartPoint::Revision(None),
+            );
         }
     }
     anyhow::bail!("no parcela.yaml in this checkout. Preview a project with parcela init")
@@ -118,7 +134,7 @@ fn regular_manifest(source: &Path) -> Result<bool> {
 #[derive(Clone, Copy)]
 enum Placement<'a> {
     Configured(Option<&'a Path>),
-    Sibling,
+    Sibling(&'a Path),
 }
 
 fn create_at(
@@ -128,7 +144,7 @@ fn create_at(
     start: StartPoint<'_>,
 ) -> Result<CreatedCheckout> {
     config::dns_label(name)?;
-    let sibling = matches!(placement, Placement::Sibling);
+    let sibling = matches!(placement, Placement::Sibling(_));
     let source = source.canonicalize()?;
     let repository = repository(&source)?;
     let jj = repository.join(".jj").symlink_metadata().is_ok();
@@ -376,11 +392,7 @@ fn destination(
     name: &str,
 ) -> Result<PathBuf> {
     let path = match placement {
-        Placement::Sibling => {
-            let main =
-                config::main_checkout(source).context("cannot identify the main checkout")?;
-            repository.with_file_name(checkout_leaf(&main, name)?)
-        }
+        Placement::Sibling(path) => path.to_owned(),
         Placement::Configured(directory) => {
             let default = default_destination(source, name)?;
             let path = directory.unwrap_or(&default);

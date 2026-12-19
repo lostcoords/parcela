@@ -43,7 +43,10 @@ impl Target {
         match self {
             Self::Id(id) => db.get(*id),
             Self::Path(source) => {
-                let item = db.by_path(source)?.context("not_started: run parcela up")?;
+                let Some(item) = db.by_path(source)? else {
+                    db.check_move(source)?;
+                    bail!("not_started: run parcela up");
+                };
                 item.checkout.validate()?;
                 Ok(item)
             }
@@ -100,7 +103,12 @@ impl Agent {
         let root = catalog::runtime(&self.account, id);
         private::directory(&root)?;
         let _op = Lock::acquire(&root.join("operation.lock"))?;
-        let item = db.get(id)?;
+        let fresh = db.get(id)?;
+        ensure!(
+            item.checkout == fresh.checkout,
+            "workspace_changed: inspect parcela -w {id} status"
+        );
+        let item = fresh;
         if let Some(run) = item.lease {
             ensure!(
                 approved.is_none(),
@@ -212,6 +220,10 @@ impl Agent {
         let run = {
             let _op = Lock::acquire(&root.join("operation.lock"))?;
             let fresh = Catalog::open(&self.account, false)?.get(id)?;
+            ensure!(
+                item.checkout == fresh.checkout,
+                "workspace_changed: inspect parcela -w {id} status"
+            );
             ensure!(expected.is_none() || expected == fresh.lease, "run_changed");
             let Some(run) = fresh.lease else {
                 return self.view(&fresh);
@@ -390,6 +402,35 @@ impl Agent {
             reason = Some("release_pending".into());
         }
         let processes = report.map(|r| &r.processes["services"]);
+        let last_ack = routes.last_ack;
+        drop(routes);
+        let checkout_state = checkout.state();
+        let next = if phase == Some(Phase::CleanupFailed) {
+            format!(
+                "parcela -w {} down --if-run {}",
+                checkout.id,
+                run.unwrap_or_default()
+            )
+        } else if checkout_state != "verified" {
+            if active {
+                format!(
+                    "parcela -w {} down --if-run {}",
+                    checkout.id,
+                    run.unwrap_or_default()
+                )
+            } else {
+                format!(
+                    "If the checkout moved, run parcela -w {} reconnect PATH",
+                    checkout.id
+                )
+            }
+        } else if ready {
+            "parcela down".into()
+        } else if active {
+            "parcela logs".into()
+        } else {
+            "parcela up".into()
+        };
         Ok(
             json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
                 "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
@@ -399,8 +440,8 @@ impl Agent {
                 "environment_file":super::inputs::path(root),
                 "ports":launch.map(|l|&l.allocation.ports),"services":processes,
                 "waiting":report.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
-                "last_renewal_ms":routes.last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
-                "shares":[],"next":if phase==Some(Phase::CleanupFailed){format!("parcela down --if-run {}",run.unwrap_or_default())}else if ready{"parcela down".into()}else if active{"parcela logs".into()}else{"parcela up".into()}
+                "last_renewal_ms":last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
+                "shares":[],"next":next, "checkout_state":checkout_state
             }),
         )
     }

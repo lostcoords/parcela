@@ -178,6 +178,33 @@ impl Inventory {
     }
 
     pub fn inspect(&self, workspace: &Workspace, manifest: &Manifest) -> Result<View> {
+        self.inspect_source(workspace, manifest, None)
+    }
+
+    pub fn reconnect(
+        &self,
+        previous: &Path,
+        workspace: &Workspace,
+        manifest: &Manifest,
+    ) -> Result<()> {
+        let _lock = self.lock()?;
+        let view = self.inspect_source(workspace, manifest, Some(previous))?;
+        let Some(mut record) = view.resource else {
+            return view.allow_start();
+        };
+        if record.source != workspace.source {
+            record.source.clone_from(&workspace.source);
+            self.save(&record)?;
+        }
+        Ok(())
+    }
+
+    fn inspect_source(
+        &self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+        previous: Option<&Path>,
+    ) -> Result<View> {
         let id = resource_id(workspace)?;
         ensure!(
             workspace.project_id == manifest.project.id,
@@ -196,7 +223,9 @@ impl Inventory {
                     "resource belongs to another enrollment or project"
                 );
                 ensure!(
-                    record.checkout_identity == view.checkout && record.source == workspace.source,
+                    record.checkout_identity == view.checkout
+                        && (record.source == workspace.source
+                            || Some(record.source.as_path()) == previous),
                     "the checkout was moved or replaced, inspect its data before proceeding"
                 );
                 self.check_paths(&record)?;

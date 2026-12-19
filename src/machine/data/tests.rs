@@ -435,8 +435,13 @@ fn retained_postgres() -> Result<()> {
     assert_eq!(sql(&first, &first, read)?, "first");
     assert_eq!(sql(&second, &second, read)?, "second");
     assert!(sql(&first, &second, read).is_err() && sql(&second, &first, read).is_err());
+    let original = a.source.clone();
+    a.source = original.with_file_name("renamed");
+    fs::rename(&original, &a.source)?;
+    f.inventory.reconnect(&original, &a, &f.manifest)?;
     a.generation += 1;
     assert!(!f.inventory.clone().begin(&a, &f.manifest)?.setup());
+    assert_eq!(sql(&first, &first, read)?, "first");
     f.inventory.enrollment = Uuid::new_v4();
     f.inventory.state = f.root.path().canonicalize()?.join("new-state");
     private::directory(&f.inventory.state)?;
@@ -480,4 +485,63 @@ fn same_label_cannot_substitute_an_unreviewed_source() -> Result<()> {
     other.seal.clear();
     assert!(inv.restore(&b, &f.manifest, "baseline", &other).is_err());
     inv.restore(&b, &f.manifest, "baseline", &source)
+}
+
+#[test]
+fn reconnect_updates_only_the_recorded_path_and_retries_after_interruption() -> Result<()> {
+    let f = Fixture::new()?;
+    let inventory = &f.inventory;
+    let mut workspace = f.workspace("old")?;
+    let (_conn, data) = f.seeded(&workspace)?;
+    inventory.snapshot(&workspace, &f.manifest, "saved")?;
+    let mut original = inventory.list()?.pop().unwrap();
+    let previous = workspace.source.clone();
+    workspace.source = previous.with_file_name("new");
+    fs::rename(&previous, &workspace.source)?;
+    assert!(inventory.inspect(&workspace, &f.manifest).is_err());
+    assert!(inventory.reconnect(&data, &workspace, &f.manifest).is_err());
+    // The process can die after the new inventory file is durable but
+    // before the catalog transaction commits. The same request completes it.
+    for _ in 0..2 {
+        inventory.reconnect(&previous, &workspace, &f.manifest)?;
+    }
+    let record = inventory
+        .inspect(&workspace, &f.manifest)?
+        .resource
+        .unwrap();
+    original.source = workspace.source.clone();
+    assert_eq!(
+        serde_json::to_value(record)?,
+        serde_json::to_value(original)?
+    );
+    assert_eq!(
+        fs::read_to_string(data.join("uploads/file.txt"))?,
+        "original"
+    );
+    workspace.generation += 1;
+    assert!(!inventory.clone().begin(&workspace, &f.manifest)?.setup());
+    Ok(())
+}
+
+#[test]
+fn reconnect_cannot_adopt_retained_or_replaced_data() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("first")?;
+    let (_conn, data) = f.seeded(&a)?;
+    let mut new = f.workspace("next")?;
+    let prev = new.source.clone();
+    fs::rename(&a.source, a.source.with_file_name("saved"))?;
+    fs::rename(&prev, &a.source)?;
+    new.source = a.source.clone();
+    let err = inv.reconnect(&prev, &new, &f.manifest).unwrap_err();
+    assert!(err.to_string().contains("retained_data"));
+    assert_eq!(inv.list()?.len(), 1);
+    let mut moved = a.clone();
+    moved.source = a.source.with_file_name("saved");
+    fs::rename(&data, data.with_file_name("retained"))?;
+    private::directory(&data)?;
+    assert!(inv.reconnect(&a.source, &moved, &f.manifest).is_err());
+    assert_eq!(inv.list()?[0].source, a.source);
+    Ok(())
 }

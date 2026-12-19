@@ -24,7 +24,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use inventory::Inventory;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -120,6 +123,17 @@ impl Start {
 
 pub fn inventory(account: &Account) -> Result<Vec<Resource>> {
     Inventory::open(account)?.list()
+}
+
+/// Rebind the path of this exact checkout while its operation and owner
+/// locks are held. Never move files, initialize data or change setup state.
+pub(super) fn reconnect(
+    account: &Account,
+    previous: &Path,
+    workspace: &Workspace,
+    manifest: &Manifest,
+) -> Result<()> {
+    Inventory::open(account)?.reconnect(previous, workspace, manifest)
 }
 
 /// A read-only check, repeated under the inventory lock by begin().
