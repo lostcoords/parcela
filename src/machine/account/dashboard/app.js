@@ -303,7 +303,7 @@
       const search = element('input');
       search.id = 'search';
       search.type = 'search';
-      search.placeholder = view === 'routes' ? 'Search host or port' : 'Search ' + views[view].toLowerCase();
+      search.placeholder = view === 'routes' ? 'Search host or port' : 'Search by name, path or ID';
       search.autocomplete = 'off';
       search.setAttribute('aria-label', search.placeholder);
       search.setAttribute('aria-keyshortcuts', '/');
@@ -363,9 +363,10 @@
 
   function addCheckout() {
     openDialog('Add a checkout');
-    panel.append(note('In a terminal, open the checkout containing your Parcela configuration. Review its commands before running them as your account.'),
+    panel.append(note('On the host, open the checkout containing parcela.yaml. Review its commands before running them as your account.'),
       element('pre', 'command', 'parcela up'),
-      note('The checkout will appear here automatically. Each checkout has its own environment and local URLs.'));
+      note('Each checkout has its own environment and local URLs. To see sibling Git worktrees or jj workspaces, run this from the project folder.'),
+      element('pre', 'command', 'parcela status --worktrees'));
     footer.append(button('Done', closeDialog, { classes: 'primary' }));
   }
 
@@ -418,9 +419,18 @@
     return node;
   }
 
+  function checkoutType(ws) {
+    const source = ws.vcs === 'git' ? 'Git' : ws.vcs === 'jj' ? 'jj' : 'Directory';
+    return label(ws.role) + ' · ' + source;
+  }
+
+  function checkoutFields(ws) {
+    return [ws.name, ws.path, ws.project, ws.workspace, ws.run, checkoutType(ws)];
+  }
+
   function environments() {
     const entries = state.workspaces.filter(ws => (!project || ws.project === project) &&
-      matches(ws.name, ws.path, ws.project, ws.vcs, ...ws.endpoints.flatMap(e => [e.service, e.url, e.backend_port]),
+      matches(...checkoutFields(ws), ...ws.endpoints.flatMap(e => [e.service, e.url, e.backend_port]),
         ...Object.values(ws.ports || {}), ...(ws.services || []).map(s => s.name)));
     const groups = {
       all: entries,
@@ -501,10 +511,15 @@
     body.append(fields({
       Project: ws.project,
       Checkout: code(clean(ws.path)),
-      Type: `${label(ws.role)} · ${ws.vcs === 'git' ? 'Git' : ws.vcs}`,
+      Type: checkoutType(ws),
+      'Workspace ID': code(ws.workspace),
       'Run owner': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live owner reported',
       'Run ID': ws.run ? code(ws.run) : ws.state === 'uncertain' ? 'Unknown' : 'Never started'
     }));
+    if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
+      const title = ws.vcs === 'git' ? 'List Git worktrees' : 'List jj workspaces';
+      body.append(fields({ [privateDevice ? title + ' on the host' : title]: code('parcela -w ' + ws.workspace + ' status --worktrees') }));
+    }
     if (ws.waiting?.length) body.append(note('Waiting for ' + ws.waiting.join(', ')));
     if (ws.services?.length) {
       body.append(element('h3', '', ws.active ? 'Services' : 'Last run'));
@@ -546,14 +561,16 @@
     }
     const list = div('cards');
     for (const [id, items] of groups) {
-      if (!matches(id, ...items.flatMap(ws => [ws.name, ws.path]))) continue;
+      const visible = items.filter(ws => matches(...checkoutFields(ws)));
+      if (!visible.length) continue;
       const show = button('View environments', () => navigate('environments', id), { glyph: 'environments', key: 'project-' + id });
       const ready = items.filter(ws => ws.ready).length;
       const card = section(div('project-title', projectMark({ project: id }), id),
         note(`${noun(items.length, 'checkout')} · ${ready} ready · ${items.filter(hasIssue).length} with issues`));
-      for (const ws of items) {
+      for (const ws of visible) {
         const checkout = button('', () => navigate('environments', id, ws.workspace), { classes: 'checkout', key: 'checkout-' + ws.workspace });
-        checkout.append(div('stack', element('strong', '', clean(ws.name)), text(clean(ws.path), 'path')), badge(ws.state));
+        checkout.append(div('stack', element('strong', '', clean(ws.name)), text(clean(ws.path), 'path'),
+          text(checkoutType(ws), 'muted')), workspaceBadge(ws));
         card.append(checkout);
       }
       card.append(show);
@@ -584,7 +601,7 @@
 
   function routes() {
     const all = state.workspaces.flatMap(ws => ws.endpoints.map(ep => ({ ws, ep })));
-    const entries = all.filter(({ ws, ep }) => matches(ws.name, ws.path, ws.project, ep.service, ep.url, ep.backend_port));
+    const entries = all.filter(({ ws, ep }) => matches(...checkoutFields(ws), ep.service, ep.url, ep.backend_port));
     const published = ({ ep }) => ep.route === 'published';
     const n = entries.filter(published).length;
     setFilters({ all: ['All', entries.length], published: ['Published', n], inactive: ['Inactive', entries.length - n] });

@@ -235,10 +235,16 @@ try {
   await page.keyboard.press('/');
   await page.keyboard.type('49341');
   assert.equal(await page.locator('article').count(), 7);
-  await page.getByRole('searchbox').fill('payments');
-  assert.equal(await page.locator('article').count(), 1);
+  const search = page.getByRole('searchbox');
+  for (const query of ['payments', workspaceId(2).toUpperCase(), workspaceId(102)]) {
+    await search.fill(query);
+    assert.equal(await page.locator('article').count(), 1);
+    await env('payments').waitFor();
+  }
   await page.getByRole('searchbox').clear();
   await env('storefront').locator('.disclosure').click();
+  await env('storefront').getByText(workspaceId(1), { exact: true }).waitFor();
+  await env('storefront').getByText('parcela -w ' + workspaceId(1) + ' status --worktrees', { exact: true }).waitFor();
   assert.equal(await by('Restart', env('storefront')).count(), 1);
   assert.equal(await by('Stop', env('billing')).count(), 0);
   const local = env('storefront').getByRole('link').first();
@@ -347,6 +353,7 @@ try {
   assert.equal(await by('Start', preview).count(), 0);
   assert.equal(await by('Commands & data', preview).count(), 0);
   assert((await preview.innerText()).includes('reconnect PATH'));
+  assert(!(await preview.innerText()).includes('status --worktrees'));
   workspaces[6].checkout_state = 'replaced';
   await click('Refresh');
   await preview.getByText(/no longer matches/).waitFor();
@@ -374,7 +381,19 @@ try {
 
   await nav('Projects');
   await page.getByRole('heading', { name: 'storefront', exact: true }).waitFor();
+  await search.fill(workspaceId(102));
+  const match = page.locator('button.checkout');
+  assert.equal(await match.count(), 1);
+  assert((await match.innerText()).includes('Preview · Git'));
+  await match.click();
+  await page.locator('article.expanded').getByText(workspaceId(2), { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await page.setViewportSize({ width: 1366, height: 900 });
   await nav('Routes');
+  await search.fill(workspaceId(2));
+  assert.equal(await page.locator('article').count(), 1);
+  await search.clear();
   await page.locator('article .disclosure').first().click();
   await page.getByText('Not verified').waitFor();
   await nav('Pull requests');
