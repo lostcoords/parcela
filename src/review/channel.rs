@@ -25,6 +25,7 @@ use tokio::{
     },
     net::UnixStream,
     sync::{mpsc, oneshot, watch},
+    task::JoinSet,
     time::{Sleep, sleep, timeout},
 };
 use uuid::Uuid;
@@ -149,7 +150,7 @@ impl Backend for ReviewChannel {
                 ended,
                 endpoint,
             });
-            timeout(PROGRESS, reply)
+            let reset = timeout(PROGRESS, reply)
                 .await?
                 .map_err(|_| disconnected())??;
             if !self.available() {
@@ -158,14 +159,17 @@ impl Backend for ReviewChannel {
             Ok(Box::new(AppStream {
                 io,
                 stopped: self.stopped.clone(),
+                reset,
                 _cancel: cancel,
             }) as Channel)
         })
     }
 }
 
+type Ready = oneshot::Sender<io::Result<Arc<AtomicBool>>>;
+
 struct Request {
-    ready: oneshot::Sender<io::Result<()>>,
+    ready: Ready,
     ended: oneshot::Receiver<()>,
     endpoint: DuplexStream,
 }
@@ -173,12 +177,16 @@ struct Request {
 struct AppStream {
     io: DuplexStream,
     stopped: Arc<AtomicBool>,
+    reset: Arc<AtomicBool>,
     // Dropping the edge's stream cancels a stalled write or read as well.
     _cancel: oneshot::Sender<()>,
 }
 
 impl AppStream {
     fn active(&mut self) -> io::Result<Pin<&mut DuplexStream>> {
+        if self.reset.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::ConnectionReset.into());
+        }
         if self.stopped.load(Ordering::Acquire) {
             return Err(disconnected());
         }
@@ -192,7 +200,14 @@ impl AsyncRead for AppStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.active()?.poll_read(cx, buf)
+        let start = buf.filled().len();
+        let result = self.active()?.poll_read(cx, buf);
+        // The actor may have dropped the endpoint between the first
+        // check and this read. Never turn a concurrent RESET into EOF.
+        if result.is_ready() && buf.filled().len() == start {
+            self.active()?;
+        }
+        result
     }
 }
 
@@ -265,12 +280,18 @@ impl Frame {
     }
 }
 
+enum Endpoint {
+    Verifying,
+    Open(Channel),
+    Closing,
+}
+
 /// One DATA in flight per direction. ACK means the *local endpoint* consumed
 /// this whole chunk. Never wait on one stream while another could progress.
 struct Stream {
     id: u32,
-    io: Option<Channel>,
-    opening: Option<oneshot::Sender<io::Result<()>>>,
+    endpoint: Endpoint,
+    opening: Option<Ready>,
     cancelled: Option<oneshot::Receiver<()>>,
     deadline: Option<Pin<Box<Sleep>>>,
     waiting_ack: bool,
@@ -279,14 +300,14 @@ struct Stream {
     offset: usize,
     received_fin: bool,
     shutdown: bool,
-    reset: bool,
+    reset: Arc<AtomicBool>,
 }
 
 impl Stream {
-    fn new(id: u32, io: Channel) -> Self {
+    fn new(id: u32, endpoint: Endpoint) -> Self {
         Self {
             id,
-            io: Some(io),
+            endpoint,
             opening: None,
             cancelled: None,
             deadline: None,
@@ -296,14 +317,14 @@ impl Stream {
             offset: 0,
             received_fin: false,
             shutdown: false,
-            reset: false,
+            reset: Arc::default(),
         }
     }
 
     /// Keep the ID and flow-control state until CLOSE/CLOSED crosses the
     /// wire. Earlier frames in the opposite direction can still be in flight.
     fn cancel(&mut self) -> Frame {
-        self.io = None;
+        self.endpoint = Endpoint::Closing;
         self.deadline = Some(Box::pin(sleep(PROGRESS)));
         let kind = if self.cancelled.is_some() {
             CLOSE
@@ -314,16 +335,25 @@ impl Stream {
     }
 
     fn receive(&mut self, frame: Frame) -> io::Result<Option<Frame>> {
-        if self.reset {
+        if self.reset.load(Ordering::Acquire) || matches!(self.endpoint, Endpoint::Verifying) {
             return Err(invalid());
+        }
+        if frame.kind == RESET && self.cancelled.is_some() {
+            // Publish the error before dropping the duplex peer wakes
+            // readers. A failed guest verification may precede READY.
+            self.reset.store(true, Ordering::Release);
+            if let Some(ready) = self.opening.take() {
+                let _ = ready.send(Err(io::ErrorKind::ConnectionReset.into()));
+            }
+            return Ok(matches!(self.endpoint, Endpoint::Open(_)).then(|| self.cancel()));
         }
         if let Some(ready) = self.opening.take() {
             if frame.kind != READY {
                 return Err(invalid());
             }
-            if self.io.is_some() {
+            if matches!(self.endpoint, Endpoint::Open(_)) {
                 self.deadline = None;
-                if ready.send(Ok(())).is_err() {
+                if ready.send(Ok(self.reset.clone())).is_err() {
                     return Ok(Some(self.cancel()));
                 }
             }
@@ -336,12 +366,6 @@ impl Stream {
             }
             ACK if self.waiting_ack => self.waiting_ack = false,
             FIN if !self.received_fin && self.incoming.is_empty() => self.received_fin = true,
-            RESET if self.cancelled.is_some() => {
-                self.reset = true;
-                if self.io.is_some() {
-                    return Ok(Some(self.cancel()));
-                }
-            }
             _ => return Err(invalid()),
         }
         Ok(None)
@@ -353,7 +377,7 @@ impl Stream {
         {
             return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
         }
-        let Some(io) = &mut self.io else {
+        let Endpoint::Open(io) = &mut self.endpoint else {
             return Poll::Pending;
         };
         if let Some(cancel) = &mut self.cancelled
@@ -428,7 +452,7 @@ impl Streams {
             return Ok(None);
         }
         let id = self.next_id()?;
-        let mut stream = Stream::new(id, Box::new(request.endpoint));
+        let mut stream = Stream::new(id, Endpoint::Open(Box::new(request.endpoint)));
         stream.opening = Some(request.ready);
         stream.cancelled = Some(request.ended);
         stream.deadline = Some(Box::pin(sleep(PROGRESS)));
@@ -436,18 +460,32 @@ impl Streams {
         Ok(Some(Frame::control(id, OPEN)))
     }
 
-    async fn receive(&mut self, frame: Frame, side: &Side<'_>) -> io::Result<Option<Frame>> {
+    fn receive(
+        &mut self,
+        frame: Frame,
+        side: &Side<'_>,
+        checks: &mut Verifications,
+    ) -> io::Result<Option<Frame>> {
         let id = frame.id;
-        if let Side::Guest(listener) = side
+        if let Side::Guest(connect) = side
             && frame.kind == OPEN
         {
             if self.active.len() == MAX_STREAMS || id != self.next_id()? {
                 return Err(invalid());
             }
-            let app = listener.connect().await.map_err(|_| disconnected())?;
-            app.set_nodelay(true)?;
-            self.active.push_back(Stream::new(id, Box::new(app)));
-            return Ok(Some(Frame::control(id, READY)));
+            // Reserve before starting the check. Cancellation can free this
+            // stream before blocking socket verification has finished, so
+            // independently cap the checks, including cancelled ones.
+            let mut stream = Stream::new(id, Endpoint::Verifying);
+            let reply = if checks.len() == MAX_STREAMS {
+                Some(stream.cancel())
+            } else {
+                let check = connect();
+                checks.spawn(async move { (id, check.await) });
+                None
+            };
+            self.active.push_back(stream);
+            return Ok(reply);
         }
         let index = self
             .active
@@ -461,13 +499,25 @@ impl Streams {
         let stream = &mut self.active[index];
         if matches!(side, Side::Broker(_))
             && frame.kind == CLOSED
-            && stream.io.is_none()
-            && stream.opening.is_none()
+            && matches!(stream.endpoint, Endpoint::Closing)
         {
             self.active.remove(index);
             return Ok(None);
         }
         stream.receive(frame)
+    }
+
+    fn verified(&mut self, (id, result): (u32, io::Result<Channel>)) -> Option<Frame> {
+        // A CLOSE can win the race. IDs never repeat, so a late socket
+        // cannot be attached to a replacement stream.
+        let stream = self.active.iter_mut().find(|s| s.id == id)?;
+        Some(match result {
+            Ok(app) => {
+                stream.endpoint = Endpoint::Open(app);
+                Frame::control(id, READY)
+            }
+            Err(_) => stream.cancel(),
+        })
     }
 
     fn poll(&mut self, cx: &mut Context<'_>, scratch: &mut [u8]) -> Poll<io::Result<Frame>> {
@@ -482,9 +532,11 @@ impl Streams {
     }
 }
 
+type Verifications = JoinSet<(u32, io::Result<Channel>)>;
+
 enum Side<'a> {
     Broker(&'a mut mpsc::Receiver<Request>),
-    Guest(&'a VerifiedListener),
+    Guest(&'a (dyn Fn() -> Opening<'static> + Sync)),
 }
 
 async fn run(
@@ -504,10 +556,12 @@ async fn run(
     };
     let actor = async {
         let mut streams = Streams::default();
+        let mut checks = Verifications::new();
         let mut scratch = vec![0; CHUNK];
         loop {
             let frame = tokio::select! {
-                incoming = frames.recv() => streams.receive(incoming.ok_or_else(disconnected)?, &side).await?,
+                incoming = frames.recv() => streams.receive(incoming.ok_or_else(disconnected)?, &side, &mut checks)?,
+                Some(result) = checks.join_next() => streams.verified(result.map_err(|_| disconnected())?),
                 request = async {
                     match &mut side {
                         Side::Broker(queue) => queue.recv().await,
@@ -555,7 +609,15 @@ pub async fn serve_guest(listener: &VerifiedListener) -> io::Result<()> {
     })
     .await??;
     let session = Uuid::from_bytes(challenge[16..].try_into().unwrap());
-    run(port, session, Side::Guest(listener)).await
+    let connect = || -> Opening<'static> {
+        let listener = listener.clone();
+        Box::pin(async move {
+            let app = listener.connect().await.map_err(|_| disconnected())?;
+            app.set_nodelay(true)?;
+            Ok(Box::new(app) as Channel)
+        })
+    };
+    run(port, session, Side::Guest(&connect)).await
 }
 
 // A virtio port is a non-blocking character device, not a network socket.
@@ -800,18 +862,164 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_open_waits_for_late_ready_and_then_releases_the_id() {
-        let (backend, mut peer) = Peer::attach().await;
-        let mut opening = backend.open();
-        tokio::select! {
-            _ = peer.receive(1, OPEN) => (),
-            _ = &mut opening => panic!("admitted before READY"),
+    async fn cancelled_open_releases_the_id_with_or_without_a_late_ready() {
+        for late_ready in [true, false] {
+            let (backend, mut peer) = Peer::attach().await;
+            let mut opening = backend.open();
+            tokio::select! {
+                _ = peer.receive(1, OPEN) => (),
+                _ = &mut opening => panic!("admitted before READY"),
+            }
+            drop(opening);
+            peer.receive(1, CLOSE).await;
+            if late_ready {
+                peer.send(1, READY, &[]).await;
+            }
+            peer.send(1, CLOSED, &[]).await;
+            let _stream = peer.open(&backend, 2).await;
         }
-        drop(opening);
+    }
+
+    #[tokio::test]
+    async fn reset_interrupts_pending_body_and_releases_only_that_slot_after_closed() {
+        let (backend, mut peer) = Peer::attach().await;
+        let mut stream = peer.open(&backend, 1).await;
+        let mut sibling = peer.open(&backend, 2).await;
+        let mut held = Vec::new();
+        for id in 3..=MAX_STREAMS as u32 {
+            held.push(peer.open(&backend, id).await);
+        }
+        peer.send(1, DATA, b"x").await;
+        peer.receive(1, ACK).await;
+        assert_eq!(stream.read_u8().await.unwrap(), b'x');
+        let mut pending = Box::pin(stream.read_u8());
+        assert!(
+            poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        peer.send(1, RESET, &[]).await;
         peer.receive(1, CLOSE).await;
-        peer.send(1, READY, &[]).await;
+        assert_eq!(
+            pending.await.unwrap_err().kind(),
+            io::ErrorKind::ConnectionReset
+        );
+        assert_eq!(
+            stream.write_all(b"y").await.unwrap_err().kind(),
+            io::ErrorKind::ConnectionReset
+        );
+        assert!(matches!(backend.open().await, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
         peer.send(1, CLOSED, &[]).await;
-        let _stream = peer.open(&backend, 2).await;
+        peer.send(2, DATA, b"z").await;
+        peer.receive(2, ACK).await;
+        assert_eq!(sibling.read_u8().await.unwrap(), b'z');
+        let _replacement = peer.open(&backend, MAX_STREAMS as u32 + 1).await;
+    }
+
+    #[tokio::test]
+    async fn reset_before_ready_refuses_only_the_failed_open() {
+        let (backend, mut peer) = Peer::attach().await;
+        let (result, _) = tokio::join!(backend.open(), async {
+            peer.receive(1, OPEN).await;
+            peer.send(1, RESET, &[]).await;
+            peer.receive(1, CLOSE).await;
+            peer.send(1, CLOSED, &[]).await;
+        });
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::ConnectionReset));
+        let _next = peer.open(&backend, 2).await;
+    }
+
+    type Check = oneshot::Sender<io::Result<Channel>>;
+
+    // Hold each verification at an explicit barrier. Only the guest test
+    // supplies a fake connector. The actual guest requires a pinned listener.
+    fn guest() -> (Peer, mpsc::Receiver<Check>) {
+        let (port, guest) = UnixStream::pair().unwrap();
+        let session = Uuid::new_v4();
+        let (start, checks) = mpsc::channel(MAX_STREAMS);
+        tokio::spawn(async move {
+            let connect = || -> Opening<'static> {
+                let (finish, result) = oneshot::channel();
+                start.try_send(finish).unwrap();
+                Box::pin(async move { result.await.unwrap() })
+            };
+            let _ = run(guest, session, Side::Guest(&connect)).await;
+        });
+        (Peer { port, session }, checks)
+    }
+
+    async fn begin(peer: &mut Peer, checks: &mut mpsc::Receiver<Check>, id: u32) -> Check {
+        peer.send(id, OPEN, &[]).await;
+        timeout(Duration::from_secs(1), checks.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn finish(check: Check) -> DuplexStream {
+        let (app, endpoint) = tokio::io::duplex(CHUNK);
+        assert!(check.send(Ok(Box::new(endpoint))).is_ok());
+        app
+    }
+
+    #[tokio::test]
+    async fn slow_verification_does_not_block_other_opens_data_acks_or_close() {
+        let (mut peer, mut checks) = guest();
+        let slow = begin(&mut peer, &mut checks, 1).await;
+        let mut app = finish(begin(&mut peer, &mut checks, 2).await);
+        peer.receive(2, READY).await;
+        peer.send(2, DATA, b"x").await;
+        peer.receive(2, ACK).await;
+        assert_eq!(app.read_u8().await.unwrap(), b'x');
+        app.write_all(b"reply").await.unwrap();
+        assert_eq!(peer.receive(2, DATA).await, b"reply");
+        peer.send(2, ACK, &[]).await;
+        peer.send(1, CLOSE, &[]).await;
+        peer.receive(1, CLOSED).await;
+
+        // Its late connection must be dropped without a READY.
+        let mut late = finish(slow);
+        assert_eq!(
+            timeout(Duration::from_secs(1), late.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        let failed = begin(&mut peer, &mut checks, 3).await;
+        assert!(failed.send(Err(disconnected())).is_ok());
+        peer.receive(3, RESET).await;
+        peer.send(3, CLOSE, &[]).await;
+        peer.receive(3, CLOSED).await;
+        app.write_all(b"still open").await.unwrap();
+        assert_eq!(peer.receive(2, DATA).await, b"still open");
+    }
+
+    #[tokio::test]
+    async fn cancellation_churn_cannot_exceed_the_verification_budget() {
+        let (mut peer, mut checks) = guest();
+        let mut held = Vec::new();
+        for id in 1..=MAX_STREAMS as u32 {
+            held.push(begin(&mut peer, &mut checks, id).await);
+            peer.send(id, CLOSE, &[]).await;
+            peer.receive(id, CLOSED).await;
+        }
+        let id = MAX_STREAMS as u32 + 1;
+        peer.send(id, OPEN, &[]).await;
+        peer.receive(id, RESET).await;
+        assert!(checks.try_recv().is_err());
+        peer.send(id, CLOSE, &[]).await;
+        peer.receive(id, CLOSED).await;
+        let mut late = finish(held.pop().unwrap());
+        assert_eq!(
+            timeout(Duration::from_secs(1), late.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        let _app = finish(begin(&mut peer, &mut checks, id + 1).await);
+        peer.receive(id + 1, READY).await;
     }
 
     #[tokio::test]

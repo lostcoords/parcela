@@ -32,8 +32,8 @@ Treat the image, bridge and application as untrusted after boot.
    direction permits one DATA chunk until its ACK after a complete local
    write. A round-robin poll advances ready streams independently. Each
    edge stream has an 8 KiB buffer in each direction. The serial reader
-   admits at most 64 queued frames. At 16 active or closing streams,
-   additional requests fail immediately.
+   admits at most 64 queued frames. At 16 opening, active or closing
+   streams, additional requests fail immediately.
 4. FIN half-closes one direction. A guest-side I/O error sends RESET.
    Dropping an edge stream sends CLOSE even under backpressure. Keep the
    stream ID until CLOSED accounts for responses already in flight. Reject
@@ -43,6 +43,21 @@ Treat the image, bridge and application as untrusted after boot.
 5. Broker withdrawal stops new opens immediately and invalidates buffered
    bytes. The owner waits for closure, destroys the private PID namespace,
    reaps the launcher and verifies that the recorded QEMU identity is gone.
+
+### Stream failures and connection verification
+
+Each OPEN reserves a stream before the guest checks the accepted TCP
+socket. Up to 16 checks can proceed independently under the listener's
+two-second deadline. Other streams can exchange data, ACKs and cancellation
+while a check waits. CLOSE during verification gets an immediate CLOSED.
+The check still counts against the separate verification limit until it
+finishes. The guest discards a late socket and never sends a late READY.
+
+A failed check or exhausted verification limit returns RESET before READY.
+A later RESET can interrupt a response. The broker reports
+`ConnectionReset` to that stream, including a pending read, and retains
+its slot until CLOSED. Only FIN signals a clean half-close. Sibling streams
+stay open.
 
 ## Reproduce on a disposable Linux x86-64 host
 
@@ -68,10 +83,11 @@ writes disappear with its RAM. The driver has no source or command input.
 
 ## Evidence and limits
 
-The nine channel tests use local socket pairs. They exercise boot and frame
-deadlines, wrong identities, invalid control and data frames, unexpected
-credit, stale IDs, half-close, opening cancellation, unread data and peer
-loss. They exercise the same Rust broker as the VM check.
+The 13 channel tests use local socket pairs and the same Rust broker as
+the VM check. They exercise boot and frame deadlines, wrong identities,
+invalid frames, excess credit, stale IDs, half-close, RESET, unread data
+and peer loss. Controlled guest checks hold verification open to test
+concurrent traffic, cancellation, late results and the independent limit.
 
 On 2026-12-19 the debug fixture passed all seven live checks across three
 boots on Linux 7.2.11 x86-64, KVM, QEMU 11.1.4, Rust 1.95.0 and Python
