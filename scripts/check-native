@@ -14,7 +14,9 @@ EOF
 chmod +x "$guard/caddy"
 export PATH="$guard:$PATH"
 cargo clippy --locked --features native --all-targets -- -D warnings
-cargo test --locked --features native --lib
-cargo build --locked --example native-ingress
+# scripts/check separately runs the full library including the live Caddy
+# reference test. Only the replacement belongs under this invocation trap.
+cargo test --locked --features native --lib -- ingress:: machine:: environment::native:: process::verified:: process::darwin::
+cargo build --locked --features native --bin parcela --example native-ingress
 node scripts/check-native.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/native-ingress"
 test ! -e "$PARCELA_CADDY_SENTINEL" || { echo 'native tests attempted to run Caddy' >&2; exit 1; }

@@ -61,4 +61,4 @@ At `e4436800` the installed systemd guest passed 28 groups, including a valid st
 | Linux x86-64 | 576 / 15 | 31 / 2 | 320 / 11 |
 | macOS 26.7.3 arm64 | 551 / 6 | 28 / 5 | 293 / 5 |
 
-These suites overlap. The [socket ownership tests](native-listener-evidence.md) and [trust checks](native-ingress-issuer.md) cover additional opt-ins. Real macOS service installation, two installed Mac logins and system trust remain unverified. The remote dashboard, sharing, VM review and release switch remain disabled.
+These suites overlap. `scripts/check` includes a live Caddy reference test. `scripts/check-native` runs the replacement modules and wire tests under a Caddy invocation trap. For installed N6 and N7 results, including the first latency miss, see [the systemd budget fixture](native-budget-evidence.md). The [socket ownership tests](native-listener-evidence.md) and [trust checks](native-ingress-issuer.md) cover additional opt-ins. Real macOS service installation, two installed Mac logins and system trust remain unverified. The remote dashboard, sharing, VM review and release switch remain disabled.
