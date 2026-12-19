@@ -1,7 +1,7 @@
 //! Typed boundary to the trusted GitHub App client. The HTTP transport must
 //! reject incomplete, malformed or mismatched responses and redact errors.
 //! Never pass a user handle to the preview, guest, source reader or reporter.
-use super::{Inputs, Policy, Session};
+use super::{Inputs, Pins, Policy, Session};
 use crate::project::config::dns_label;
 use anyhow::{Result, ensure};
 
@@ -163,6 +163,7 @@ impl Policy {
         session: &Session<G::User>,
         number: u64,
         inputs: &Inputs,
+        pins: &Pins,
     ) -> Result<Details> {
         ensure!(
             number > 0 && digest(&inputs.image, 64) && dns_label(&inputs.scope).is_ok(),
@@ -181,6 +182,27 @@ impl Policy {
         let pull = github
             .pull(&session.user, &self.slug, number)
             .map_err(|_| anyhow::anyhow!("GitHub review unavailable"))?;
+        let current =
+            |reviewer| self.details(&pull, number, &access.default_branch, reviewer, inputs);
+        if let Some(decisions) = pins.get(&number) {
+            for pin in decisions.iter().filter_map(std::sync::Weak::upgrade) {
+                let expected = &pin.offer.details;
+                if !current(expected.actor).is_ok_and(|details| details == *expected) {
+                    pin.revoked.revoke();
+                }
+            }
+        }
+        current(actor)
+    }
+
+    fn details(
+        &self,
+        pull: &Pull,
+        number: u64,
+        default_branch: &str,
+        actor: u64,
+        inputs: &Inputs,
+    ) -> Result<Details> {
         ensure!(
             pull.number == number
                 && pull.id > 0
@@ -190,7 +212,7 @@ impl Policy {
                 && self.authors.contains(&pull.author)
                 && pull.head_repository == self.repository
                 && pull.base_repository == self.repository
-                && pull.base_branch == access.default_branch
+                && pull.base_branch == default_branch
                 && digest(&pull.head, 40)
                 && digest(&pull.base, 40)
                 && pull.complete
@@ -212,9 +234,9 @@ impl Policy {
             author: pull.author,
             actor,
             review_id: review.id,
-            head: pull.head,
-            base: pull.base,
-            base_branch: pull.base_branch,
+            head: pull.head.clone(),
+            base: pull.base.clone(),
+            base_branch: pull.base_branch.clone(),
             inputs: inputs.clone(),
         })
     }

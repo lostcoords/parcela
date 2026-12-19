@@ -79,6 +79,14 @@ guest deadline, whichever comes first. Both times use Linux
 old deadline active during renewal. A slow response consumes its own
 budget. Failed, expired and stopped launches cannot be reopened.
 
+A fresh pull response in any control session is evidence for every
+outstanding offer and launch of the same PR. Compare each reviewer's own
+latest approval and revision with the pinned decision. A contradiction
+permanently invalidates the affected decision, including when the new head
+already has a different approval. Restoring an old head cannot resume an old
+launch. Monitor `launch.revocation().revoked()` alongside the login signal
+and the absolute deadline. Another PR remains independent.
+
 The private transport monitor can call `revocation.revoke()` during a blocked
 check. Observe `revocation.revoked()` independently, expire the peer's
 pending challenges and sessions with `expire_peer`, close admission and

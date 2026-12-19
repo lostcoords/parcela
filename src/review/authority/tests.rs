@@ -71,7 +71,7 @@ impl GitHub for Fake {
 
     fn pull(&self, _: &(), slug: &str, number: u64) -> Result<Pull> {
         assert_eq!(slug, "team/shop");
-        assert_eq!(number, 42);
+        assert!(matches!(number, 42 | 43));
         advance(self.delay);
         if let Some(signal) = &self.revoke {
             signal.revoke();
@@ -201,13 +201,16 @@ fn login(auth: &mut Authority<Fake>, peer: Uuid) -> (BrowserState, Login) {
 fn approved(auth: &mut Authority<Fake>, b: &BrowserState) -> Result<Launch> {
     let offer = auth.inspect(b.browser(), 42, &inputs())?;
     let (approval, launch) = auth.confirm(b.browser(), offer.operation, true, &inputs())?;
-    assert_eq!(approval.actor, 7);
+    assert_eq!(approval.actor, offer.details.actor);
     assert_eq!(approval.repository, 19);
     assert_eq!(approval.head, offer.details.head);
     assert_eq!(approval.base, offer.details.base);
     assert_eq!(approval.image, inputs().image);
     assert_eq!(approval.run, launch.run());
-    assert_eq!(launch.details().review_id, 91);
+    assert!(matches!(
+        (approval.actor, launch.details().review_id),
+        (7, 91) | (9, 92)
+    ));
     assert_eq!(launch.peer(), b.peer);
     assert!(
         auth.confirm(b.browser(), offer.operation, true, &inputs())
@@ -615,5 +618,88 @@ fn permission_loss_on_a_second_control_action_revokes_a_live_review() -> Result<
     assert!(auth.inspect(b.browser(), 42, &inputs()).is_err());
     assert!(user.revocation.ended());
     assert!(!launch.live());
+    Ok(())
+}
+
+#[test]
+fn a_contradictory_inspection_closes_old_launches_even_after_restoration() -> Result<()> {
+    let changes: &[fn(&mut Pull)] = &[
+        |p| p.reviews[0].state = "DISMISSED".into(),
+        |p| p.base = "d".repeat(40),
+        |p| {
+            p.head = "e".repeat(40);
+            p.reviews[0].commit = p.head.clone();
+        },
+        |p| p.reviews[0].id += 1,
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let mut auth = service();
+        let (b, login_user) = login(&mut auth, Uuid::new_v4());
+        let (other, _) = login(&mut auth, Uuid::new_v4());
+        let mut launch = serving(&mut auth, &b)?;
+        auth.client.pull = Some(*change);
+        let _ = auth.inspect(other.browser(), 43, &inputs());
+        assert!(launch.live(), "another PR affected launch");
+        assert_eq!(
+            auth.inspect(other.browser(), 42, &inputs()).is_ok(),
+            index != 0
+        );
+        assert!(!launch.live(), "contradiction {index}");
+        assert!(launch.revocation().ended());
+        assert!(
+            !login_user.revocation.ended(),
+            "session should remain usable"
+        );
+        auth.client.pull = None;
+        assert!(auth.recheck(&mut launch, b.peer, &inputs()).is_err());
+        assert!(serving(&mut auth, &b)?.live());
+    }
+    Ok(())
+}
+
+#[test]
+fn each_reviewers_approval_is_observed_even_when_the_other_is_still_valid() -> Result<()> {
+    let mut auth = service();
+    let (first, _) = login(&mut auth, Uuid::new_v4());
+    let launch = serving(&mut auth, &first)?;
+    auth.client.access = Some(|a| {
+        a.actor = 9;
+        a.permission_user = 9;
+    });
+    let (second, _) = login(&mut auth, Uuid::new_v4());
+    fn add_approval(p: &mut Pull) {
+        p.reviews.push(Review {
+            id: 92,
+            actor: 9,
+            state: "APPROVED".into(),
+            commit: p.head.clone(),
+        });
+    }
+    auth.client.pull = Some(add_approval);
+    let other = serving(&mut auth, &second)?;
+    assert!(launch.live());
+    auth.client.pull = Some(|p| {
+        p.reviews[0].state = "DISMISSED".into();
+        add_approval(p);
+    });
+    auth.inspect(second.browser(), 42, &inputs())?;
+    assert!(other.live());
+    assert!(!launch.live());
+    Ok(())
+}
+
+#[test]
+fn pending_consent_cannot_survive_an_observed_dismissal() -> Result<()> {
+    let mut auth = service();
+    let (first, _) = login(&mut auth, Uuid::new_v4());
+    let (second, _) = login(&mut auth, Uuid::new_v4());
+    let offer = auth.inspect(first.browser(), 42, &inputs())?;
+    auth.client.pull = Some(|p| p.reviews[0].state = "DISMISSED".into());
+    assert!(auth.inspect(second.browser(), 42, &inputs()).is_err());
+    auth.client.pull = None;
+    assert!(
+        auth.confirm(first.browser(), offer.operation, true, &inputs())
+            .is_err()
+    );
     Ok(())
 }

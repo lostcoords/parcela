@@ -1,12 +1,12 @@
 //! Public state goes to GitHub. The browser receives an independent random
 //! cookie. Keep the PKCE verifier and opaque GitHub user handle in memory.
-use super::{Authority, Browser, Exchange, GitHub, Key, Offer};
+use super::{Authority, Browser, Exchange, GitHub, Key, Pin};
 use crate::ingress::grant::unique_cookie;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hyper::header::ORIGIN;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -34,6 +34,10 @@ pub struct Login {
 pub struct Revocation(watch::Sender<bool>);
 
 impl Revocation {
+    pub(super) fn new() -> Self {
+        Self(watch::channel(false).0)
+    }
+
     pub fn revoke(&self) {
         self.0.send_replace(true);
     }
@@ -59,7 +63,7 @@ pub(super) struct Session<U> {
     pub id: Uuid,
     pub user: U,
     pub actor: u64,
-    pub offer: Option<Offer>,
+    pub offer: Option<Arc<Pin>>,
     pub until: Duration,
     pub revoked: Revocation,
     peer: Uuid,
@@ -200,7 +204,7 @@ impl<G: GitHub> Authority<G> {
         let secret = random()?;
         let session = Uuid::new_v4();
         let expires_at = now + SESSION_TIME;
-        let revocation = Revocation(watch::channel(false).0);
+        let revocation = Revocation::new();
         self.sessions.insert(
             key(secret.as_bytes()),
             Session {

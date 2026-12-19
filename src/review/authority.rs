@@ -14,6 +14,7 @@ use login::{Challenge, Session};
 pub use login::{Login, Redirect, Revocation};
 use std::{
     collections::{BTreeSet, HashMap},
+    sync::{Arc, Weak},
     time::Duration,
 };
 use uuid::Uuid;
@@ -59,6 +60,16 @@ pub struct Offer {
     pub expires_at: Duration,
 }
 
+// A fresh observation in any session must invalidate conflicting decisions
+// immediately. Index weak references so discarded offers and busy launches
+// do not retain metadata or resurrect a previous decision.
+struct Pin {
+    offer: Offer,
+    revoked: Revocation,
+}
+
+type Pins = HashMap<u64, Vec<Weak<Pin>>>;
+
 /// All deadlines use CLOCK_BOOTTIME. Begin checks before contacting GitHub.
 /// The trusted controller must withdraw on errors and independently enforce
 /// deadlines while the GitHub client is waiting for a response.
@@ -67,6 +78,7 @@ pub struct Authority<G: GitHub> {
     policy: Policy,
     challenges: HashMap<Key, Challenge>,
     sessions: HashMap<Key, Session<G::User>>,
+    pins: Pins,
     now: Clock,
 }
 
@@ -79,7 +91,7 @@ enum Stage {
 }
 
 pub struct Launch {
-    offer: Offer,
+    pin: Arc<Pin>,
     key: Key,
     session: Uuid,
     peer: Uuid,
@@ -93,7 +105,7 @@ pub struct Launch {
 
 impl Launch {
     pub fn run(&self) -> Uuid {
-        self.offer.operation
+        self.pin.offer.operation
     }
 
     pub fn session(&self) -> Uuid {
@@ -105,7 +117,13 @@ impl Launch {
     }
 
     pub fn details(&self) -> &Details {
-        &self.offer.details
+        &self.pin.offer.details
+    }
+
+    /// Monitor alongside the login's revocation and the absolute deadline.
+    /// A different control session can observe a dismissal before our poll.
+    pub fn revocation(&self) -> Revocation {
+        self.pin.revoked.clone()
     }
 
     pub fn checked_at(&self) -> Duration {
@@ -121,11 +139,13 @@ impl Launch {
     pub fn live(&self) -> bool {
         self.stage == Stage::Serving
             && !self.revoked.ended()
+            && !self.pin.revoked.ended()
             && (self.now)().is_ok_and(|now| now < self.valid_until)
     }
 
     pub fn stop(&mut self) {
         self.stage = Stage::Closed;
+        self.pin.revoked.revoke();
     }
 }
 
@@ -146,6 +166,7 @@ impl<G: GitHub> Authority<G> {
             client,
             challenges: HashMap::new(),
             sessions: HashMap::new(),
+            pins: HashMap::new(),
             now: elapsed,
         })
     }
@@ -157,7 +178,9 @@ impl<G: GitHub> Authority<G> {
         let key = self.authenticate(browser, start)?;
         let session = self.sessions.get_mut(&key).context("review session lost")?;
         session.offer = None;
-        let details = self.policy.inspect(&self.client, session, pull, inputs)?;
+        let details = self
+            .policy
+            .inspect(&self.client, session, pull, inputs, &self.pins)?;
         let now = (self.now)()?;
         ensure!(
             session.active(now) && now < start + CHECK,
@@ -168,7 +191,19 @@ impl<G: GitHub> Authority<G> {
             details,
             expires_at: (start + CONFIRM).min(session.until),
         };
-        session.offer = Some(offer.clone());
+        let pin = Arc::new(Pin {
+            offer: offer.clone(),
+            revoked: Revocation::new(),
+        });
+        self.pins.retain(|_, pins| {
+            pins.retain(|pin| pin.strong_count() != 0);
+            !pins.is_empty()
+        });
+        self.pins
+            .entry(pull)
+            .or_default()
+            .push(Arc::downgrade(&pin));
+        session.offer = Some(pin);
         Ok(offer)
     }
 
@@ -184,19 +219,19 @@ impl<G: GitHub> Authority<G> {
         let start = (self.now)()?;
         let key = self.authenticate(browser, start)?;
         let session = self.sessions.get_mut(&key).context("review session lost")?;
-        let offer = session
+        let pin = session
             .offer
-            .take_if(|o| o.operation == operation)
+            .take_if(|p| p.offer.operation == operation)
             .context("stale review operation")?;
         ensure!(
-            accept_browser_code && start < offer.expires_at,
+            accept_browser_code && !pin.revoked.ended() && start < pin.offer.expires_at,
             "explicit review consent required"
         );
         let id = session.id;
         let revoked = session.revoked.clone();
         let until = session.until;
-        self.verify(key, &offer.details, inputs, start, offer.expires_at)?;
-        let d = &offer.details;
+        self.verify(key, &pin.offer.details, inputs, start, pin.offer.expires_at)?;
+        let d = &pin.offer.details;
         let approved = Approved {
             run: operation,
             account: self.policy.account,
@@ -210,7 +245,7 @@ impl<G: GitHub> Authority<G> {
         Ok((
             approved,
             Launch {
-                offer,
+                pin,
                 key,
                 session: id,
                 peer: browser.peer,
@@ -228,12 +263,14 @@ impl<G: GitHub> Authority<G> {
     /// sandbox. A failed attempt consumes this launch.
     pub fn before_boot(&self, launch: &mut Launch, peer: Uuid, inputs: &Inputs) -> Result<()> {
         self.refresh(launch, peer, inputs, true)
+            .inspect_err(|_| launch.stop())
     }
 
     /// Call after boot before giving out any ticket, then before each
     /// authorization deadline. On failure the launch cannot be revived.
     pub fn recheck(&self, launch: &mut Launch, peer: Uuid, inputs: &Inputs) -> Result<()> {
         self.refresh(launch, peer, inputs, false)
+            .inspect_err(|_| launch.stop())
     }
 
     fn refresh(&self, launch: &mut Launch, peer: Uuid, inputs: &Inputs, boot: bool) -> Result<()> {
@@ -242,6 +279,7 @@ impl<G: GitHub> Authority<G> {
         ensure!(
             launch.peer == peer
                 && !launch.revoked.ended()
+                && !launch.pin.revoked.ended()
                 && start < launch.valid_until
                 && if boot {
                     stage == Stage::Reserved
@@ -257,6 +295,7 @@ impl<G: GitHub> Authority<G> {
             start,
             launch.valid_until,
         )?;
+        ensure!(!launch.pin.revoked.ended(), "review approval revoked");
         if boot {
             launch.guest_until = start + GUEST;
         }
@@ -279,9 +318,9 @@ impl<G: GitHub> Authority<G> {
             session.active(start) && expected.inputs == *inputs,
             "review inputs changed"
         );
-        let current = self
-            .policy
-            .inspect(&self.client, session, expected.pull, inputs)?;
+        let current =
+            self.policy
+                .inspect(&self.client, session, expected.pull, inputs, &self.pins)?;
         let now = (self.now)()?;
         let until = (start + CHECK).min(session.until);
         ensure!(
