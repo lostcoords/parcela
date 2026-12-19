@@ -1,0 +1,221 @@
+//! Typed boundary to the trusted GitHub App client. The HTTP transport must
+//! reject incomplete, malformed or mismatched responses and redact errors.
+//! Never pass a user handle to the preview, guest, source reader or reporter.
+use super::{Inputs, Policy, Session};
+use crate::project::config::dns_label;
+use anyhow::{Result, ensure};
+
+pub trait GitHub {
+    type User;
+
+    /// POST the code, verifier, fixed redirect, client ID and repository ID
+    /// using the App's own credential. Keep the result server-side.
+    fn exchange(&self, request: Exchange<'_>) -> Result<Self::User>;
+
+    /// Fresh authenticated user, repository and role for that exact user.
+    fn access(&self, user: &Self::User, slug: &str) -> Result<Access>;
+
+    /// Fresh pull and all its reviews, oldest first. No cached listing.
+    fn pull(&self, user: &Self::User, slug: &str, number: u64) -> Result<Pull>;
+}
+
+pub struct Exchange<'a> {
+    pub client_id: &'a str,
+    pub repository_id: u64,
+    pub redirect_uri: &'a str,
+    pub code: &'a str,
+    pub code_verifier: &'a str,
+}
+
+pub struct Access {
+    pub actor: u64,
+    pub permission_user: u64,
+    pub role_name: String,
+    pub repository: u64,
+    pub slug: String,
+    pub private: bool,
+    pub default_branch: String,
+}
+
+pub struct Pull {
+    pub id: u64,
+    pub number: u64,
+    pub author: u64,
+    pub open: bool,
+    pub draft: bool,
+    pub head_repository: u64,
+    pub base_repository: u64,
+    pub base_branch: String,
+    pub head: String,
+    pub base: String,
+    pub reviews: Vec<Review>,
+    pub complete: bool,
+}
+
+pub struct Review {
+    pub id: u64,
+    pub actor: u64,
+    pub state: String,
+    pub commit: String,
+}
+
+/// Only metadata for rendering in the trusted UI. Treat branch names as text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Details {
+    pub repository: u64,
+    pub slug: String,
+    pub pull: u64,
+    pub pull_id: u64,
+    pub author: u64,
+    pub actor: u64,
+    pub review_id: u64,
+    pub head: String,
+    pub base: String,
+    pub base_branch: String,
+    pub inputs: Inputs,
+}
+
+fn digest(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && !value.bytes().all(|b| b == b'0')
+}
+
+impl Policy {
+    pub(super) fn validate(&self, fixture: bool) -> Result<()> {
+        let host = if fixture {
+            let (host, port) = self
+                .control
+                .split_once(':')
+                .ok_or_else(|| anyhow::anyhow!("missing test port"))?;
+            ensure!(
+                host == "review.localhost"
+                    && port
+                        .parse::<u16>()
+                        .is_ok_and(|p| p >= 1024 && p.to_string() == port),
+                "invalid fixture control site"
+            );
+            host
+        } else {
+            ensure!(
+                !self.control.ends_with(".localhost"),
+                "fixture-only hostname"
+            );
+            self.control.as_str()
+        };
+        ensure!(
+            host.contains('.')
+                && host.len() <= 253
+                && host.split('.').all(|s| dns_label(s).is_ok())
+                && host
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|s| s.bytes().any(|b| b.is_ascii_alphabetic())),
+            "invalid control site"
+        );
+        ensure!(
+            (1..=128).contains(&self.client_id.len())
+                && self.client_id.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "invalid GitHub App client ID"
+        );
+        ensure!(
+            self.slug
+                .split_once('/')
+                .is_some_and(|(owner, repo)| [owner, repo].iter().all(|s| (1..=100)
+                    .contains(&s.len())
+                    && !matches!(*s, "." | "..")
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))))
+                && self.repository > 0
+                && !self.account.is_nil()
+                && [&self.reviewers, &self.authors]
+                    .iter()
+                    .all(|ids| !ids.is_empty() && !ids.contains(&0)),
+            "invalid review policy"
+        );
+        Ok(())
+    }
+
+    pub(super) fn check_access<G: GitHub>(&self, github: &G, user: &G::User) -> Result<Access> {
+        let access = github
+            .access(user, &self.slug)
+            .map_err(|_| anyhow::anyhow!("GitHub membership unavailable"))?;
+        ensure!(
+            access.private
+                && access.repository == self.repository
+                && self.slug.eq_ignore_ascii_case(&access.slug)
+                && access.permission_user == access.actor
+                && self.reviewers.contains(&access.actor)
+                && matches!(access.role_name.as_str(), "maintain" | "admin")
+                && !access.default_branch.is_empty()
+                && access.default_branch.len() <= 255
+                && !access.default_branch.chars().any(char::is_control),
+            "private review access denied"
+        );
+        Ok(access)
+    }
+
+    pub(super) fn inspect<G: GitHub>(
+        &self,
+        github: &G,
+        session: &Session<G::User>,
+        number: u64,
+        inputs: &Inputs,
+    ) -> Result<Details> {
+        ensure!(
+            number > 0 && digest(&inputs.image, 64) && dns_label(&inputs.scope).is_ok(),
+            "invalid review inputs"
+        );
+        let actor = session.actor;
+        // A different control action can discover lost membership while an
+        // earlier launch is serving. Revoke the session on that path too.
+        let access = self
+            .check_access(github, &session.user)
+            .and_then(|access| {
+                ensure!(access.actor == actor, "reviewer changed");
+                Ok(access)
+            })
+            .inspect_err(|_| session.revoked.revoke())?;
+        let pull = github
+            .pull(&session.user, &self.slug, number)
+            .map_err(|_| anyhow::anyhow!("GitHub review unavailable"))?;
+        ensure!(
+            pull.number == number
+                && pull.id > 0
+                && pull.open
+                && !pull.draft
+                && pull.author != actor
+                && self.authors.contains(&pull.author)
+                && pull.head_repository == self.repository
+                && pull.base_repository == self.repository
+                && pull.base_branch == access.default_branch
+                && digest(&pull.head, 40)
+                && digest(&pull.base, 40)
+                && pull.complete
+                && pull.reviews.len() <= 100,
+            "pull request ineligible or incomplete"
+        );
+        let review = pull
+            .reviews
+            .iter()
+            .rev()
+            .find(|r| r.actor == actor)
+            .filter(|r| r.id > 0 && r.state == "APPROVED" && r.commit == pull.head)
+            .ok_or_else(|| anyhow::anyhow!("latest review must approve this exact commit"))?;
+        Ok(Details {
+            repository: self.repository,
+            slug: self.slug.clone(),
+            pull: number,
+            pull_id: pull.id,
+            author: pull.author,
+            actor,
+            review_id: review.id,
+            head: pull.head,
+            base: pull.base,
+            base_branch: pull.base_branch,
+            inputs: inputs.clone(),
+        })
+    }
+}
