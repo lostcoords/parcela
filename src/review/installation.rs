@@ -56,7 +56,7 @@ pub struct Bound<'a> {
 
 impl Installation {
     pub fn bind<'a, G: GitHub>(&'a self, authority: &'a Authority<G>) -> Result<Bound<'a>> {
-        let policy = &authority.policy;
+        let policy = authority.policy();
         ensure!(
             self.account == policy.account
                 && self.repository == policy.repository

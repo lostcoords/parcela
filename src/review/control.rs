@@ -1,0 +1,369 @@
+//! Dedicated private control site. Only the device adapter supplies a Reviewer.
+//! The GitHub clients, authority, operator policy and broker stay on the
+//! trusted side of the guest boundary. No project or CLI config enables this.
+mod broker;
+mod page;
+mod request;
+mod session;
+#[cfg(test)]
+mod tests;
+
+use super::{
+    authority::{Authority, Browser, GitHubApp, Policy, Revocation},
+    budget::Budget,
+    installation::Installation,
+    sandbox::Runtime,
+    source::Manifest,
+};
+use crate::ingress::tailnet::{Coverage, CoverageLease, Reviewer};
+use anyhow::{Result, ensure};
+use hyper::{Request, body::Bytes};
+use page::Reply;
+use request::Action;
+use session::Session;
+use std::{
+    collections::HashMap,
+    fs::File,
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+use tokio::{sync::Semaphore, task::JoinSet};
+use uuid::Uuid;
+
+/// Optional. A missing execution capability must leave the inbox usable.
+/// The broker checks the contents of both descriptors against the manifest
+/// again on every launch, before reading any source.
+pub struct Execution {
+    pub budget: Budget,
+    pub runtime: Runtime,
+    pub manifest: Manifest,
+    pub kernel: File,
+    pub initrd: File,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Offered,
+    Checking,
+    Preparing,
+    Booting,
+    Running,
+    Closing,
+    Stopped,
+    Busy,
+    Failed,
+}
+
+struct State {
+    account: Uuid,
+    slug: String,
+    coverage: Coverage,
+    site: CoverageLease,
+    authority: RwLock<Authority<GitHubApp>>,
+    app: Installation,
+    execution: Option<Execution>,
+    sessions: Mutex<HashMap<[u8; 32], Arc<Session>>>,
+    work: Arc<Semaphore>,
+    closed: Revocation,
+}
+
+impl State {
+    fn admits(&self, peer: &Reviewer) -> bool {
+        !self.closed.ended() && peer.account() == self.account && self.site.admits(peer)
+    }
+    fn expire(&self) {
+        self.sessions
+            .lock()
+            .expect("review logins")
+            .retain(|_, session| {
+                if session.active() {
+                    return true;
+                }
+                session.revoked.revoke();
+                false
+            });
+        if let Ok(mut authority) = self.authority.try_write()
+            && authority.prune().is_err()
+        {
+            self.close();
+        }
+    }
+    fn close(&self) {
+        self.closed.revoke();
+        for (_, session) in self.sessions.lock().expect("review logins").drain() {
+            session.revoked.revoke();
+        }
+    }
+    fn lookup(&self, browser: Browser<'_>) -> Option<Arc<Session>> {
+        let key = browser.session_key()?;
+        self.sessions
+            .lock()
+            .expect("review logins")
+            .get(&key)
+            .filter(|s| s.peer.id() == browser.peer && s.active())
+            .cloned()
+    }
+    fn home(&self, pull: Option<u64>, session: Option<&Session>) -> Reply {
+        page::home(
+            &self.slug,
+            pull,
+            session.is_some(),
+            self.execution.is_some(),
+            session.and_then(Session::active_run),
+        )
+    }
+
+    // Only these requests may need a provider call. A blocked worker must
+    // not prevent an already signed-in browser from withdrawing a preview.
+    fn provider(
+        &self,
+        action: Action,
+        peer: Reviewer,
+        req: Request<Bytes>,
+        session: Option<Arc<Session>>,
+    ) -> Reply {
+        if !self.admits(&peer) {
+            return page::denied();
+        }
+        let browser = Browser {
+            peer: peer.id(),
+            headers: req.headers(),
+        };
+        match action {
+            Action::Login(pull) => {
+                if session.is_some() {
+                    return self.home(pull, session.as_deref());
+                }
+                let Ok(mut authority) = self.authority.try_write() else {
+                    return page::busy();
+                };
+                authority
+                    .begin_for(peer.id(), pull)
+                    .map_or_else(|_| page::denied(), page::login)
+            }
+            Action::Callback => {
+                let Ok(mut authority) = self.authority.try_write() else {
+                    return page::busy();
+                };
+                let url = format!(
+                    "https://{}/github/callback?{}",
+                    self.site.name(),
+                    req.uri().query().unwrap_or_default()
+                );
+                let Ok(login) = authority.callback(browser, &url) else {
+                    return page::denied();
+                };
+                let mut sessions = self.sessions.lock().expect("review logins");
+                if !self.admits(&peer) {
+                    login.revocation.revoke();
+                    return page::denied();
+                }
+                sessions.insert(login.digest, Arc::new(Session::new(&login, peer)));
+                page::callback(&login, &self.slug)
+            }
+            Action::Inbox => {
+                let Some(session) = session else {
+                    return page::denied();
+                };
+                let Ok(authority) = self.authority.try_read() else {
+                    return page::busy();
+                };
+                let list = authority
+                    .authorize_inbox(browser)
+                    .and_then(|_| self.app.bind(&authority)?.inbox(self.account));
+                match list {
+                    Ok(items) if session.active() && self.admits(&peer) => {
+                        page::inbox(&self.slug, items, self.execution.is_some())
+                    }
+                    _ => page::denied(),
+                }
+            }
+            Action::Inspect(pull) => {
+                let (Some(vm), Some(session)) = (&self.execution, session) else {
+                    return page::denied();
+                };
+                if session.active_run().is_some() {
+                    return self.home(Some(pull), Some(&session));
+                }
+                let Ok(mut authority) = self.authority.try_write() else {
+                    return page::busy();
+                };
+                let Ok(offer) = authority.inspect(browser, pull, vm.manifest.inputs()) else {
+                    return page::unapproved(&self.slug, pull);
+                };
+                let Ok(pending) = vm.budget.pending() else {
+                    return page::denied();
+                };
+                if !self.admits(&peer) || session.offer(&offer).is_err() {
+                    return page::denied();
+                }
+                page::offer(&offer, vm, pending.is_some())
+            }
+            _ => page::denied(),
+        }
+    }
+}
+
+struct Owner {
+    state: Arc<State>,
+    tasks: Mutex<JoinSet<()>>,
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.state.close();
+        // Never abort a running VM cleanup. The adapter calls shutdown to
+        // await it before stopping Tokio. Unexpected loss retains the audit.
+        self.tasks.get_mut().expect("review tasks").detach_all();
+    }
+}
+
+#[derive(Clone)]
+pub struct Control(Arc<Owner>);
+impl Control {
+    /// Open once, before routing connections. The installation owns the App
+    /// registration and exact DNS and certificate scopes.
+    pub async fn open(
+        policy: Policy,
+        github: GitHubApp,
+        app: Installation,
+        coverage: Coverage,
+        execution: Option<Execution>,
+    ) -> Result<Self> {
+        ensure!(
+            execution
+                .as_ref()
+                .is_none_or(|vm| vm.manifest.covers(&policy)),
+            "wrong review image scope"
+        );
+        let account = policy.account;
+        let slug = policy.slug.clone();
+        let authority = Authority::new(policy, github)?;
+        app.bind(&authority)?;
+        let site = coverage.control().await?;
+        ensure!(
+            site.name() == authority.policy().control && site.active(),
+            "invalid review control site"
+        );
+        let state = Arc::new(State {
+            account,
+            slug,
+            coverage,
+            site,
+            app,
+            execution,
+            authority: RwLock::new(authority),
+            sessions: Mutex::new(HashMap::new()),
+            work: Arc::new(Semaphore::new(4)),
+            closed: Revocation::new(),
+        });
+        let mut tasks = JoinSet::new();
+        let monitor = state.clone();
+        tasks.spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _=monitor.closed.revoked()=>return,
+                    _=monitor.site.revoked()=>{monitor.close();return},
+                    _=tokio::time::sleep(Duration::from_secs(1))=>monitor.expire(),
+                }
+            }
+        });
+        Ok(Self(Arc::new(Owner {
+            state,
+            tasks: Mutex::new(tasks),
+        })))
+    }
+
+    /// The device adapter has checked SNI, exact authority and the approved
+    /// private peer. No dashboard session or app grant is meaningful here.
+    pub async fn handle(&self, peer: Reviewer, req: Request<Bytes>) -> hyper::Response<Bytes> {
+        let state = &self.0.state;
+        if !state.admits(&peer) {
+            return page::denied();
+        }
+        let Some(action) = request::parse(&req, state.site.name(), &state.slug) else {
+            return page::denied();
+        };
+        let session = state.lookup(Browser {
+            peer: peer.id(),
+            headers: req.headers(),
+        });
+        let reply = match action {
+            Action::Page(pull) => state.home(pull, session.as_deref()),
+            Action::Logout => {
+                let Some(session) = session else {
+                    return page::denied();
+                };
+                session.revoked.revoke();
+                page::logout()
+            }
+            Action::Stop(id) | Action::Progress(id) => {
+                let Some(run) = session.and_then(|s| s.lookup(id)) else {
+                    return page::denied();
+                };
+                if matches!(action, Action::Stop(_)) {
+                    run.cancel();
+                }
+                run.progress()
+            }
+            Action::Confirm(id) => {
+                let Some(session) = session else {
+                    return page::denied();
+                };
+                let Some(run) = session.confirm(id) else {
+                    return page::denied();
+                };
+                let mut tasks = self.0.tasks.lock().expect("review tasks");
+                while tasks.try_join_next().is_some() {}
+                if !state.admits(&peer) || !session.active() {
+                    run.finish(Phase::Failed);
+                    return page::denied();
+                }
+                let Ok(permit) = state.work.clone().try_acquire_owned() else {
+                    run.finish(Phase::Busy);
+                    return page::busy();
+                };
+                tasks.spawn(broker::launch(
+                    state.clone(),
+                    session,
+                    run,
+                    req.into_parts().0.headers,
+                    permit,
+                ));
+                page::progress(id, Phase::Checking)
+            }
+            _ => {
+                let Ok(permit) = state.work.clone().try_acquire_owned() else {
+                    return page::busy();
+                };
+                let worker = state.clone();
+                let transport = peer.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    worker.provider(action, transport, req, session)
+                })
+                .await
+                .unwrap_or_else(|_| page::denied())
+            }
+        };
+        if state.admits(&peer) {
+            reply
+        } else {
+            page::denied()
+        }
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        self.0.state.close();
+        let mut tasks = std::mem::take(&mut *self.0.tasks.lock().expect("review tasks"));
+        let mut healthy = true;
+        while let Some(result) = tasks.join_next().await {
+            healthy &= result.is_ok();
+        }
+        ensure!(
+            healthy,
+            "review service interrupted, inspect the guest budget"
+        );
+        Ok(())
+    }
+}

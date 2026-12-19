@@ -1,0 +1,215 @@
+//! The only listener in this fixture is an explicit loopback port. No host
+//! credential, real provider, system trust, device or private DNS is involved.
+use super::*;
+use crate::{
+    ingress::{
+        issuer::Certificates,
+        tailnet::{Device, Evidence, Listener, Naming, TestOperator},
+    },
+    review::fixture,
+};
+use anyhow::Context;
+use std::{
+    env, fs,
+    io::Write,
+    num::NonZeroU64,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    path::Path,
+};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    net::TcpListener,
+};
+
+const HOST: &str = "review.parcela.test";
+const ZONE: &str = "apps.preview.test";
+
+async fn device(
+    execution: Option<Execution>,
+) -> Result<(Control, Listener, Reviewer, TestOperator, fixture::Provider)> {
+    let (policy, github, installation, provider) = fixture::provider(HOST)?;
+    let account = policy.account;
+    let certs = Arc::new(Certificates::operator());
+    let mut listener = Listener::new(
+        Device {
+            tailnet: "private".into(),
+            fqdn: "parcela-abcdefghij234567.tail-test.ts.net".into(),
+            ips: vec!["100.64.0.1".parse()?],
+        },
+        Naming::Domains(HashMap::from([(account, "trusted.dev.test".into())])),
+        certs.clone(),
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    )?;
+    let reviews = listener.reviews(HOST, ZONE)?;
+    let operator = TestOperator::new(HOST, ZONE)?;
+    let coverage = operator
+        .coverage(&reviews, certs)?
+        .with_test_dns(|_| vec!["100.64.0.1".parse().unwrap()])?;
+    let peer = reviews.approve(&listener.peer("test", 12, NonZeroU64::MIN)?, account)?;
+    let site = Control::open(policy, github, installation, coverage, execution).await?;
+    Ok((site, listener, peer, operator, provider))
+}
+
+fn visit() -> Request<Bytes> {
+    Request::get("/acme/shop/pull/42")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .body(Bytes::new())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_stable_link_and_foreign_peer_cannot_trigger_an_operation() -> Result<()> {
+    let (site, _listener, peer, _operator, provider) = device(None).await?;
+    let (_other, _listener2, foreign, _operator2, _provider2) = device(None).await?;
+    let login = site.handle(peer.clone(), visit()).await;
+    assert_eq!(login.status(), 200);
+    assert_eq!(login.headers()["cache-control"], "private, no-store");
+    let body = std::str::from_utf8(login.body())?;
+    assert!(body.contains("Sign in with GitHub") && !body.contains("Launch and open"));
+    assert_eq!(site.handle(foreign, visit()).await.status(), 403);
+    assert_eq!(provider.counts(), (0, 0));
+    site.shutdown().await?;
+    assert_eq!(site.handle(peer, visit()).await.status(), 403);
+    Ok(())
+}
+
+#[test]
+fn rendering_private_titles_never_creates_markup_or_a_script() {
+    let item = super::super::installation::Item {
+        title: "</bdi><script>alert('test')</script>".to_string(),
+        number: 42,
+        github: "https://github.com/acme/shop/pull/42".into(),
+        draft: false,
+        review: Some(format!("https://{HOST}/acme/shop/pull/42")),
+    };
+    let reply = page::inbox("acme/shop", vec![item], true);
+    let body = std::str::from_utf8(reply.body()).unwrap();
+    assert!(!body.contains("<script"));
+    assert!(body.contains("&lt;script&gt;"));
+    assert!(
+        reply.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("script-src 'none'")
+    );
+}
+
+fn machine(budget: Budget) -> Result<Execution> {
+    let manifest = Manifest::verify(
+        &fs::read("manifest.json")?,
+        &env::var("PARCELA_TEST_REVIEW_HASH")?,
+    )?;
+    ensure!(
+        manifest.root() == "web" && manifest.recipe() == "python-http-v1",
+        "wrong fixture"
+    );
+    let prefix = env::var("PARCELA_TEST_QEMU_USR")?;
+    // SAFETY: getuid takes no arguments.
+    let uid = unsafe { libc::getuid() };
+    let runtime = Runtime::open(
+        uid,
+        Path::new(&prefix),
+        &env::var("PARCELA_TEST_QEMU_HASH")?,
+        Duration::from_secs(75),
+    )?;
+    Ok(Execution {
+        budget,
+        runtime,
+        manifest,
+        kernel: File::open("kernel")?,
+        initrd: File::open("initrd")?,
+    })
+}
+
+async fn serve(socket: TcpListener, listener: Listener, control: Control) -> Result<()> {
+    loop {
+        let (mut tcp, remote) = socket.accept().await?;
+        ensure!(remote.ip().is_loopback(), "expected isolated browser");
+        let evidence = Evidence {
+            peer: listener.peer("test", 12, NonZeroU64::MIN)?,
+            source: "100.64.0.2:51513".parse()?,
+            destination: "100.64.0.1:443".parse()?,
+            service: None,
+        };
+        let (edge, client) = UnixStream::pair()?;
+        client.set_nonblocking(true)?;
+        let mut stream = tokio::net::UnixStream::from_std(client)?;
+        let handler = control.clone();
+        let Ok(connection) = listener.accept_device_with_reviews(
+            edge,
+            evidence,
+            |_, _| async {},
+            move |peer, req| {
+                let handler = handler.clone();
+                async move { handler.handle(peer, req).await }
+            },
+        ) else {
+            continue;
+        };
+        tokio::spawn(connection);
+        tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+        });
+    }
+}
+
+fn report(message: &str) {
+    println!("\nCONTROL {message}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "scripts/check-native-review-control-vm only"]
+async fn browser() -> Result<()> {
+    let port: u16 = env::var("PARCELA_TEST_CONTROL_PORT")?.parse()?;
+    ensure!(port >= 1024 && env::var("PARCELA_NO_TRUST")? == "1");
+    let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    let dir = Path::new("budget");
+    fs::DirBuilder::new().recursive(false).create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let path = dir.canonicalize()?;
+    Budget::provision(&path)?;
+    let budget = Budget::open(&path)?;
+    let execution = match env::var("PARCELA_TEST_CONTROL_VM")?.as_str() {
+        "0" => None,
+        "1" => Some(machine(budget.clone())?),
+        _ => anyhow::bail!("expected explicit fixture capability"),
+    };
+    let (site, listener, peer, operator, provider) = device(execution).await?;
+    File::create_new("operator.pem")?.write_all(operator.pem.as_bytes())?;
+    let server = tokio::spawn(serve(socket, listener, site.clone()));
+    let mut input = BufReader::new(tokio::io::stdin()).lines();
+    report("ready");
+    loop {
+        let line = tokio::select! {
+            result=input.next_line()=>result?.context("driver ended")?,
+            _=tokio::time::sleep(Duration::from_secs(60))=>anyhow::bail!("control driver inactive"),
+        };
+        ensure!(!server.is_finished(), "control adapter stopped");
+        match line.as_str() {
+            "state" => {
+                let (grants, revoked) = provider.counts();
+                let busy = budget.pending()?.is_some();
+                let held = provider.holding();
+                report(&format!("{grants} {revoked} {busy} {held}"));
+                continue;
+            }
+            "hold" => provider.hold_contents(true),
+            "release" => provider.hold_contents(false),
+            "head" => provider.change_head(),
+            "dismiss" => provider.dismiss(),
+            "access" => provider.lose_access(),
+            "peer" => peer.revoke(),
+            "exit" => break,
+            _ => anyhow::bail!("unknown control test command"),
+        }
+        report("ok");
+    }
+    site.shutdown().await?;
+    server.abort();
+    ensure!(budget.pending()?.is_none(), "review capacity not released");
+    let (issued, revoked) = provider.counts();
+    ensure!(issued == revoked, "unresolved installation tokens");
+    report("closed");
+    Ok(())
+}

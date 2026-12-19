@@ -2,6 +2,8 @@
 pub mod authority;
 pub mod budget;
 pub mod channel;
+#[cfg(feature = "private-ingress")]
+pub mod control;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod installation;

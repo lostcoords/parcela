@@ -12,6 +12,7 @@ pub(crate) struct TestOperator {
     dir: TempDir,
     ca: Issuer<'static, KeyPair>,
     pub(crate) roots: RootCertStore,
+    pub(crate) pem: String,
     pub(crate) control: Operator,
     pub(crate) previews: Operator,
 }
@@ -28,7 +29,8 @@ impl TestOperator {
         ca.key_usages.push(KeyUsagePurpose::KeyCertSign);
         let key = KeyPair::generate()?;
         let mut roots = RootCertStore::empty();
-        roots.add(ca.self_signed(&key)?.der().clone())?;
+        let anchor = ca.self_signed(&key)?;
+        roots.add(anchor.der().clone())?;
         let files = |scope, label: &str| Operator {
             scope,
             chain: base.join(format!("{label}.pem")),
@@ -39,6 +41,7 @@ impl TestOperator {
             dir,
             ca: Issuer::new(ca, key),
             roots,
+            pem: anchor.pem(),
             control: files(Scope::Exact(control.into()), "control"),
             previews: files(Scope::Children(zone.into()), "previews"),
         };

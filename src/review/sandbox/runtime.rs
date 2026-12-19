@@ -28,6 +28,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    pub fn lifetime(&self) -> Duration {
+        self.lifetime
+    }
+
     /// `prefix` contains bin/qemu-system-x86_64, lib and share/qemu.
     /// The digest is lowercase SHA-256 from independent provisioning.
     pub fn open(uid: u32, prefix: &Path, sha256: &str, lifetime: Duration) -> Result<Self> {

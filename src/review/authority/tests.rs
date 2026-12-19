@@ -766,3 +766,24 @@ fn successful_boot_check_cannot_reset_the_consent_clock() -> Result<()> {
     assert!(launch.boot_remaining().is_some());
     Ok(())
 }
+
+#[test]
+fn a_delayed_provider_result_cannot_revive_a_stopped_or_superseded_guest() -> Result<()> {
+    let mut auth = service();
+    let (b, _) = login(&mut auth, Uuid::new_v4());
+    let mut first = serving(&mut auth, &b)?;
+    let mut other = serving(&mut auth, &b)?;
+    let stale = auth.check(first.probe(b.peer)?, &inputs())?;
+    let latest = auth.check(first.probe(b.peer)?, &inputs())?;
+    assert!(first.apply(stale).is_err());
+    first.apply(latest)?;
+    let wrong = auth.check(first.probe(b.peer)?, &inputs())?;
+    assert!(other.apply(wrong).is_err());
+    let late = auth.check(first.probe(b.peer)?, &inputs())?;
+    first.stop();
+    assert!(first.apply(late).is_err());
+    let expired = auth.check(other.probe(b.peer)?, &inputs())?;
+    advance(20);
+    assert!(other.apply(expired).is_err());
+    Ok(())
+}

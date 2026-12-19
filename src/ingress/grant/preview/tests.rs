@@ -70,7 +70,7 @@ fn form() -> Request<Payload> {
 async fn ticket_is_single_use_cross_site_and_only_for_a_pristine_host() -> Result<()> {
     let f = Fixture::new()?;
     let b = Fixture::new()?;
-    let admission = &f.owner._admission;
+    let admission = &f.owner.admission;
     let grants = f.owner.lease.live_grants()?;
     assert!(admission.eligible(&form(), "127.0.0.1"));
     assert!(!admission.eligible(&form(), "127.0.0.2"));
@@ -164,6 +164,7 @@ async fn late_verification_and_heartbeats_cannot_extend_access() -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn regular_rechecks_never_extend_ticket_or_guest_deadlines() -> Result<()> {
     let mut f = Fixture::new()?;
+    let mut missed = Fixture::new()?;
     for elapsed in (1..=299).step_by(2) {
         advance(Duration::from_secs(if elapsed == 1 { 1 } else { 2 })).await;
         if elapsed % 10 == 1 {
@@ -171,10 +172,24 @@ async fn regular_rechecks_never_extend_ticket_or_guest_deadlines() -> Result<()>
             f.owner.verified(check)?;
         }
         assert!(f.owner.heartbeat());
-        assert_eq!(
-            f.owner._admission.eligible(&form(), "127.0.0.1"),
-            elapsed < 60
-        );
+        if elapsed < 60 {
+            if elapsed % 10 == 1 {
+                let check = missed.owner.start_check()?;
+                missed.owner.verified(check)?;
+            }
+            assert!(missed.owner.heartbeat());
+            assert!(missed.owner.admission.eligible(&form(), "127.0.0.1"));
+        }
+        if elapsed == 59 {
+            let grants = f.owner.lease.live_grants()?;
+            f.owner.admission.redeem(grants, f.ticket.as_bytes())?;
+        }
+        if elapsed == 61 {
+            assert!(!missed.owner.admission.eligible(&form(), "127.0.0.1"));
+            assert!(!missed.owner.heartbeat());
+            let check = missed.owner.start_check()?;
+            assert!(missed.owner.verified(check).is_err());
+        }
     }
     advance(Duration::from_secs(1)).await;
     assert!(!f.owner.heartbeat() && f.slot.current().is_none());

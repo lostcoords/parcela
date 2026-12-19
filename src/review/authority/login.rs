@@ -14,6 +14,12 @@ use zeroize::Zeroizing;
 const BINDING: &str = "__Host-parcela-review-login";
 const SESSION: &str = "__Host-parcela-review";
 const LOGIN_TIME: Duration = Duration::from_secs(300);
+#[cfg(feature = "private-ingress")]
+pub(in crate::review) const CLEAR_BINDING: &str =
+    "__Host-parcela-review-login=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
+#[cfg(feature = "private-ingress")]
+pub(in crate::review) const CLEAR_SESSION: &str =
+    "__Host-parcela-review=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0";
 const SESSION_TIME: Duration = Duration::from_secs(900);
 const LIMIT: usize = 32;
 
@@ -24,6 +30,10 @@ pub struct Redirect {
 
 pub struct Login {
     pub session: Uuid,
+    /// Saved by the server at login, never accepted as a redirect URL.
+    pub pull: Option<u64>,
+    #[cfg(feature = "private-ingress")]
+    pub(in crate::review) digest: Key,
     pub set_cookie: String,
     pub expires_at: Duration,
     pub revocation: Revocation,
@@ -35,7 +45,7 @@ pub struct Login {
 pub struct Revocation(watch::Sender<bool>);
 
 impl Revocation {
-    pub(super) fn new() -> Self {
+    pub(in crate::review) fn new() -> Self {
         Self(watch::channel(false).0)
     }
 
@@ -55,6 +65,7 @@ impl Revocation {
 
 pub(super) struct Challenge {
     peer: Uuid,
+    pull: Option<u64>,
     binding: Key,
     verifier: Zeroizing<String>,
     until: Duration,
@@ -121,6 +132,12 @@ fn params(query: &str) -> Result<(Key, &str)> {
     ))
 }
 
+impl Browser<'_> {
+    pub(in crate::review) fn session_key(self) -> Option<Key> {
+        unique_cookie(self.headers, SESSION).map(key)
+    }
+}
+
 impl<G: GitHub> Authority<G> {
     fn expire(&mut self, now: Duration) {
         self.challenges.retain(|_, challenge| now < challenge.until);
@@ -139,6 +156,14 @@ impl<G: GitHub> Authority<G> {
     }
 
     pub fn begin(&mut self, peer: Uuid) -> Result<Redirect> {
+        self.begin_for(peer, None)
+    }
+
+    pub fn begin_for(&mut self, peer: Uuid, pull: Option<u64>) -> Result<Redirect> {
+        ensure!(
+            pull.is_none_or(super::github::safe_id),
+            "invalid review number"
+        );
         let now = (self.now)()?;
         self.expire(now);
         ensure!(
@@ -158,6 +183,7 @@ impl<G: GitHub> Authority<G> {
             key(state.as_bytes()),
             Challenge {
                 peer,
+                pull,
                 binding: key(binding.as_bytes()),
                 verifier,
                 until: now + LOGIN_TIME,
@@ -220,6 +246,9 @@ impl<G: GitHub> Authority<G> {
         );
         Ok(Login {
             session,
+            pull: challenge.pull,
+            #[cfg(feature = "private-ingress")]
+            digest: key(secret.as_bytes()),
             revocation,
             expires_at,
             set_cookie: format!(
@@ -232,6 +261,22 @@ impl<G: GitHub> Authority<G> {
     /// Stop must address the same browser session even when GitHub is down.
     pub fn control_session(&self, browser: Browser<'_>) -> Result<Uuid> {
         Ok(self.identify(browser, (self.now)()?)?.1)
+    }
+
+    /// A listing uses a different credential from a reviewer read. Revalidate
+    /// membership before using it on behalf of a signed-in browser.
+    pub fn authorize_inbox(&self, browser: Browser<'_>) -> Result<()> {
+        let (key, _) = self.identify(browser, (self.now)()?)?;
+        let session = &self.sessions[&key];
+        self.check_access(&session.user)
+            .and_then(|access| {
+                ensure!(
+                    access.actor == session.actor && session.active((self.now)()?),
+                    "reviewer changed"
+                );
+                Ok(())
+            })
+            .inspect_err(|_| session.revoked.revoke())
     }
 
     pub(super) fn authenticate(&mut self, browser: Browser<'_>, now: Duration) -> Result<Key> {
@@ -249,9 +294,7 @@ impl<G: GitHub> Authority<G> {
                 && origins.next().is_none(),
             "expected exact review origin"
         );
-        let key = unique_cookie(browser.headers, SESSION)
-            .map(key)
-            .context("missing review session")?;
+        let key = browser.session_key().context("missing review session")?;
         let session = self
             .sessions
             .get(&key)

@@ -230,7 +230,7 @@ impl Launch {
                 lease,
                 launch: self,
                 until,
-                _admission: admission,
+                admission,
             },
             ticket,
         ))
@@ -250,7 +250,7 @@ pub struct Preview {
     lease: Lease,
     launch: Launch,
     until: Deadline,
-    _admission: Arc<Admission>,
+    admission: Arc<Admission>,
 }
 
 impl Preview {
@@ -261,15 +261,25 @@ impl Preview {
     /// Only after a positive review-service decision for the same launch.
     /// Drop or withdraw immediately on a negative decision.
     pub fn verified(&mut self, check: Check) -> Result<()> {
-        ensure!(self.until.live(), "authorization expired");
+        ensure!(
+            self.until.live() && self.handoff_active(),
+            "authorization expired"
+        );
         let until = self.launch.accepted(check)?;
         ensure!(self.lease.renew_through(until), "preview closed");
         self.until = until;
         Ok(())
     }
 
+    fn handoff_active(&self) -> bool {
+        match &*self.admission.exchange.lock().expect("admission") {
+            Exchange::Fresh { until, .. } => until.live(),
+            Exchange::Used { .. } => true,
+        }
+    }
+
     pub fn heartbeat(&self) -> bool {
-        self.lease.renew_through(self.until)
+        self.handoff_active() && self.lease.renew_through(self.until)
     }
 
     pub async fn withdraw(self) -> std::io::Result<()> {

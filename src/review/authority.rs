@@ -14,6 +14,8 @@ pub use github::{
     Access, Details, Evidence, Exchange, GitHub, GitHubApp, GitHubUser, Observer, Pull, Review,
 };
 use hyper::HeaderMap;
+#[cfg(feature = "private-ingress")]
+pub(super) use login::{CLEAR_BINDING, CLEAR_SESSION};
 use login::{Challenge, Session};
 pub use login::{Login, Redirect, Revocation};
 use std::{
@@ -79,7 +81,7 @@ type Pins = HashMap<u64, Vec<Weak<Pin>>>;
 /// deadlines while the GitHub client is waiting for a response.
 pub struct Authority<G: GitHub> {
     client: G,
-    pub(super) policy: Policy,
+    policy: Policy,
     challenges: HashMap<Key, Challenge>,
     sessions: HashMap<Key, Session<G::User>>,
     pins: Pins,
@@ -102,6 +104,7 @@ pub struct Launch {
     peer: Uuid,
     revoked: Revocation,
     stage: Stage,
+    sequence: u64,
     checked_at: Duration,
     confirm_by: Duration,
     valid_until: Duration,
@@ -109,7 +112,66 @@ pub struct Launch {
     now: Clock,
 }
 
+// A blocking GitHub request must never own the guest or keep its
+// cancellation handle locked. Only the latest result for this exact
+// decision can be applied, and only before the previous deadline.
+pub(super) struct Probe {
+    key: Key,
+    pin: Arc<Pin>,
+    sequence: u64,
+    start: Duration,
+    prior: Duration,
+}
+
+pub(super) struct Verified {
+    probe: Probe,
+    until: Duration,
+}
+
 impl Launch {
+    pub(super) fn probe(&mut self, peer: Uuid) -> Result<Probe> {
+        let start = (self.now)()?;
+        ensure!(
+            peer == self.peer
+                && matches!(self.stage, Stage::Boot | Stage::Serving)
+                && !self.revoked.ended()
+                && !self.pin.revoked.ended()
+                && (self.checked_at..self.valid_until).contains(&start),
+            "stale review launch"
+        );
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .context("review sequence exhausted")?;
+        Ok(Probe {
+            key: self.key,
+            pin: self.pin.clone(),
+            sequence: self.sequence,
+            start,
+            prior: self.valid_until,
+        })
+    }
+
+    pub(super) fn apply(&mut self, proof: Verified) -> Result<()> {
+        let probe = proof.probe;
+        let now = (self.now)()?;
+        let until = proof.until.min(self.guest_until);
+        ensure!(
+            Arc::ptr_eq(&probe.pin, &self.pin)
+                && self.sequence == probe.sequence
+                && self.valid_until == probe.prior
+                && matches!(self.stage, Stage::Boot | Stage::Serving)
+                && !self.pin.revoked.ended()
+                && !self.revoked.ended()
+                && (probe.start..until.min(probe.prior)).contains(&now),
+            "stale review check"
+        );
+        self.checked_at = probe.start;
+        self.valid_until = until;
+        self.stage = Stage::Serving;
+        Ok(())
+    }
+
     pub fn run(&self) -> Uuid {
         self.pin.offer.operation
     }
@@ -195,6 +257,10 @@ impl Launch {
 }
 
 impl<G: GitHub> Authority<G> {
+    pub(in crate::review) fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
     pub fn new(policy: Policy, client: G) -> Result<Self> {
         Self::build(policy, client, false)
     }
@@ -300,6 +366,7 @@ impl<G: GitHub> Authority<G> {
                 peer: browser.peer,
                 revoked,
                 stage: Stage::Reserved,
+                sequence: 0,
                 checked_at: start,
                 confirm_by,
                 valid_until: confirm_by,
@@ -312,47 +379,58 @@ impl<G: GitHub> Authority<G> {
     /// Recheck the actual trusted inputs immediately before starting the
     /// sandbox. A failed attempt consumes this launch.
     pub fn before_boot(&self, launch: &mut Launch, peer: Uuid, inputs: &Inputs) -> Result<()> {
-        self.refresh(launch, peer, inputs, true)
-            .inspect_err(|_| launch.stop())
+        let check = || {
+            let start = (self.now)()?;
+            ensure!(
+                launch.peer == peer
+                    && launch.stage == Stage::Reserved
+                    && !launch.revoked.ended()
+                    && !launch.pin.revoked.ended()
+                    && (launch.checked_at..launch.valid_until).contains(&start),
+                "stale review launch"
+            );
+            let until = self.verify(
+                launch.key,
+                launch.details(),
+                inputs,
+                start,
+                launch.valid_until,
+            )?;
+            ensure!(!launch.pin.revoked.ended(), "review approval revoked");
+            Ok((start, until))
+        };
+        let (start, until) = check().inspect_err(|_| launch.stop())?;
+        launch.guest_until = start + GUEST;
+        launch.checked_at = start;
+        launch.valid_until = until.min(launch.guest_until);
+        launch.stage = Stage::Boot;
+        Ok(())
     }
 
     /// Call after boot before giving out any ticket, then before each
     /// authorization deadline. On failure the launch cannot be revived.
     pub fn recheck(&self, launch: &mut Launch, peer: Uuid, inputs: &Inputs) -> Result<()> {
-        self.refresh(launch, peer, inputs, false)
+        launch
+            .probe(peer)
+            .and_then(|probe| self.check(probe, inputs))
+            .and_then(|proof| launch.apply(proof))
             .inspect_err(|_| launch.stop())
     }
 
-    fn refresh(&self, launch: &mut Launch, peer: Uuid, inputs: &Inputs, boot: bool) -> Result<()> {
-        let stage = std::mem::replace(&mut launch.stage, Stage::Closed);
-        let start = (self.now)()?;
+    pub(super) fn check(&self, probe: Probe, inputs: &Inputs) -> Result<Verified> {
         ensure!(
-            launch.peer == peer
-                && !launch.revoked.ended()
-                && !launch.pin.revoked.ended()
-                && start < launch.valid_until
-                && if boot {
-                    stage == Stage::Reserved
-                } else {
-                    matches!(stage, Stage::Boot | Stage::Serving)
-                },
-            "stale review launch"
+            !probe.pin.revoked.ended() && (self.now)()? < probe.prior,
+            "stale review check"
         );
         let until = self.verify(
-            launch.key,
-            launch.details(),
+            probe.key,
+            &probe.pin.offer.details,
             inputs,
-            start,
-            launch.valid_until,
+            probe.start,
+            probe.prior,
         )?;
-        ensure!(!launch.pin.revoked.ended(), "review approval revoked");
-        if boot {
-            launch.guest_until = start + GUEST;
-        }
-        launch.checked_at = start;
-        launch.valid_until = until.min(launch.guest_until);
-        launch.stage = if boot { Stage::Boot } else { Stage::Serving };
-        Ok(())
+        ensure!(!probe.pin.revoked.ended(), "review approval revoked");
+        Ok(Verified { probe, until })
     }
 
     fn verify(

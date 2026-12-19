@@ -8,7 +8,7 @@ mod runtime;
 mod tests;
 
 use super::{
-    authority::{Authority, GitHub, Inputs, Launch, Revocation},
+    authority::{Authority, GitHub, Inputs, Launch, Probe, Revocation, Verified},
     budget::Reservation,
     channel::ReviewChannel,
     source::Boot,
@@ -275,14 +275,26 @@ impl Guest {
         peer: Uuid,
         inputs: &Inputs,
     ) -> Result<()> {
-        let result = authority
-            .recheck(&mut self.decision, peer, inputs)
-            .and_then(|_| {
-                self.authorized()?;
-                self.renew
-                    .send(self.valid_until())
-                    .context("review channel withdrawn")
-            });
+        let result = self
+            .probe(peer)
+            .and_then(|probe| authority.check(probe, inputs))
+            .and_then(|proof| self.apply(proof));
+        if result.is_err() {
+            self.revoke();
+        }
+        result
+    }
+    pub(super) fn probe(&mut self, peer: Uuid) -> Result<Probe> {
+        self.decision.probe(peer)
+    }
+
+    pub(super) fn apply(&mut self, proof: Verified) -> Result<()> {
+        let result = self.decision.apply(proof).and_then(|_| {
+            self.authorized()?;
+            self.renew
+                .send(self.valid_until())
+                .context("review channel withdrawn")
+        });
         if result.is_err() {
             self.revoke();
         }

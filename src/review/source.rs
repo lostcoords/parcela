@@ -106,6 +106,13 @@ impl Manifest {
 
     /// Pass these exact inputs to inspect and confirm. Show the trusted
     /// source root and offline recipe alongside the approved revision.
+    #[cfg(feature = "private-ingress")]
+    pub(super) fn covers(&self, policy: &super::authority::Policy) -> bool {
+        self.policy.account == policy.account
+            && self.policy.repository == policy.repository
+            && self.policy.slug.eq_ignore_ascii_case(&policy.slug)
+    }
+
     pub fn inputs(&self) -> &Inputs {
         &self.inputs
     }
