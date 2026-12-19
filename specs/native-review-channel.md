@@ -252,6 +252,36 @@ The provider and peer are simulated. No private GitHub repository, actual
 Mac, tailnet, operator DNS or production image was involved. Browser scripts
 can retain delivered data after the guest ends. Keep B10–B12 and N10 open.
 
+### Vite hot updates inside the guest
+
+Run the optional browser workload on Linux x86-64 after seeding the npm
+cache with `npm ci --ignore-scripts` in `tests/fixtures/hmr`. It needs the
+same signed package inputs as the Python exercise, plus the system Node
+runtime. The image builder installs the locked Vite dependencies offline
+and excludes Playwright from the guest.
+
+```sh
+for browser in /usr/bin/chromium /opt/brave-bin/brave; do
+  PARCELA_CHROMIUM_EXECUTABLE="$browser" scripts/check-native-review-browser-vm \
+    --hmr "$ARCH_BOOTSTRAP" "$PYTHON_PACKAGE" "$OPENSSL_PACKAGE"
+done
+```
+
+Synthetic PR 46 supplies `web/index.html` and `web/main.js` through the
+ordinary verified source transfer. The [guest server](../scripts/live/native-review-vite.mjs)
+runs as UID 1501. Each same-origin POST advances a fixed counter in the
+guest copy of `main.js`. It accepts no path or replacement code. The
+original revision and host files never change.
+
+The first rapid sequence missed the third edit in Chromium. The test
+now uses the installed worktree fixture's 120 ms spacing between saves.
+It fails any missed update without retrying. With this spacing, Chromium
+155 and Brave 1.98.60 each applied all 12 Vite 8.4.4 updates over one WSS
+connection. Each update required both a Vite module frame and a changed
+value in the original document. Stop closed the socket, reaped the VM
+and released the slot in 158 and 229 ms respectively. Both runs used
+local test certificates, simulated peers and synthetic approval.
+
 ### Cancellation during startup
 
 The same Stop control works while the inputs are sealed, during the final

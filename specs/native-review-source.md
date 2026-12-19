@@ -157,21 +157,32 @@ closes that descriptor before launching any application process.
 The [record parser](../src/review/source/git/bundle.rs) verifies the digest
 and the entire record sequence before returning any file. It independently
 checks path safety, order, modes, lengths, limits, case aliases and conflicts
-between directories and regular files. The single `python-http-v1` recipe
-accepts only two non-executable regular files, `app.py` and `data/seed.bin`.
+between directories and regular files. Before creating anything, the
+launcher requires the complete set of non-executable files for the
+selected offline recipe. The operator supplies a
+manifest with the recipe, source root and image digests.
+
+| Fixture recipe | Exact source files | Guest process |
+| --- | --- | --- |
+| `python-http-v1` | `app.py` and `data/seed.bin` | Python in isolated mode under the supervisor |
+| `static-index-v1` | `index.html` | A fixed HTTP server serving only the selected HTML |
+| `vite-hmr-v1` | `index.html` and `main.js` | Node with the image's Vite server and disabled project config discovery |
+
 The launcher exclusively creates private directories and files under
-`/app/source`, refuses links, and starts `/usr/bin/python3 -ISB /app/source/app.py`
-from `/app` under the supervisor. The image contains the interpreter,
-libraries and launcher. The application comes only from the source transfer.
-The guest has loopback, one serial channel and no disk or network adapter.
+`/app/source` and refuses links. The image contains the runtime, libraries
+and launcher. The guest has loopback, one serial channel and no disk or
+network adapter. An operator must pin an image for the selected recipe.
+These test images do not supply a general-purpose PR build environment.
 
 The [synthetic repository](../examples/native_review/repository.rs) is
-compiled into the trusted test driver as data. Its two PRs share a base
+compiled into the trusted test driver as data. Its two Python PRs share a base
 commit and differ in their script and binary seed. The exporter selects
 `web`. Neither the sibling blob nor the base tree is available. The
 [browser test](../tests/fixtures/hmr/check-review.mjs) independently
 computes the raw Git object IDs for the offered revision and compares the
 script SHA-256, seed identity, UID and initial application state over HTTPS.
+The [Vite trial](native-review-channel.md#vite-hot-updates-inside-the-guest)
+checks the frontend revision, script digest and live module updates separately.
 These reports are evidence from a known test fixture. Never authorize a
 launch or accept a guest's identity based on a response from the application.
 

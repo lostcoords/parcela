@@ -15,6 +15,8 @@ use std::{
 pub const SLUG: &str = "acme/shop";
 pub const RECIPE: &str = "python-http-v1";
 pub const INDEX: &[u8] = b"<!doctype html>\n<title>Synthetic pull 44</title>\n";
+const VITE_INDEX: &[u8] = include_bytes!("../../tests/fixtures/hmr/review/index.html");
+const VITE_MODULE: &[u8] = include_bytes!("../../tests/fixtures/hmr/review/main.js");
 const APP: &[u8] = include_bytes!("../../scripts/live/native-review-channel-app.py");
 const AUTHOR: &str = "author Test <test@example.test> 1 +0000\ncommitter Test <test@example.test> 1 +0000\n\nfixture\n";
 
@@ -53,7 +55,8 @@ pub fn manifest(fault: Fault) -> Result<Manifest> {
     ensure!(
         result.root() == root
             && (result.recipe() == recipe
-                || (matches!(fault, Fault::None) && result.recipe() == "slow-preface-v1")),
+                || (matches!(fault, Fault::None)
+                    && matches!(result.recipe(), "slow-preface-v1" | "vite-hmr-v1"))),
         "wrong offline recipe"
     );
     Ok(result)
@@ -86,6 +89,7 @@ impl Source {
             42 | 43 => [format!("# synthetic pull {pull}\n").as_bytes(), APP].concat(),
             44 => INDEX.to_vec(),
             45 => b"No index here.\n".to_vec(),
+            46 => VITE_MODULE.to_vec(),
             _ => anyhow::bail!("wrong fixture revision"),
         };
         let digest = hex(&Sha256::digest(&code));
@@ -108,6 +112,19 @@ impl Source {
                 ]
                 .concat(),
             )
+        } else if pull == 46 {
+            let index = object("blob", VITE_INDEX.to_vec());
+            let web = object(
+                "tree",
+                [
+                    b"100644 index.html\0".as_slice(),
+                    &index,
+                    b"100644 main.js\0",
+                    &app,
+                ]
+                .concat(),
+            );
+            object("tree", [b"40000 web\0".as_slice(), &web].concat())
         } else {
             let name = if pull == 44 {
                 "index.html"

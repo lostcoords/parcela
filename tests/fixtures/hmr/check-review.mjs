@@ -10,6 +10,7 @@ import { createServer as reserve } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { text } from 'node:stream/consumers';
+import { setTimeout as delay } from 'node:timers/promises';
 import { browser } from './browser.mjs';
 
 assert(process.env.PARCELA_TEST_REVIEW_HASH && process.env.PARCELA_NO_TRUST === '1');
@@ -20,14 +21,16 @@ const post = "document.forms[0].submit()";
 const hash = createHash('sha256').update(post).digest('base64');
 const command = process.argv[2];
 const mode = process.argv[3] || '--stop';
-assert(['--stop', '--approved', '--boot-expiry', '--late-attach', '--sealed', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale'].includes(mode));
+assert(['--stop', '--approved', '--boot-expiry', '--late-attach', '--sealed', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale', '--hmr'].includes(mode));
 // The script runs the crash case immediately before Stop. Check a second
 // approved revision of this repository on the same installation afterward.
-const pull = mode === '--stop' ? 43 : 42;
+const hmr = mode === '--hmr';
+const pull = hmr ? 46 : mode === '--stop' ? 43 : 42;
 const item = '/acme/shop/pull/' + pull;
 const cleanCallback = "location.replace('" + item + "')";
 const cleanHash = createHash('sha256').update(cleanCallback).digest('base64');
-const script = await readFile(new URL('../../../scripts/live/native-review-channel-app.py', import.meta.url));
+const script = await readFile(new URL(hmr ? './review/main.js' : '../../../scripts/live/native-review-channel-app.py', import.meta.url));
+const index = hmr && await readFile(new URL('./review/index.html', import.meta.url));
 
 // Reproduce the fixture IDs independently of the Rust source reader. No
 // repository, developer configuration or actual Git subprocess is involved.
@@ -36,12 +39,18 @@ function revision(number) {
     const bytes = Buffer.concat(parts.map(part => Buffer.from(part)));
     return createHash('sha1').update(kind + ' ' + bytes.length + '\0').update(bytes).digest();
   };
-  const code = Buffer.concat([Buffer.from('# synthetic pull ' + number + '\n'), script]);
+  const code = hmr ? script : Buffer.concat([Buffer.from('# synthetic pull ' + number + '\n'), script]);
   const app = object('blob', code);
-  const seed = object('blob', [0, 255, number]);
-  const data = object('tree', '100644 seed.bin\0', seed);
-  const web = object('tree', '100644 app.py\0', app, '40000 data\0', data);
-  const tree = object('tree', '100644 sibling\0', Buffer.alloc(20, 1), '40000 web\0', web);
+  let tree;
+  if (hmr) {
+    const web = object('tree', '100644 index.html\0', object('blob', index), '100644 main.js\0', app);
+    tree = object('tree', '40000 web\0', web);
+  } else {
+    const seed = object('blob', [0, 255, number]);
+    const data = object('tree', '100644 seed.bin\0', seed);
+    const web = object('tree', '100644 app.py\0', app, '40000 data\0', data);
+    tree = object('tree', '100644 sibling\0', Buffer.alloc(20, 1), '40000 web\0', web);
+  }
   const author = 'author Test <test@example.test> 1 +0000\ncommitter Test <test@example.test> 1 +0000\n\nfixture\n';
   const base = object('commit', 'tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n', author).toString('hex');
   const head = object('commit', 'tree ' + tree.toString('hex') + '\nparent ' + base + '\n', author).toString('hex');
@@ -62,6 +71,51 @@ async function port(socket) {
   socket.listen(0, ip);
   await once(socket, 'listening');
   return socket.address().port;
+}
+
+// Count the actual Vite protocol frames separately from the visible
+// module side effects. A full navigation or reconnect must never pass.
+function observeVite(app) {
+  const sockets = [];
+  const connected = Promise.withResolvers();
+  let changes = 0;
+  app.on('websocket', socket => {
+    sockets.push(socket);
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.startsWith('{')) return;
+      const message = JSON.parse(payload);
+      if (message.type === 'connected') connected.resolve();
+      if (message.type === 'update' && message.updates.some(u => u.type === 'js-update' && u.path === '/main.js')) changes++;
+    });
+  });
+  return async preview => {
+    await app.getByText('Revision 0', { exact: true }).waitFor({ timeout: 5000 });
+    await connected.promise;
+    const marker = await app.evaluate(() => window.documentMarker = crypto.randomUUID());
+    assert.equal(await app.title(), 'Review fixture 46');
+    for (let i = 1; i <= 12; i++) {
+      // Use the installed worktree fixture's spacing so Vite can rearm
+      // its file watcher between distinct saves. Never retry a missed edit.
+      await delay(120);
+      const edit = await app.evaluate(async () => {
+        const res = await fetch('/edit', { method: 'POST' });
+        return res.ok && res.json();
+      });
+      assert.deepEqual(edit, { revision: i, digest: approved.code, version: '8.4.4', uid: 1501 });
+      try {
+        await app.getByText('Revision ' + i, { exact: true }).waitFor({ timeout: 3000 });
+      } catch (error) {
+        throw new Error('Guest edit ' + i + ', update frames ' + changes + ', Vite sockets ' + sockets.length, { cause: error });
+      }
+      assert.equal(await app.evaluate(() => window.documentMarker), marker);
+      assert.equal(changes, i);
+      assert.equal(sockets.length, 1);
+      assert.equal(new URL(sockets[0].url()).origin, preview.replace('https:', 'wss:'));
+      assert(!sockets[0].isClosed());
+    }
+    console.log('PASS UID 1501 Vite 8.4.4 served approved PR 46, 12 guest edits, one document and one WSS connection');
+    return sockets[0];
+  };
 }
 
 async function test() {
@@ -162,7 +216,7 @@ async function test() {
       assert.match(offer.image, /^[0-9a-f]{64}$/);
       assert.equal(offer.image, process.env.PARCELA_TEST_REVIEW_HASH);
       assert.equal(offer.root, 'web');
-      assert.equal(offer.recipe, mode === '--late-attach' ? 'slow-preface-v1' : 'python-http-v1');
+      assert.equal(offer.recipe, hmr ? 'vite-hmr-v1' : mode === '--late-attach' ? 'slow-preface-v1' : 'python-http-v1');
       assert.equal(offer.repository, 'acme/shop');
       assert.equal(offer.branch, 'main');
       assert.equal(offer.pull, pull);
@@ -308,6 +362,7 @@ async function test() {
     context.waitForEvent('page', { timeout: 25000 }),
     page.getByRole('button', { name: 'Approve isolated preview' }).click()
   ]);
+  const exerciseVite = hmr && observeVite(app);
   if (mode === '--stale') {
     await app.getByText('Launch cancelled').waitFor({ timeout: 25000 });
     assert.equal(await launch, 'cancelled');
@@ -361,9 +416,9 @@ async function test() {
   assert.equal(await page.locator('#app').count(), 0);
   assert.equal(page.url(), controller + item);
   assert.equal(await rootReply.headerValue('alt-svc'), null);
-  assert.deepEqual(await rootReply.headerValues('set-cookie'), ['session=fixture; Path=/; Secure; HttpOnly; SameSite=Strict']);
+  assert.deepEqual(await rootReply.headerValues('set-cookie'), hmr ? [] : ['session=fixture; Path=/; Secure; HttpOnly; SameSite=Strict']);
   const jar = await context.cookies(preview);
-  assert.deepEqual(jar.map(c => c.name).sort(), ['__Host-parcela-access', 'session']);
+  assert.deepEqual(jar.map(c => c.name).sort(), hmr ? ['__Host-parcela-access'] : ['__Host-parcela-access', 'session']);
   const grant = jar.find(c => c.name === '__Host-parcela-access');
   assert(grant.secure && grant.httpOnly && grant.path === '/' && grant.sameSite === 'Strict' && grant.domain === name);
   assert(grant.value !== issued);
@@ -387,6 +442,24 @@ async function test() {
   assert(!stopped && !cancelled);
   console.log('PASS another synthetic control session cannot stop the guest');
   console.log('PASS separate top-level POST, exact origin, single use, private cookie and copied link denied');
+  if (hmr) {
+    inspectBudget('--busy');
+    const socket = await exerciseVite(preview);
+    assert.equal(await line({ action: 'refresh' }), 'checked');
+    const started = performance.now();
+    await Promise.all([
+      once(socket, 'close'),
+      page.getByRole('button', { name: 'Stop' }).click(),
+      page.getByText('Guest stopped').waitFor(),
+    ]);
+    const elapsed = Math.ceil(performance.now() - started);
+    assert(elapsed <= 2000, 'HMR cancellation took ' + elapsed + 'ms');
+    assert.equal(await probe({ headers: { Cookie: auth } }), 503);
+    inspectBudget('--idle');
+    assert(!failures.length);
+    console.log('PASS Vite socket closed, guest reaped and reservation released in ' + elapsed + 'ms');
+    return;
+  }
   const api = await app.evaluate(() => window.fixture);
   assert.equal(api.host, host);
   assert.equal(api.cookie, 'session=fixture');

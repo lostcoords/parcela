@@ -50,13 +50,25 @@ gpg --batch --dearmor -o "$tmp/arch.gpg" /usr/share/pacman/keyrings/archlinux.gp
 for package in "$@"; do
     gpgv --keyring "$tmp/arch.gpg" "$package.sig" "$package"
 done
+review_recipe=python-http-v1
+review_packages=("$2" "$3")
+bootstrap_excludes=()
+if [[ ${review_vite:-} == yes ]]; then
+    review_recipe=vite-hmr-v1
+    review_packages=("$3")
+    bootstrap_excludes=(--exclude='root.x86_64/usr/lib/python3.*')
+fi
 (
     umask 022
-    bsdtar -xf "$1" -C "$root" --strip-components=1 --no-same-owner \
+    bsdtar -xf "$1" -C "$root" --strip-components=1 --no-same-owner "${bootstrap_excludes[@]}" \
         root.x86_64/usr/bin root.x86_64/usr/lib
-    for package in "$2" "$3"; do
+    for package in "${review_packages[@]}"; do
         bsdtar -xf "$package" -C "$root" --no-same-owner usr/bin usr/lib
     done
+    if [[ $review_recipe == vite-hmr-v1 ]]; then
+        # shellcheck source=scripts/live/native-review-vite-runtime.sh
+        source "$base/scripts/live/native-review-vite-runtime.sh"
+    fi
 )
 for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
@@ -74,8 +86,12 @@ install -m755 "$base/scripts/live/native-review-channel-init.sh" "$root/init"
     # Omit development tools, Python test data and unrelated commands.
     find . -path ./usr/bin -prune -o -path '*/test' -prune -o -path '*/tests' -prune -o \
         -name '*.a' -prune -o -readable -print0 >"$tmp/files"
-    printf '%s\0' ./usr/bin ./usr/bin/{bash,chmod,chown,env,grep,insmod,install,ip,kmod,ls,mount,python3,setpriv} \
-        ./usr/bin/python3.[0-9][0-9] >>"$tmp/files"
+    printf '%s\0' ./usr/bin ./usr/bin/{bash,chmod,chown,env,grep,insmod,install,ip,kmod,ls,mount,setpriv} >>"$tmp/files"
+    if [[ $review_recipe == vite-hmr-v1 ]]; then
+        printf '%s\0' ./usr/bin/node >>"$tmp/files"
+    else
+        printf '%s\0' ./usr/bin/python3 ./usr/bin/python3.[0-9][0-9] >>"$tmp/files"
+    fi
     cpio --quiet --null -o -H newc --owner=0:0 <"$tmp/files" >"$tmp/initrd"
 )
 install -m400 "$kernel" "$tmp/kernel"
@@ -89,7 +105,7 @@ export PARCELA_TEST_QEMU_HASH
 # nor recipe selection is supplied by a browser or an application.
 cat >manifest.json <<EOF
 {"version":1,"account":"00000000-0000-0000-0000-000000000001","repository":1,"slug":"acme/shop",
-"scope":"signed-offline-fixture-v1","root":"web","recipe":"python-http-v1",
+"scope":"signed-offline-fixture-v1","root":"web","recipe":"$review_recipe",
 "kernel":{"bytes":$(stat -c %s kernel),"sha256":"$(sha256sum kernel | cut -d' ' -f1)"},
 "initrd":{"bytes":$(stat -c %s initrd),"sha256":"$(sha256sum initrd | cut -d' ' -f1)"}}
 EOF

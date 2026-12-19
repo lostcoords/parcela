@@ -1,8 +1,13 @@
 #!/bin/bash
 # Disposable local TLS control and preview, synthetic approval, real VM.
 set -euo pipefail
+review_vite=no
+if [[ ${1:-} == --hmr ]]; then
+    review_vite=yes
+    shift
+fi
 [[ $# == 3 && $EUID != 0 && $(uname -sm) == "Linux x86_64" ]] || {
-    echo "Usage (Linux x86-64, non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
+    echo "Usage (Linux x86-64, non-root): $0 [--hmr] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
     exit 2
 }
 set -- "$(realpath -e "$1")" "$(realpath -e "$2")" "$(realpath -e "$3")"
@@ -16,7 +21,9 @@ source "$base/scripts/live/native-review-channel-image.sh"
 mkdir -m700 budget
 export PARCELA_TEST_REVIEW_BUDGET="$PWD/budget"
 "$test_driver" --provision
-for step in stale sealed approved boot-expiry late-attach cancel crash stop access head dismiss peer signal expiry; do
+steps=(stale sealed approved boot-expiry late-attach cancel crash stop access head dismiss peer signal expiry)
+if [[ $review_vite == yes ]]; then steps=(hmr); fi
+for step in "${steps[@]}"; do
     echo "Review case: $step"
     mkdir -m700 "$step"
     ln kernel initrd "$step/"

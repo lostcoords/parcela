@@ -65,19 +65,29 @@ async fn main() -> anyhow::Result<()> {
         }
         return std::future::pending().await;
     }
-    let mut command = vec!["/usr/bin/python3".into(), "-ISB".into()];
-    match mode {
-        "static-index-v1" => {
-            command.push("-c".into());
-            command.push(include_str!("native_review/static_index.py").into());
-        }
-        "python-http-v1" | "slow-preface-v1" => command.push("/app/source/app.py".into()),
+    let command = match mode {
+        "static-index-v1" => vec![
+            "/usr/bin/python3".into(),
+            "-ISB".into(),
+            "-c".into(),
+            include_str!("native_review/static_index.py").into(),
+        ],
+        "vite-hmr-v1" => vec!["/usr/bin/node".into(), "/vite/serve.mjs".into()],
+        "python-http-v1" | "slow-preface-v1" => vec![
+            "/usr/bin/python3".into(),
+            "-ISB".into(),
+            "/app/source/app.py".into(),
+        ],
         _ => anyhow::bail!("unsupported offline recipe"),
-    }
+    };
     let recipe = supervisor::literal(
         "app",
         &command,
-        &[("PORT".into(), APP_PORT.to_string())].into(),
+        &[
+            ("PORT".into(), APP_PORT.to_string()),
+            ("TMPDIR".into(), "/runtime".into()),
+        ]
+        .into(),
         Path::new("/app"),
     );
     let mut supervisor = Supervisor::new(vec![recipe], Path::new("/runtime"))?;
@@ -185,9 +195,13 @@ fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
             ensure!(app.read_dir()?.next().is_none(), "scratch changed");
             return Ok(Some(b"NOINDEX!"));
         }
-        "static-index-v1" => {
+        "static-index-v1" | "vite-hmr-v1" => {
             let files = parcela::review::source::records(&data, expected)?;
-            static_index(&files)?;
+            if mode == "static-index-v1" {
+                static_index(&files)?;
+            } else {
+                vite_recipe(&files)?;
+            }
             files
         }
         "python-http-v1" | "slow-preface-v1" | "unsolicited-open-v1" => {
@@ -199,7 +213,10 @@ fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
     // and owned by this unprivileged guest user.
     let root = app.join("source");
     DirBuilder::new().mode(0o700).create(&root)?;
-    if mode != "static-index-v1" {
+    if matches!(
+        mode,
+        "python-http-v1" | "slow-preface-v1" | "unsolicited-open-v1"
+    ) {
         DirBuilder::new().mode(0o700).create(root.join("data"))?;
     }
     for entry in files {
@@ -219,6 +236,18 @@ fn static_index(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result
     anyhow::ensure!(
         files.len() == 1 && files[0].path == "index.html" && !files[0].executable,
         "expected a single non-executable index.html"
+    );
+    Ok(())
+}
+
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+fn vite_recipe(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        files.len() == 2
+            && files[0].path == "index.html"
+            && files[1].path == "main.js"
+            && files.iter().all(|entry| !entry.executable),
+        "expected only non-executable index.html and main.js"
     );
     Ok(())
 }
@@ -268,6 +297,22 @@ mod tests {
         assert!(static_index(&[entry("index.html", true)]).is_err());
         assert!(static_index(&[entry("preview/index.html", false)]).is_err());
         assert!(static_index(&[entry("app.py", false), entry("index.html", false)]).is_err());
+    }
+
+    #[test]
+    fn vite_recipe_rejects_config_and_extra_files() {
+        let entry = |path, executable| Record {
+            path,
+            executable,
+            bytes: b"fixture",
+        };
+        let files = || [entry("index.html", false), entry("main.js", false)];
+        assert!(vite_recipe(&files()).is_ok());
+        assert!(vite_recipe(&files()[..1]).is_err());
+        assert!(vite_recipe(&[entry("index.html", false), entry("main.js", true)]).is_err());
+        let mut project = Vec::from(files());
+        project.push(entry("vite.config.js", false));
+        assert!(vite_recipe(&project).is_err());
     }
 
     #[test]
