@@ -13,6 +13,8 @@ for module in /inet_diag.ko /tcp_diag.ko; do
     if [[ -f $module ]]; then insmod "$module"; fi
 done
 for login in alice bob observer; do useradd -m "$login"; done
+# As in the rootless engine guest, start a real user manager and session bus.
+systemctl start dbus systemd-logind systemd-user-sessions "user@$(id -u alice).service"
 echo
 echo "GUEST $(uname -m -r) $(systemctl --version | head -1)"
 PYTHON_COLORS=0 python -B /suite.py

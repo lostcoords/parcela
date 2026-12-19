@@ -10,6 +10,7 @@ import shutil
 import socket
 import sqlite3
 import ssl
+import stat
 import subprocess
 
 import accounts
@@ -127,6 +128,9 @@ data:
             "Path('.config/integration/key.pem').write_text('PRIVATE_FIXTURE')")
         self.old("config", "set", "badge", "false")
         preview = self.login == "alice"
+        if preview:
+            legacy = LegacyJobs(self)
+            legacy.install()
         hostname = "trial-demo.localhost" if preview else "demo.localhost"
         options = ("--name", "trial", "--ttl", "1h") if preview else ()
         self.old("up", "--detach", "--no-share", "--backend-port", str(32630 + USERS.index(self.login)), *options)
@@ -137,9 +141,10 @@ data:
         assert hostname in route["hosts"] and live["reserved_ports"]
         assert live["front_door"]["https"] == self.port
         trust = ssl.create_default_context(cafile=self.root)
-        conn = http.client.HTTPConnection(hostname, self.port, timeout=5)
+        port = 443 if preview else self.port
+        conn = http.client.HTTPConnection(hostname, port, timeout=5)
         try:
-            conn.sock = trust.wrap_socket(socket.create_connection(("127.0.0.1", self.port), 5),
+            conn.sock = trust.wrap_socket(socket.create_connection(("127.0.0.1", port), 5),
                                           server_hostname=hostname)
             conn.request("GET", "/parcela.yaml")
             response = conn.getresponse()
@@ -147,6 +152,9 @@ data:
         finally:
             conn.close()
         assert any("live sockets" in reason for reason in live["blocked"])
+        if preview:
+            assert live["front_door"]["relay"]
+            legacy.check_and_disable_login(hostname)
         self.old("down")
         self.data = self.state / "environments" / self.workspace / "data/app.sqlite3"
         run(self.login, *PYTHON, "-c", "import sqlite3, sys; db=sqlite3.connect(sys.argv[1]); "
@@ -157,6 +165,8 @@ data:
         idle = self.inventory(blocked=True)
         assert any("locked" in reason for reason in idle["blocked"])
         self.old("server", "stop")
+        if preview:
+            legacy.retire_relays()
         self.setup = self.project / "setup-count"
         assert self.setup.read_text().splitlines() == [str(self.home.stat().st_uid)]
         if preview:
@@ -568,6 +578,160 @@ data:
         db.close()
 
 
+def systemctl(*args):
+    return subprocess.check_output(["systemctl", *args], text=True, timeout=20)
+
+
+def loaded(manager, path):
+    properties = ("FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,ActiveState,"
+                  "Listen,Triggers,MainPID,ExecStart,User,Type,Environment,Result")
+    report = manager("show", "--property=" + properties, path.name)
+    values = dict(line.split("=", 1) for line in report.splitlines())
+    assert values["FragmentPath"] == str(path) and not values["DropInPaths"], report
+    assert values["NeedDaemonReload"] == "no", report
+    return values
+
+
+class LegacyJobs:
+    """Manual maintenance in the disposable guest, never part of the installer."""
+    def __init__(self, owner):
+        self.owner = owner
+        self.uid = owner.home.stat().st_uid
+        self.login = owner.home / ".config/systemd/user/parcela-autostart.service"
+        self.relays = {lifecycle.UNITS / "parcela-http.socket": 80, lifecycle.SOCKET: 443}
+        self.links = {self.login: self.login.parent / "default.target.wants" / self.login.name}
+        for unit in self.relays:
+            self.links[unit] = unit.parent / "sockets.target.wants" / unit.name
+
+    def user(self, *args):
+        runtime = f"/run/user/{self.uid}"
+        return run(self.owner.login, "env", f"XDG_RUNTIME_DIR={runtime}",
+                   f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus", *args)
+
+    def userctl(self, *args):
+        return self.user("systemctl", "--user", *args)
+
+    def install(self):
+        owner = self.owner
+        paths = [*self.links, *self.links.values(), *(p.with_suffix(".service") for p in self.relays)]
+        assert not any(os.path.lexists(p) for p in paths)
+        assert checksum(owner.binary) == checksum(REF / "parcela")
+        # Restore the setuid bit dropped by the host's unprivileged bsdtar.
+        # Allow only this guest setup window, before running any project.
+        sudo = Path("/usr/bin/sudo")
+        rule = Path("/etc/sudoers.d/parcela-fixture")
+        original = stat.S_IMODE(sudo.stat().st_mode)
+        with rule.open("x") as file:
+            file.write(f"{owner.login} ALL=(root) NOPASSWD: /bin/sh\n")
+        try:
+            rule.chmod(0o440)
+            sudo.chmod(0o4755)
+            owner.old("relay", "install")
+        finally:
+            rule.unlink()
+            sudo.chmod(original)
+        self.user(owner.binary, "autostart", "enable")
+        for path in paths:
+            info = path.lstat()
+            assert info.st_uid == (0 if path.is_relative_to(lifecycle.UNITS) else self.uid)
+            if path not in self.links.values():
+                assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022
+        for unit, link in self.links.items():
+            assert link.is_symlink() and link.resolve(strict=True) == unit
+        self.original = {p: fingerprint(p) for p in paths}
+        # A new user manager must run the enabled oneshot via default.target.
+        log = owner.state / "autostart.log"
+        assert not log.exists()
+        systemctl("restart", f"user@{self.uid}.service")
+        accounts.poll(log.is_file)
+        assert log.stat().st_uid == self.uid
+
+    def review(self):
+        remaining = {p for p in self.original if os.path.lexists(p)}
+        report = self.owner.inventory(blocked=True)
+        assert set(report["jobs"]) == {str(p) for p in remaining}, report["jobs"]
+        assert "review service definitions and activation links" in report["blocked"]
+        # The old HTTPS socket occupies the exact candidate unit path.
+        lifecycle.refused(lifecycle.INITIAL, f"unrecognized file at {lifecycle.SOCKET}")
+        assert all(fingerprint(p) == self.original[p] for p in remaining)
+        return remaining
+
+    def advance(self, unit):
+        """Reconstruct the next action from disk and the manager after each exit."""
+        remaining = self.review()
+        login = unit == self.login
+        manager = self.userctl if login else systemctl
+        state = loaded(manager, unit)
+        enabled = self.links[unit] in remaining
+        assert state["UnitFileState"] == ("enabled" if enabled else "disabled"), state
+        active = state["ActiveState"] == "active"
+        if login:
+            command = f"{self.owner.binary} --state-dir {self.owner.state} autostart run"
+            assert state["Type"] == "oneshot" and state["Result"] == "success"
+            assert state["ActiveState"] == "inactive" and f"argv[]={command} ;" in state["ExecStart"], state
+            assert state["Environment"] == "PATH=/opt/incumbent:/usr/bin"
+        else:
+            service = unit.with_suffix(".service")
+            assert state["Listen"] == f"127.0.0.1:{self.relays[unit]} (Stream)", state
+            assert state["ActiveState"] in ("active", "inactive")
+            if service in remaining:
+                proxy = loaded(systemctl, service)
+                command = f"/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:{self.owner.port}"
+                assert proxy["User"] == self.owner.login and f"argv[]={command} ;" in proxy["ExecStart"], proxy
+                assert proxy["ActiveState"] == state["ActiveState"]
+                if active:
+                    assert int(proxy["MainPID"]) > 1
+                    assert Path("/proc", proxy["MainPID"]).stat().st_uid == self.uid
+            else:
+                assert not active
+        if enabled:
+            manager("disable", unit.name)
+            return "disable"
+        if login:
+            self.user("rm", "--", unit)
+        elif active:
+            systemctl("stop", unit.name, service.name)
+            return "stop"
+        elif service in remaining:
+            service.unlink()
+            return "remove service"
+        else:
+            unit.unlink()
+        return "remove unit"
+
+    def interrupted(self, unit, steps):
+        manager = self.userctl if unit == self.login else systemctl
+        for expected in steps:
+            if not (pid := os.fork()):
+                action = self.advance(unit)
+                assert action == expected, (unit, action, expected)
+                os._exit(97)  # Lose the operator's state before the next action, even before reload.
+            assert os.waitpid(pid, 0)[1] == 97 << 8, (unit, expected)
+            if expected.startswith("remove"):
+                manager("daemon-reload")
+        assert not os.path.lexists(unit) and not os.path.lexists(self.links[unit])
+        assert not manager("list-units", "--all", "--no-legend", "--plain", unit.stem + ".*").strip()
+
+    def check_and_disable_login(self, hostname):
+        conn = http.client.HTTPConnection("127.0.0.1", 80, timeout=5)
+        try:
+            conn.request("GET", "/", headers={"Host": hostname})
+            response = conn.getresponse()
+            assert response.status in (301, 308) and response.getheader("Location") == f"https://{hostname}/"
+        finally:
+            conn.close()
+        self.interrupted(self.login, ("disable", "remove unit"))
+        print("PASS F login manager started the v0.14 oneshot and its owner resumed after disable and removal")
+
+    def retire_relays(self):
+        for unit, port in self.relays.items():
+            self.interrupted(unit, ("disable", "stop", "remove service", "remove unit"))
+            with socket.socket() as probe:
+                assert probe.connect_ex(("127.0.0.1", port)) == errno.ECONNREFUSED
+        assert not self.owner.inventory(blocked=True)["jobs"]
+        print("PASS F live HTTP and HTTPS relays retired across disable, stop and both fragment removals")
+
+
 def jobs(account):
     approval = account.inventory()["approval"]
     job = account.home / ".config/systemd/user/parcela-autostart.service"
@@ -597,6 +761,12 @@ def fresh(accounts_before):
         lifecycle.refused(args, "TCP 127.0.0.1:32443")
     assert lifecycle.admin(*args, "--plan")["changed"] and not lifecycle.ROOT.exists()
     assert lifecycle.admin(*args)["changed"] and not lifecycle.admin(*args)["changed"]
+    unit = loaded(systemctl, lifecycle.SOCKET)
+    assert unit["ActiveState"] == "active" and unit["UnitFileState"] == "enabled"
+    assert unit["Triggers"] == lifecycle.EDGE.name, unit
+    assert lifecycle.ENABLED[-1].resolve(strict=True) == lifecycle.SOCKET
+    assert not lifecycle.SOCKET.with_suffix(".service").exists()
+    print("PASS F native HTTPS socket now activates the edge under the retired relay name")
     accounts.TRUST = ssl.create_default_context(cafile=lifecycle.ROOT)
     assert all(certificate(lifecycle.ROOT) != a.old_ca for a in accounts_before)
     print("PASS occupied port preserved, fresh two-account install and distinct issuer confirmed")
@@ -633,13 +803,14 @@ def fresh(accounts_before):
 def exercise():
     alice, bob = [Account(login) for login in USERS]
     with lifecycle.incumbent():
-        for account in (alice, bob):
-            account.prepare()
+        bob.prepare()
+        before = snapshot(bob.home)
+        alice.prepare()
+        assert snapshot(bob.home) == before
         print("PASS two v0.14 applications, setup hooks, timed preview, verified TLS, locks and CA fingerprints")
         jobs(alice)
         alice.rejections()
         alice.destination_rejections()
-        before = snapshot(bob.home)
         alice.retire(interrupted=True)
         assert snapshot(bob.home) == before
         print(f"PASS all {len(alice.remove)} post-fsync interruptions, stale replays and second-root isolation")

@@ -84,6 +84,10 @@ scripts/check-native-cutover-vm "$reference/parcela" "$bootstrap" "$python" "$su
 
 The [reference archive checksum](../.github/workflows/check.yml) and pinned executable digest are integrity checks. They supply no independent publisher signature. The harness authenticates the Arch package signatures. It places the old executable and Caddy outside the candidate's search path, boots a RAM-only guest with no NIC or host mounts, and checks named results.
 
+The guest uses v0.14 to install Alice’s login unit and both loopback relays. It allows the setup shell through sudo only during relay installation, before Alice runs a project. A fresh user manager starts the login unit. Requests to ports 80 and 443 activate both proxy services.
+
+The guest maintenance process exits after each disable, stop and file removal. Its successor checks the remaining files, activation links, loaded definitions and process owners before taking another step. The test requires the candidate to refuse the occupied unit name and checks that the fresh socket activates the native edge. Only the guest fixture performs these retirement steps. Neither the inventory nor the installer removes legacy jobs.
+
 For the installed dashboard checks, allow 6 GiB of guest RAM. The [browser runtime](../scripts/live/native-browser-runtime.sh) stages root-owned Chromium, Brave, Node, NSS tools, libraries and a font. It uses the npm cache for [the pinned Playwright fixture](../tests/fixtures/hmr/package-lock.json). Seed that cache beforehand with `npm ci --ignore-scripts` in `tests/fixtures/hmr`. The VM build runs npm offline. Each guest account uses a new browser profile with the guest CA in its private NSS databases. Neither system trust store changes.
 
 ```sh
