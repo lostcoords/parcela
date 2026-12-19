@@ -1,4 +1,5 @@
 """Two offline boots. Use the installed review service with no GitHub requests."""
+import grp
 import http.client
 import json
 import os
@@ -47,8 +48,11 @@ def pid(unit=UNIT):
 
 
 def account():
-    check("useradd", "--system", "--user-group", "--no-create-home", "--home-dir",
-          "/nonexistent", "--shell", "/usr/bin/nologin", ROLE)
+    used = {g.gr_gid for g in grp.getgrall()} | {u.pw_uid for u in pwd.getpwall()}
+    uid = str(next(value for value in range(950, 201, -1) if value not in used))
+    check("groupadd", "--system", "--gid", uid, ROLE)
+    check("useradd", "--system", "--gid", uid, "--uid", uid, "--no-create-home",
+          "--home-dir", "/nonexistent", "--shell", "/usr/bin/nologin", ROLE)
     STATE.mkdir(mode=0o755)
     CREDS.mkdir(mode=0o700)
     shutil.chown(CREDS, ROLE, ROLE)
@@ -119,7 +123,7 @@ def ready(peer=1):
     if status != 200:
         return False
     assert "no-store" in headers.get("cache-control", "")
-    assert b"Sign in with GitHub" in body and b"Previews are disabled" in body
+    assert b"Sign in with GitHub" in body and b"Signing in never starts a preview" in body
     assert b"hidden/repository" not in body and b"FixtureClientId" not in body
     assert b"Launch and open" not in body
     return True
@@ -158,7 +162,11 @@ def first():
     provision(policy, success=False)
     assert FILE.read_text() == "# foreign job\n" and not CONFIG.exists()
     FILE.unlink()
-    assert operator("--policy", APPROVED, "--plan")["plan"]
+    preview = operator("--policy", APPROVED, "--plan")
+    assert preview["plan"] and preview["review"]["inbox"]
+    assert not preview["review"]["execution"] and preview["review"]["ready"] is None
+    assert "hidden/repository" not in json.dumps(preview) and "vm-peer-1" not in json.dumps(preview)
+    assert {str(CONFIG / name) for name in ["settings.json", "peers.json"]} <= set(preview["files"])
     assert not FILE.exists() and not CONFIG.exists()
     interrupt([CURRENT, "install", "--policy", APPROVED], "first protected reviewer file",
               lambda: (CONFIG / "peers.json").is_file())
@@ -169,6 +177,8 @@ def first():
     poll(ready, 25)
     print("PASS foreign unit refused, dry plan inert, interrupted enablement resumed on the pinned policy")
     check_ownership()
+    assert diagnosis("alice")["review_inbox"] == {"host": CONTROL, "read_only": True}
+    assert not diagnosis("bob").get("review_inbox")
     assert denied(2) and denied(3)
     login(1)
     assert leaf(host, 2) and not provision(policy)["changed"]
@@ -179,6 +189,15 @@ def first():
     poll(ready)
     assert edge == pid("parcela-edge") and leaf(host, 2)
     print("PASS a killed review service restarts on a fresh link while the edge and dashboard stay up")
+    membership = CONFIG / "peers.json"
+    saved = membership.with_name("missing")
+    membership.rename(saved)
+    poll(lambda: denied(1))
+    assert leaf(host, 2) and pid("parcela-edge") == edge
+    saved.rename(membership)
+    poll(ready, 15)
+    assert denied(2) and pid("parcela-edge") == edge
+    print("PASS losing the pinned peer list suspends reviews and exact restoration restores only fresh admission")
     offline = marker("offline-1")
     poll(lambda: denied(1))
     assert leaf(host, 2) and denied(2)
@@ -210,6 +229,7 @@ def second():
     del disabled["review"]
     provision(disabled)
     wait_ready("alice", host)
+    assert not diagnosis("alice").get("review_inbox")
     assert leaf(host, 2) and denied(2) and not FILE.exists() and not RUNTIME.exists()
     assert Path(f"/run/parcela/retired/review-{grant}").is_dir()
     assert not list(CONFIG.glob("*.json")) and (CREDS / "client.secret").is_file()
@@ -225,6 +245,7 @@ def second():
     print("PASS inbox-only enrollment uses operator TLS without dashboard pairing or a Service")
     report = json.loads(check(STAGE, "--json", "uninstall"))
     assert report["tailnet"]["logout"] == "logged_out"
+    assert not report["review"]["inbox"] and str(CREDS) in report["retained"]
     assert not FILE.exists() and not RUNTIME.exists() and not list(CONFIG.glob("*.json"))
     assert (CREDS / "github.pem").is_file() and not Path(CURRENT).exists() and denied(2)
     print("PASS uninstall withdraws the private site, signs out the test device and retains administrator inputs")

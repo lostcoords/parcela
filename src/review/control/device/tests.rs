@@ -69,12 +69,20 @@ async fn site(dir: &Path) -> Result<Site> {
         .coverage(&reviews, certs)?
         .with_test_dns(|_| vec!["100.64.0.1".parse().unwrap()])?;
     let gateway = Arc::new(Gateway::open(endpoint.clone(), coverage.clone()).await?);
-    let bridge = Bridge::new(
-        endpoint,
-        reviews,
-        coverage,
-        [("mb".into(), NonZeroU64::new(17).unwrap())].into(),
-    )?;
+    let bridge = Bridge::new(endpoint, reviews, coverage)?;
+    assert!(
+        bridge
+            .observe(&listener, &peer(1), |_| panic!("no policy loaded"))
+            .is_none()
+    );
+    let allowed: Allowed = [("mb".into(), NonZeroU64::new(17).unwrap())].into();
+    bridge.restore(allowed.clone())?;
+    assert!(
+        bridge
+            .restore([("mb".into(), NonZeroU64::MIN)].into())
+            .is_err()
+    );
+    bridge.restore(allowed)?;
     assert!(bridge.observe(&listener, &peer(1), |_| true).is_none());
     bridge.book.lock().unwrap().gateway = Arc::downgrade(&gateway);
     Ok(Site {

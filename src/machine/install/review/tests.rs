@@ -29,6 +29,8 @@ fn one_selection_generates_two_protected_views_and_no_private_names_in_machine_p
     let machine = plan(value.clone(), None)?;
     let policy = machine.review().unwrap();
     assert_eq!(policy.uid, 952);
+    assert!(check_retired_group(&machine, &[952].into()).is_err());
+    check_retired_group(&machine, &[953].into())?;
     assert_eq!(policy.account, machine.accounts[0].id);
     let text = serde_json::to_string(&machine)?;
     assert!(

@@ -9,7 +9,7 @@ use parcela_tsnet::{Destination, Device, Incoming, Peer};
 use std::{
     collections::{BTreeMap, HashMap},
     num::NonZeroU64,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 use tokio::{
@@ -29,7 +29,7 @@ pub struct Bridge {
     endpoint: Endpoint,
     reviews: Reviews,
     coverage: Coverage,
-    allowed: Allowed,
+    allowed: OnceLock<Allowed>,
     book: Mutex<Book>,
 }
 
@@ -84,13 +84,7 @@ pub fn validate(allowed: &Allowed) -> Result<()> {
 }
 
 impl Bridge {
-    pub fn new(
-        endpoint: Endpoint,
-        reviews: Reviews,
-        coverage: Coverage,
-        allowed: Allowed,
-    ) -> Result<Self> {
-        validate(&allowed)?;
+    pub fn new(endpoint: Endpoint, reviews: Reviews, coverage: Coverage) -> Result<Self> {
         ensure!(
             reviews.control() == endpoint.assignment().control,
             "wrong review site"
@@ -99,9 +93,20 @@ impl Bridge {
             endpoint,
             reviews,
             coverage,
-            allowed,
+            allowed: OnceLock::new(),
             book: Mutex::default(),
         })
+    }
+
+    /// An outage can be repaired without restarting healthy apps. The
+    /// same policy pins must be restored. A different allowlist needs a
+    /// new enrollment, listener and bridge.
+    pub(crate) fn restore(&self, allowed: Allowed) -> Result<()> {
+        validate(&allowed)?;
+        if let Err(other) = self.allowed.set(allowed) {
+            ensure!(self.allowed.get() == Some(&other), "review peers changed");
+        }
+        Ok(())
     }
 
     /// Run in the adapter's blocking accept worker. Never use a dashboard
@@ -127,7 +132,7 @@ impl Bridge {
         peer: &Peer,
         verified: impl FnOnce(&Peer) -> bool,
     ) -> Option<Arc<Link>> {
-        let user = self.allowed.get(&peer.node)?;
+        let user = self.allowed.get()?.get(&peer.node)?;
         if user.get() != peer.user {
             return None;
         }

@@ -27,6 +27,10 @@ pub(super) async fn run() -> Result<()> {
     let machine = Machine::load()?;
     let review = machine.review().context("reviews are disabled")?;
     ipc::role(&machine, review.uid)?;
+    verify_groups(
+        review.uid,
+        &std::fs::read_to_string("/proc/thread-self/status")?,
+    )?;
     current(machine.id, review)?;
     let signals = Signals::new()?;
     let assignment = review.assignment(&machine);
@@ -57,4 +61,37 @@ pub(super) async fn run() -> Result<()> {
     };
     service.shutdown().await?;
     result
+}
+
+// Group entries in /etc/group are not the credentials inherited by a
+// process. Check all four kernel GIDs and every supplementary group too.
+fn verify_groups(uid: u32, status: &str) -> Result<()> {
+    let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name));
+    let expected = uid.to_string();
+    ensure!(
+        uid != 0
+            && field("Gid:")
+                .is_some_and(|gids| gids.split_ascii_whitespace().eq([expected.as_str(); 4]))
+            && field("Groups:")
+                .is_some_and(|groups| groups.split_ascii_whitespace().all(|id| id == expected)),
+        "unexpected review service groups"
+    );
+    Ok(())
+}
+
+#[test]
+fn inherited_groups_and_saved_access_are_checked_before_reading_credentials() {
+    let exact = "Gid:\t920\t920\t920\t920\nGroups:\t920\n";
+    assert!(verify_groups(920, exact).is_ok());
+    assert!(verify_groups(920, "Gid: 920 920 920 920\nGroups:\n").is_ok());
+    for status in [
+        "Gid: 920 920 920 920\n",
+        "Gid: 920 920 920\nGroups:\n",
+        "Gid: 920 920 0 920\nGroups: 920\n",
+        "Gid: 920 920 920 0\nGroups: 920\n",
+        "Gid: 920 920 920 920\nGroups: 920 12\n",
+        "Gid: 920 920 920 920\nGroups: 0\n",
+    ] {
+        assert!(verify_groups(920, status).is_err());
+    }
 }

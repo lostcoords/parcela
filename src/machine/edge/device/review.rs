@@ -35,7 +35,6 @@ fn prepare(
     listener: &mut Listener,
     certs: Arc<Certificates>,
 ) -> Result<Bridge> {
-    review::current(machine.id, site)?;
     let operator = |name: &str, scope: Scope| {
         let dir = Path::new(EDGE_STATE).join("certificates").join(name);
         Operator {
@@ -46,7 +45,6 @@ fn prepare(
         }
     };
     let endpoint = Endpoint::new(site.assignment(machine))?;
-    let peers = site.peers(machine.edge_uid)?;
     let reviews = listener.reviews(&site.control, &site.zone)?;
     let coverage = reviews.coverage(
         certs,
@@ -54,29 +52,45 @@ fn prepare(
         operator(&site.zone, Scope::Children(site.zone.clone())),
         roots(),
     )?;
-    Bridge::new(endpoint, reviews, coverage, peers)
+    Bridge::new(endpoint, reviews, coverage)
 }
 
 pub(super) async fn run(installation: Uuid, device: Arc<Device>, bridge: &Bridge, site: &Review) {
     let edge_uid = crate::machine::ipc::uid();
-    let policy = async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            let site = site.clone();
-            let check = tokio::task::spawn_blocking(move || {
-                review::current(installation, &site)?;
-                site.peers(edge_uid)
-            });
-            if !matches!(check.await, Ok(Ok(_))) {
-                return;
+    let verify = || {
+        let site = site.clone();
+        tokio::task::spawn_blocking(move || {
+            review::current(installation, &site)?;
+            site.peers(edge_uid)
+        })
+    };
+    let mut logged = false;
+    loop {
+        if let Ok(Ok(allowed)) = verify().await
+            && bridge.restore(allowed).is_ok()
+        {
+            logged = false;
+            let changed = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    if !matches!(verify().await, Ok(Ok(_))) {
+                        return;
+                    }
+                }
+            };
+            // Dropping run closes all grants. Restoration needs another
+            // authenticated connection and a new service registration.
+            tokio::select! {
+                _=bridge.run(device.clone())=>{},
+                _=changed=>{},
             }
         }
-    };
-    tokio::select! {
-        _=bridge.run(device)=>{},
-        _=policy=>{},
+        if !logged {
+            eprintln!(
+                "Private review monitoring suspended. Restore the approved account and policy files."
+            );
+            logged = true;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    eprintln!(
-        "Private review monitoring stopped. Verify enrollment and reconcile the installation."
-    );
 }

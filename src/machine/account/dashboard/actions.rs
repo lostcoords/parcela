@@ -74,7 +74,7 @@ impl Agent {
             "csrf":csrf,"account":{"alias":account.alias,"login":account.login,"uid":account.uid},
             "health":health,
             "workspaces":self.list()?,"preferences":preferences,
-            "capabilities":{"lan":!health["lan"].is_null(),"tailnet":!health["tailnet_apps"].is_null(),"remote":false,"reviews":false}
+            "capabilities":{"lan":!health["lan"].is_null(),"tailnet":!health["tailnet_apps"].is_null(),"remote":false,"review_inbox":health["review_inbox"].is_object(),"review_guests":false}
         }))
     }
 

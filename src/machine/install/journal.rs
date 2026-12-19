@@ -124,6 +124,8 @@ impl Journal {
         super::enrollment::validate_removal(&state)?;
         for item in state.owned() {
             item.machine.validate()?;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+            super::review::check_retired_group(&item.machine, &state.retired_groups)?;
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
             super::enrollment::verify(state.tailnet_enrollment.as_ref(), &item.machine)?;
             #[cfg(target_os = "macos")]
@@ -330,6 +332,12 @@ impl Journal {
                     self.retired_groups.insert(account.proof_gid);
                 }
             }
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+        if let Some(target) = &next {
+            // Supplied service IDs bypass the ordinary ID allocator.
+            // Include retirements made by this same policy transition.
+            super::review::check_retired_group(&target.machine, &self.retired_groups)?;
         }
         self.pending = Some(Change {
             retirements: BTreeMap::new(),

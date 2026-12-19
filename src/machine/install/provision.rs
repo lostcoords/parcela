@@ -346,6 +346,12 @@ fn report(
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     let result = {
         let mut output = result;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+        super::review::report(
+            &mut output,
+            journal.installed.as_ref().map(|d| &d.machine),
+            change.next.as_ref().map(|d| &d.machine),
+        );
         if !removing && let Some(policy) = &machine.tailnet {
             output["tailnet"] = json!({"policy":policy,"ready":null,
                 "next":"Only local readiness is checked here. Verify private connectivity and approval separately."});

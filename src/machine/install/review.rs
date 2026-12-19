@@ -72,6 +72,19 @@ impl Selection {
     }
 }
 
+pub(super) fn check_retired_group(
+    machine: &Machine,
+    retired: &std::collections::BTreeSet<u32>,
+) -> Result<()> {
+    ensure!(
+        machine
+            .review()
+            .is_none_or(|site| !retired.contains(&site.uid)),
+        "review service GID held by a retired account, select an unused GID or reboot"
+    );
+    Ok(())
+}
+
 fn pin<'a>(machine: &'a Machine, path: &str) -> Option<(&'a str, u32)> {
     let review = machine.review()?;
     Some(if path == PEERS {
@@ -118,6 +131,35 @@ pub(super) fn preflight(
         complete &= expected == Some(actual);
     }
     Ok(complete)
+}
+
+pub(super) fn report(
+    out: &mut serde_json::Value,
+    previous: Option<&Machine>,
+    next: Option<&Machine>,
+) {
+    use serde_json::json;
+    let selected = next.and_then(Machine::review);
+    let Some(site) = selected.or_else(|| previous.and_then(Machine::review)) else {
+        return;
+    };
+    let paths = out["files"].as_array_mut().expect("installation files");
+    paths.extend([json!(PEERS), json!(SETTINGS)]);
+    out["review"] = json!({
+        "uid":site.uid,"inbox":selected.is_some(),"execution":false,
+        "ready":null, "site":format!("https://{}/",site.control),
+        "next":if selected.is_some(){"Check the private site from an assigned device. Sign in to verify GitHub access."}
+            else {"The review site will be withdrawn. Review the retained account and credentials separately."}
+    });
+    if selected.is_none() {
+        out["retained"]
+            .as_array_mut()
+            .expect("retention list")
+            .extend([
+                json!("parcela-review account"),
+                json!("/var/lib/parcela/review/credentials"),
+            ]);
+    }
 }
 
 pub(super) fn apply(

@@ -823,6 +823,20 @@
   }
 
   function pulls() {
+    const site = state.health.review_inbox;
+    const host = site?.host;
+    if (state.capabilities.review_inbox && site?.read_only === true &&
+        typeof host === 'string' && host.length <= 253 &&
+        /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/.test(host) &&
+        !/(^|\.)(localhost|local|ts\.net)$/.test(host) && host !== location.hostname) {
+      const open = element('a', 'url', text('Open ' + host), icon('open'));
+      open.href = 'https://' + host + '/';
+      open.target = '_blank';
+      open.rel = 'noopener noreferrer';
+      return empty('Private pull requests',
+        'Open the read-only inbox on an assigned device. Sign in with GitHub there to see pull requests. VM previews are disabled.',
+        open, 'pulls');
+    }
     return empty('Pull request previews unavailable',
       'This build cannot run reviews in isolated virtual machines. Keep untrusted changes out of your account’s environments.', null, 'pulls');
   }

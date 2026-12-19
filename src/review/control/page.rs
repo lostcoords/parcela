@@ -208,13 +208,8 @@ pub(super) fn home(
         let number = pull
             .map(|n| format!(r#"<input type="hidden" name="pull" value="{n}">"#))
             .unwrap_or_default();
-        let explanation = if enabled {
-            "A preview starts only after you approve a specific revision for this browser."
-        } else {
-            "This inbox is read-only. Previews are disabled."
-        };
         let body = format!(
-            r#"<p>Sign in with GitHub to check your access to this repository. {explanation}</p>
+            r#"<p>Sign in with GitHub to check your access. Signing in never starts a preview.</p>
 <form method="post" action="/login">{number}<button>Sign in with GitHub</button></form>"#
         );
         return Document::new("Private review", body, false)

@@ -61,7 +61,7 @@ const state = {
     dashboard_certificate: { state: 'ready', expires_at: 1893456000 }, issuer_expires_at: 1903456000,
     revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2, control_streams: 1 },
     max_runs: 10, max_names: 50, streams: 120, control_streams: 8 },
-  capabilities: { lan: false, tailnet: false, remote: false, reviews: false }
+  capabilities: { lan: false, tailnet: false, remote: false, review_inbox: false, review_guests: false }
 };
 const plan = {
   digest: 'digest-1', declared: { files: ['new-uploads'], sqlite: ['development.sqlite'] },
@@ -319,6 +319,22 @@ try {
   await page.getByText('Not verified').waitFor();
   await nav('Pull requests');
   await page.getByText('Pull request previews unavailable').waitFor();
+  const inboxWrites = writes.length;
+  state.health.review_inbox = { host: 'review.parcela.test', read_only: true };
+  state.capabilities.review_inbox = true;
+  await click('Refresh');
+  const inbox = page.getByRole('link', { name: 'Open review.parcela.test' });
+  assert.equal(await inbox.getAttribute('href'), 'https://review.parcela.test/');
+  assert.equal(await inbox.getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(await inbox.getAttribute('target'), '_blank');
+  await page.getByText(/VM previews are disabled/).waitFor();
+  state.health.review_inbox.host = 'review.parcela.test@foreign.test/callback';
+  await click('Refresh');
+  await page.getByText('Pull request previews unavailable').waitFor();
+  assert.equal(await inbox.count(), 0);
+  assert.equal(writes.length, inboxWrites);
+  delete state.health.review_inbox;
+  state.capabilities.review_inbox = false;
   await page.locator('#nav-issues').click();
   await page.getByText(/ownership is uncertain/).waitFor();
   await nav('Settings');

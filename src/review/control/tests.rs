@@ -100,7 +100,7 @@ async fn a_stable_link_and_foreign_peer_cannot_trigger_an_operation() -> Result<
     assert_eq!(login.headers()["cache-control"], "private, no-store");
     let body = std::str::from_utf8(login.body())?;
     assert!(body.contains("Sign in with GitHub") && !body.contains("Launch and open"));
-    assert!(body.contains("read-only") && !body.contains("acme/shop"));
+    assert!(!body.contains("acme/shop"));
     assert!(!body.contains("Review readiness"));
     assert_eq!(
         login.body(),

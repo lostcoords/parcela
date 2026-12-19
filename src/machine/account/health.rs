@@ -161,6 +161,12 @@ fn details(
     let mut warnings = Vec::new();
     warnings.extend(home);
     out["headless"] = json!(account.headless);
+    // Show only the public control origin to the enrolled owner. A link
+    // conveys no authority and says nothing about peer or provider health.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    if let Some(review) = machine.review().filter(|site| site.account == account.id) {
+        out["review_inbox"] = json!({"host":review.control, "read_only":true});
+    }
     if issuer.is_some_and(|s| (now..=now + 14 * 86_400).contains(&s.expires_at)) {
         warnings.push("Issuer certificate expires within 14 days. Ask the administrator to rotate the intermediate.");
     }

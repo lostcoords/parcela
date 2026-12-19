@@ -542,6 +542,11 @@ fn doctor_summary(report: &Value) -> String {
             link["address"].as_str().unwrap_or("unknown")
         ));
     }
+    if let Some(host) = report["review_inbox"]["host"].as_str() {
+        lines.push(format!(
+            "Private PR inbox  https://{host}/ · sign in with GitHub from an assigned device"
+        ));
+    }
     if let Some(names) = report["tailnet_apps"].as_str() {
         lines.push(format!(
             "Private apps  {names} · share a running service with parcela share tailnet"
