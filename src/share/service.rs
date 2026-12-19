@@ -131,8 +131,7 @@ pub(crate) fn verify(
         "Service certificate must be scoped to {wildcard}"
     );
     // Only certificate signatures and key matching are used here, never key exchange.
-    #[allow(deprecated)]
-    let crypto = rustls::crypto::ring::default_provider();
+    let crypto = rustls::crypto::aws_lc_rs::default_provider();
     rustls::client::verify_server_cert_signed_by_trust_anchor(
         &rustls::server::ParsedCertificate::try_from(leaf)?,
         roots,

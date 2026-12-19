@@ -184,11 +184,7 @@ mod tests {
 
     fn make_client(host: &'static str) -> Vec<u8> {
         // Generate only a test ClientHello. Production never negotiates TLS here.
-        #[allow(
-            deprecated,
-            reason = "ring lacks post-quantum support, unused in this test"
-        )]
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
         let tls = ClientConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .unwrap()

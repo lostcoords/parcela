@@ -1,7 +1,7 @@
 //! Test driver for scripts/check-native.mjs. No external listener or key store.
 //! The caller owns the temporary working directory and three test ports.
 use anyhow::{Context, Result, ensure};
-use parcela::ingress::{Binding, Lease, Listener, Publication};
+use parcela::ingress::{Binding, Grant, Grants, Lease, Listener, Publication};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -68,10 +68,10 @@ async fn main() -> Result<()> {
     );
     let accounts = [Uuid::new_v4(), Uuid::new_v4()];
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, ports[0].get())).await?;
-    #[allow(deprecated, reason = "use ring only for this isolated loopback test")]
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let (server, registry) = Listener::new(socket, bindings(accounts, &provider)?, provider)?;
-    let mut running = tokio::spawn(server.run());
+    let mut running = tokio::spawn(server.with_header_deadline(Duration::from_secs(2)).run());
+    let mut grants: [Option<Grant>; 2] = [None, None];
     let mut leases: [Option<Lease>; 2] = [None, None];
     let mut revisions = [0, 0];
     let mut renew = tokio::time::interval(Duration::from_secs(1));
@@ -92,6 +92,37 @@ async fn main() -> Result<()> {
             line = lines.next_line() => line?,
         };
         let Some(command) = command else { break };
+        if command == "pair-b" {
+            let table = Grants::default();
+            for (i, entry) in grants.iter_mut().enumerate() {
+                *entry = Some(table.approve(
+                    "127.0.0.1",
+                    &format!("{i:032}"),
+                    Duration::from_secs(60),
+                )?);
+            }
+            revisions[1] += 1;
+            leases[1] = Some(registry.bind(
+                NAMES[1],
+                accounts[1],
+                Publication {
+                    run: 1,
+                    revision: revisions[1],
+                },
+                std::sync::Arc::new(std::net::SocketAddrV4::new(
+                    Ipv4Addr::LOCALHOST,
+                    ports[2].get(),
+                )),
+                Some(table),
+            )?);
+            println!("paired");
+            continue;
+        }
+        if command == "revoke" {
+            grants[0].take().context("grant absent")?.revoke().await?;
+            println!("revoked");
+            continue;
+        }
         let idx = match command.as_str() {
             "add-a" | "drop-a" => 0,
             "add-b" | "drop-b" => 1,
@@ -113,7 +144,14 @@ async fn main() -> Result<()> {
                 Err(e) => return Err(e),
             }
         } else {
-            leases[idx] = None;
+            leases[idx]
+                .take()
+                .context("lease absent")?
+                .withdraw()
+                .await?;
+            if idx == 1 {
+                grants = [None, None];
+            }
             println!("removed");
         }
     }

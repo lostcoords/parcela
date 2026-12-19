@@ -1,0 +1,170 @@
+//! A lease closes admission synchronously. Its drain includes upstream drivers,
+//! pending handshakes and upgraded streams, even with a stalled downstream.
+use std::{io, time::Duration};
+use tokio::{sync::watch, time::Instant};
+
+/// A suspend-aware clock is necessary even on hosts where Instant pauses
+/// during sleep. A failed clock read must never extend a lease.
+pub(crate) fn elapsed() -> io::Result<Duration> {
+    #[cfg(target_os = "linux")]
+    let clock = libc::CLOCK_BOOTTIME;
+    #[cfg(target_os = "macos")]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: ts is writable for exactly one timespec.
+    if unsafe { libc::clock_gettime(clock, &mut ts) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+}
+
+#[derive(Clone, Copy)]
+struct Deadline {
+    instant: Instant,
+    boot: Duration,
+}
+
+impl Deadline {
+    fn after(ttl: Duration) -> io::Result<Self> {
+        Ok(Self {
+            instant: Instant::now() + ttl,
+            boot: elapsed()?.saturating_add(ttl),
+        })
+    }
+
+    fn live(self) -> bool {
+        Instant::now() < self.instant && elapsed().is_ok_and(|now| now < self.boot)
+    }
+}
+
+pub(super) struct Owner {
+    until: watch::Sender<Deadline>,
+    count: watch::Receiver<usize>,
+}
+
+#[derive(Clone)]
+pub(super) struct Lifetime {
+    until: watch::Receiver<Deadline>,
+    count: watch::Sender<usize>,
+}
+
+pub(super) struct Work(watch::Sender<usize>);
+
+impl Owner {
+    pub fn start(ttl: Duration) -> io::Result<(Self, Lifetime)> {
+        let (until, deadline) = watch::channel(Deadline::after(ttl)?);
+        let (work, count) = watch::channel(0);
+        Ok((
+            Self { until, count },
+            Lifetime {
+                until: deadline,
+                count: work,
+            },
+        ))
+    }
+
+    pub fn renew(&self, ttl: Duration) -> bool {
+        self.until.send_if_modified(|deadline| {
+            if !deadline.live() {
+                return false;
+            }
+            let Ok(next) = Deadline::after(ttl) else {
+                return false;
+            };
+            *deadline = next;
+            true
+        })
+    }
+
+    pub async fn drain(self) -> io::Result<()> {
+        let Self { until, mut count } = self;
+        drop(until);
+        let wait = async {
+            // All senders dropping also means that no work remains.
+            let _ = count.wait_for(|&active| active == 0).await;
+        };
+        tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "drain_pending: admission closed"))
+    }
+}
+
+impl Lifetime {
+    pub fn live(&self) -> bool {
+        self.until.has_changed().is_ok() && self.until.borrow().live()
+    }
+
+    pub fn enter(&self) -> Option<Work> {
+        // Order this increment against the drain's first count read. A clone
+        // acquired just before closure cannot slip through after the ack.
+        self.count
+            .send_if_modified(|active| {
+                if !self.live() {
+                    return false;
+                }
+                *active += 1;
+                true
+            })
+            .then(|| Work(self.count.clone()))
+    }
+
+    pub async fn revoked(mut self) {
+        loop {
+            let deadline = *self.until.borrow_and_update();
+            if !deadline.live() {
+                return;
+            }
+            let check = deadline
+                .instant
+                .min(Instant::now() + Duration::from_secs(1));
+            tokio::select! {
+                changed = self.until.changed() => if changed.is_err() { return },
+                _ = tokio::time::sleep_until(check) => {}
+            }
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_closes_before_waiting_and_reports_stalled_work() {
+        let (owner, active) = Owner::start(Duration::from_secs(60)).unwrap();
+        let first = active.enter().unwrap();
+        let drain = tokio::spawn(owner.drain());
+        active.clone().revoked().await;
+        assert!(active.enter().is_none());
+        assert!(!drain.is_finished());
+        assert_eq!(
+            drain.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        drop(first);
+        assert!(active.enter().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_is_released_only_after_the_last_operation() {
+        let (owner, active) = Owner::start(Duration::from_secs(60)).unwrap();
+        let first = active.enter().unwrap();
+        let last = active.enter().unwrap();
+        let drain = tokio::spawn(owner.drain());
+        active.clone().revoked().await;
+        drop(first);
+        tokio::task::yield_now().await;
+        assert!(!drain.is_finished());
+        drop(last);
+        drain.await.unwrap().unwrap();
+    }
+}

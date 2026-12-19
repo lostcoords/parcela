@@ -1,8 +1,15 @@
 //! Reservations survive a stop. Each publication has a unique cancellation
 //! channel. A delayed stop or renewal can never act on its successor.
+use super::{
+    Backend, Grants,
+    lifetime::{Lifetime, Owner, Work},
+};
 use anyhow::{Result, ensure};
-use std::{net::SocketAddrV4, sync::Mutex, time::Duration};
-use tokio::{sync::watch, time::Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 const TTL: Duration = Duration::from_secs(5);
@@ -23,9 +30,10 @@ pub(super) struct Reservation {
 
 #[derive(Clone)]
 pub(super) struct Route {
-    pub address: SocketAddrV4,
+    pub backend: Arc<dyn Backend>,
+    pub grants: Option<Grants>,
     publication: Publication,
-    deadline: watch::Receiver<Instant>,
+    life: Lifetime,
     listener: watch::Receiver<()>,
 }
 
@@ -33,8 +41,16 @@ pub(super) struct Route {
 /// Dropping the handle withdraws this publication, including upgraded streams.
 #[must_use = "dropping the lease immediately withdraws the route"]
 pub struct Lease {
-    deadline: watch::Sender<Instant>,
+    life: Owner,
     listener: watch::Receiver<()>,
+}
+
+pub(super) struct Operation {
+    pub route: Route,
+    browser: Option<Lifetime>,
+    _grant: Option<Work>,
+    _route: Work,
+    _quota: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl Reservation {
@@ -46,11 +62,22 @@ impl Reservation {
         }
     }
 
+    #[cfg(test)]
     pub fn publish(
         &self,
         account: Uuid,
         publication: Publication,
-        address: SocketAddrV4,
+        backend: impl Backend,
+    ) -> Result<Lease> {
+        self.bind(account, publication, Arc::new(backend), None)
+    }
+
+    pub fn bind(
+        &self,
+        account: Uuid,
+        publication: Publication,
+        backend: Arc<dyn Backend>,
+        grants: Option<Grants>,
     ) -> Result<Lease> {
         ensure!(self.listener.has_changed().is_ok(), "listener stopped");
         ensure!(account == self.account, "wrong account for this name");
@@ -63,15 +90,16 @@ impl Reservation {
             ensure!(!current.active(), "name already published");
             ensure!(publication > current.publication, "stale publication");
         }
-        let (tx, deadline) = watch::channel(Instant::now() + TTL);
+        let (owner, life) = Owner::start(TTL)?;
         *slot = Some(Route {
-            address,
+            backend,
+            grants,
             publication,
-            deadline,
+            life,
             listener: self.listener.clone(),
         });
         Ok(Lease {
-            deadline: tx,
+            life: owner,
             listener: self.listener.clone(),
         })
     }
@@ -89,44 +117,76 @@ impl Reservation {
 impl Lease {
     /// A late heartbeat cannot revive a dead publication.
     pub fn renew(&self) -> bool {
-        self.listener.has_changed().is_ok()
-            && self.deadline.send_if_modified(|until| {
-                let now = Instant::now();
-                if now >= *until {
-                    return false;
-                }
-                *until = now + TTL;
-                true
-            })
+        self.listener.has_changed().is_ok() && self.life.renew(TTL)
+    }
+
+    pub async fn withdraw(self) -> std::io::Result<()> {
+        self.life.drain().await
     }
 }
 
 impl Route {
-    pub(super) fn active(&self) -> bool {
-        self.listener.has_changed().is_ok()
-            && self.deadline.has_changed().is_ok()
-            && *self.deadline.borrow() > Instant::now()
+    pub fn active(&self) -> bool {
+        self.listener.has_changed().is_ok() && self.life.live()
     }
 
     pub async fn revoked(mut self) {
-        loop {
-            let until = *self.deadline.borrow_and_update();
-            if Instant::now() >= until {
-                return;
-            }
-            tokio::select! {
-                _ = self.listener.changed() => return,
-                changed = self.deadline.changed() => if changed.is_err() {return},
-                _ = tokio::time::sleep_until(until) => {}
-            }
+        tokio::select! {
+            _ = self.listener.changed() => {},
+            _ = self.life.revoked() => {}
         }
+    }
+
+    pub fn enter(
+        self,
+        headers: &hyper::HeaderMap,
+        peer: &str,
+        quota: Arc<tokio::sync::Semaphore>,
+    ) -> Result<Arc<Operation>, hyper::StatusCode> {
+        use hyper::StatusCode;
+        let browser = self
+            .grants
+            .as_ref()
+            .map(|grants| grants.check(headers, peer).ok_or(StatusCode::FORBIDDEN))
+            .transpose()?;
+        let grant = browser
+            .as_ref()
+            .map(|life| life.enter().ok_or(StatusCode::FORBIDDEN))
+            .transpose()?;
+        let route = self.life.enter().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let permit = quota
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        Ok(Arc::new(Operation {
+            route: self,
+            browser,
+            _grant: grant,
+            _route: route,
+            _quota: permit,
+        }))
     }
 }
 
+impl Operation {
+    pub fn active(&self) -> bool {
+        self.route.active() && self.browser.as_ref().is_none_or(Lifetime::live)
+    }
+
+    pub async fn revoked(&self) {
+        match &self.browser {
+            Some(g) => tokio::select! {
+                _ = self.route.clone().revoked() => {},
+                _ = g.clone().revoked() => {},
+            },
+            None => self.route.clone().revoked().await,
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use tokio::time::Instant;
     use tokio::time::advance;
 
     fn first(run: u64) -> Publication {

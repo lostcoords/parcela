@@ -16,17 +16,20 @@ dist = true
 
 [dependencies]
 anyhow = "1.0"
+base64 = "0.23"
+h2 = "0.4"
+httparse = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 libc = "0.2"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "net", "macros", "sync", "time"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 rusqlite = { version = "0.42", features = ["bundled", "backup"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 webpki-roots = "1"
 rustls-webpki = "0.103"
 semver = "1.0"
@@ -42,7 +45,7 @@ clap_complete = "4.6"
 libloading = "0.8.9"
 
 [dev-dependencies]
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio = { version = "1", features = ["test-util", "io-std"] }
 schemars = "1.2"
 

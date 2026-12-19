@@ -1,19 +1,19 @@
-//! Stream a request to the current generation. No client-selected upstream,
-//! connection pooling across runs, buffering of whole bodies, or write retries.
+//! Shared HTTP policy for both downstream protocols. Each backend channel
+//! carries one request, so no queued write can escape into a new publication.
 use super::{
-    lease::{Reservation, Route},
+    lease::{Operation, Reservation},
     policy,
 };
 use http_body_util::{BodyExt, Empty, combinators::UnsyncBoxBody};
 use hyper::{
-    Request, Response, StatusCode, Version,
+    Method, Request, Response, StatusCode, Version,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
     client::conn::http1,
+    header::{self, HeaderValue},
     upgrade,
 };
 use hyper_util::rt::TokioIo;
 use std::{
-    convert::Infallible,
     io,
     net::IpAddr,
     pin::Pin,
@@ -21,39 +21,44 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
+    time::timeout,
+};
 
-type Reply = Response<UnsyncBoxBody<Bytes, io::Error>>;
-type FramePoll = Poll<Option<io::Result<Frame<Bytes>>>>;
+pub(super) type Payload = UnsyncBoxBody<Bytes, io::Error>;
+pub(super) type Reply = Response<Payload>;
+pub(super) type Interim = mpsc::Sender<Response<()>>;
+pub(super) type FramePoll = Poll<Option<io::Result<Frame<Bytes>>>>;
 
-// Cancellation follows the individual request body/response stream. Aborting
-// the TLS connection here would also kill unrelated multiplexed streams.
-struct Stream {
-    body: Incoming,
-    revoked: Pin<Box<dyn Future<Output = ()> + Send>>,
+pub(super) struct Connection {
+    pub name: String,
+    pub port: u16,
+    pub peer: IpAddr,
+    pub identity: String,
+    pub reservation: Arc<Reservation>,
+    pub streams: Arc<Semaphore>,
+    pub _permits: Vec<OwnedSemaphorePermit>,
+    pub header_deadline: Duration,
 }
 
-impl Stream {
-    fn new(body: Incoming, route: Route) -> Self {
-        Self {
-            body,
-            revoked: Box::pin(route.revoked()),
-        }
-    }
+/// Signal the end of upload independently of receiving response headers.
+/// Dropping a request or response closes its backend driver as well.
+struct Upload {
+    body: Payload,
+    sent: Option<oneshot::Sender<()>>,
 }
 
-impl Body for Stream {
+impl Body for Upload {
     type Data = Bytes;
     type Error = io::Error;
+
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> FramePoll {
-        if self.revoked.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Some(Err(io::Error::other("route withdrawn"))));
+        let poll = Pin::new(&mut self.body).poll_frame(cx);
+        if poll.is_ready() && (matches!(poll, Poll::Ready(None)) || self.body.is_end_stream()) {
+            self.sent.take();
         }
-        match Pin::new(&mut self.body).poll_frame(cx) {
-            // No unfiltered trailers on either side of the proxy.
-            Poll::Ready(Some(Ok(frame))) if frame.is_trailers() => Poll::Ready(None),
-            frame => frame.map(|f| f.map(|r| r.map_err(io::Error::other))),
-        }
+        filter_trailers(poll)
     }
     fn is_end_stream(&self) -> bool {
         self.body.is_end_stream()
@@ -63,101 +68,208 @@ impl Body for Stream {
     }
 }
 
-fn error(code: StatusCode) -> Reply {
+struct Download {
+    body: Incoming,
+    _driver: oneshot::Sender<()>,
+}
+
+impl Body for Download {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> FramePoll {
+        let poll = Pin::new(&mut self.body).poll_frame(cx);
+        filter_trailers(poll.map(|f| f.map(|r| r.map_err(io::Error::other))))
+    }
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+fn filter_trailers(mut frame: FramePoll) -> FramePoll {
+    if let Poll::Ready(Some(Ok(frame))) = &mut frame
+        && let Some(headers) = frame.trailers_mut()
+    {
+        policy::filter_trailers(headers);
+    }
+    frame
+}
+
+pub(super) fn empty(code: StatusCode) -> Reply {
     let mut response = Response::new(Empty::new().map_err(|never| match never {}).boxed_unsync());
     *response.status_mut() = code;
-    response.headers_mut().insert(
-        hyper::header::CACHE_CONTROL,
-        hyper::header::HeaderValue::from_static("no-store"),
-    );
+    private(&mut response);
     response
 }
 
+fn private(response: &mut Reply) {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().remove("cdn-cache-control");
+    response.headers_mut().remove("surrogate-control");
+}
+
 pub(super) async fn handle(
-    mut req: Request<Incoming>,
-    name: String,
-    port: u16,
-    peer: IpAddr,
-    reservation: Arc<Reservation>,
-    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
-) -> Result<Reply, Infallible> {
-    if let Err(code) = policy::authorize(&req, &name, port) {
-        return Ok(error(code));
+    mut req: Request<Payload>,
+    conn: Arc<Connection>,
+    interim: Option<Interim>,
+) -> Reply {
+    if let Err(code) = policy::authorize(&req, &conn.name, conn.port) {
+        return empty(code);
     }
-    let Some(route) = reservation.current() else {
-        return Ok(error(StatusCode::SERVICE_UNAVAILABLE));
+    let Some(route) = conn.reservation.current() else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let authority = if port == 443 {
-        name
+    let op = match route.enter(req.headers(), &conn.identity, conn.streams.clone()) {
+        Ok(op) => op,
+        Err(code) => return empty(code),
+    };
+    let shared = op.route.grants.is_some();
+    if !shared && req.uri().path().starts_with("/_parcela/") {
+        return empty(
+            if req.method() == Method::HEAD && req.uri().path() == "/_parcela/unavailable" {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::NOT_FOUND
+            },
+        );
+    }
+    let authority = if conn.port == 443 {
+        conn.name.clone()
     } else {
-        format!("{name}:{port}")
+        format!("{}:{}", conn.name, conn.port)
     };
     let websocket = policy::websocket(&req);
-    let front = websocket.then(|| upgrade::on(&mut req));
-    policy::prepare_request(req.headers_mut(), &authority, peer, websocket);
+    let front = websocket.then(|| (upgrade::on(&mut req), policy::Upgrade::offer(req.headers())));
+    let trailers = req.version() == Version::HTTP_2 || policy::wants_trailers(req.headers());
+    policy::prepare_request(req.headers_mut(), &authority, conn.peer, websocket);
+    if trailers && !websocket {
+        req.headers_mut()
+            .insert(header::TE, HeaderValue::from_static("trailers"));
+        req.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("TE"));
+    }
     let Some(target) = req.uri().path_and_query().cloned() else {
-        return Ok(error(StatusCode::BAD_REQUEST));
+        return empty(StatusCode::BAD_REQUEST);
     };
     *req.uri_mut() = target.into();
     *req.version_mut() = Version::HTTP_11;
-    let request = req.map(|body| Stream::new(body, route.clone()));
     let result = tokio::select! {
         biased;
-        _ = route.clone().revoked() => return Ok(error(StatusCode::SERVICE_UNAVAILABLE)),
-        result = send(request, route.clone()) => result,
+        _ = op.revoked() => return empty(StatusCode::SERVICE_UNAVAILABLE),
+        result = send(req, op.clone(), conn.header_deadline, interim) => result,
     };
-    // The upstream connection driver also observes revocation. It can close
-    // between the two polls above, making Hyper report a transport failure.
-    // Check the original lease before sending any result, even a 101.
-    if !route.active() {
-        return Ok(error(StatusCode::SERVICE_UNAVAILABLE));
+    // The driver may exit between the two polls above. Never report 502
+    // or return a successful 101 for an already withdrawn operation.
+    if !op.active() {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let mut response = match result {
-        Ok(response) => response,
-        Err(code) => return Ok(error(code)),
+    let (mut response, driver) = match result {
+        Ok(result) => result,
+        Err(code) => return empty(code),
     };
     let switching = response.status() == StatusCode::SWITCHING_PROTOCOLS;
-    if switching {
-        let Some(front) = front.filter(|_| policy::websocket_response(response.headers())) else {
-            return Ok(error(StatusCode::BAD_GATEWAY));
+    let mut reply = if switching {
+        let Some((front, _)) = front.filter(|(_, offer)| offer.accepts(response.headers())) else {
+            return empty(StatusCode::BAD_GATEWAY);
         };
         let backend = upgrade::on(&mut response);
-        let lifetime = route.clone();
+        let lifetime = op.clone();
         tokio::spawn(async move {
-            // An upgrade outlives Hyper's connection future and still counts
-            // against the listener's open connection budget.
-            let _permit = permit;
+            // An upgrade outlives the HTTP/1 server task. Retain its account
+            // and connection permits until both sides have closed.
+            let _conn = conn;
+            let _driver = driver;
             tokio::select! {
                 biased;
-                _=lifetime.revoked()=>{},
-                _=async {
-                    if let Ok((client,app))=tokio::try_join!(front,backend) {
-                        let _=tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(app)).await;
+                _ = lifetime.revoked() => {},
+                _ = async {
+                    if let Ok((client, app)) = tokio::try_join!(front, backend)
+                        && lifetime.active() {
+                        let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(app)).await;
                     }
-                }=>{}
+                } => {}
             }
         });
+        response.map(|_| Empty::new().map_err(|never| match never {}).boxed_unsync())
+    } else {
+        response.map(|body| {
+            Download {
+                body,
+                _driver: driver,
+            }
+            .boxed_unsync()
+        })
+    };
+    policy::prepare_response(reply.headers_mut(), switching);
+    if !trailers {
+        reply.headers_mut().remove(header::TRAILER);
     }
-    policy::prepare_response(response.headers_mut(), switching);
-    Ok(response.map(|body| Stream::new(body, route).boxed_unsync()))
+    if shared {
+        private(&mut reply);
+    }
+    reply.extensions_mut().insert(op);
+    reply
 }
 
-async fn send(req: Request<Stream>, route: Route) -> Result<Response<Incoming>, StatusCode> {
-    let stream = timeout(Duration::from_secs(3), TcpStream::connect(route.address))
+async fn send(
+    mut req: Request<Payload>,
+    op: Arc<Operation>,
+    deadline: Duration,
+    interim: Option<Interim>,
+) -> Result<(Response<Incoming>, oneshot::Sender<()>), StatusCode> {
+    let stream = timeout(Duration::from_secs(3), op.route.backend.open())
         .await
         .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let (mut sender, conn) = http1::handshake(TokioIo::new(stream))
+    let (mut sender, conn) = http1::Builder::new()
+        .max_buf_size(64 * 1024)
+        .handshake(TokioIo::new(stream))
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let (driver, closed) = oneshot::channel();
+    if !op.active() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     tokio::spawn(async move {
         tokio::select! {
-            _=route.revoked()=>{},
-            _=conn.with_upgrades()=>{}
+            biased;
+            _ = closed => {},
+            _ = op.revoked() => {},
+            _ = conn.with_upgrades() => {}
         }
     });
-    timeout(Duration::from_secs(60), sender.send_request(req))
-        .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+    if let Some(interim) = interim {
+        hyper::ext::on_informational(&mut req, move |response| {
+            if response.status().as_u16() != 103 {
+                return;
+            }
+            let mut hint = Response::new(());
+            *hint.status_mut() = response.status();
+            for link in response.headers().get_all(header::LINK) {
+                hint.headers_mut().append(header::LINK, link.clone());
+            }
+            // Hints are optional. Never delay the actual response behind them.
+            let _ = interim.try_send(hint);
+        });
+    }
+    let (sent, complete) = oneshot::channel();
+    let request = req.map(|body| {
+        let sent = (!body.is_end_stream()).then_some(sent);
+        Upload { body, sent }
+    });
+    let request = sender.send_request(request);
+    tokio::pin!(request);
+    let response = tokio::select! {
+        response = &mut request => response,
+        _ = complete => timeout(deadline, request).await.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?,
+    };
+    response
+        .map(|response| (response, driver))
         .map_err(|_| StatusCode::BAD_GATEWAY)
 }

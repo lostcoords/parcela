@@ -1,6 +1,8 @@
 // Node 24+, no npm dependencies. Usage: node scripts/check-native.mjs PATH_TO_EXAMPLE
 // Keep both backends up. Only the Rust route table changes during this test.
 import assert from 'node:assert/strict';
+import { budgets, transfer } from './native/budgets.mjs';
+import { endpoint, matrix, grants } from './native/matrix.mjs';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -65,6 +67,7 @@ async function backend(name) {
       res.end(JSON.stringify({ url: req.url, headers: req.headers }));
       return;
     }
+    if (transfer(req, res) || endpoint(req, res)) return;
     if (req.url !== '/events') {
       res.end(name);
       return;
@@ -75,7 +78,7 @@ async function backend(name) {
   });
   server.on('connection', track);
   server.on('upgrade', (req, socket) => {
-    const token = accept(req.headers['sec-websocket-key']);
+    const token = req.url === '/invalid-upgrade' ? 'invalid' : accept(req.headers['sec-websocket-key']);
     socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n' +
       'Upgrade: websocket\r\nSec-WebSocket-Accept: ' + token + '\r\n\r\n');
     socket.on('end', () => socket.destroy());
@@ -155,11 +158,12 @@ async function h2(status, host = authority(B), path = '/') {
   if (status === 200) assert.equal(body, B);
 }
 
-async function websocket(name, origin = 'https://' + authority(name)) {
+async function websocket(name, origin = 'https://' + authority(name), cookie) {
   const key = randomBytes(16).toString('base64');
   const headers = { Host: authority(name), Connection: 'Upgrade', Upgrade: 'websocket',
     'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13' };
   if (origin) headers.Origin = origin;
+  if (cookie) headers.Cookie = cookie;
   const req = get({ ...options(name), headers });
   req.once('response', res => req.destroy(new Error('WebSocket upgrade returned ' + res.statusCode)));
   const [res, socket] = await once(req, 'upgrade');
@@ -255,6 +259,10 @@ async function test(dir) {
     assert.equal((await lines.next()).value, expected, command);
   };
 
+  if (process.env.PARCELA_TEST_BUDGETS === '1') {
+    await budgets({ options, authority, alpha: A, beta: B, alphaPort, update, pid: child.pid, within });
+    return;
+  }
   const unknown = track(tls(options('unknown.localhost')));
   // An unexpected certificate rejected by our client is not a refusal by the edge.
   await assert.rejects(once(unknown, 'secureConnect'), err =>
@@ -300,6 +308,12 @@ async function test(dir) {
   assert.equal(sequence, 3 * cycles + 2);
   console.log(`PASS ${cycles} cycles, ${sequence} acknowledged pings and SSE events, no WSS or HTTP/2 reconnects`);
   console.log('PASS withdrawal closed upstream sockets for streaming uploads and pending response headers');
+  await update('add-a', 'added');
+  await update('add-b', 'added');
+  await matrix({ options, authority, session, primary: A, secondary: B });
+  await update('drop-b', 'removed');
+  await update('drop-a', 'removed');
+  await grants({ update, session, secondary: B, authority, websocket, ping, within, server: beta });
   console.log('PASS duplicate claim rejected, only withdrawn routes lost their WSS and SSE streams');
 }
 
@@ -310,7 +324,7 @@ try {
       process.once(signal, () => reject(new Error(signal)));
     }
   });
-  await within(60_000, 'native ingress', Promise.race([interrupted, test(dir)]));
+  await within(process.env.PARCELA_TEST_BUDGETS === '1' ? 180_000 : 60_000, 'native ingress', Promise.race([interrupted, test(dir)]));
   const exit = once(child, 'exit');
   child.stdin.end('exit\n');
   const [code] = await within(3000, 'edge exit', exit);

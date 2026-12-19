@@ -118,8 +118,7 @@ fn probe(config: &Value, roots: rustls::RootCertStore) -> Result<()> {
         "Service listener must use loopback"
     );
     // This loopback probe uses the same signature provider as preflight.
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
     let client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)

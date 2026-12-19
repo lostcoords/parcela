@@ -1,10 +1,12 @@
 //! Request boundaries for the loopback HTTPS listener. Forwarded metadata is
 //! output only. A Host field can confirm the TLS name but never select a peer.
 use crate::project::config::dns_label;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hyper::{
     HeaderMap, Method, Request, StatusCode, Version,
     header::{self, HeaderName, HeaderValue},
 };
+use sha1::{Digest, Sha1};
 use std::net::IpAddr;
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -41,7 +43,7 @@ pub(super) fn authorize(req: &Request<impl Sized>, sni: &str, port: u16) -> Resu
     if !valid_name(sni) {
         return Err(StatusCode::MISDIRECTED_REQUEST);
     }
-    if req.method() == Method::CONNECT {
+    if matches!(*req.method(), Method::CONNECT | Method::TRACE) {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
     let headers = req.headers();
@@ -61,7 +63,10 @@ pub(super) fn authorize(req: &Request<impl Sized>, sni: &str, port: u16) -> Resu
             }
         }
         Version::HTTP_2 => {
-            if req.uri().scheme_str() != Some("https") || headers.contains_key(header::CONNECTION) {
+            if req.uri().scheme_str() != Some("https")
+                || !req.uri().path().starts_with('/')
+                || headers.contains_key(header::CONNECTION)
+            {
                 return Err(StatusCode::BAD_REQUEST);
             }
             let authority = req.uri().authority().ok_or(StatusCode::BAD_REQUEST)?;
@@ -76,25 +81,32 @@ pub(super) fn authorize(req: &Request<impl Sized>, sni: &str, port: u16) -> Resu
             port,
         )?;
     }
+    if headers.contains_key(header::TRANSFER_ENCODING)
+        && !single(headers, header::TRANSFER_ENCODING)
+            .is_some_and(|v| v.eq_ignore_ascii_case(b"chunked"))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     if headers.get_all(header::CONTENT_LENGTH).iter().count() > 1
         || (headers.contains_key(header::CONTENT_LENGTH)
             && headers.contains_key(header::TRANSFER_ENCODING))
         || connection_options(headers).any(|opt| {
             // A connection option must never make authentication, framing or
             // browser-origin evidence disappear on the hop to the application.
-            matches!(
-                opt.to_ascii_lowercase().as_slice(),
-                b"content-length"
-                    | b"transfer-encoding"
-                    | b"authorization"
-                    | b"cookie"
-                    | b"origin"
-                    | b"host"
-                    | b"sec-websocket-key"
-                    | b"sec-websocket-version"
-                    | b"sec-websocket-protocol"
-                    | b"sec-websocket-extensions"
-            )
+            HeaderName::from_bytes(opt).is_err()
+                || matches!(
+                    opt.to_ascii_lowercase().as_slice(),
+                    b"content-length"
+                        | b"transfer-encoding"
+                        | b"authorization"
+                        | b"cookie"
+                        | b"origin"
+                        | b"host"
+                        | b"sec-websocket-key"
+                        | b"sec-websocket-version"
+                        | b"sec-websocket-protocol"
+                        | b"sec-websocket-extensions"
+                )
         })
     {
         return Err(StatusCode::BAD_REQUEST);
@@ -141,7 +153,73 @@ pub(super) fn websocket(req: &Request<impl Sized>) -> bool {
         && req.version() == Version::HTTP_11
         && websocket_response(headers)
         && single(headers, header::SEC_WEBSOCKET_VERSION) == Some(b"13")
-        && single(headers, header::SEC_WEBSOCKET_KEY).is_some_and(|v| !v.is_empty())
+        && !headers.contains_key(header::TRANSFER_ENCODING)
+        && (!headers.contains_key(header::CONTENT_LENGTH)
+            || single(headers, header::CONTENT_LENGTH) == Some(b"0"))
+        && single(headers, header::SEC_WEBSOCKET_KEY)
+            .is_some_and(|v| v.len() == 24 && STANDARD.decode(v).is_ok_and(|key| key.len() == 16))
+}
+
+/// RFC 6455 section 4.2.2. Check the reply against the original offer before
+/// passing a 101 to the client. SHA-1 here is the protocol's handshake value.
+pub(super) struct Upgrade {
+    accept: String,
+    protocols: Vec<Vec<u8>>,
+    extensions: Vec<Vec<u8>>,
+}
+
+fn tokens(headers: &HeaderMap, key: HeaderName) -> impl Iterator<Item = &[u8]> {
+    headers
+        .get_all(key)
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|&b| b == b','))
+        .map(<[u8]>::trim_ascii)
+}
+
+fn extension_name(value: &[u8]) -> &[u8] {
+    value
+        .split(|&b| b == b';')
+        .next()
+        .unwrap_or_default()
+        .trim_ascii()
+}
+
+impl Upgrade {
+    pub fn offer(headers: &HeaderMap) -> Self {
+        let digest = Sha1::new()
+            .chain_update(&headers[header::SEC_WEBSOCKET_KEY])
+            .chain_update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+            .finalize();
+        Self {
+            accept: STANDARD.encode(digest),
+            protocols: tokens(headers, header::SEC_WEBSOCKET_PROTOCOL)
+                .map(<[u8]>::to_vec)
+                .collect(),
+            extensions: tokens(headers, header::SEC_WEBSOCKET_EXTENSIONS)
+                .map(|ext| extension_name(ext).to_vec())
+                .collect(),
+        }
+    }
+
+    pub fn accepts(&self, headers: &HeaderMap) -> bool {
+        websocket_response(headers)
+            && !headers.contains_key(header::TRANSFER_ENCODING)
+            && !headers.contains_key(header::CONTENT_LENGTH)
+            && single(headers, header::SEC_WEBSOCKET_ACCEPT) == Some(self.accept.as_bytes())
+            && !connection_options(headers).any(|field| {
+                field
+                    .get(..14)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"sec-websocket-"))
+            })
+            && (!headers.contains_key(header::SEC_WEBSOCKET_PROTOCOL)
+                || single(headers, header::SEC_WEBSOCKET_PROTOCOL).is_some_and(|p| {
+                    !p.is_empty() && self.protocols.iter().any(|offered| offered == p)
+                }))
+            && tokens(headers, header::SEC_WEBSOCKET_EXTENSIONS).all(|field| {
+                let name = extension_name(field);
+                !name.is_empty() && self.extensions.iter().any(|offered| offered == name)
+            })
+    }
 }
 
 fn strip_hop_headers(headers: &mut HeaderMap, websocket: bool) {
@@ -180,12 +258,53 @@ fn strip_hop_headers(headers: &mut HeaderMap, websocket: bool) {
             })
             .cloned(),
     );
+    let declared = tokens(headers, header::TRAILER)
+        .filter_map(|name| HeaderName::from_bytes(name).ok())
+        .filter(|name| trailer_allowed(name) && !remove.contains(name))
+        .map(|name| name.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     for name in remove {
         headers.remove(name);
+    }
+    if !declared.is_empty() {
+        headers.insert(
+            header::TRAILER,
+            declared.parse().expect("valid trailer names"),
+        );
     }
     if websocket {
         headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
         headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    }
+}
+
+pub(super) fn wants_trailers(headers: &HeaderMap) -> bool {
+    tokens(headers, header::TE).any(|v| v.eq_ignore_ascii_case(b"trailers"))
+}
+
+// Never forward fields that could change framing, routing, caching, security
+// policy or authentication after the recipient has acted on the headers.
+fn trailer_allowed(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "content-digest"
+            | "repr-digest"
+            | "digest"
+            | "server-timing"
+            | "grpc-status"
+            | "grpc-message"
+    )
+}
+
+pub(super) fn filter_trailers(headers: &mut HeaderMap) {
+    let remove = headers
+        .keys()
+        .filter(|k| !trailer_allowed(k))
+        .cloned()
+        .collect::<Vec<_>>();
+    for name in remove {
+        headers.remove(name);
     }
 }
 
@@ -196,6 +315,7 @@ fn reserved_cookie(pair: &[u8]) -> bool {
         .unwrap_or_default()
         .trim_ascii();
     name.eq_ignore_ascii_case(b"parcela_device")
+        || name.eq_ignore_ascii_case(b"__Host-parcela")
         || name.get(..b"__Host-parcela".len()).is_some_and(|prefix| {
             prefix.eq_ignore_ascii_case(b"__Host-parcela")
                 && matches!(name.get(prefix.len()), Some(b'-' | b'_'))
@@ -400,6 +520,60 @@ mod tests {
         r.headers_mut()
             .insert(header::UPGRADE, "h2c".parse().unwrap());
         assert_eq!(authorize(&r, APP, 443), Err(StatusCode::BAD_REQUEST));
+    }
+
+    #[test]
+    fn invalid_key_body_and_unsolicited_negotiation_are_refused() {
+        for (name, raw) in [
+            ("sec-websocket-key", "hello"),
+            ("sec-websocket-key", "AAAAAAAAAAAAAAAAAAAAAAAA"),
+            ("content-length", "1"),
+            ("transfer-encoding", "chunked"),
+        ] {
+            let mut req = upgrade();
+            req.headers_mut().insert(name, raw.parse().unwrap());
+            assert_eq!(authorize(&req, APP, 443), Err(StatusCode::BAD_REQUEST));
+        }
+        let mut req = upgrade();
+        let h = req.headers_mut();
+        h.insert(
+            "sec-websocket-protocol",
+            "graphql, vite-hmr".parse().unwrap(),
+        );
+        h.insert(
+            "sec-websocket-extensions",
+            "permessage-deflate; client_max_window_bits"
+                .parse()
+                .unwrap(),
+        );
+        let offer = Upgrade::offer(h);
+        let mut reply = HeaderMap::new();
+        for (field, raw) in [
+            ("upgrade", "websocket"),
+            ("connection", "Upgrade"),
+            ("sec-websocket-accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+            ("sec-websocket-protocol", "vite-hmr"),
+            (
+                "sec-websocket-extensions",
+                "permessage-deflate; server_no_context_takeover",
+            ),
+        ] {
+            reply.insert(field, raw.parse().unwrap());
+        }
+        assert!(offer.accepts(&reply));
+        for (field, raw) in [
+            ("connection", "Upgrade, Sec-WebSocket-Accept"),
+            ("sec-websocket-accept", "fake"),
+            ("sec-websocket-extensions", "unoffered"),
+            ("sec-websocket-protocol", "VITE-HMR"),
+            ("sec-websocket-protocol", "vite-hmr, graphql"),
+        ] {
+            let mut invalid = reply.clone();
+            invalid.insert(field, raw.parse().unwrap());
+            assert!(!offer.accepts(&invalid), "{field}");
+        }
+        reply.append("sec-websocket-accept", "duplicate".parse().unwrap());
+        assert!(!offer.accepts(&reply));
     }
 
     #[test]
