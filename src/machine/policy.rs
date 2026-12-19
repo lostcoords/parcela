@@ -573,7 +573,7 @@ pub fn require_installed_executable() -> Result<()> {
     {
         let path = Path::new(EXECUTABLE);
         ensure!(
-            std::env::current_exe()? == path,
+            super::install::invocation()? == path,
             "run the installed {EXECUTABLE}"
         );
         running_file(path)?;

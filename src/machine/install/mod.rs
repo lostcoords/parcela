@@ -27,6 +27,23 @@ mod plan;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod provision;
 
+/// On macOS current_exe preserves the invoked symlink. Only accept our
+/// declared CLI link, after verifying its protected parents, owner and exact
+/// target. The caller still compares the open target to the running image.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn invocation() -> Result<PathBuf> {
+    let path = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    if path == std::path::Path::new(files::LINK) {
+        anyhow::ensure!(
+            files::linked(&path, super::policy::EXECUTABLE)?,
+            "missing installed CLI link"
+        );
+        return Ok(super::policy::EXECUTABLE.into());
+    }
+    Ok(path)
+}
+
 #[derive(Args, Default)]
 pub struct Install {
     /// Show the preflight and planned changes without writing anything.

@@ -168,7 +168,7 @@ pub struct Artifact {
 
 impl Artifact {
     pub fn inspect() -> Result<Self> {
-        let source = running_file(&std::env::current_exe()?)?;
+        let source = running_file(&super::invocation()?)?;
         let sha256 = hash(&source)?;
         Ok(Self { source, sha256 })
     }

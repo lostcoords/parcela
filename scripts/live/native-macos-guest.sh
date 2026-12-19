@@ -49,6 +49,7 @@ done
 state=/private/var/db/parcela
 config='/Library/Application Support/Parcela'
 exe=/opt/parcela/bin/parcela
+cli=/usr/local/bin/parcela
 edge=org.parcela.edge
 issuer=org.parcela.issuer
 incumbent=org.parcela.guest.occupied
@@ -128,7 +129,8 @@ for role in _parcela_edge _parcela_issuer; do
     dscl . -read "/Users/$role" UserShell | grep -Fq /usr/bin/false
     dscl . -read "/Users/$role" NFSHomeDirectory | grep -Fq /var/empty
 done
-"$first" "${install_args[@]}" >"$results/reconcile"
+[[ $(readlink "$cli") == "$exe" ]]
+"$cli" "${install_args[@]}" >"$results/reconcile"
 [[ $(field "$results/reconcile" changed) == false ]]
 [[ $(job_pid "$edge") == "$edge_pid" && $(job_pid "$issuer") == "$issuer_pid" ]]
 as_user "$alice" /bin/test -r "$state/accounts/$a_id/proof"
@@ -185,9 +187,9 @@ verify_run() {
 }
 a_dir=$(project "$alice")
 b_dir=$(project "$bob")
-as_user "$alice" "$exe" --json -C "$a_dir" up >"$results/alice" &
+as_user "$alice" "$cli" --json -C "$a_dir" up >"$results/alice" &
 a_start=$!
-as_user "$bob" "$exe" --json -C "$b_dir" up >"$results/bob" &
+as_user "$bob" "$cli" --json -C "$b_dir" up >"$results/bob" &
 b_start=$!
 wait "$a_start"
 wait "$b_start"
@@ -198,8 +200,8 @@ b_run=$(field "$results/bob" run)
 [[ $a_ws != "$b_ws" && $a_run != "$b_run" && $(field "$results/alice" endpoints.0.url) != "$(field "$results/bob" endpoints.0.url)" ]]
 a_app=$(verify_run "$alice" "$results/alice")
 b_app=$(verify_run "$bob" "$results/bob")
-reject 'unknown_workspace' as_user "$alice" "$exe" --json -w "$b_ws" status
-reject 'quota' as_user "$alice" "$exe" --json -C "$(project "$alice")" up
+reject 'unknown_workspace' as_user "$alice" "$cli" --json -w "$b_ws" status
+reject 'quota' as_user "$alice" "$cli" --json -C "$(project "$alice")" up
 approval="$state/approvals/$a_id/names"
 as_user "$alice" /bin/test -w "$approval"
 as_user _parcela_issuer /bin/test -r "$approval"
@@ -225,9 +227,9 @@ for label in "$edge" "$issuer"; do
     [[ $(job_pid "$label") != "$pid" ]]
     [[ $(verify_run "$alice" "$results/alice") == "$a_app" && $(verify_run "$bob" "$results/bob") == "$b_app" ]]
 done
-as_user "$alice" "$exe" --json -w "$a_ws" status --wait >"$results/resumed"
+as_user "$alice" "$cli" --json -w "$a_ws" status --wait >"$results/resumed"
 [[ $(field "$results/resumed" run) == "$a_run" ]]
-as_user "$alice" "$exe" --json -w "$a_ws" down --if-run "$a_run" >/dev/null
+as_user "$alice" "$cli" --json -w "$a_ws" down --if-run "$a_run" >/dev/null
 "$first" install --disable "$alice" >"$results/disabled"
 [[ ! -e $state/accounts/$a_id && -d $state/retired/$a_id/state ]]
 reject '' as_user "$alice" /bin/test -x "$state/retired/$a_id/state"
@@ -235,7 +237,7 @@ reject '' "$first" install --account "$alice"
 "$first" install --reenroll "$alice=alice" >"$results/replaced"
 [[ $(field "$config/machine.yaml" accounts.1.login) == "$alice" && $(field "$config/machine.yaml" accounts.1.id) != "$a_id" ]]
 [[ $(verify_run "$bob" "$results/bob") == "$b_app" ]]
-as_user "$bob" "$exe" --json -w "$b_ws" down --if-run "$b_run" >/dev/null
+as_user "$bob" "$cli" --json -w "$b_ws" down --if-run "$b_run" >/dev/null
 echo 'PASS daemon recovery, retained app PIDs and account-specific withdrawal'
 
 root=$(field "$results/install" trust.fingerprint)
