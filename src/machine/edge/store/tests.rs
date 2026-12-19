@@ -158,14 +158,25 @@ fn policy_is_ordered_and_a_disabled_identity_loses_issuer_authority() -> Result<
 #[test]
 fn one_port_has_one_winner_including_after_restart_and_interrupted_prepare() -> Result<()> {
     let (_root, mut m, s, p) = fixture();
-    let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let port = busy.local_addr()?.port();
-    m.backend = Backend {
-        first: port,
-        last: port,
-    };
-    assert!(s.prepare(&m, &m.accounts[0], &p).is_err());
-    drop(busy);
+    // A reusable IPv4 listener may select a port still in TIME_WAIT or
+    // occupied on IPv6. Check the allocator's actual eligibility rule
+    // before starting the single competition.
+    let port = (0..32)
+        .find_map(|_| {
+            let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+            let port = busy.local_addr().ok()?.port();
+            m.backend = Backend {
+                first: port,
+                last: port,
+            };
+            assert_eq!(
+                s.prepare(&m, &m.accounts[0], &p).unwrap_err().to_string(),
+                "no_free_backend_ports"
+            );
+            drop(busy);
+            crate::state::ports::available_for_project(port).then_some(port)
+        })
+        .context("no eligible dual-stack loopback port for the competition")?;
     let mut too_many = p.clone();
     too_many.ports.push("db".into());
     assert!(s.prepare(&m, &m.accounts[0], &too_many).is_err());
@@ -181,7 +192,10 @@ fn one_port_has_one_winner_including_after_restart_and_interrupted_prepare() -> 
         [a.join().unwrap(), b.join().unwrap()]
     });
     let winner = usize::from(results[1].is_ok());
-    assert!(results[winner].is_ok() && results[1 - winner].is_err());
+    assert!(
+        results[winner].is_ok() && results[1 - winner].is_err(),
+        "contenders for port {port}: {results:?}"
+    );
     let reopened = Store::at(s.path.clone(), &m)?;
     assert!(reopened.prepare(&m, &m.accounts[1 - winner], &p).is_err());
     reopened.finish(m.accounts[winner].id, p.run)?;
