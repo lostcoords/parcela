@@ -1,8 +1,9 @@
 # Headless dashboard passkey proof
 
 **PARC-92 · Gate E and N12 remain closed.** The [account-side verifier](../auth/passkey)
-is a separate Rust crate. The released CLI and native installation do not link
-it, offer remote pairing or listen for a remote dashboard. The
+is a separate Rust crate. The Linux `native-tailnet` feature links it for
+[edge dispatch checks](native-dispatch-evidence.md). The released CLI and
+ordinary native build offer no remote pairing or dashboard listener. The
 [remote dashboard contract](native-ingress-contract.md#remote-dashboard)
 defines the remaining work.
 

@@ -1,6 +1,8 @@
 //! Two dedicated service roles. The edge holds no developer credentials
 //! and never receives a dial target. The issuer never listens on TCP.
 mod directory;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub mod dispatch;
 mod health;
 pub(crate) use health::active_accounts;
 pub use health::confirm;
