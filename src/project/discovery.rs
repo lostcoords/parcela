@@ -114,15 +114,30 @@ pub(super) fn isolate_agent_tool(command: &mut Command) {
         .env("GIT_TERMINAL_PROMPT", "0");
 }
 
+fn dashboard_jj() -> Result<Command> {
+    // CI installs jj outside the account agent's trusted tool directories.
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("PARCELA_TEST_JJ") {
+        ensure!(
+            Path::new(&path).is_absolute(),
+            "PARCELA_TEST_JJ must be an absolute path"
+        );
+        return Ok(Command::new(path));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        darwin::dashboard_jj()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(Command::new("jj"))
+    }
+}
+
 fn list(root: &Path, jj: bool, dashboard: bool) -> Result<Inventory> {
-    let mut command = if jj {
-        #[cfg(target_os = "macos")]
-        if dashboard {
-            darwin::dashboard_jj()?
-        } else {
-            Command::new("jj")
-        }
-        #[cfg(not(target_os = "macos"))]
+    let mut command = if jj && dashboard {
+        dashboard_jj()?
+    } else if jj {
         Command::new("jj")
     } else {
         super::git(root)
