@@ -396,6 +396,22 @@ impl Agent {
         self.describe(item, launch.as_ref(), report.as_ref(), &root, run)
     }
 
+    fn uncertain(&self, item: &Item, reason: &str) -> Result<Value> {
+        // An activated lease survives a lost launch or owner report. Neither
+        // half alone can identify a usable service or authorize a stop.
+        let checkout = &item.checkout;
+        Ok(json!({
+            "schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
+            "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
+            "active":item.lease.is_some(),"run":item.lease,"revision":item.revision,
+            "state":"uncertain","reason":reason,"ready":false,"application_ready":false,
+            "endpoints":[],"shares":[],"services":null,"ports":null,"waiting":null,
+            "generation":null,"owner_pid":null,"release_pending":false,"cleanup_failed":false,
+            "observed_ms":ipc::stamp()?,"agent_pid":std::process::id(),
+            "next":format!("Inspect the saved workspace records and run parcela -w {} logs", checkout.id)
+        }))
+    }
+
     fn describe(
         &self,
         item: &Item,
@@ -406,6 +422,9 @@ impl Agent {
     ) -> Result<Value> {
         let checkout = &item.checkout;
         let launch = launch.filter(|l| Some(l.allocation.run) == run);
+        if item.activated_boot.is_some() && (report.is_none() || launch.is_none()) {
+            return self.uncertain(item, "cleanup_uncertain: missing saved supervisor or launch");
+        }
         let phase = report.map(|r| r.phase);
         let alive = report.is_some_and(|r| r.alive(root) && ipc::fresh(r.observed));
         let active = item.lease.is_some();
@@ -415,7 +434,8 @@ impl Agent {
             None => false,
         };
         let routes = self.routes.read().expect("routes");
-        let application_ready = active && !stop && alive && phase == Some(Phase::Ready);
+        let application_ready =
+            active && launch.is_some() && !stop && alive && phase == Some(Phase::Ready);
         let mut ready = application_ready;
         let mut endpoints = Vec::new();
         let shares: Vec<_> = routes
@@ -444,12 +464,7 @@ impl Agent {
                     "lan_candidate":launch.lan_candidate,"tailnet_candidate":launch.tailnet_candidates.get(&endpoint.service),"remote_verified":false}));
             }
         }
-        let missing =
-            active && item.activated_boot.is_some() && (report.is_none() || launch.is_none());
-        if missing {
-            reason = Some("cleanup_uncertain: missing saved supervisor or launch".into());
-        }
-        let state = if missing || phase == Some(Phase::Uncertain) {
+        let state = if phase == Some(Phase::Uncertain) {
             "uncertain"
         } else if matches!(phase, Some(Phase::Failed | Phase::CleanupFailed)) {
             "failed"

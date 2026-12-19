@@ -107,6 +107,15 @@ def check_app(login, value, ipv6=False):
     return details["pid"]
 
 
+def check_uncertain(row, active):
+    assert row["workspace"] == active["workspace"] and row["run"] == active["run"]
+    assert row["active"] and row["state"] == "uncertain", row
+    assert not row["ready"] and not row["application_ready"]
+    assert not row["endpoints"] and not row["shares"]
+    assert row["reason"].startswith("cleanup_uncertain:")
+    assert "inspect" in row["next"].lower() and " down" not in row["next"]
+
+
 def dashboard(login):
     launch = cli(login, "ui")["launch"]
     origin, ticket = launch.split("/#login=")
@@ -255,6 +264,21 @@ with socket.socket(socket.AF_UNIX) as control:
         log.write(b"\n" + b"x"*400000)
     lines = cli("alice", "logs", "-n", "1", "web")["web"]
     assert "truncated" in lines[0] and len(lines[-1]) <= 32768
+    # A live supervisor keeps writing Ready while its launch record is gone.
+    # Its heartbeat alone cannot identify a usable endpoint.
+    launch = runtime / "run.json"
+    saved = runtime / "run.saved"
+    launch.rename(saved)
+    try:
+        checkpoint = cli("alice", "status")["observed_ms"]
+        poll(lambda: json.loads((runtime / "owner.json").read_text())["observed"] > checkpoint)
+        check_uncertain(cli("alice", "status"), a)
+        for action in [("up",), ("status", "--wait")]:
+            assert "cleanup_uncertain" in cli("alice", *action, success=False)["error"]
+    finally:
+        saved.rename(launch)
+    restored = cli("alice", "status", "--wait")
+    assert restored["owner_pid"] == a["owner_pid"] and check_app("alice", restored) == apid
     for name in ("owner.json","run.json"):
         previous = a["owner_pid"]
         os.kill(previous,signal.SIGSTOP)
@@ -264,8 +288,7 @@ with socket.socket(socket.AF_UNIX) as control:
         os.kill(previous, signal.SIGKILL)
         try:
             time.sleep(1.35)
-            read = cli("alice", "status")
-            assert read["active"] and read["state"] == "uncertain",read
+            check_uncertain(cli("alice", "status"), a)
             assert Path("/proc", str(apid)).exists()
             assert not cli("alice", "up", success=False).get("ready")
         finally:
