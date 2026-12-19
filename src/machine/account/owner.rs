@@ -5,7 +5,10 @@ use super::catalog::{self, Catalog, Launch};
 use crate::{
     environment::{
         native,
-        supervisor::{Child, Supervisor},
+        supervisor::{
+            Child, Supervisor,
+            status::{ProcessList, Service},
+        },
     },
     machine::{
         data, ipc,
@@ -43,44 +46,6 @@ impl Phase {
     pub fn done(self) -> bool {
         matches!(self, Self::Stopped | Self::Failed)
     }
-}
-
-// Keep the supervisor's JSON representation on disk. Only these fields
-// from Supervisor::list may cross the status and dashboard boundaries.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProcessList {
-    services: Vec<Service>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Service {
-    #[serde(deserialize_with = "service_name")]
-    name: String,
-    status: ServiceState,
-    pid: Option<std::num::NonZeroU32>,
-    restartable: bool,
-}
-
-fn service_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let name = String::deserialize(d)?;
-    if name.len() > 63 || crate::project::config::dns_label(&name).is_err() {
-        return Err(serde::de::Error::custom("invalid service name"));
-    }
-    Ok(name)
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ServiceState {
-    Pending,
-    Restarting,
-    Stopping,
-    Running,
-    Completed,
-    Exited,
-    Skipped,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -158,50 +123,12 @@ impl Report {
     fn save_at(&mut self, root: &Path, graph: Option<&Supervisor>, observed: u64) -> Result<()> {
         if let Some(graph) = graph {
             self.children = graph.children();
-            let mut processes: ProcessList = serde_json::from_value(graph.list())?;
-            if self.compose_owed {
-                for service in &mut processes.services {
-                    service.restartable = false;
-                }
-            }
-            self.processes = Some(processes);
+            self.processes = Some(graph.process_list(!self.compose_owed));
             self.waiting = graph.waiting();
         }
         self.observed = observed;
         private::write_json(&root.join("owner.json"), self)
     }
-}
-
-#[test]
-fn only_bounded_supervisor_service_rows_can_reach_status() {
-    use serde_json::{Value, json};
-
-    let processes = json!({"services": [
-        {"name":"web","status":"running","pid":42,"restartable":true},
-        {"name":"worker","status":"pending","pid":null,"restartable":false}
-    ]});
-    let read = serde_json::from_value::<Option<ProcessList>>;
-    assert!(read(Value::Null).is_ok());
-    assert_eq!(
-        serde_json::to_value(read(processes.clone()).unwrap()).unwrap(),
-        processes
-    );
-    for (key, value) in [
-        ("name", json!("s".repeat(270 * 1024))),
-        ("name", json!("bad name")),
-        ("status", json!("unknown")),
-        ("status", json!("s".repeat(270 * 1024))),
-        ("pid", json!(0)),
-        ("pid", json!(u64::MAX)),
-        ("restartable", json!({})),
-        ("extra", json!("PRIVATE_FIELD")),
-    ] {
-        let mut invalid = processes.clone();
-        invalid["services"][0][key] = value;
-        assert!(read(invalid).is_err());
-    }
-    assert!(read(json!({"services":[null]})).is_err());
-    assert!(read(json!({"services":"not a list"})).is_err());
 }
 
 pub(super) fn stop_request(root: &Path) -> Result<Option<Uuid>> {

@@ -5,6 +5,7 @@
 //! The owner ticks the graph. If the owner dies, the processes keep running, and the next owner
 //! adopts them by their recorded birth identity and signals them only while that identity holds.
 pub(crate) mod restart;
+pub(crate) mod status;
 use super::native;
 use crate::{
     process::{self, Identity, ListenerStamp, OwnedChild, VerifiedListener},
@@ -1141,32 +1142,6 @@ impl Supervisor {
             }
         }
         Ok(changed)
-    }
-
-    /// `parcela status`'s process list: name, state and pid.
-    pub fn list(&self) -> serde_json::Value {
-        let processes: Vec<_> = self
-            .nodes
-            .iter()
-            .zip(&self.slots)
-            .map(|(node, slot)| {
-                let state = match &slot.state {
-                    State::Pending => "pending",
-                    State::Backoff(_) => "restarting",
-                    State::Running(_) if slot.terminated.is_some() => "stopping",
-                    State::Running(_) => "running",
-                    State::Exited(Some(0)) => "completed",
-                    State::Exited(_) => "exited",
-                    State::Skipped => "skipped",
-                };
-                let pid = match slot.state {
-                    State::Running(_) => slot.identity.as_ref().map(|identity| identity.pid),
-                    _ => None,
-                };
-                serde_json::json!({"name": node.name, "status": state, "pid": pid, "restartable": self.restart_index(&node.name).is_ok()})
-            })
-            .collect();
-        serde_json::json!({ "services": processes })
     }
 }
 
