@@ -66,6 +66,10 @@ impl Owner {
         ))
     }
 
+    pub fn live(&self) -> bool {
+        self.until.borrow().live()
+    }
+
     pub fn renew(&self, ttl: Duration) -> bool {
         self.until.send_if_modified(|deadline| {
             if !deadline.live() {

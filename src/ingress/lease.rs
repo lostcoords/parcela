@@ -1,7 +1,7 @@
 //! Reservations survive a stop. Each publication has a unique cancellation
 //! channel. A delayed stop or renewal can never act on its successor.
 use super::{
-    Backend, Grants,
+    Access, Backend, Grant, Grants,
     lifetime::{Lifetime, Owner, Work},
 };
 use anyhow::{Result, ensure};
@@ -41,6 +41,7 @@ pub(super) struct Route {
 /// Dropping the handle withdraws this publication, including upgraded streams.
 #[must_use = "dropping the lease immediately withdraws the route"]
 pub struct Lease {
+    grants: Option<Grants>,
     life: Owner,
     listener: watch::Receiver<()>,
 }
@@ -69,7 +70,7 @@ impl Reservation {
         publication: Publication,
         backend: impl Backend,
     ) -> Result<Lease> {
-        self.bind(account, publication, Arc::new(backend), None)
+        self.bind(account, publication, Arc::new(backend), Access::Local)
     }
 
     pub fn bind(
@@ -77,9 +78,12 @@ impl Reservation {
         account: Uuid,
         publication: Publication,
         backend: Arc<dyn Backend>,
-        grants: Option<Grants>,
+        access: Access,
     ) -> Result<Lease> {
-        ensure!(self.listener.has_changed().is_ok(), "listener stopped");
+        ensure!(
+            matches!(self.listener.has_changed(), Ok(false)),
+            "listener stopped"
+        );
         ensure!(account == self.account, "wrong account for this name");
         ensure!(
             publication.run > 0 && publication.revision > 0,
@@ -91,14 +95,16 @@ impl Reservation {
             ensure!(publication > current.publication, "stale publication");
         }
         let (owner, life) = Owner::start(TTL)?;
+        let grants = (access == Access::Paired).then(Grants::default);
         *slot = Some(Route {
             backend,
-            grants,
+            grants: grants.clone(),
             publication,
             life,
             listener: self.listener.clone(),
         });
         Ok(Lease {
+            grants,
             life: owner,
             listener: self.listener.clone(),
         })
@@ -115,9 +121,22 @@ impl Reservation {
 }
 
 impl Lease {
+    /// The granting capability belongs to this publication, never to a
+    /// free-standing ACL that could be reused for a different service.
+    pub fn approve(&self, peer: &str, token: &str, ttl: Duration) -> Result<Grant> {
+        ensure!(
+            matches!(self.listener.has_changed(), Ok(false)) && self.life.live(),
+            "publication closed"
+        );
+        self.grants
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("local publication"))?
+            .approve(peer, token, ttl)
+    }
+
     /// A late heartbeat cannot revive a dead publication.
     pub fn renew(&self) -> bool {
-        self.listener.has_changed().is_ok() && self.life.renew(TTL)
+        matches!(self.listener.has_changed(), Ok(false)) && self.life.renew(TTL)
     }
 
     pub async fn withdraw(self) -> std::io::Result<()> {
@@ -127,7 +146,7 @@ impl Lease {
 
 impl Route {
     pub fn active(&self) -> bool {
-        self.listener.has_changed().is_ok() && self.life.live()
+        matches!(self.listener.has_changed(), Ok(false)) && self.life.live()
     }
 
     pub async fn revoked(mut self) {

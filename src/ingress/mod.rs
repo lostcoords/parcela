@@ -4,23 +4,25 @@ mod backend;
 mod forward;
 mod framing;
 pub mod grant;
+mod hints;
 mod http1;
 mod http2;
 mod lease;
 mod lifetime;
+mod output;
 mod policy;
 
 pub use backend::{Backend, Channel, Opening, Transport};
-pub use grant::{Grant, Grants};
+pub use grant::Grant;
+use grant::Grants;
 pub use lease::{Lease, Publication};
 
 use anyhow::{Result, ensure};
 use lease::Reservation;
-use rustls::{ServerConfig, server::ResolvesServerCertUsingSni, sign::CertifiedKey};
+use rustls::ServerConfig;
 use std::{
-    collections::HashMap,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddrV4},
-    num::NonZeroU16,
+    collections::{HashMap, HashSet},
+    net::{Ipv4Addr, Ipv6Addr},
     sync::{Arc, RwLock},
     time::Duration,
 };
@@ -33,18 +35,45 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
-pub struct Binding {
-    pub hostname: String,
-    pub account: Uuid,
-    pub certificate: CertifiedKey,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    Local,
+    Paired,
+}
+
+/// Opaque capability for one durable name. Old writers cannot reassign or
+/// remove an origin by guessing its spelling.
+#[derive(Clone)]
+pub struct Claim {
+    name: String,
+    account: Uuid,
+    id: Uuid,
+    reservation: std::sync::Weak<Reservation>,
+}
+
+impl Claim {
+    pub fn bind(
+        &self,
+        publication: Publication,
+        backend: Arc<dyn Backend>,
+        access: Access,
+    ) -> Result<Lease> {
+        self.reservation
+            .upgrade()
+            .ok_or_else(|| anyhow::anyhow!("retired binding"))?
+            .bind(self.account, publication, backend, access)
+    }
 }
 
 struct Limits {
+    limit: usize,
     streams: Arc<Semaphore>,
     connections: Arc<Semaphore>,
 }
 
 struct Entry {
+    id: Uuid,
+    account: Uuid,
     reservation: Arc<Reservation>,
     limits: Arc<Limits>,
     // Retirement closes existing connections' admission. A previously
@@ -54,6 +83,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Names {
+    retired: HashSet<String>,
     entries: HashMap<String, Arc<Entry>>,
     accounts: HashMap<Uuid, Arc<Limits>>,
 }
@@ -76,73 +106,89 @@ impl Registry {
             .cloned()
     }
 
-    pub fn reserve(&self, hostname: &str, account: Uuid, streams: usize) -> Result<()> {
+    pub fn reserve(
+        &self,
+        hostname: &str,
+        account: Uuid,
+        id: Uuid,
+        streams: usize,
+    ) -> Result<Claim> {
         ensure!(self.stopped.has_changed().is_ok(), "listener stopped");
         ensure!(policy::valid_name(hostname), "invalid local hostname");
         ensure!((1..=4096).contains(&streams), "invalid stream limit");
         let mut names = self.names.write().expect("route directory");
-        ensure!(!names.entries.contains_key(hostname), "duplicate hostname");
+        ensure!(
+            !names.entries.contains_key(hostname) && !names.retired.contains(hostname),
+            "duplicate or retired hostname"
+        );
+        ensure!(!account.is_nil() && !id.is_nil(), "invalid reservation");
+        ensure!(
+            names.entries.len() + names.retired.len() < 65536,
+            "name limit"
+        );
+        ensure!(
+            names.accounts.contains_key(&account) || names.accounts.len() < 1024,
+            "enrollment limit"
+        );
         let limits = names
             .accounts
             .entry(account)
             .or_insert_with(|| {
                 Arc::new(Limits {
+                    limit: streams,
                     streams: Arc::new(Semaphore::new(streams)),
                     connections: Arc::new(Semaphore::new(96)),
                 })
             })
             .clone();
+        ensure!(
+            limits.limit == streams,
+            "account quota changed without policy reload"
+        );
         let (lifetime, stopped) = watch::channel(());
+        let reservation = Arc::new(Reservation::new(account, stopped));
+        let claim = Claim {
+            name: hostname.into(),
+            id,
+            account,
+            reservation: Arc::downgrade(&reservation),
+        };
         names.entries.insert(
             hostname.to_owned(),
             Arc::new(Entry {
-                reservation: Arc::new(Reservation::new(account, stopped)),
+                reservation,
+                id,
+                account,
                 limits,
                 _lifetime: lifetime,
             }),
         );
-        Ok(())
+        Ok(claim)
     }
 
-    pub fn retire(&self, hostname: &str) {
-        self.names
-            .write()
-            .expect("route directory")
+    pub fn retire(&self, claim: &Claim) -> bool {
+        let mut names = self.names.write().expect("route directory");
+        if !names.entries.get(&claim.name).is_some_and(|entry| {
+            entry.id == claim.id
+                && entry.account == claim.account
+                && claim
+                    .reservation
+                    .ptr_eq(&Arc::downgrade(&entry.reservation))
+        }) {
+            return false;
+        }
+        if let Some(entry) = names.entries.remove(&claim.name) {
+            entry._lifetime.send_replace(());
+        }
+        names.retired.insert(claim.name.clone());
+        if !names
             .entries
-            .remove(hostname);
-    }
-
-    pub fn bind(
-        &self,
-        hostname: &str,
-        account: Uuid,
-        publication: Publication,
-        backend: Arc<dyn Backend>,
-        grants: Option<Grants>,
-    ) -> Result<Lease> {
-        ensure!(self.stopped.has_changed().is_ok(), "listener stopped");
-        self.entry(hostname)
-            .ok_or_else(|| anyhow::anyhow!("unreserved hostname"))?
-            .reservation
-            .bind(account, publication, backend, grants)
-    }
-
-    /// In-process fixture only. The wire protocol has no dial-target field.
-    pub fn publish(
-        &self,
-        hostname: &str,
-        account: Uuid,
-        publication: Publication,
-        port: NonZeroU16,
-    ) -> Result<Lease> {
-        ensure!(port.get() != self.port, "cannot proxy to the listener");
-        self.bind(
-            hostname,
-            account,
-            publication,
-            Arc::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port.get())),
-            None,
-        )
+            .values()
+            .any(|entry| entry.account == claim.account)
+        {
+            names.accounts.remove(&claim.account);
+        }
+        true
     }
 }
 
@@ -153,7 +199,9 @@ struct ServerLifetime {
 
 impl Drop for ServerLifetime {
     fn drop(&mut self) {
-        self.names.write().expect("route directory").entries.clear();
+        for (_, entry) in self.names.write().expect("route directory").entries.drain() {
+            entry._lifetime.send_replace(());
+        }
     }
 }
 
@@ -165,33 +213,6 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Construct a fixed-name fixture. Machine services supply a dynamic,
-    /// independently validated certificate resolver through `local`.
-    pub fn new(
-        socket: TcpListener,
-        bindings: impl IntoIterator<Item = Binding>,
-        provider: Arc<rustls::crypto::CryptoProvider>,
-    ) -> Result<(Self, Registry)> {
-        let mut certs = ResolvesServerCertUsingSni::new();
-        let mut names = Vec::new();
-        for Binding {
-            hostname,
-            account,
-            certificate,
-        } in bindings
-        {
-            certificate.keys_match()?;
-            certs.add(&hostname, certificate)?;
-            names.push((hostname, account));
-        }
-        ensure!(!names.is_empty(), "no local bindings");
-        let (listener, routes) = Self::local(vec![socket], Arc::new(certs), provider)?;
-        for (name, account) in names {
-            routes.reserve(&name, account, 32)?;
-        }
-        Ok((listener, routes))
-    }
-
     pub fn local(
         sockets: Vec<TcpListener>,
         certs: Arc<dyn rustls::server::ResolvesServerCert>,
@@ -282,20 +303,29 @@ async fn accept(
         let routes = routes.clone();
         tasks.spawn(async move {
             let _ = tcp.set_nodelay(true);
-            let Ok(Ok(stream)) = timeout(Duration::from_secs(5), tls.accept(tcp)).await else {
+            let handshake = async {
+                let hello =
+                    tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp)
+                        .await
+                        .ok()?;
+                let name = hello.client_hello().server_name()?.to_ascii_lowercase();
+                let entry = routes.entry(&name)?;
+                let user = entry.limits.connections.clone().try_acquire_owned().ok()?;
+                let stream = hello.into_stream(tls.config().clone()).await.ok()?;
+                if !routes
+                    .entry(&name)
+                    .is_some_and(|current| Arc::ptr_eq(&entry, &current))
+                {
+                    return None;
+                }
+                Some((name, entry, user, stream))
+            };
+            let Ok(Some((name, entry, user, stream))) =
+                timeout(Duration::from_secs(5), handshake).await
+            else {
                 return;
             };
-            let negotiated = stream.get_ref().1;
-            let Some(name) = negotiated.server_name().map(str::to_ascii_lowercase) else {
-                return;
-            };
-            let Some(entry) = routes.entry(&name) else {
-                return;
-            };
-            let Ok(user) = entry.limits.connections.clone().try_acquire_owned() else {
-                return;
-            };
-            let h2 = negotiated.alpn_protocol() == Some(b"h2");
+            let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
             let conn = Arc::new(forward::Connection {
                 name,
                 port: routes.port,

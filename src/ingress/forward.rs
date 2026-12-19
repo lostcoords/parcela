@@ -144,10 +144,49 @@ pub(super) async fn handle(
     } else {
         format!("{}:{}", conn.name, conn.port)
     };
+    if let Some(expect) = req.headers().get(header::EXPECT) {
+        if !expect.as_bytes().eq_ignore_ascii_case(b"100-continue") {
+            return empty(StatusCode::EXPECTATION_FAILED);
+        }
+        if let Some(tx) = &interim
+            && !req.body().is_end_stream()
+        {
+            let mut response = Response::new(());
+            *response.status_mut() = StatusCode::CONTINUE;
+            if tx.try_send(response).is_err() {
+                return empty(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        }
+        // Hyper handles 100 locally on HTTP/1 body read. Do not make the
+        // backend and the caller wait for each other through the proxy.
+        req.headers_mut().remove(header::EXPECT);
+    }
     let websocket = policy::websocket(&req);
     let front = websocket.then(|| (upgrade::on(&mut req), policy::Upgrade::offer(req.headers())));
     let trailers = req.version() == Version::HTTP_2 || policy::wants_trailers(req.headers());
     policy::prepare_request(req.headers_mut(), &authority, conn.peer, websocket);
+    if req.version() == Version::HTTP_2
+        && !req.body().is_end_stream()
+        && !req.headers().contains_key(header::CONTENT_LENGTH)
+        && !req.headers().contains_key(header::TRAILER)
+    {
+        // HTTP/2 trailers can arrive without prior declaration. Hyper's HTTP/1
+        // client needs a finite declaration before it can forward any of them.
+        req.headers_mut().insert(
+            header::TRAILER,
+            HeaderValue::from_static(
+                "content-digest, repr-digest, digest, server-timing, grpc-status, grpc-message",
+            ),
+        );
+    }
+    // GET and HEAD may have an incoming body even without Content-Length.
+    // Hyper's HTTP/1 client otherwise infers zero length for those methods.
+    if !req.body().is_end_stream() && !req.headers().contains_key(header::CONTENT_LENGTH) {
+        req.headers_mut().insert(
+            header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+    }
     if trailers && !websocket {
         req.headers_mut()
             .insert(header::TE, HeaderValue::from_static("trailers"));
@@ -245,13 +284,29 @@ async fn send(
         }
     });
     if let Some(interim) = interim {
+        let hints = std::sync::atomic::AtomicU8::new(0);
         hyper::ext::on_informational(&mut req, move |response| {
             if response.status().as_u16() != 103 {
                 return;
             }
+            if hints
+                .fetch_update(
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                    |count| (count < 4).then_some(count + 1),
+                )
+                .is_err()
+            {
+                return;
+            }
             let mut hint = Response::new(());
             *hint.status_mut() = response.status();
+            let mut remaining = 4096;
             for link in response.headers().get_all(header::LINK) {
+                if link.len() + 8 > remaining {
+                    return;
+                }
+                remaining -= link.len() + 8;
                 hint.headers_mut().append(header::LINK, link.clone());
             }
             // Hints are optional. Never delay the actual response behind them.

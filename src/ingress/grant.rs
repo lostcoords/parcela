@@ -14,7 +14,7 @@ use std::{
 pub const COOKIE: &str = "__Host-parcela-access";
 
 #[derive(Clone, Default)]
-pub struct Grants(Arc<Mutex<HashMap<[u8; 32], Entry>>>);
+pub(super) struct Grants(Arc<Mutex<HashMap<[u8; 32], Entry>>>);
 
 struct Entry {
     peer: String,

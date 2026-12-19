@@ -47,6 +47,10 @@ export function endpoint(req, res) {
       res.writeHead(204);
       res.end();
       break;
+    case '/request-trailer':
+      req.on('end', () => res.end(req.trailers['server-timing'] || 'absent'));
+      req.resume();
+      break;
     case '/echo':
       void text(req).then(value => res.end(value), () => res.destroy());
       break;
@@ -126,6 +130,19 @@ export async function matrix({ options, authority, session, primary, secondary }
   });
   assert.equal(continued.status, 200);
   assert.equal(continued.body.toString(), 'slow upload');
+  const getBody = await request('/echo', {
+    method: 'GET', headers: { 'Transfer-Encoding': 'chunked' },
+    send(req) { req.end('nonempty GET'); },
+  });
+  assert.equal(getBody.body.toString(), 'nonempty GET');
+  const earlyHints = [];
+  const h1Hint = await request('/early', { send(req) {
+    req.on('information', info => earlyHints.push(info));
+    req.end();
+  } });
+  assert.equal(h1Hint.body.toString(), 'final');
+  assert.equal(earlyHints[0]?.statusCode, 103);
+  assert.equal(earlyHints[0].headers.link, '</asset.css>; rel=preload; as=style');
   const events = await request('/event-id', { headers: { 'Last-Event-ID': '171008' } });
   assert.equal(events.body.toString(), '171008');
   const trailers = await request('/trailers', { headers: { TE: 'trailers' } });
@@ -153,6 +170,23 @@ export async function matrix({ options, authority, session, primary, secondary }
   await raw('/', 'Content-Length: 0\r\nTransfer-Encoding: chunked\r\n', 400, '0\r\n\r\n');
   await raw('/', 'Connection: Authorization\r\n', 400);
   await raw('/', 'Host: ' + host + '\r\n', 400);
+  const h2Get = session.request({ ':path': '/echo', ':authority': authority(secondary) }, { endStream: false });
+  h2Get.end('nonempty H2 GET');
+  assert.equal(await text(h2Get), 'nonempty H2 GET');
+  cases++;
+  const wait = session.request({ ':path': '/echo', ':authority': authority(secondary),
+    ':method': 'POST', expect: '100-continue' }, { endStream: false });
+  const [interim] = await Promise.race([once(wait, 'headers'), delay(1500, [], { ref: false })]);
+  assert.equal(interim?.[':status'], 100);
+  wait.end('h2 continue');
+  assert.equal(await text(wait), 'h2 continue');
+  cases++;
+  const requestTrailer = session.request({ ':method': 'POST', ':path': '/request-trailer',
+    ':authority': authority(secondary) }, { waitForTrailers: true });
+  requestTrailer.on('wantTrailers', () => requestTrailer.sendTrailers({ 'server-timing': 'db;dur=3' }));
+  requestTrailer.end('body');
+  assert.equal(await text(requestTrailer), 'db;dur=3');
+  cases++;
   const hints = [];
   const early = session.request({ ':path': '/early', ':authority': authority(secondary) });
   early.on('headers', h => hints.push(h));
@@ -165,7 +199,7 @@ export async function matrix({ options, authority, session, primary, secondary }
   console.log('PASS ' + cases + ' HTTP cases, including unchanged bytes, framing, 100, 103, trailers and slow upload');
 }
 
-export async function grants({ update, session, secondary, authority, websocket, ping, within, server }) {
+export async function grants({ update, session, secondary, authority, websocket, ping, within, server, options }) {
   const name = authority(secondary);
   const cookie = n => '__Host-parcela-access=' + String(n).padStart(32, '0');
   const headers = (path, n) => ({ ':path': path, ':authority': name, ...(n == null ? {} : {
@@ -206,6 +240,16 @@ export async function grants({ update, session, secondary, authority, websocket,
     stream.on('error', () => {});
     stream.once('close', resolve);
   });
+  const incoming = once(server, 'request');
+  const slow = https({ ...options(secondary), path: '/large/download', headers: { Host: name, Cookie: cookie(0) } });
+  slow.end();
+  const [slowRequest] = await incoming;
+  const [slowResponse] = await once(slow, 'response');
+  slowResponse.on('error', () => {});
+  slowResponse.pause();
+  assert.equal(slowResponse.statusCode, 200);
+  await delay(120);
+  assert(!slowRequest.socket.destroyed);
   const pending = session.request(headers('/pending', 0));
   const accepted = once(server, 'request');
   pending.end();
@@ -223,9 +267,10 @@ export async function grants({ update, session, secondary, authority, websocket,
     await Promise.all([text(pending), text(upload)]);
   };
   await within(2500, 'browser grant revoke', Promise.all([
-    closed(wss), closed(stalled), closed(blocked.socket), closed(upstream.socket), closed(body.socket), finish(),
+    closed(slowRequest.socket), closed(wss), closed(stalled), closed(blocked.socket), closed(upstream.socket), closed(body.socket), finish(),
     update('revoke', 'revoked'),
   ]));
+  slowResponse.destroy();
   assert.equal(stalled.rstCode, 8);
   await changeWindow(65535);
   await check(0, 403);

@@ -1,7 +1,7 @@
 //! Test driver for scripts/check-native.mjs. No external listener or key store.
 //! The caller owns the temporary working directory and three test ports.
 use anyhow::{Context, Result, ensure};
-use parcela::ingress::{Binding, Grant, Grants, Lease, Listener, Publication};
+use parcela::ingress::{Access, Backend, Channel, Grant, Lease, Listener, Opening, Publication};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -13,6 +13,23 @@ use tokio::{
     net::TcpListener,
 };
 use uuid::Uuid;
+
+struct Binding {
+    hostname: String,
+    account: Uuid,
+    certificate: CertifiedKey,
+}
+struct TestApp(NonZeroU16);
+impl Backend for TestApp {
+    fn open(&self) -> Opening<'_> {
+        Box::pin(async {
+            let socket =
+                tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, self.0.get())).await?;
+            socket.set_nodelay(true)?;
+            Ok(Box::new(socket) as Channel)
+        })
+    }
+}
 
 const NAMES: [&str; 2] = ["alpha.localhost", "beta.localhost"];
 
@@ -69,7 +86,18 @@ async fn main() -> Result<()> {
     let accounts = [Uuid::new_v4(), Uuid::new_v4()];
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, ports[0].get())).await?;
     let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let (server, registry) = Listener::new(socket, bindings(accounts, &provider)?, provider)?;
+    let mut certs = rustls::server::ResolvesServerCertUsingSni::new();
+    let bindings = bindings(accounts, &provider)?;
+    for binding in bindings {
+        ensure!(accounts.contains(&binding.account), "invalid fixture");
+        certs.add(&binding.hostname, binding.certificate)?;
+    }
+    let (server, registry) = Listener::local(vec![socket], std::sync::Arc::new(certs), provider)?;
+    let claims = NAMES
+        .iter()
+        .zip(accounts)
+        .map(|(name, account)| registry.reserve(name, account, Uuid::new_v4(), 32))
+        .collect::<Result<Vec<_>>>()?;
     let mut running = tokio::spawn(server.with_header_deadline(Duration::from_secs(2)).run());
     let mut grants: [Option<Grant>; 2] = [None, None];
     let mut leases: [Option<Lease>; 2] = [None, None];
@@ -93,28 +121,23 @@ async fn main() -> Result<()> {
         };
         let Some(command) = command else { break };
         if command == "pair-b" {
-            let table = Grants::default();
+            revisions[1] += 1;
+            let lease = claims[1].bind(
+                Publication {
+                    run: 1,
+                    revision: revisions[1],
+                },
+                std::sync::Arc::new(TestApp(ports[2])),
+                Access::Paired,
+            )?;
             for (i, entry) in grants.iter_mut().enumerate() {
-                *entry = Some(table.approve(
+                *entry = Some(lease.approve(
                     "127.0.0.1",
                     &format!("{i:032}"),
                     Duration::from_secs(60),
                 )?);
             }
-            revisions[1] += 1;
-            leases[1] = Some(registry.bind(
-                NAMES[1],
-                accounts[1],
-                Publication {
-                    run: 1,
-                    revision: revisions[1],
-                },
-                std::sync::Arc::new(std::net::SocketAddrV4::new(
-                    Ipv4Addr::LOCALHOST,
-                    ports[2].get(),
-                )),
-                Some(table),
-            )?);
+            leases[1] = Some(lease);
             println!("paired");
             continue;
         }
@@ -135,7 +158,11 @@ async fn main() -> Result<()> {
                 run: 1,
                 revision: revisions[idx],
             };
-            match registry.publish(NAMES[idx], accounts[idx], publication, ports[idx + 1]) {
+            match claims[idx].bind(
+                publication,
+                std::sync::Arc::new(TestApp(ports[idx + 1])),
+                Access::Local,
+            ) {
                 Ok(lease) => {
                     leases[idx] = Some(lease);
                     println!("added");

@@ -313,7 +313,7 @@ async function test(dir) {
   await matrix({ options, authority, session, primary: A, secondary: B });
   await update('drop-b', 'removed');
   await update('drop-a', 'removed');
-  await grants({ update, session, secondary: B, authority, websocket, ping, within, server: beta });
+  await grants({ update, session, secondary: B, authority, websocket, ping, within, server: beta, options });
   console.log('PASS duplicate claim rejected, only withdrawn routes lost their WSS and SSE streams');
 }
 

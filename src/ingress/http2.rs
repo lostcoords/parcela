@@ -3,6 +3,7 @@
 use super::{
     forward::{self, Connection, FramePoll, Payload},
     lease::Operation,
+    output::{Flush, Wire},
 };
 use h2::{
     Reason, RecvStream, SendStream,
@@ -24,7 +25,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     task::JoinSet,
     time::timeout,
 };
@@ -88,10 +89,23 @@ async fn write_body(mut body: Payload, out: &mut SendStream<Bytes>) -> Result<()
         .map_err(|_| Reason::CANCEL)
 }
 
+type Completions = mpsc::Sender<oneshot::Sender<()>>;
+
+// Submit the completion marker *after* the final DATA or RST_STREAM.
+// The driver only releases these markers following a successful transport
+// flush in a subsequent poll. A stream blocked on credit never reaches here.
+async fn flushed(completions: &Completions) {
+    let (tx, rx) = oneshot::channel();
+    if completions.send(tx).await.is_ok() {
+        let _ = rx.await;
+    }
+}
+
 async fn serve_stream(
     req: Request<RecvStream>,
     mut respond: SendResponse<Bytes>,
     conn: Arc<Connection>,
+    completions: Completions,
 ) {
     let head = req.method() == hyper::Method::HEAD;
     let (tx, mut hints) = mpsc::channel(4);
@@ -128,24 +142,33 @@ async fn serve_stream(
     let Ok(mut out) = respond.send_response(Response::from_parts(parts, ()), finished) else {
         return;
     };
-    if finished {
-        return;
-    }
-    let reason = if let Some(op) = op {
-        tokio::select! {
+    if let Some(op) = op {
+        let result = tokio::select! {
             biased;
             _ = op.revoked() => Err(Reason::CANCEL),
-            r = write_body(body, &mut out) => r,
+            result = async {
+                if !finished { write_body(body, &mut out).await?; }
+                flushed(&completions).await;
+                Ok(())
+            } => result,
+        };
+        if let Err(reason) = result {
+            out.send_reset(reason);
+            flushed(&completions).await;
         }
-    } else {
-        write_body(body, &mut out).await
-    };
-    if let Err(reason) = reason {
+        drop(op);
+    } else if !finished && let Err(reason) = write_body(body, &mut out).await {
         out.send_reset(reason);
     }
 }
 
 pub(super) async fn serve<T: AsyncRead + AsyncWrite + Unpin>(io: T, conn: Arc<Connection>) {
+    let flush = Flush::default();
+    let io = Wire {
+        io,
+        framing: None,
+        flush: flush.clone(),
+    };
     let mut builder = Builder::new();
     builder
         .max_concurrent_streams(64)
@@ -155,9 +178,47 @@ pub(super) async fn serve<T: AsyncRead + AsyncWrite + Unpin>(io: T, conn: Arc<Co
     let Ok(Ok(mut session)) = timeout(Duration::from_secs(5), builder.handshake(io)).await else {
         return;
     };
+    // A peer in the middle of a header block cannot interleave a PING
+    // acknowledgement. Bound a partial frame without imposing a timeout
+    // on an otherwise healthy idle SSE or long-running application request.
+    let Some(mut pings) = session.ping_pong() else {
+        return;
+    };
+    let progress = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if !matches!(
+                timeout(Duration::from_secs(5), pings.ping(h2::Ping::opaque())).await,
+                Ok(Ok(_))
+            ) {
+                return;
+            }
+        }
+    };
+    tokio::pin!(progress);
     let mut tasks = JoinSet::new();
-    while let Some(Ok((req, respond))) = session.accept().await {
+    let (tx, mut rx) = mpsc::channel(64);
+    let mut pending = Vec::new();
+    loop {
+        let accept = poll_fn(|cx| {
+            while let Poll::Ready(Some(waiter)) = rx.poll_recv(cx) {
+                pending.push(waiter);
+            }
+            flush.begin();
+            let result = session.poll_accept(cx);
+            if flush.complete() {
+                pending.clear();
+            }
+            result
+        });
+        let accepted = tokio::select! {
+            _ = &mut progress => break,
+            accepted = accept => accepted,
+        };
+        let Some(Ok((req, respond))) = accepted else {
+            break;
+        };
         while tasks.try_join_next().is_some() {}
-        tasks.spawn(serve_stream(req, respond, conn.clone()));
+        tasks.spawn(serve_stream(req, respond, conn.clone(), tx.clone()));
     }
 }
