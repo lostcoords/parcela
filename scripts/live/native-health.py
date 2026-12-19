@@ -46,6 +46,13 @@ for _ in range(2):
     assert cold["trust"]["valid"] and not any(cold["capabilities"].values())
 print("PASS cold diagnostics verify both sockets without allocating a name or starting the agent")
 
+# Only an explicit launch of the documented project should create Charlie's
+# agent and reserve its hostname. A stop keeps the name, not the run.
+fixture.native_example()
+used = doctor("charlie")
+assert used["agent"] == "reachable" and used["usage"]["names"] == 1
+assert used["usage"]["runs"] == 0
+
 # Bob retained his stopped checkout after the two-account fixture.
 origin, headers = fixture.dashboard("bob")
 

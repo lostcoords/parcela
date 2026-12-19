@@ -893,4 +893,3 @@ if __name__ == "__main__":
     assert Path(__file__) == Path("/native-accounts.py") and os.getppid() > 1
     TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
     exercise()
-    native_example()
