@@ -155,6 +155,30 @@ impl Slot {
         }
     }
 
+    /// The SDK obtains an exact chain for a pinned device or Service. Verify
+    /// again against this edge's own roots before replacing any cached key.
+    /// The caller serializes retrieval and verification on a blocking worker.
+    #[cfg(feature = "private-ingress")]
+    pub fn load_embedded(
+        &self,
+        chain: &[u8],
+        key: &[u8],
+        roots: &RootCertStore,
+        provider: &CryptoProvider,
+    ) -> Result<()> {
+        let _reload = self.reload.try_lock()?;
+        self.ensure_active()?;
+        match Certificate::embedded(&self.name, self.binding, chain, key, roots, provider) {
+            Ok(cert) => self.install(cert),
+            Err(err) => {
+                self.failed(|cert| {
+                    *cert.assignment == Assignment::Embedded && roots.roots.contains(&cert.root)
+                });
+                Err(err)
+            }
+        }
+    }
+
     fn retire(&self) {
         if let Ok(mut entry) = self.entry.write() {
             entry.retired = true;

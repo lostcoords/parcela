@@ -796,3 +796,54 @@ fn maintenance_preflight_authenticates_keys_and_reports_expiry_without_writes()
     assert_eq!(fs::read(path)?, original);
     Ok(())
 }
+
+#[cfg(feature = "private-ingress")]
+#[tokio::test]
+async fn embedded_material_stays_pinned_to_one_name_slot_and_trust_store() -> Result<()> {
+    use rcgen::{CertificateParams, Issuer};
+    const DEVICE: &str = "parcela-abcdefghij234567.tail-test.ts.net";
+    let root = ca("Private test root", 1);
+    let key = KeyPair::generate()?;
+    let mut trust = RootCertStore::empty();
+    trust.add(root.self_signed(&key)?.der().clone())?;
+    let signer = Issuer::new(root, key);
+    let certs = Arc::new(Certificates::operator());
+    let slot = certs.reserve(DEVICE, BINDING)?;
+    let load = |hosts: Vec<String>, roots: &RootCertStore| -> Result<()> {
+        let key = KeyPair::generate()?;
+        let leaf = CertificateParams::new(hosts)?.signed_by(&key, &signer)?;
+        slot.load_embedded(
+            leaf.pem().as_bytes(),
+            key.serialize_pem().as_bytes(),
+            roots,
+            &provider(),
+        )
+    };
+    load(vec![DEVICE.into()], &trust)?;
+    let original = handshake(certs.clone(), trust.clone(), DEVICE)
+        .await
+        .unwrap();
+    for denied in [
+        vec!["*.tail-test.ts.net".into()],
+        vec!["alias.tail-test.ts.net".into()],
+        vec![DEVICE.into(), "alias.tail-test.ts.net".into()],
+    ] {
+        assert!(load(denied, &trust).is_err());
+        assert!(matches!(slot.status(), Status::RenewalPending { .. }));
+        assert_eq!(
+            handshake(certs.clone(), trust.clone(), DEVICE)
+                .await
+                .unwrap(),
+            original
+        );
+    }
+    load(vec![DEVICE.into()], &trust)?;
+    assert_ne!(
+        handshake(certs, trust.clone(), DEVICE).await.unwrap(),
+        original
+    );
+    assert!(load(vec![DEVICE.into()], &RootCertStore::empty()).is_err());
+    assert_eq!(slot.status(), Status::Retired);
+    assert!(load(vec![DEVICE.into()], &trust).is_err());
+    Ok(())
+}

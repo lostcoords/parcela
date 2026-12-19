@@ -24,6 +24,8 @@ use x509_parser::extensions::GeneralName;
 pub(super) enum Assignment {
     Local(String),
     Operator(Operator),
+    #[cfg(feature = "private-ingress")]
+    Embedded,
 }
 
 /// Only constructors in this module can produce validated material.
@@ -194,7 +196,28 @@ impl Operator {
             external_name(name) && self.scope.permits(name),
             "hostname outside the assigned operator scope"
         );
-        let blocks = pem::parse_many(files::read(&self.chain, Access::Public(self.owner_uid))?)?;
+        let chain = files::read(&self.chain, Access::Public(self.owner_uid))?;
+        let key = files::read(&self.key, Access::Private(self.owner_uid))?;
+        let (chain, key) = self.scope.decode(&chain, &key)?;
+        Certificate::verified(
+            name,
+            binding,
+            chain,
+            key,
+            roots,
+            provider,
+            Assignment::Operator(self.clone()),
+        )
+    }
+}
+
+impl Scope {
+    fn decode(
+        &self,
+        pem_chain: &[u8],
+        pem_key: &[u8],
+    ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+        let blocks = pem::parse_many(pem_chain)?;
         ensure!(
             (1..=8).contains(&blocks.len())
                 && blocks.iter().all(|block| block.tag() == "CERTIFICATE"),
@@ -208,16 +231,23 @@ impl Operator {
         let san = leaf
             .subject_alternative_name()?
             .context("missing operator SAN")?;
+        ensure!(!leaf.is_ca(), "a CA cannot be an edge leaf");
+        if let Self::Exact(host) = self {
+            ensure!(
+                san.value.general_names.as_slice() == [GeneralName::DNSName(host)],
+                "expected exactly the requested DNS name"
+            );
+        }
         for item in &san.value.general_names {
             let GeneralName::DNSName(dns) = item else {
                 anyhow::bail!("operator certificates require DNS SANs");
             };
             ensure!(
-                self.scope.permits_san(&dns.to_ascii_lowercase()),
+                self.permits_san(&dns.to_ascii_lowercase()),
                 "operator SAN exceeds its assignment"
             );
         }
-        let mut keys = pem::parse_many(files::read(&self.key, Access::Private(self.owner_uid))?)
+        let mut keys = pem::parse_many(pem_key)
             .map_err(|_| anyhow::anyhow!("invalid operator private key"))?;
         ensure!(
             keys.len() == 1
@@ -229,14 +259,33 @@ impl Operator {
         );
         let key =
             PrivateKeyDer::try_from(keys.remove(0).into_contents()).map_err(anyhow::Error::msg)?;
-        Certificate::verified(
+        Ok((chain, key))
+    }
+}
+
+#[cfg(feature = "private-ingress")]
+impl Certificate {
+    pub(super) fn embedded(
+        name: &str,
+        binding: Uuid,
+        chain: &[u8],
+        key: &[u8],
+        roots: &RootCertStore,
+        provider: &CryptoProvider,
+    ) -> Result<Self> {
+        ensure!(
+            external_name(name) && name.ends_with(".ts.net") && name.split('.').count() == 4,
+            "invalid embedded name"
+        );
+        let (chain, key) = Scope::Exact(name.into()).decode(chain, key)?;
+        Self::verified(
             name,
             binding,
             chain,
             key,
             roots,
             provider,
-            Assignment::Operator(self.clone()),
+            Assignment::Embedded,
         )
     }
 }
