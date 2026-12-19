@@ -18,6 +18,10 @@ cargo clippy --locked --features native --all-targets -- -D warnings
 # reference test. Only the replacement belongs under this invocation trap.
 cargo test --locked --features native --lib -- ingress:: machine:: review:: environment::native:: process::verified:: process::darwin::
 cargo test --locked --features native --example native-review-guest --example native-review-browser
+if [ "$(uname -sm)" = "Linux x86_64" ]; then
+    cargo clippy --locked --features private-ingress --all-targets -- -D warnings
+    cargo test --locked --features private-ingress --lib -- review:: ingress::tailnet:: ingress::grant::preview::
+fi
 cargo build --locked --features native --bin parcela --example native-ingress
 node scripts/check-native.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/native-ingress"
 test ! -e "$PARCELA_CADDY_SENTINEL" || { echo 'native tests attempted to run Caddy' >&2; exit 1; }
