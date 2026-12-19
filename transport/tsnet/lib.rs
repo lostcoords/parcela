@@ -124,6 +124,9 @@ pub struct Incoming {
     /// Present only on an enabled device listener. The operator must still
     /// check the dashboard destination, TLS name, HTTP authority and policy.
     pub control: Option<Authority>,
+    /// Reserved capacity. Mark the ingress peer control-only, then reject
+    /// any TLS name other than the exact dashboard name.
+    pub control_only: bool,
     pub source: SocketAddr,
     pub destination: SocketAddr,
     pub listener: Destination,
@@ -239,6 +242,8 @@ struct KeyPair {
 struct Metadata {
     peer: Peer,
     control: Option<Authority>,
+    #[serde(default)]
+    control_only: bool,
     source: SocketAddr,
     destination: SocketAddr,
     service: u64,
@@ -400,6 +405,9 @@ impl Device {
             },
             _ => return Err(protocol_error()),
         };
+        if meta.control_only && meta.control.is_none() {
+            return Err(protocol_error());
+        }
         if let Some(authority) = &meta.control
             && (listener != Destination::Node
                 || authority.binding.node != meta.peer.node
@@ -411,6 +419,7 @@ impl Device {
             tls,
             peer: meta.peer,
             control: meta.control,
+            control_only: meta.control_only,
             source: meta.source,
             destination: meta.destination,
             listener,
@@ -529,6 +538,7 @@ mod tests {
         assert_eq!(stream.peer.node, "client");
         assert_eq!(stream.peer.user, 27);
         assert_eq!(stream.peer.incarnation.get(), 14);
+        assert!(!stream.control_only);
         assert_eq!(stream.service, 7);
         assert!(stream.source.is_ipv6());
         assert_eq!(stream.destination.port(), 443);

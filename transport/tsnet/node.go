@@ -42,7 +42,7 @@ type node struct {
 	identity     machineIdentity
 	generation   uint64
 	accepted     chan offer
-	slots        chan struct{}
+	slots        connectionBudget
 	certificates chan struct{}
 	peers        peerBook
 	peerDone     chan struct{}
@@ -116,8 +116,8 @@ func attach(srv *tsnet.Server, c config, st *ipnstate.Status, expected *machineI
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &node{ctx: ctx, cancel: cancel, server: srv, client: lc,
 		policy: c, identity: id, generation: generation.Add(1), accepted: make(chan offer),
-		slots: make(chan struct{}, 128), certificates: make(chan struct{}, 2),
-		services: make(map[uint64]*endpoint), stopped: make(chan struct{})}
+		certificates: make(chan struct{}, 2),
+		services:     make(map[uint64]*endpoint), stopped: make(chan struct{})}
 	if expected != nil && n.watchPeers() != nil {
 		cancel()
 		return nil, errIdentity

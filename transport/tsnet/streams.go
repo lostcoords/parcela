@@ -21,6 +21,7 @@ type endpoint struct {
 type metadata struct {
 	Peer        peerIdentity   `json:"peer"`
 	Control     *authority     `json:"control,omitempty"`
+	ControlOnly bool           `json:"control_only,omitempty"`
 	Source      netip.AddrPort `json:"source"`
 	Destination netip.AddrPort `json:"destination"`
 	// Zero only for streams received on the node itself. An explicit Service
@@ -34,6 +35,7 @@ type offer struct {
 	ctx      context.Context
 	meta     metadata
 	writer   chan delivery
+	slot     *connectionSlot
 }
 
 type delivery struct {
@@ -87,16 +89,25 @@ func (e *endpoint) serve(ln net.Listener, dst netip.AddrPort) {
 		if err != nil {
 			return
 		}
-		select {
-		case e.n.slots <- struct{}{}:
-			e.jobs.Go(func() {
-				defer func() { <-e.n.slots }()
-				defer c.Close()
-				e.receive(c, dst)
-			})
-		default:
+		if c.LocalAddr() == nil || c.RemoteAddr() == nil || c.LocalAddr().String() != dst.String() {
 			c.Close()
+			continue
 		}
+		src, err := netip.ParseAddrPort(c.RemoteAddr().String())
+		if err != nil || src.Port() == 0 || !validIP(src.Addr()) {
+			c.Close()
+			continue
+		}
+		slot := e.n.slots.offer(src.Addr())
+		if slot == nil {
+			c.Close()
+			continue
+		}
+		e.jobs.Go(func() {
+			defer e.n.slots.release(slot)
+			defer c.Close()
+			e.receive(c, src, dst, slot)
+		})
 	}
 }
 
@@ -110,28 +121,24 @@ func (e *endpoint) peer(src, dst netip.AddrPort) (*peerSession, error) {
 	return e.n.peers.verify(who, src.Addr())
 }
 
-func (e *endpoint) receive(c net.Conn, dst netip.AddrPort) {
-	if c.LocalAddr() == nil || c.RemoteAddr() == nil || c.LocalAddr().String() != dst.String() {
-		return
-	}
-	src, err := netip.ParseAddrPort(c.RemoteAddr().String())
-	if err != nil || src.Port() == 0 {
-		return
-	}
+func (e *endpoint) receive(c net.Conn, src, dst netip.AddrPort, slot *connectionSlot) {
 	meta := metadata{Source: src, Destination: dst, Service: e.id}
 	if e.service != nil {
 		meta.FQDN = e.service.FQDN
 	}
 	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
 	defer cancel()
-	o := offer{e, ctx, meta, make(chan delivery)}
+	o := offer{e, ctx, meta, make(chan delivery), slot}
 	select {
 	case e.n.accepted <- o:
 	case <-ctx.Done():
 		return
 	}
 	select {
-	case rust := <-o.writer:
+	case rust, ok := <-o.writer:
+		if !ok {
+			return
+		}
 		cancel()
 		defer rust.conn.Close()
 		if e.ctx.Err() != nil {
@@ -192,6 +199,7 @@ func (n *node) take(ctx context.Context, rust net.Conn) (metadata, error) {
 	case <-n.ctx.Done():
 		return metadata{}, errClosed
 	case o := <-n.accepted:
+		defer close(o.writer) // release refused offers without waiting for their deadline
 		st, err := n.status(ctx)
 		if err != nil {
 			return metadata{}, err
@@ -205,9 +213,14 @@ func (n *node) take(ctx context.Context, rust net.Conn) (metadata, error) {
 			return metadata{}, errIdle
 		}
 		o.meta.Peer = peer.identity
+		monitored := false
 		if n.policy.Dashboard && o.endpoint.service == nil {
-			o.meta.Control = n.peers.controlFor(peer)
+			o.meta.Control, monitored = n.peers.controlFor(peer)
 		}
+		if !n.slots.verify(o.slot, peer.identity, monitored) {
+			return metadata{}, errIdle
+		}
+		o.meta.ControlOnly = o.slot.controlOnly
 		select {
 		case o.writer <- delivery{rust, peer}:
 			return o.meta, nil

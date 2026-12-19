@@ -389,7 +389,7 @@ func (f testNetwork) disconnect(t *testing.T, b browser) {
 	check(t, b.cc.Close())
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	for len(f.n.slots) != 0 {
+	for f.n.slots.used() != 0 {
 		check(t, ctx.Err())
 		time.Sleep(10 * time.Millisecond)
 	}

@@ -10,7 +10,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     num::NonZeroU64,
     os::unix::net::UnixStream,
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
 };
 use uuid::Uuid;
 
@@ -37,9 +37,16 @@ pub struct Peer {
     node: String,
     user: NonZeroU64,
     incarnation: NonZeroU64,
+    control_only: bool,
 }
 
 impl Peer {
+    /// Apply the restriction carried separately from the encrypted stream
+    /// by the adapter. This never grants dashboard authority.
+    pub fn control_only(&mut self) {
+        self.control_only = true;
+    }
+
     pub fn node(&self) -> &str {
         &self.node
     }
@@ -71,6 +78,58 @@ pub struct Listener {
     edge: Edge,
     device: Device,
     naming: Naming,
+    ordinary: Pool,
+    reserved: Pool,
+    dashboards: Arc<Pool>,
+}
+
+struct Occupant {
+    node: String,
+    user: NonZeroU64,
+}
+
+// The future holds the only strong reference. Cancelled handshakes and
+// disconnected clients release their slots even if never polled. The table
+// never exceeds the pool size or retains an inactive peer's identity.
+struct Pool {
+    total: usize,
+    per_node: usize,
+    per_user: usize,
+    active: Mutex<Vec<Weak<Occupant>>>,
+}
+
+impl Pool {
+    fn new(total: usize, per_node: usize, per_user: usize) -> Self {
+        Self {
+            total,
+            per_node,
+            per_user,
+            active: Mutex::default(),
+        }
+    }
+
+    fn take(&self, peer: &Peer) -> Result<Arc<Occupant>> {
+        let mut slots = self.active.lock().expect("private connections");
+        let (mut nodes, mut users) = (0, 0);
+        slots.retain(|slot| {
+            let Some(active) = slot.upgrade() else {
+                return false;
+            };
+            nodes += usize::from(active.node == peer.node);
+            users += usize::from(active.user == peer.user);
+            true
+        });
+        ensure!(
+            slots.len() < self.total && nodes < self.per_node && users < self.per_user,
+            "private connection limit"
+        );
+        let occupant = Arc::new(Occupant {
+            node: peer.node.clone(),
+            user: peer.user,
+        });
+        slots.push(Arc::downgrade(&occupant));
+        Ok(occupant)
+    }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -135,12 +194,18 @@ impl Listener {
         if let Naming::Domains(zones) = &naming {
             validate_zones(zones)?;
         }
-        let (edge, lifetime) = Edge::new(443, certs, provider)?;
+        let (mut edge, lifetime) = Edge::new(443, certs, provider)?;
+        // Match the adapter's pre-SNI budgets. After SNI only application
+        // connections use the app edge's semaphore.
+        edge.capacity = Arc::new(tokio::sync::Semaphore::new(96));
         Ok(Self {
             _lifetime: lifetime,
             edge,
             device,
             naming,
+            ordinary: Pool::new(112, 24, 32),
+            reserved: Pool::new(16, 4, 6),
+            dashboards: Arc::new(Pool::new(24, 6, 8)),
         })
     }
 
@@ -151,6 +216,7 @@ impl Listener {
             node: node.into(),
             user: NonZeroU64::new(user).context("invalid peer user")?,
             incarnation,
+            control_only: false,
         })
     }
 
@@ -247,18 +313,21 @@ impl Listener {
         tls: UnixStream,
         evidence: Evidence,
     ) -> Result<impl Future<Output = ()> + Send + 'static + use<>> {
-        let (stream, global) = self.stream(tls, &evidence)?;
-        Ok(self
-            .edge
-            .clone()
-            .serve(stream, Source::Tailnet(evidence), global))
+        ensure!(!evidence.peer.control_only, "dashboard capacity only");
+        let (stream, slot) = self.stream(tls, &evidence)?;
+        let edge = self.edge.clone();
+        let app = edge.capacity.clone().try_acquire_owned()?;
+        Ok(async move {
+            let _slot = slot;
+            edge.serve(stream, Source::Tailnet(evidence), app).await;
+        })
     }
 
     fn stream(
         &self,
         tls: UnixStream,
         evidence: &Evidence,
-    ) -> Result<(tokio::net::UnixStream, tokio::sync::OwnedSemaphorePermit)> {
+    ) -> Result<(tokio::net::UnixStream, Arc<Occupant>)> {
         ensure!(
             evidence.peer.tailnet == self.device.tailnet
                 && evidence.source.port() != 0
@@ -267,10 +336,14 @@ impl Listener {
                 && evidence.destination == SocketAddr::new(evidence.destination.ip(), 443),
             "invalid stream evidence"
         );
-        let global = self.edge.capacity.clone().try_acquire_owned()?;
+        let slot = if evidence.peer.control_only {
+            self.reserved.take(&evidence.peer)?
+        } else {
+            self.ordinary.take(&evidence.peer)?
+        };
         tls.set_nonblocking(true)?;
         let stream = tokio::net::UnixStream::from_std(tls)?;
-        Ok((stream, global))
+        Ok((stream, slot))
     }
 
     /// The dashboard shares the device listener with operator zones. Its
@@ -293,10 +366,12 @@ impl Listener {
             evidence.service.is_none() && self.device.ips.contains(&evidence.destination.ip()),
             "not a verified device listener"
         );
-        let (stream, global) = self.stream(tls, &evidence)?;
+        let (stream, slot) = self.stream(tls, &evidence)?;
         let edge = self.edge.clone();
         let control = self.device.fqdn.clone();
+        let dashboards = self.dashboards.clone();
         Ok(async move {
+            let _slot = slot;
             let deadline = Instant::now() + Duration::from_secs(5);
             let hello =
                 tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream);
@@ -308,13 +383,22 @@ impl Listener {
                 return;
             };
             if !name.eq_ignore_ascii_case(&control) {
+                if evidence.peer.control_only {
+                    return;
+                }
+                let Ok(app) = edge.capacity.clone().try_acquire_owned() else {
+                    return;
+                };
                 return edge
-                    .serve_app(hello, Source::Tailnet(evidence), global, deadline)
+                    .serve_app(hello, Source::Tailnet(evidence), app, deadline)
                     .await;
             }
             if client.alpn().and_then(|mut a| a.next()).is_none() {
                 return;
             }
+            let Ok(_dashboard) = dashboards.take(&evidence.peer) else {
+                return;
+            };
             let tls = hello.into_stream(edge.tls.config().clone());
             let Ok(Ok(stream)) = timeout_at(deadline, tls).await else {
                 return;
@@ -326,7 +410,6 @@ impl Listener {
                 _ = stopped.changed() => {},
                 _ = dashboard(Box::new(stream), http2) => {},
             }
-            drop(global);
         })
     }
 }
@@ -407,6 +490,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn incomplete_tls_is_bounded_while_control_keeps_capacity() -> Result<()> {
+        let listener = listener(Naming::Services)?;
+        let evidence = |node: &str, user, epoch| -> Result<Evidence> {
+            Ok(Evidence {
+                peer: listener.peer(node, user, NonZeroU64::new(epoch).unwrap())?,
+                source: "100.64.0.2:41237".parse()?,
+                destination: "100.64.0.1:443".parse()?,
+                service: None,
+            })
+        };
+        let app = |node: &str, user, epoch| {
+            listener.accept(UnixStream::pair()?.0, evidence(node, user, epoch)?)
+        };
+        // Unpolled futures still own permits. Neither changing incarnation
+        // nor alternating between two nodes of one user bypasses the cap.
+        let mut apps = Vec::new();
+        for i in 1..=24 {
+            apps.push(app("first", 1, i)?);
+        }
+        assert!(app("first", 2, 25).is_err());
+        for _ in 0..8 {
+            apps.push(app("second", 1, 26)?);
+        }
+        assert!(app("third", 1, 27).is_err());
+        for i in 0..64 {
+            apps.push(app(&format!("other-{i}"), 10 + i, 1)?);
+        }
+        assert!(app("another", 100, 1).is_err());
+        let device = |e| listener.accept_device(UnixStream::pair()?.0, e, |_, _| async {});
+        let mut waiting = Vec::new();
+        for i in 0..16 {
+            waiting.push(device(evidence("fourth", 4, i + 1)?)?);
+        }
+        assert!(device(evidence("owner", 5, 1)?).is_err());
+        let owner = || -> Result<Evidence> {
+            let mut e = evidence("owner", 5, 1)?;
+            e.peer.control_only();
+            Ok(e)
+        };
+        assert!(listener.accept(UnixStream::pair()?.0, owner()?).is_err());
+        for _ in 0..4 {
+            waiting.push(device(owner()?)?);
+        }
+        assert!(device(owner()?).is_err());
+        drop(waiting);
+        drop(apps);
+        drop(app("first", 1, 27)?);
+        drop(device(owner()?)?);
+        Ok(())
+    }
+
+    #[test]
+    fn dashboard_tls_limits_cover_reconnects_and_multiple_nodes() -> Result<()> {
+        let listener = listener(Naming::Services)?;
+        let take = |node: &str, user, epoch| {
+            let peer = listener.peer(node, user, NonZeroU64::new(epoch).unwrap())?;
+            listener.dashboards.take(&peer)
+        };
+        let mut held = Vec::new();
+        for epoch in 1..=6 {
+            held.push(take("first", 1, epoch)?);
+        }
+        assert!(take("first", 2, 7).is_err());
+        held.push(take("second", 1, 8)?);
+        held.push(take("second", 1, 9)?);
+        assert!(take("third", 1, 10).is_err());
+        for i in 0..16 {
+            held.push(take(&format!("other-{i}"), i + 10, 1)?);
+        }
+        assert!(take("next", 50, 1).is_err());
+        drop(held);
+        drop(take("first", 1, 2)?);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dashboard_requires_exact_device_destination_sni_and_alpn() -> Result<()> {
         use rustls::{
             ClientConfig, RootCertStore,
@@ -418,27 +577,37 @@ mod tests {
         use tokio_rustls::TlsConnector;
 
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let bundle = rcgen::generate_simple_self_signed(vec![DEVICE.into()])?;
+        const APP: &str = "app.dev.example";
+        let bundle = rcgen::generate_simple_self_signed(vec![DEVICE.into(), APP.into()])?;
         let mut roots = RootCertStore::empty();
         roots.add(bundle.cert.der().clone())?;
         let mut certs = ResolvesServerCertUsingSni::new();
-        certs.add(
-            DEVICE,
-            CertifiedKey::from_der(
-                vec![bundle.cert.der().clone()],
-                PrivatePkcs8KeyDer::from(bundle.signing_key.serialize_der()).into(),
-                &provider,
-            )?,
+        let cert = CertifiedKey::from_der(
+            vec![bundle.cert.der().clone()],
+            PrivatePkcs8KeyDer::from(bundle.signing_key.serialize_der()).into(),
+            &provider,
         )?;
+        certs.add(DEVICE, cert.clone())?;
+        certs.add(APP, cert)?;
+        let account = Uuid::new_v4();
         let listener = Listener::new(
             Device {
                 tailnet: "private".into(),
                 fqdn: DEVICE.into(),
                 ips: vec!["100.64.0.1".parse()?],
             },
-            Naming::Domains(HashMap::from([(Uuid::new_v4(), "dev.example".into())])),
+            Naming::Domains(HashMap::from([(account, "dev.example".into())])),
             Arc::new(certs),
             provider.clone(),
+        )?;
+        let claim = listener.reserve(APP, account, Uuid::new_v4(), 1, None)?;
+        let _lease = claim.bind(
+            Publication {
+                run: 1,
+                revision: 1,
+            },
+            Arc::new("127.0.0.1:29019".parse::<SocketAddrV4>()?),
+            Access::Paired,
         )?;
         let proof = || Evidence {
             peer: listener.peer("client", 45, NonZeroU64::MIN).unwrap(),
@@ -470,19 +639,25 @@ mod tests {
                     .is_err()
             );
         }
-        for (host, alpn, expected) in [
-            (DEVICE, "h2", Some(true)),
-            (DEVICE, "http/1.1", Some(false)),
-            (DEVICE, "unrelated", None),
-            (DEVICE, "", None),
-            ("alias.dev.example", "h2", None),
-            (FIRST, "h2", None),
+        for (host, alpn, reserved, expected) in [
+            (DEVICE, "h2", false, Some(true)),
+            (DEVICE, "http/1.1", true, Some(false)),
+            (DEVICE, "unrelated", false, None),
+            (DEVICE, "", false, None),
+            ("alias.dev.example", "h2", false, None),
+            (FIRST, "h2", false, None),
+            (APP, "http/1.1", false, None),
+            (APP, "http/1.1", true, None),
         ] {
+            let mut evidence = proof();
+            if reserved {
+                evidence.peer.control_only();
+            }
             let (edge, browser) = UnixStream::pair()?;
             let (sent, received) = oneshot::channel();
             let job = tokio::spawn(listener.accept_device(
                 edge,
-                proof(),
+                evidence,
                 |mut channel, h2| async move {
                     let _ = sent.send(h2);
                     let _ = channel.shutdown().await;
@@ -502,7 +677,11 @@ mod tests {
                     tokio::net::UnixStream::from_std(browser)?,
                 )
                 .await;
-            assert_eq!(browser.is_ok(), expected.is_some());
+            assert_eq!(
+                browser.is_ok(),
+                expected.is_some() || (host == APP && !reserved)
+            );
+            drop(browser);
             assert_eq!(received.await.ok(), expected);
             job.await?;
         }

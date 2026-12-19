@@ -23,7 +23,8 @@ func TestControlAuthorityLoss(t *testing.T) {
 		t.Helper()
 		peer, err := b.verify(who, src)
 		check(t, err)
-		return b.controlFor(peer)
+		proof, _ := b.controlFor(peer)
+		return proof
 	}
 	proof := verify()
 	b.control.peers[p.ID].watched = true

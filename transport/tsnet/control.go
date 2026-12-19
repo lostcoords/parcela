@@ -167,24 +167,24 @@ func (p *peerBook) reconciled(orderly bool) bool {
 
 // Only the verified device listener can mint an epoch. No HTTP input, saved
 // record or terminal request can reconstitute one.
-func (b *peerBook) controlFor(s *peerSession) *authority {
+func (b *peerBook) controlFor(s *peerSession) (*authority, bool) {
 	b.Lock()
 	defer b.Unlock()
 	id := s.id
 	c := &b.control
 	if c.gap || b.current[id] != s || !s.online || s.expired() || c.pending(id) {
-		return nil
+		return nil, false
 	}
 	binding := controlBinding{id, s.identity.Node, s.identity.User}
 	w := c.peers[id]
 	if w == nil {
 		w = c.add(binding)
 		if w == nil {
-			return nil
+			return nil, false
 		}
 	}
 	if w.proof.Binding != binding || w.loss == identityLost {
-		return nil
+		return nil, false
 	}
 	if w.loss == transportLost {
 		w.proof.Epoch = controlID()
@@ -192,7 +192,7 @@ func (b *peerBook) controlFor(s *peerSession) *authority {
 	}
 	w.lastSeen, w.key, w.expires = time.Now(), s.key, s.expires
 	proof := w.proof
-	return &proof
+	return &proof, w.watched
 }
 
 // Acknowledgement follows the coordinator's durable commit. Reading alone

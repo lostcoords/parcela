@@ -90,6 +90,10 @@ enum Command {
         routes: Vec<Route>,
     },
     Accept,
+    Refused,
+    DeviceProbe {
+        owner: bool,
+    },
     Control {
         same: bool,
     },
@@ -265,24 +269,53 @@ impl Fixture {
                 self.device.restore_control(&a.binding)?;
                 ensure!(self.device.recheck(a).is_err());
             }
-            Command::Accept => {
+            Command::Refused => ensure!(self.device.accept()?.is_none()),
+            Command::Accept | Command::DeviceProbe { .. } => {
                 let stream = self.device.accept()?.context("no verified connection")?;
                 let service = match stream.listener {
                     Destination::Node => None,
                     Destination::Service { publication, fqdn } => Some((publication.id(), fqdn)),
                 };
+                let mut peer = self.listener.peer(
+                    &stream.peer.node,
+                    stream.peer.user,
+                    stream.peer.incarnation,
+                )?;
+                if stream.control_only {
+                    peer.control_only();
+                }
                 let evidence = tailnet::Evidence {
-                    peer: self.listener.peer(
-                        &stream.peer.node,
-                        stream.peer.user,
-                        stream.peer.incarnation,
-                    )?,
+                    peer,
                     source: stream.source,
                     destination: stream.destination,
                     service,
                 };
-                self.tasks
-                    .spawn(self.listener.accept(stream.tls, evidence)?);
+                if let Command::DeviceProbe { owner } = command {
+                    ensure!(stream.control_only == owner);
+                    if owner {
+                        ensure!(stream.control == self.control);
+                        let proof = self.control.as_ref().context("missing watched owner")?;
+                        self.device.recheck(proof)?;
+                        let cert = self.device.certificate(None)?;
+                        let device = self.device.status(None)?;
+                        self.certs.install(&device.fqdn, &cert.chain, &cert.key)?;
+                    }
+                    self.tasks.spawn(self.listener.accept_device(
+                        stream.tls,
+                        evidence,
+                        move |mut channel, http2| async move {
+                            // A TLS reachability probe only. No dashboard HTTP
+                            // handler, browser credentials or account agent.
+                            if owner && !http2 {
+                                let _ = channel.write_all(b"control").await;
+                                let _ = channel.shutdown().await;
+                            }
+                        },
+                    )?);
+                } else {
+                    self.tasks
+                        .spawn(self.listener.accept(stream.tls, evidence)?);
+                }
             }
             Command::Approve { name, peer, grant } => {
                 let lease = self.leases.get(&name).context("missing route")?;
