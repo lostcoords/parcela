@@ -1,20 +1,25 @@
 //! An owner-approved browser grant is subordinate to a single publication.
 //! Store token digests only. Its revocation leaves other grants on the same
 //! connection alone. Browser enrollment and issuing the cookie are separate.
-use super::lifetime::{Lifetime, Owner};
+mod pairing;
+use super::lifetime::{Deadline, Lifetime, Owner};
 use anyhow::{Result, ensure};
 use hyper::HeaderMap;
+pub use pairing::{Pairing, Visitor, VisitorState};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
 pub const COOKIE: &str = "__Host-parcela-access";
 
 #[derive(Clone, Default)]
-pub(super) struct Grants(Arc<Mutex<HashMap<[u8; 32], Entry>>>);
+pub(super) struct Grants {
+    entries: Arc<Mutex<HashMap<[u8; 32], Entry>>>,
+    pairing: Arc<OnceLock<Weak<Mutex<pairing::Visitors>>>>,
+}
 
 struct Entry {
     peer: String,
@@ -38,6 +43,10 @@ impl Grants {
             !peer.is_empty() && !ttl.is_zero() && ttl <= Duration::from_secs(12 * 3600),
             "invalid grant scope"
         );
+        self.issue(peer, token, Deadline::after(ttl)?)
+    }
+
+    fn issue(&self, peer: &str, token: &str, until: Deadline) -> Result<Grant> {
         ensure!(
             (32..=128).contains(&token.len())
                 && token
@@ -46,13 +55,13 @@ impl Grants {
             "invalid browser token"
         );
         let key = Sha256::digest(token.as_bytes()).into();
-        let mut table = self.0.lock().expect("grant table");
+        let mut table = self.entries.lock().expect("grant table");
         table.retain(|_, e| e.lifetime.live());
         ensure!(
             table.len() < 256 && !table.contains_key(&key),
             "grant limit or duplicate"
         );
-        let (owner, lifetime) = Owner::start(ttl)?;
+        let (owner, lifetime) = Owner::until(until)?;
         table.insert(
             key,
             Entry {
@@ -66,7 +75,7 @@ impl Grants {
     pub(super) fn check(&self, headers: &HeaderMap, peer: &str) -> Option<Lifetime> {
         let token = unique_cookie(headers, COOKIE)?;
         let key: [u8; 32] = Sha256::digest(token).into();
-        let table = self.0.lock().expect("grant table");
+        let table = self.entries.lock().expect("grant table");
         let entry = table.get(&key)?;
         (entry.peer == peer && entry.lifetime.live()).then(|| entry.lifetime.clone())
     }
@@ -74,6 +83,10 @@ impl Grants {
 
 /// Reject duplicates even when a browser split the Cookie fields across H2 headers.
 pub fn unique_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a [u8]> {
+    cookie(headers, name).ok().flatten()
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a [u8]>, ()> {
     let mut token = None;
     for field in headers.get_all(hyper::header::COOKIE) {
         for pair in field
@@ -82,16 +95,16 @@ pub fn unique_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a [u8]>
             .map(<[u8]>::trim_ascii)
         {
             let mut parts = pair.splitn(2, |&b| b == b'=');
-            let key = parts.next()?.trim_ascii();
+            let key = parts.next().ok_or(())?.trim_ascii();
             if key.eq_ignore_ascii_case(name.as_bytes()) {
                 if key != name.as_bytes() || token.is_some() {
-                    return None;
+                    return Err(());
                 }
-                token = Some(parts.next()?);
+                token = Some(parts.next().filter(|v| !v.is_empty()).ok_or(())?);
             }
         }
     }
-    token.filter(|v| !v.is_empty())
+    Ok(token)
 }
 
 #[cfg(test)]

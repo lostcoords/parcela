@@ -126,14 +126,17 @@ impl Lease {
     /// The granting capability belongs to this publication, never to a
     /// free-standing ACL that could be reused for a different service.
     pub fn approve(&self, peer: &str, token: &str, ttl: Duration) -> Result<Grant> {
+        self.live_grants()?.approve(peer, token, ttl)
+    }
+
+    pub(super) fn live_grants(&self) -> Result<&Grants> {
         ensure!(
             matches!(self.listener.has_changed(), Ok(false)) && self.life.live(),
             "publication closed"
         );
         self.grants
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("local publication"))?
-            .approve(peer, token, ttl)
+            .ok_or_else(|| anyhow::anyhow!("local publication"))
     }
 
     /// A late heartbeat cannot revive a dead publication.

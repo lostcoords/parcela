@@ -1,6 +1,7 @@
 //! Test driver for scripts/check-native.mjs. No external listener or key store.
 //! The caller owns the temporary working directory and three test ports.
 use anyhow::{Context, Result, ensure};
+use parcela::ingress::grant::Pairing;
 use parcela::ingress::{Access, Backend, Channel, Grant, Lease, Listener, Opening, Publication};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -101,6 +102,7 @@ async fn main() -> Result<()> {
     let mut running = tokio::spawn(server.with_header_deadline(Duration::from_secs(2)).run());
     let mut grants: [Option<Grant>; 2] = [None, None];
     let mut leases: [Option<Lease>; 2] = [None, None];
+    let mut pairing: Option<Pairing> = None;
     let mut revisions = [0, 0];
     let mut renew = tokio::time::interval(Duration::from_secs(1));
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -112,6 +114,9 @@ async fn main() -> Result<()> {
                 anyhow::bail!("server stopped");
             }
             _ = renew.tick() => {
+                if let Some(share) = &pairing {
+                    ensure!(share.renew(), "fixture pairing expired");
+                }
                 for lease in leases.iter().flatten() {
                     ensure!(lease.renew(), "fixture lease expired");
                 }
@@ -120,6 +125,41 @@ async fn main() -> Result<()> {
             line = lines.next_line() => line?,
         };
         let Some(command) = command else { break };
+        if command == "share-b" {
+            revisions[1] += 1;
+            let lease = claims[1].bind(
+                Publication {
+                    run: 1,
+                    revision: revisions[1],
+                },
+                std::sync::Arc::new(TestApp(ports[2])),
+                Access::Paired,
+            )?;
+            pairing = Some(lease.pairing(Duration::from_secs(120))?);
+            println!("shared");
+            continue;
+        }
+        if command == "unshare-b" {
+            pairing.take().context("share absent")?.withdraw().await?;
+            println!("unshared");
+            continue;
+        }
+        if let Some(share) = &pairing {
+            if command == "visitors" {
+                println!("{}", serde_json::to_string(&share.visitors()?)?);
+                continue;
+            }
+            if let Some((action, id)) = command.split_once(' ') {
+                let id = Uuid::parse_str(id)?;
+                let result = match action {
+                    "approve" => share.approve(id),
+                    "revoke" => share.revoke(id).await,
+                    _ => anyhow::bail!("unknown pairing action"),
+                };
+                println!("{}", if result.is_ok() { "ok" } else { "refused" });
+                continue;
+            }
+        }
         if command == "pair-b" {
             revisions[1] += 1;
             let lease = claims[1].bind(

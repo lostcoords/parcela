@@ -30,13 +30,14 @@ jobs:
         run: |
           scripts/check-native-listener
           scripts/check-native-trust-macos
-      - name: Vite HMR, isolated CA rotation and the account dashboard
+      - name: Vite HMR, browser approval, CA rotation and the account dashboard
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y libnss3-tools
           (cd tests/fixtures/hmr && npm ci --ignore-scripts && npx playwright install --with-deps chromium)
           cargo build --locked --example native-issuer
           node tests/fixtures/hmr/check.mjs target/debug/examples/native-ingress
+          node tests/fixtures/hmr/check-pairing.mjs target/debug/examples/native-ingress
           node tests/fixtures/hmr/check-issuer.mjs target/debug/examples/native-issuer 32641
           node tests/fixtures/hmr/check-dashboard.mjs
   reference-streams:

@@ -22,20 +22,29 @@ pub(crate) fn elapsed() -> io::Result<Duration> {
 }
 
 #[derive(Clone, Copy)]
-struct Deadline {
+pub(super) struct Deadline {
     instant: Instant,
     boot: Duration,
 }
 
 impl Deadline {
-    fn after(ttl: Duration) -> io::Result<Self> {
+    pub(super) fn after(ttl: Duration) -> io::Result<Self> {
         Ok(Self {
             instant: Instant::now() + ttl,
             boot: elapsed()?.saturating_add(ttl),
         })
     }
 
-    fn live(self) -> bool {
+    pub(super) fn remaining(self) -> Duration {
+        let Ok(now) = elapsed() else {
+            return Duration::ZERO;
+        };
+        self.boot
+            .saturating_sub(now)
+            .min(self.instant.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn live(self) -> bool {
         Instant::now() < self.instant && elapsed().is_ok_and(|now| now < self.boot)
     }
 }
@@ -55,7 +64,14 @@ pub(super) struct Work(watch::Sender<usize>);
 
 impl Owner {
     pub fn start(ttl: Duration) -> io::Result<(Self, Lifetime)> {
-        let (until, deadline) = watch::channel(Deadline::after(ttl)?);
+        Self::until(Deadline::after(ttl)?)
+    }
+
+    pub(super) fn until(end: Deadline) -> io::Result<(Self, Lifetime)> {
+        if !end.live() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "deadline elapsed"));
+        }
+        let (until, deadline) = watch::channel(end);
         let (work, count) = watch::channel(0);
         Ok((
             Self { until, count },

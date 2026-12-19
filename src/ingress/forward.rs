@@ -176,15 +176,23 @@ pub(super) async fn handle(
     let Some(route) = conn.reservation.current() else {
         return unavailable(&req, &conn);
     };
+    if let Some(grants) = &route.grants
+        && let Some(response) = grants.consent(&req, &conn.identity, conn.name.as_str(), conn.port)
+    {
+        return response;
+    }
     let op = match route.enter(req.headers(), &conn.identity, conn.streams.clone()) {
         Ok(op) => op,
         Err(code) => return empty(code),
     };
     let shared = op.route.grants.is_some();
     let dashboard = op.route.dashboard;
-    if !shared && req.uri().path().starts_with("/_parcela/") {
+    if req.uri().path().starts_with("/_parcela/") {
         return empty(
-            if req.method() == Method::HEAD && req.uri().path() == "/_parcela/unavailable" {
+            if !shared
+                && req.method() == Method::HEAD
+                && req.uri().path() == "/_parcela/unavailable"
+            {
                 StatusCode::NO_CONTENT
             } else {
                 StatusCode::NOT_FOUND

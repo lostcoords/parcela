@@ -1,0 +1,318 @@
+//! The owner holds one pairing capability for one publication. Unapproved
+//! browsers can only request access and collect the result of that request.
+//! The comparison code is public. It cannot be exchanged for a credential.
+mod pages;
+#[cfg(test)]
+mod tests;
+
+use super::{COOKIE, Deadline, Grant, Grants, cookie};
+use crate::ingress::{
+    Lease,
+    forward::{self, Payload, Reply},
+};
+use anyhow::{Context, Result, ensure};
+use hyper::{Method, Request, StatusCode};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
+};
+use uuid::Uuid;
+
+const OFFER: &str = "__Host-parcela-offer";
+const REQUEST: &str = "/_parcela/request";
+const ENTER: &str = "/_parcela/enter";
+const REQUEST_TTL: Duration = Duration::from_secs(5 * 60);
+const MAX_VISITORS: usize = 128;
+
+/// The owner API exposes no cookie, cookie digest, path or request headers.
+#[derive(Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum VisitorState {
+    Requested,
+    Approved,
+    Active,
+}
+
+#[derive(Serialize)]
+pub struct Visitor {
+    pub id: Uuid,
+    pub peer: String,
+    pub code: Option<String>,
+    pub state: VisitorState,
+    pub expires_in: u64,
+}
+
+enum Phase {
+    Offered,
+    Requested(String),
+    Approved(String),
+    Active(Grant),
+}
+
+struct Browser {
+    proof: [u8; 32],
+    peer: String,
+    expires: Deadline,
+    phase: Phase,
+}
+
+pub(super) struct Visitors {
+    end: Deadline,
+    browsers: BTreeMap<Uuid, Browser>,
+    attempts: Vec<(String, Deadline)>,
+}
+
+#[must_use = "dropping the owner withdraws the share and its browsers"]
+pub struct Pairing {
+    lease: Lease,
+    visitors: Arc<Mutex<Visitors>>,
+}
+
+impl Lease {
+    /// Consume the private publication. An owner may not mix manually
+    /// issued grants with the visitor approval ceremony.
+    pub fn pairing(self, duration: Duration) -> Result<Pairing> {
+        let grants = self.live_grants()?;
+        ensure!(
+            duration.as_secs() > 0 && duration <= Duration::from_secs(12 * 3600),
+            "invalid share duration"
+        );
+        ensure!(
+            grants.entries.lock().expect("grant table").is_empty(),
+            "already granted"
+        );
+        let visitors = Arc::new(Mutex::new(Visitors {
+            end: Deadline::after(duration)?,
+            browsers: BTreeMap::new(),
+            attempts: Vec::new(),
+        }));
+        ensure!(
+            grants.pairing.set(Arc::downgrade(&visitors)).is_ok(),
+            "pairing already enabled"
+        );
+        Ok(Pairing {
+            lease: self,
+            visitors,
+        })
+    }
+}
+
+impl Pairing {
+    fn current(&self) -> Result<MutexGuard<'_, Visitors>> {
+        let mut visitors = self.visitors.lock().expect("visitors");
+        self.lease.live_grants()?;
+        visitors.refresh()?;
+        Ok(visitors)
+    }
+
+    pub fn visitors(&self) -> Result<Vec<Visitor>> {
+        let visitors = self.current()?;
+        Ok(visitors
+            .browsers
+            .iter()
+            .filter_map(|(&id, browser)| {
+                let (state, code) = match &browser.phase {
+                    Phase::Offered => return None,
+                    Phase::Requested(code) => (VisitorState::Requested, Some(code.clone())),
+                    Phase::Approved(code) => (VisitorState::Approved, Some(code.clone())),
+                    Phase::Active(_) => (VisitorState::Active, None),
+                };
+                Some(Visitor {
+                    id,
+                    peer: browser.peer.clone(),
+                    state,
+                    code,
+                    expires_in: browser
+                        .expires
+                        .remaining()
+                        .min(visitors.end.remaining())
+                        .as_secs(),
+                })
+            })
+            .collect())
+    }
+
+    /// Called by the authenticated owner after confirming the current
+    /// share, endpoint, peer and code. Redemption still requires the browser.
+    pub fn approve(&self, id: Uuid) -> Result<()> {
+        let mut visitors = self.current()?;
+        let browser = visitors.browsers.get_mut(&id).context("request expired")?;
+        let Phase::Requested(code) = &browser.phase else {
+            anyhow::bail!("request already decided")
+        };
+        browser.phase = Phase::Approved(code.clone());
+        Ok(())
+    }
+
+    /// Remove the request under the lock. For an active grant, close
+    /// admission and wait for the streams without holding that lock.
+    pub async fn revoke(&self, id: Uuid) -> Result<()> {
+        let browser = self
+            .current()?
+            .browsers
+            .remove(&id)
+            .context("unknown visitor")?;
+        if let Phase::Active(grant) = browser.phase {
+            grant.revoke().await?;
+        }
+        Ok(())
+    }
+
+    pub fn remaining(&self) -> Duration {
+        self.current()
+            .map(|v| v.end.remaining())
+            .unwrap_or_default()
+    }
+
+    pub fn renew(&self) -> bool {
+        !self.remaining().is_zero() && self.lease.renew()
+    }
+
+    pub async fn withdraw(self) -> std::io::Result<()> {
+        self.lease.withdraw().await
+    }
+}
+
+fn token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn code() -> String {
+    let bits = Uuid::new_v4().as_u128() as u32;
+    format!("{:04X}-{:04X}", bits >> 16, bits & 0xffff)
+}
+
+impl Visitors {
+    fn refresh(&mut self) -> Result<()> {
+        ensure!(self.end.live(), "share expired");
+        self.browsers.retain(|_, b| b.expires.live());
+        self.attempts.retain(|(_, expiry)| expiry.live());
+        Ok(())
+    }
+
+    fn offer(&mut self, peer: &str) -> Result<Reply> {
+        // Bound both state and arrival rate, including abandoned offers.
+        if self.browsers.len() >= MAX_VISITORS
+            || self.attempts.len() >= 64
+            || self.attempts.iter().filter(|(p, _)| p == peer).count() >= 6
+        {
+            return Ok(forward::empty(StatusCode::TOO_MANY_REQUESTS));
+        }
+        let secret = token();
+        self.attempts
+            .push((peer.into(), Deadline::after(Duration::from_secs(60))?));
+        self.browsers.insert(
+            Uuid::new_v4(),
+            Browser {
+                proof: Sha256::digest(secret.as_bytes()).into(),
+                peer: peer.into(),
+                expires: Deadline::after(Duration::from_secs(120))?,
+                phase: Phase::Offered,
+            },
+        );
+        Ok(pages::offer(Some(&secret)))
+    }
+
+    fn visit(
+        &mut self,
+        grants: &Grants,
+        req: &Request<Payload>,
+        peer: &str,
+        origin: &str,
+        proof: Option<&[u8]>,
+    ) -> Result<Reply> {
+        self.refresh()?;
+        ensure!(
+            !peer.is_empty() && peer.len() <= 256 && !peer.contains(char::is_control),
+            "invalid peer"
+        );
+        let digest = proof.map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)));
+        let found = self.browsers.iter().find_map(|(&id, b)| {
+            (b.peer == peer && Some(b.proof) == digest && !matches!(b.phase, Phase::Active(_)))
+                .then_some(id)
+        });
+        if req.method() == Method::GET && !req.uri().path().starts_with("/_parcela/") {
+            if let Some(id) = found {
+                return Ok(match &self.browsers[&id].phase {
+                    Phase::Requested(code) | Phase::Approved(code) => pages::waiting(code),
+                    Phase::Offered => pages::offer(None),
+                    Phase::Active(_) => unreachable!(),
+                });
+            }
+            return self.offer(peer);
+        }
+        ensure!(
+            pages::same_origin_form(req, origin),
+            "expected a same-origin form"
+        );
+        let Some(id) = found else {
+            ensure!(
+                matches!(req.uri().path(), REQUEST | ENTER),
+                "unknown pairing path"
+            );
+            return Ok(pages::ended());
+        };
+        match (&self.browsers[&id].phase, req.uri().path()) {
+            (Phase::Offered, REQUEST) => {
+                let code = code();
+                ensure!(!self.browsers.values().any(|b| matches!(&b.phase, Phase::Requested(c) | Phase::Approved(c) if c == &code)), "comparison code collision");
+                let browser = self.browsers.get_mut(&id).expect("known visitor");
+                browser.phase = Phase::Requested(code.clone());
+                browser.expires = Deadline::after(REQUEST_TTL)?;
+                Ok(pages::waiting(&code))
+            }
+            (Phase::Requested(code), ENTER) => Ok(pages::waiting(code)),
+            (Phase::Approved(_), ENTER) => {
+                let access = token();
+                let grant = grants.issue(peer, &access, self.end)?;
+                let browser = self.browsers.get_mut(&id).expect("known visitor");
+                browser.phase = Phase::Active(grant);
+                browser.expires = self.end;
+                Ok(pages::enter(&access, self.end.remaining()))
+            }
+            _ => anyhow::bail!("invalid visitor transition"),
+        }
+    }
+}
+
+impl Grants {
+    pub(in crate::ingress) fn consent(
+        &self,
+        req: &Request<Payload>,
+        peer: &str,
+        name: &str,
+        port: u16,
+    ) -> Option<Reply> {
+        let owner = self.pairing.get()?;
+        let denied = || Some(forward::empty(StatusCode::FORBIDDEN));
+        let Ok(proof) = cookie(req.headers(), OFFER) else {
+            return denied();
+        };
+        if cookie(req.headers(), COOKIE).is_err() {
+            return denied();
+        }
+        if self.check(req.headers(), peer).is_some() {
+            return None;
+        }
+        if !pages::navigation(req) {
+            return denied();
+        }
+        let Some(visitors) = Weak::upgrade(owner) else {
+            return denied();
+        };
+        let origin = if port == 443 {
+            format!("https://{name}")
+        } else {
+            format!("https://{name}:{port}")
+        };
+        visitors
+            .lock()
+            .expect("visitors")
+            .visit(self, req, peer, &origin, proof)
+            .ok()
+            .or_else(denied)
+    }
+}
