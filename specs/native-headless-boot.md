@@ -46,7 +46,7 @@ Use the [Linux guest prerequisites](native-installation.md#reproduce-the-linux-c
 scripts/check-native-lifecycle-vm --headless "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
 ```
 
-On 19 December 2026 the optimized Linux x86-64 candidate passed all 14 checks. The builder used rustc 1.95.0 and QEMU 11.1.4. The guest used the signed Arch bootstrap and Linux 7.2.11. The first run exposed a 503 from the account dashboard immediately after the service became active. Waiting for the published route fixed the failure and the same HTTPS assertion passed on the next two cold boots.
+On 19 December 2026 the optimized Linux x86-64 candidate passed all 15 checks. The builder used rustc 1.95.0 and QEMU 11.1.4. The guest used the signed Arch bootstrap and Linux 7.2.11. The first run exposed a 503 from the account dashboard immediately after the service became active. Waiting for the published route fixed the failure and the same HTTPS assertion passed on the next two cold boots.
 
 The [fixture](../scripts/live/native-headless.py) carries a disposable 128 MiB ext4 disk through four separate KVM boots. Each boot has four virtual CPUs, 3 GiB RAM, no network adapter and a fresh runtime directory. Only the guest installs accounts, writes service definitions and runs systemd. The HTTPS client verifies the guest CA directly and changes no trust store.
 
@@ -58,3 +58,5 @@ The [fixture](../scripts/live/native-headless.py) carries a disposable 128 MiB e
 | Uninstall | Confirm only the newly selected login starts. Resume provisioning. Interrupt uninstall after unlinking the boot job, then resume and verify removal of the service, boot link and account access. |
 
 The test starts with local-only applications and verifies empty grants after reboot. Loss of an active external share needs a separate transport test. Artifact replacement uses two distinct executable images of the same build. The test exercises an OS permission denial on the home directory. It does not exercise an encrypted-home provider, physical hardware, SSH, browser automation or remote authentication.
+
+Before publishing a boot service the installer checks the unified hierarchy and PID 1's cgroup. The installed test masks the cgroup mount for the installer alone. Planning and applying the headless opt-in both refuse this host without touching accounts, units, policy or pending operations. The four-boot on-demand regression also passed all 22 checks.
