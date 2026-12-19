@@ -2,6 +2,7 @@
 //! channel. A delayed stop or renewal can never act on its successor.
 use super::{
     Access, Backend, Binding, Grant, Grants,
+    grant::Admission,
     lifetime::{Lifetime, Owner, Work},
 };
 use anyhow::{Result, ensure};
@@ -94,7 +95,7 @@ pub struct Lease {
 
 pub(super) struct Operation {
     pub route: Route,
-    browser: Option<Lifetime>,
+    pub browser: Option<Admission>,
     _grant: Option<Work>,
     _route: Work,
     _quota: super::quota::Permit,
@@ -268,7 +269,7 @@ impl Route {
             .transpose()?;
         let grant = browser
             .as_ref()
-            .map(|life| life.enter().ok_or(StatusCode::FORBIDDEN))
+            .map(|grant| grant.lifetime.enter().ok_or(StatusCode::FORBIDDEN))
             .transpose()?;
         let route = self
             .witness
@@ -288,7 +289,11 @@ impl Route {
 
 impl Operation {
     pub fn active(&self) -> bool {
-        self.route.active() && self.browser.as_ref().is_none_or(Lifetime::live)
+        self.route.active()
+            && self
+                .browser
+                .as_ref()
+                .is_none_or(|grant| grant.lifetime.live())
     }
 
     pub async fn revoked(&self) {
@@ -296,7 +301,7 @@ impl Operation {
             match &self.browser {
                 Some(g) => tokio::select! {
                     _ = self.route.clone().revoked() => {},
-                    _ = g.clone().revoked() => {},
+                    _ = g.lifetime.clone().revoked() => {},
                 },
                 None => self.route.clone().revoked().await,
             }

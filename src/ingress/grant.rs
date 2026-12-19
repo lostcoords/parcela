@@ -5,8 +5,9 @@ mod pairing;
 pub mod preview;
 use super::lifetime::{Deadline, Lifetime, Owner};
 use anyhow::{Result, ensure};
-use hyper::HeaderMap;
+use hyper::{HeaderMap, StatusCode};
 pub use pairing::{Pairing, Visitor, VisitorState};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -26,15 +27,56 @@ pub(super) struct Grants {
 
 struct Entry {
     peer: String,
-    lifetime: Lifetime,
+    admission: Admission,
+}
+
+/// Only the final upstream status and the time its headers reached the edge.
+/// This says nothing about delivery to a device or the reason for a rejection.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppResponse {
+    pub status: u16,
+    pub at_unix: i64,
+}
+
+type LastResponse = Mutex<Option<AppResponse>>;
+
+#[derive(Clone)]
+pub(super) struct Admission {
+    pub lifetime: Lifetime,
+    // The grant owns the observation. Neither in-flight requests nor a stale
+    // token digest in the table can retain it after the visitor leaves.
+    response: Weak<LastResponse>,
+}
+
+impl Admission {
+    pub fn observe(&self, status: StatusCode) {
+        if !status.is_informational()
+            && let Some(response) = self.response.upgrade()
+        {
+            let mut last = response.lock().expect("app response");
+            *last = Some(AppResponse {
+                status: status.as_u16(),
+                at_unix: time::OffsetDateTime::now_utc().unix_timestamp(),
+            });
+        }
+    }
 }
 
 #[must_use = "dropping a browser grant immediately revokes its streams"]
-pub struct Grant(Owner);
+pub struct Grant {
+    owner: Owner,
+    response: Option<Arc<LastResponse>>,
+}
 
 impl Grant {
+    fn last_app_response(&self) -> Option<AppResponse> {
+        *self.response.as_ref()?.lock().expect("app response")
+    }
+
     pub async fn revoke(self) -> std::io::Result<()> {
-        self.0.drain().await
+        drop(self.response);
+        self.owner.drain().await
     }
 }
 
@@ -63,28 +105,37 @@ impl Grants {
         );
         let key = Sha256::digest(token.as_bytes()).into();
         let mut table = self.entries.lock().expect("grant table");
-        table.retain(|_, e| e.lifetime.live());
+        table.retain(|_, e| e.admission.lifetime.live());
         ensure!(
             table.len() < 256 && !table.contains_key(&key),
             "grant limit or duplicate"
         );
         let (owner, lifetime) = Owner::until(until)?;
+        // Only an explicitly paired app visitor has owner-visible diagnostics.
+        let response = self
+            .pairing
+            .get()
+            .map(|_| Arc::new(LastResponse::default()));
+        let admission = Admission {
+            lifetime,
+            response: response.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        };
         table.insert(
             key,
             Entry {
                 peer: peer.into(),
-                lifetime,
+                admission,
             },
         );
-        Ok(Grant(owner))
+        Ok(Grant { owner, response })
     }
 
-    pub(super) fn check(&self, headers: &HeaderMap, peer: &str) -> Option<Lifetime> {
+    pub(super) fn check(&self, headers: &HeaderMap, peer: &str) -> Option<Admission> {
         let token = unique_cookie(headers, COOKIE)?;
         let key: [u8; 32] = Sha256::digest(token).into();
         let table = self.entries.lock().expect("grant table");
         let entry = table.get(&key)?;
-        (entry.peer == peer && entry.lifetime.live()).then(|| entry.lifetime.clone())
+        (entry.peer == peer && entry.admission.lifetime.live()).then(|| entry.admission.clone())
     }
 }
 

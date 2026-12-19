@@ -15,9 +15,9 @@ use tokio::{
     time::timeout,
 };
 
-// v6 requires the exact reviewed reservation set for retirement.
-// Reject old mutation envelopes before accepting an account or edge command.
-pub const VERSION: u32 = 6;
+// v7 adds the last app response to private visitor replies. Older agents
+// reject unknown fields, so detect an incompatible edge at the handshake.
+pub const VERSION: u32 = 7;
 pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
 const LIMIT: usize = 256 * 1024;
 

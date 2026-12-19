@@ -1,5 +1,7 @@
+mod responses;
+
 use super::*;
-use crate::ingress::{Access, Publication, lease::Reservation};
+use crate::ingress::{Access, Backend, Publication, lease::Reservation};
 use http_body_util::{BodyExt, Empty};
 use hyper::{body::Bytes, header};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -16,9 +18,17 @@ struct Fixture {
 
 impl Fixture {
     fn new(seconds: u64) -> Self {
+        Self::bind(
+            seconds,
+            Arc::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 28173)),
+        )
+        .0
+    }
+
+    fn bind(seconds: u64, backend: Arc<dyn Backend>) -> (Self, Arc<Reservation>) {
         let (tx, rx) = watch::channel(());
         let account = Uuid::new_v4();
-        let registry = Reservation::new(account, rx);
+        let registry = Arc::new(Reservation::new(account, rx));
         let lease = registry
             .bind(
                 account,
@@ -26,16 +36,17 @@ impl Fixture {
                     run: 1,
                     revision: 3,
                 },
-                Arc::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 28173)),
+                backend,
                 Access::Paired,
             )
             .unwrap();
         let grants = lease.live_grants().unwrap().clone();
-        Self {
+        let fixture = Self {
             _listener: tx,
             grants,
             share: lease.pairing(Duration::from_secs(seconds)).unwrap(),
-        }
+        };
+        (fixture, registry)
     }
 
     fn result(&self, request: &Request<Payload>, peer: &str) -> Reply {
@@ -45,9 +56,10 @@ impl Fixture {
     }
 
     fn offer(&self) -> String {
+        let before = self.share.visitors().unwrap().len();
         let reply = self.result(&navigation("/", None), "one");
         assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-        assert!(self.share.visitors().unwrap().is_empty());
+        assert_eq!(self.share.visitors().unwrap().len(), before);
         let pair = first_cookie(&reply);
         assert!(pair.starts_with(OFFER));
         pair
@@ -57,7 +69,8 @@ impl Fixture {
         let offer = self.offer();
         let req = navigation(REQUEST, Some(&offer));
         assert_eq!(self.result(&req, "one").status(), StatusCode::ACCEPTED);
-        let requests = self.share.visitors().unwrap();
+        let mut requests = self.share.visitors().unwrap();
+        requests.retain(|v| v.state == VisitorState::Requested);
         assert_eq!(requests.len(), 1);
         (requests[0].id, offer)
     }
@@ -162,7 +175,8 @@ async fn redemption_belongs_to_one_live_peer_and_share_and_only_once() {
     assert!(f.grants.consent(&app, "one", NAME, 1443).is_none());
     let active = f.grants.check(app.headers(), "one").unwrap();
     advance(Duration::from_secs(4)).await;
-    assert!(!active.live());
+    assert!(!active.lifetime.live());
+    assert!(f.share.visitors().is_err());
     assert!(!f.share.renew());
     assert!(f.grants.check(app.headers(), "one").is_none());
 }

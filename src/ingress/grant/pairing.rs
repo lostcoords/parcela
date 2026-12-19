@@ -5,7 +5,7 @@ mod pages;
 #[cfg(test)]
 mod tests;
 
-use super::{COOKIE, Deadline, Grant, Grants, cookie};
+use super::{AppResponse, COOKIE, Deadline, Grant, Grants, cookie};
 use crate::ingress::{
     Lease,
     forward::{self, Payload, Reply},
@@ -45,6 +45,7 @@ pub struct Visitor {
     pub state: VisitorState,
     pub request_expires_in: Option<u64>,
     pub access_expires_in: u64,
+    pub last_app_response: Option<AppResponse>,
 }
 
 enum Phase {
@@ -130,17 +131,18 @@ impl Pairing {
             .browsers
             .iter()
             .filter_map(|(&id, browser)| {
-                let (state, code) = match &browser.phase {
+                let (state, code, last_app_response) = match &browser.phase {
                     Phase::Offered => return None,
-                    Phase::Requested(code) => (VisitorState::Requested, Some(code.clone())),
-                    Phase::Approved(code) => (VisitorState::Approved, Some(code.clone())),
-                    Phase::Active(_) => (VisitorState::Active, None),
+                    Phase::Requested(code) => (VisitorState::Requested, Some(code.clone()), None),
+                    Phase::Approved(code) => (VisitorState::Approved, Some(code.clone()), None),
+                    Phase::Active(grant) => (VisitorState::Active, None, grant.last_app_response()),
                 };
                 Some(Visitor {
                     id,
                     peer: browser.peer.clone(),
                     state,
                     code,
+                    last_app_response,
                     request_expires_in: (state != VisitorState::Active).then(|| {
                         browser
                             .expires

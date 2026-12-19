@@ -311,6 +311,9 @@ pub(super) async fn handle(
         Ok(result) => result,
         Err(code) => return empty(code),
     };
+    if let Some(browser) = &op.browser {
+        browser.observe(response.status());
+    }
     let switching = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     let mut reply = if switching {
         let Some((front, _)) = front.filter(|(_, offer)| offer.accepts(response.headers())) else {
