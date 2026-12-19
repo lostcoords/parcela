@@ -241,7 +241,13 @@ fn preflight(
     })
 }
 
-fn report(journal: &Journal, changed: bool, resuming: bool, plan: bool) -> Result<Value> {
+fn report(
+    journal: &Journal,
+    retirement: &retirement::Plan,
+    changed: bool,
+    resuming: bool,
+    plan: bool,
+) -> Result<Value> {
     let change = journal.pending.as_ref().unwrap();
     let removing = change.next.is_none();
     let item = change.next.as_ref().or(journal.installed.as_ref()).unwrap();
@@ -259,6 +265,7 @@ fn report(journal: &Journal, changed: bool, resuming: bool, plan: bool) -> Resul
     Ok(json!({
         "schema": 1, "operation": if removing { "uninstall" } else { "install" },
         "rotate_intermediate": change.rotate_from.is_some(),
+        "retirements": retirement.report()?,
         "plan": plan, "changed": changed, "resuming": resuming, "revision": machine.revision,
         "pending_stage": (plan && resuming).then_some(change.stage),
         "executable": EXECUTABLE, "sha256": item.sha256, "services": JOBS,
@@ -331,7 +338,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         .as_ref()
         .is_some_and(|p| p.stage == Stage::Applied)
     {
-        let result = report(&journal, true, true, plan)?;
+        let result = report(&journal, &retirement, true, true, plan)?;
         validate_marker(&journal, true)?;
         if !plan {
             let _lock = installer_lock()?;
@@ -347,11 +354,17 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     let check = preflight(&journal, &owned, &ids, resume)?;
     if plan || !check.changes {
         check_activity(&journal, resume)?;
-        return report(&journal, check.changes, check.resume, plan);
+        return report(&journal, &retirement, check.changes, check.resume, plan);
     }
     eprintln!(
         "{}",
-        serde_json::to_string_pretty(&report(&journal, check.changes, check.resume, true)?)?
+        serde_json::to_string_pretty(&report(
+            &journal,
+            &retirement,
+            check.changes,
+            check.resume,
+            true
+        )?)?
     );
     let _lock = installer_lock()?;
     ensure!(
@@ -374,7 +387,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     } else {
         remove(&journal, &check.jobs, &retirement)?;
     }
-    let result = report(&journal, check.changes, check.resume, false)?;
+    let result = report(&journal, &retirement, check.changes, check.resume, false)?;
     commit(&mut journal)?;
     Ok(result)
 }

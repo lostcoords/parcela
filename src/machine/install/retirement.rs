@@ -12,11 +12,37 @@ use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::PathBuf};
 struct Move {
     source: Directory,
     destination: PathBuf,
-    identity: String,
+    identity: Option<String>,
+}
+
+#[derive(serde::Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Pending,
+    Retired,
+    LostOnReboot,
+}
+
+// st_dev alone misses bind mounts within the same filesystem. Renaming
+// across a mount boundary or renaming a mount point would fail too late.
+#[cfg(target_os = "linux")]
+fn mount_id(path: &std::path::Path) -> Result<u64> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    Ok(info
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .context("cannot verify the retirement mount")?
+        .trim()
+        .parse()?)
 }
 
 impl Move {
-    fn check(&self) -> Result<()> {
+    fn check(&self) -> Result<State> {
         let parent = self
             .destination
             .parent()
@@ -24,23 +50,25 @@ impl Move {
         let exists = Directory::new(parent, 0, 0, 0o700).present()?;
         let mut retired = self.source.clone();
         retired.path = self.destination.clone();
-        let path = if self.source.present()? {
+        let (path, state) = if self.source.present()? {
             ensure!(
                 files::inspect(&retired.path)?.is_none(),
                 "retirement destination already occupied: {}",
                 retired.path.display()
             );
-            &self.source.path
+            (&self.source.path, State::Pending)
         } else if retired.present()? {
-            &retired.path
+            (&retired.path, State::Retired)
         } else {
             // Linux may discard the entire /run tree on a cold restart.
             ensure!(
-                cfg!(target_os = "linux") && self.source.path.starts_with(RUNTIME),
+                cfg!(target_os = "linux")
+                    && self.source.path.starts_with(RUNTIME)
+                    && self.identity.is_none(),
                 "missing retirement source and destination for {}",
                 self.source.path.display()
             );
-            return Ok(());
+            return Ok(State::LostOnReboot);
         };
         let metadata = std::fs::symlink_metadata(path)?;
         let ancestor = if exists {
@@ -50,16 +78,28 @@ impl Move {
         };
         ensure!(
             metadata.dev() == ancestor.metadata()?.dev()
-                && stable_identity(&metadata) == self.identity,
+                && Some(stable_identity(&metadata)) == self.identity,
             "retirement directory changed or cannot be moved atomically: {}",
             path.display()
         );
-        Ok(())
+        #[cfg(target_os = "linux")]
+        {
+            let mount = mount_id(path)?;
+            ensure!(
+                mount == mount_id(ancestor)?
+                    && mount == mount_id(path.parent().context("missing source parent")?)?,
+                "retirement cannot cross a mount boundary: {}",
+                path.display()
+            );
+        }
+        Ok(state)
     }
 
     fn apply(&self) -> Result<()> {
-        self.check()?;
-        files::retire(&self.source.path, &self.destination)
+        if self.check()? == State::Pending {
+            files::retire(&self.source.path, &self.destination)?;
+        }
+        Ok(())
     }
 }
 
@@ -72,6 +112,8 @@ pub(super) struct Plan {
 impl Plan {
     pub fn prepare(journal: &mut Journal, resume: bool) -> Result<Self> {
         let mut plan = Self::default();
+        #[cfg(target_os = "linux")]
+        let rebooted = resume && journal.resume_boot()?;
         let Some(old) = &journal.installed else {
             return Ok(plan);
         };
@@ -82,25 +124,49 @@ impl Plan {
             .collect();
         let mut pin = |path: PathBuf, dest: &str, name: String| -> Result<Move> {
             let source = sources.remove(&path).context("unknown retirement path")?;
+            let destination = PathBuf::from(dest).join(name);
             let identity = if resume {
-                change
+                let saved = change
                     .retirements
-                    .get(&path)
-                    .context("missing retirement identity")?
-                    .clone()
+                    .get_mut(&path)
+                    .context("missing retirement identity")?;
+                #[cfg(target_os = "linux")]
+                if rebooted && path.starts_with(RUNTIME) {
+                    // Only tmpfiles may recreate a lost runtime directory.
+                    // Never adopt a persistent tree or a post-boot archive.
+                    ensure!(
+                        files::inspect(&destination)?.is_none(),
+                        "unexpected retirement destination after reboot"
+                    );
+                    *saved = if source.present()? {
+                        use super::platform::TMPFILES;
+                        let hash = old
+                            .documents
+                            .get(TMPFILES)
+                            .context("missing tmpfiles receipt")?;
+                        ensure!(
+                            files::matches(std::path::Path::new(TMPFILES), &[hash])?,
+                            "unexpected runtime directory after reboot"
+                        );
+                        Some(stable_identity(&std::fs::symlink_metadata(&path)?))
+                    } else {
+                        None
+                    };
+                }
+                saved.clone()
             } else {
                 ensure!(
                     source.present()?,
                     "missing retirement source: {}",
                     path.display()
                 );
-                let identity = stable_identity(&std::fs::symlink_metadata(&path)?);
+                let identity = Some(stable_identity(&std::fs::symlink_metadata(&path)?));
                 change.retirements.insert(path, identity.clone());
                 identity
             };
             Ok(Move {
                 source,
-                destination: PathBuf::from(dest).join(name),
+                destination,
                 identity,
             })
         };
@@ -147,13 +213,27 @@ impl Plan {
         Ok(plan)
     }
 
-    pub fn check(&self) -> Result<()> {
-        for entry in self
-            .accounts
+    fn moves(&self) -> impl Iterator<Item = &Move> {
+        self.accounts
             .iter()
             .flat_map(|(_, entries)| entries)
             .chain(&self.services)
-        {
+    }
+
+    pub fn report(&self) -> Result<Vec<serde_json::Value>> {
+        self.moves()
+            .map(|entry| {
+                Ok(serde_json::json!({
+                    "source":entry.source.path,
+                    "destination":entry.destination,
+                    "state":entry.check()?,
+                }))
+            })
+            .collect()
+    }
+
+    pub fn check(&self) -> Result<()> {
+        for entry in self.moves() {
             entry.check()?;
         }
         Ok(())

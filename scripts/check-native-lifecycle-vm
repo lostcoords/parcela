@@ -1,5 +1,5 @@
 #!/bin/bash
-# A private, disposable ext4 disk carries the same installation through two
+# A private, disposable ext4 disk carries the same installation through four
 # KVM boots. Only the guests may mount it, manage accounts or run systemd.
 set -euo pipefail
 [[ $# -ge 3 && $EUID != 0 ]] || {
@@ -31,7 +31,7 @@ install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
 pack_guest
 cd "$tmp"
 truncate -s 128M task.raw
-for phase in install reboot; do
+for phase in install reboot disable uninstall; do
     mkdir "$phase"
     if ! run_guest 500 4 "$tmp/$phase" '' "lifecycle-$phase" "$(( $(boot_centiseconds) + 50000 ))" ||
         ! grep -q "^PARCELA-LIFECYCLE-$phase-COMPLETE" "$phase/log"; then
@@ -39,6 +39,11 @@ for phase in install reboot; do
         exit 1
     fi
     grep '^PASS ' "$phase/log"
-    if [[ $phase == install ]]; then count=8; else count=9; fi
+    case $phase in
+        install) count=8 ;;
+        reboot) count=6 ;;
+        disable) count=4 ;;
+        uninstall) count=4 ;;
+    esac
     [[ $(grep -c '^PASS ' "$phase/log") == "$count" ]]
 done

@@ -61,7 +61,7 @@ pub struct Change {
     pub rotate_from: Option<String>,
     /// Pin every tree before any proof or service definition is removed.
     #[serde(default)]
-    pub retirements: BTreeMap<PathBuf, String>,
+    pub retirements: BTreeMap<PathBuf, Option<String>>,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -191,6 +191,19 @@ impl Journal {
             "installation journal exceeds 1 MiB"
         );
         files::write(Path::new(RECEIPT), &text, 0o600, 0)
+    }
+
+    /// A pending retirement may remove a group on this boot. Keep all
+    /// reserved GIDs until a later boot without pending work. The changed
+    /// boot and refreshed /run pins are saved in one locked journal write.
+    #[cfg(target_os = "linux")]
+    pub(super) fn resume_boot(&mut self) -> Result<bool> {
+        let current = crate::process::boot_id()?.parse()?;
+        let previous = self
+            .boot
+            .replace(current)
+            .context("missing installation boot ID")?;
+        Ok(previous != current)
     }
 
     pub fn begin(

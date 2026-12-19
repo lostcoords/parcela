@@ -187,6 +187,15 @@ def cuts(args, checkpoints, artifact=STAGE):
         assert plan["pending_stage"] == change["stage"] and plan["operation"] == args[0]
         assert not plan["trust"]["changed"] and plan["audiences"] == ["loopback"]
         assert all(proof not in json.dumps(plan) for proof in change["proofs"].values())
+        moves = plan["retirements"]
+        assert len(moves) == len(change["retirements"])
+        for move in moves:
+            source, dest = Path(move["source"]), Path(move["destination"])
+            assert str(source) in change["retirements"]
+            if source.exists():
+                assert not dest.exists() and move["state"] == "pending"
+            else:
+                assert dest.is_dir() and move["state"] == "retired"
 
 
 def gates(identifier):
@@ -342,10 +351,14 @@ def revocation(user):
             ("group " + name, lambda: name + ":" not in Path("/etc/group").read_text())]
 
 
-def reenroll():
+DISABLE = ("install", "--disable", "bob")
+DISABLE_START = [stage("claiming"), *created(FENCE), stage("provisioning")]
+
+
+def begin_disable():
     old = accounts(json.loads(POLICY.read_text()))
     group = grp.getgrgid(old["bob"]["proof_gid"]).gr_name
-    disable = ("install", "--disable", "bob")
+    disable = DISABLE
     subprocess.run(["gpasswd", "-a", "observer", group], check=True)
     try:
         refused(disable, "reassigned enrollment group")
@@ -361,9 +374,38 @@ def reenroll():
     refused(disable, "retirement destination already occupied")
     refused(("uninstall",), "retirement destination already occupied")
     retired.rmdir()
+    # Linux rejects rename across two mounts of the same device and
+    # rename of a mount point. Both must fail before mutation.
+    for mountpoint in [gate, retired.parent]:
+        subprocess.run(["mount", "--bind", mountpoint, mountpoint], check=True)
+        try:
+            refused(disable, "mount boundary")
+            refused(("uninstall",), "mount boundary")
+        finally:
+            subprocess.run(["umount", mountpoint], check=True)
+    print("PASS same-device bind mounts refused before service or account changes")
     retired.parent.rmdir()
     assert (gate / "proof").is_file()
-    first = [stage("claiming"), *created(FENCE), stage("provisioning"), stage("ready"),
+    cuts(disable, DISABLE_START)
+
+
+def resume(args, paths):
+    assert json.loads(RECEIPT.read_text())["boot"] != BOOT.read_text().strip()
+    assert all(p.is_dir() for p in paths)
+    before = snapshot()
+    plan = admin(*args, "--plan")
+    assert plan["resuming"] and snapshot() == before
+    assert set(map(str, paths)) <= {m["source"] for m in plan["retirements"] if m["state"] == "pending"}
+    print("PASS read-only plan after reboot recognized new runtime directories for", " ".join(args))
+
+
+def reenroll():
+    old = accounts(json.loads(POLICY.read_text()))
+    gate = gates(old["bob"]["id"])[0]
+    retired = STATE / "retired" / old["bob"]["id"]
+    disable = DISABLE
+    resume(disable, [gates(old["bob"]["id"])[2]])
+    first = [stage("ready"),
              replaced(TMPFILES), replaced(POLICY), *removed(gate / "proof"),
              *created(STATE / "retired"), *removed(gate)]
     cuts(disable, first)
@@ -382,6 +424,8 @@ def reenroll():
     rest = [*revocation(old["bob"])[2:], stage("applied"), *removed(FENCE)]
     cuts(disable, rest)
     finish(disable)
+    receipt = json.loads(RECEIPT.read_text())
+    assert receipt["boot"] == BOOT.read_text().strip() and old["bob"]["proof_gid"] in receipt["retired_groups"]
     assert "account_disabled" in fixture.cli("bob", "doctor", success=False)["error"]
     replace = ("install", "--reenroll", "bob")
     start = [stage("claiming"), *created(FENCE), stage("provisioning")]
@@ -399,14 +443,15 @@ def reenroll():
     assert (retired / "state" / "retained").is_file() and not (root / "state" / "retained").exists()
     assert fixture.cli("bob", "doctor")["enrollment"] == new["bob"]["id"]
     assert fixture.cli("alice", "doctor")["enrollment"] == old["alice"]["id"]
-    print(f"PASS Bob's disable and fresh enrollment recovered after {len(first + rest + start + second) + 2} writes")
+    print(f"PASS Bob's disable and fresh enrollment recovered after {len(DISABLE_START + first + rest + start + second) + 2} writes")
 
 
 def uninstall():
     prior = json.loads(RECEIPT.read_text())["installed"]
     users = prior["machine"]["accounts"]
     backup = ROOT.parent / "anchors" / (prior["fingerprint"] + ".crt")
-    sequence = [stage("ready"), *created(FENCE, backup),
+    resume(("uninstall",), [RUNTIME / "issuer", RUNTIME / "edge", *(gates(a["id"])[2] for a in users)])
+    sequence = [*created(FENCE, backup),
                 *removed(*ENABLED, LINK, POLICY, EDGE, SOCKET, ISSUER, TMPFILES)]
     for user in users:
         sequence.extend(revocation(user))
@@ -418,7 +463,7 @@ def uninstall():
         for user in users:
             assert (STATE / "retired" / user["id"] / "state").is_dir()
             assert (fixture.home(user["login"]) / "parcela.yaml").read_text() == fixture.MANIFEST
-    print(f"PASS uninstall recovered after {len(sequence) + 1} writes and released both loopback sockets")
+    print(f"PASS uninstall recovered after {len(sequence) + 2} writes and released both loopback sockets")
     assert admin(*ENROLL, "--port", str(fixture.PORT))["changed"]
     machine = json.loads(POLICY.read_text())
     assert machine["id"] != prior["machine"]["id"] and ROOT.read_bytes() != backup.read_bytes()
@@ -458,8 +503,12 @@ def reboot():
         fixture.check_app(login, value, ipv6=True)
         fixture.cli(login, "down", "--if-run", value["run"])
     print("PASS cold boot drops both sessions and runs while retaining workspace, URL, CA and setup state")
+    begin_disable()
+
+
+def disable():
     reenroll()
-    uninstall()
+    cuts(("uninstall",), [stage("ready")])
 
 
 if __name__ == "__main__":
@@ -468,4 +517,5 @@ if __name__ == "__main__":
         raise SystemExit(2)
     phase = Path("/sys/block/vda/serial").read_text().strip()
     with incumbent(), listener("127.0.0.1", 80):
-        {"lifecycle-install": prepare, "lifecycle-reboot": reboot}[phase]()
+        {"lifecycle-install": prepare, "lifecycle-reboot": reboot,
+         "lifecycle-disable": disable, "lifecycle-uninstall": uninstall}[phase]()

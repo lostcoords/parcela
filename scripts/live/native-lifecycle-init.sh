@@ -12,7 +12,7 @@ mount -t sysfs sys /sys
 phase=$(</sys/block/vda/serial)
 case $phase in
     lifecycle-install) mkfs.ext4 -q /dev/vda ;;
-    lifecycle-reboot) ;;
+    lifecycle-reboot|lifecycle-disable|lifecycle-uninstall) ;;
     *) exit 2 ;;
 esac
 mkdir /disk

@@ -3,7 +3,7 @@ set -Eeuo pipefail
 [[ $EUID == 0 && $PPID == 1 && $0 == /check ]] && grep -qw parcelavm /proc/cmdline || exit 2
 [[ $(ls /sys/class/net) == lo && -b /dev/vda && ! -b /dev/vdb ]] || exit 2
 serial=$(</sys/block/vda/serial)
-[[ $serial =~ ^lifecycle-(install|reboot)$ ]] || exit 2
+[[ $serial =~ ^lifecycle-(install|reboot|disable|uninstall)$ ]] || exit 2
 phase=${BASH_REMATCH[1]}
 report_failure() {
     echo "FAILED at $phase line $1"
