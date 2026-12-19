@@ -35,5 +35,5 @@ echo
 echo "GUEST $(uname -m -r) $(systemctl --version | head -1)"
 /opt/parcela/staging/parcela install --policy /etc/lan.yaml >/run/initial
 [[ $(ss -H -ltn 'sport = :32443' | wc -l) == 2 ]]
-python -Bu /root/native-lan-installed.py
+PYTHON_COLORS=0 python -Bu /root/native-lan-installed.py
 echo PARCELA-LAN-COMPLETE
