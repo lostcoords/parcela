@@ -827,8 +827,33 @@ services:
     print("PASS explicitly retiring a missing checkout keeps its source and data",flush=True)
 
 
+def native_example():
+    # Use the actual documented files from a fresh enrollment. All project
+    # work, including copying the example and editing it, belongs to Charlie.
+    source = Path("/home/charlie/hello")
+    run("charlie", "cp", "-r", "/example", str(source))
+    selector = ("-C", str(source))
+    plan = cli("charlie", *selector, "init")
+    assert not plan["written"] and plan["project"] == "hello"
+    assert (source / "parcela.yaml").read_bytes() == Path("/example/parcela.yaml").read_bytes()
+    active = cli("charlie", *selector, "up")
+    assert active["ready"] and not active["shares"]
+    (endpoint,) = active["endpoints"]
+    url = endpoint["url"]
+    assert request(url)[1] == Path("/example/public/index.html").read_bytes()
+    request(url, "/parcela.yaml", status=404)
+    run("charlie", "sh", "-c", 'printf "Edited" > "$1"', "_", str(source / "public/index.html"))
+    assert request(url, ipv6=True)[1] == b"Edited"
+    status = cli("charlie", *selector, "status", "--wait")
+    assert status["run"] == active["run"] and status["ready"]
+    stopped = cli("charlie", *selector, "down", "--if-run", active["run"])
+    assert not stopped["active"] and (source / "public/index.html").read_bytes() == b"Edited"
+    print("PASS documented project, offline init, private HTTPS, public directory only, live edit and stop")
+
+
 if __name__ == "__main__":
     assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
     assert Path(__file__) == Path("/native-accounts.py") and os.getppid() > 1
     TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
     exercise()
+    native_example()
