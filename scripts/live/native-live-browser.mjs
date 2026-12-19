@@ -18,6 +18,13 @@ let page;
 let origin;
 let input;
 let fixture;
+let deadline;
+
+function interrupted() {
+  process.exitCode = 1;
+  input?.close();
+  void browser?.close().catch(() => {});
+}
 
 async function fresh() {
   await context?.close();
@@ -143,8 +150,12 @@ async function step({ action, host }) {
 }
 
 try {
-  if (offline) fixture = await import('./native-mac-fixture.mjs');
-  input = createInterface({ input: fixture?.commands ?? process.stdin });
+  if (offline) {
+    fixture = await import('./native-mac-fixture.mjs');
+    deadline = setTimeout(interrupted, 560000);
+    for (const signal of ['SIGHUP', 'SIGTERM']) process.once(signal, interrupted);
+  }
+  input = createInterface({ input: fixture?.attach(interrupted) ?? process.stdin });
   const messages = input[Symbol.asyncIterator]();
   const options = fixture ? await fixture.start(JSON.parse((await messages.next()).value)) : [];
   const reply = fixture?.reply ?? (value => console.log(JSON.stringify(value)));
@@ -156,16 +167,22 @@ try {
   });
   await fresh();
   reply('ready');
+  let finished = false;
   for await (const line of messages) {
     const instruction = JSON.parse(line);
-    if (instruction.action === 'end') break;
+    if (instruction.action === 'end') {
+      finished = true;
+      break;
+    }
     reply(await step(instruction) ?? 'ok');
   }
+  if (offline) assert(finished);
 } catch {
   // No browser traces, URLs, comparison codes, or credential output.
   console.error('The isolated Brave step failed');
   process.exitCode = 1;
 } finally {
+  clearTimeout(deadline);
   input?.close();
   fixture?.close();
   process.stdin.destroy();

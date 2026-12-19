@@ -5,81 +5,34 @@ import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { PassThrough } from 'node:stream';
+import { transport } from './native-mac-transport.mjs';
 import { connect } from 'node:tls';
 
 assert(process.platform === 'darwin' && process.argv[2] === '--offline-guest' &&
   process.getuid() !== 0 && process.argv.length === 3);
-const sockets = new Map();
-let id = 0;
 let active = false;
-export const commands = new PassThrough();
+let incoming;
+const listener = createServer(socket => active ? incoming.accept(socket) : socket.destroy());
 
-function write(channel, data) {
-  assert(data.length <= 16384);
-  const header = Buffer.alloc(6);
-  header.writeUInt32BE(channel);
-  header.writeUInt16BE(data.length, 4);
-  assert(process.stdout.writableLength < 1024 * 1024);
-  process.stdout.write(Buffer.concat([header, data]));
+export function attach(failed) {
+  incoming = transport(process.stdin, process.stdout, failed);
+  listener.on('error', incoming.stop);
+  return incoming.commands;
 }
 
 export function reply(value) {
-  write(0, Buffer.from(JSON.stringify(value)));
+  incoming.reply(value);
 }
-
-const listener = createServer(socket => {
-  if (!active || sockets.size >= 12) return socket.destroy();
-  const key = ++id;
-  sockets.set(key, socket);
-  socket.on('data', data => {
-    for (let off = 0; off < data.length; off += 16384) {
-      write(key, data.subarray(off, off + 16384));
-    }
-  });
-  socket.on('error', () => socket.destroy());
-  socket.on('close', () => {
-    if (sockets.delete(key)) write(key, Buffer.alloc(0));
-  });
-});
-
-let pending = Buffer.alloc(0);
-process.stdin.on('data', chunk => {
-  pending = Buffer.concat([pending, chunk]);
-  while (pending.length >= 6) {
-    const key = pending.readUInt32BE();
-    const length = pending.readUInt16BE(4);
-    assert(length <= 16384);
-    if (pending.length < length + 6) return;
-    const bytes = pending.subarray(6, length + 6);
-    pending = pending.subarray(length + 6);
-    if (!key) {
-      assert(length && !bytes.includes(10));
-      commands.write(Buffer.concat([bytes, Buffer.from('\n')]));
-      continue;
-    }
-    const socket = sockets.get(key);
-    if (!socket) continue;
-    if (length && socket.writableLength < 1024 * 1024) {
-      socket.write(bytes);
-    } else {
-      sockets.delete(key);
-      socket.destroy();
-    }
-  }
-});
-process.stdin.on('end', () => commands.end());
 
 export function pause() {
   active = false;
-  for (const s of sockets.values()) s.destroy();
-  sockets.clear();
+  incoming.pause();
 }
 
 export function close() {
   pause();
   listener.close();
-  commands.end();
+  incoming.commands.end();
 }
 
 let expected;
