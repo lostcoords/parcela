@@ -55,25 +55,27 @@ fn state_directory(path: &Path) -> io::Result<File> {
         flags() | OFlags::DIRECTORY | OFlags::RDONLY,
         Mode::empty(),
     )?);
-    let mut components = components.peekable();
-    while let Some(part) = components.next() {
+    let Some(Component::Normal(leaf)) = components.next_back() else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    for part in components {
         let Component::Normal(name) = part else {
             return Err(ErrorKind::InvalidInput.into());
         };
         // Installed ancestors can grant search without listing. Keep each
         // step pinned and refuse links. Only the private leaf needs sync.
         #[cfg(target_os = "linux")]
-        if components.peek().is_some() {
-            parent = File::from(openat(
-                &parent,
-                name,
-                OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::PATH,
-                Mode::empty(),
-            )?);
-            continue;
-        }
-        parent = directory(&parent, name.as_ref())?;
+        let access = OFlags::PATH;
+        #[cfg(not(target_os = "linux"))]
+        let access = OFlags::RDONLY;
+        parent = File::from(openat(
+            &parent,
+            name,
+            OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW | access,
+            Mode::empty(),
+        )?);
     }
+    let parent = directory(&parent, leaf.as_ref())?;
     private(&parent.metadata()?, 0o700)?;
     Ok(parent)
 }

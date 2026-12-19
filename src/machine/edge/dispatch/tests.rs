@@ -798,3 +798,43 @@ fn failed_grant_commit_is_retried_before_dispatch_reopens() -> Result<()> {
     assert!(reg.lookup(NET, &peer).is_err());
     Ok(())
 }
+
+#[test]
+fn a_lost_detach_reply_or_local_only_approval_keeps_other_devices_usable() -> Result<()> {
+    let (_dir, reg) = fixture();
+    let alice = connect(&reg, ALICE);
+    let first = monitor(1);
+    let second = monitor(2);
+    let retired = activate(&alice, &first, 1);
+    let survivor = activate(&alice, &second, 2);
+    let inactive = || Status {
+        active: false,
+        ..status(&retired)
+    };
+    // Local write reached disk but Detach never reached the edge.
+    drop(alice);
+    let alice = reg.attach(ALICE, session())?;
+    assert!(alice.reconcile(&[inactive(), status(&survivor)])? == vec![retired.clone()]);
+    assert!(reg.lookup(NET, &first).is_err());
+    assert_eq!(reg.lookup(NET, &second)?, Some(ALICE));
+    assert!(alice.detach(&retired)? == Some(first.clone()));
+    // The account died after the edge commit, before local deletion.
+    drop(alice);
+    let alice = reg.attach(ALICE, session())?;
+    assert!(
+        alice
+            .reconcile(&[inactive(), status(&survivor)])?
+            .is_empty()
+    );
+    assert!(alice.detach(&retired)?.is_none());
+    assert!(alice.detach(&bind(ALICE, &monitor(3), 3))?.is_none());
+    assert_eq!(reg.lookup(NET, &second)?, Some(ALICE));
+    // Reassignment and stale callers cannot affect one another.
+    let bob = connect(&reg, BOB);
+    let next = activate(&bob, &first, 4);
+    assert!(alice.detach(&retired)?.is_none());
+    assert!(alice.detach(&next).is_err());
+    assert!(bob.detach(&bind(BOB, &first, 1)).is_err());
+    assert_eq!(reg.lookup(NET, &first)?, Some(BOB));
+    Ok(())
+}

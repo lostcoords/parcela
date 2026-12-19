@@ -105,34 +105,11 @@ impl Broker {
                 // Stage request can leave a local-only pending credential.
                 // A lost Detach reply has the same safe retry semantics.
                 let mut live = self.live()?;
-                let owner = live
-                    .accounts
-                    .iter()
-                    .find_map(|(id, p)| {
-                        p.upgrade()
-                            .filter(|entry| entry.session == account.session)
-                            .map(|_| *id)
-                    })
-                    .context(UNAVAILABLE)?;
-                ensure!(
-                    binding.scope()
-                        == &Scope::new(self.installation, owner, &self.tailnet, &self.fqdn)?,
-                    UNAVAILABLE
-                );
-                let assigned = account
-                    .channel
-                    .snapshot()?
-                    .into_iter()
-                    .find(|item| item.node() == binding.node());
-                if let Some(current) = &assigned {
-                    ensure!(*current == binding, UNAVAILABLE);
-                    account.channel.suspend(&binding)?;
-                }
+                let released = account.channel.detach(&binding)?;
                 live.tickets.retain(|_, t| {
                     t.session != account.session || t.visitor.node != binding.node()
                 });
-                if assigned.is_some() {
-                    let peer = account.channel.unbind(&binding)?;
+                if let Some(peer) = released {
                     live.abandoned.push(transport(peer));
                 }
                 Ok(Answer::Done)

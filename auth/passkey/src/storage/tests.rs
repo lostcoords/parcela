@@ -246,3 +246,19 @@ fn compare_and_swap_requires_the_same_stable_peer_and_a_new_digest() {
     assert!(Binding::new(scope(), "", 17, [2; 32]).is_err());
     assert!(Binding::new(scope(), "mac", 0, [2; 32]).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn installed_ancestors_can_deny_listing_but_must_never_accept_links() {
+    let (_owner, path) = private_dir();
+    let envelope = path.join("account");
+    let state = envelope.join("state");
+    fs::create_dir_all(&state).unwrap();
+    mode(&state, 0o700);
+    mode(&envelope, 0o100);
+    drop(Store::initialize(&state, scope()).unwrap());
+    drop(Store::open(&state, scope()).unwrap());
+    symlink(&envelope, path.join("link")).unwrap();
+    denied(&path.join("link/state"));
+    mode(&envelope, 0o700);
+}
