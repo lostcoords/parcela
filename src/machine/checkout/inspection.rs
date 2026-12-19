@@ -17,22 +17,28 @@ pub(in crate::machine) fn inspect(item: &Item, revision: i64) -> Result<Value> {
     let repo = Repository::locate(&checkout.source)?;
     ensure!(matches!(repo.vcs, "git" | "jj"), "not_a_repository");
     // Leave VCS diagnostics and unrelated paths on the host.
-    let selected = discovery::discover(repo.root)
-        .ok()
-        .and_then(|entries| entries.into_iter().find(|entry| entry.source == repo.root))
-        .context("checkout_inspection_unavailable")?;
-    let (revision_id, changes) = if repo.vcs == "git" {
-        let git = selected.git.as_ref().context("git_head_unavailable")?;
-        (git.head.clone(), GitReview::inspect(repo.root, true, true))
+    let (branch, revision_id, changes, name) = if repo.vcs == "git" {
+        let (changes, git) = GitReview::snapshot(repo.root);
+        // An unavailable status (e.g. a configured filter) has no counts.
+        // Still show the revision if the read-only inventory is available.
+        let git = git
+            .or_else(|| discovery::git_at(repo.root))
+            .context("git_head_unavailable")?;
+        (git.branch, git.head, Some(changes), None)
     } else {
-        // Record only the last snapshot. Reading a jj working copy to
-        // discover uncommitted edits would itself create a new snapshot.
-        (jj_commit(repo.root), None)
+        let name = discovery::discover(repo.root)
+            .ok()
+            .and_then(|entries| entries.into_iter().find(|entry| entry.source == repo.root))
+            .and_then(|entry| entry.name)
+            .context("checkout_inspection_unavailable")?;
+        // A jj snapshot would record the uncommitted edits, so read only
+        // the workspace's last recorded commit.
+        (None, jj_commit(repo.root), None, Some(name))
     };
     checkout.validate()?;
     Ok(json!({
         "workspace": checkout.id, "revision": revision, "vcs": repo.vcs,
-        "branch": selected.git.and_then(|git| git.branch), "jj_workspace": selected.name,
+        "branch": branch, "jj_workspace": name,
         "commit": revision_id, "changes": changes
     }))
 }

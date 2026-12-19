@@ -1,4 +1,5 @@
 //! On-demand cleanup review. Never run this work in the polling inventory.
+use super::discovery::GitHead;
 use crate::process;
 use serde::Serialize;
 use std::{path::Path, time::Duration};
@@ -35,13 +36,22 @@ impl GitReview {
         if root.join(".jj").is_dir() {
             return None;
         }
-        Some(scan(root).unwrap_or(Self::Unknown {
-            reason: "Git review unavailable",
-        }))
+        Some(Self::snapshot(root).0)
+    }
+
+    /// Counts and branch details must come from one status command. A
+    /// separate worktree listing could describe a different checkout.
+    pub(crate) fn snapshot(root: &Path) -> (Self, Option<GitHead>) {
+        scan(root).unwrap_or((
+            Self::Unknown {
+                reason: "Git review unavailable",
+            },
+            None,
+        ))
     }
 }
 
-fn scan(root: &Path) -> Option<GitReview> {
+fn scan(root: &Path) -> Option<(GitReview, Option<GitHead>)> {
     let run = |args: &[&str]| {
         let mut git = super::git(root);
         git.arg("--git-dir")
@@ -61,9 +71,12 @@ fn scan(root: &Path) -> Option<GitReview> {
     if keys.split(|&b| b == 0).any(|key| {
         key.starts_with(b"filter.") && (key.ends_with(b".clean") || key.ends_with(b".process"))
     }) {
-        return Some(GitReview::Unknown {
-            reason: "Git filters configured",
-        });
+        return Some((
+            GitReview::Unknown {
+                reason: "Git filters configured",
+            },
+            None,
+        ));
     }
     let status = run(&[
         "-c",
@@ -77,12 +90,12 @@ fn scan(root: &Path) -> Option<GitReview> {
         "--ignore-submodules=all",
         "--untracked-files=all",
     ])?;
-    parse(&status)
+    parse(&status).map(|(counts, head)| (counts, Some(head)))
 }
 
 // NUL records preserve arbitrary path bytes. With rename detection disabled a
 // tracked path occupies exactly one record, even if staged and edited again.
-fn parse(status: &[u8]) -> Option<GitReview> {
+fn parse(status: &[u8]) -> Option<(GitReview, GitHead)> {
     let mut changed = 0;
     let mut untracked = 0;
     let mut ahead = None;
@@ -107,17 +120,29 @@ fn parse(status: &[u8]) -> Option<GitReview> {
             return None;
         }
     }
-    let reason = match (head?, branch?, upstream, ahead) {
+    let (head, branch) = (head?, branch?);
+    let reason = match (head, branch, upstream, ahead) {
         (b"(initial)", ..) => Some("no commits"),
         (_, b"(detached)", ..) => Some("detached HEAD"),
         (_, _, false, _) => Some("no upstream"),
         (_, _, _, None) => Some("upstream unavailable"),
         _ => None,
     };
-    Some(GitReview::Checked {
-        changed,
-        untracked,
-        ahead,
-        reason,
-    })
+    let branch = match branch {
+        b"(detached)" => None,
+        name => Some(String::from_utf8_lossy(name).into_owned()),
+    };
+    let head = match head {
+        b"(initial)" => None,
+        value => Some(std::str::from_utf8(value).ok()?.to_owned()),
+    };
+    Some((
+        GitReview::Checked {
+            changed,
+            untracked,
+            ahead,
+            reason,
+        },
+        GitHead { branch, head },
+    ))
 }
