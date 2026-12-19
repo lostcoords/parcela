@@ -1,11 +1,14 @@
 use super::*;
 use fixture::{json, server, with_names};
-use std::{io::Write, time::Duration};
+use std::{
+    io::Write,
+    time::{Duration, Instant},
+};
 
 const GIT: &str = "/repos/team/shop/git/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn end() -> Instant {
-    Instant::now() + Duration::from_secs(3)
+fn end() -> Window {
+    Window::after(Duration::from_secs(3)).unwrap()
 }
 
 #[test]
@@ -48,7 +51,11 @@ fn paths_and_credentials_are_validated_before_connect() -> Result<()> {
     for token in ["", "x\r\nX: request", "token space", &"a".repeat(4097)] {
         assert!(client.get(GIT, token, 32, end()).is_err());
     }
-    assert!(client.get(GIT, "fake", 32, Instant::now()).is_err());
+    assert!(
+        client
+            .get(GIT, "fake", 32, Window::after(Duration::ZERO)?)
+            .is_err()
+    );
     assert!(client.get(GIT, "fake", MAX_BODY + 1, end()).is_err());
     server.listener.set_nonblocking(true)?;
     assert_eq!(
@@ -153,7 +160,7 @@ fn tls_handshake_and_slow_progress_use_the_same_absolute_timeout() -> Result<()>
             Ok(())
         });
         let start = Instant::now();
-        let deadline = start + Duration::from_millis(150);
+        let deadline = Window::after(Duration::from_millis(150))?;
         assert!(client.get("/user", "ghu_fixture", 32, deadline).is_err());
         assert!(start.elapsed() < Duration::from_millis(450));
         delay.join().unwrap()?;
@@ -169,9 +176,9 @@ fn timed_out_dns_keeps_its_slot_without_retaining_a_request() {
         let (release, wait) = mpsc::channel::<()>();
         wake.push(release);
         let started = tx.clone();
-        let deadline = Instant::now() + Duration::from_millis(50);
+        let deadline = Window::after(Duration::from_millis(50)).unwrap();
         assert!(
-            resolve_with(deadline, move || {
+            resolve_with(&deadline, move || {
                 started.send(()).unwrap();
                 let _ = wait.recv_timeout(Duration::from_secs(2));
                 None
@@ -181,7 +188,7 @@ fn timed_out_dns_keeps_its_slot_without_retaining_a_request() {
         rx.recv_timeout(Duration::from_secs(1)).unwrap();
     }
     assert!(
-        resolve_with(end(), move || {
+        resolve_with(&end(), move || {
             tx.send(()).unwrap();
             None
         })

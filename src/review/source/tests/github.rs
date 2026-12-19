@@ -3,7 +3,7 @@ use crate::review::{
     authority::https::fixture::json as reply,
     installation::{
         Installation,
-        tests::{REPO, REVOKED, issue, scripted, verified},
+        tests::{REPO, REVOKED, issue, local, scripted, verified},
     },
 };
 
@@ -35,7 +35,10 @@ fn database() -> Vec<Value> {
 
 fn replies(data: &[Value]) -> Vec<String> {
     let mut responses = vec![issue("contents"), reply(REPO)];
-    responses.extend(data.iter().map(|record| reply(&record.to_string())));
+    responses.extend(
+        data.iter()
+            .flat_map(|record| [reply(&record.to_string()), reply(REPO)]),
+    );
     responses
 }
 
@@ -52,7 +55,7 @@ fn stage<'a>(f: &'a mut Fixture, app: &Installation) -> Result<Prepared<'a>> {
 #[test]
 fn exact_repository_token_is_revoked_before_boot() -> Result<()> {
     let mut responses = replies(&database());
-    responses.extend([reply(REPO), REVOKED.into()]);
+    responses.push(REVOKED.into());
     let (app, calls) = scripted(responses)?;
     let mut f = Fixture::new()?;
     let staged = app.prepare(
@@ -63,7 +66,7 @@ fn exact_repository_token_is_revoked_before_boot() -> Result<()> {
         &f.initrd,
     )?;
     let requests = verified(calls, "contents")?;
-    assert_eq!(requests.len(), 10);
+    assert_eq!(requests.len(), 15);
     for (index, (endpoint, id)) in [
         ("commits", BASE),
         ("commits", HEAD),
@@ -76,7 +79,7 @@ fn exact_repository_token_is_revoked_before_boot() -> Result<()> {
     .enumerate()
     {
         assert_eq!(
-            requests[index + 2].line,
+            requests[2 * index + 2].line,
             format!("GET /repos/team/shop/git/{endpoint}/{id} HTTP/1.1")
         );
     }
@@ -96,7 +99,7 @@ fn provider_keeps_the_signature_continuation_line_in_the_object_id() -> Result<(
     db[1]["sha"] = json!(hash);
     db[1]["verification"] = json!({"payload":payload,"signature":signature,"reason":"valid"});
     let mut responses = replies(&db);
-    responses.extend([reply(REPO), REVOKED.into()]);
+    responses.push(REVOKED.into());
     let (app, calls) = scripted(responses)?;
     let mut f = Fixture::with(".", &hash, |_| {})?;
     let staged = app.prepare(
@@ -137,10 +140,7 @@ fn changed_source_or_unconfirmed_revocation_never_yields_boot_handles() -> Resul
         responses.push(REVOKED.into());
     }
     responses.extend(replies(&database()));
-    responses.extend([
-        reply(REPO),
-        reply(r#"{"error":"private provider message"}"#),
-    ]);
+    responses.push(reply(r#"{"error":"private provider message"}"#));
     let (app, calls) = scripted(responses)?;
     for index in 0..=cases.len() {
         let mut f = Fixture::new()?;
@@ -163,6 +163,8 @@ fn changed_source_or_unconfirmed_revocation_never_yields_boot_handles() -> Resul
             f.budget.pending()?.unwrap().phase,
             Phase::Reserved
         ));
+        assert!(f.launch.revocation().ended());
+        assert!(stage(&mut f, &app).is_err());
         f.slot.cancel()?;
     }
     let requests = calls.join().unwrap()?;
@@ -184,5 +186,96 @@ fn lost_approval_never_requests_an_installation_token() -> Result<()> {
     let error = stage(&mut f, &app).err().unwrap();
     assert!(!format!("{error:#}").contains("installation"));
     assert!(calls.join().unwrap()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn public_repository_after_one_blob_stops_before_the_next_blob() -> Result<()> {
+    let mut responses = replies(&database()[..5]);
+    *responses.last_mut().unwrap() = reply(&REPO.replace("true", "false"));
+    responses.push(REVOKED.into());
+    let (app, calls) = scripted(responses)?;
+    let mut f = Fixture::new()?;
+    assert!(stage(&mut f, &app).is_err());
+    assert!(f.launch.revocation().ended());
+    let requests = verified(calls, "contents")?;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.line.contains("/blobs/"))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn stop_during_issuance_only_drains_the_token_to_revoke_it() -> Result<()> {
+    let (app, server) = local()?;
+    let mut f = Fixture::new()?;
+    let stop = f.launch.revocation();
+    let calls = std::thread::spawn(move || -> Result<_> {
+        let (post, mut stream) = server.receive()?;
+        stop.revoke();
+        stream.write_all(issue("contents").as_bytes())?;
+        stream.flush()?;
+        let (delete, mut stream) = server.receive()?;
+        stream.write_all(REVOKED.as_bytes())?;
+        stream.flush()?;
+        Ok(vec![post, delete])
+    });
+    assert!(stage(&mut f, &app).is_err());
+    assert_eq!(verified(calls, "contents")?.len(), 2);
+    assert!(stage(&mut f, &app).is_err());
+    Ok(())
+}
+
+#[test]
+fn session_or_launch_revocation_interrupts_a_stalled_blob_and_still_revokes_token() -> Result<()> {
+    use std::time::{Duration, Instant};
+    for logout in [true, false] {
+        let (app, server) = local()?;
+        let mut f = Fixture::new()?;
+        let stop = if logout {
+            f.logout.clone()
+        } else {
+            f.launch.revocation()
+        };
+        let calls = std::thread::spawn(move || -> Result<_> {
+            let mut requests = Vec::new();
+            for response in replies(&database()[..4]) {
+                let (request, mut stream) = server.receive()?;
+                requests.push(request);
+                stream.write_all(response.as_bytes())?;
+                stream.flush()?;
+            }
+            let (get, mut waiting) = server.receive()?;
+            assert!(get.line.contains("/blobs/"));
+            requests.push(get);
+            waiting.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2000\r\nContent-Type: application/json\r\n\r\n{")?;
+            waiting.flush()?;
+            let start = Instant::now();
+            stop.revoke();
+            // No remaining bytes will be sent. A real socket close and
+            // cleanup must beat the five-second network deadline.
+            waiting
+                .sock
+                .set_read_timeout(Some(Duration::from_secs(2)))?;
+            match waiting.sock.read(&mut [0; 64]) {
+                Ok(0) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => anyhow::bail!("expected a closed socket, got {other:?}"),
+            }
+            let (delete, mut stream) = server.receive()?;
+            assert!(start.elapsed() < Duration::from_secs(2));
+            stream.write_all(REVOKED.as_bytes())?;
+            stream.flush()?;
+            requests.push(delete);
+            Ok(requests)
+        });
+        assert!(stage(&mut f, &app).is_err());
+        assert!(f.launch.revocation().ended());
+        verified(calls, "contents")?;
+    }
     Ok(())
 }

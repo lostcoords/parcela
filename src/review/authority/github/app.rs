@@ -7,11 +7,11 @@ mod response;
 mod tests;
 
 use super::{Access, Evidence, Exchange, GitHub, Observer, Policy, Pull, segment};
-use crate::{ingress::elapsed, review::authority::https};
+use crate::review::authority::https;
 use anyhow::{Result, ensure};
 use response::{Identity, Permission, PullRequest, Repository};
 use serde::de::DeserializeOwned;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -63,43 +63,22 @@ impl GitHubApp {
         Ok(Reader {
             client: &self.client,
             bearer: &user.token,
-            end: Deadline::start()?,
+            end: https::Window::after(BUDGET)?,
         })
-    }
-}
-
-struct Deadline {
-    instant: Instant,
-    boot: Duration,
-}
-
-impl Deadline {
-    fn start() -> Result<Self> {
-        Ok(Self {
-            instant: Instant::now() + BUDGET,
-            boot: elapsed()? + BUDGET,
-        })
-    }
-
-    fn check(&self) -> Result<Instant> {
-        let now = Instant::now();
-        let remaining = self.boot.saturating_sub(elapsed()?);
-        ensure!(now < self.instant && !remaining.is_zero(), UNAVAILABLE);
-        Ok(self.instant.min(now + remaining))
     }
 }
 
 struct Reader<'a> {
     client: &'a https::Client,
     bearer: &'a str,
-    end: Deadline,
+    end: https::Window,
 }
 
 impl Reader<'_> {
     fn get<T: DeserializeOwned>(&self, path: &str, limit: usize) -> Result<T> {
         let body = self
             .client
-            .get(path, self.bearer, limit, self.end.check()?)?;
+            .get(path, self.bearer, limit, self.end.clone())?;
         let value = response::decode(&body)?;
         self.end.check()?;
         Ok(value)
@@ -136,7 +115,7 @@ impl GitHub for GitHubApp {
     type User = GitHubUser;
 
     fn exchange(&self, request: Exchange<'_>) -> Result<Self::User> {
-        let end = Deadline::start()?;
+        let end = https::Window::after(BUDGET)?;
         let url_safe = |s: &str| {
             s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -159,7 +138,7 @@ impl GitHub for GitHubApp {
             ("redirect_uri", self.redirect.as_str()),
             ("repository_id", &self.repository.to_string()),
         ]);
-        let body = Zeroizing::new(self.client.exchange(form, end.check()?)?);
+        let body = Zeroizing::new(self.client.exchange(form, end.clone())?);
         let token = response::user_token(&body)?;
         end.check()?;
         Ok(GitHubUser {
@@ -227,7 +206,7 @@ impl GitHub for GitHubApp {
                 &format!("{path}/reviews?per_page=100"),
                 api.bearer,
                 8 * 1024 * 1024,
-                api.end.check()?,
+                api.end.clone(),
             )
         })?;
         api.end.check()?;

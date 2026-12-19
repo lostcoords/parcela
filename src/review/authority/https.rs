@@ -5,6 +5,8 @@ pub(in crate::review) mod fixture;
 pub(in crate::review) mod json;
 #[cfg(test)]
 mod tests;
+mod window;
+pub(in crate::review) use window::Window;
 
 use super::github::{digest, segment};
 use anyhow::{Context, Result, ensure};
@@ -21,7 +23,6 @@ use std::{
     net::{SocketAddr, ToSocketAddrs},
     sync::{Arc, mpsc},
     thread,
-    time::Instant,
 };
 use tokio::{io::AsyncReadExt, net::TcpStream, sync::Semaphore};
 use tokio_rustls::TlsConnector;
@@ -37,14 +38,14 @@ const MAX_POST: usize = 16 * 1024;
 const MAX_CALLS: usize = 8;
 const FAILED: &str = "GitHub request failed";
 
-pub(crate) struct Client {
+pub(in crate::review) struct Client {
     tls: TlsConnector,
     #[cfg(test)]
     fixture: Option<(SocketAddr, Semaphore)>,
 }
 
 impl Client {
-    pub(crate) fn new() -> Result<Self> {
+    pub(in crate::review) fn new() -> Result<Self> {
         Self::with_roots(RootCertStore::from_iter(
             webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
         ))
@@ -65,7 +66,7 @@ impl Client {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(
+    pub(in crate::review) fn for_test(
         address: SocketAddr,
         root: rustls::pki_types::CertificateDer<'static>,
     ) -> Result<Self> {
@@ -91,16 +92,16 @@ impl Client {
         &CALLS
     }
 
-    pub(super) fn exchange(&self, form: Vec<u8>, deadline: Instant) -> Result<Vec<u8>> {
+    pub(super) fn exchange(&self, form: Vec<u8>, deadline: Window) -> Result<Vec<u8>> {
         self.send(Endpoint::Exchange, None, form, MAX_POST, deadline)
     }
 
-    pub(crate) fn get(
+    pub(in crate::review) fn get(
         &self,
         path: &str,
         bearer: &str,
         limit: usize,
-        deadline: Instant,
+        deadline: Window,
     ) -> Result<Vec<u8>> {
         self.send(
             Endpoint::Get(path),
@@ -113,18 +114,18 @@ impl Client {
 
     // The source reader owns installation credentials. No reviewer handle
     // or installation credential is retained by the transport.
-    pub(crate) fn post(
+    pub(in crate::review) fn post(
         &self,
         path: &str,
         bearer: &str,
         json: Vec<u8>,
         limit: usize,
-        deadline: Instant,
+        deadline: Window,
     ) -> Result<Vec<u8>> {
         self.send(Endpoint::Install(path), Some(bearer), json, limit, deadline)
     }
 
-    pub(crate) fn revoke(&self, bearer: &str, deadline: Instant) -> Result<()> {
+    pub(in crate::review) fn revoke(&self, bearer: &str, deadline: Window) -> Result<()> {
         self.send(Endpoint::Revoke, Some(bearer), Vec::new(), 0, deadline)?;
         Ok(())
     }
@@ -135,17 +136,18 @@ impl Client {
         bearer: Option<&str>,
         body: Vec<u8>,
         limit: usize,
-        deadline: Instant,
+        deadline: Window,
     ) -> Result<Vec<u8>> {
         let body = Zeroizing::new(body);
         let _slot = self
             .capacity()
             .try_acquire()
             .map_err(|_| anyhow::anyhow!(FAILED))?;
+        deadline.check()?;
+        let issuing = matches!(&endpoint, Endpoint::Install(_));
         let (host, method, path, expected) = endpoint.route().context(FAILED)?;
         ensure!(
-            Instant::now() < deadline
-                && bearer.is_some() == (host == API)
+            bearer.is_some() == (host == API)
                 && limit <= MAX_BODY
                 && (limit == 0) == (expected == StatusCode::NO_CONTENT)
                 && body.len() <= MAX_POST
@@ -190,15 +192,16 @@ impl Client {
         #[cfg(test)]
         let addresses = match &self.fixture {
             Some((addr, _)) => vec![*addr],
-            None => resolve(host, deadline)?,
+            None => resolve(host, &deadline)?,
         };
         #[cfg(not(test))]
-        let addresses = resolve(host, deadline)?;
+        let addresses = resolve(host, &deadline)?;
 
         // A worker may itself run under Tokio. Keep the private I/O driver
         // outside any ambient runtime. Dropping it cancels the HTTP driver,
         // including on timeouts, with no outstanding blocking DNS job.
         let tls = self.tls.clone();
+        let active = deadline.clone();
         let worker = thread::Builder::new()
             .name("review-https".into())
             .spawn(move || {
@@ -206,8 +209,8 @@ impl Client {
                     .enable_all()
                     .build()?;
                 runtime.block_on(async {
-                    tokio::time::timeout_at(deadline.into(), async {
-                        ensure!(Instant::now() < deadline, FAILED);
+                    let transfer = async {
+                        active.check()?;
                         let tcp = TcpStream::connect(addresses.as_slice()).await?;
                         // Also bound wire overhead (TLS, interim responses and chunk framing).
                         let (rx, tx) = tcp.into_split();
@@ -220,17 +223,29 @@ impl Client {
                             .handshake(TokioIo::new(stream))
                             .await?;
                         tokio::spawn(connection);
+                        active.check()?;
                         let response = sender.send_request(request).await?;
                         ensure!(response.status() == expected, FAILED);
                         response_body(response, limit).await
-                    })
-                    .await?
+                    };
+                    let window = if issuing {
+                        active.finish_issuance()
+                    } else {
+                        active.clone()
+                    };
+                    tokio::select! {
+                        biased;
+                        _=window.expired()=>Err(anyhow::anyhow!(FAILED)),
+                        result=transfer=>result,
+                    }
                 })
             })
             .map_err(|_| anyhow::anyhow!(FAILED))?;
         // Never propagate provider bytes, headers, paths or library errors.
         let body = worker.join().ok().and_then(Result::ok).context(FAILED)?;
-        ensure!(Instant::now() < deadline, FAILED);
+        if !issuing {
+            deadline.check()?;
+        }
         Ok(body)
     }
 }
@@ -308,7 +323,7 @@ pub(in crate::review) fn valid_bearer(value: &str) -> bool {
         })
 }
 
-fn resolve(host: &'static str, deadline: Instant) -> Result<Vec<SocketAddr>> {
+fn resolve(host: &'static str, deadline: &Window) -> Result<Vec<SocketAddr>> {
     resolve_with(deadline, move || {
         (host, 443)
             .to_socket_addrs()
@@ -320,7 +335,7 @@ fn resolve(host: &'static str, deadline: Instant) -> Result<Vec<SocketAddr>> {
 // A libc lookup may outlive the caller. Only public hostnames enter this
 // thread. Bound *outstanding* lookups, even after a timeout, with no queue.
 fn resolve_with(
-    deadline: Instant,
+    deadline: &Window,
     lookup: impl FnOnce() -> Option<Vec<SocketAddr>> + Send + 'static,
 ) -> Result<Vec<SocketAddr>> {
     static RESOLVERS: Semaphore = Semaphore::const_new(2);
@@ -336,11 +351,16 @@ fn resolve_with(
             let _ = tx.send(result);
         })
         .map_err(|_| anyhow::anyhow!(FAILED))?;
-    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()
-        .flatten()
-        .filter(|addrs| !addrs.is_empty())
-        .context(FAILED)
+    loop {
+        match rx.recv_timeout(deadline.slice()?) {
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Ok(Some(addrs)) if !addrs.is_empty() => {
+                deadline.check()?;
+                return Ok(addrs);
+            }
+            _ => anyhow::bail!(FAILED),
+        }
+    }
 }
 
 fn single(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>> {

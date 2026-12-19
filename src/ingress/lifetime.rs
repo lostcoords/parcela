@@ -22,32 +22,32 @@ pub(crate) fn elapsed() -> io::Result<Duration> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Deadline {
+pub(crate) struct Deadline {
     instant: Instant,
     boot: Duration,
 }
 
 impl Deadline {
-    pub(super) fn after(ttl: Duration) -> io::Result<Self> {
+    pub(crate) fn after(ttl: Duration) -> io::Result<Self> {
         Ok(Self {
             instant: Instant::now() + ttl,
             boot: elapsed()?.saturating_add(ttl),
         })
     }
 
-    pub(super) fn capped(self, other: Self) -> Self {
+    pub(crate) fn capped(self, other: Self) -> Self {
         Self {
             instant: self.instant.min(other.instant),
             boot: self.boot.min(other.boot),
         }
     }
 
-    pub(super) fn cap_at(mut self, boot_deadline: Duration) -> Self {
+    pub(crate) fn cap_at(mut self, boot_deadline: Duration) -> Self {
         self.boot = self.boot.min(boot_deadline);
         self
     }
 
-    pub(super) fn remaining(self) -> Duration {
+    pub(crate) fn remaining(self) -> Duration {
         let Ok(now) = elapsed() else {
             return Duration::ZERO;
         };
@@ -56,7 +56,7 @@ impl Deadline {
             .min(self.instant.saturating_duration_since(Instant::now()))
     }
 
-    pub(super) fn live(self) -> bool {
+    pub(crate) fn live(self) -> bool {
         Instant::now() < self.instant && elapsed().is_ok_and(|now| now < self.boot)
     }
 }

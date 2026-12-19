@@ -1,5 +1,5 @@
 use super::*;
-use crate::review::authority::https::fixture::{Seen, json as reply, server};
+use crate::review::authority::https::fixture::{Seen, Server, json as reply, server};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use serde_json::Value;
 use std::thread::JoinHandle;
@@ -39,6 +39,11 @@ fn created(value: Value) -> String {
 type Calls = JoinHandle<Result<Vec<Seen>>>;
 
 pub(in crate::review) fn scripted(replies: Vec<String>) -> Result<(Installation, Calls)> {
+    let (installation, server) = local()?;
+    Ok((installation, server.serve(replies)))
+}
+
+pub(in crate::review) fn local() -> Result<(Installation, Server)> {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)?;
     let mut installation = Installation::new(
         &policy(),
@@ -47,7 +52,7 @@ pub(in crate::review) fn scripted(replies: Vec<String>) -> Result<(Installation,
     )?;
     let (server, client) = server()?;
     installation.client = client;
-    Ok((installation, server.serve(replies)))
+    Ok((installation, server))
 }
 
 pub(in crate::review) fn verified(calls: Calls, purpose: &str) -> Result<Vec<Seen>> {
@@ -213,7 +218,7 @@ pub(in crate::review) fn observation(
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     app.with_token(
         Purpose::Inbox,
-        elapsed()? + Duration::from_secs(12),
+        Window::after(Duration::from_secs(12))?,
         |access| {
             let path = format!("/pulls/{number}");
             let pr = access.get(&path, 1 << 20)?;

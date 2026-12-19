@@ -1,5 +1,5 @@
 //! Read-only discovery. No review decision, VM or source capability.
-use super::{Installation, Named, Purpose, Repository, elapsed, object};
+use super::{Installation, Named, Purpose, Repository, Window, object};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::{collections::BTreeSet, time::Duration};
@@ -39,7 +39,7 @@ impl Installation {
         ensure!(account == self.account, "review account mismatch");
         self.with_token(
             Purpose::Inbox,
-            elapsed()? + Duration::from_secs(15),
+            Window::after(Duration::from_secs(15))?,
             |permit| {
                 let data = permit.get("/pulls?state=open&per_page=100", 8 << 20)?;
                 let entries: Vec<Named<Entry>> =

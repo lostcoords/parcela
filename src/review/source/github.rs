@@ -1,7 +1,10 @@
 //! Installation credentials are used only under a reserved approval.
 mod objects;
 use super::{Kind, Launch, Manifest, Object, Objects, Policy, Prepared, Request, Reservation};
-use crate::review::installation::{Access, Installation};
+use crate::review::{
+    authority::https::Window,
+    installation::{Access, Installation},
+};
 use anyhow::{Result, ensure};
 use std::{fs::File, time::Duration};
 impl Installation {
@@ -18,22 +21,27 @@ impl Installation {
         manifest.check(launch, slot)?;
         let policy = &manifest.policy;
         let expires = launch.valid_until();
-        let prepared = self.with_contents(
-            policy.account,
-            policy.repository,
-            &policy.slug,
-            expires,
-            |token| {
-                let mut reader = Reader {
-                    token,
-                    policy,
-                    expires,
-                    buffer: Vec::new(),
-                };
-                manifest.prepare(launch, slot, kernel, initrd, &mut reader)
-            },
-        )?;
-        manifest.check(prepared.launch, prepared.slot)?;
+        let stopped = launch.revocation();
+        let prepared = self
+            .with_contents(
+                policy.account,
+                policy.repository,
+                &policy.slug,
+                Window::for_launch(launch)?,
+                |token| {
+                    let mut reader = Reader {
+                        token,
+                        policy,
+                        expires,
+                        buffer: Vec::new(),
+                    };
+                    manifest.prepare(launch, slot, kernel, initrd, &mut reader)
+                },
+            )
+            .inspect_err(|_| stopped.revoke())?;
+        manifest
+            .check(prepared.launch, prepared.slot)
+            .inspect_err(|_| stopped.revoke())?;
         Ok(prepared)
     }
 }
@@ -59,11 +67,11 @@ impl Objects for Reader<'_> {
             Kind::Tree => ("trees", 2 << 20),
             Kind::Blob => ("blobs", 4096 + 2 * request.max_bytes),
         };
-        let bytes = self.token.object(kind, request.oid, cap)?;
+        let (bytes, repo) = self.token.object(kind, request.oid, cap)?;
         self.buffer = objects::decode(&bytes, &request)?;
         Ok(Object {
-            repository: self.policy.repository,
-            private: true,
+            repository: repo.id,
+            private: repo.private,
             body: &self.buffer,
         })
     }
@@ -80,7 +88,7 @@ pub(in crate::review) fn probe(
     use super::{digest, git, sha256};
     use crate::ingress::elapsed;
     const PAGE: &str = "7378f5cab27efee1e623496b69209e26d2c7298b79e2b31261eaef87401a7505";
-    let expires = elapsed()? + Duration::from_secs(20);
+    let expires = elapsed()? + Duration::from_secs(60);
     ensure!(
         ids.iter().all(|v| digest(v, 40)),
         "expected fixture Git IDs"
@@ -90,7 +98,7 @@ pub(in crate::review) fn probe(
         account.account,
         account.repository,
         &account.slug,
-        expires,
+        Window::after(Duration::from_secs(60))?,
         |access| {
             use Kind::{Blob, Commit, Tree};
             let read = |index: usize, kind, format: &str, limit| -> Result<Vec<u8>> {
@@ -102,7 +110,7 @@ pub(in crate::review) fn probe(
                     expires_at: expires,
                     max_bytes: limit,
                 };
-                let data = access.object(format, request.oid, 512 << 10)?;
+                let (data, _) = access.object(format, request.oid, 512 << 10)?;
                 let bytes = objects::decode(&data, &request)?;
                 ensure!(
                     git::oid(kind, &bytes) == request.oid,

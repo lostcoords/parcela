@@ -6,13 +6,11 @@ pub(super) mod tests;
 pub use inbox::Item;
 
 use crate::review::authority::https::{
+    Window,
     json::{Named, decode, object},
     valid_bearer,
 };
-use crate::{
-    ingress::elapsed,
-    review::authority::{Policy as Reviewer, https::Client},
-};
+use crate::review::authority::{Policy as Reviewer, https::Client};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rustls::{
@@ -23,11 +21,12 @@ use rustls::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+const REQUEST: Duration = Duration::from_secs(5);
 const UNAVAILABLE: &str = "installation unavailable";
 const INVALID: &str = "invalid installation permissions";
 const UNCONFIRMED: &str = "installation token revocation unconfirmed";
@@ -89,14 +88,14 @@ impl Installation {
         Ok(token)
     }
 
-    fn verify(&self, access: &Access<'_>) -> Result<()> {
+    fn verify(&self, access: &Access<'_>) -> Result<Repository> {
         let bytes = access.get("", MAX_CONTROL)?;
         let repository: Repository = decode(&bytes)?;
         ensure!(
             repository.matches(self) && repository.visibility.as_deref() == Some("private"),
             INVALID
         );
-        Ok(())
+        Ok(repository)
     }
 
     /// Even on invalid scope or a failed read, revoke before any result
@@ -104,7 +103,7 @@ impl Installation {
     fn with_token<T>(
         &self,
         purpose: Purpose,
-        expires: Duration,
+        window: Window,
         read: impl FnOnce(&Access<'_>) -> Result<T>,
     ) -> Result<T> {
         const UNCERTAIN: &str = "installation token issuance unconfirmed";
@@ -119,7 +118,7 @@ impl Installation {
                     &self.jwt()?,
                     body,
                     MAX_CONTROL,
-                    deadline(expires)?,
+                    window.capped(REQUEST)?,
                 )
                 .map_err(|_| anyhow::anyhow!(UNCERTAIN))?,
         );
@@ -142,19 +141,21 @@ impl Installation {
             let access = Access {
                 installation: self,
                 token,
-                expires,
+                window: window.clone(),
             };
             self.verify(&access)?;
             let data = read(&access)?;
-            self.verify(&access)?;
+            if matches!(purpose, Purpose::Inbox) {
+                self.verify(&access)?;
+            }
             Ok(data)
         })();
         // Cleanup has a separate short budget, never an extension to consent.
-        self.client
-            .revoke(token, Instant::now() + Duration::from_secs(3))
+        Window::after(Duration::from_secs(3))
+            .and_then(|end| self.client.revoke(token, end))
             .map_err(|_| anyhow::anyhow!(UNCONFIRMED))?;
         let result = result?;
-        deadline(expires)?;
+        window.check()?;
         Ok(result)
     }
 
@@ -163,7 +164,7 @@ impl Installation {
         account: Uuid,
         repository: u64,
         slug: &str,
-        expires: Duration,
+        window: Window,
         read: impl FnOnce(&Access<'_>) -> Result<T>,
     ) -> Result<T> {
         ensure!(
@@ -172,7 +173,7 @@ impl Installation {
                 && self.slug.eq_ignore_ascii_case(slug),
             INVALID
         );
-        self.with_token(Purpose::Source, expires, read)
+        self.with_token(Purpose::Source, window, read)
     }
 }
 
@@ -193,7 +194,7 @@ impl Purpose {
 pub(super) struct Access<'a> {
     installation: &'a Installation,
     token: &'a str,
-    expires: Duration,
+    window: Window,
 }
 
 impl Access<'_> {
@@ -202,20 +203,24 @@ impl Access<'_> {
             &format!("/repos/{}{suffix}", self.installation.slug),
             self.token,
             cap,
-            deadline(self.expires)?,
+            self.window.capped(REQUEST)?,
         )
     }
 
-    pub(super) fn object(&self, kind: &str, id: &str, cap: usize) -> Result<Vec<u8>> {
-        self.get(&format!("/git/{kind}/{id}"), cap)
+    pub(super) fn object(&self, kind: &str, id: &str, cap: usize) -> Result<(Vec<u8>, Repository)> {
+        let data = self.get(&format!("/git/{kind}/{id}"), cap)?;
+        // Git object responses do not carry visibility. Verify it with
+        // the same token before the parser can use any returned bytes.
+        let repo = self.installation.verify(self)?;
+        Ok((data, repo))
     }
 }
 
 #[derive(Deserialize)]
-struct Repository {
-    id: u64,
+pub(super) struct Repository {
+    pub(super) id: u64,
     full_name: String,
-    private: bool,
+    pub(super) private: bool,
     visibility: Option<String>,
 }
 impl Repository {
@@ -268,13 +273,4 @@ impl Grant {
         );
         Ok(())
     }
-}
-
-fn deadline(expires: Duration) -> Result<Instant> {
-    let start = Instant::now();
-    let left = expires
-        .checked_sub(elapsed()?)
-        .filter(|d| !d.is_zero())
-        .context(UNAVAILABLE)?;
-    Ok(start + left.min(Duration::from_secs(5)))
 }
