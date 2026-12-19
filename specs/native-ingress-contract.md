@@ -6,7 +6,7 @@ Companion to the [product requirements](native-ingress.md). This is a proposed c
 
 ### What ran
 
-All observations below are from disposable Linux x86-64 loopback fixtures on 19 December 2026. No system trust or external exposure was required.
+The original observations in this table are from disposable Linux x86-64 loopback fixtures on 19 December 2026. No system trust or external exposure was required.
 
 | Path | Experiment | Observation |
 | --- | --- | --- |
@@ -16,6 +16,10 @@ All observations below are from disposable Linux x86-64 loopback fixtures on 19 
 | Identity checks in the native fixture | Unknown SNI, mismatched Host and HTTP/2 authority, duplicate registration | TLS refused the unknown name. Both mismatches returned 421. A duplicate claim failed and the incumbent still served traffic. |
 
 The native harness used Tokio 1.54.2, Hyper 1.13.1, hyper-util 0.1.22, rustls 0.23.49, tokio-rustls 0.26.6 and rcgen 0.14.12. Node provided client and backend fixtures only. These are observations, not dependency pins. Self-signed leaves were pinned separately after a common two-leaf trust list failed verification. The harness used a fixed map and test commands on stdin. Withdrawal closed upgraded TCP streams. It did not implement graceful close, active HTTP/2 stream cancellation, machine enrollment, real CA trust, production backend verification or concurrent account isolation.
+
+**First implementation, 19 December 2026.** The Rust loopback listener passed nine unit tests and 100 cycles per machine on Linux x86-64 and macOS arm64. A remained connected. B's WebSocket and HTTP/2 event stream ended on withdrawal and its HTTP/2 connection survived. Each run acknowledged 302 ping and event pairs. The fixture uses an ephemeral CA, two fixed names, simulated account IDs and trusted fixture ports. The production CLI continues to use Caddy.
+
+Run `cargo test --locked --lib ingress::`, `cargo build --locked --example native-ingress` and `node scripts/check-native.mjs target/debug/examples/native-ingress` with Node 24 or newer. This does not exercise OS user credentials, live browser HMR, sleep, grant-level cancellation, the widget, the machine issuer or network sharing. Trailers are dropped. The response header deadline currently includes upload time. These are open release gates.
 
 **Reproduce in Gate A.** In an isolated test root, reserve explicit free loopback ports for the edge, A and B. Point `alpha.localhost` and `beta.localhost` to the test edge in the client only. Verify each TLS hostname. Keep A sending acknowledged pings, preserve the B HTTP/2 session identity, and forbid client reconnection. On every iteration verify B serves its own bytes over HTTP/1.1 and HTTP/2, open B's WebSocket, withdraw B and verify stream termination and subsequent 503. Reject duplicate publication and mismatched authority. Verify every backend, listener and private socket is gone after teardown. Repeat with real supervisors, real trust in a disposable client and two UIDs before treating the result as production evidence.
 
@@ -39,13 +43,18 @@ Pin reviewed releases, select a supported [rustls provider](https://docs.rs/rust
 | Default local | `127.0.0.1:1443`, HTTPS. Explicit IPv6 loopback when supported | Exact registered local names and account dashboard origins. No external request may select this listener through a forwarded header. |
 | Optional local portless | Explicit loopback TCP 443, optional HTTP 80 | OS-managed socket assignment to the same edge. HTTP redirects only to a validated local authority. No wildcard binds. |
 | LAN | Explicit private interface and address, HTTPS on the configured port or assigned 443 | Approved browser, matching hostname, account, service and grant. Withdraw mDNS on interface loss. No loopback routes. |
-| Temporary Tailscale Serve | A daemon-selected HTTPS port on the node, delivered to a private per-route Unix socket | Socket identity fixes the intended grant. Validate the original authority against the recorded node and port. Never forward dashboard or control endpoints. |
-| Account Service | Operator maps TCP 443 on a dedicated Service IP to loopback TLS, for example `127.0.0.1:24443` for Alice and `:24444` for Bob | Require the assigned wildcard certificate, exact suffix, listener, SNI and authority. Preserve external port 443 in generated URLs. No shared HTTP bridge. |
-| Team viewer | Separate review hostname and destination, for example an operator forward to TLS `127.0.0.1:24445` | Only the authenticated viewer's private socket. Reject app routes, owner tools and dashboards. |
+| Tailnet apps | One embedded network client per installation. Private TCP 443 on its device IP. | Require authenticated peer, matching account, exact hostname, certificate, active run and browser grant. No host port mapping. |
+| Team viewer | Same device and port, separately reserved review hostname | Only the authenticated viewer socket. Reject app routes, owner tools and dashboards. |
 | Control | OS-protected Unix sockets under a machine-owned runtime directory | Versioned CLI, enrollment, policy and registration operations. No TCP admin listener. |
 | Backend | Default dynamically leased TCP ports 20000–29999 on loopback, private Unix sockets or an approved guest channel | Account agent selects the verified destination. Exclude all assigned ingress ports from allocation. |
 
-Treat a raw TCP loopback target as locally reachable. A successful TLS handshake there proves neither tailnet membership nor visitor identity. A network-only policy is appropriate only where local peers are trusted. Require pairing or independent authentication where that assumption fails. A tailnet grant on one shared IP and port cannot express different browser permissions per hostname. Confirm allowed and denied clients at the real destination.
+### Embedded tailnet transport
+
+1. Start only after operator enrollment. The embedded client has no host daemon socket, TUN setup, exit node, route advertisement, Funnel, forwarding bridge or Tailscale Services. Bind only the device's virtual TCP 443. Carry authenticated peer metadata alongside the stream, never in client headers.
+2. Protect one persistent device identity per installation. Serialize enrollment. Reconnect with the same keys. On revocation, unexpected addresses or identity loss, withdraw affected grants and end streams. Never create a duplicate on retry or modify a host Tailscale identity.
+3. Print the address, wildcard records, certificate requirements and minimal network grant. Validate DNS and TLS. Confirm allowed and denied clients. Reserve separate account zones and an exact viewer name. Require host-only application cookies and protect Parcela cookies with `__Host-`. No per-worktree DNS, certificate issuance or ACL edits.
+4. Evaluate [Tailscale's Rust client](https://github.com/tailscale/tailscale-rs) against the [embedded networking model](https://tailscale.com/docs/features/tsnet) before enabling sharing. Verify interactive login, durable state, policy enforcement, peer lookup, direct and relayed TCP, revocation, licensing and binary size in a single signed artifact on Linux and macOS. Ship one implementation. If the library falls short, leave the feature unavailable. Never silently call the host CLI.
+5. Prove local HTTPS works offline with no Tailscale software or network traffic. Exercise LAN independently. Verify that adding and removing the Parcela device leaves the host's own identity, routes and services unchanged.
 
 ### Machine policy example
 
@@ -60,21 +69,20 @@ local:
 accounts:
   - alias: davafons
     uid: 1001
-    allow: [domain]
+    allow: [tailnet]
   - alias: xyaman
     uid: 1002
     allow: []
-domains:
-  - owner: davafons
-    suffix: davafons.lostcoords.com
-    service: svc:parcela-davafons
-    bind: 127.0.0.1:24443
-    certificate: /etc/parcela/certs/davafons/chain.pem
-    key: /etc/parcela/certs/davafons/key.pem
-    approval: required
+tailnet:
+  device: parcela-tower
+  zones:
+    - owner: davafons
+      suffix: davafons.lostcoords.com
+      certificate: /etc/parcela/certs/davafons/chain.pem
+      key: /etc/parcela/certs/davafons/key.pem
 ```
 
-The enrollment store assigns each OS account an opaque ID tied to its identity at enrollment. A recycled UID cannot inherit the previous enrollment. Require an explicit `account add` operation for a replacement identity and revoke stale account material. Check alias, UID, zone overlap, reserved names, certificate ownership, port conflicts and pairing requirements before an atomic policy update. No mutable owner-state or enrollment secrets in this file. A machine permission alone publishes nothing.
+The enrollment store assigns each OS account an opaque ID tied to its identity at enrollment. A recycled UID cannot inherit the previous enrollment. Require explicit re-enrollment with `install` for a replacement identity and revoke stale account material. Check alias, UID, zone overlap, reserved names, certificate ownership, port conflicts and pairing requirements before an atomic policy update. No mutable owner-state or enrollment secrets in this file. A machine permission alone publishes nothing.
 
 ## Ownership, leases and failure containment
 
@@ -127,7 +135,7 @@ Apply global limits before identifying an authority. After identification bound 
 - The issuer must independently check the enrolled name and allowed local namespace. Deny external DNS names, unregistered wildcards, arbitrary CSRs and arbitrary SAN lists. Never install user-provided CA material from a project. Keep issuer and TLS private keys out of developer processes, CLI output, guests and logs. Keep signing requests on private authenticated IPC, rate-limit issuance and coalesce concurrent requests for the same name.
 - Use per-name leaves for `.localhost` and approved `.local` addresses. Preserve TLS for reserved stopped local bookmarks. Unknown SNI gets no certificate. Do not rely on `*.localhost`. Prefer cached keys with [rustls certificate selection](https://docs.rs/rustls/latest/rustls/server/trait.ResolvesServerCert.html). For cache misses use bounded asynchronous work after [ClientHello inspection](https://docs.rs/rustls/latest/rustls/server/struct.Acceptor.html). Never perform disk I/O or blocking signing in the synchronous certificate resolver.
 - Start with 24-hour leaves refreshed before the last third of their validity. Cap every child at issuer expiry. Persist only protected keys with atomic writes and validate ownership and permissions before use. Exercise time jumps, sleep, concurrent renewal, short and expired chains, issuer loss and disk-full behavior. Warn well before operator intervention is needed. An untrusted machine root is a diagnostic, never permission to weaken client verification.
-- Keep `trust --print`, `trust --fingerprint` and explicit removal by fingerprint. Explain which OS stores and devices trust the CA. Test clean and existing trust on supported OS releases, a fresh browser profile and non-browser clients. Uninstall never removes unrelated trust. A suspected key compromise requires retiring the exact old trust anchor and re-pairing affected clients.
+- Keep fingerprint inspection in `doctor`, an explicit trust prompt and removal by verified fingerprint. Explain which OS stores and devices trust the CA. Test clean and existing trust on supported OS releases, a fresh browser profile and non-browser clients. Uninstall never removes unrelated trust. A suspected key compromise requires retiring the exact old trust anchor and re-pairing affected clients.
 - For operator domains, validate the assigned suffix, issuer chain, key match, SANs, validity and file protections before use. Atomically swap the entire chain on change, including a changed intermediate with an identical leaf. Verify the served chain. A failed renewal can keep the last valid chain only under the same authorized binding. Report `renewal_pending`, withdraw on expiry or binding removal and never substitute a local certificate.
 
 ### Protocol matrix
@@ -142,10 +150,10 @@ The compatibility baseline is the behavior in [router.rs](../src/proxy/router.rs
 | HTTP bodies | Stream uploads and downloads with backpressure and bounded buffers. Preserve path, escaping, query, redirect location, ETag, ranges, multiple Set-Cookie fields, compression, HEAD, 204, 304, 100 Continue, early hints and trailers where supported. Reject ambiguous framing. Never retry a partially forwarded write. Return 502 for failed upstream connections and 504 for a response-header deadline before a response begins. Cancel upstream work on disconnect. |
 | WebSockets and events | Implement the HTTP/1.1 WebSocket handshake and bidirectional upgrade with bounded copy and cancellation. Support HMR clients and SSE without buffering. Keep unrelated streams alive through changes. Do not advertise HTTP/2 extended CONNECT until implemented and independently tested. Use the ordinary WebSocket fallback in browser acceptance tests. |
 | Widget | Transform only eligible top-level HTML GET document responses. Carry forward the injector's 1 MiB and five-second inspection bounds. Preserve split/chunked tags, nonce selection, CSP, base URL behavior, early hints and pass-through on unsupported encodings. Never relax CSP or transform partial bodies. Remove stale size and validator headers only on modification. Exclude APIs, assets, WebSockets, frames and SSE. |
-| Control paths | Scope control paths to the authorized origin and run. Reserve `/_parcela/` on local app origins. On the LAN reserve only certificate paths and, when enabled, the paired widget script, icon and state endpoints. Other LAN paths belong to the app. Never forward Serve requests to dashboard handlers. Test every transport with the widget on and off. A live `HEAD /_parcela/unavailable` returns 204 with no-store and never calls the application. Only a stopped local navigation can offer an owner-confirmed start. Other stopped requests return 503. No start from a passive request. |
-| Dashboard | Keep one-use five-minute sign-in, time-bounded sessions, same-origin and action-header checks. Separate approved app controls from dashboard sessions. Never route the dashboard via LAN, domain, Serve or viewer ingress. Reject cross-account session and approval reuse. |
+| Control paths | Scope control paths to the authorized origin and run. Reserve `/_parcela/` on local app origins. On the LAN reserve only certificate paths and, when enabled, the paired widget script, icon and state endpoints. Other LAN paths belong to the app. Never forward a tailnet request to dashboard handlers. Test every transport with the widget on and off. A live `HEAD /_parcela/unavailable` returns 204 with no-store and never calls the application. Only a stopped local navigation can offer an owner-confirmed start. Other stopped requests return 503. No start from a passive request. |
+| Dashboard | Keep one-use five-minute sign-in, time-bounded sessions, same-origin and action-header checks. Separate approved app controls from dashboard sessions. Never route the dashboard via LAN, tailnet or viewer ingress. Reject cross-account session and approval reuse. |
 | Browser grants | Enforce approval before forwarding HTTP requests or upgrades. Unapproved document loads can display a waiting page. API calls receive 403 without creating pending requests. Keep pending requests at most 15 minutes and grants at most 12 hours or the run deadline. Revocation covers active streams. Only approved local controls can decide. Expose LAN CA download and fingerprint instructions before admission, never private state. |
-| Tailscale | Preserve mappings unrelated to Parcela. Use dedicated Unix ingress per temporary Serve endpoint. Only this transport may use a daemon-supplied forwarded host, matched to the exact allocated name and port. Check daemon identity on recovery. Service mode receives raw TLS and performs no forwarded identity trust. |
+| Tailscale | Only authenticated embedded streams reach this listener. Treat forwarded identity headers as untrusted. Peer identity, binding, hostname and grant must agree. Closing an app removes only its own grant and streams. |
 | LAN | Announce only authorized account-qualified mDNS names on the allowed link after the listener is ready. Verify conflicts independently. On interface replacement withdraw stale names and grants. No alternate direct port on relay removal. Use the same route logic for explicit LAN 443 and high ports. |
 
 Normative references are [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html), [HTTP/1.1 framing](https://www.rfc-editor.org/rfc/rfc9112.html), [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html), [WebSockets](https://www.rfc-editor.org/rfc/rfc6455.html) and [HTTP/2 extended CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html). Set explicit [HTTP/1 limits and timers](https://docs.rs/hyper/latest/hyper/server/conn/http1/struct.Builder.html) and [HTTP/2 stream and header budgets](https://docs.rs/hyper/latest/hyper/server/conn/http2/struct.Builder.html). Treat unsupported behavior as a documented compatibility decision before release.
@@ -158,7 +166,7 @@ Normative references are [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110
 | Privileged provisioning and trust | Supported systemd Linux or launchd macOS and OS trust-store facilities. Document supported distributions, CPU targets and trust-store packages. | Refuse an unsupported installation before mutation. Trust can remain unconfigured with a clear diagnostic. |
 | Project commands and VCS | Project runtimes and declared tools, Git or jj when needed, Docker for Compose | Report only the missing capability. A non-VCS native HTTP project must run without these tools. |
 | LAN discovery | System Bonjour on macOS, Avahi daemon and client library on current Linux path | Disable LAN publication with an actionable error. Preserve local HTTPS. |
-| Tailnet | Connected Tailscale daemon and supported client or LocalAPI, operator grants and DNS or certificates for custom domains | Show the missing prerequisite. No provisioning or sharing on the user's behalf. |
+| Tailnet | Embedded device, authorized peers, DNS and valid certificates for assigned zones | Explain the missing step. No host daemon, external proxy or automatic fallback. |
 | GitHub | App configuration, repository authorization and existing reviewer-specific tooling where required | Leave reviews disabled without blocking development. Never silently use the host's personal GitHub login. |
 | Offline VM review | Supported Linux x86-64, KVM, QEMU, trusted guest image and documented Python and sandbox helpers | Refuse the review. Never run a PR on the host as fallback. |
 
@@ -178,9 +186,9 @@ These are proposed gate thresholds, not measured performance. Validate against t
 | N6 | Run two accounts. Give Alice a test quota of 32 active streams, hold them open and exceed the limit. Bob runs 10 requests/s with a persistent stream for 60 seconds. Repeat during route mutations and slow worker probes. | No Bob failures, lease loss or disconnects. Bob's p99 latency stays below twice his unloaded baseline plus 10 ms. Alice can always stop or revoke. Per-account usage returns to baseline after teardown. |
 | N7 | Transfer a 256 MiB upload and download with slow clients. Cancel mid-stream. Measure 1,000 warmed loopback requests through the edge and directly against the app. | Peak incremental proxy RSS below 32 MiB for one transfer. Bounded queues, cancelled backend, no growing descriptor count. Proposed p95 added latency at most 5 ms on the reference host. |
 | N8 | Verify TLS chains, wrong SNI and authority, issuer offline, expired binding, key rotation, identical leaf with a new intermediate, CA removal, unknown host and tenant isolation. | No certificate or route outside assignment. Healthy routes stay live. Fresh browsers and CLI clients validate only the intended trust. Verify behavior without relying on insecure TLS flags. |
-| N9 | Test authorized disposable LAN, temporary Serve and each dedicated Service from allowed and denied devices. Revoke, change network, restart and run `down`. | Verify external behavior, withdrawal of owned mDNS and temporary Serve entries, retained operator DNS and unrelated services. Test previous IPs and local direct-forward access. |
+| N9 | Start local and LAN without Tailscale. Enroll a disposable embedded device on a clean host, then on a host with its own identity. Exercise two accounts, unauthorized browsers, peer removal, device logout and restart. | One new device, no registrations during route churn. Check denied requests, stream cancellation, mDNS withdrawal, persistent DNS and zero host daemon changes. No grants restored on reboot. |
 | N10 | Exercise a private test PR, changed head, access loss, observer replacement, failed check reporting and hard reset. | No execution on open. Explicit approved revision only. No guest HTTP ingress. Revoked input and frames stop, guest disappears, check reconciliation leaves evidence without secrets. |
-| N11 | Interrupt installation and migration at each durable write. Include occupied ports, stale jobs, two user roots, unrelated Caddy, mismatched agent and an old user binary. | Repeating the plan identifies remaining steps. No source loss, forced ownership change, unapproved sharing, silent version fallback or unrelated listener modifications. |
+| N11 | Interrupt clean replacement and installation at each durable write. Include occupied ports, stale jobs, two user roots, unrelated Caddy, mismatched agent and an old user binary. | Repeating the plan identifies remaining steps. No source loss, forced ownership change, unapproved sharing, silent version fallback or unrelated listener modifications. |
 
 ### Implementation seams
 
@@ -195,6 +203,6 @@ These are proposed gate thresholds, not measured performance. Validate against t
 
 **CI must prove execution.** Replace early-success branches when Caddy is absent in [proxy tests](../tests/proxy.rs). Port [check-live](../scripts/check-live) and the device, account and review fixtures. Require named case counts and report which host capabilities were missing. Run the native job where invoking `caddy` fails the job. A skipped platform is unverified. Store redacted reports per release target. Keep a separate comparison fixture for v0.14 while developing, then retire it from mandatory release dependencies.
 
-**Diagnostics.** `status --current --json` and the dashboard expose account alias, workspace, generation, service, URL, transport, admission, grant expiry, route state, reason, observed time and remote verification status. `doctor` checks machine version, enrollment, protocol compatibility, listener and issuer health, agent handshake, listener evidence and provider dependencies. Retain explicit reasons such as `name_conflict`, `account_disabled`, `lease_expired`, `binding_changed`, `certificate_invalid`, `renewal_pending`, `quota_exceeded` and `publisher_failed`. Include a suggested owner or operator action. Never expose tokens, query strings, raw headers, session cookies, private keys or another account's project inventory.
+**Diagnostics.** `status --json` and the dashboard expose account alias, workspace, generation, service, URL, transport, admission, grant expiry, route state, reason, observed time and remote verification status. `doctor` checks machine version, enrollment, protocol compatibility, listener and issuer health, agent handshake, listener evidence and provider dependencies. Retain explicit reasons such as `name_conflict`, `account_disabled`, `lease_expired`, `binding_changed`, `certificate_invalid`, `renewal_pending`, `quota_exceeded` and `publisher_failed`. Include a suggested owner or operator action. Never expose tokens, query strings, raw headers, session cookies, private keys or another account's project inventory.
 
 **Go or no-go.** The native core, mandatory protocol cases and both OS installation paths must pass before replacement. A failed optional integration must be disabled and its support status disclosed. Do not remove a working transport from a supported deployment until its replacement has passed there. Keep production on the last verified release if these criteria fail. Do not introduce a second runtime routing architecture.
