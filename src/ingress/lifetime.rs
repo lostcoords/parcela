@@ -89,10 +89,6 @@ impl Owner {
         ))
     }
 
-    pub fn live(&self) -> bool {
-        self.until.borrow().live()
-    }
-
     pub fn renew(&self, ttl: Duration) -> bool {
         Deadline::after(ttl).is_ok_and(|deadline| self.renew_until(deadline))
     }

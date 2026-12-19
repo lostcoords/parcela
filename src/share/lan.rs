@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
-mod avahi;
+pub(crate) mod avahi;
 #[cfg(target_os = "macos")]
 mod bonjour;
 
@@ -288,7 +288,7 @@ pub fn publish(json: &str) -> Result<()> {
 }
 
 #[derive(Debug)]
-struct Conflict;
+pub(crate) struct Conflict;
 impl std::fmt::Display for Conflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("mDNS name conflict")

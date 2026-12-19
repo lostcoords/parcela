@@ -19,6 +19,8 @@ dist = true
 native = []
 # Only the isolated transport fixture supplies verified private streams.
 tailnet-fixture = ["native"]
+# Optional Linux LAN admission and scoped Avahi publishing.
+native-lan = ["native"]
 
 [dependencies]
 anyhow = "1.0"

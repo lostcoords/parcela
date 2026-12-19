@@ -59,24 +59,36 @@ impl Evidence {
     }
 }
 
+/// Read-only evidence for one publication. A witness cannot keep its
+/// owner alive, authorize requests or follow the name to a successor.
+#[derive(Clone)]
+pub struct Witness {
+    evidence: Arc<Evidence>,
+    life: Lifetime,
+    listener: watch::Receiver<()>,
+}
+
+impl Witness {
+    pub fn live(&self) -> bool {
+        matches!(self.listener.has_changed(), Ok(false)) && self.life.live() && self.evidence.live()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Route {
-    evidence: Arc<Evidence>,
+    witness: Witness,
     pub grants: Option<Grants>,
     pub dashboard: bool,
     publication: Publication,
-    life: Lifetime,
-    listener: watch::Receiver<()>,
 }
 
 /// The owner keeps this handle while it has current evidence for the backend.
 /// Dropping the handle withdraws this publication, including upgraded streams.
 #[must_use = "dropping the lease immediately withdraws the route"]
 pub struct Lease {
-    evidence: Arc<Evidence>,
+    witness: Witness,
     grants: Option<Grants>,
     life: Owner,
-    listener: watch::Receiver<()>,
 }
 
 pub(super) struct Operation {
@@ -137,19 +149,21 @@ impl Reservation {
             backend,
             lost: watch::channel(false).0,
         });
+        let witness = Witness {
+            evidence,
+            life,
+            listener: self.listener.clone(),
+        };
         *slot = Some(Route {
-            evidence: evidence.clone(),
+            witness: witness.clone(),
             grants: grants.clone(),
             dashboard: access == Access::Dashboard,
             publication,
-            life,
-            listener: self.listener.clone(),
         });
         Ok(Lease {
-            evidence,
+            witness,
             grants,
             life: owner,
-            listener: self.listener.clone(),
         })
     }
 
@@ -164,6 +178,10 @@ impl Reservation {
 }
 
 impl Lease {
+    pub fn witness(&self) -> Witness {
+        self.witness.clone()
+    }
+
     /// The granting capability belongs to this publication, never to a
     /// free-standing ACL that could be reused for a different service.
     pub fn approve(&self, peer: &str, token: &str, ttl: Duration) -> Result<Grant> {
@@ -171,29 +189,21 @@ impl Lease {
     }
 
     pub(super) fn live_grants(&self) -> Result<&Grants> {
-        ensure!(
-            matches!(self.listener.has_changed(), Ok(false))
-                && self.life.live()
-                && self.evidence.live(),
-            "publication closed"
-        );
+        ensure!(self.witness.live(), "publication closed");
         self.grants
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("local publication"))
     }
 
     pub(super) fn renew_through(&self, end: super::lifetime::Deadline) -> bool {
-        matches!(self.listener.has_changed(), Ok(false))
-            && self.evidence.live()
+        self.witness.live()
             && super::lifetime::Deadline::after(TTL)
                 .is_ok_and(|beat| self.life.renew_until(beat.capped(end)))
     }
 
     /// A late heartbeat cannot revive a dead publication.
     pub fn renew(&self) -> bool {
-        matches!(self.listener.has_changed(), Ok(false))
-            && self.evidence.live()
-            && self.life.renew(TTL)
+        self.witness.live() && self.life.renew(TTL)
     }
 
     pub async fn withdraw(self) -> std::io::Result<()> {
@@ -203,18 +213,18 @@ impl Lease {
 
 impl Route {
     pub fn open(&self) -> super::Opening<'_> {
-        self.evidence.backend.open()
+        self.witness.evidence.backend.open()
     }
 
     pub fn active(&self) -> bool {
-        matches!(self.listener.has_changed(), Ok(false)) && self.life.live() && self.evidence.live()
+        self.witness.live()
     }
 
     pub async fn revoked(mut self) {
         tokio::select! {
-            _ = self.listener.changed() => {},
-            _ = self.evidence.revoked() => {},
-            _ = self.life.revoked() => {}
+            _ = self.witness.listener.changed() => {},
+            _ = self.witness.evidence.revoked() => {},
+            _ = self.witness.life.revoked() => {}
         }
     }
 
@@ -237,7 +247,11 @@ impl Route {
             .as_ref()
             .map(|life| life.enter().ok_or(StatusCode::FORBIDDEN))
             .transpose()?;
-        let route = self.life.enter().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let route = self
+            .witness
+            .life
+            .enter()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let permit = quota.take().ok_or(StatusCode::TOO_MANY_REQUESTS)?;
         Ok(Arc::new(Operation {
             route: self,
@@ -299,6 +313,25 @@ mod tests {
         assert_eq!(slot.current().unwrap().publication, first(2));
         drop(next);
         assert!(slot.current().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn witness_is_read_only_and_tied_to_the_original_listener_and_owner() {
+        let owner = Uuid::new_v4();
+        let (listener, lifetime) = watch::channel(());
+        let slot = Reservation::new(owner, lifetime);
+        let app = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 29017);
+        let lease = slot.publish(owner, first(1), app).unwrap();
+        let original = lease.witness();
+        assert!(original.live());
+        lease.withdraw().await.unwrap();
+        assert!(!original.live());
+        let next = slot.publish(owner, first(2), app).unwrap();
+        assert!(!original.live());
+        let current = next.witness();
+        assert!(current.live());
+        drop(listener);
+        assert!(!current.live());
     }
 
     #[tokio::test(start_paused = true)]

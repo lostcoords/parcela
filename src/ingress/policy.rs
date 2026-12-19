@@ -22,6 +22,12 @@ impl Sni {
         valid_name(&name).then_some(Self(name))
     }
 
+    #[cfg(all(target_os = "linux", feature = "native-lan"))]
+    pub fn lan(name: String) -> Option<Self> {
+        dns_label(name.strip_suffix(".local")?).ok()?;
+        Some(Self(name))
+    }
+
     #[cfg(feature = "tailnet-fixture")]
     pub fn private(name: String) -> Option<Self> {
         super::issuer::external_name(&name).then_some(Self(name))

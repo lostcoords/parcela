@@ -8,6 +8,7 @@ mod hints;
 mod http1;
 mod http2;
 pub mod issuer;
+pub mod lan;
 mod lease;
 mod lifetime;
 pub(crate) use lifetime::elapsed;
@@ -20,7 +21,7 @@ pub mod tailnet;
 pub use backend::{Backend, Channel, Opening, Transport};
 pub use grant::Grant;
 use grant::Grants;
-pub use lease::{Lease, Publication};
+pub use lease::{Lease, Publication, Witness};
 
 use anyhow::{Result, ensure};
 use lease::Reservation;
@@ -100,6 +101,8 @@ struct Limits {
 
 enum Binding {
     Loopback(Option<Access>),
+    #[cfg(all(target_os = "linux", feature = "native-lan"))]
+    Lan(lan::Target),
     #[cfg(feature = "tailnet-fixture")]
     Tailnet(tailnet::Target),
 }
@@ -195,6 +198,8 @@ impl Registry {
         let mut names = self.names.write().expect("route directory");
         let purpose = match &binding {
             Binding::Loopback(purpose) => *purpose,
+            #[cfg(all(target_os = "linux", feature = "native-lan"))]
+            Binding::Lan(_) => anyhow::bail!("LAN aliases require a current local reservation"),
             #[cfg(feature = "tailnet-fixture")]
             Binding::Tailnet(target) => {
                 target.check_unique(&names, hostname)?;
@@ -383,6 +388,8 @@ impl Listener {
 
 enum Source {
     Loopback(IpAddr),
+    #[cfg(all(target_os = "linux", feature = "native-lan"))]
+    Lan(Ipv4Addr),
     #[cfg(feature = "tailnet-fixture")]
     Tailnet(tailnet::Evidence),
 }
@@ -446,7 +453,15 @@ impl Edge {
                     hello.client_hello().alpn()?.next()?;
                     target.admit(name, evidence, &entry.reservation)?
                 }
-                #[cfg(feature = "tailnet-fixture")]
+                #[cfg(all(target_os = "linux", feature = "native-lan"))]
+                (Binding::Lan(target), Source::Lan(peer)) => {
+                    hello.client_hello().alpn()?.next()?;
+                    target.admit(name, peer, &entry.reservation)?
+                }
+                #[cfg(any(
+                    feature = "tailnet-fixture",
+                    all(target_os = "linux", feature = "native-lan")
+                ))]
                 _ => return None,
             };
             let user = entry.limits.connections.clone().try_acquire_owned().ok()?;

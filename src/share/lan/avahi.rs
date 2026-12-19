@@ -19,6 +19,20 @@ pub(super) fn register(
     ip: Ipv4Addr,
     update: &mut dyn FnMut(bool) -> Result<()>,
 ) -> Result<()> {
+    register_until(index, name, ip, &mut |confirmed| {
+        update(confirmed)?;
+        Ok(true)
+    })
+}
+
+/// An explicit stop resets the group and waits for the daemon's response.
+/// Avahi failures and name conflicts remain distinguishable from withdrawal.
+pub(crate) fn register_until(
+    index: u32,
+    name: &CStr,
+    ip: Ipv4Addr,
+    update: &mut dyn FnMut(bool) -> Result<bool>,
+) -> Result<()> {
     const RUNNING: c_int = 2;
     const ESTABLISHED: c_int = 2;
     const COLLISION: c_int = 3;
@@ -56,6 +70,7 @@ pub(super) fn register(
             usize,
         ) -> c_int>(b"avahi_entry_group_add_record")?;
         let commit = lib.get::<extern "C" fn(Handle) -> c_int>(b"avahi_entry_group_commit")?;
+        let reset = lib.get::<extern "C" fn(Handle) -> c_int>(b"avahi_entry_group_reset")?;
         let status = lib.get::<extern "C" fn(Handle) -> c_int>(b"avahi_entry_group_get_state")?;
         let poll = create();
         ensure!(!poll.is_null(), "create Avahi event loop");
@@ -65,6 +80,9 @@ pub(super) fn register(
                 !client.is_null() && state(client) == RUNNING,
                 "Avahi daemon is not ready"
             );
+            if !update(false)? {
+                return Ok(());
+            }
             let entry = group(client, changed, ptr::null_mut());
             ensure!(!entry.is_null(), "create Avahi name group");
             // Register a unique IN/A record. The address helper allows
@@ -84,7 +102,12 @@ pub(super) fn register(
             );
             ensure!(result != -8, super::Conflict);
             ensure!(result == 0, "Avahi refused address registration ({result})");
-            ensure!(commit(entry) == 0, "Avahi refused to claim name");
+            if !update(false)? {
+                return Ok(());
+            }
+            let result = commit(entry);
+            ensure!(result != -8, super::Conflict);
+            ensure!(result == 0, "Avahi refused to claim name");
             loop {
                 ensure!(
                     iterate(poll, 250) == 0 && state(client) == RUNNING,
@@ -96,7 +119,10 @@ pub(super) fn register(
                     (0..=ESTABLISHED).contains(&current),
                     "Avahi publisher failure"
                 );
-                update(current == ESTABLISHED)?;
+                if !update(current == ESTABLISHED)? {
+                    ensure!(reset(entry) == 0, "Avahi withdrawal was not confirmed");
+                    return Ok(());
+                }
             }
         })();
         if !client.is_null() {
