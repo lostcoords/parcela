@@ -1,5 +1,6 @@
 """End-to-end checks that only run under native-guest.sh in a fresh KVM guest."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import http.client
 import json
 import os
@@ -11,7 +12,7 @@ import ssl
 import subprocess
 import time
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 CHECKOUT = "sample"
 PORT = 32443
@@ -46,7 +47,7 @@ def run(login, *command, success=True):
 
 
 def cli(login, *command, success=True):
-    selector = [] if "-w" in command else ["-C", str(home(login))]
+    selector = [] if "-w" in command or "-C" in command else ["-C", str(home(login))]
     return json.loads(run(login, "parcela", "--json", *selector, *command, success=success))
 
 
@@ -147,6 +148,118 @@ def dashboard(login):
     request(origin, "/api/logout", {}, headers=headers, status=403)
     headers["X-CSRF-Token"] = state["csrf"]
     return origin, headers
+
+
+def prepare_action(origin, headers, path, revision, action, params, status=200):
+    _, reply = request(origin, path + "/prepare",
+                       {"revision": revision, "command": {"action": action, "params": params}},
+                       headers=headers, status=status)
+    if status == 200:
+        review = json.loads(reply)
+        assert review["expires_in"] == 120
+        return {"approval": review["approval"]}
+
+
+def interrupted_retirement(account):
+    import sqlite3
+
+    project = home("alice").with_name("retirement")
+    run("alice", "mkdir", "-m", "700", project)
+    manifest = project / "parcela.yaml"
+    run("alice", "touch", manifest)
+    document = MANIFEST.replace("project: sample", "project: retirement")
+    baseline = cli("alice", "doctor")["usage"]["names"]
+    # Retire a historical service as well as the last one shown in the review.
+    urls = set()
+    for service in ("legacy", "web"):
+        manifest.write_text(document.replace("  web:", f"  {service}:"))
+        active = cli("alice", "-C", project, "up")
+        urls.add(active["endpoints"][0]["url"])
+        stopped = cli("alice", "-w", active["workspace"], "down", "--if-run", active["run"])
+    assert len(urls) == 2 and cli("alice", "doctor")["usage"]["names"] == baseline + 2
+    workspace = stopped["workspace"]
+    path = "/api/workspaces/" + workspace
+    origin, headers = dashboard("alice")
+
+    def approve(record, action="retire", **params):
+        return prepare_action(origin, headers, path, record["revision"], action,
+                              {"digest": record["digest"], **params})
+
+    review = json.loads(request(origin, path + "/retirement", headers=headers)[1])
+    assert review["workspace"] == workspace and review["revision"] == stopped["revision"]
+    marker = Path(review["resource"]["data"]) / "original-setup"
+    count = project / "setup-count"
+    first_setup = count.read_text()
+    assert len(first_setup.splitlines()) == 1
+    run("alice", "cp", count, marker)
+    confirmed, stale = approve(review), approve(review)
+    stale_up = approve(json.loads(request(origin, path + "/plan", headers=headers)[1]), "up")
+
+    # Only the final local write fails. The durable intent and the edge's
+    # retirement must both have committed before this trigger can fire.
+    with closing(sqlite3.connect(account / "workspaces.sqlite3", isolation_level=None)) as db:
+        db.execute(f"""CREATE TRIGGER interrupt_retirement BEFORE UPDATE OF retired ON checkouts
+                       WHEN OLD.id = '{UUID(workspace)}' AND OLD.retiring = 1 AND OLD.retired = 0
+                            AND NEW.retiring = 0 AND NEW.retired = 1
+                       BEGIN SELECT RAISE(ABORT, 'interrupted retirement'); END""")
+        try:
+            request(origin, path + "/retire", confirmed, headers=headers, status=409)
+        finally:
+            db.execute("DROP TRIGGER interrupt_retirement")
+    assert cli("alice", "doctor")["usage"]["names"] == baseline
+    request(origin, path + "/retire", stale, headers=headers, status=409)
+    request(origin, path + "/up", stale_up, headers=headers, status=409)
+
+    def check_pending(row):
+        assert row["workspace"] == workspace and row["path"] == str(project), row
+        assert row["revision"] == review["revision"] + 1
+        assert row["state"] == "stopped" and not row["active"] and not row["ready"]
+        assert row["reason"] == "retirement_pending" and "dashboard" in row["next"].lower(), row
+
+    pending = cli("alice", "-w", workspace, "status")
+    check_pending(pending)
+    os.kill(pending["agent_pid"], signal.SIGKILL)
+    for selector in (("-C", project), ("-w", workspace)):
+        restored = cli("alice", *selector, "status")
+        assert restored["agent_pid"] != pending["agent_pid"]
+        check_pending(restored)
+        denied = cli("alice", *selector, "up", success=False)
+        assert "retirement_pending" in denied["error"], denied
+
+    origin, headers = dashboard("alice")
+    state = json.loads(request(origin, "/api/state", headers=headers)[1])
+    row, = [w for w in state["workspaces"] if w["path"] == str(project)]
+    check_pending(row)
+    refreshed = json.loads(request(origin, path + "/retirement", headers=headers)[1])
+    assert refreshed["workspace"] == workspace and refreshed["revision"] == pending["revision"]
+    assert refreshed["source"] == str(project) and refreshed["resource"] == review["resource"]
+    _, result = request(origin, path + "/retire", approve(refreshed), headers=headers)
+    assert json.loads(result)["retired"] == workspace
+    assert "unknown_workspace" in cli("alice", "-w", workspace, "status", success=False)["error"]
+
+    # A new registration still needs its own explicit retained-data decision.
+    denied = cli("alice", "-C", project, "up", success=False)
+    assert "retained_data" in denied["error"], denied
+    replacement = cli("alice", "-C", project, "status")
+    assert replacement["workspace"] != workspace and not replacement["active"]
+    path = "/api/workspaces/" + replacement["workspace"]
+    plan = json.loads(request(origin, path + "/plan", headers=headers)[1])
+    retained, = plan["data"]["retained"]
+    assert retained["id"] == workspace and retained["data"] == str(marker.parent)
+    fresh = approve(plan, "fresh", review=plan["data"]["retention_review"])
+    request(origin, path + "/fresh", fresh, headers=headers)
+    reserved = json.loads(request(origin, path + "/plan", headers=headers)[1])
+    new_data = Path(reserved["data"]["resource"]["data"])
+    assert new_data != marker.parent and not list(new_data.iterdir())
+    assert count.read_text() == marker.read_text() == first_setup
+    active = cli("alice", "-C", project, "up")
+    url = active["endpoints"][0]["url"]
+    assert active["workspace"] == replacement["workspace"] and url not in urls
+    assert json.loads(request(url)[1])["url"] == url
+    assert cli("alice", "-w", active["workspace"], "down", "--if-run", active["run"])["state"] == "stopped"
+    assert manifest.read_text() == document and marker.read_text() == first_setup
+    assert count.read_text() == first_setup * 2
+    print("PASS interrupted retirement survives agent replacement, retires all names and preserves source and data", flush=True)
 
 
 def damaged_workspace(active, runtime, peer):
@@ -322,16 +435,8 @@ def exercise():
     plan = json.loads(data)
     assert plan["workspace"] == a["workspace"] and len(plan["digest"]) == 64
     def prepare(action, params, status=200, auth=None):
-        if auth is None:
-            auth=headers
-        state = cli("alice", "status")
-        _, reply = request(origin, path + "/prepare",
-                           {"revision": state["revision"], "command": {"action": action, "params": params}},
-                           headers=auth, status=status)
-        if status == 200:
-            action = json.loads(reply)
-            assert action["expires_in"] == 120
-            return {"approval": action["approval"]}
+        return prepare_action(origin, auth if auth is not None else headers, path,
+                              cli("alice", "status")["revision"], action, params, status)
 
     prepare("down", {"run": str(uuid4())}, 409)
     prepare("down", {"run": a["run"], "another": "value"}, 409)
@@ -598,6 +703,7 @@ with socket.socket(socket.AF_UNIX) as control:
     assert cli("alice","down")["state"]=="stopped"
     print("PASS a changed artifact retires the previous agent, its sessions and its executable inode",flush=True)
 
+    interrupted_retirement(account)
     origin,headers=dashboard("alice")
     path="/api/workspaces/"+a["workspace"]
     _,plan=request(origin,path+"/plan",headers=headers)
