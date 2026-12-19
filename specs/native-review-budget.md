@@ -122,9 +122,16 @@ evidence. The browser driver tests use an invalid certificate hostname
 and an occupied loopback port to check that a failed setup releases the
 slot with the original error.
 
-Release still requires two real accounts, the installed service, a consented
-private repository, direct access from the Mac browser and verified sandbox
-destruction under service failure, suspend and physical reboot. Keep the
+The [installed VM check](native-review-control.md#installed-vm-check)
+uses a synthetic provider and a real systemd job. It watches both
+processes through pidfds after controller loss, retains the reservation
+through a guest reboot and requires acknowledgment of the exact prior run.
+The test rebuilds its runtime and explicitly restarts the controller on
+the second boot. It does not establish unattended launch readiness.
+
+Release still requires independently authorized accounts, a consented
+private revision, direct access from the Mac browser and verified sandbox
+destruction under physical power loss and suspend. Keep the
 ceiling at one until representative measurements cover startup, peak memory,
 disk usage and post-destruction usage. Optional GitHub check reporting remains disabled.
 

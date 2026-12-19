@@ -227,3 +227,39 @@ The independent [read-only private PR check](native-review-github.md#private-rep
   stop command. The [installed retention decisions](native-cutover.md)
   passed in Chromium and Brave. The site passed 24 Rails tests with 1,513
   assertions, nine JavaScript tests, export, cards and the Chromium check.
+
+## Installed previews and recovery on 19 December 2026 UTC
+
+- At `e319ff2e` the Linux and Apple arm64 trees matched all 861 files.
+  Both passed `scripts/check` and `scripts/check-native`. The Linux
+  tailnet, inbox and staged VM selections passed 402, 413 and 111 tests
+  respectively. These counts overlap. On macOS the listener suite, three
+  opt-in machine tests and the read-only trust check also passed.
+- A paired dashboard in headless Brave on that Mac marked Linux loopback
+  endpoints as host-only. The Mac's local session survived Start, Stop,
+  the Linux guest reboot and remote revocation. The synthetic connection
+  still ran over SSH. The separate installed `--apps` check exercised both
+  domain policies and the independent app approval after opening a link.
+- The [sleep checks](native-lifecycle-evidence.md) verified expiry on wake
+  before a buffered HTTP request could reach the backend. A write guard
+  cannot recall bytes already handed to the transport.
+- The `--reviews` check at `5f014885` passed 14 groups in a signed Arch
+  guest. Even the additional VM feature could not activate execution
+  without the isolated build step. The site passed 24 Rails tests with
+  1,513 assertions, nine JavaScript tests, export, cards and the browser test.
+- The [installed VM check](native-review-control.md#installed-vm-check)
+  passed two boots at `cacea57b`. Chromium and Brave exercised a real
+  nested KVM guest. The synthetic provider and network ran inside the
+  outer guest. A second profile found the slot busy. Dismissal, peer loss,
+  Stop and policy removal ended live streams. On policy removal the audit
+  recorded a normal stop, and pidfds confirmed both child processes exited.
+  End-to-end provisioning time includes the full administrative operation.
+  This check does not establish a two-second revocation bound.
+- A killed controller kept its reservation through a no-login guest reboot.
+  The test rebuilt the runtime and restarted the service. It rejected a
+  wrong acknowledgment and reconciled only the prior run. The inbox kept
+  working with an inaccessible emulator and separately with a hidden CPU
+  ceiling. Withdrawing policy during a held source read cancelled the run
+  before boot. Uninstall retained the credentials and audit. Peak cgroup
+  readings were for the small fixture only. Production capacity, private
+  GitHub consent and physical power tests remain open.

@@ -228,10 +228,20 @@ host namespace limits. Bubblewrap can lower the limit inside the child
 user namespace. The emulator has no procfs mount. The controller observes
 the launcher and emulator from outside.
 
-One launch has a 1 GiB guest and one virtual CPU. The entire review job
-is capped at 2,304 MiB, two CPUs and 128 tasks. The check reads the
-effective cgroup limits and waits for both recorded processes to exit.
-A controller crash keeps the slot occupied. An exact acknowledgment on a
+One launch has a 1 GiB guest and one virtual CPU. The service verifies
+that systemd started it in `system.slice/parcela-review.service`. It reads
+the effective cgroup v2 limits before offering execution, during admission
+and while running. The whole job has a ceiling of 2,304 MiB, two CPUs
+and 128 tasks with no swap. A missing or weaker limit disables launch.
+If verification fails while the service is running, the controller
+shuts down previews. The installed check masks `cpu.max` only inside the
+service and verifies that a restart leaves the inbox usable.
+
+On policy removal the VM unit signals the controller first. It withdraws
+the preview, closes streams, verifies guest exit and records completion.
+The unit has a 20-second stop timeout and systemd can terminate remaining
+processes in the cgroup. An interrupted cleanup cannot release the slot
+without verified evidence. A controller crash keeps the slot occupied. An exact acknowledgment on a
 later boot reconciles the audit without reopening the app. See
 [capacity and recovery](native-review-budget.md) for the decision rules.
 
