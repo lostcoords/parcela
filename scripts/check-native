@@ -13,6 +13,22 @@ exit 126
 EOF
 chmod +x "$guard/caddy"
 export PATH="$guard:$PATH"
+case "$#:${1:-}" in
+    0:) ;;
+    1:--private)
+        test "$(uname -sm)" = "Linux x86_64" || { echo 'The private build requires Linux x86-64.' >&2; exit 2; }
+        export GOTOOLCHAIN=local GOWORK=off
+        (cd transport/tsnet && go mod verify && go test -mod=readonly -race -tags "$(cat build.tags)" .)
+        (cd tests/fixtures/embedded && go test -race ./...)
+        features=native-review,native-lan
+        cargo clippy --locked --all-targets --features "$features" -- -D warnings
+        cargo test --locked --features "$features" --lib -- machine:: ingress:: review:: environment::native:: project::config::native:: process::verified::
+        cargo test --locked --features "$features" --lib -- --ignored --exact machine::account::status_contract::native_status_v1_schema
+        test ! -e "$PARCELA_CADDY_SENTINEL" || { echo 'private tests attempted to run Caddy' >&2; exit 1; }
+        exit 0
+        ;;
+    *) echo 'usage: scripts/check-native [--private]' >&2; exit 2 ;;
+esac
 cargo clippy --locked --features native --all-targets -- -D warnings
 # scripts/check separately runs the full library including the live Caddy
 # reference test. Only the replacement belongs under this invocation trap.

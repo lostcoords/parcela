@@ -40,6 +40,33 @@ jobs:
           node tests/fixtures/hmr/check-pairing.mjs target/debug/examples/native-ingress
           node tests/fixtures/hmr/check-issuer.mjs target/debug/examples/native-issuer 32641
           node tests/fixtures/hmr/check-dashboard.mjs
+  native-private:
+    # Exercise all shippable installer inputs together. No enrollment
+    # keys, external devices, VM launcher or privileged services.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: transport/tsnet/go.mod
+          cache-dependency-path: transport/tsnet/go.sum
+      - name: Prepare the private build and schema checks
+        run: |
+          scripts/ci-tools --jj-only
+          sudo apt-get update
+          sudo apt-get install -y python3-fastjsonschema
+          (cd transport/tsnet && go mod download)
+      - run: scripts/check-native --private
+        env:
+          PYTHONPATH: /usr/lib/python3/dist-packages
   reference-streams:
     runs-on: ubuntu-latest
     timeout-minutes: 5

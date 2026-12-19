@@ -61,6 +61,15 @@ unshare --user --map-root-user --map-auto --net --mount --pid --mount-proc --for
     chmod 755 /tmp/fixture /tmp/supervisor
     cd /tmp
     unset TMPDIR
+    # Both tests require a disposable network. systemd reads and writes
+    # only a synthetic root on this private tmpfs.
+    for case_name in \
+        machine::install::activation::tests::kernel_rejects_partial_or_mismatched_handoffs \
+        machine::install::linux::tests::offline_systemd_identity_and_job_validation
+    do
+        output=$(./supervisor --ignored --exact "$case_name") || { printf '%s\n' "$output"; exit 1; }
+        printf '%s\n' "$output" | grep -F "test $case_name ... ok"
+    done
     require_case() {
         case_name=$1
         shift
