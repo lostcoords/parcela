@@ -14,6 +14,7 @@ export PARCELA_NO_TRUST=1
 guest="$base/scripts/live/native-lan-installed.sh"
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"
+if [[ -n $vm_archive ]]; then touch "$root/combined-archive"; fi
 for module in net/ipv4/{inet_diag,tcp_diag} drivers/net/veth; do
     file="$(dirname "$kernel")/kernel/$module.ko.zst"
     if [[ -r $file ]]; then zstd -dc "$file" >"$root/${module##*/}.ko"; fi

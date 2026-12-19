@@ -453,7 +453,10 @@ def exercise():
     assert "share lan SERVICE (web)" in missing
     assert closed(url) and not announced(url)
     assert "lan_not_permitted" in cli("bob", "share", "lan", "web", success=False)["error"]
-    assert "tailnet_unavailable" in cli("alice", "share", "tailnet", "web", success=False)["error"]
+    # The combined release carries the SDK, but this fixture never provisions
+    # a device or grants private app access. Distinguish the two refusals.
+    refusal = "tailnet_not_permitted" if Path("/combined-archive").is_file() else "tailnet_unavailable"
+    assert refusal in cli("alice", "share", "tailnet", "web", success=False)["error"]
     print("PASS explicit policy, both accounts start local, no LAN listener or advertisement")
     share = publish("alice")
     assert share["url"] == url and share["service"] == "web" and share["run"] == a["run"]
