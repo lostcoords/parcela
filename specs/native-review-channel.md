@@ -8,11 +8,14 @@ exercises real HTTPS, explicit consent and private admission. The
 [review contract](native-ingress-contract.md#one-execution-path-for-pull-requests)
 still applies to any deployment.
 
-The channel check also exercises `static-index-v1`. It accepts the single
-non-executable file `preview/index.html` from a synthetic approval and
-serves GET and HEAD at `/` and `/index.html`, preserving the query. A
-missing index fails before scratch writes. This matches the layout of the
-private test repository. No private PR source enters this test.
+The `static-site-v1` recipe accepts an operator-selected public tree
+with an `index.html`. The [source guide](native-review-source.md#executing-the-offline-fixture)
+lists the supported assets. The channel check fetches the exact HTML,
+JavaScript module, stylesheet and nested image in synthetic PR 44 using
+GET and HEAD. The query never selects a file. Directory names, malformed
+aliases and unlisted paths return 404. A missing index fails before any
+scratch writes. The private test repository’s single HTML file fits the
+same recipe. No private PR source enters this test.
 
 ## Broker contract
 

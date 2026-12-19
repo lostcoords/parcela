@@ -158,15 +158,30 @@ The [record parser](../src/review/source/git/bundle.rs) verifies the digest
 and the entire record sequence before returning any file. It independently
 checks path safety, order, modes, lengths, limits, case aliases and conflicts
 between directories and regular files. Before creating anything, the
-launcher requires the complete set of non-executable files for the
-selected offline recipe. The operator supplies a
+launcher checks every entry against the selected offline recipe.
+All source files must be non-executable. The operator supplies a
 manifest with the recipe, source root and image digests.
 
-| Fixture recipe | Exact source files | Guest process |
+| Fixture recipe | Required public tree or source files | Guest process |
 | --- | --- | --- |
 | `python-http-v1` | `app.py` and `data/seed.bin` | Python in isolated mode under the supervisor |
-| `static-index-v1` | `index.html` | A fixed HTTP server serving only the selected HTML |
+| `static-site-v1` | `index.html` and optional web assets | A fixed server reads the verified tree once and serves exact paths from memory |
 | `vite-hmr-v1` | `index.html` and `main.js` | Node with the image's Vite server and disabled project config discovery |
+
+For static sites choose a **public output directory** as the pinned source
+root. Every selected file is public to the admitted reviewer. Include
+`index.html` at the root. Optional files can use HTML, CSS, JS, MJS, WASM,
+PNG, JPG, JPEG, WebP, AVIF, GIF, ICO, SVG, WOFF or WOFF2 with lowercase
+extensions. Components can use ASCII letters, digits, hyphens, underscores,
+tildes and dots. A leading dot, an unsupported file, or a name requiring
+URL escaping rejects the whole site. The existing bundle limits still
+apply. No build or dependency installation runs inside this recipe.
+
+Only `/` maps to `/index.html`. All other requests use literal, case-sensitive
+paths. Queries do not affect file selection. GET and HEAD return the
+asset’s type and length. The server does no path decoding, directory
+listing or fallback to HTML. A request cannot select an arbitrary
+filesystem path.
 
 The launcher exclusively creates private directories and files under
 `/app/source` and refuses links. The image contains the runtime, libraries
