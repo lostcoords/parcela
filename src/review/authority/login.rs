@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const BINDING: &str = "__Host-parcela-review-login";
 const SESSION: &str = "__Host-parcela-review";
@@ -55,7 +56,7 @@ impl Revocation {
 pub(super) struct Challenge {
     peer: Uuid,
     binding: Key,
-    verifier: String,
+    verifier: Zeroizing<String>,
     until: Duration,
 }
 
@@ -146,7 +147,7 @@ impl<G: GitHub> Authority<G> {
         );
         let state = random()?;
         let binding = random()?;
-        let verifier = random()?;
+        let verifier = Zeroizing::new(random()?);
         let challenge = URL_SAFE_NO_PAD.encode(key(verifier.as_bytes()));
         let host = self.policy.control.replace(':', "%3A");
         let destination = format!(

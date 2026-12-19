@@ -16,11 +16,11 @@ dist = true
 
 [features]
 # Build the gated replacement separately. No runtime backend selection.
-native = []
+native = ["dep:zeroize"]
 # Share private ingress policy between the SDK adapter and isolated wire fixture.
 private-ingress = ["native"]
 tailnet-fixture = ["private-ingress"]
-native-tailnet = ["private-ingress", "native-headless", "dep:parcela-passkey", "dep:parcela-tsnet", "dep:zeroize"]
+native-tailnet = ["private-ingress", "native-headless", "dep:parcela-passkey", "dep:parcela-tsnet"]
 # Optional Linux LAN admission and scoped Avahi publishing.
 native-lan = ["native"]
 # Linux operator-managed boot agents. No remote authentication or listener.
@@ -35,7 +35,7 @@ clap = { version = "4.6", features = ["derive", "env"] }
 libc = "0.2"
 pem = "4"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
-time = "0.3"
+time = { version = "0.3", features = ["parsing"] }
 x509-parser = "0.18"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }

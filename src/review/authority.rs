@@ -1,6 +1,7 @@
 //! Gate E reviewer policy. The trusted service owns these objects. No user
 //! token, browser credential, or client-supplied destination enters the VM.
 mod github;
+pub(crate) mod https;
 mod login;
 #[cfg(test)]
 mod tests;
@@ -8,7 +9,7 @@ mod tests;
 use super::budget::Approved;
 use crate::ingress::elapsed;
 use anyhow::{Context, Result, ensure};
-pub use github::{Access, Details, Exchange, GitHub, Pull, Review};
+pub use github::{Access, Details, Exchange, GitHub, GitHubApp, GitHubUser, Pull, Review};
 use hyper::HeaderMap;
 use login::{Challenge, Session};
 pub use login::{Login, Redirect, Revocation};

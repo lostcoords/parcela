@@ -1,6 +1,9 @@
 //! Typed boundary to the trusted GitHub App client. The HTTP transport must
 //! reject incomplete, malformed or mismatched responses and redact errors.
 //! Never pass a user handle to the preview, guest, source reader or reporter.
+mod app;
+pub use app::{GitHubApp, GitHubUser};
+
 use super::{Inputs, Pins, Policy, Session};
 use crate::project::config::dns_label;
 use anyhow::{Result, ensure};
@@ -75,12 +78,25 @@ pub struct Details {
     pub inputs: Inputs,
 }
 
-fn digest(value: &str, length: usize) -> bool {
+pub(super) fn digest(value: &str, length: usize) -> bool {
     value.len() == length
         && value
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         && !value.bytes().all(|b| b == b'0')
+}
+
+// Stable numeric IDs must survive a JSON round trip through a browser.
+pub(super) fn safe_id(id: u64) -> bool {
+    (1..(1 << 53)).contains(&id)
+}
+
+pub(super) fn segment(value: &str) -> bool {
+    (1..=100).contains(&value.len())
+        && !matches!(value, "." | "..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
 }
 
 impl Policy {
@@ -123,11 +139,7 @@ impl Policy {
         ensure!(
             self.slug
                 .split_once('/')
-                .is_some_and(|(owner, repo)| [owner, repo].iter().all(|s| (1..=100)
-                    .contains(&s.len())
-                    && !matches!(*s, "." | "..")
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))))
+                .is_some_and(|(owner, repo)| segment(owner) && segment(repo))
                 && self.repository > 0
                 && !self.account.is_nil()
                 && [&self.reviewers, &self.authors]
@@ -179,11 +191,15 @@ impl Policy {
                 Ok(access)
             })
             .inspect_err(|_| session.revoked.revoke())?;
-        let pull = github
-            .pull(&session.user, &self.slug, number)
-            .map_err(|_| anyhow::anyhow!("GitHub review unavailable"))?;
-        let current =
-            |reviewer| self.details(&pull, number, &access.default_branch, reviewer, inputs);
+        let pull = github.pull(&session.user, &self.slug, number);
+        // An incomplete review list can accompany a changed head. Never
+        // leave another session's old decision live after a failed read.
+        let current = |reviewer| {
+            let pull = pull
+                .as_ref()
+                .map_err(|_| anyhow::anyhow!("GitHub review unavailable"))?;
+            self.details(pull, number, &access.default_branch, reviewer, inputs)
+        };
         if let Some(decisions) = pins.get(&number) {
             for pin in decisions.iter().filter_map(std::sync::Weak::upgrade) {
                 let expected = &pin.offer.details;
