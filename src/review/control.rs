@@ -2,6 +2,8 @@
 //! The GitHub clients, authority, operator policy and broker stay on the
 //! trusted side of the guest boundary. No project or CLI config enables this.
 mod broker;
+#[cfg(feature = "native-review")]
+pub mod device;
 mod page;
 mod request;
 mod session;

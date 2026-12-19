@@ -21,6 +21,8 @@ native = ["dep:zeroize"]
 private-ingress = ["native", "dep:psl"]
 tailnet-fixture = ["private-ingress"]
 native-tailnet = ["private-ingress", "native-headless", "dep:parcela-passkey", "dep:parcela-tsnet"]
+# Isolated Linux x86-64 review candidate. No enabled installer or release by default.
+native-review = ["native-tailnet"]
 # Optional Linux LAN admission and scoped Avahi publishing.
 native-lan = ["native"]
 # Linux operator-managed boot agents. No remote authentication or listener.

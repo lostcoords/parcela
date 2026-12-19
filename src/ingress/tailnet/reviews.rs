@@ -147,6 +147,31 @@ impl Reviews {
     /// Call only on affirmative, monitored transport evidence. A loss
     /// requires revoke() and a fresh adapter incarnation before reapproval.
     pub fn approve(&self, peer: &Peer, account: Uuid) -> Result<Reviewer> {
+        self.register(peer, account, None)
+    }
+
+    /// A broken control socket may revoke a link while the SDK continues
+    /// monitoring its peer. Only the adapter retaining the exact retired
+    /// link may replace it, after another positive observation. A transport
+    /// loss drops that handle and still requires a newer incarnation.
+    #[cfg(any(
+        test,
+        all(feature = "native-review", target_os = "linux", target_arch = "x86_64")
+    ))]
+    pub(crate) fn reconnect(&self, peer: &Peer, retired: &Reviewer) -> Result<Reviewer> {
+        ensure!(
+            retired.approval.peer == peer.identity() && Arc::ptr_eq(&self.0, &retired.reviews.0),
+            "changed review peer"
+        );
+        self.register(peer, retired.account(), Some(&retired.approval))
+    }
+
+    fn register(
+        &self,
+        peer: &Peer,
+        account: Uuid,
+        retry: Option<&Arc<Approval>>,
+    ) -> Result<Reviewer> {
         ensure!(
             Arc::ptr_eq(&peer.listener, &self.0.generation)
                 && !peer.control_only
@@ -157,11 +182,18 @@ impl Reviews {
         let mut approvals = self.0.approvals.lock().expect("review approvals");
         if let Some(previous) = approvals.get(&peer.node) {
             ensure!(
-                *previous.revoked.borrow() && previous.incarnation < peer.incarnation,
+                *previous.revoked.borrow()
+                    && match retry {
+                        Some(expected) => Arc::ptr_eq(previous, expected),
+                        None => previous.incarnation < peer.incarnation,
+                    },
                 "active or stale review peer"
             );
         } else {
-            ensure!(approvals.len() < 1024, "review peer limit");
+            ensure!(
+                retry.is_none() && approvals.len() < 1024,
+                "review peer limit"
+            );
         }
         let approval = Arc::new(Approval {
             id: Uuid::new_v4(),

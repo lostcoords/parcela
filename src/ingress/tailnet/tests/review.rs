@@ -116,3 +116,33 @@ async fn listener_approval_and_run_id_cannot_be_replayed_or_reassigned() -> Resu
     assert!(newer.launch(Uuid::new_v4(), session).is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_service_reconnect_needs_the_exact_retired_link_and_same_transport() -> Result<()> {
+    let account = Uuid::new_v4();
+    let mut listener = domains(account)?;
+    let site = listener.reviews(CONTROL, PREVIEWS)?;
+    let source = listener.peer("mb", 12, NonZeroU64::MIN)?;
+    let old = site.approve(&source, account)?;
+    assert!(site.reconnect(&source, &old).is_err());
+    old.revoke();
+    assert!(site.approve(&source, account).is_err());
+    let new = listener.peer("mb", 12, NonZeroU64::new(2).unwrap())?;
+    let other = listener.peer("mb", 13, NonZeroU64::MIN)?;
+    let mut reserved = listener.peer("mb", 12, NonZeroU64::MIN)?;
+    reserved.control_only();
+    for changed in [&new, &other, &reserved] {
+        assert!(site.reconnect(changed, &old).is_err());
+    }
+    let retry = site.reconnect(&source, &old)?;
+    assert_ne!(old.id(), retry.id());
+    assert!(!old.active() && retry.active());
+    assert_eq!(retry.account(), account);
+    retry.revoke();
+    assert!(site.reconnect(&source, &old).is_err());
+    assert!(site.approve(&source, account).is_err());
+    let current = site.approve(&new, account)?;
+    current.revoke();
+    assert!(site.reconnect(&source, &retry).is_err());
+    Ok(())
+}

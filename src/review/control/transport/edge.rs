@@ -79,6 +79,11 @@ impl Gateway {
         Ok(Relay(Arc::new(Attached(client))))
     }
 
+    #[cfg(feature = "native-review")]
+    pub(in crate::review::control) async fn lost(&self) {
+        self.0.control.revoked().await
+    }
+
     pub async fn shutdown(&self) -> Result<()> {
         self.0.close();
         self.0.tasks.drained().await

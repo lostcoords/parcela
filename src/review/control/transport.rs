@@ -59,6 +59,11 @@ impl Endpoint {
         })
     }
 
+    #[cfg(feature = "native-review")]
+    pub(super) fn assignment(&self) -> &Assignment {
+        &self.assignment
+    }
+
     #[cfg(test)]
     pub(super) fn fixture(control: &str, account: Uuid, socket: PathBuf) -> Self {
         let assignment = Assignment {
