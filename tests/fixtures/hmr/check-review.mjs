@@ -66,9 +66,9 @@ async function port(socket) {
 
 async function test() {
   const controlPort = await port(server);
-  const hold = reserve();
-  const edgePort = await port(hold);
-  await new Promise(resolve => hold.close(resolve));
+  const portReservation = reserve();
+  const edgePort = await port(portReservation);
+  await new Promise(resolve => portReservation.close(resolve));
   const controller = 'https://' + controlName + ':' + controlPort;
   driver = spawn(command, [String(edgePort), String(controlPort), String(pull)], {
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -316,7 +316,7 @@ async function test() {
     return;
   }
   if (early) {
-    await started.promise;
+    await Promise.race([started.promise, launch]);
     inspectBudget(sealed || hold ? '--reserved' : '--busy');
     if (timed) {
       await app.getByText('Launch cancelled').waitFor({ timeout: 23000 });

@@ -502,6 +502,27 @@ fn provider_decision_is_required_before_boot_delivery_and_every_renewal() -> Res
 }
 
 #[test]
+fn a_slow_provider_and_late_attachment_share_the_same_boot_deadline() -> Result<()> {
+    let mut auth = service();
+    let (b, _) = login(&mut auth, Uuid::new_v4());
+    let mut launch = approved(&mut auth, &b)?;
+    assert_eq!(launch.boot_remaining(), None);
+    let start = clock()?;
+    auth.client.delay = 18;
+    auth.before_boot(&mut launch, b.peer, &inputs())?;
+    assert_eq!(launch.checked_at(), start);
+    assert_eq!(launch.boot_remaining(), Some(Duration::from_secs(2)));
+    advance(1);
+    assert_eq!(launch.boot_remaining(), Some(Duration::from_secs(1)));
+    advance(1);
+    assert_eq!(launch.boot_remaining(), None);
+    auth.client.delay = 0;
+    assert!(auth.recheck(&mut launch, b.peer, &inputs()).is_err());
+    assert!(!launch.live());
+    Ok(())
+}
+
+#[test]
 fn deadlines_start_before_the_provider_call_and_never_bridge_a_lapse() -> Result<()> {
     let mut auth = service();
     let (b, _) = login(&mut auth, Uuid::new_v4());
