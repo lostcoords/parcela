@@ -114,6 +114,10 @@ const exampleVisitors = [
 let authenticated = false;
 let stale = false;
 let reloading;
+const logReads = [];
+const logOutput = { web: ['Listening', bad], worker: ['run complete'], teardown: ['old service'], hooks_teardown: ['final hook'] };
+const usualLogs = { names: ['web', 'worker'], partial: false };
+let logList = usualLogs;
 
 async function respond(route) {
   const request = route.request();
@@ -240,7 +244,12 @@ async function respond(route) {
   if (ws && (action === 'plan' || action === 'retirement')) return ok({
     revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project, vcs: ws.vcs,
     ...(action === 'plan' ? plan : ws.vcs === 'jj' ? missing : retirement) });
-  if (ws && action === 'logs') return ok({ web: ['Listening', bad], worker: ['run complete'] });
+  if (ws && action === 'logs') return ok(logList);
+  if (workspaces.some(item => path === `/api/workspaces/${item.workspace}/logs/${action}`)) {
+    assert(Object.hasOwn(logOutput, action));
+    logReads.push(action);
+    return ok({ [action]: logOutput[action] });
+  }
   throw new Error('Unexpected path ' + path);
 }
 
@@ -270,6 +279,19 @@ try {
   const env = name => page.locator('article').filter({ hasText: name }).first();
   const nav = name => click(name, page.locator('nav'));
   const noOverflow = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
+  async function holdLog(name, start) {
+    const held = Promise.withResolvers();
+    const path = '**/logs/' + name;
+    await page.route(path, route => held.resolve(route), { times: 1 });
+    await Promise.all([page.waitForRequest(path), start()]);
+    const route = await held.promise;
+    return async reply => {
+      const finished = page.waitForEvent('requestfinished', request => request === route.request());
+      await route.fulfill(reply);
+      await finished;
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    };
+  }
   async function confirm(name, path, data) {
     const n = writes.length;
     await click(name, dialog);
@@ -399,6 +421,14 @@ try {
   await by('Cancel teardown', dialog).waitFor();
   assert.equal(await by('Stop environment', dialog).count(), 0);
   await click('Cancel', dialog);
+  logList = { names: ['build', 'hooks_teardown', 'teardown'], partial: false };
+  await click('Logs', env('storefront'));
+  await dialog.getByText('final hook').waitFor();
+  assert.deepEqual(logReads, ['hooks_teardown']);
+  await dialog.getByRole('combobox').selectOption('teardown');
+  await dialog.getByText('old service').waitFor();
+  await click('Done', dialog);
+  logList = usualLogs;
   delete workspaces[0].teardown;
   await click('Refresh');
 
@@ -889,12 +919,27 @@ try {
   await click('Refresh');
   await page.getByText(bad, { exact: true }).first().waitFor();
   assert.equal(await page.locator('article a, article img').count(), 0);
+  logReads.length = 0;
   await click('Logs', env(bad));
   await dialog.locator('pre').filter({ hasText: bad }).waitFor();
   assert.equal(await dialog.locator('img').count(), 0);
   assert((await dialog.locator('pre').innerText()).includes(bad));
   await dialog.getByRole('combobox').selectOption('worker');
   await dialog.getByText('run complete').waitFor();
+  assert.deepEqual(logReads, ['web', 'worker']);
+  const finishWorker = await holdLog('worker', () => click('Refresh logs', dialog));
+  assert.equal(await dialog.getByText('run complete').count(), 0);
+  await dialog.getByRole('combobox').selectOption('web');
+  await dialog.locator('pre').filter({ hasText: bad }).waitFor();
+  await finishWorker({ json: { worker: ['stale worker output'] } });
+  await dialog.getByRole('searchbox').fill('listen');
+  assert.equal(await dialog.locator('pre').innerText(), 'Listening');
+  const finishWeb = await holdLog('web', () => click('Refresh logs', dialog));
+  await click('Done', dialog);
+  await click('Logs', env('docs'));
+  await dialog.locator('pre').filter({ hasText: bad }).waitFor();
+  await finishWeb({ status: 409, json: { error: 'stale log request' } });
+  assert.equal(await dialog.locator('#failure').isVisible(), false);
   await click('Done', dialog);
   await nav('Browser access');
   await click('Sign out', page.locator('main'));
@@ -923,11 +968,31 @@ try {
   authenticated = true;
   workspaces[0] = checkout(1, 'storefront', 'storefront', 'ready');
   state.capabilities.remote = state.capabilities.tailnet = true;
+  const previous = workspaces[4].services;
+  workspaces[4].services = [{ name: 'worker', status: 'exited', exit_code: 7 }];
+  logList = { names: Array.from({ length: 512 }, (_, i) => 'job-' + i), partial: true };
   const endpoint = workspaces[0].endpoints[0];
   const url = endpoint.tailnet_candidate = 'https://app-abcdef2345.example.test';
   await page.reload();
   await env('storefront').getByText('Host only').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
+  logReads.length = 0;
+  await click('Logs', env('job-retries'));
+  await dialog.getByText('run complete').waitFor();
+  await dialog.getByText(/Only some logs/).waitFor();
+  assert.deepEqual(logReads, ['worker']);
+  await noOverflow();
+  logList = { names: ['web'], partial: false };
+  await click('Refresh logs', dialog);
+  await dialog.getByText('No output available.').waitFor();
+  assert.deepEqual(logReads, ['worker']);
+  await page.route('**/logs', route => route.fulfill({ status: 409, json: { error: 'unavailable' } }), { times: 1 });
+  await click('Refresh logs', dialog);
+  await dialog.getByText('run complete').waitFor();
+  assert.deepEqual(logReads, ['worker', 'worker']);
+  await click('Done', dialog);
+  logList = usualLogs;
+  workspaces[4].services = previous;
   await click('Start', env('docs'));
   await checkStartPlan();
   await dialog.getByText('setup · Already complete, skipped on start').waitFor();

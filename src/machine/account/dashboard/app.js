@@ -1807,38 +1807,68 @@
     search.setAttribute('aria-label', search.placeholder);
     const lines = element('pre', 'log-output');
     lines.tabIndex = 0;
-    let data = {};
+    const partial = note(`Only some logs are listed. On the host, run parcela -w ${ws.workspace} logs SERVICE to read another.`);
+    partial.hidden = true;
+    let missing;
+    let entries = [];
+    let request = 0;
     function filterLogs() {
       const term = search.value.toLowerCase();
-      const entries = data[service.value] || [];
       const selected = entries.filter(line => line.toLowerCase().includes(term));
       lines.textContent = selected.length ? selected.map(line => clean(line.replace(/\x1b\[[0-9;]*m/g, ''))).join('\n') :
         term ? 'No matching lines.' : 'No output available.';
       lines.scrollTop = lines.scrollHeight;
     }
-    async function load() {
-      reload.disabled = true;
+    async function load(refresh) {
+      const turn = ++request;
+      const current = () => turn === request && id === modal && state;
+      reload.disabled = search.disabled = true;
       $('#failure').hidden = true;
+      entries = [];
+      lines.textContent = 'Loading…';
       try {
-        const fresh = await api(workspacePath(ws, 'logs'));
-        if (id !== modal || !state) return;
-        data = fresh;
-        const current = service.value || failedService(ws)?.name;
-        service.replaceChildren(...Object.keys(data).map(name => new Option(clean(name), name)));
-        if (Object.hasOwn(data, current)) service.value = current;
+        const path = workspacePath(ws, 'logs');
+        if (refresh) {
+          const preferred = service.value || (ws.teardown ? 'hooks_teardown' : failedService(ws)?.name);
+          const list = await api(path).catch(error => {
+            if (!preferred) throw error;
+            return { names: [preferred], partial: true };
+          });
+          if (!current()) return;
+          partial.hidden = !list.partial;
+          // A service may not have started yet. Keep it selected without
+          // fetching a neighbor, even when the listing is incomplete.
+          missing = null;
+          if (preferred && !list.names.includes(preferred)) {
+            list.names.push(preferred);
+            if (!list.partial) missing = preferred;
+          }
+          service.replaceChildren(...list.names.map(name => new Option(clean(name), name)));
+          if (preferred) service.value = preferred;
+        }
+        const name = service.value;
+        if (name && name !== missing) {
+          if (!/^[a-z0-9_-]{1,63}$/.test(name)) throw new Error('Invalid log name.');
+          const data = await api(path + '/' + name);
+          if (!current()) return;
+          entries = data[name];
+        }
         filterLogs();
       } catch (error) {
-        if (id === modal && state) fail(error);
+        if (current()) {
+          lines.textContent = '';
+          fail(error);
+        }
       } finally {
-        reload.disabled = false;
+        if (current()) reload.disabled = search.disabled = false;
       }
     }
-    const reload = button('Refresh logs', load, { glyph: 'refresh' });
+    const reload = button('Refresh logs', () => load(true), { glyph: 'refresh' });
     search.addEventListener('input', filterLogs);
-    service.addEventListener('change', filterLogs);
-    panel.append(div('log-tools', service, search), lines);
+    service.addEventListener('change', () => load(false));
+    panel.append(div('log-tools', service, search), partial, lines);
     footer.replaceChildren(reload, button('Done', closeDialog, { classes: 'primary' }));
-    await load();
+    await load(true);
   }
 
   $('#close').append(icon('close'));

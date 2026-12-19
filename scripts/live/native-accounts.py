@@ -737,9 +737,12 @@ with socket.socket(socket.AF_UNIX) as control:
             assert json.loads(body)["pid"] == web_pid
         if reason:
             assert reason in run("alice", "parcela", "-C", home("alice"), "status")
-            _, logs = request(origin, path + "/logs", headers=headers)
+            _, logs = request(origin, path + "/logs/worker", headers=headers)
             for lines in (cli("alice", "logs", "worker")["worker"], json.loads(logs)["worker"]):
                 assert reason in lines[-1], lines
+            assert list(json.loads(logs)) == ["worker"]
+            _, choices = request(origin, path + "/logs", headers=headers)
+            assert "worker" in json.loads(choices)["names"]
 
     # Release each worker only after the owner has advertised readiness.
     for code in (7, 0):

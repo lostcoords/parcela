@@ -113,6 +113,7 @@ async function hostileApp(browser, run, origin) {
     const results = await Promise.allSettled([
       fetch(origin + '/api/state', { credentials: 'include' }),
       fetch(path + '/logs', { credentials: 'include' }),
+      fetch(path + '/logs/web', { credentials: 'include' }),
       fetch(path + '/down', options),
       fetch(path + '/down', { ...options, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'forged' } }),
     ]);
@@ -170,6 +171,7 @@ export async function exerciseControls([chrome, brave], a, project, cli, otherLa
   const other = brave.dashboard;
   const bob = await signIn(chrome.context, otherLaunch, 'bob');
   assert.equal((await api(bob, 'workspaces/' + a.workspace + '/logs')).status, 409);
+  assert.equal((await api(bob, 'workspaces/' + a.workspace + '/logs/web')).status, 409);
   await click(row(alice), 'Logs');
   await dialog(alice).getByRole('combobox', { name: 'Service' }).selectOption('web');
   await dialog(alice).locator('pre').filter({ hasText: 'Alice only <img' }).waitFor();
