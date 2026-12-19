@@ -26,9 +26,9 @@ services:
 CLI = "/usr/local/bin/parcela"
 
 
-def cli(*args, failure=None, no_tools=False):
+def cli(*args, failure=None, no_tools=False, cwd=None):
     env = dict(os.environ, PATH="/no/tools") if no_tools else None
-    result = subprocess.run([CLI, "--json", *args], capture_output=True, timeout=32, text=True, env=env)
+    result = subprocess.run([CLI, "--json", *args], capture_output=True, timeout=32, text=True, env=env, cwd=cwd)
     if failure is not None:
         assert result.returncode and failure in result.stderr, (args, result.stderr, result.stdout[:500])
         return
@@ -58,10 +58,14 @@ def check_https(status):
     return origin
 
 
-def exercise(path, move):
+def exercise(path, move, sibling=None):
     first = cli("-C", path, "up")
     origin = check_https(first)
     workspace = first["workspace"]
+    target = ["-w", workspace]
+    selected = cli(*target, "status", cwd=sibling)
+    original_stop = selected["next"].split()
+    assert original_stop == ["parcela", *target, "down", "--if-run", first["run"]]
     item = Path.home() / ".local/share/parcela/resources" / f"{workspace}.json"
     record = json.loads(item.read_text())
     count = Path(record["data"]) / "count"
@@ -119,11 +123,17 @@ def exercise(path, move):
     assert not stopped["active"] and stopped["revision"] > first["revision"]
     assert stopped["endpoints"][0]["url"] == origin and stopped["run"] == first["run"]
     assert stopped["checkout_state"] == "verified"
-    second = cli("-C", dest, "up")
+    start = stopped["next"].split()
+    assert start == ["parcela", *target, "up"]
+    second = cli(*start[1:], cwd=sibling)
     assert second["workspace"] == workspace and second["run"] != first["run"]
     assert check_https(second) == origin
-    cli("-w", workspace, "down", "--if-run", first["run"], failure="run_changed")
-    assert cli("-w", workspace, "down", "--if-run", second["run"])["state"] == "stopped"
+    cli(*original_stop[1:], cwd=sibling, failure="run_changed")
+    current = cli(*target, "status", cwd=sibling)
+    assert current["ready"] and current["run"] == second["run"]
+    stop = current["next"].split()
+    assert stop == ["parcela", *target, "down", "--if-run", second["run"]]
+    assert cli(*stop[1:], cwd=sibling)["state"] == "stopped"
     assert count.read_text() == "started\n" and (dest / "my changes").read_text() == "uncommitted"
     assert (path / "parcela.yaml").read_text() == MANIFEST
     return workspace
@@ -159,7 +169,7 @@ def checkout(tool):
         cli("-C", root, "create", "feature", failure="path_conflict")
         return moved
 
-    assert exercise(path, move) == created["workspace"]
+    assert exercise(path, move, root) == created["workspace"]
 
 
 if __name__ == "__main__":

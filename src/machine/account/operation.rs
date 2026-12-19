@@ -481,31 +481,18 @@ impl Agent {
         let last_ack = routes.last_ack;
         drop(routes);
         let checkout_state = checkout.state();
-        let next = if phase == Some(Phase::CleanupFailed) {
-            format!(
-                "parcela -w {} down --if-run {}",
-                checkout.id,
-                run.unwrap_or_default()
-            )
-        } else if checkout_state != "verified" {
-            if active {
-                format!(
-                    "parcela -w {} down --if-run {}",
-                    checkout.id,
-                    run.unwrap_or_default()
-                )
-            } else {
-                format!(
-                    "If the checkout moved, run parcela -w {} reconnect PATH",
-                    checkout.id
-                )
+        // Status may describe a sibling checkout or the whole account.
+        // A command copied from it must keep the original target and must
+        // never stop a run that replaced the one shown here.
+        let target = format!("parcela -w {}", checkout.id);
+        let verified = checkout_state == "verified";
+        let next = match item.lease {
+            Some(id) if ready || !verified || phase == Some(Phase::CleanupFailed) => {
+                format!("{target} down --if-run {id}")
             }
-        } else if ready {
-            "parcela down".into()
-        } else if active {
-            "parcela logs".into()
-        } else {
-            "parcela up".into()
+            Some(_) => format!("{target} logs"),
+            None if verified => format!("{target} up"),
+            None => format!("If the checkout moved, run {target} reconnect PATH"),
         };
         Ok(
             json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,

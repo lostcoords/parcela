@@ -4,6 +4,12 @@ Each checkout has its own workspace ID. Starting a sibling gives it its own serv
 
 Registration and launch require a filesystem that reports directory creation times for the project and its VCS directories. Parcela checks the saved identities before claiming data, recovering a run, and releasing each command, including readiness probes and stop hooks. If the checkout moves or its repository changes while running, the agent withdraws its routes on the next check. Inspect and stop the run by ID.
 
+Status keeps its suggested action tied to the selected workspace. For
+example, from checkout A, `parcela -w B status` prints a command to stop
+B using its full workspace and run IDs. After B restarts, the previous
+command returns `run_changed` and leaves the new run alone. Use the UUID
+from `parcela status --worktrees` in place of B.
+
 ## Find and create checkouts
 
 From a trusted project, list the checkouts known to Git or jj and their Parcela registrations.
