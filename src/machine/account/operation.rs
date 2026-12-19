@@ -570,6 +570,9 @@ impl Agent {
         let target = format!("parcela -w {}", checkout.id);
         let verified = checkout_state == "verified";
         let next = match item.lease {
+            Some(_) if phase.is_none() => {
+                format!("Run parcela doctor, then {target} status after the edge reconnects")
+            }
             Some(id) if ready || !verified || phase == Some(Phase::CleanupFailed) => {
                 format!("{target} down --if-run {id}")
             }

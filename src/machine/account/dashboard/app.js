@@ -447,8 +447,12 @@
     return button('Logs', () => logs(ws), { glyph: 'logs', classes: 'quiet', key: 'logs-' + ws.workspace });
   }
 
+  function preparationPending(ws) {
+    return ws.reason === 'preparation_pending';
+  }
+
   function canStop(ws) {
-    return ws.active && ws.run && ws.state !== 'uncertain' && ws.reason !== 'owner_unavailable';
+    return ws.active && ws.run && ws.state !== 'uncertain' && ws.reason !== 'owner_unavailable' && !preparationPending(ws);
   }
 
   function canRetire(ws) {
@@ -472,8 +476,10 @@
     const urls = div('urls', urlLabel(primary));
     if (ws.endpoints.length > 1) urls.append(count('+' + (ws.endpoints.length - 1)));
     const actions = div('actions');
-    if (ws.run) actions.append(logButton(ws));
-    if (canStart(ws)) {
+    if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
+    if (preparationPending(ws)) {
+      actions.append(button('View settings', () => navigate('settings'), { glyph: 'settings', key: 'settings-' + key }));
+    } else if (canStart(ws)) {
       actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', key: 'start-' + key }));
     } else if (canStop(ws)) {
       actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), { glyph: 'stop', key: 'stop-' + ws.run }));
@@ -895,6 +901,8 @@
         ? inspect + ' To withdraw any sharing, run parcela -w ' + ws.workspace + ' unshare --if-run ' + ws.run + ' on the host.'
         : inspect;
     }
+    if (preparationPending(ws)) return 'Preparation has not reached the supervisor. Check the HTTPS edge in Settings. The account agent checks the reservation again when it reconnects.';
+    if (ws.reason?.startsWith('status_details_omitted')) return 'This report is too large to display. Inspect the workspace logs for service details.';
     if (ws.release_pending) return 'The owner finished, but the account still holds a lease. Check logs before finishing the stop.';
     if (ws.reason === 'owner_unavailable') return 'The owner is unreachable. Check the account agent and inspect logs before retrying.';
     if (ws.checkout_state === 'unavailable') return 'The host cannot read this checkout. Check permissions and try again.';
@@ -919,7 +927,7 @@
     for (const ws of state.workspaces.filter(hasIssue)) {
       const actions = div('actions', button('Inspect', () => navigate('environments', null, ws.workspace),
         { glyph: 'environments', key: 'issue-' + ws.workspace }));
-      if (ws.run) actions.append(logButton(ws));
+      if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
       if (ws.release_pending && canStop(ws)) actions.append(button('Finish stop', () => stop(ws), { glyph: 'stop', key: 'finish-' + ws.run }));
       else if (canStart(ws)) actions.append(button('Review plan', () => review(ws, 'inspect'), { key: 'review-' + ws.workspace }));
       list.append(section(div('project-title', clean(ws.name), workspaceBadge(ws)), code(clean(ws.path)),

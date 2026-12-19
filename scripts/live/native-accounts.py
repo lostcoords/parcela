@@ -517,6 +517,8 @@ with socket.socket(socket.AF_UNIX) as control:
     assert pending["active"] and pending["run"] and not pending["owner_pid"]
     assert pending["state"] == "unavailable" and pending["reason"] == "preparation_pending"
     assert not pending["endpoints"] and not pending["ready"]
+    assert "parcela doctor" in pending["next"] and f'parcela -w {pending["workspace"]} status' in pending["next"]
+    assert "logs" not in pending["next"] and " down" not in pending["next"]
     before = time.monotonic()
     error = cli("alice", *selected, "status", "--wait", success=False)["error"]
     assert "preparation_pending" in error and time.monotonic() - before < 18, error
