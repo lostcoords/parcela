@@ -370,3 +370,10 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   .row > .actions .icon { display: none }
 }
 
+
+main#gate { margin: 0 auto; width: 100%; padding: 24px; }
+#gate #host { font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+#gate output { font: 600 24px/1.4 var(--mono, monospace); letter-spacing: .08em; }
+#gate details { border-top: 1px solid var(--line); padding-top: 20px; margin-top: 6px; }
+#gate summary { cursor: pointer; color: var(--muted); }
+#gate details p { margin: 15px 0; }

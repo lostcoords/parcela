@@ -4,6 +4,8 @@ mod actions;
 mod browser;
 mod confirmation;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(in crate::machine) mod private_http;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 pub(in crate::machine) mod remote;
 use super::{Agent, ipc, policy};
 use anyhow::Result;

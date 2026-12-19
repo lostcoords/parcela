@@ -106,3 +106,5 @@ pub struct Welcome {
     pub scope: parcela_passkey::Scope,
     pub bindings: Vec<Binding>,
 }
+
+pub use crate::machine::account::dashboard::private_http::serve as serve_https;

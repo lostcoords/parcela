@@ -2,7 +2,7 @@
 //! local dashboard and data path. It never launches a project on an HTTP
 //! observation or on seeing a stopped registration.
 pub(super) mod catalog;
-mod dashboard;
+pub(super) mod dashboard;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 pub(super) use dashboard::remote::pair;
 mod health;

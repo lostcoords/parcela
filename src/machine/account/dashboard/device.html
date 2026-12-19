@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Sign in · Parcela</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/device.js"></script>
+</head>
+<body>
+  <main id="gate">
+    <img src="/icon.svg" alt="" width="56" height="56">
+    <h1>Private dashboard</h1>
+    <p id="host"></p>
+    <p id="connection" role="status">Sign in with a passkey from your approved device.</p>
+    <output hidden></output>
+    <button type="button" id="login" class="primary">Sign in with passkey</button>
+    <details>
+      <summary>First visit on this device?</summary>
+      <p>Connect over SSH as the account owner and run <code>parcela ui --pair</code>. Keep the terminal open while you compare the device and code.</p>
+      <button type="button" id="pair">Pair this device</button>
+    </details>
+    <noscript>Enable JavaScript to use your passkey.</noscript>
+  </main>
+</body>
+</html>

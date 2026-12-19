@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  let ticket = window.parcelaTicket;
+  const privateDevice = document.documentElement.hasAttribute('data-device');
+  let ticket = privateDevice ? null : window.parcelaTicket;
   delete window.parcelaTicket;
 
   const $ = selector => document.querySelector(selector);
@@ -128,7 +129,10 @@
     dialog.remove();
     $('#notice').replaceChildren();
     $('#gate').hidden = false;
-    $('#connection').replaceChildren(message, div('sign-in', 'Run ', code('parcela ui'), ' in your terminal and open the private link.'));
+    const again = privateDevice
+      ? button('Sign in with passkey', () => location.replace('/sign-in'), { classes: 'primary' })
+      : div('sign-in', 'Run ', code('parcela ui'), ' in your terminal and open the private link.');
+    $('#connection').replaceChildren(message, again);
     document.title = 'Sign in · Parcela';
   }
 
@@ -696,14 +700,15 @@
         button('View routes', () => navigate('routes'), { glyph: 'routes', classes: 'primary' })));
     }
     cards.append(section('This browser',
-      fields({ Account: state.account.alias, Dashboard: code(location.origin), Access: 'Local management session' }),
-      note('Signing out ends this session. Run parcela ui in a terminal to sign in again.'),
+      fields({ Account: state.account.alias, Dashboard: code(location.origin), Access: privateDevice ? 'Private device session' : 'Local management session' }),
+      note(privateDevice ? 'Signing out ends this session. Use your passkey to return.' : 'Signing out ends this session. Run parcela ui in a terminal to sign in again.'),
       button('Sign out', signOut, { glyph: 'logout' })),
     section('Local applications', icon('monitor'),
       note('Other users on this machine can open a published local URL. Applications manage their own sign-in.'),
       note('Opening an application does not grant dashboard access.'),
       button('Inspect routes', () => navigate('routes'), { glyph: 'routes' })),
-    unsupported('Device approval', 'Remote dashboard access and passkey pairing are unavailable in this build.'));
+    privateDevice ? section('Device approval', note('Pair or revoke a device in your owner terminal.'), code('parcela ui --devices'))
+      : unsupported('Device approval', 'Remote dashboard access and passkey pairing are unavailable in this build.'));
     if (!state.capabilities.lan) cards.append(unsupported('Private sharing', 'This account has no LAN or tailnet publishing permission.'));
     if (!entries.length) return cards;
     return div('sections', div('cards', ...entries.map(({ ws, share }) => grantCard(ws, share))), cards);
