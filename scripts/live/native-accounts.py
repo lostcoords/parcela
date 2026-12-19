@@ -82,7 +82,7 @@ def request(origin, path="/", payload=None, *, status=200, ipv6=False, headers=N
                      headers or {})
         response = conn.getresponse()
         data = response.read()
-        assert response.status == status, (path, response.status, status, data[:180])
+        assert status is None or response.status == status, (path, response.status, status, data[:180])
         return response, data
     finally:
         conn.close()
@@ -111,7 +111,7 @@ def dashboard(login):
     launch = cli(login, "ui")["launch"]
     origin, ticket = launch.split("/#login=")
     assert len(ticket) == 64
-    response, content = request(origin)
+    response, content = request(origin, headers={"Sec-Fetch-Site":"none"})
     assert b"location.hash" in content and ticket.encode() not in content
     assert "no-store" in response.getheader("Cache-Control")
     assert "frame-ancestors 'none'" in response.getheader("Content-Security-Policy")
@@ -125,10 +125,15 @@ def dashboard(login):
     cookie = response.getheader("set-cookie")
     assert all(item in cookie for item in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"])
     headers["Cookie"] = cookie.split(";")[0]
+    for site in [None, "same-site", "cross-site"]:
+        response, landing = request(origin, headers={"Cookie": headers["Cookie"], **({"Sec-Fetch-Site":site} if site else {})})
+        assert b"Continue to your dashboard" in landing and b"<script" not in landing and b"app.js" not in landing
+        assert "no-store" in response.getheader("Cache-Control") and not response.getheader("Set-Cookie")
     _, data = request(origin, "/api/state", headers=headers)
     state = json.loads(data)
     assert state["account"]["login"] == login
-    assert len(state["workspaces"]) == 1 and state["workspaces"][0]["path"] == str(home(login))
+    assert any(w["path"] == str(home(login)) for w in state["workspaces"])
+    assert all(Path(w["path"]).is_relative_to(home(login).parent) for w in state["workspaces"])
     request(origin, "/api/logout", {}, headers=headers, status=403)
     headers["X-CSRF-Token"] = state["csrf"]
     return origin, headers
@@ -165,7 +170,9 @@ def exercise():
     _, data = request(origin, path + "/plan", headers=headers)
     plan = json.loads(data)
     assert plan["workspace"] == a["workspace"] and len(plan["digest"]) == 64
-    def prepare(action, params, status=200, auth=headers):
+    def prepare(action, params, status=200, auth=None):
+        if auth is None:
+            auth=headers
         state = cli("alice", "status")
         _, reply = request(origin, path + "/prepare",
                            {"revision": state["revision"], "command": {"action": action, "params": params}},
@@ -245,6 +252,38 @@ def exercise():
         a = cli("alice", "status", "--wait")
         assert a["owner_pid"] != previous and check_app("alice", a) == apid
     print("PASS missing run or supervisor evidence quarantines leases, logs are private and bounded", flush=True)
+    # Boot a second staged artifact. ELF ignores this fixture trailer but
+    # the installer must still recognize a distinct image and new inode.
+    stage="/opt/parcela/staging/parcela"
+    with open(stage, "ab") as f:
+        f.write(b"parcela-install-reconciliation-fixture")
+    def denied(*command):
+        attempt=subprocess.run(command,capture_output=True,text=True,timeout=16)
+        assert attempt.returncode and "stop all affected runs" in attempt.stderr, (command,attempt.stderr[-500:])
+        assert not Path("/var/lib/parcela/prepare-fence.json").exists()
+    denied("parcela","uninstall","--plan")
+    denied(stage,"install")
+    os.kill(a["owner_pid"],signal.SIGSTOP)
+    try:
+        denied("parcela","uninstall")
+        denied("parcela","install","--disable","alice")
+        assert check_app("bob",b)==bpid
+    finally:
+        os.kill(a["owner_pid"],signal.SIGCONT)
+    assert check_app("alice",cli("alice","status","--wait"))==apid
+    print("PASS a running or frozen owner blocks removal, upgrade and disable before mutation",flush=True)
+    for signal_target in ["owner_pid","agent_pid"]:
+        suspended=a[signal_target]
+        started=time.monotonic()
+        os.kill(suspended,signal.SIGSTOP)
+        try:
+            poll(lambda:request(a["endpoints"][0]["url"],status=None)[0].status==503,seconds=6)
+            assert time.monotonic()-started <= 6.1
+            assert check_app("bob",b)==bpid
+        finally:
+            os.kill(suspended,signal.SIGCONT)
+        assert check_app("alice",cli("alice","status","--wait"))==apid
+    print("PASS frozen agent and supervisor lose visibility within six seconds and resume on fresh proof",flush=True)
     # A ready workspace at the run quota must leave setup untouched on denial.
     alt = home("alice").parent / "other"
     run("alice", "mkdir", "-m", "700", str(alt))
@@ -280,7 +319,17 @@ def exercise():
     for login, value in zip(USERS, [a, b]):
         assert cli(login, "down", "--if-run", value["run"])["state"] == "stopped"
         poll(lambda: not cli(login, "status")["active"])
-        request(value["endpoints"][0]["url"], status=503)
+        stopped = value["endpoints"][0]["url"]
+        _, empty = request(stopped, status=503)
+        assert not empty
+        navigation = {"Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"document"}
+        response, page = request(stopped, "/secret?do-not-copy", status=503, headers=navigation)
+        assert b"parcela ui" in page and b"secret" not in page and b"do-not-copy" not in page
+        assert b"<script" not in page and b"noopener noreferrer" in page
+        assert (origin if login == "alice" else other).encode() in page
+        assert "no-store" in response.getheader("Cache-Control")
+        _, empty = request(stopped, "/_parcela/unavailable", status=503, headers=navigation)
+        assert not empty
     assert not Path("/proc", str(apid)).exists() and not Path("/proc", str(bpid)).exists()
     print("PASS explicit stop withdraws both routes and releases process and port ownership", flush=True)
     manifest=home("alice")/"parcela.yaml"
@@ -312,6 +361,46 @@ def exercise():
     assert json.loads(body)["pid"]==apid
     assert cli("alice","down")["state"]=="stopped"
     print("PASS a replacement owner revalidates a healthy sibling after a different service fails",flush=True)
+
+    old=cli("alice","status")["agent_pid"]
+    origin,headers=dashboard("alice")
+    inode=Path("/usr/local/bin/parcela").stat().st_ino
+    upgrade=subprocess.run([stage,"install"],capture_output=True,timeout=20,text=True)
+    assert upgrade.returncode==0,upgrade.stderr[-600:]
+    assert Path("/usr/local/bin/parcela").stat().st_ino!=inode
+    poll(lambda: not Path("/proc",str(old)).exists())
+    assert not Path("/var/lib/parcela/prepare-fence.json").exists()
+    manifest.write_text(MANIFEST)
+    a=cli("alice","up")
+    assert old!=a["agent_pid"]
+    request(origin,"/api/state",headers=headers,status=401)
+    assert cli("alice","down")["state"]=="stopped"
+    print("PASS a changed artifact retires the previous agent, its sessions and its executable inode",flush=True)
+
+    origin,headers=dashboard("alice")
+    path="/api/workspaces/"+a["workspace"]
+    _,plan=request(origin,path+"/plan",headers=headers)
+    params={"digest":json.loads(plan)["digest"]}
+    start=prepare("up",params)
+    stale=prepare("up",params)
+    request(origin,path+"/up",start,headers=headers)
+    current=cli("alice","status","--wait")
+    assert current["run"]!=a["run"] and current["endpoints"][0]["url"]==a["endpoints"][0]["url"]
+    assert cli("alice","down")["state"]=="stopped"
+    request(origin,path+"/up",stale,headers=headers,status=409)
+    updated=prepare("up",params)
+    manifest.write_text(MANIFEST+"# changed after review\n")
+    request(origin,path+"/up",updated,headers=headers,status=409)
+    assert not cli("alice","status")["active"]
+    print("PASS later runs and manifest changes invalidate earlier browser reviews",flush=True)
+    _,record=request(origin,path+"/retirement",headers=headers)
+    retired=prepare("retire",{"digest":json.loads(record)["digest"]})
+    kept=home("alice").with_name("moved")
+    home("alice").rename(kept)
+    request(origin,path+"/retire",retired,headers=headers)
+    assert (kept/"parcela.yaml").exists() and (kept/"setup-count").exists()
+    run("alice","parcela","--json","-w",a["workspace"],"status",success=False)
+    print("PASS explicitly retiring a missing checkout keeps its source and data",flush=True)
 
 
 if __name__ == "__main__":

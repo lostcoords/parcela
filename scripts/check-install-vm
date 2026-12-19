@@ -16,10 +16,12 @@ for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
     if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
 done
+# Allow real forced recovery and multiple installer reconciliations.
+echo 'TimeoutStartSec=280' >>"$root/etc/systemd/system/parcela-check.service"
 pack_guest
-if ! run_guest 180 4 || ! grep -q '^PARCELA-NATIVE-COMPLETE' "$tmp/log"; then
+if ! run_guest 300 4 || ! grep -q '^PARCELA-NATIVE-COMPLETE' "$tmp/log"; then
     tail -n 75 "$tmp/log" >&2
     exit 1
 fi
 grep '^PASS ' "$tmp/log"
-[[ $(grep -c '^PASS ' "$tmp/log") == 18 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == 23 ]]

@@ -94,6 +94,7 @@ pub fn confirm(machine: &Machine) -> Result<()> {
 
 /// Only the authenticated edge may read its registry. In particular, the
 /// administrator never opens an edge-writable SQLite database as root.
+#[cfg(target_os = "linux")]
 pub(crate) fn active_accounts(machine: &Machine) -> Result<BTreeSet<Uuid>> {
     let probe = Builder::new_current_thread()
         .enable_all()

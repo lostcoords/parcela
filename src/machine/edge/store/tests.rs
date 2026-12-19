@@ -24,7 +24,7 @@ fn account(n: u32) -> Account {
 }
 
 fn fixture() -> (TempDir, Machine, Store, Plan) {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let machine = Machine {

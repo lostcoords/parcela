@@ -2,6 +2,7 @@
 //! and never receives a dial target. The issuer never listens on TCP.
 mod directory;
 mod health;
+#[cfg(target_os = "linux")]
 pub(crate) use health::active_accounts;
 pub use health::confirm;
 pub(crate) mod maintenance;

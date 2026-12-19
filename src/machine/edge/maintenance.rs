@@ -1,7 +1,9 @@
 //! Keep an interrupted installation from racing an account's next Prepare.
 //! This marker contains only public enrollment IDs and a digest of the
 //! transition. It is never consulted by Close, Finish or lease withdrawal.
-use super::super::policy::{STATE, read_admin};
+#[cfg(target_os = "linux")]
+use super::super::policy::STATE;
+use super::super::policy::read_admin;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,7 +11,7 @@ use std::{
     fs::{self, File},
     io,
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use uuid::Uuid;
 
@@ -28,6 +30,7 @@ impl Scope {
         }
     }
 
+    #[cfg(any(test, target_os = "linux"))]
     pub fn require_idle(&self, active: &BTreeSet<Uuid>) -> Result<()> {
         ensure!(
             !active.iter().any(|id| self.includes(*id)),
@@ -46,10 +49,12 @@ pub(crate) struct Fence {
 }
 
 impl Fence {
-    pub fn path() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    pub fn path() -> std::path::PathBuf {
         Path::new(STATE).join("prepare-fence.json")
     }
 
+    #[cfg(target_os = "linux")]
     pub fn read() -> Result<Option<Self>> {
         Self::read_in(Path::new(STATE))
     }
@@ -87,6 +92,7 @@ pub(super) fn guard(dir: &Path, installation: Uuid, account: Uuid) -> Result<Fil
 
 /// Acquired before the authenticated activity query. A concurrent Prepare
 /// either commits first and is visible to the query, or fails the shared lock.
+#[cfg(target_os = "linux")]
 pub(crate) fn exclusive() -> Result<File> {
     let file = File::open(STATE)?;
     file.try_lock()
