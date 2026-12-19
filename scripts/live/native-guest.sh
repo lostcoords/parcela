@@ -110,7 +110,13 @@ parcela uninstall | check_change yes
 [[ ! -e /usr/local/bin/parcela && ! -e /etc/parcela/root.crt && -f /home/alice/kept ]]
 [[ $(ss -H -ltn "sport = :32443" | wc -l) == 0 ]]
 "$stage" uninstall | check_change no
-"$stage" "${args[@]}" | check_change yes
+"$stage" install --account alice --account bob --port 443 --backend-first 28641 --backend-last 28641 | check_change yes
 [[ $(sha256sum /etc/parcela/root.crt) != "$first" && -f /home/alice/kept ]]
 echo 'PASS clean uninstall and reinstall retain source, release sockets and rotate CA'
+[[ $(ss -H -ltn "sport = :443" | wc -l) == 2 ]]
+[[ $(ss -H -ltn "sport = :80 or sport = :32443" | wc -l) == 0 ]]
+[[ $(ss -H -lun "sport = :443" | wc -l) == 0 ]]
+python -u /native-waiters.py
+parcela uninstall | check_change yes
+[[ $(ss -H -ltn "sport = :443" | wc -l) == 0 ]]
 echo PARCELA-NATIVE-COMPLETE

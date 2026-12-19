@@ -147,7 +147,8 @@ def exercise():
         (project / "parcela.yaml").write_text(MANIFEST)
         for path in [project, project / "parcela.yaml"]:
             os.chown(path, user.pw_uid, user.pw_gid)
-        assert cli(login, "doctor")["agent"] == "not_running"
+        diagnosis = cli(login, "doctor")
+        assert diagnosis["agent"] == "not_running" and diagnosis["edge"] == "reachable"
     with ThreadPoolExecutor(2) as pool:
         a, b = pool.map(lambda login: cli(login, "up"), USERS)
     assert a["workspace"] != b["workspace"] and a["run"] != b["run"]
@@ -279,6 +280,14 @@ def exercise():
         try:
             poll(lambda:request(a["endpoints"][0]["url"],status=None)[0].status==503,seconds=6)
             assert time.monotonic()-started <= 6.1
+            if signal_target == "agent_pid":
+                before = time.monotonic()
+                with ThreadPoolExecutor() as pool:
+                    failure = pool.submit(cli, "alice", "status", success=False)
+                    doctor = cli("alice", "doctor")
+                    assert doctor["edge"] == "reachable" and doctor["agent"] == "unresponsive", doctor
+                    assert "agent_unresponsive" in failure.result()["error"]
+                assert time.monotonic()-before < 6
             assert check_app("bob",b)==bpid
         finally:
             os.kill(suspended,signal.SIGCONT)
@@ -295,6 +304,14 @@ def exercise():
     print("PASS run quota denial does not execute setup or disturb the active lease", flush=True)
     def unit_pid(unit):
         return int(subprocess.check_output(["systemctl", "show", "-P", "MainPID", "parcela-" + unit]))
+    edge = unit_pid("edge")
+    os.kill(edge,signal.SIGSTOP)
+    try:
+        diagnosis=cli("alice","doctor")
+        assert diagnosis["agent"]=="reachable" and diagnosis["edge"]=="unavailable",diagnosis
+    finally:
+        os.kill(edge,signal.SIGCONT)
+    print("PASS bounded account CLI waits and non-mutating probes distinguish frozen agents and edges",flush=True)
     for unit in ("issuer", "edge"):
         old = unit_pid(unit)
         assert old > 1

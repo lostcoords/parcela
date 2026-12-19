@@ -9,7 +9,7 @@ base=$(cd "$(dirname "$0")/.." && pwd)
 guest="$base/scripts/live/native-guest.sh"
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"
-install -m644 "$base"/scripts/live/native-{app,accounts}.py "$root/"
+install -m644 "$base"/scripts/live/native-{app,accounts,waiters}.py "$root/"
 # The agent verifies each TCP socket with NETLINK_SOCK_DIAG. The
 # bootstrap omits loadable modules, so include them with the boot kernel.
 for module in inet_diag tcp_diag; do
@@ -24,4 +24,4 @@ if ! run_guest 300 4 || ! grep -q '^PARCELA-NATIVE-COMPLETE' "$tmp/log"; then
     exit 1
 fi
 grep '^PASS ' "$tmp/log"
-[[ $(grep -c '^PASS ' "$tmp/log") == 23 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == 27 ]]
