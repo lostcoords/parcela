@@ -1,4 +1,4 @@
-mod tcp;
+pub(super) mod tcp;
 
 use super::{Holder, Proof};
 use crate::process::{

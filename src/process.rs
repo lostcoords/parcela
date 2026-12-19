@@ -20,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 pub use verified::{ListenerStamp, VerifiedListener};
+#[cfg(target_os = "macos")]
+pub(crate) use verified::{ListeningSocket, darwin_listeners};
 
 /// Re-exec the exact CLI that prepared the launch snapshot. On Linux an
 /// atomic upgrade can unlink the pathname while this process is running.

@@ -19,7 +19,7 @@ struct parcela_socket {
 // TCP table and verify the holder's own credentials via PROC_PIDTBSDINFO.
 struct parcela_tcp_entry {
     struct parcela_socket socket;
-    uint32_t uid;
+    uint32_t uid, reuse;
 };
 
 _Static_assert(sizeof(((struct xinpcb64 *)0)->inp_dependladdr) == 16, "unexpected PCB address");
@@ -79,6 +79,7 @@ int parcela_tcp_records(const uint8_t *bytes, size_t size, uint16_t port, uint16
         if (ip->inp_gencnt > first.xig_gen || so->xso_len != sizeof(*so) ||
             so->so_type != SOCK_STREAM || so->xso_protocol != IPPROTO_TCP) return -EPROTO;
         out[found].uid = so->so_uid;
+        out[found].reuse = (so->so_options & SO_REUSEPORT) != 0;
         record(&out[found++].socket, ip->inp_gencnt, so->xso_family,
                &ip->inp_dependladdr, &ip->inp_dependfaddr, ip->inp_lport, ip->inp_fport,
                ip->inp_vflag, tcp.t_state);

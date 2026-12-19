@@ -25,6 +25,7 @@ struct Raw {
 struct Entry {
     socket: Raw,
     uid: u32,
+    reuse: u32,
 }
 
 unsafe extern "C" {
@@ -47,7 +48,11 @@ pub(in crate::process::verified) struct Socket {
 }
 
 impl Socket {
-    fn new(Entry { socket: raw, uid }: Entry) -> Result<Self> {
+    fn new(
+        Entry {
+            socket: raw, uid, ..
+        }: Entry,
+    ) -> Result<Self> {
         let address = SocketAddr::new(raw.ip(raw.local)?, raw.port);
         ensure!(
             matches!(
@@ -106,7 +111,7 @@ impl Snapshot {
     pub fn read(port: u16, connection: Option<(SocketAddr, SocketAddr)>) -> Result<Self> {
         let peer = connection.map_or(0, |(_, client)| client.port());
         let mut result = Self::default();
-        for entry in records(port, peer)? {
+        for entry in records::<8>(port, peer)? {
             let socket = Socket::new(entry)?;
             let raw = entry.socket;
             let local = socket.address;
@@ -141,7 +146,36 @@ impl Snapshot {
     }
 }
 
-fn records(port: u16, peer: u16) -> Result<Vec<Entry>> {
+/// The installer needs to see other users, other interfaces and idle
+/// launchd sockets. Use the same bounded, stable kernel snapshot as the
+/// supervisor, before applying the per-role ownership rules.
+#[derive(Clone, Copy)]
+pub(crate) struct ListeningSocket {
+    pub address: SocketAddr,
+    pub uid: u32,
+    pub reusable: bool,
+}
+
+pub(crate) fn darwin_listeners(port: u16) -> Result<Vec<ListeningSocket>> {
+    records::<128>(port, 0)?
+        .into_iter()
+        .map(|entry| {
+            let raw = entry.socket;
+            ensure!(
+                raw.port == port && raw.peer == 0 && raw.listening != 0 && raw.generation != 0,
+                "unrecognized Darwin listener"
+            );
+            let address = SocketAddr::new(raw.ip(raw.local)?, port);
+            Ok(ListeningSocket {
+                address,
+                uid: entry.uid,
+                reusable: entry.reuse != 0,
+            })
+        })
+        .collect()
+}
+
+fn records<const CAPACITY: usize>(port: u16, peer: u16) -> Result<Vec<Entry>> {
     const LIMIT: usize = 64 * 1024 * 1024;
     let fetch = |ptr, size: &mut usize| {
         // SAFETY: a null pointer queries the size. For a read, the caller
@@ -188,7 +222,7 @@ fn records(port: u16, peer: u16) -> Result<Vec<Entry>> {
         ensure!(size <= bytes.len(), "truncated macOS TCP table");
         // Two listeners and one established socket per direction. Allow
         // extra entries to diagnose duplicate or ambiguous bindings.
-        let mut out = [Entry::default(); 8];
+        let mut out = [Entry::default(); CAPACITY];
         // SAFETY: both slices have the advertised capacity for the call.
         let n = unsafe {
             parcela_tcp_records(
@@ -222,6 +256,7 @@ mod tests {
         let mut entry = Entry {
             // SAFETY: geteuid takes no arguments.
             uid: unsafe { libc::geteuid() },
+            reuse: 0,
             socket: Raw {
                 family: libc::AF_INET,
                 versions: 1,

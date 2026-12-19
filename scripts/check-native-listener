@@ -24,6 +24,10 @@ export PARCELA_TEST_NODE
 if [ "$(uname -s)" = Darwin ]; then
     [ "$(id -u)" != 0 ] || { echo "Run the listener checks as a developer account" >&2; exit 1; }
     command_test=$(artifact native_supervisor)
+    probe=$(mktemp -d)
+    trap 'rm -f -- "$build" "$probe/tcp" && rmdir -- "$probe"' EXIT
+    xcrun clang -Wall -Wextra -Werror tests/macos/tcp-table.c -o "$probe/tcp"
+    "$probe/tcp"
     # No external ps, lsof or shell tools in the inspector. Only the Node
     # fixture receives a pre-resolved executable. All listeners are loopback.
     run_suite() {

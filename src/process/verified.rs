@@ -12,6 +12,8 @@ mod diag;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::tcp::{ListeningSocket, darwin_listeners};
 
 #[cfg(target_os = "macos")]
 use {
