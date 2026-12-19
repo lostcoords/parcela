@@ -12,6 +12,7 @@ fn lookup(path: &Path, policy: &Machine, name: &str, binding: Uuid) -> Result<bo
 
 fn account(n: u32) -> Account {
     Account {
+        fixture_state: None,
         id: Uuid::new_v4(),
         alias: format!("user{n}"),
         login: format!("user{n}"),
@@ -50,14 +51,7 @@ fn fixture() -> (TempDir, Machine, Store, Plan) {
         tailnet: None,
         accounts: vec![account(1001), account(1002)],
     };
-    let staged = tempfile::NamedTempFile::new_in(root.path()).unwrap();
-    initialize(staged.path(), &machine).unwrap();
-    staged
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(0o640))
-        .unwrap();
-    staged.persist(root.path().join("test")).unwrap();
-    let store = Store::at(root.path().join("test"), &machine).unwrap();
+    let store = Store::fixture(root.path(), &machine).unwrap();
     let plan = Plan {
         workspace: Uuid::new_v4(),
         run: Uuid::new_v4(),
@@ -65,6 +59,19 @@ fn fixture() -> (TempDir, Machine, Store, Plan) {
         ports: Vec::new(),
     };
     (root, machine, store, plan)
+}
+
+impl Store {
+    pub(in crate::machine) fn fixture(dir: &Path, machine: &Machine) -> Result<Self> {
+        let staged = tempfile::NamedTempFile::new_in(dir)?;
+        initialize(staged.path(), machine)?;
+        staged
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o640))?;
+        let path = dir.join("test");
+        staged.persist_noclobber(&path)?;
+        Self::at(path, machine)
+    }
 }
 
 #[test]

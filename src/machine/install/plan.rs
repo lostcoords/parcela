@@ -259,6 +259,8 @@ impl Request {
                 let id = Uuid::new_v4();
                 let proof = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
                 machine.accounts.push(Account {
+                    #[cfg(test)]
+                    fixture_state: None,
                     id,
                     alias: selection.alias.clone().unwrap_or_else(|| name.clone()),
                     login: name.clone(),

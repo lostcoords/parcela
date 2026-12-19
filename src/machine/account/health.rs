@@ -43,6 +43,16 @@ impl Agent {
     }
 
     pub(super) async fn dashboard_health(self: &Arc<Self>) -> Result<Value> {
+        // A browser fixture has a real loopback lease but no installed
+        // policy, service sockets or host trust to inspect.
+        #[cfg(test)]
+        if self.account.fixture_state.is_some() {
+            let ack = self.routes.read().expect("routes").last_ack;
+            return Ok(json!({
+                "version": ipc::RELEASE, "agent_pid": std::process::id(), "port": self.port,
+                "edge": if ack.is_some_and(ipc::fresh) {"connected"} else {"unavailable"},
+            }));
+        }
         // A compatible install can change limits while keeping the agent,
         // sessions and applications alive. Read the current enrollment.
         let agent = self.clone();

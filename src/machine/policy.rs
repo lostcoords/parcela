@@ -111,6 +111,9 @@ impl Default for Backend {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Account {
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(super) fixture_state: Option<PathBuf>,
     pub id: Uuid,
     pub alias: String,
     pub login: String,
@@ -353,6 +356,10 @@ impl Account {
     }
 
     pub fn state(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(state) = &self.fixture_state {
+            return state.clone();
+        }
         self.directory().join("state")
     }
 
@@ -685,6 +692,7 @@ pub(super) mod tests {
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
             tailnet: None,
             accounts: vec![Account {
+                fixture_state: None,
                 id: Uuid::new_v4(),
                 alias: "alice".into(),
                 login: "alice".into(),

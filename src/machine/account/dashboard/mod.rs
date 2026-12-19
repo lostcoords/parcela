@@ -3,6 +3,8 @@
 mod actions;
 mod browser;
 mod confirmation;
+#[cfg(test)]
+mod fixture;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 pub(in crate::machine) mod private_http;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
