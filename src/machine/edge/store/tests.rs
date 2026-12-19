@@ -1,6 +1,9 @@
 use super::*;
 use crate::machine::policy::Local;
-use std::sync::Barrier;
+use std::{
+    net::{Ipv4Addr, TcpListener},
+    sync::Barrier,
+};
 use tempfile::TempDir;
 
 fn lookup(path: &Path, policy: &Machine, name: &str, binding: Uuid) -> Result<bool> {
@@ -248,5 +251,39 @@ fn preparation_fence_never_blocks_down_or_forgets_a_closing_run() -> Result<()> 
     drop(guard);
     s.prepare(&m, bob, &p)?;
     assert_eq!(s.active_accounts()?, BTreeSet::from([bob.id]));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn machine_never_promises_a_port_which_requires_socket_reuse() -> Result<()> {
+    use std::{io::Read, net::TcpStream, time::Instant};
+    let (_root, mut m, s, mut plan) = fixture();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let addr = listener.local_addr()?;
+    let mut peer = TcpStream::connect(addr)?;
+    drop(listener.accept()?);
+    peer.read_to_end(&mut Vec::new())?;
+    drop(peer);
+    drop(listener);
+    let limit = Instant::now() + Duration::from_secs(2);
+    while TcpListener::bind(addr).is_err() {
+        ensure!(
+            Instant::now() < limit,
+            "reusable HTTP probe never became available"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    m.backend = Backend {
+        first: addr.port(),
+        last: addr.port(),
+    };
+    for i in 0..2 {
+        let error = s.prepare(&m, &m.accounts[i], &plan).unwrap_err();
+        assert_eq!(error.to_string(), "no_free_backend_ports");
+        assert!(s.active_accounts()?.is_empty() && s.names()?.is_empty());
+        plan.services.clear();
+        plan.ports.push("cache".into());
+    }
     Ok(())
 }

@@ -171,6 +171,15 @@ fn claim_with_reuse(port: u16, reuse: bool) -> Option<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()
 }
 
+/// Check the same bind a project can make without SO_REUSEADDR. HTTP
+/// servers can also use plain sockets. Never accept a connection here.
+pub(crate) fn available_for_project(port: u16) -> bool {
+    let Ok(_v4) = bind_only((Ipv4Addr::LOCALHOST, port).into(), false) else {
+        return false;
+    };
+    bind_only((Ipv6Addr::LOCALHOST, port).into(), false).is_ok()
+}
+
 /// Never listen, so a wildcard probe accepts nothing.
 fn bind_only(address: SocketAddr, reuse: bool) -> std::io::Result<OwnedFd> {
     let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };

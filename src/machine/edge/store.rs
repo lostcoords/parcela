@@ -12,7 +12,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
-    net::{Ipv4Addr, Ipv6Addr, TcpListener},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
@@ -581,12 +580,9 @@ fn allocate(
         if port == local || busy.contains(&port) {
             continue;
         }
-        let Ok(_v4) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else {
+        if !crate::state::ports::available_for_project(port) {
             continue;
-        };
-        let Ok(_v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)) else {
-            continue;
-        };
+        }
         tx.execute(
             "INSERT INTO ports VALUES (?1,?2)",
             params![port, generation],
