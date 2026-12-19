@@ -1,0 +1,39 @@
+#!/bin/sh
+# Build and exercise the isolated archive. Never contact a real tailnet.
+set -eu
+umask 077
+cd "$(dirname "$0")"
+out="$(cd ../.. && pwd)/target/tsnet"
+mkdir -p "$out"
+export GOTOOLCHAIN=local GOENV=off GOWORK=off CGO_ENABLED=1
+export GOMAXPROCS="${GOMAXPROCS:-3}" CARGO_TARGET_DIR="$out/rust"
+tags=$(cat build.tags)
+go version
+go mod verify
+if test -n "$(gofmt -l ./*.go)"; then
+  gofmt -l ./*.go
+  exit 1
+fi
+go vet -mod=readonly -tags "$tags" ./...
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+./notices > "$out/go-notices.txt"
+
+if test "$(uname -s)" != Linux; then
+  go test -mod=readonly -race -tags "$tags" -v .
+  echo 'Linux synthetic network suite unavailable. Network behavior unverified.' >&2
+  exit 1
+fi
+
+testroot=$(mktemp -d "$out/network.XXXXXXXX")
+trap 'rm -r -- "$testroot"' EXIT
+go test -mod=readonly -race -tags "synthetic,$tags" -c -o "$testroot/transport.test" .
+cd "$testroot"
+# Fail rather than run the synthetic control plane, relay or clients in the
+# host namespace. The test binary also checks that only loopback exists.
+env -i HOME="$testroot" TMPDIR="$testroot" PATH=/usr/bin:/bin GOMAXPROCS="$GOMAXPROCS" \
+  TS_NO_LOGS_NO_SUPPORT=true unshare --user --map-root-user --net sh -ec '
+    ip link set lo up
+    exec ./transport.test -test.timeout=60s -test.v
+  '

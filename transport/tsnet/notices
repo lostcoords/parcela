@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Collect licenses and notices of packages actually imported by the Go archive."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+os.chdir(Path(__file__).resolve().parent)
+os.environ.update(GOTOOLCHAIN="local", GOENV="off", GOWORK="off", CGO_ENABLED="1")
+tags = Path("build.tags").read_text().strip()
+go = subprocess.check_output(["go", "env", "GOVERSION"], text=True).strip()
+root = subprocess.check_output(["go", "env", "GOROOT"], text=True).strip()
+packages = subprocess.check_output(
+    ["go", "list", "-mod=readonly", "-tags", tags, "-deps", "-json=Module,Dir", "."], text=True
+)
+paths = set()
+roots = {}
+decoder = json.JSONDecoder()
+pos = 0
+while pos < len(packages):
+    package, pos = decoder.raw_decode(packages, pos)
+    while pos < len(packages) and packages[pos].isspace():
+        pos += 1
+    module = package.get("Module")
+    directory = package["Dir"]
+    if module and module.get("Main"):
+        continue
+    name = f"{module['Path']} {module['Version']}" if module else go
+    base = Path(module["Dir"] if module else root)
+    roots[name] = base
+    here = Path(directory)
+    while True:
+        paths.add((name, here))
+        if here == base:
+            break
+        if base not in here.parents:
+            raise SystemExit(f"unexpected package {here} outside module {name} {base}")
+        here = here.parent
+
+found = set()
+for name, directory in sorted(paths):
+    for path in sorted(directory.iterdir()):
+        if not path.is_file() or not re.fullmatch(
+            r"(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT)([-.][A-Za-z0-9.-]+)?",
+            path.name, re.I
+        ):
+            continue
+        if path.parent == roots[name] and path.name.upper().startswith(("LICEN", "COPYING")):
+            found.add(name)
+        print(f"===== {name} / {path.relative_to(roots[name])} =====\n")
+        print(path.read_text())
+if missing := roots.keys() - found:
+    raise SystemExit(f"missing module license for {sorted(missing)}")
