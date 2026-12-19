@@ -1,6 +1,14 @@
 //! Account-side graph construction and listener checks. The machine supplies
 //! leased ports and exact origins. A project never chooses a route or grant.
 
+mod command;
+#[cfg(target_os = "linux")]
+pub use command::run as run_command;
+pub use command::{Activity, rescue};
+pub(super) use command::{Gate, Guard, Task};
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
 use super::{
     supervisor::{self, Child, Node, Probe},
     variables,
@@ -50,12 +58,7 @@ impl Launch {
     }
 
     /// Applied to hooks, services, execution probes and stop commands alike.
-    pub(super) fn configure(
-        &self,
-        command: &mut Command,
-        path: &Path,
-        env: &BTreeMap<String, String>,
-    ) -> Result<()> {
+    pub(super) fn configure(&self, command: &mut Command, path: &Path) -> Result<()> {
         ensure!(
             self.directory.matches(&self.checkout),
             "the approved checkout was replaced"
@@ -67,20 +70,31 @@ impl Launch {
             path.starts_with(&self.checkout) && path.is_dir(),
             "service working directory must stay inside the approved checkout"
         );
-        command.current_dir(path).env_clear().envs(env);
+        command.current_dir(path);
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::process::CommandExt;
+            // SAFETY: no pointer arguments or failure cases.
+            ensure!(
+                unsafe {
+                    libc::getuid() != 0
+                        && libc::getuid() == libc::geteuid()
+                        && libc::getgid() == libc::getegid()
+                },
+                "native commands require an unprivileged account"
+            );
             // SAFETY: in the forked child only async-signal-safe calls are
             // made. Mark, rather than close, the runtime's exec error pipe.
             unsafe {
                 command.pre_exec(|| {
-                    if libc::syscall(
-                        libc::SYS_close_range,
-                        3_u32,
-                        u32::MAX,
-                        libc::CLOSE_RANGE_CLOEXEC,
-                    ) < 0
+                    if libc::setsid() < 0
+                        || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
+                        || libc::syscall(
+                            libc::SYS_close_range,
+                            3_u32,
+                            u32::MAX,
+                            libc::CLOSE_RANGE_CLOEXEC,
+                        ) < 0
                     {
                         return Err(std::io::Error::last_os_error());
                     }

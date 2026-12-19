@@ -1,12 +1,12 @@
 use super::diag::{self, Socket};
-use crate::process::{Identity, LinuxProcess};
+use crate::process::{Identity, LinuxProcess, open_pidfd};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     io::{self, Read},
     net::SocketAddr,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsRawFd, OwnedFd},
         unix::fs::MetadataExt,
     },
     time::{Duration, Instant},
@@ -133,17 +133,6 @@ impl Proof {
         }
         bail!("no supervised file descriptor owns the accepted connection on {server}")
     }
-}
-
-fn open_pidfd(pid: u32) -> Result<OwnedFd> {
-    // SAFETY: pidfd_open takes a PID and zero flags, no pointers.
-    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if raw < 0 {
-        return Err(io::Error::last_os_error())
-            .context("cannot pin supervisor process with pidfd_open");
-    }
-    // SAFETY: the kernel returned a new, owned close-on-exec descriptor.
-    Ok(unsafe { OwnedFd::from_raw_fd(raw as i32) })
 }
 
 fn verify_leader(root: &Identity, pidfd: &OwnedFd) -> Result<()> {

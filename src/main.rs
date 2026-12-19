@@ -11,6 +11,10 @@ fn main() {
         parcela::paint::Paint::note(&format!("cannot release inherited descriptors: {error}"));
         std::process::exit(1);
     }
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().skip(1).eq(["__native-command"]) {
+        parcela::environment::native::run_command();
+    }
     // Socket activation passes the listening socket on stdin. Bypass all
     // account setup, project discovery, config, update checks and logging.
     #[cfg(all(target_os = "linux", not(feature = "native")))]

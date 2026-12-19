@@ -4,18 +4,19 @@ set -eu
 cd "$(dirname "$0")/.."
 build=$(mktemp)
 trap 'rm -- "$build"' EXIT
-cargo test --locked --no-run --test native_listener --test native_supervisor --message-format=json > "$build"
+cargo test --locked --no-run --test native_listener --lib --message-format=json > "$build"
 artifact() {
     python3 - "$build" "$1" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as source:
     (path,) = [item["executable"] for item in map(json.loads, source)
-               if item.get("target", {}).get("name") == sys.argv[2] and item.get("executable")]
+               if item.get("target", {}).get("name") == sys.argv[2] and item.get("executable")
+               and item["profile"]["test"] and "bin" not in item["target"]["kind"]]
 print(path)
 PY
 }
 binary=$(artifact native_listener)
-supervisor=$(artifact native_supervisor)
+supervisor=$(artifact parcela)
 export PARCELA_NO_TRUST=1
 PARCELA_TEST_NODE=$(command -v node)
 export PARCELA_TEST_NODE
@@ -51,5 +52,5 @@ unshare --user --map-root-user --map-auto --net --mount --pid --mount-proc --for
     wait "$first"
     wait "$second"
     setpriv --reuid=1001 --regid=1001 --clear-groups -- env PATH=/nonexistent ./supervisor \
-        --include-ignored --test-threads=1
+        --include-ignored --test-threads=1 environment::native::tests::
 NAMESPACE

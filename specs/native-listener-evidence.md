@@ -16,6 +16,16 @@ Each command, including probes and stop commands, starts with a private home, te
 
 HTTP readiness requires a 2xx response through a verified connection. A successful check records the group identity and socket cookies. The agent compares that record with a fresh pin before publication. A service restart loses the old record. A named TCP port can be unused, but an actual listener must belong to a supervised group. Native Compose, wildcard service names and project sharing settings are refused before launching hooks.
 
+## Native launch and recovery
+
+Each service, hook, exec health check and stop command has an unprivileged Linux session leader. Parcela starts this small copy of itself with an empty environment, a private Unix socket on stdin and `no_new_privs`. It installs signal handlers and becomes a child subreaper before acknowledging startup. The owner must durably save the complete `Supervisor::children()` from every `tick` callback, including while stopping. Only then does the owner send the script and environment. Losing the owner before that send closes the socket. An incomplete message cannot launch a command.
+
+The leader runs `/bin/sh -c` with null stdin. It forwards termination to its session’s original process group. After command exit or forced shutdown, it kills and reaps remaining direct children until the kernel reports none left. This also catches background jobs and descendants that started new sessions. A stop command interrupted by owner failure can finish, but an unknown outcome is reported to the successor and never triggers an automatic replay.
+
+If the checkout is missing or replaced, withdraw routes first and use `environment::native::rescue` with the private child record. This path runs no project commands. Before signalling the leader through a pidfd it checks the registered PID, birth, boot, session, account and random launch identifier. Preserve reservations if cleanup cannot be verified. For a retryable service that loses its ready socket, the owner withdraws the proof immediately and waits up to one second for exit. It refuses a replacement socket from the old process.
+
+Native supervision assumes trusted developer code. A hostile same-account process can kill its own subreaper. The session does not provide a sandbox. Use isolated guests to run untrusted code.
+
 ## Evidence required on Linux
 
 The agent pins the leader by PID, birth time, boot ID and [pidfd](https://man7.org/linux/man-pages/man2/pidfd_open.2.html). A [socket diagnostic](https://man7.org/linux/man-pages/man7/sock_diag.7.html) dump includes both TCP families on the requested port. Each must have at most one exact loopback socket. IPv4 wins if both are present. A wildcard, a second socket in one family, a changed socket cookie, another UID or incomplete inspection prevents admission.
@@ -30,7 +40,7 @@ This path requires Linux with pidfd support, TCP socket diagnostics and readable
 
 ```sh
 cargo test --locked --lib process::
-cargo test --locked --test native_listener
+cargo test --locked --test native_listener --test native_supervisor
 scripts/check-native-listener
 ```
 
@@ -40,5 +50,4 @@ On 19 December 2026, Linux x86-64 kernel 7.2.11 with Rust 1.95 passed the nine r
 
 An initial Node 26.8.2 cluster run falsely refused 30 of 1,020 connections as the primary process handed a descriptor to a worker. Checking that same socket again within the supervised group resolved the race. The isolated regression test reached both workers. Four runs each passed 20 warmups and 1,000 fresh HTTP connections. The debug client's p95 time to obtain a verified connection ranged from 0.851 to 3.265 ms. Its descriptor count remained at eight. This measures the agent operation alone. It does not measure end-to-end ingress latency, prove installed account isolation or cover service shutdown and publication withdrawal.
 
-
-The supervisor suite ran all ten cases inside a separate Linux namespace under mapped UID 1001. Tests covered refusal before hooks, 503 then 204, same-PID socket replacement, a new process after an exit, stale hook records, inherited credentials and descriptor isolation, changed working directories, HTTP wildcard rejection and a wildcard added beside a live named port. This verifies local process behavior. The machine must independently hold all port reservations before setup, and the owner must withdraw publications and drive shutdown on a failed check.
+The supervisor suite ran all fourteen cases inside a separate Linux namespace under mapped UID 1001. Tests covered refusal before hooks, 503 then 204, same-PID socket replacement, a new process after an exit, stale hook records, inherited credentials and descriptor isolation, changed working directories, HTTP wildcard rejection and a wildcard added beside a live named port. A failed registration of any of the four command types prevented execution. Abrupt owner death before authorization, during service execution, during an exec probe and during stop exercised recovery, including replacement of the checkout. The session leader cleaned up background processes and a detached session. A forged registration with an unrelated process’s genuine birth identity was rejected. This verifies local process behavior. The machine must independently hold all port reservations before setup, and the owner must withdraw publications and drive shutdown on a failed check.

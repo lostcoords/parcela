@@ -28,6 +28,7 @@ fn web(
             exit: None,
             restarts: 0,
             stopped: false,
+            native: Default::default(),
         },
     )])
 }

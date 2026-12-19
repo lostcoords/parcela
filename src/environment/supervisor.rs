@@ -82,9 +82,10 @@ pub struct Node {
 
 impl Node {
     fn configure(&self, command: &mut Command) -> Result<()> {
-        if let Some(launch) = &self.launch {
-            return launch.configure(command, &self.working_dir, &self.env);
-        }
+        anyhow::ensure!(
+            self.launch.is_none(),
+            "native commands require durable registration"
+        );
         command.current_dir(&self.working_dir);
         if self.kind != Kind::Publisher {
             super::variables::command_env(command, &self.env);
@@ -297,6 +298,15 @@ pub struct Child {
     /// Its `stop` command succeeded, so a successor does not run it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// Native guardian registration and any running auxiliary commands.
+    #[serde(default, skip_serializing_if = "native::Activity::empty")]
+    pub native: native::Activity,
+}
+
+impl Child {
+    pub fn identities(&self) -> impl Iterator<Item = &Identity> {
+        self.identity.iter().chain(self.native.identities())
+    }
 }
 
 /// How long a process has between SIGTERM and SIGKILL.
@@ -321,11 +331,39 @@ enum State {
 enum Running {
     Own(OwnedChild),
     Adopted,
+    Native(native::Task),
 }
+
+impl Running {
+    fn guard(&self) -> Option<native::Guard> {
+        match self {
+            Self::Native(task) => Some(task.guard.clone()),
+            _ => None,
+        }
+    }
+
+    fn poll(&mut self) -> Result<Option<Option<i32>>> {
+        match self {
+            Self::Own(child) => Ok(child.poll()?.map(|status| Some(process::exit_code(status)))),
+            Self::Native(task) => task.poll(),
+            Self::Adopted => anyhow::bail!("adopted process requires a birth identity"),
+        }
+    }
+
+    fn abort(self) -> Result<()> {
+        match self {
+            Self::Own(child) => child.kill_now(),
+            Self::Native(mut task) => task.abort()?,
+            Self::Adopted => anyhow::bail!("cannot abort a detached command"),
+        }
+        Ok(())
+    }
+}
+
 /// A node's `stop` command.
 enum Stop {
     Due,
-    Running(OwnedChild, Instant),
+    Running(Running, Instant),
     /// The exit code; `None` when it was killed or could not start.
     Done(Option<i32>),
 }
@@ -335,9 +373,10 @@ struct Slot {
     started: bool,
     healthy: bool,
     listener: Option<VerifiedListener>,
+    lost_listener: Option<(Instant, ListenerStamp)>,
     restarts: u32,
     next_probe: Instant,
-    probe: Option<(OwnedChild, Instant)>,
+    probe: Option<(Running, Instant)>,
     terminated: Option<Instant>,
     stop: Stop,
 }
@@ -369,13 +408,18 @@ impl Supervisor {
             .iter()
             .map(|node| {
                 let child = children.get(&node.name);
-                let state = match child {
-                    None => State::Pending,
-                    Some(child) if child.exit.is_some() => State::Exited(child.exit),
-                    Some(child) if child.identity.as_ref().is_some_and(Identity::alive) => {
-                        State::Running(Running::Adopted)
-                    }
-                    Some(_) => State::Exited(hook_code(runtime, node)),
+                let activity = child.filter(|_| node.launch.is_some()).map(|c| &c.native);
+                let adopt =
+                    |guard: &native::Guard| Running::Native(native::Task::adopt(guard.clone()));
+                let state = match (child, activity, child.and_then(|c| c.identity.as_ref())) {
+                    (None, _, _) => State::Pending,
+                    (_, Some(activity), Some(identity)) => State::Running(adopt(&native::Guard {
+                        identity: identity.clone(),
+                        token: activity.command.unwrap_or_default(),
+                    })),
+                    (Some(child), _, _) if child.exit.is_some() => State::Exited(child.exit),
+                    (_, _, Some(identity)) if identity.alive() => State::Running(Running::Adopted),
+                    _ => State::Exited(hook_code(runtime, node)),
                 };
                 Slot {
                     state,
@@ -383,11 +427,18 @@ impl Supervisor {
                     started: child.is_some(),
                     healthy: false,
                     listener: None,
+                    lost_listener: None,
                     restarts: child.map_or(0, |child| child.restarts),
                     next_probe: now,
-                    probe: None,
+                    probe: activity
+                        .and_then(|a| a.probe.as_ref())
+                        .map(|guard| (adopt(guard), now)),
                     terminated: None,
-                    stop: if child.is_some_and(|child| child.stopped) {
+                    stop: if let Some(guard) = activity.and_then(|a| a.stop.as_ref()) {
+                        Stop::Running(adopt(guard), now)
+                    } else if activity.is_some_and(|a| a.stop_failed) {
+                        Stop::Done(None)
+                    } else if child.is_some_and(|child| child.stopped) {
                         Stop::Done(Some(0))
                     } else {
                         Stop::Due
@@ -406,7 +457,9 @@ impl Supervisor {
             runtime: runtime.to_owned(),
             logs: crate::environment::logs::directory(runtime),
             shell,
-            stopping: false,
+            stopping: children
+                .values()
+                .any(|c| c.native.stop.is_some() || c.native.stop_failed),
         }
     }
 
@@ -432,6 +485,19 @@ impl Supervisor {
                         },
                         restarts: slot.restarts,
                         stopped: matches!(slot.stop, Stop::Done(Some(0))),
+                        native: native::Activity {
+                            command: match &slot.state {
+                                State::Running(Running::Native(task)) => Some(task.guard.token),
+                                _ => None,
+                            },
+                            probe: slot.probe.as_ref().and_then(|(running, _)| running.guard()),
+                            stop: match &slot.stop {
+                                Stop::Running(running, _) => running.guard(),
+                                _ => None,
+                            },
+                            stop_failed: node.launch.is_some()
+                                && matches!(slot.stop, Stop::Done(None | Some(1..))),
+                        },
                     },
                 )
             })
@@ -464,12 +530,14 @@ impl Supervisor {
 
     /// Advances the graph once: reaps exits, restarts publishers, checks readiness, starts what
     /// is unblocked and skips what never can start. Calls `started` right after each spawn, so the
-    /// owner records a process before the next one starts. Returns whether the record changed.
+    /// owner records a process before the next one starts. For native jobs
+    /// this must commit durably before returning, including while stopping.
+    /// The gate releases no project code until that callback succeeds.
     pub fn tick(&mut self, mut started: impl FnMut(&Self) -> Result<()>) -> Result<bool> {
         let mut changed = self.reap()?;
         let launch = native::Launch::scope(&self.nodes, &self.runtime)?;
         if self.stopping {
-            return Ok(self.stop_tick()? || changed);
+            return Ok(self.stop_tick(&mut started)? || changed);
         }
         let now = Instant::now();
         for slot in &mut self.slots {
@@ -482,7 +550,7 @@ impl Supervisor {
         if let Some(launch) = launch {
             native::verify_named(&self.children(), &launch.ports)?;
         }
-        changed |= self.probe()?;
+        changed |= self.probe(&mut started)?;
         loop {
             let mut progressed = false;
             for index in 0..self.nodes.len() {
@@ -496,8 +564,7 @@ impl Supervisor {
                     }
                     Some(false) => {}
                     None => {
-                        self.spawn(index)?;
-                        started(self)?;
+                        self.spawn(index, &mut started)?;
                         progressed = true;
                     }
                 }
@@ -539,8 +606,31 @@ impl Supervisor {
         self.nodes.iter().position(|node| node.name == name)
     }
 
-    fn spawn(&mut self, index: usize) -> Result<()> {
+    fn spawn(&mut self, index: usize, started: &mut impl FnMut(&Self) -> Result<()>) -> Result<()> {
         let node = &self.nodes[index];
+        if node.launch.is_some() {
+            let Program::Shell(script) = &node.program else {
+                anyhow::bail!("unsupported native command");
+            };
+            let log = crate::environment::logs::open(&self.logs, &node.name)?;
+            let (task, gate) = native::Task::launch(node, script, Some(log))?;
+            let slot = &mut self.slots[index];
+            let was_started = slot.started;
+            slot.identity = Some(task.guard.identity.clone());
+            slot.healthy = false;
+            slot.listener = None;
+            slot.lost_listener = None;
+            slot.started = true;
+            slot.state = State::Running(Running::Native(task));
+            if let Err(error) = self.authorize(gate, started) {
+                let slot = &mut self.slots[index];
+                slot.started = was_started;
+                slot.identity = None;
+                slot.state = State::Exited(None);
+                return Err(error);
+            }
+            return Ok(());
+        }
         let mut command = match &node.program {
             Program::Shell(script) => {
                 let mut command = Command::new(&self.shell);
@@ -556,7 +646,7 @@ impl Supervisor {
                 Err(error) if self.slots[index].restarts > 0 => {
                     crate::paint::Paint::note(&format!("{} withdrawn: {error}", node.name));
                     self.slots[index].state = State::Exited(Some(1));
-                    return Ok(());
+                    return started(self);
                 }
                 Err(error) => return Err(error),
             },
@@ -580,7 +670,16 @@ impl Supervisor {
         slot.listener = None;
         slot.started = true;
         slot.state = State::Running(Running::Own(child));
-        Ok(())
+        started(self)
+    }
+
+    fn authorize(
+        &self,
+        gate: native::Gate,
+        started: &mut impl FnMut(&Self) -> Result<()>,
+    ) -> Result<()> {
+        started(self)?;
+        gate.release()
     }
 
     /// Records the processes that exited since the last tick.
@@ -588,9 +687,9 @@ impl Supervisor {
         let mut changed = false;
         for (node, slot) in self.nodes.iter().zip(&mut self.slots) {
             let exit = match &mut slot.state {
-                State::Running(Running::Own(child)) => {
-                    child.poll()?.map(|status| Some(process::exit_code(status)))
-                }
+                State::Running(running @ (Running::Own(_) | Running::Native(_))) => running
+                    .poll()?
+                    .map(|code| code.or_else(|| hook_code(&self.runtime, node))),
                 State::Running(Running::Adopted) => {
                     (!slot.identity.as_ref().is_some_and(Identity::alive))
                         .then(|| hook_code(&self.runtime, node))
@@ -607,8 +706,12 @@ impl Supervisor {
                 continue;
             };
             changed = true;
+            if node.launch.is_some() {
+                slot.identity = None;
+                slot.lost_listener = None;
+            }
             if let Some((child, _)) = slot.probe.take() {
-                child.kill_now();
+                child.abort()?;
             }
             if slot.listener.take().is_some() {
                 slot.healthy = false;
@@ -642,7 +745,7 @@ impl Supervisor {
     }
 
     /// Checks explicit readiness of running processes until each first passes.
-    fn probe(&mut self) -> Result<bool> {
+    fn probe(&mut self, record: &mut impl FnMut(&Self) -> Result<()>) -> Result<bool> {
         let mut changed = false;
         let now = Instant::now();
         for index in 0..self.nodes.len() {
@@ -664,10 +767,27 @@ impl Supervisor {
                 let root = matches!(slot.state, State::Running(_))
                     .then_some(slot.identity.as_ref())
                     .flatten();
+                if let Some((lost, stamp)) = &slot.lost_listener {
+                    anyhow::ensure!(
+                        lost.elapsed() < RESTART_BACKOFF && stamp.closing(*port)?,
+                        "service {} lost its ready listener on port {port}",
+                        node.name
+                    );
+                    continue;
+                }
                 if let Some(proof) = &slot.listener {
-                    proof.revalidate().map_err(|error| {
-                        anyhow::anyhow!("service {} port {port}: {error:#}", node.name)
-                    })?;
+                    if let Err(error) = proof.revalidate() {
+                        // The app can close its sockets just before its subreaper
+                        // exits. Withdraw immediately and never re-pin this run.
+                        if slot.restarts < node.max_restarts && proof.stamp().closing(*port)? {
+                            slot.lost_listener = Some((now, proof.stamp().clone()));
+                            slot.listener = None;
+                            slot.healthy = false;
+                            changed = true;
+                            continue;
+                        }
+                        anyhow::bail!("service {} port {port}: {error:#}", node.name);
+                    }
                 } else if let Some(proof) = native::pin(&node.name, *port, root)?
                     && now >= slot.next_probe
                 {
@@ -682,18 +802,21 @@ impl Supervisor {
             }
             if slot.healthy || !awaited || !matches!(slot.state, State::Running(_)) {
                 if let Some((child, _)) = slot.probe.take() {
-                    child.kill_now();
+                    child.abort()?;
+                    changed |= node.launch.is_some();
                 }
                 continue;
             }
             if let Some((child, started)) = &mut slot.probe {
                 if let Some(status) = child.poll()? {
-                    slot.healthy = status.success();
+                    slot.healthy = status == Some(0);
                     slot.probe = None;
+                    changed |= node.launch.is_some();
                 } else if started.elapsed() >= PROBE_TIMEOUT
                     && let Some((child, _)) = slot.probe.take()
                 {
-                    child.kill_now();
+                    child.abort()?;
+                    changed |= node.launch.is_some();
                 }
                 continue;
             }
@@ -709,6 +832,12 @@ impl Supervisor {
                         .or_else(|_| crate::http::readiness(v6, host, path))
                         .unwrap_or(false);
                 }
+                Some(Probe::Exec(check)) if node.launch.is_some() => {
+                    let (task, gate) = native::Task::launch(node, check, None)?;
+                    slot.probe = Some((Running::Native(task), now));
+                    self.authorize(gate, record)?;
+                    changed = true;
+                }
                 Some(Probe::Exec(check)) => {
                     let mut command = Command::new(&self.shell);
                     command
@@ -721,7 +850,7 @@ impl Supervisor {
                     node.configure(&mut command)?;
                     let child =
                         OwnedChild::from_child(command.spawn().context("start a readiness check")?);
-                    slot.probe = Some((child, now));
+                    slot.probe = Some((Running::Own(child), now));
                 }
                 None => {}
             }
@@ -879,20 +1008,32 @@ impl Supervisor {
     }
 
     /// Starts, polls or times out a node's `stop` command. Returns whether it finished.
-    fn stop_command(&mut self, index: usize) -> Result<bool> {
+    fn stop_command(
+        &mut self,
+        index: usize,
+        record: &mut impl FnMut(&Self) -> Result<()>,
+    ) -> Result<bool> {
         let node = &self.nodes[index];
         let slot = &mut self.slots[index];
         if let Stop::Running(child, started) = &mut slot.stop {
             let code = match child.poll()? {
-                Some(status) => Some(process::exit_code(status)),
+                Some(code) => code,
                 None if started.elapsed() < STOP_COMMAND_TIMEOUT => return Ok(false),
                 None => None,
             };
             if let Stop::Running(child, _) = std::mem::replace(&mut slot.stop, Stop::Done(code))
                 && code.is_none()
             {
-                child.kill_now();
+                child.abort()?;
             }
+            return Ok(true);
+        }
+        if node.launch.is_some() {
+            let log = crate::environment::logs::open(&self.logs, &node.name)?;
+            let script = node.stop.as_deref().context("missing stop command")?;
+            let (task, gate) = native::Task::launch(node, script, Some(log))?;
+            slot.stop = Stop::Running(Running::Native(task), Instant::now());
+            self.authorize(gate, record)?;
             return Ok(true);
         }
         let mut command = Command::new(&self.shell);
@@ -904,7 +1045,7 @@ impl Supervisor {
             .and_then(|_| crate::environment::logs::open(&self.logs, &node.name))
             .and_then(|log| OwnedChild::spawn_logged(&mut command, log));
         slot.stop = match spawned {
-            Ok(child) => Stop::Running(child, Instant::now()),
+            Ok(child) => Stop::Running(Running::Own(child), Instant::now()),
             Err(error) => {
                 crate::paint::Paint::note(&format!(
                     "could not run services.{}.stop: {error:#}",
@@ -920,9 +1061,15 @@ impl Supervisor {
     /// its `stop` command, if it has one, then SIGTERM, and SIGKILL after the grace period. A
     /// process that already exited still gets its `stop` command. Returns whether the record
     /// changed.
-    fn stop_tick(&mut self) -> Result<bool> {
+    fn stop_tick(&mut self, record: &mut impl FnMut(&Self) -> Result<()>) -> Result<bool> {
         let mut changed = false;
         for slot in &mut self.slots {
+            if matches!(slot.probe, Some((Running::Native(_), _)))
+                && let Some((probe, _)) = slot.probe.take()
+            {
+                probe.abort()?;
+                changed = true;
+            }
             if matches!(slot.state, State::Pending | State::Backoff(_)) {
                 slot.state = State::Skipped;
                 changed = true;
@@ -946,7 +1093,7 @@ impl Supervisor {
                 continue;
             }
             if self.stop_due(index) {
-                changed |= self.stop_command(index)?;
+                changed |= self.stop_command(index, record)?;
                 continue;
             }
             let slot = &mut self.slots[index];
@@ -962,6 +1109,7 @@ impl Supervisor {
                 State::Running(Running::Own(child)) => {
                     let _ = child.signal(signal, true);
                 }
+                State::Running(Running::Native(task)) => task.signal(signal)?,
                 State::Running(Running::Adopted) => {
                     if let Some(identity) = &slot.identity {
                         process::signal_verified(identity, signal, true)?;

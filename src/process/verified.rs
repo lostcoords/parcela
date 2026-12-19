@@ -21,6 +21,23 @@ pub struct ListenerStamp {
     sockets: Vec<(SocketAddr, u64)>,
 }
 
+impl ListenerStamp {
+    /// During exit the holder can lose its file table before the kernel
+    /// removes the socket. This weaker check can only delay a failure
+    /// after withdrawal. A new socket, even at the same address, fails.
+    pub(crate) fn closing(&self, port: u16) -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        return Ok(diag::listeners(port)?
+            .iter()
+            .all(|s| self.sockets.contains(&(s.address, s.cookie))));
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = port;
+            anyhow::bail!("native TCP listener verification is unavailable on this platform")
+        }
+    }
+}
+
 /// An exact set of loopback listeners held by one supervised process group.
 /// Clone the evidence within a publication. A different socket, even in the
 /// same group on the same port, requires fresh readiness and publication.

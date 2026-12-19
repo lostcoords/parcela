@@ -485,6 +485,107 @@ fn parent_of(pid: u32) -> Result<Option<u32>> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
 }
 
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: u32) -> Result<std::os::fd::OwnedFd> {
+    use std::{
+        io,
+        os::fd::{FromRawFd, OwnedFd},
+    };
+    // SAFETY: pidfd_open takes a PID and zero flags, no pointers.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error())
+            .context("cannot pin supervisor process with pidfd_open");
+    }
+    // SAFETY: the kernel returned a new, owned close-on-exec descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw as i32) })
+}
+
+/// A native command runs as a dedicated session leader. Open the pidfd
+/// before checking its durable registration, then deliver the signal on
+/// that descriptor. A changed PID, boot, UID or token grants no authority.
+#[cfg(target_os = "linux")]
+pub(crate) fn signal_session(id: &Identity, token: &str, signal: i32) -> Result<bool> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    ensure!(
+        id.pid > 1
+            && id.pid <= i32::MAX as u32
+            && id.birth > 0
+            && id.boot.len() == 36
+            && !uuid::Uuid::parse_str(&id.boot)?.is_nil(),
+        "invalid native command identity"
+    );
+    if Identity::read(id.pid)?.as_ref() != Some(id) {
+        ensure!(
+            id.boot != boot_id()? || !group_active(id.pid)?,
+            "session leader changed while its process group remains"
+        );
+        return Ok(false);
+    }
+    let signal_verified = || -> Result<()> {
+        let pidfd = open_pidfd(id.pid)?;
+        let p = format!("/proc/{}", id.pid);
+        let cmd = std::fs::read(format!("{p}/cmdline"))?;
+        // SAFETY: getsid and geteuid have no pointer arguments.
+        ensure!(
+            unsafe { libc::getsid(id.pid as i32) } == id.pid as i32
+                && unsafe { libc::geteuid() != 0 && libc::geteuid() == libc::getuid() }
+                && std::fs::metadata(&p)?.uid() == unsafe { libc::geteuid() }
+                && cmd.split(|c| *c == 0).next() == Some(token.as_bytes())
+                && Identity::read(id.pid)?.as_ref() == Some(id),
+            "native session ownership changed"
+        );
+        // SAFETY: the pidfd pins this exact process. No siginfo supplied.
+        if unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                pidfd.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        } < 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    };
+    match signal_verified() {
+        Ok(()) => Ok(true),
+        Err(_) if Identity::read(id.pid)?.as_ref() != Some(id) && !group_active(id.pid)? => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn group_active(pid: u32) -> Result<bool> {
+    // SAFETY: signal zero only inspects the group. Zombie leaders can
+    // leave a group visible until the new parent reaps them.
+    if unsafe { libc::kill(-(pid as i32), 0) } < 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir("/proc")? {
+        if let Some(member) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+            && LinuxProcess::read(member)?.is_some_and(|proc| proc.group == pid)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn signal_session(_: &Identity, _: &str, _: i32) -> Result<bool> {
+    anyhow::bail!("native session control requires Linux")
+}
+
 /// Signals the process, or with `group` its process group, only while `identity` still names
 /// it: the pid is re-read just before the signal. A pid from disk is never signaled on its own.
 pub fn signal_verified(identity: &Identity, signal: i32, group: bool) -> Result<bool> {

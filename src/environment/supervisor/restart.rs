@@ -28,6 +28,7 @@ impl Supervisor {
         let node = &self.nodes[index];
         ensure!(
             !self.stopping
+                && node.launch.is_none()
                 && node.kind == Kind::Service
                 && matches!(node.program, Program::Shell(_))
                 && node.stop.is_none(),
@@ -125,6 +126,7 @@ impl Supervisor {
             };
             match running {
                 Running::Own(child) => child.signal(signal, true)?,
+                Running::Native(_) => anyhow::bail!("native restart requires durable registration"),
                 Running::Adopted => {
                     let identity = slot.identity.as_ref().context("missing process identity")?;
                     process::signal_verified(identity, signal, true)?;
@@ -169,7 +171,7 @@ impl Supervisor {
             ensure!(free, "service port {port} is occupied");
         }
         self.check_dependencies(index)?;
-        self.spawn(index)?;
+        self.spawn(index, &mut |_| Ok(()))?;
         let slot = &mut self.slots[index];
         slot.restarts = slot.restarts.saturating_add(1);
         slot.healthy = false;
