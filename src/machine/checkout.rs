@@ -1,0 +1,137 @@
+//! Local preparation has no machine, account, runtime or trust side effects.
+use crate::project::{
+    checkout,
+    config::{self, Manifest},
+};
+use anyhow::{Context, Result, ensure};
+use clap::Args;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::Path,
+};
+
+#[derive(Args, Default)]
+#[command(
+    about = "Preview parcela.yaml without running project commands",
+    after_help = "Example\n  parcela init --command './dev --host 127.0.0.1 --port \"$PORT\"'\n\nReplace ./dev and its flags with your project's command. Review the preview, then repeat with --write."
+)]
+pub struct Init {
+    /// Print a copyable prompt for adapting an unfamiliar project.
+    #[arg(long, conflicts_with_all = ["name", "command", "write"])]
+    prompt: bool,
+    /// Project label. Defaults to the main checkout's directory name.
+    #[arg(long)]
+    name: Option<String>,
+    /// Foreground HTTP server command. Bind exactly 127.0.0.1 on $PORT.
+    #[arg(long, value_name = "COMMAND")]
+    command: Option<String>,
+    /// Create parcela.yaml from the supplied command. Never replace an existing file.
+    #[arg(long, requires = "command")]
+    write: bool,
+}
+
+const PROMPT: &str = r#"Inspect this checkout and propose a local Parcela configuration. Read the project's documentation, scripts and existing configuration without executing project code or printing secrets. Do not install tools, change trust, start services or expose anything to a network.
+
+Show me the proposed parcela.yaml and explain what each command would do. Use version 1 and a lowercase project label. Keep commands in the manifest. Specify a foreground command for each service. Each HTTP server must bind 127.0.0.1 on its own $PORT, accept $PARCELA_HOSTNAME and return a 2xx response on its http.healthcheck path. Use $PARCELA_URL for its public origin. Leave http off workers. Identify dependencies, readiness checks, setup hooks, credentials and any external effects. Declare extra listeners as named ports. A port named cache supplies $PARCELA_PORT_CACHE.
+
+Explain which storage is shared and which is private to a checkout. Put local persistent files under $PARCELA_DATA_DIR. Isolate external databases, queues, caches and callback URLs explicitly. Do not copy production credentials or add destructive cleanup.
+
+For a single web service, preview with parcela init --command '…' using the real foreground command. Ask before writing. Use --write only after review, and never replace an existing manifest. For a multi-service project, show the complete proposed file or diff. Keep sharing and machine policy out of the project. Wait for approval before running parcela up. Use the exact local HTTPS URLs returned after startup, and verify with parcela status --wait."#;
+const EXAMPLE: &str = r#"./dev --host 127.0.0.1 --port "$PORT""#;
+
+/// Render YAML using JSON string literals, preserving quotes, colons, hashes
+/// and line breaks in the supplied shell command without interpreting it.
+pub fn init(path: &Path, args: Init) -> Result<Value> {
+    if args.prompt {
+        return Ok(Value::String(PROMPT.to_owned()));
+    }
+    let dir = path
+        .canonicalize()
+        .with_context(|| format!("resolve {}", path.display()))?;
+    ensure!(dir.is_dir(), "select a project directory with -C");
+    let file = dir.join("parcela.yaml");
+    ensure!(file.to_str().is_some(), "project path must be valid UTF-8");
+    match file.symlink_metadata() {
+        Ok(_) => anyhow::bail!(
+            "{} already exists. Review it in place or use parcela init --prompt",
+            file.display()
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => (),
+        Err(error) => return Err(error).with_context(|| format!("inspect {}", file.display())),
+    }
+    let name = match args.name {
+        Some(name) => {
+            config::dns_label(&name).context("choose a lowercase project label with --name")?;
+            name
+        }
+        None => config::inferred_project_name(&dir)
+            .context("supply a lowercase project label with --name")?,
+    };
+    ensure!(
+        !args.write || args.command.is_some(),
+        "review a real --command before using --write"
+    );
+    let command = args.command.as_deref().unwrap_or(EXAMPLE);
+    let comment = if args.command.is_none() {
+        "    # Example only. Replace ./dev and its flags with your foreground server.\n"
+    } else {
+        ""
+    };
+    let yaml = format!(
+        "version: 1\nproject: {}\n\nservices:\n  web:\n{comment}    command: {}\n    http:\n      healthcheck: /\n",
+        serde_json::to_string(&name)?,
+        serde_json::to_string(command)?,
+    );
+    let parsed = Manifest::parse(&yaml).context("invalid project label or web command")?;
+    ensure!(
+        parsed.processes["web"].command == command,
+        "cannot represent this shell command exactly in YAML"
+    );
+    if args.write {
+        let mut stage = tempfile::NamedTempFile::new_in(&dir)?;
+        stage.write_all(yaml.as_bytes())?;
+        stage.as_file().sync_all()?;
+        stage.persist_noclobber(&file).with_context(|| {
+            format!(
+                "create {} without replacing an existing file",
+                file.display()
+            )
+        })?;
+        fs::File::open(&dir)?.sync_all()?;
+    }
+    Ok(json!({
+        "path": file, "project": name, "yaml": yaml, "written": args.write,
+        "example": args.command.is_none(), "prompt": PROMPT,
+        "next": if args.write {
+            "Review readiness, hooks and data isolation before running parcela up."
+        } else if args.command.is_none() {
+            "Replace the example with your own --command. Preview again before adding --write."
+        } else {
+            "Review this file, then repeat with --write to create it."
+        },
+    }))
+}
+
+#[derive(Args)]
+#[command(
+    about = "Create a sibling Git worktree or jj workspace without starting it",
+    after_help = "Git uses a detached checkout of local HEAD. Commit parcela.yaml first. jj uses the current working copy. Use Git or jj directly to select another branch or revision."
+)]
+pub struct Create {
+    /// Lowercase name for the new checkout, such as signup.
+    name: String,
+}
+
+pub fn create(path: &Path, args: Create) -> Result<Value> {
+    let created = checkout::create_sibling(path, &args.name)?;
+    Ok(json!({
+        "name": args.name, "path": created.source, "root": created.root,
+        "vcs": created.vcs, "revision": created.revision,
+        "next": "Review the new checkout and its data bindings, then run parcela up there.",
+    }))
+}
+
+#[cfg(test)]
+mod tests;

@@ -4,6 +4,8 @@ use crate::{process, project::config, project::discovery};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
+    fs,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -22,18 +24,18 @@ pub struct CreatedCheckout {
 /// The shared CLI and dashboard default. Reviewing it must not create any directories.
 pub fn default_destination(source: &Path, name: &str) -> Result<PathBuf> {
     let main = config::main_checkout(source).context("checkout creation needs Git or jj")?;
-    let leaf = format!(
-        "{}-{name}",
-        main.file_name()
-            .context("repository needs a name")?
-            .to_string_lossy()
-    );
+    let leaf = checkout_leaf(&main, name)?;
     Ok(
         match crate::state::host::Host::current()?.worktrees_directory()? {
             Some(directory) => directory.join(leaf),
             None => main.with_file_name(leaf),
         },
     )
+}
+
+fn checkout_leaf(main: &Path, name: &str) -> Result<String> {
+    let base = main.file_name().context("repository needs a name")?;
+    Ok(format!("{}-{name}", base.to_string_lossy()))
 }
 
 fn repository(source: &Path) -> Result<&Path> {
@@ -72,10 +74,73 @@ pub fn create(
     name: &str,
     start: StartPoint<'_>,
 ) -> Result<CreatedCheckout> {
+    create_at(source, Placement::Configured(directory), name, start)
+}
+
+/// A native checkout is always a sibling of the selected repository, even
+/// when the manifest lives below its root or a legacy profile points elsewhere.
+pub(crate) fn create_sibling(path: &Path, name: &str) -> Result<CreatedCheckout> {
+    config::dns_label(name).context("choose a checkout name like signup")?;
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("resolve {}", path.display()))?;
+    ensure!(
+        path.is_dir() && path.to_str().is_some(),
+        "select a directory with a valid UTF-8 path"
+    );
+    let root = repository(&path)?;
+    // Never skip a dangling manifest link or cross into an enclosing
+    // repository. In either case we could copy an unrelated project.
+    for source in path.ancestors().take_while(|dir| dir.starts_with(root)) {
+        if regular_manifest(source)? {
+            return create_at(source, Placement::Sibling, name, StartPoint::Revision(None));
+        }
+    }
+    anyhow::bail!("no parcela.yaml in this checkout. Preview a project with parcela init")
+}
+
+fn regular_manifest(source: &Path) -> Result<bool> {
+    let file = source.join("parcela.yaml");
+    match file.symlink_metadata() {
+        Ok(metadata) => {
+            ensure!(
+                metadata.is_file(),
+                "expected a regular file at {}",
+                file.display()
+            );
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("inspect {}", file.display())),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Placement<'a> {
+    Configured(Option<&'a Path>),
+    Sibling,
+}
+
+fn create_at(
+    source: &Path,
+    placement: Placement<'_>,
+    name: &str,
+    start: StartPoint<'_>,
+) -> Result<CreatedCheckout> {
     config::dns_label(name)?;
+    let sibling = matches!(placement, Placement::Sibling);
     let source = source.canonicalize()?;
     let repository = repository(&source)?;
     let jj = repository.join(".jj").symlink_metadata().is_ok();
+    if sibling {
+        let metadata = repository
+            .join(if jj { ".jj" } else { ".git" })
+            .symlink_metadata()?;
+        ensure!(
+            metadata.is_dir() || !jj && metadata.is_file(),
+            "invalid repository metadata. No VCS fallback was attempted"
+        );
+    }
     let (mut command, revision, branch) = if jj {
         ensure!(
             repository.join(".jj").is_dir(),
@@ -99,14 +164,28 @@ pub fn create(
             "--revision",
             revision.unwrap_or("@"),
         ]);
+        if sibling {
+            command.arg("--no-colocate");
+        }
         (command, None, None)
     } else {
         let mut command = git(repository);
+        if sibling {
+            disable_checkout_filters(repository, &mut command)?;
+        }
         command.args(["worktree", "add", "--no-guess-remote"]);
         let (target, branch) = match start {
             StartPoint::Revision(revision) => {
                 command.arg("--detach");
-                (git_commit(repository, revision)?, None)
+                let pinned = git_commit(repository, revision);
+                let commit = if sibling {
+                    pinned.context(
+                        "Git needs a local commit containing parcela.yaml before parcela create",
+                    )?
+                } else {
+                    pinned?
+                };
+                (commit, None)
             }
             StartPoint::Branch(branch) => {
                 check_branch(repository, branch)?;
@@ -129,7 +208,18 @@ pub fn create(
         };
         (command, Some(target), branch)
     };
-    let destination = destination(&source, repository, directory, name)?;
+    let destination = destination(&source, repository, placement, name)?;
+    if sibling {
+        if let Some(commit) = &revision {
+            require_git_manifest(repository, &source, commit)?;
+        }
+        // Both VCS tools accept pre-existing empty directories. Claim the
+        // name exclusively so a concurrent creator cannot enter this tree.
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&destination)
+            .with_context(|| format!("reserve new checkout {}", destination.display()))?;
+    }
     command.arg(&destination).args(revision);
     capture(&mut command).with_context(|| {
         format!(
@@ -151,6 +241,19 @@ pub fn create(
         "project directory is missing or redirected in the new revision; checkout retained at {}",
         root.display()
     );
+    if sibling {
+        let retained = || {
+            format!(
+                "parcela.yaml missing or redirected in the new revision. Checkout retained at {}",
+                root.display()
+            )
+        };
+        ensure!(
+            regular_manifest(&source).with_context(retained)?,
+            "{}",
+            retained()
+        );
+    }
     let revision = if jj {
         capture(Command::new("jj").arg("--repository").arg(&root).args([
             "--ignore-working-copy",
@@ -229,21 +332,72 @@ fn git_commit(repository: &Path, revision: Option<&str>) -> Result<String> {
     Ok(pinned.trim().to_owned())
 }
 
+/// A tracked .gitattributes file can select an external command even when
+/// hooks are disabled. Suppress optional drivers for this checkout only.
+/// A required driver still fails closed. Use Git directly for that workflow.
+fn disable_checkout_filters(root: &Path, command: &mut Command) -> Result<()> {
+    let keys = capture(git(root).args(["config", "--null", "--name-only", "--list"]))?;
+    for key in keys.split_terminator('\0') {
+        if key.starts_with("filter.")
+            && [".clean", ".smudge", ".process"]
+                .iter()
+                .any(|suffix| key.ends_with(suffix))
+        {
+            ensure!(
+                !key.contains(['=', '\r', '\n']),
+                "cannot safely disable an external checkout filter. Use Git directly"
+            );
+            command.arg("-c").arg(format!("{key}="));
+        }
+    }
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "submodule.recurse=false"]);
+    Ok(())
+}
+
+fn require_git_manifest(root: &Path, source: &Path, commit: &str) -> Result<()> {
+    let relative = source.strip_prefix(root)?.join("parcela.yaml");
+    let literal = format!(":(literal){}", relative.display());
+    let entry = capture(git(root).args(["ls-tree", "--full-tree", "-z", commit, "--", &literal]))?;
+    ensure!(
+        entry.starts_with("100644 blob ") || entry.starts_with("100755 blob "),
+        "commit {} as a regular file before using parcela create. Git uses local HEAD",
+        relative.display()
+    );
+    Ok(())
+}
+
 fn destination(
     source: &Path,
     repository: &Path,
-    directory: Option<&Path>,
+    placement: Placement<'_>,
     name: &str,
 ) -> Result<PathBuf> {
-    let default = default_destination(source, name)?;
-    let path = directory.unwrap_or(&default);
+    let path = match placement {
+        Placement::Sibling => {
+            let main =
+                config::main_checkout(source).context("cannot identify the main checkout")?;
+            repository.with_file_name(checkout_leaf(&main, name)?)
+        }
+        Placement::Configured(directory) => {
+            let default = default_destination(source, name)?;
+            let path = directory.unwrap_or(&default);
+            // The dashboard passes the reviewed default explicitly. Custom parents must already exist.
+            if path == default {
+                let parent = path
+                    .parent()
+                    .context("checkout destination needs a parent directory")?;
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("create {}", parent.display()))?;
+            }
+            path.to_owned()
+        }
+    };
     let parent = path
         .parent()
         .context("checkout destination needs a parent directory")?;
-    // The dashboard passes the reviewed default explicitly. Custom parents must already exist.
-    if path == default {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
     let parent = if parent == Path::new("") {
         Path::new(".")
     } else {
