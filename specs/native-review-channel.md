@@ -152,8 +152,9 @@ observations, not a capacity estimate.
 
 The controller supplies synthetic approval, session and peer evidence.
 Deadline tests use paused time. No private GitHub repository, actual Mac,
-tailnet, operator DNS, production image, persistent budget or crash
-reconciliation has been established by this test. Browser scripts can
+tailnet, operator DNS or production image was involved. An additional
+[capacity test](native-review-budget.md#real-guest-cancellation-and-recovery)
+now covers a real controller crash. Browser scripts can
 retain delivered data after the guest ends. Keep B10–B12 and N10 open.
 
 ### Cancellation during startup

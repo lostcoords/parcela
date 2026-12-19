@@ -124,3 +124,14 @@ listener and 17 additional machine tests. The integrated macOS checks
 passed under an unprivileged account with temporary state. Machine
 installation, service management, trust and concurrent logins on macOS
 still require a disposable system. No optional capability is released.
+
+At `e8f5afcc` the Linux and unprivileged macOS suites passed again.
+The filtered Linux native run executed 170 tests with seven opt-in cases
+ignored. [B12](native-review-budget.md#real-guest-cancellation-and-recovery)
+now covers controller loss and subsequent admission on the same boot.
+Chromium and Brave both rejected the original peer immediately after
+disconnect, a new edge using the same peer number, and deletion with a
+retired credential digest. These were virtual authenticator checks. At
+`afbe18a8` the synthetic network also passed 18 Go race tests, two Rust
+adapter tests and three private ingress tests. See the [network proof](embedded-tsnet.md)
+for the limits of the identity loss feed.
