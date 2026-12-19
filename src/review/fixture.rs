@@ -2,6 +2,8 @@
 //! Both use the real HTTPS adapters with per-test TLS roots. A browser
 //! intercepts GitHub's authorization redirect and echoes its S256 challenge
 //! as code=fixture_<challenge> alongside the original state.
+#[cfg(feature = "private-ingress")]
+mod installed;
 mod repository;
 mod tests;
 
@@ -31,6 +33,7 @@ use uuid::Uuid;
 
 const CLIENT: &str = "Iv1ReviewFixture";
 const SECRET: &str = "disposable";
+const EXCHANGE: &str = "POST /login/oauth/access_token HTTP/1.1";
 const DENIED: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
 const DELETED: &str = "HTTP/1.1 204 No Content\r\n\r\n";
 type Reply = (StreamOwned<ServerConnection, TcpStream>, String);
@@ -50,6 +53,7 @@ struct State {
     held: Option<Reply>,
 }
 
+#[derive(Default)]
 pub(crate) struct Provider {
     state: Arc<Mutex<State>>,
     workers: Vec<(SocketAddr, JoinHandle<()>)>,
@@ -76,10 +80,7 @@ pub(crate) fn provider(control: &str) -> Result<(Policy, GitHubApp, Installation
     )?
     .with_fixture(installation_client);
     let repo = Arc::new(Repository::new());
-    let mut provider = Provider {
-        state: Arc::default(),
-        workers: Vec::new(),
-    };
+    let mut provider = Provider::default();
     let control = control.to_owned();
     let data = repo.clone();
     provider.listen(reviewer, move |state, request| {
@@ -182,8 +183,7 @@ impl Provider {
 
     /// Installation tokens issued and revoked, including inbox refreshes.
     pub(crate) fn counts(&self) -> (usize, usize) {
-        let state = self.state.lock().unwrap();
-        (state.issued, state.issued - state.active.len())
+        self.state.lock().unwrap().counts()
     }
 }
 
@@ -221,6 +221,10 @@ fn repo() -> Value {
 }
 
 impl State {
+    fn counts(&self) -> (usize, usize) {
+        (self.issued, self.issued - self.active.len())
+    }
+
     fn pull(&self, data: &Repository) -> Value {
         json!({
             "id":100,"number":42,"title":"Review the <shop> & its cart","state":"open","draft":false,"user":{"id":3},
@@ -230,7 +234,7 @@ impl State {
     }
 
     fn reviewer(&mut self, request: &Seen, control: &str, data: &Repository) -> Result<String> {
-        if request.line == "POST /login/oauth/access_token HTTP/1.1" {
+        if request.line == EXCHANGE {
             ensure!(host(request, "github.com") && !request.headers.contains_key("authorization"));
             let (code, verifier) = std::str::from_utf8(&request.body)?
                 .strip_prefix(&format!(

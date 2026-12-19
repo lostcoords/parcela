@@ -1,8 +1,11 @@
-//! In-process loopback HTTPS. No on-disk key, account, proxy or system trust.
+//! Loopback HTTPS for synthetic review providers.
 use super::{API, Client, OAUTH};
 use anyhow::{Context, Result, ensure};
 use hyper::HeaderMap;
-use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer};
+use rustls::{
+    ServerConfig, ServerConnection, StreamOwned,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -39,25 +42,29 @@ pub fn with_names(names: Vec<String>) -> Result<(Server, Client)> {
     let pair = rcgen::generate_simple_self_signed(names)?;
     let root = pair.cert.der().clone();
     let client = Client::for_test(listener.local_addr()?, root.clone())?;
-    let config = ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![root],
-        PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der()).into(),
-    )?;
-    Ok((
-        Server {
-            listener,
-            config: Arc::new(config),
-        },
-        client,
-    ))
+    let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
+    Ok((Server::new(listener, vec![root], key.into())?, client))
 }
 
 impl Server {
+    pub fn new(
+        listener: TcpListener,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> Result<Self> {
+        ensure!(listener.local_addr()?.ip().is_loopback());
+        let config = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)?;
+        Ok(Self {
+            listener,
+            config: Arc::new(config),
+        })
+    }
+
     pub fn accept(&self) -> Result<TcpStream> {
         self.listener.set_nonblocking(true)?;
         let end = Instant::now() + Duration::from_secs(3);
