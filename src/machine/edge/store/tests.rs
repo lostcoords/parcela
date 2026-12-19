@@ -159,8 +159,8 @@ fn retirement_includes_historical_names_only_for_this_registration() -> Result<(
         run: Uuid::new_v4(),
         ..plan.clone()
     };
-    store.prepare(&machine, alice, &sibling)?;
-    store.prepare(&machine, bob, &plan)?;
+    let other = store.prepare(&machine, alice, &sibling)?;
+    let foreign = store.prepare(&machine, bob, &plan)?;
     let original = store.prepare(&machine, alice, &plan)?;
     store.finish(alice.id, plan.run)?;
     let review = store.retirement(&machine, alice.id, workspace)?;
@@ -170,11 +170,29 @@ fn retirement_includes_historical_names_only_for_this_registration() -> Result<(
     plan.run = Uuid::new_v4();
     plan.services = BTreeMap::from([("api".into(), "api".into())]);
     let next = store.prepare(&machine, alice, &plan)?;
+    let remaining = BTreeMap::from([(
+        sibling.workspace,
+        vec![other.endpoints["web"].0.hostname.clone()],
+    )]);
+    let mut all = remaining.clone();
+    all.insert(
+        workspace,
+        vec![
+            next.endpoints["api"].0.hostname.clone(),
+            original.endpoints["web"].0.hostname.clone(),
+        ],
+    );
+    assert_eq!(store.reservations(&machine, alice.id)?, all);
+    assert_eq!(
+        store.reservations(&machine, bob.id)?,
+        BTreeMap::from([(workspace, vec![foreign.endpoints["web"].0.hostname.clone()])])
+    );
     store.finish(alice.id, plan.run)?;
     plan.run = Uuid::new_v4();
     plan.services.clear();
     store.prepare(&machine, alice, &plan)?;
     store.finish(alice.id, plan.run)?;
+    assert_eq!(store.reservations(&machine, alice.id)?, all);
     assert_eq!(
         store
             .retire(&machine, alice.id, workspace, &review.digest)
@@ -193,6 +211,7 @@ fn retirement_includes_historical_names_only_for_this_registration() -> Result<(
     );
     machine.local.port = 443;
     machine.revision += 1;
+    assert!(store.reservations(&machine, alice.id).is_err());
     store.sync_policy(&machine)?;
     assert!(
         store
@@ -219,6 +238,7 @@ fn retirement_includes_historical_names_only_for_this_registration() -> Result<(
             ]
         );
         assert_eq!(store.retirement(&machine, alice.id, workspace)?, retired);
+        assert_eq!(store.reservations(&machine, alice.id)?, remaining);
     }
     for (owner, id) in [(alice.id, sibling.workspace), (bob.id, workspace)] {
         let unaffected = store.retirement(&machine, owner, id)?;
@@ -254,6 +274,10 @@ fn retirement_never_truncates_a_review_or_silently_adds_a_service() -> Result<()
     let retire = |digest: &str| store.retire(&machine, owner, workspace, digest);
     let original = review()?;
     assert_eq!(original.local_urls.len(), MAX_NAMES);
+    assert_eq!(
+        store.reservations(&machine, owner)?[&workspace].len(),
+        MAX_NAMES
+    );
     assert!(original.service_definitions.is_empty());
     store.change(|tx| {
         tx.execute(
@@ -270,6 +294,7 @@ fn retirement_never_truncates_a_review_or_silently_adds_a_service() -> Result<()
         "reservations_changed"
     );
     insert(MAX_NAMES..MAX_NAMES + 1)?;
+    assert!(store.reservations(&machine, owner).is_err());
     assert!(review().is_err());
     assert!(retire(&changed.digest).is_err());
     assert_eq!(store.usage(owner, machine.revision)?.1, MAX_NAMES + 1);
@@ -457,6 +482,7 @@ fn signer_excludes_other_listeners_bad_suffixes_and_stale_policy() -> Result<()>
     ] {
         c.execute("UPDATE names SET hostname=?1", [bad])?;
         assert!(!lookup(&s.path, &m, bad, name.binding)?);
+        assert!(s.reservations(&m, owner.id).is_err());
     }
     Ok(())
 }

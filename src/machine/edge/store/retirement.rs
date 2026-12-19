@@ -3,8 +3,9 @@
 use super::{Machine, Name, Store, check_installation, connect, removed, suffix, valid_assignment};
 use crate::machine::policy::{MAX_NAMES, digest};
 use anyhow::{Result, ensure};
-use rusqlite::{OpenFlags, Transaction, params};
+use rusqlite::{OpenFlags, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -17,6 +18,35 @@ pub struct Retirement {
 }
 
 impl Store {
+    /// One owner read for Routes. Use the same scope as the name quota,
+    /// including previous launches, even after the account limit was lowered.
+    pub(in crate::machine::edge) fn reservations(
+        &self,
+        policy: &Machine,
+        account: Uuid,
+    ) -> Result<BTreeMap<Uuid, Vec<String>>> {
+        let mut conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = conn.transaction()?;
+        check_installation(&tx, self.installation)?;
+        check_revision(&tx, policy)?;
+        let mut query = tx.prepare(
+            "SELECT binding,hostname,workspace FROM names
+             WHERE account=?1 AND service!='' AND retired=0
+             ORDER BY workspace,service LIMIT ?2",
+        )?;
+        let mut rows = query.query(params![account.to_string(), i64::try_from(MAX_NAMES + 1)?])?;
+        let mut names = BTreeMap::<Uuid, Vec<String>>::new();
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            let name = reservation(row, account, count)?;
+            let workspace = Uuid::parse_str(&row.get::<_, String>(2)?)?;
+            ensure!(!workspace.is_nil(), "dashboard_reserved");
+            names.entry(workspace).or_default().push(name.hostname);
+            count += 1;
+        }
+        Ok(names)
+    }
+
     pub(in crate::machine::edge) fn retirement(
         &self,
         policy: &Machine,
@@ -55,13 +85,7 @@ impl Store {
     }
 }
 
-fn snapshot(
-    tx: &Transaction<'_>,
-    policy: &Machine,
-    account: Uuid,
-    workspace: Uuid,
-) -> Result<(Retirement, Vec<Uuid>)> {
-    ensure!(!workspace.is_nil(), "dashboard_reserved");
+fn check_revision(tx: &Transaction<'_>, policy: &Machine) -> Result<()> {
     let revision: i64 = tx.query_row(
         "SELECT revision FROM machine WHERE id=?1",
         [policy.id.to_string()],
@@ -71,6 +95,29 @@ fn snapshot(
         revision == i64::try_from(policy.revision)?,
         "policy_changed"
     );
+    Ok(())
+}
+
+fn reservation(row: &Row<'_>, account: Uuid, count: usize) -> Result<Name> {
+    let name = Name {
+        binding: row.get::<_, String>(0)?.parse()?,
+        hostname: row.get(1)?,
+    };
+    ensure!(
+        count < MAX_NAMES && valid_assignment(account, name.binding, &name.hostname, false),
+        "invalid_reservations"
+    );
+    Ok(name)
+}
+
+fn snapshot(
+    tx: &Transaction<'_>,
+    policy: &Machine,
+    account: Uuid,
+    workspace: Uuid,
+) -> Result<(Retirement, Vec<Uuid>)> {
+    ensure!(!workspace.is_nil(), "dashboard_reserved");
+    check_revision(tx, policy)?;
     let owner = account.to_string();
     let id = workspace.to_string();
     let retired = removed(tx, &owner, &id)?;
@@ -86,16 +133,8 @@ fn snapshot(
     let mut local_urls = Vec::new();
     let mut service_definitions = Vec::new();
     while let Some(row) = rows.next()? {
-        let name = Name {
-            binding: row.get::<_, String>(0)?.parse()?,
-            hostname: row.get(1)?,
-        };
-        ensure!(
-            bindings.len() < MAX_NAMES
-                && row.get::<_, bool>(2)? == retired
-                && valid_assignment(account, name.binding, &name.hostname, false),
-            "invalid_reservations"
-        );
+        let name = reservation(row, account, bindings.len())?;
+        ensure!(row.get::<_, bool>(2)? == retired, "invalid_reservations");
         local_urls.push(name.url(policy.local.port));
         bindings.push(name.binding);
         if row.get::<_, bool>(3)? {

@@ -96,6 +96,13 @@ impl Agent {
             let workspaces = self.list().await?;
             return spawn_blocking(move || self.state(&csrf, health, workspaces)).await?;
         }
+        if path == "/api/reservations" {
+            let Applied::Reservations(hostnames) = self.link.request(Action::Reservations).await?
+            else {
+                bail!("reserved_names_unavailable")
+            };
+            return Ok(json!({"hostnames":hostnames}));
+        }
         if let Ok((workspace, action)) = workspace(&path)
             && let Some(s) = action.strip_prefix("visitors/")
         {

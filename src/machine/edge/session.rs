@@ -138,6 +138,10 @@ impl Agent {
                 }
                 Ok(Applied::Done)
             }
+            Action::Reservations => {
+                let names = spawn_blocking(move || store.reservations(&machine, owner)).await??;
+                Ok(Applied::Reservations(names))
+            }
             Action::Retirement(workspace) => {
                 let review =
                     spawn_blocking(move || store.retirement(&machine, owner, workspace)).await??;

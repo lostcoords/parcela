@@ -15,9 +15,9 @@ use tokio::{
     time::timeout,
 };
 
-// v7 adds the last app response to private visitor replies. Older agents
-// reject unknown fields, so detect an incompatible edge at the handshake.
-pub const VERSION: u32 = 7;
+// v8 adds the owner's reservation inventory. Reject incompatible peers
+// at the handshake, before an unknown request could break a live lease.
+pub const VERSION: u32 = 8;
 pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
 const LIMIT: usize = 256 * 1024;
 

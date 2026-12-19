@@ -48,6 +48,7 @@
   let project = null;
   let expanded = null;
   let polling = null;
+  let reservations = null;
   let revision = 0;
   let saving = false;
   let modal = 0;
@@ -196,6 +197,9 @@
       }
       const first = !state;
       const render = first || changed(state, data);
+      if (view === 'routes' && (reason === 'manual' || state?.health.usage?.names !== data.health.usage?.names)) {
+        readReservations();
+      }
       state = data;
       $('#network').hidden = true;
       $('#gate').hidden = true;
@@ -295,6 +299,8 @@
   function navigate(next, projectId = null, open = null) {
     menu(false);
     view = next;
+    reservations = null;
+    if (view === 'routes') readReservations();
     project = projectId;
     expanded = open;
     query = '';
@@ -407,18 +413,22 @@
     return toggle;
   }
 
-  // On a paired device localhost would open a different machine.
-  function address(endpoint) {
-    if (privateDevice) return null;
-    const { hostname, url, route, transport, admission } = endpoint;
-    if (route !== 'published' || transport !== 'loopback' || admission !== 'local' ||
-        !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.localhost$/.test(hostname)) return null;
+  function localUrl(hostname) {
+    if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.localhost$/.test(hostname)) return null;
     const portNumber = state.health.port;
     if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return null;
     const port = portNumber === 443 ? '' : ':' + portNumber;
     const expected = 'https://' + hostname + port;
-    if (expected === location.origin || (url !== expected && url !== expected + '/')) return null;
-    return expected;
+    return expected === location.origin ? null : expected;
+  }
+
+  // On a paired device localhost would open a different machine.
+  function address(endpoint) {
+    if (privateDevice) return null;
+    const { hostname, url, route, transport, admission } = endpoint;
+    if (route !== 'published' || transport !== 'loopback' || admission !== 'local') return null;
+    const expected = localUrl(hostname);
+    return expected && (url === expected || url === expected + '/') ? expected : null;
   }
 
   function urlLabel(endpoint, full = false) {
@@ -651,8 +661,47 @@
     }
   }
 
+  // Read once on entry, on manual refresh or when quota usage changes.
+  // A late response must not replace a newer inventory.
+  async function readReservations() {
+    const request = reservations = { loading: true };
+    try {
+      request.names = (await api('/reservations')).hostnames;
+    } catch {
+      // Keep current endpoints visible even when the edge is unavailable.
+    }
+    request.loading = false;
+    if (reservations === request && !session.signal.aborted) renderContent();
+  }
+
   function routes() {
-    const all = state.workspaces.flatMap(ws => ws.endpoints.map(ep => ({ ws, ep, grants: grantsFor(ws, ep) })));
+    const { names, loading } = reservations;
+    const all = [];
+    let checked = 0;
+    for (const ws of state.workspaces) {
+      // The edge may already have retired a pending checkout's last launch.
+      const latest = retirementPending(ws) ? [] : ws.endpoints;
+      const current = new Set(latest.map(ep => ep.hostname));
+      for (const ep of latest) all.push({ ws, ep, grants: grantsFor(ws, ep) });
+      for (const hostname of names?.[ws.workspace] || []) {
+        const url = localUrl(hostname);
+        if (!url) continue;
+        checked++;
+        if (current.has(hostname)) continue;
+        const ep = { hostname, url, route: 'inactive', transport: 'loopback' };
+        all.push({ ws, ep, grants: [], reserved: true });
+      }
+    }
+    const list = routeList(all);
+    if (loading) return div('', note('Checking reserved names…'), all.length ? list : null);
+    if (!names || checked !== state.health.usage?.names) {
+      return div('', div('warning', icon('issues'), 'Some reserved names could not be checked. Refresh Routes to try again.'),
+        all.length ? list : null);
+    }
+    return list;
+  }
+
+  function routeList(all) {
     const entries = all.filter(({ ws, ep, grants }) => matches(...checkoutFields(ws), ep.service, ep.url, ep.backend_port,
       ...grants.flatMap(g => [g.url, audience(g)])));
     const published = ({ ep }) => ep.route === 'published';
@@ -671,9 +720,16 @@
       const key = ep.hostname;
       const open = expanded === key;
       const item = element('article', open ? 'expanded' : '', div('row route',
-        disclosure(key, ep.service, clean(ws.name), projectMark(ws)), badge(ep.route),
+        disclosure(key, row.reserved ? 'Reserved name' : ep.service, clean(ws.name), projectMark(ws)), badge(ep.route),
         div('urls', urlLabel(ep)), code(ep.backend_port ?? '—')));
-      if (open) {
+      if (open && row.reserved) {
+        item.append(div('details', fields({
+          Owner: `${ws.account} · ${clean(ws.path)}`,
+          Workspace: code(ws.workspace),
+          URL: urlLabel(ep, true),
+          Reservation: 'No current endpoint uses this name. It counts toward your quota until you retire the checkout.'
+        })));
+      } else if (open) {
         item.append(div('details', fields({
           Owner: `${ws.account} · ${clean(ws.path)}`,
           Service: ep.service,
@@ -1124,7 +1180,7 @@
         'App streams': quota('streams', health.streams),
         'Dashboard streams': quota('control_streams', health.control_streams)
       }), note(health.usage
-        ? 'Stopped workspaces keep their names. Dashboard controls have separate capacity.'
+        ? 'Routes lists the names kept by stopped workspaces and earlier launches. Dashboard controls have separate capacity.'
         : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
       health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
       section('Certificates', fields({

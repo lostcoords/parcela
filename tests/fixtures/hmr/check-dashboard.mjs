@@ -58,7 +58,7 @@ const state = {
   preferences: { theme: 'auto', compact: false },
   health: { agent_pid: 59089, port: 32761, edge: 'connected', trusted: true, trust_fingerprint: '1a2b3c4d'.repeat(8),
     version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
-    edge_version: '2.3.0-native.1', protocol: 7, issuer: 'reachable', issuer_version: '2.3.0-native.1',
+    edge_version: '2.3.0-native.1', protocol: 8, issuer: 'reachable', issuer_version: '2.3.0-native.1',
     dashboard_certificate: { state: 'ready', expires_at: 1893456000 }, issuer_expires_at: 1903456000,
     revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2, control_streams: 1 },
     max_runs: 10, max_names: 50, streams: 120, control_streams: 8 },
@@ -93,6 +93,12 @@ const retirement = {
 };
 const missing = { digest: 'registration-2', source_state: 'missing', inventory_available: false,
   resource: null, local_urls: [], names_retired: false, last_teardown: null, service_definitions: [] };
+const oldStore = 'former-shop-abcdefghij.localhost';
+const reserved = Object.fromEntries(workspaces.map(ws => [ws.workspace, ws.endpoints.map(ep => ep.hostname)]));
+reserved[workspaceId(1)].push(oldStore);
+reserved[workspaceId(4)] = retirement.local_urls.map(url => new URL(url).hostname);
+state.health.usage.names = Object.values(reserved).flat().length;
+let reservationReads = 0;
 const dir = await mkdtemp(join(tmpdir(), 'parcela-dashboard-browser-'));
 const failures = [];
 const writes = [];
@@ -228,6 +234,10 @@ async function respond(route) {
   }
   if (path === '/api/state') polls++;
   if (!authenticated) return expired();
+  if (path === '/api/reservations') {
+    reservationReads++;
+    return ok({ hostnames: reserved });
+  }
   if (path === '/api/state') {
     if (reloading?.committed) {
       reloading.awaiting.resolve();
@@ -518,6 +528,41 @@ try {
   await confirm('Save snapshot', docs + 'snapshot', { digest: plan.digest, name: 'next' });
   workspaces[3].endpoints = []; // A worker-only run kept earlier reservations.
   await click('Refresh');
+  assert.equal(reservationReads, 0);
+  const beforeRoutes = writes.length;
+  await nav('Routes');
+  await page.getByText(oldStore, { exact: true }).waitFor();
+  assert.equal(await page.locator('article').count(), state.health.usage.names);
+  await page.locator('[data-key="filter-inactive"]').click();
+  for (const [ws, url] of [[workspaces[0], 'https://' + oldStore + ':32761'], [workspaces[3], retirement.local_urls[1]]]) {
+    await search.fill(url);
+    const row = page.locator('article');
+    assert.equal(await row.count(), 1);
+    await row.getByText('Inactive', { exact: true }).waitFor();
+    await row.locator('.disclosure').click();
+    await row.getByText(ws.workspace, { exact: true }).waitFor();
+    await row.getByText(url, { exact: true }).waitFor();
+    await row.getByText(/counts toward your quota/).waitFor();
+    assert.equal(await row.locator('a, button:not(.disclosure)').count(), 0);
+    assert(!(await row.innerText()).includes('Ready'));
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await Promise.all([page.waitForResponse('**/api/state'),
+    page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))]);
+  assert.equal(reservationReads, 1);
+  await search.clear();
+  await page.locator('[data-key="filter-all"]').click();
+  await page.route('**/api/reservations', route => route.fulfill({ status: 409, json: { error: 'edge_unavailable' } }), { times: 1 });
+  await click('Refresh');
+  await page.getByText(/Some reserved names could not be checked/).waitFor();
+  assert.equal(await page.getByText(oldStore, { exact: true }).count(), 0);
+  await page.getByText(workspaces[0].endpoints[0].hostname, { exact: true }).waitFor();
+  await click('Refresh');
+  await page.getByText(oldStore, { exact: true }).waitFor();
+  assert.equal(writes.length, beforeRoutes);
+  await nav('Environments');
   await env('docs').locator('.disclosure').click();
   plan.data.teardown = { command: 'bin/cleanup-workspace', review: 'retention-3' };
   const beforeTeardown = writes.length;
@@ -572,12 +617,21 @@ try {
   await dialog.getByText(/Retirement was interrupted/).waitFor();
   assert.deepEqual(await urls('Reserved local URLs'), retirement.local_urls);
   retirement.names_retired = true;
+  delete reserved[workspaceId(4)];
+  state.health.usage.names = Object.values(reserved).flat().length;
   retirement.digest = 'completed-at-edge';
   await click('Refresh review', dialog);
   await dialog.getByText(/already recorded retirement/).waitFor();
   assert.deepEqual(await urls('Retired local URLs'), retirement.local_urls);
   assert.equal(await dialog.getByText(/may already have retired/).count(), 0);
   await confirm('Finish retirement', docs + 'retire', { digest: retirement.digest });
+  await click('Menu');
+  await nav('Routes');
+  await page.getByText(oldStore, { exact: true }).waitFor();
+  await search.fill(retirement.local_urls[1]);
+  assert.equal(await page.locator('article').count(), 0);
+  await click('Menu');
+  await nav('Environments');
   delete workspaces[3].reason;
   await click('Refresh');
   const preview = page.locator('article').filter({ hasText: workspaces[6].path });
@@ -1011,6 +1065,7 @@ try {
   assert.equal(await by('New worktree', dialog).count(), 0);
   await click('Done', dialog);
   await nav('Routes');
+  await env(oldStore).getByText('Host only').waitFor();
   await env('storefront').locator('.disclosure').click();
   await page.getByText(/opens only on the host/).waitFor();
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);

@@ -110,6 +110,7 @@ pub enum Action {
     Prepare(Plan),
     Close(Uuid),
     Finish(Uuid),
+    Reservations,
     Retirement(Uuid),
     Retire {
         workspace: Uuid,
@@ -212,6 +213,7 @@ pub enum Applied {
         shares: Vec<Shared>,
         draining: BTreeSet<Uuid>,
     },
+    Reservations(BTreeMap<Uuid, Vec<String>>),
     Retirement(Retirement),
     Shared(Shared),
     Visitors {
@@ -269,6 +271,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_full_account_of_separate_workspaces_fits_in_one_inventory_frame()
+    -> anyhow::Result<()> {
+        let hostname = format!("{}.localhost", "a".repeat(63));
+        let names = (0..MAX_NAMES)
+            .map(|_| (Uuid::new_v4(), vec![hostname.clone()]))
+            .collect();
+        let response = Response {
+            operation: Uuid::new_v4(),
+            revision: u64::MAX,
+            result: Ok(Applied::Reservations(names)),
+        };
+        ipc::send(&mut tokio::io::sink(), &response).await
     }
 
     #[tokio::test]

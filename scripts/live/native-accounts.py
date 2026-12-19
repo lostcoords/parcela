@@ -160,6 +160,14 @@ def prepare_action(origin, headers, path, revision, action, params, status=200):
         return {"approval": review["approval"]}
 
 
+def reservations(origin, headers):
+    response, data = request(origin, "/api/reservations", headers=headers)
+    assert "no-store" in response.getheader("Cache-Control")
+    inventory = json.loads(data)
+    assert set(inventory) == {"hostnames"}
+    return inventory["hostnames"]
+
+
 def interrupted_retirement(account):
     import sqlite3
 
@@ -169,17 +177,29 @@ def interrupted_retirement(account):
     run("alice", "touch", manifest)
     document = MANIFEST.replace("project: sample", "project: retirement")
     baseline = cli("alice", "doctor")["usage"]["names"]
+    origin, headers = dashboard("alice")
     # A historical service and the last run's service must both be reviewed.
     urls = set()
     for service in ("legacy", "web"):
         manifest.write_text(document.replace("  web:", f"  {service}:"))
         active = cli("alice", "-C", project, "up")
-        urls.add(active["endpoints"][0]["url"])
+        url = active["endpoints"][0]["url"]
+        if service == "web":
+            legacy, = urls
+            assert set(reservations(origin, headers)[active["workspace"]]) == {
+                urlsplit(legacy).hostname, urlsplit(url).hostname}
+            navigation = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+            response, page = request(legacy, "/private?do-not-copy", status=503, headers=navigation)
+            assert response.getheader("Referrer-Policy") == "no-referrer"
+            assert b"noopener noreferrer" in page and origin.encode() in page
+            assert b"private" not in page and b"do-not-copy" not in page
+            assert json.loads(request(url)[1])["url"] == url
+        urls.add(url)
         stopped = cli("alice", "-w", active["workspace"], "down", "--if-run", active["run"])
     assert len(urls) == 2 and cli("alice", "doctor")["usage"]["names"] == baseline + 2
     workspace = stopped["workspace"]
     path = "/api/workspaces/" + workspace
-    origin, headers = dashboard("alice")
+    assert set(reservations(origin, headers)[workspace]) == {urlsplit(url).hostname for url in urls}
 
     def approve(record, action="retire", **params):
         return prepare_action(origin, headers, path, record["revision"], action,
@@ -208,6 +228,7 @@ def interrupted_retirement(account):
         finally:
             db.execute("DROP TRIGGER interrupt_retirement")
     assert cli("alice", "doctor")["usage"]["names"] == baseline
+    assert workspace not in reservations(origin, headers)
     request(origin, path + "/retire", stale, headers=headers, status=409)
     request(origin, path + "/up", stale_up, headers=headers, status=409)
 
@@ -235,6 +256,7 @@ def interrupted_retirement(account):
     assert refreshed["workspace"] == workspace and refreshed["revision"] == pending["revision"]
     assert refreshed["source"] == str(project) and refreshed["resource"] == review["resource"]
     assert refreshed["local_urls"] == review["local_urls"] and refreshed["names_retired"] is True
+    assert workspace not in reservations(origin, headers)
     assert refreshed["digest"] != review["digest"]
     _, result = request(origin, path + "/retire", approve(refreshed), headers=headers)
     assert json.loads(result)["retired"] == workspace
@@ -455,6 +477,9 @@ def exercise():
     origin, headers = dashboard("alice")
     other, bob = dashboard("bob")
     request(other, "/api/state", headers={**headers, "Origin": other}, status=401)
+    request(other, "/api/reservations", headers={**headers, "Origin": other}, status=401)
+    for root, session, active in [(origin, headers, a), (other, bob, b)]:
+        assert reservations(root, session) == {active["workspace"]: [active["endpoints"][0]["hostname"]]}
     request(other, "/api/logout", {}, headers=bob)
     request(other, "/api/state", headers=bob, status=401)
     path = "/api/workspaces/" + a["workspace"]
@@ -509,14 +534,14 @@ def exercise():
     request(origin, "/api/state", headers=headers, status=401)
     print("PASS agent and owner replacement retained verified running services and dropped the old dashboard session", flush=True)
     current=cli("alice","doctor")
-    assert current["protocol"]==7
+    assert current["protocol"]==8
     enrollment=current["enrollment"]
     # Earlier protocols used the same account mutation envelope.
     # Reject a perfectly valid, run-pinned stop from an old writer.
     run("alice","python","-c", """
 import json, socket, struct, sys
 enrollment, workspace, run = sys.argv[1:]
-frame = json.dumps({"protocol":6,"enrollment":enrollment,
+frame = json.dumps({"protocol":7,"enrollment":enrollment,
                     "command":{"Down":[{"id":workspace},run]}}).encode()
 with socket.socket(socket.AF_UNIX) as control:
     control.settimeout(3)
