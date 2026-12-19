@@ -116,6 +116,8 @@ def browser_access(host, login, assignment, slot):
         owner.step("app-offer")
         owner.step("app-open")
         assert request(slot, name, peer=3) == 403
+        owner.step("app-reject")
+        print("PASS paired dashboard separates app 200 and 403 from peer denial, without remote verification")
         print("PASS paired dashboard and copied app URL require independent approval, cookie isolation and SSE")
         owner.step("app-revoke")
         owner.step("app-lost")

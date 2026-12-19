@@ -6,6 +6,7 @@ from pathlib import Path
 import socketserver
 import threading
 import time
+from urllib.parse import urlsplit
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -38,7 +39,8 @@ class Handler(BaseHTTPRequestHandler):
                     cookies=self.headers.get("Cookie"), url=os.environ["PARCELA_URL"],
                     forwarded=self.headers.get("X-Forwarded-Proto"), path=self.path)
         data = json.dumps(info).encode()
-        self.send_response(200)
+        refused = self.path == "/local-only" and info["host"] != urlsplit(info["url"]).netloc
+        self.send_response(403 if refused else 200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Set-Cookie", "__Host-parcela-session=bad; Secure; Path=/")

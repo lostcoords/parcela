@@ -112,6 +112,21 @@ class Owner:
         return json.loads(request(self.origin, self.key + action, params,
                                   headers=self.headers, status=status)[1])
 
+    def responses(self, share, expected):
+        entries = self.call("visitors/" + share["id"])["visitors"]
+        visitors = {v["id"]: v for v in entries}
+        assert visitors.keys() == expected.keys()
+        for key, status in expected.items():
+            visitor = visitors[key]
+            assert visitor["state"] == "active" and visitor["code"] is None
+            app = visitor["last_app_response"]
+            if status is None:
+                assert app is None
+            else:
+                assert 0 < app["at_unix"] <= time.time()
+                assert app == {"status": status, "at_unix": app["at_unix"]}, app
+        return visitors
+
     def prepare(self, action, status=200, **params):
         current = cli(self.login, "status")
         return self.call("prepare", {"revision": current["revision"],
@@ -156,6 +171,7 @@ def browser(owner, share, decision="approve", source=VISITOR):
     entries = owner.call("visitors/" + share["id"])
     visitor, = [v for v in entries["visitors"] if v["code"] == code]
     assert visitor["peer"] == source and visitor["state"] == "requested"
+    assert visitor["last_app_response"] is None
     assert 0 < visitor["request_expires_in"] <= 300 < visitor["access_expires_in"] <= 3600
     assert cookie not in json.dumps(entries)
     assert code not in json.dumps(cli(owner.login, "status"))
@@ -203,8 +219,9 @@ def consent(a, b, share):
     bob.prepare("share", audience="lan", run=b["run"], service="web", status=409)
     browser(alice, share, "deny")
     one, grant = browser(alice, share)
-    _, other = browser(alice, share, source=OTHER)
+    two, other = browser(alice, share, source=OTHER)
     visit(url, cookie=grant, source=OTHER)
+    alice.responses(share, {one: None, two: None})
     data, cookies = visit(url, "/%61?x=b%20d", grant + "; ordinary=yes", expected=200)
     info = json.loads(data)
     assert info["cookies"] == "ordinary=yes" and info["uid"] == pwd.getpwnam("alice").pw_uid
@@ -216,13 +233,23 @@ def consent(a, b, share):
     path = "/_parcela/application-route"
     data, _ = visit(url, path, grant, expected=200)
     assert json.loads(data)["path"] == path
+    alice.responses(share, {one: 200, two: None})
     first, second = stream(url, grant), stream(url, other, OTHER)
-    visitor, = [v for v in alice.call("visitors/" + share["id"])["visitors"] if v["id"] == one]
-    assert visitor["state"] == "active" and visitor["code"] is None
+    denied, _ = visit(url, "/local-only", grant, expected=403)
+    assert json.loads(denied)["pid"] == info["pid"]
+    visit(url, "/upstream-failure", grant, expected=502)
+    current = cli("alice", "status")
+    endpoint, = current["endpoints"]
+    assert current["ready"] and endpoint["remote_verified"] is False
+    _, allowed = request(endpoint["url"], "/local-only")
+    assert json.loads(allowed)["pid"] == info["pid"]
+    visitor = alice.responses(share, {one: 403, two: 200})[one]
     alice.decide(share, visitor, "revoke")
     interrupted(*first)
     visit(url, cookie=grant)
+    alice.responses(share, {two: 200})
     visit(url, cookie=other, source=OTHER, expected=200)
+    print("PASS app 403 stays with one visitor through edge failure and local 200, with no remote verification")
     print("PASS account-bound browser approval, denial, wrong peer and cookie filtering, selective SSE revoke")
     stale = alice.prepare("unshare", run=a["run"], share=share["id"])
     assert cli("alice", "unshare", "--if-run", a["run"])["shares"] == []
@@ -240,6 +267,11 @@ def consent(a, b, share):
     alice.call("unshare", {"approval": stale["approval"]}, 409)
     poll(lambda: cli("alice", "status")["shares"][0]["state"] == "published")
     visit(url, cookie=other, source=OTHER)
+    alice.call("visitors/" + share["id"], status=409)
+    alice.responses(current, {})
+    replacement, _ = browser(alice, current, source=OTHER)
+    assert replacement != two
+    alice.responses(current, {replacement: None})
     fresh = alice.prepare("unshare", run=a["run"], share=current["id"])
     assert alice.call("unshare", {"approval": fresh["approval"]})["shares"] == []
     poll(lambda: closed(url))

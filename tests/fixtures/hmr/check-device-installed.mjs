@@ -45,7 +45,7 @@ async function state() {
   return body;
 }
 const application = deviceApp && (await import('./private-app-installed.mjs'))
-  .application(context, page, deviceApp, state);
+  .application(context, page, deviceApp, state, get);
 
 async function step(op) {
   if (op.startsWith('app-') && application) return application(op);
