@@ -5,17 +5,31 @@
 set -euo pipefail
 : "${base:?}" "${guest:?}"
 [[ $EUID != 0 ]] || exit 2
-kernel=${KERNEL:-/usr/lib/modules/$(uname -r)/vmlinuz}
-[[ -r $kernel && -r /dev/kvm && -w /dev/kvm ]] || {
-    echo 'Need a readable KERNEL and access to /dev/kvm' >&2
-    exit 2
-}
 tmp=$(mktemp -d -t parcela-vm.XXXXXXXX)
 # The bootstrap has read-only certificate directories.
 discard_guest() {
     chmod -R u+rwX "$tmp" && rm -r -- "$tmp"
 }
 trap discard_guest EXIT
+# Only the guests that accept an explicit archive can use one. Refuse the
+# wrong release variant before unpacking guest inputs or starting a build.
+case "${guest##*/}" in
+    native-core.sh|native-browser.sh|native-budget.sh|native-suspend.py|native-cutover-guest.sh)
+        archive_features=native ;;
+    native-guest.sh|native-lan-installed.sh|native-live-device-guest.sh)
+        archive_features=native-lan,native-tailnet ;;
+    *) vm_archive= ;;
+esac
+if [[ -n $vm_archive ]]; then
+    "$base/scripts/package-native" --verify "$vm_archive" --features "$archive_features" \
+        --extract-to "$tmp/verified" >/dev/null
+    sha256sum "$vm_archive"
+fi
+kernel=${KERNEL:-/usr/lib/modules/$(uname -r)/vmlinuz}
+[[ -r $kernel && -r /dev/kvm && -w /dev/kvm ]] || {
+    echo 'Need a readable KERNEL and access to /dev/kvm' >&2
+    exit 2
+}
 export GNUPGHOME=$tmp/gpg
 root=$tmp/root
 mkdir -m700 "$GNUPGHOME" "$root"
@@ -44,24 +58,12 @@ if [[ $guest == "$base/scripts/live/native-"* ]]; then
             source "$base/scripts/live/native-device-build.sh"
             exit 0
         fi
-        if [[ $guest == "$base/scripts/live/native-core.sh" && -n ${core_archive:-} ]]; then
-            # Fail before starting QEMU on the wrong target, features, or
-            # checksum. No rebuild or fallback to a local target directory.
-            scripts/package-native --verify "$core_archive" --extract-to "$tmp/candidate"
-            install -Dm755 "$tmp/candidate/parcela" "$root/opt/parcela/staging/parcela"
-            cmp "$tmp/candidate/parcela" "$root/opt/parcela/staging/parcela"
-            exit 0
-        fi
-        if [[ $guest == "$base/scripts/live/native-live-device-guest.sh" ]]; then
-            scripts/package-native --verify "${candidate:?}" --features native-lan,native-tailnet --extract-to "$tmp/verified" >/dev/null
+        if [[ -n $vm_archive ]]; then
             install -Dm755 "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
             cmp "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
             exit 0
         fi
         features=native
-        if [[ $guest == "$base/scripts/live/native-guest.sh" && ${archive:-0} == 1 ]]; then
-            features=native-tailnet
-        fi
         if [[ $guest == "$base/scripts/live/native-lan-installed.sh" ]]; then features=native-lan; fi
         if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == headless ]]; then
             features=native-headless

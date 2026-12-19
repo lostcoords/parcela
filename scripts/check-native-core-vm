@@ -1,19 +1,16 @@
 #!/bin/bash
 # N1. Test a built or packaged candidate and a real upgrade in a RAM-only guest.
 set -euo pipefail
-core_archive=
-if [[ $# == 6 && $1 == --archive ]]; then
-    core_archive=$(realpath -e "$2")
-    shift 2
-fi
+base=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/live/native-vm-archive.sh
+source "$base/scripts/live/native-vm-archive.sh"
 [[ $# == 4 && $EUID != 0 && -f $1 && -x $1 ]] || {
-    echo "Usage (non-root): $0 [--archive CURRENT_CORE_ARCHIVE] PREVIOUS_NATIVE_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
+    echo "Usage (non-root): $0 [--archive PATH] PREVIOUS_NATIVE_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
     exit 2
 }
 previous=$1
 shift
 export PARCELA_NO_TRUST=1
-base=$(cd "$(dirname "$0")/.." && pwd)
 guest="$base/scripts/live/native-core.sh"
 # shellcheck source=scripts/live/arch-vm.sh
 native_release=1 source "$base/scripts/live/arch-vm.sh"

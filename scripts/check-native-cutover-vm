@@ -2,16 +2,18 @@
 # Test the v0.14 release in a private Arch guest. Only the guest creates users,
 # installs units or changes account state. The host never runs the old binary.
 set -euo pipefail
+base=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/live/native-vm-archive.sh
+source "$base/scripts/live/native-vm-archive.sh"
 browsers=0
 if [[ ${1:-} == --browsers ]]; then browsers=1; shift; fi
 [[ $# -ge 5 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--browsers] LEGACY_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE SUDO_PACKAGE LSOF_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--archive PATH] [--browsers] LEGACY_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE SUDO_PACKAGE LSOF_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 release=$(realpath "$1")
 shift
 expected=a5a33a3fb4c6cf63fe77e6eb6458b97157252cfee9d3d619e813425d4dcd34a4
-base=$(cd "$(dirname "$0")/.." && pwd)
 guest="$base/scripts/live/native-cutover-guest.sh"
 native_release=1
 # shellcheck source=scripts/live/arch-vm.sh

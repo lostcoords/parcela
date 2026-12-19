@@ -13,9 +13,9 @@ The package command uses frozen Cargo inputs. Build on each target, with x86-64 
 hardware running glibc Linux or macOS. Cross builds are refused.
 
 ```sh
-archive=$(scripts/package-native)
-scripts/package-native --verify "$archive"
-scripts/package-native --verify "$archive" --extract-to target/inspect-native
+core=$(scripts/package-native)
+scripts/package-native --verify "$core"
+scripts/package-native --verify "$core" --extract-to target/inspect-native
 target/inspect-native/parcela --version
 ```
 
@@ -35,9 +35,32 @@ cgo and the pinned module cache. Prepare the cache with `go mod download` inside
 the cache. Use the same feature selection for verification.
 
 ```sh
-archive=$(scripts/package-native --features native-lan,native-tailnet)
-scripts/package-native --features native-lan,native-tailnet --verify "$archive"
+optional=$(scripts/package-native --features native-lan,native-tailnet)
+scripts/package-native --features native-lan,native-tailnet --verify "$optional"
 ```
+
+## Reuse the same archive in Linux guests
+
+On an x86-64 KVM builder, supply the signed Arch inputs and other prerequisites
+for each suite. Pass `--archive PATH` first, before `--late` or `--browsers`.
+The runner verifies the exact feature set and checksum, prints the archive's SHA-256
+and compares the staged executable byte for byte with the verified copy. Keep the
+digest with each result. A verification error stops the check. Omitting the option
+keeps each suite's usual local build.
+
+| Script | Archive option | Additional arguments |
+| --- | --- | --- |
+| [`scripts/check-native-core-vm`](native-core-evidence.md) | `--archive "$core"` | Previous native executable, then guest packages |
+| [`scripts/check-native-browser-vm`](native-rails-evidence.md) | `--archive "$core"` | Optional [`--late`](native-late-evidence.md), then guest packages |
+| [`scripts/check-native-budget-vm`](native-budget-evidence.md) | `--archive "$core"` | Guest packages |
+| [`scripts/check-native-suspend-vm`](native-lifecycle-evidence.md) | `--archive "$core"` | Guest packages |
+| [`scripts/check-native-cutover-vm`](native-cutover.md) | `--archive "$core"` | Optional `--browsers`, legacy executable, then guest packages |
+| [`scripts/check-install-vm`](native-installation.md) | `--archive "$optional"` | Guest packages |
+| [`scripts/check-native-lan-vm`](native-lan.md) | `--archive "$optional"` | Optional `--browsers`, then guest packages |
+
+The [live device image builder](native-private-access.md#optional-mac-client-and-disposable-device)
+always takes the optional archive as its second positional argument. The separate
+synthetic device tests continue to build their own fixtures.
 
 ## Inspect the evidence
 

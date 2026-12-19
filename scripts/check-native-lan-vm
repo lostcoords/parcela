@@ -1,14 +1,16 @@
 #!/bin/bash
 # Signed Arch bootstrap and packages. No host NIC or external trust change.
 set -euo pipefail
+base=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/live/native-vm-archive.sh
+source "$base/scripts/live/native-vm-archive.sh"
 browsers=0
 if [[ ${1:-} == --browsers ]]; then browsers=1; shift; fi
 [[ $# == 6 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--browsers] ARCH_BOOTSTRAP PYTHON OPENSSL AVAHI LIBDAEMON EXPAT" >&2
+    echo "Usage: $0 [--archive PATH] [--browsers] ARCH_BOOTSTRAP PYTHON OPENSSL AVAHI LIBDAEMON EXPAT" >&2
     exit 2
 }
 export PARCELA_NO_TRUST=1
-base=$(cd "$(dirname "$0")/.." && pwd)
 guest="$base/scripts/live/native-lan-installed.sh"
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"

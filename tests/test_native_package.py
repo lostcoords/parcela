@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -123,6 +124,64 @@ class Candidate(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 package.main()
             self.assertEqual((dest / "parcela").read_text(), "keep")
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0,
+                         "Linux VM checks require an unprivileged builder")
+    def test_vm_runners_bind_the_release_variant_before_guest_setup(self):
+        # An absent kernel stops even a valid invocation before staging a guest.
+        # Run outside the checkout so relative archive paths have to survive.
+        env = dict(os.environ, KERNEL=str(self.root / "absent"), TMPDIR=str(self.root),
+                   vm_archive="ambient", core_archive="ambient", candidate="ambient", archive="1")
+
+        def check(name, args, message, digest=None):
+            result = subprocess.run([SCRIPT.parent / f"check-{name}-vm", *args],
+                                    env=env, cwd=self.root, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+            if digest:
+                self.assertIn(digest, result.stdout)
+            else:
+                self.assertEqual(result.stdout, "")
+
+        core = self.path
+        optional = self.root / "optional archive.tar.gz"
+        record = json.loads(self.files[package.MANIFEST])
+        record["target"] = package.host()
+        for path, features in [(core, ["native"]), (optional, ["native", "native-lan", "native-tailnet"])]:
+            record["features"] = features
+            record["inputs"] = {name: "b" * 64 for name in package.inputs(features)}
+            if "native-tailnet" in features:
+                record["tools"]["go"] = "test"
+            self.files[package.MANIFEST] = json.dumps(record).encode()
+            package.write_archive(path, self.files)
+
+        packages = ["bootstrap", "python", "openssl"]
+        stopped = "Need a readable KERNEL"
+        for name, args, expected in [
+            ("native-core", [SCRIPT, *packages], core),
+            ("native-browser", ["--late", *packages], core),
+            ("native-budget", packages, core),
+            ("native-suspend", packages, core),
+            ("native-cutover", ["--browsers", SCRIPT, *packages, "sudo"], core),
+            ("install", packages, optional),
+            ("native-lan", ["--browsers", *packages, "avahi", "libdaemon", "expat"], optional),
+            ("native-live-device", packages, optional),
+        ]:
+            with self.subTest(runner=name):
+                prefix = "build" if name == "native-live-device" else "--archive"
+                other = optional if expected == core else core
+                check(name, [prefix, expected.name, *args], stopped, package.sha256(expected.read_bytes()))
+                check(name, [prefix, other.name, *args], "candidate provenance")
+                if prefix == "--archive":
+                    check(name, args, stopped)
+
+        check("native-lifecycle", packages, stopped)
+        check("install", ["--tailnet-archive", *packages], "use --archive PATH")
+        check("install", ["--archive", "", *packages], "--archive requires")
+        check("native-browser", ["--late", "--archive", core.name, *packages], "use --archive PATH")
+        check("native-lan", ["--browsers", "--archive", optional.name, *packages], "use --archive PATH")
+        core.write_bytes(core.read_bytes() + b"changed")
+        check("native-budget", ["--archive", core.name, *packages], "checksum mismatch")
 
     def test_notices_include_exact_source_and_complete_upstream_attributions(self):
         (self.root / "LICENSE").write_text("component copyright")

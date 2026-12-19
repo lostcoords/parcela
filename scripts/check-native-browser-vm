@@ -1,14 +1,16 @@
 #!/bin/bash
 # Real browsers, Rails, Vite and the installed systemd candidate on an offline, RAM-only machine.
 set -euo pipefail
+base=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/live/native-vm-archive.sh
+source "$base/scripts/live/native-vm-archive.sh"
 late=0
 if [[ ${1:-} == --late ]]; then late=1; shift; fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage (non-root): $0 [--late] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage (non-root): $0 [--archive PATH] [--late] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
-base=$(cd "$(dirname "$0")/.." && pwd)
 guest="$base/scripts/live/native-browser.sh"
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"

@@ -7,7 +7,7 @@ set -euo pipefail
     exit 2
 }
 out=$(realpath -m "$1")
-candidate=$(realpath -e "$2")
+vm_archive=$(realpath -e -- "$2")
 shift 2
 base=$(cd "$(dirname "$0")/.." && pwd)
 guest="$base/scripts/live/native-live-device-guest.sh"

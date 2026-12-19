@@ -1,12 +1,14 @@
 #!/bin/bash
 # N4. S3 belongs exclusively to this networkless, diskless KVM child.
 set -euo pipefail
+base=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/live/native-vm-archive.sh
+source "$base/scripts/live/native-vm-archive.sh"
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage (non-root): $0 [--archive PATH] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 export CARGO_NET_OFFLINE=true
-base=$(cd "$(dirname "$0")/.." && pwd)
 guest=$base/scripts/live/native-suspend.py
 # shellcheck source=scripts/live/arch-vm.sh
 native_release=1 source "$base/scripts/live/arch-vm.sh"

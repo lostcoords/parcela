@@ -125,9 +125,17 @@ The guest has no external interface. Its separate build uses a
 [synthetic SDK archive](../tests/fixtures/embedded/README.md), a test
 certificate verifier and accelerated dashboard renewal. The normal build
 cannot select the fixture. Test both dimensions separately. The SDK test
-uses the real library and isolated network state. The
-`scripts/check-install-vm --tailnet-archive` variant exercises installation
-with the real archive linked and no enrollment.
+uses the real library and isolated network state.
+
+Exercise installation without enrollment using the same [release archive](native-package.md)
+as the LAN checks and the live device image builder. Keep the adjacent `.sha256`
+file. The installer check requires exactly `native-lan,native-tailnet` in addition
+to the native core.
+
+```sh
+ARCHIVE=$(scripts/package-native --features native-lan,native-tailnet)
+scripts/check-install-vm --archive "$ARCHIVE" "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
+```
 
 | Check | What it exercises |
 | --- | --- |
