@@ -1,6 +1,6 @@
+use super::super::{Install, journal::Journal, plan::Request};
 use super::*;
-use identities::Roles;
-use plan::Request;
+use identities::{Identities, Roles};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 

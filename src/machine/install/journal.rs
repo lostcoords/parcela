@@ -4,10 +4,10 @@
 use super::{
     Install,
     files::{self, RECEIPT},
-    identities::{Identities, Roles},
     plan::Request,
-    policy::*,
+    platform::identities::{Identities, Roles},
 };
+use crate::machine::policy::*;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -173,9 +173,7 @@ impl Journal {
             );
             return Ok(());
         }
-        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
-            .trim()
-            .parse()?;
+        let boot = crate::process::boot_id()?.parse()?;
         if self.boot != Some(boot) {
             self.retired_groups.clear();
             self.boot = Some(boot);
@@ -194,7 +192,7 @@ impl Journal {
             }
             proofs = tokens;
             Some(Deployment {
-                documents: super::documents(&machine)?
+                documents: super::provision::documents(&machine)?
                     .into_iter()
                     .map(|(path, text)| (path, digest(text.as_bytes())))
                     .collect(),

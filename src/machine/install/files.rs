@@ -1,6 +1,6 @@
 //! Every managed entry has a protected parent. We never recurse into a
 //! developer or service-owned directory, even during uninstall.
-use super::policy::*;
+use crate::machine::policy::*;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{

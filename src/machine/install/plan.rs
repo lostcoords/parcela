@@ -2,9 +2,9 @@
 //! Omission never disables a login, changes an alias or reassigns a UID.
 use super::{
     Install,
-    identities::{Identities, Roles},
-    policy::*,
+    platform::identities::{Identities, Roles},
 };
+use crate::machine::policy::*;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};

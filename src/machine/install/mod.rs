@@ -9,7 +9,17 @@ use std::{net::TcpListener, path::PathBuf};
 #[cfg(target_os = "linux")]
 mod activation;
 #[cfg(target_os = "linux")]
+mod files;
+#[cfg(target_os = "linux")]
+mod journal;
+#[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "linux")]
+mod plan;
+#[cfg(target_os = "linux")]
+mod provision;
 
 #[derive(Args, Default)]
 pub struct Install {
@@ -60,7 +70,7 @@ pub struct Uninstall {
 
 pub fn install(opts: Install) -> Result<Value> {
     #[cfg(target_os = "linux")]
-    return linux::reconcile(Some(&opts), opts.plan);
+    return provision::reconcile(Some(&opts), opts.plan);
     #[cfg(not(target_os = "linux"))]
     {
         let _ = opts;
@@ -70,7 +80,7 @@ pub fn install(opts: Install) -> Result<Value> {
 
 pub fn uninstall(opts: Uninstall) -> Result<Value> {
     #[cfg(target_os = "linux")]
-    return linux::reconcile(None, opts.plan);
+    return provision::reconcile(None, opts.plan);
     #[cfg(not(target_os = "linux"))]
     {
         let _ = opts;

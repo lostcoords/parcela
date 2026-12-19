@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
 
+pub type Action = String;
+
 pub const EDGE: &str = "parcela-edge";
 pub const ISSUER: &str = "parcela-issuer";
 
