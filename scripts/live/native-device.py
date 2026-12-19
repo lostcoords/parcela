@@ -278,9 +278,9 @@ def reopen(host):
 
         service = "parcela-agent-" + str(pwd.getpwnam("alice").pw_uid) + ".service"
         subprocess.run(["systemctl", "kill", "-s", "KILL", "--kill-whom=main", service], check=True)
-        alice.step("denied")
         bob.step("state")
         wait_ready("alice", host)
+        alice.step("denied")
         alice.step("login")
         marker("rekey-1")
         time.sleep(0.7)
@@ -305,6 +305,15 @@ def reopen(host):
         alice.step("denied")
         alice.step("login")
         print("PASS an offline peer does not block another owner during edge recovery")
+        with Browser("alice", host, 3) as other:
+            approve(other, host)
+            assert len(devices("alice")) == 2
+            alice.step("revoke-other")
+            other.step("denied")
+            other.step("reject")
+            assert devices("alice") == [{"node": "vm-peer-1", "user": 201, "active": True}]
+            bob.step("state")
+        print("PASS dashboard revocation denies the selected peer and preserves both other sessions")
         cli("alice", "ui", "--revoke", "vm-peer-1")
         alice.step("denied")
         alice.step("reject")

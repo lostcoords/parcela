@@ -86,8 +86,30 @@ async function step(op) {
       return step('denied');
     }
     case 'denied': {
-      const status = await get('/api/state').then(r => r.status, () => 0);
-      assert([0, 401, 403].includes(status));
+      // During withdrawal the first fetch can race a forced socket close.
+      // Require a real HTTP denial on a fresh connection, even after a reset.
+      const status = await page.evaluate(async () => {
+        const request = () => fetch('/api/state', { cache: 'no-store' });
+        try {
+          return (await request()).status;
+        } catch (error) {
+          if (!(error instanceof TypeError)) throw error;
+          return (await request()).status;
+        }
+      });
+      assert([401, 403].includes(status), 'expected an HTTP authorization denial');
+      return 'ok';
+    }
+    case 'revoke-other': {
+      const button = name => ({name, exact:true});
+      await page.locator('nav').getByRole('button', button('Browser access')).click();
+      const other = page.getByRole('group', button('Device vm-peer-3'));
+      await other.getByRole('button', button('Revoke')).click();
+      const done = page.waitForResponse(r => r.url() === origin + '/api/devices/revoke');
+      await page.getByRole('button', button('Revoke device')).click();
+      assert.equal((await done).status(), 200);
+      await other.waitFor({state:'detached'});
+      await state();
       return 'ok';
     }
     case 'reject': {
