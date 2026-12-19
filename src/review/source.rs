@@ -11,7 +11,7 @@ use super::{
     budget::Reservation,
 };
 use crate::project::config::dns_label;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 pub use git::bundle::{MAX_BUNDLE, Record, records};
 pub use git::{Kind, Object, Objects, Request};
 use serde::Deserialize;
@@ -208,15 +208,50 @@ pub struct Prepared<'a> {
     boot: Boot,
 }
 
-impl Prepared<'_> {
-    /// Call immediately before spawn. On failure before the durable start
-    /// boundary the caller may cancel the reservation after dropping staged
-    /// inputs. A late failure keeps the slot occupied for recovery.
-    pub fn before_boot<G: GitHub>(self, authority: &Authority<G>, peer: Uuid) -> Result<Boot> {
+impl<'a> Prepared<'a> {
+    /// Repeat the provider check while the reservation is still cancellable.
+    /// No handles are visible until the broker commits to a possible spawn.
+    pub fn before_boot<G: GitHub>(
+        self,
+        authority: &Authority<G>,
+        peer: Uuid,
+    ) -> Result<Authorized<'a>> {
         self.manifest.check(self.launch, self.slot)?;
         authority.before_boot(self.launch, peer, self.manifest.inputs())?;
+        Ok(Authorized {
+            launch: self.launch,
+            slot: self.slot,
+            boot: self.boot,
+        })
+    }
+}
+
+/// The original launch and reservation stay borrowed across the handoff.
+/// Dropping this value discards the inputs without recording a start.
+#[must_use]
+pub struct Authorized<'a> {
+    launch: &'a Launch,
+    slot: &'a mut Reservation,
+    boot: Boot,
+}
+
+impl Authorized<'_> {
+    pub fn decision(&self) -> &Launch {
+        self.launch
+    }
+
+    /// Check both sides of the durable boundary. Expiry or revocation
+    /// during the write leaves a possible spawn on record for recovery.
+    pub fn start(self) -> Result<Boot> {
+        self.slot.reserved()?;
+        let active = || {
+            self.launch
+                .boot_remaining()
+                .context("review boot expired or revoked")
+        };
+        active()?;
         self.slot.starting()?;
-        ensure!(self.launch.booting(), "review boot cancelled");
+        active()?;
         Ok(self.boot)
     }
 }

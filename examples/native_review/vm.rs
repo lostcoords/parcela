@@ -24,6 +24,7 @@ pub enum Fault {
     None,
     Open,
     Digest,
+    SlowPreface,
 }
 
 pub struct Fixture {
@@ -63,6 +64,14 @@ impl Drop for Guest {
     }
 }
 
+// Runtime timers can pause during suspend. Bound every wait by the
+// original CLOCK_BOOTTIME decision and check it again on completion.
+async fn boot_ended(decision: &Launch) {
+    while let Some(left) = decision.boot_remaining() {
+        tokio::time::sleep(left.min(Duration::from_millis(25))).await;
+    }
+}
+
 impl Fixture {
     pub async fn start_until(
         controller: Arc<Control>,
@@ -89,90 +98,107 @@ impl Fixture {
         };
         let (emulator, expected, mut broker, peer) = match setup() {
             Ok(resources) => resources,
-            Err(error) => {
-                slot.cancel()?;
-                return Err(error);
-            }
+            Err(error) => return Err(slot.failed_start(error)),
         };
-        // The blocking worker keeps the launch and slot borrowed by the
-        // staged inputs. Stop remains available while sealing the image.
-        // The worker cannot cross the durable start boundary until released.
-        let pause = controller.pause_before_boot;
+        // The worker borrows the exact launch and slot while sealing,
+        // checking approval and persisting the start record. Keep polling
+        // Stop throughout. Never detach the worker with a reservation.
         let revoked = decision.revocation();
-        let (ready, staged) = tokio::sync::oneshot::channel();
-        let (allow, permission) = std::sync::mpsc::channel();
-        let worker = tokio::task::spawn_blocking(move || {
-            let result = controller.boot(&mut decision, &mut slot, || {
-                ready.send(()).is_ok() && permission.recv().is_ok()
-            });
+        let mut worker = tokio::task::spawn_blocking(move || {
+            let result = controller.boot(&mut decision, &mut slot);
             (decision, slot, result)
         });
-        let cancelled = tokio::select! {
+        let (cancelled, joined) = tokio::select! {
             biased;
             signal = &mut cancel => {
                 revoked.revoke();
-                Some(signal)
+                (Some(signal), worker.await)
             }
-            ready = staged => {
-                if pause && ready.is_ok() {
-                    // Exercise Stop deterministically while the three sealed
-                    // inputs still belong to an unstarted reservation.
-                    println!("sealed");
-                    let signal = tokio::time::timeout(Duration::from_secs(10), &mut cancel).await;
-                    revoked.revoke();
-                    Some(signal.context("missing pre-boot Stop").and_then(|result| result))
+            result = &mut worker => (None, result),
+        };
+        let (decision, mut slot, result) =
+            joined.context("review worker interrupted, slot requires recovery")?;
+        let boot = result.map_err(|error| slot.failed_start(error))?;
+        if let Some(signal) = cancelled {
+            if boot.is_some() {
+                drop(boot);
+                return Err(slot.failed_start(
+                    signal
+                        .err()
+                        .unwrap_or_else(|| anyhow::anyhow!("review stopped before spawn")),
+                ));
+            }
+            signal.map_err(|error| slot.failed_start(error))?;
+        }
+        let Some(boot) = boot else {
+            slot.cancel()?;
+            ensure!(
+                fault != Fault::Digest,
+                "source mismatch check never started"
+            );
+            return Ok(None);
+        };
+        let mut command = guest_command(&boot, &emulator, peer, fault, &decision);
+        // Drain any queued Stop after command preparation, immediately
+        // before the synchronous fork. The child checks the deadline too.
+        let spawn = tokio::select! {
+            biased;
+            signal = &mut cancel => Err(signal.err().unwrap_or_else(||
+                anyhow::anyhow!("review stopped before spawn"))),
+            _ = std::future::ready(()) => {
+                if boot.snapshot().run != launch || decision.boot_remaining().is_none() {
+                    Err(anyhow::anyhow!("review boot expired or revoked"))
                 } else {
-                    if ready.is_ok() { allow.send(())?; }
-                    None
+                    command.spawn().context("review sandbox spawn failed")
                 }
             }
         };
-        drop(allow);
-        let (decision, mut slot, result) = worker.await?;
-        if let Some(signal) = cancelled {
-            slot.cancel()?;
-            signal?;
-            return Ok(None);
-        }
-        let boot = match result {
-            Ok(Some(boot)) => boot,
-            other => {
-                slot.cancel()?;
-                other?;
-                return Ok(None);
-            }
-        };
-        ensure!(boot.snapshot().run == launch, "source launch changed");
+        drop(command);
+        drop(boot);
         let mut guest = Guest {
-            child: launch_guest(&boot, &emulator, peer, fault)?,
+            child: spawn.map_err(|cause| slot.failed_start(cause))?,
             emulator: None,
         };
-        drop(boot);
         let owner = Identity::read(guest.child.id())?.context("test guest failed to start")?;
         slot.launched(&owner)?;
-        // Between spawn and identity discovery a crash must leave an
-        // occupied slot. Keep an ordinary Stop queued through that boundary.
-        let identity = tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let mut matching = process::tree(std::slice::from_ref(&owner))?
-                    .into_iter()
-                    .filter(|identity| {
-                        fs::metadata(format!("/proc/{}/exe", identity.pid)).is_ok_and(|file| {
-                            file.ino() == expected.ino() && file.dev() == expected.dev()
-                        })
-                    });
-                if let Some(identity) = matching.next() {
-                    ensure!(matching.next().is_none(), "unexpected guest process");
-                    return anyhow::Ok(identity);
+        // Finish recording the exact emulator even when Stop or expiry
+        // races discovery. Otherwise a live child could go unaccounted.
+        let mut stopped = None;
+        let identity = {
+            let discovery = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let mut matching = process::tree(std::slice::from_ref(&owner))?
+                        .into_iter()
+                        .filter(|identity| {
+                            fs::metadata(format!("/proc/{}/exe", identity.pid)).is_ok_and(|file| {
+                                file.ino() == expected.ino() && file.dev() == expected.dev()
+                            })
+                        });
+                    if let Some(identity) = matching.next() {
+                        ensure!(matching.next().is_none(), "unexpected guest process");
+                        return anyhow::Ok(identity);
+                    }
+                    ensure!(
+                        guest.child.try_wait()?.is_none(),
+                        "test guest failed to start"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-                ensure!(
-                    guest.child.try_wait()?.is_none(),
-                    "test guest failed to start"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await??;
+            });
+            tokio::pin!(discovery);
+            tokio::select! {
+                biased;
+                signal = &mut cancel => {
+                    stopped = Some(signal);
+                    discovery.await
+                }
+                _ = boot_ended(&decision) => {
+                    stopped = Some(Ok(()));
+                    discovery.await
+                }
+                result = &mut discovery => result,
+            }??
+        };
         let pid = identity.pid;
         guest.emulator = Some(identity);
         ensure!(
@@ -189,34 +215,48 @@ impl Fixture {
         }
         slot.running(guest.emulator.as_ref().context("missing emulator")?)?;
         started();
-        if fault == Fault::Digest {
-            // The test launcher reports a failed transfer before creating
-            // any files. Require its precise diagnostic, never just EOF.
-            use tokio::io::AsyncReadExt;
-            let mut marker = [0; 8];
-            tokio::time::timeout(Duration::from_secs(20), broker.read_exact(&mut marker)).await??;
-            ensure!(&marker == b"BADHASH!", "unexpected guest admission");
-            drop(broker);
-            slot.drained()?;
-            guest.stop()?;
-            slot.finish()?;
-            println!("PASS guest refused mismatched source digest before writing files");
-            return Ok(None);
-        }
-        let attach = ReviewChannel::attach(launch, broker);
-        let attached = tokio::select! {
-            biased;
-            signal = &mut cancel => signal.map(|_| None),
-            channel = attach => channel.map(Some).map_err(Into::into),
+        let mut refusal = false;
+        let attach = async {
+            if fault == Fault::Digest {
+                // Never count EOF, an early exit or an expired lease as a
+                // successful refusal of deliberately mismatched source.
+                use tokio::io::AsyncReadExt;
+                let mut marker = [0; 8];
+                broker.read_exact(&mut marker).await?;
+                ensure!(&marker == b"BADHASH!", "unexpected guest admission");
+                refusal = true;
+                return anyhow::Ok(None);
+            }
+            Ok(Some(ReviewChannel::attach(launch, broker).await?))
+        };
+        let attached = if let Some(signal) = stopped {
+            drop(attach);
+            signal.map(|_| None)
+        } else {
+            tokio::select! {
+                biased;
+                signal = &mut cancel => signal.map(|_| None),
+                _ = boot_ended(&decision) => Ok(None),
+                channel = attach => channel,
+            }
         };
         let channel = match attached {
-            Ok(Some(channel)) => Arc::new(channel),
+            Ok(Some(channel)) if decision.boot_remaining().is_some() => Arc::new(channel),
             other => {
-                // No route or stream was admitted during attach.
+                // No route was admitted. A completed handshake can race
+                // the last clock check, so close it before recording drain.
+                if let Ok(Some(channel)) = &other {
+                    channel.close();
+                    tokio::time::timeout(Duration::from_secs(3), channel.closed()).await?;
+                }
                 slot.drained()?;
                 guest.stop()?;
                 slot.finish()?;
                 other?;
+                if fault == Fault::Digest {
+                    ensure!(refusal, "missing source digest rejection");
+                    println!("PASS guest refused mismatched source digest before writing files");
+                }
                 return Ok(None);
             }
         };
@@ -258,12 +298,13 @@ impl Drop for Fixture {
     }
 }
 
-fn launch_guest(
+fn guest_command(
     boot: &Boot,
     emulator: &std::path::Path,
     peer: OwnedFd,
     fault: Fault,
-) -> Result<Child> {
+    decision: &Launch,
+) -> Command {
     let fds = [
         boot.kernel().as_raw_fd(),
         boot.initrd().as_raw_fd(),
@@ -330,13 +371,8 @@ fn launch_guest(
     }
     // The existing watchdog runs in the private PID namespace. Its boot
     // clock deadline expires even if the driver is stopped or suspended.
-    let uptime = fs::read_to_string("/proc/uptime")?;
-    let deadline = uptime
-        .split_whitespace()
-        .next()
-        .context("missing boot clock")?
-        .parse::<f64>()?
-        + 60.0;
+    let deadline = decision.checked_at().as_secs_f64() + 60.0;
+    let boot_by = decision.valid_until();
     command.args([
         "--remount-ro",
         "/",
@@ -392,10 +428,10 @@ fn launch_guest(
             } else {
                 boot.snapshot().sha256.clone()
             },
-            if fault == Fault::Open {
-                " unsolicited_open"
-            } else {
-                ""
+            match fault {
+                Fault::Open => " unsolicited_open",
+                Fault::SlowPreface => " slow_preface",
+                _ => "",
             }
         ),
     ]);
@@ -425,8 +461,18 @@ fn launch_guest(
             if libc::getppid() as u32 != parent {
                 return Err(io::ErrorKind::Interrupted.into());
             }
+            let mut now = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            if libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if Duration::new(now.tv_sec as u64, now.tv_nsec as u32) >= boot_by {
+                return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
+            }
             Ok(())
         });
     }
-    Ok(command.spawn()?)
+    command
 }

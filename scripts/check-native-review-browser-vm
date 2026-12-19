@@ -16,7 +16,7 @@ source "$base/scripts/live/native-review-channel-image.sh"
 mkdir -m700 budget
 export PARCELA_TEST_REVIEW_BUDGET="$PWD/budget"
 "$test_driver" --provision
-for step in stale sealed cancel crash stop access head dismiss peer signal expiry; do
+for step in stale sealed approved boot-expiry late-attach cancel crash stop access head dismiss peer signal expiry; do
     echo "Review case: $step"
     mkdir -m700 "$step"
     ln kernel initrd manifest.json "$step/"

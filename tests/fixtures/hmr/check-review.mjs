@@ -20,7 +20,7 @@ const post = "document.forms[0].submit()";
 const hash = createHash('sha256').update(post).digest('base64');
 const command = process.argv[2];
 const mode = process.argv[3] || '--stop';
-assert(['--stop', '--sealed', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale'].includes(mode));
+assert(['--stop', '--approved', '--boot-expiry', '--late-attach', '--sealed', '--cancel', '--crash', '--access', '--head', '--dismiss', '--expiry', '--peer', '--signal', '--stale'].includes(mode));
 // The script runs the crash case immediately before Stop. Check a second
 // approved revision of this repository on the same installation afterward.
 const pull = mode === '--stop' ? 43 : 42;
@@ -49,7 +49,9 @@ function revision(number) {
 }
 const approved = revision(pull);
 const sealed = mode === '--sealed';
-const early = sealed || mode === '--cancel';
+const hold = mode === '--approved' || mode === '--boot-expiry' || mode === '--late-attach';
+const timed = mode === '--boot-expiry' || mode === '--late-attach';
+const early = sealed || hold || mode === '--cancel';
 const crash = mode === '--crash';
 const inspectBudget = (...args) => execFileSync(command, args, { timeout: 5000, stdio: ['ignore', 'ignore', 'inherit'] });
 const server = createServer();
@@ -111,7 +113,7 @@ async function test() {
     assert.equal(result, 'stopped');
     return true;
   };
-  let booted = false;
+  let booted = false, checkAt, bootAt;
   const requests = [];
   const failures = [];
   const handoffHeaders = {
@@ -175,7 +177,7 @@ async function test() {
         '</p><p>Head <code id="head">' + offer.head + '</code> against ' + offer.branch + ' ' + offer.base +
         '</p><p>Source policy ' + offer.scope + ' (directory ' + offer.root +
         ')</p><p>Offline recipe ' + offer.recipe + '</p><p>Boot manifest ' + offer.image +
-        '</p><p>Guest expires in five minutes.</p>' +
+        '</p><p>Test guest runs for at most 60 seconds from the boot approval check.</p>' +
         '<form method="post" target="_blank" rel="noopener" action="/confirm">' +
         '<input type="hidden" name="operation" value="' + offer.operation + '">' +
         '<label><input type="checkbox" name="accept" required>I trust this revision. Its scripts run in this browser.</label>' +
@@ -187,11 +189,19 @@ async function test() {
       assert.deepEqual([...form.keys()], ['operation', 'accept']);
       launch = line({ action: 'confirm', proof, operation: form.get('operation'), accept: form.get('accept') === 'on' }).then(async value => {
         if (value === 'cancelled') return value;
-        assert.equal(value, sealed ? 'sealed' : 'booting');
+        assert.equal(value, sealed ? 'sealed' : hold ? 'approved' : 'booting');
         booted = value === 'booting';
+        checkAt = performance.now();
         assert.equal(await probe(), 503);
         started.resolve();
-        return line();
+        const outcome = await line();
+        if (mode === '--late-attach' && outcome === 'booting') {
+          bootAt = performance.now();
+          booted = true;
+          inspectBudget('--busy');
+          return line();
+        }
+        return outcome;
       });
       res.write('<!doctype html><title>Starting preview</title><p>Starting an isolated guest…</p>');
       const reply = await launch;
@@ -263,6 +273,7 @@ async function test() {
     await page.getByRole('button', { name: 'Inspect revision' }).click();
     await page.getByRole('button', { name: 'Approve isolated preview' }).waitFor();
     assert.equal(await page.locator('#head').textContent(), approved.head);
+    assert(await page.getByText('Test guest runs for at most 60 seconds', { exact: false }).isVisible());
     assert.equal(exchanges, 1);
     // Restore the browser's unmodified network stack before measuring
     // cross-site navigation headers and guest traffic.
@@ -290,6 +301,7 @@ async function test() {
   assert(!launch);
   if (mode === '--stale') assert((await rpc({ action: 'stale_at_boot' })).armed);
   if (sealed) assert((await rpc({ action: 'pause_before_boot' })).armed);
+  if (hold) assert((await rpc({ action: mode === '--late-attach' ? 'late_attachment' : 'hold_approval' })).armed);
   await consent.check();
   const [app] = await Promise.all([
     context.waitForEvent('page', { timeout: 25000 }),
@@ -305,7 +317,19 @@ async function test() {
   }
   if (early) {
     await started.promise;
-    inspectBudget(sealed ? '--reserved' : '--busy');
+    inspectBudget(sealed || hold ? '--reserved' : '--busy');
+    if (timed) {
+      await app.getByText('Launch cancelled').waitFor({ timeout: 23000 });
+      assert.equal(await launch, 'cancelled');
+      const elapsed = Math.ceil(performance.now() - checkAt);
+      assert(elapsed >= 19500 && elapsed <= 22000, 'boot authorization elapsed ' + elapsed + 'ms');
+      assert.equal(booted, mode === '--late-attach');
+      if (booted) assert(bootAt - checkAt >= 17500 && bootAt - checkAt < 20000);
+      assert(!issued && !submission && !bootstrap && !failures.length);
+      inspectBudget('--idle');
+      console.log('PASS ' + mode.slice(2) + ' closed at original approval deadline in ' + elapsed + 'ms, no ticket');
+      return;
+    }
     const start = performance.now();
     await Promise.all([
       page.getByRole('button', { name: 'Stop' }).click(),
@@ -316,9 +340,9 @@ async function test() {
     assert(elapsed <= 2000, 'boot cancellation took ' + elapsed + 'ms');
     assert(cancelled && !issued && !submission && !bootstrap && !failures.length);
     assert.equal(await launch, 'cancelled');
-    assert.equal(booted, !sealed);
+    assert.equal(booted, !sealed && !hold);
     inspectBudget('--idle');
-    const phase = sealed ? 'after sealing and before spawn' : 'during verified guest boot';
+    const phase = sealed ? 'after sealing and before spawn' : hold ? 'after approval and before spawn' : 'during verified guest boot';
     console.log('PASS Stop ' + phase + ' in ' + elapsed + 'ms, no ticket or handoff');
     return;
   }

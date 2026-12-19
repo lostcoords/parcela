@@ -135,6 +135,36 @@ fn logout_during_a_read_or_dismissal_after_sealing_prevents_handoff() -> Result<
     f.slot.cancel()
 }
 
+#[test]
+fn revocation_after_final_provider_approval_does_not_commit_a_start() -> Result<()> {
+    for logout in [true, false] {
+        let mut f = Fixture::new()?;
+        let staged = f.manifest.prepare(
+            &mut f.launch,
+            &mut f.slot,
+            &f.kernel,
+            &f.initrd,
+            &mut f.objects,
+        )?;
+        let approved = staged.before_boot(&f.authority, f.peer)?;
+        assert!(approved.decision().boot_remaining().is_some());
+        if logout {
+            f.logout.revoke();
+        } else {
+            approved.decision().revocation().revoke();
+        }
+        assert!(approved.decision().boot_remaining().is_none());
+        assert!(approved.start().is_err());
+        assert!(matches!(
+            f.budget.pending()?.unwrap().phase,
+            Phase::Reserved
+        ));
+        f.slot.cancel()?;
+        assert!(f.budget.pending()?.is_none());
+    }
+    Ok(())
+}
+
 // Construct correctly hashed but unsuitable objects. A hash match never
 // makes a path, mode, external pointer, or amount of data safe.
 fn rejected(mut objects: Synthetic, tree: Vec<u8>) -> Result<String> {

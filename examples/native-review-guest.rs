@@ -75,6 +75,11 @@ async fn main() -> anyhow::Result<()> {
         }
     })
     .await??;
+    if boot.split_whitespace().any(|s| s == "slow_preface") {
+        // This case starts with at most two seconds of approval left.
+        // Even a fast boot must not finish the handshake before expiry.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
     let channel = serve_guest(&listener);
     tokio::pin!(channel);
     let result = loop {

@@ -135,28 +135,36 @@ impl Launch {
         self.valid_until
     }
 
-    fn valid(&self) -> bool {
-        !self.revoked.ended()
+    fn remaining(&self) -> Option<Duration> {
+        let now = (self.now)().ok()?;
+        (!self.revoked.ended()
             && !self.pin.revoked.ended()
-            && (self.now)().is_ok_and(|now| (self.checked_at..self.valid_until).contains(&now))
+            && (self.checked_at..self.valid_until).contains(&now))
+        .then(|| self.valid_until - now)
     }
 
     pub(super) fn preparing(&self, account: Uuid) -> Result<()> {
         ensure!(
-            self.account == account && self.stage == Stage::Reserved && self.valid(),
+            self.account == account && self.stage == Stage::Reserved && self.remaining().is_some(),
             "review preparation unavailable"
         );
         Ok(())
     }
 
-    pub(super) fn booting(&self) -> bool {
-        self.stage == Stage::Boot && self.valid()
+    /// Remaining time from the last positive pre-boot check. A failed
+    /// clock read, suspend past the deadline or either revocation ends it.
+    /// Recheck immediately before spawn and throughout channel attachment.
+    pub fn boot_remaining(&self) -> Option<Duration> {
+        if self.stage != Stage::Boot {
+            return None;
+        }
+        self.remaining()
     }
 
     /// First delivery requires a successful check after boot. Never use a
     /// successful preflight alone to open the preview.
     pub fn live(&self) -> bool {
-        self.stage == Stage::Serving && self.valid()
+        self.stage == Stage::Serving && self.remaining().is_some()
     }
 
     pub fn stop(&mut self) {

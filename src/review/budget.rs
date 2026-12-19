@@ -397,6 +397,21 @@ impl Reservation {
         self.budget.complete(&self.record, "cancelled")
     }
 
+    /// A failed setup can free only an unstarted reservation, after
+    /// discarding all staged resources. Never replace the original error
+    /// with an invalid cancellation attempt after the durable transition.
+    pub fn failed_start(&self, cause: anyhow::Error) -> anyhow::Error {
+        if !matches!(self.record.phase, Phase::Reserved) {
+            return cause.context("review start recorded, slot retained for explicit recovery");
+        }
+        match self.cancel() {
+            Ok(()) => cause,
+            Err(error) => cause.context(format!(
+                "review cancellation failed, recovery required: {error}"
+            )),
+        }
+    }
+
     /// Persist the possible-spawn boundary before attempting to start bwrap.
     pub fn starting(&mut self) -> Result<()> {
         ensure!(

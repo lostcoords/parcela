@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -71,6 +72,8 @@ pub enum Command {
     PeerLost,
     StaleAtBoot,
     PauseBeforeBoot,
+    HoldApproval,
+    LateAttachment,
 }
 
 impl Command {
@@ -174,13 +177,21 @@ impl GitHub for Provider {
     }
 }
 
+#[derive(Copy, Clone, PartialEq)]
+pub enum Pause {
+    None,
+    Sealed,
+    Approved,
+    LateAttachment,
+}
+
 pub struct Control {
     authority: Authority<Provider>,
     provider: Provider,
     peer: Uuid,
     logins: HashMap<Uuid, Revocation>,
     stale_at_boot: bool,
-    pub pause_before_boot: bool,
+    pub pause: Pause,
     manifest: Manifest,
 }
 
@@ -219,7 +230,7 @@ impl Control {
             peer: Uuid::new_v4(),
             logins: HashMap::new(),
             stale_at_boot: false,
-            pause_before_boot: false,
+            pause: Pause::None,
             manifest: repository::manifest()?,
         })
     }
@@ -289,7 +300,15 @@ impl Control {
                 }
             }
             Command::PauseBeforeBoot => {
-                self.pause_before_boot = true;
+                self.pause = Pause::Sealed;
+                json!({"armed":true})
+            }
+            Command::HoldApproval => {
+                self.pause = Pause::Approved;
+                json!({"armed":true})
+            }
+            Command::LateAttachment => {
+                self.pause = Pause::LateAttachment;
                 json!({"armed":true})
             }
             Command::StaleAtBoot => {
@@ -334,12 +353,8 @@ impl Control {
             == Some(session))
     }
 
-    pub fn boot(
-        &self,
-        launch: &mut Launch,
-        slot: &mut Reservation,
-        ready: impl FnOnce() -> bool,
-    ) -> Result<Option<Boot>> {
+    pub fn boot(&self, launch: &mut Launch, slot: &mut Reservation) -> Result<Option<Boot>> {
+        let revoked = launch.revocation();
         let mut source = Source::new(self.provider.pull)?;
         let prepared = self.manifest.prepare(
             launch,
@@ -348,7 +363,15 @@ impl Control {
             &repository::open("initrd")?,
             &mut source,
         )?;
-        if !ready() {
+        if self.pause == Pause::Sealed {
+            // Test-only pause with all three inputs sealed and the slot
+            // still reserved. Stop must reach this blocking worker.
+            println!("sealed");
+            let stop_by = Instant::now() + Duration::from_secs(10);
+            while !revoked.ended() {
+                ensure!(Instant::now() < stop_by, "missing pre-boot Stop");
+                std::thread::sleep(Duration::from_millis(20));
+            }
             return Ok(None);
         }
         if self.stale_at_boot {
@@ -357,12 +380,32 @@ impl Control {
         let result = prepared.before_boot(&self.authority, self.peer);
         if self.stale_at_boot {
             ensure!(
-                result.is_err() && launch.revocation().ended(),
+                result.is_err() && revoked.ended(),
                 "changed review allowed to boot"
             );
             return Ok(None);
         }
-        Ok(Some(result?))
+        let approved = result?;
+        if matches!(self.pause, Pause::Approved | Pause::LateAttachment) {
+            let target = if self.pause == Pause::Approved {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(2)
+            };
+            // A test-only stall after the provider decision. Leave the
+            // worker joining until Stop, expiry or the last two seconds.
+            println!("approved");
+            while let Some(left) = approved.decision().boot_remaining() {
+                if left <= target {
+                    break;
+                }
+                std::thread::sleep((left - target).min(Duration::from_millis(20)));
+            }
+        }
+        if approved.decision().boot_remaining().is_none() {
+            return Ok(None);
+        }
+        Ok(Some(approved.start()?))
     }
 
     /// Control-only channel proof. The browser driver instead performs real

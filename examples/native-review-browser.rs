@@ -13,6 +13,9 @@ pub mod capacity;
 #[path = "native_review/control.rs"]
 pub mod control;
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_review/edge.rs"]
+pub mod edge;
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "common/pki.rs"]
 pub mod pki;
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
@@ -27,19 +30,11 @@ pub mod vm;
 async fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use control::{Command, Confirmed, Control};
-    use parcela::{
-        ingress::{Listener, grant::preview::Launch},
-        process::Signals,
-    };
     use std::{
-        net::Ipv4Addr,
         sync::Arc,
         time::{Duration, Instant},
     };
-    use tokio::{
-        io::{AsyncBufReadExt, BufReader},
-        net::TcpListener,
-    };
+    use tokio::io::{AsyncBufReadExt, BufReader};
     if capacity::command()? {
         return Ok(());
     }
@@ -78,16 +73,23 @@ async fn main() -> anyhow::Result<()> {
     let account = approval.account;
     let approval_signal = decision.revocation();
     let slot = capacity::reserve(approval)?;
-    let mut launch = Launch::local_fixture(id, session, control)?;
-    let name = launch.name();
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let certs = pki::resolve(&[&name], &issuer, &provider)?;
-    drop(issuer);
-    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-    let (listener, registry) = Listener::local(vec![socket], Arc::new(certs), provider)?;
-    let claim = registry.reserve(&name, account, id, 32)?;
+    let edge::Edge {
+        mut launch,
+        listener,
+        registry,
+        claim,
+        signals,
+    } = edge::prepare(
+        &slot,
+        id,
+        session,
+        account,
+        port,
+        control,
+        move |name, provider| pki::resolve(&[name], &issuer, provider),
+    )
+    .await?;
     let mut serving = tokio::spawn(listener.run());
-    let signals = Signals::new()?;
     let start = Instant::now();
     let controller = Arc::new(controller);
     let pending = vm::Fixture::start_until(
@@ -115,7 +117,11 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         },
         || println!("booting"),
-        vm::Fault::None,
+        if controller.pause == control::Pause::LateAttachment {
+            vm::Fault::SlowPreface
+        } else {
+            vm::Fault::None
+        },
     )
     .await?;
     let Some(mut fixture) = pending else {

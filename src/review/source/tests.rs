@@ -271,7 +271,8 @@ impl Fixture {
                 &self.initrd,
                 &mut self.objects,
             )?
-            .before_boot(&self.authority, self.peer)
+            .before_boot(&self.authority, self.peer)?
+            .start()
     }
 }
 
@@ -318,7 +319,12 @@ fn exact_commits_trees_and_binary_files_produce_three_immutable_descriptors() ->
     // Replace the original inputs after sealing. The handoff is independent.
     f.kernel.set_len(0)?;
     f.initrd.set_len(0)?;
-    let boot = staged.before_boot(&f.authority, f.peer)?;
+    let authorized = staged.before_boot(&f.authority, f.peer)?;
+    assert!(matches!(
+        f.budget.pending()?.unwrap().phase,
+        Phase::Reserved
+    ));
+    let boot = authorized.start()?;
     verify_descriptor(boot.kernel(), KERNEL)?;
     verify_descriptor(boot.initrd(), INITRD)?;
     verify_descriptor(boot.source(), BUNDLE)?;
@@ -344,7 +350,7 @@ fn exact_commits_trees_and_binary_files_produce_three_immutable_descriptors() ->
         f.budget.pending()?.unwrap().phase,
         Phase::Starting
     ));
-    assert!(f.launch.booting() && !f.launch.live());
+    assert!(f.launch.boot_remaining().is_some() && !f.launch.live());
     assert!(f.stage().is_err());
     Ok(())
 }

@@ -393,3 +393,28 @@ fn corrupt_process_evidence_cannot_prove_cleanup() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn startup_failure_keeps_its_cause_and_only_releases_unstarted_slots() -> Result<()> {
+    let (_root, budget) = setup()?;
+    let slot = budget.reserve(approved())?.unwrap();
+    let failure = slot.failed_start(anyhow::anyhow!("certificate generation failed"));
+    assert_eq!(failure.to_string(), "certificate generation failed");
+    assert!(budget.pending()?.is_none());
+
+    let mut slot = budget.reserve(approved())?.unwrap();
+    slot.starting()?;
+    let failure = slot.failed_start(anyhow::anyhow!("review boot expired or revoked"));
+    assert_eq!(
+        failure.root_cause().to_string(),
+        "review boot expired or revoked"
+    );
+    assert!(
+        failure
+            .to_string()
+            .contains("retained for explicit recovery")
+    );
+    assert!(matches!(budget.pending()?.unwrap().phase, Phase::Starting));
+    assert!(budget.reserve(approved())?.is_none());
+    Ok(())
+}
