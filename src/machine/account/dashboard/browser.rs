@@ -59,7 +59,13 @@ impl Authority {
         if let Some(id) = previous {
             self.sessions.remove(id);
         }
-        if self.sessions.len() >= 32 {
+        if self
+            .sessions
+            .keys()
+            .filter(|k| !k.starts_with("device/"))
+            .count()
+            >= 32
+        {
             return None;
         }
         let session = token();
@@ -75,7 +81,31 @@ impl Authority {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(super) fn private_key(secret: &str) -> Option<String> {
+    Some(format!("device/{}", key(secret)?))
+}
+
 impl Browser {
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub(super) fn private_session(&self, now: u64) -> Result<(String, String)> {
+        let mut state = self.0.lock().expect("session lock");
+        state.prune(now);
+        ensure!(
+            state
+                .sessions
+                .keys()
+                .filter(|id| id.starts_with("device/"))
+                .count()
+                < 32,
+            "too_many_sessions"
+        );
+        let secret = token();
+        let id = private_key(&secret).expect("generated token");
+        state.sessions.insert(id.clone(), (now, token()));
+        Ok((secret, id))
+    }
+
     pub(super) fn offer(&self, pending: Pending) -> Result<String> {
         let mut a = self.0.lock().expect("session lock");
         a.prune(ipc::stamp()?);

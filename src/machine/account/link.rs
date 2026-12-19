@@ -43,7 +43,7 @@ impl Drop for Connection {
 // requests, a readable channel means EOF or an invalid frame. Check the
 // kernel directly so a restart is visible even before the next agent pulse
 // or Tokio readiness notification.
-fn reusable(stream: &UnixStream) -> bool {
+pub(super) fn reusable(stream: &UnixStream) -> bool {
     let mut event = libc::pollfd {
         fd: stream.as_raw_fd(),
         events: libc::POLLIN,

@@ -76,7 +76,20 @@ enum Command {
         lines: usize,
     },
     /// Print a short-lived one-use link to the account dashboard.
-    Ui,
+    Ui {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        /// Pair a private dashboard device in this terminal.
+        #[arg(long, conflicts_with_all = ["devices", "revoke"])]
+        pair: bool,
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        /// List the control devices for this account.
+        #[arg(long, conflicts_with = "revoke")]
+        devices: bool,
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        /// Revoke exactly one control device by stable peer ID.
+        #[arg(long, value_name = "NODE")]
+        revoke: Option<String>,
+    },
     /// Inspect the installation and account without starting anything.
     Doctor,
     /// Request private browser access for one live HTTP service. LAN requires installation permission.
@@ -515,7 +528,18 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Status { wait, .. } => UserCommand::Status(target()?, wait),
         Command::Logs { service, lines } => UserCommand::Logs(selected()?, service, lines),
-        Command::Ui => UserCommand::Ui,
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        Command::Ui { pair: true, .. } => {
+            ensure!(!json, "pairing requires an interactive owner terminal");
+            return service(account::pair());
+        }
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        Command::Ui { devices: true, .. } => UserCommand::Devices(None),
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        Command::Ui {
+            revoke: Some(node), ..
+        } => UserCommand::Devices(Some(node)),
+        Command::Ui { .. } => UserCommand::Ui,
         Command::Share {
             audience: Audience::Tailnet,
             ..

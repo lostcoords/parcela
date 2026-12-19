@@ -98,3 +98,11 @@ pub enum Reply {
 
 pub type Edge = wire::Client<Check, Answer>;
 pub type Agent = wire::Client<Delivery, Reply>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Welcome {
+    pub session: crate::machine::edge::protocol::Session,
+    pub scope: parcela_passkey::Scope,
+    pub bindings: Vec<Binding>,
+}

@@ -378,6 +378,8 @@ pub(super) async fn serve(
             timeout(Duration::from_secs(1), ipc::send(&mut stream, &reply)).await??;
             return Ok(());
         }
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        Purpose::Control { .. } => bail!("private_dashboard_disabled"),
         Purpose::Serve { data_proof } => data_proof,
     };
     ensure!(!data_proof.is_nil(), "missing_agent_proof");

@@ -20,7 +20,7 @@ native = []
 # Share private ingress policy between the SDK adapter and isolated wire fixture.
 private-ingress = ["native"]
 tailnet-fixture = ["private-ingress"]
-native-tailnet = ["private-ingress", "dep:parcela-passkey", "dep:parcela-tsnet"]
+native-tailnet = ["private-ingress", "native-headless", "dep:parcela-passkey", "dep:parcela-tsnet"]
 # Optional Linux LAN admission and scoped Avahi publishing.
 native-lan = ["native"]
 # Linux operator-managed boot agents. No remote authentication or listener.

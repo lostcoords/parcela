@@ -19,8 +19,17 @@ pub struct Hello {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum Purpose {
-    Serve { data_proof: Uuid },
-    Check { challenge: Uuid },
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    Control {
+        session: Session,
+        data_proof: Uuid,
+    },
+    Serve {
+        data_proof: Uuid,
+    },
+    Check {
+        challenge: Uuid,
+    },
 }
 
 #[derive(Deserialize, Serialize)]

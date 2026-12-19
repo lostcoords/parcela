@@ -3,6 +3,8 @@
 //! observation or on seeing a stopped registration.
 pub(super) mod catalog;
 mod dashboard;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(super) use dashboard::remote::pair;
 mod health;
 mod inputs;
 pub(super) use health::diagnose;
@@ -57,6 +59,10 @@ pub enum Command {
     Status(Option<Target>, bool),
     Logs(Target, Option<String>, usize),
     Ui,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    Pair,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    Devices(Option<String>),
     Check(Uuid),
 }
 
@@ -80,6 +86,8 @@ pub struct Agent {
     publications: tokio::sync::Mutex<()>,
     dashboard_handle: Uuid,
     browser: dashboard::Browser,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    remote: RwLock<std::sync::Weak<dashboard::remote::Access>>,
 }
 
 impl Agent {
@@ -96,6 +104,8 @@ impl Agent {
             publications: tokio::sync::Mutex::default(),
             dashboard_handle: Uuid::new_v4(),
             browser: dashboard::Browser::default(),
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            remote: RwLock::default(),
         }
     }
     fn enrolled(&self) -> Result<(Machine, String)> {
@@ -404,6 +414,10 @@ impl Agent {
                 operation::tail(&self.account, item.checkout.id, name.as_deref(), lines)
             }
             Command::Ui => self.launch_dashboard().await,
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            Command::Pair => anyhow::bail!("requires_owner_terminal"),
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            Command::Devices(node) => self.devices(node).await,
             Command::Check(nonce) => self.check(nonce),
         }
     }
@@ -440,6 +454,11 @@ impl Agent {
                 else {
                     return;
                 };
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                if matches!(req.command, Command::Pair) && req.protocol == ipc::VERSION && req.enrollment == agent.account.id {
+                    let _ = agent.pair_device(stream).await;
+                    return;
+                }
                 let waiting = matches!(
                     req.command,
                     Command::Up(_) | Command::Status(_, true) | Command::Ui
@@ -544,7 +563,14 @@ pub async fn run(boot: Option<Uuid>) -> Result<()> {
     let ctl = ipc::bind(&account.runtime().join("cli.sock"), 0o600).await?;
     let data = ipc::bind(&account.runtime().join("data.sock"), 0o660).await?;
     let agent = Arc::new(Agent::new(account, machine));
+    let remote = async {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        return agent.clone().private_loop().await;
+        #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+        std::future::pending::<Result<()>>().await
+    };
     tokio::select! {
+        result=remote=>result,
         result=agent.clone().commands(ctl)=>result,
         result=routes::serve(agent.clone(),data)=>result,
         result=agent.clone().monitor()=>result,
