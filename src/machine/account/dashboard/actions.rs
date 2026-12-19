@@ -59,7 +59,7 @@ fn workspace(path: &str) -> Result<(Uuid, &str)> {
 }
 
 impl Agent {
-    fn state(&self, csrf: &str, health: Value) -> Result<Value> {
+    fn state(&self, csrf: &str, health: Value, workspaces: Value) -> Result<Value> {
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         let health = {
             let mut health = health;
@@ -73,7 +73,7 @@ impl Agent {
         Ok(json!({
             "csrf":csrf,"account":{"alias":account.alias,"login":account.login,"uid":account.uid},
             "health":health,
-            "workspaces":self.list()?,"preferences":preferences,
+            "workspaces":workspaces,"preferences":preferences,
             "capabilities":{"lan":!health["lan"].is_null(),"tailnet":!health["tailnet_apps"].is_null(),"remote":false,"review_inbox":health["review_inbox"].is_object(),"review_guests":false}
         }))
     }
@@ -81,7 +81,8 @@ impl Agent {
     pub(super) async fn read(self: Arc<Self>, path: String, csrf: String) -> Result<Value> {
         if path == "/api/state" {
             let health = self.dashboard_health().await?;
-            return spawn_blocking(move || self.state(&csrf, health)).await?;
+            let workspaces = self.list().await?;
+            return spawn_blocking(move || self.state(&csrf, health, workspaces)).await?;
         }
         if let Ok((workspace, action)) = workspace(&path)
             && let Some(s) = action.strip_prefix("visitors/")

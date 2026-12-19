@@ -87,6 +87,7 @@ pub struct Agent {
     link: Link,
     stream_limit: AtomicUsize,
     routes: RwLock<Routes>,
+    status_reads: tokio::sync::Mutex<Scans>,
     publications: tokio::sync::Mutex<()>,
     dashboard_handle: Uuid,
     browser: dashboard::Browser,
@@ -105,6 +106,7 @@ impl Agent {
             installation: policy.id,
             port: policy.local.port,
             routes: RwLock::default(),
+            status_reads: tokio::sync::Mutex::default(),
             publications: tokio::sync::Mutex::default(),
             dashboard_handle: Uuid::new_v4(),
             browser: dashboard::Browser::default(),
@@ -395,11 +397,11 @@ impl Agent {
                         )
                         .await
                     } else {
-                        self.view(&item)
+                        self.view(&item).await
                     }
                 } else {
                     ensure!(!wait, "select one workspace to wait for");
-                    self.list()
+                    self.list().await
                 }
             }
             Command::Logs(target, name, lines) => {
@@ -415,14 +417,9 @@ impl Agent {
         }
     }
 
-    fn list(&self) -> Result<Value> {
+    async fn list(&self) -> Result<Value> {
         let items = Catalog::open(&self.account, false)?.all(false)?;
-        Ok(Value::Array(
-            items
-                .iter()
-                .map(|i| self.view(i))
-                .collect::<Result<Vec<_>>>()?,
-        ))
+        Ok(Value::Array(self.views(&items).await?))
     }
 
     async fn commands(self: Arc<Self>, listener: UnixListener) -> Result<()> {

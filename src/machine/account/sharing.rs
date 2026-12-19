@@ -175,7 +175,9 @@ impl Agent {
                 .retain(|s| s.run != run || s.service != service);
             routes.shares.push(shared);
         }
-        self.view(&Catalog::open(&self.account, false)?.get(id)?)
+        drop(_order);
+        let current = Catalog::open(&self.account, false)?.get(id)?;
+        self.view(&current).await
     }
 
     pub(super) async fn unshare(
@@ -207,7 +209,9 @@ impl Agent {
                 .shares
                 .retain(|s| s.run != run || share.is_some_and(|id| id != s.id));
         }
-        self.view(&Catalog::open(&self.account, false)?.get(id)?)
+        drop(_order);
+        let current = Catalog::open(&self.account, false)?.get(id)?;
+        self.view(&current).await
     }
 
     pub(super) async fn visitors(&self, item: &Item, id: Uuid) -> Result<Value> {

@@ -54,7 +54,7 @@ impl Scans {
             .await
     }
 
-    async fn collect<T: Send + 'static>(
+    pub(super) async fn collect<T: Send + 'static>(
         &mut self,
         items: Vec<Item>,
         observe: impl FnOnce(&Item) -> Result<Option<T>> + Clone + Send + 'static,

@@ -363,7 +363,8 @@ impl Agent {
             ensure!(expected.is_none() || expected == fresh.lease, "run_changed");
             let evidence = Evidence::read(&self.account, &fresh)?;
             let Some(run) = fresh.lease else {
-                return self.view(&fresh);
+                drop(order);
+                return self.view(&fresh).await;
             };
             ensure!(item.lease == Some(run), "run_changed");
             let phase = evidence.report.map(|r| r.phase);
@@ -410,7 +411,7 @@ impl Agent {
             let item = Catalog::open(&self.account, false)?.get(id)?;
             if item.lease != Some(run) {
                 ensure!(item.lease.is_none(), "run_changed");
-                return self.view(&item);
+                return self.view(&item).await;
             }
             if let Some(report) = Evidence::read(&self.account, &item)?.report {
                 ensure!(
@@ -429,7 +430,7 @@ impl Agent {
                     && start.elapsed() > Duration::from_secs(2)
                     && !self.routes.read().expect("routes").edge_available()
                 {
-                    return self.view(&item);
+                    return self.view(&item).await;
                 }
             }
             ensure!(
@@ -445,7 +446,7 @@ impl Agent {
         loop {
             let item = Catalog::open(&self.account, false)?.get(id)?;
             ensure!(item.lease.is_none_or(|latest| latest == run), "run_changed");
-            let value = self.view(&item)?;
+            let value = self.view(&item).await?;
             ensure!(value["run"] == json!(run), "run_changed");
             match value["state"].as_str() {
                 Some("ready") => return Ok(value),
@@ -469,11 +470,50 @@ impl Agent {
         }
     }
 
-    pub fn view(&self, item: &Item) -> Result<Value> {
-        match Evidence::read(&self.account, item) {
-            Ok(evidence) => self.describe(item, evidence),
-            Err(error) => self.uncertain(item, &error.to_string()),
+    pub async fn view(&self, item: &Item) -> Result<Value> {
+        self.views(std::slice::from_ref(item))
+            .await?
+            .pop()
+            .context("missing status")
+    }
+
+    /// A dashboard poll must not pin a runtime thread on a single checkout
+    /// or compete with the independent pool that renews live routes. Keep
+    /// the catalog order even when observations finish out of order.
+    pub(super) async fn views(&self, items: &[Item]) -> Result<Vec<Value>> {
+        let mut rows = Vec::with_capacity(items.len());
+        for group in items.chunks(32) {
+            let account = self.account.clone();
+            let (observed, _) = self
+                .status_reads
+                .lock()
+                .await
+                .collect(group.to_vec(), move |item| {
+                    let id = item.checkout.id;
+                    let read = Evidence::read(&account, item).map(|evidence| {
+                        let root = catalog::runtime(&account, id);
+                        let alive = evidence.report.as_ref().is_some_and(|r| r.alive(&root));
+                        (evidence, alive, item.checkout.state())
+                    });
+                    Ok(Some((id, read)))
+                })
+                .await?;
+            let mut observed = observed
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>();
+            for item in group {
+                rows.push(match observed.remove(&item.checkout.id) {
+                    Some(Ok((evidence, alive, state))) => {
+                        self.describe(item, evidence, alive, state)?
+                    }
+                    Some(Err(error)) => self.uncertain(item, &error.to_string())?,
+                    None => {
+                        self.uncertain(item, "status_unavailable: checkout inspection timed out")?
+                    }
+                });
+            }
         }
+        Ok(rows)
     }
 
     fn uncertain(&self, item: &Item, reason: &str) -> Result<Value> {
@@ -499,7 +539,13 @@ impl Agent {
         }))
     }
 
-    fn describe(&self, item: &Item, evidence: Evidence) -> Result<Value> {
+    fn describe(
+        &self,
+        item: &Item,
+        evidence: Evidence,
+        owner_alive: bool,
+        checkout_state: &str,
+    ) -> Result<Value> {
         let checkout = &item.checkout;
         let root = catalog::runtime(&self.account, checkout.id);
         let run = evidence.run;
@@ -512,7 +558,7 @@ impl Agent {
                 "cleanup_uncertain: inspect the saved process identities",
             );
         }
-        let alive = report.is_some_and(|r| r.alive(&root) && ipc::fresh(r.observed));
+        let alive = owner_alive && report.is_some_and(|r| ipc::fresh(r.observed));
         let active = item.lease.is_some();
         let details = report.filter(|r| r.displayable());
         let mut reason = details.and_then(|r| r.error.clone());
@@ -593,7 +639,6 @@ impl Agent {
         let processes = details.and_then(Report::services);
         let last_ack = routes.last_ack;
         drop(routes);
-        let checkout_state = checkout.state();
         // Status may describe a sibling checkout or the whole account.
         // A command copied from it must keep the original target and must
         // never stop a run that replaced the one shown here.
@@ -632,8 +677,8 @@ mod tests {
     use super::*;
     use std::{fs, fs::Permissions, os::unix::fs::PermissionsExt};
 
-    #[test]
-    fn damaged_history_blocks_changes_without_masking_registry_errors() -> Result<()> {
+    #[tokio::test]
+    async fn damaged_history_blocks_changes_without_masking_registry_errors() -> Result<()> {
         let home = tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
             .tempdir()?;
@@ -652,7 +697,7 @@ mod tests {
         for name in ["run.json", "owner.json", "stop.json"] {
             let path = root.join(name);
             private::write_json(&path, &malformed)?;
-            let row = &agent.list()?[0];
+            let row = &agent.list().await?[0];
             assert_eq!(row["workspace"], json!(id));
             assert_eq!(row["state"], "uncertain");
             assert_eq!(row["active"], false);
@@ -662,9 +707,9 @@ mod tests {
             assert_eq!(private::read_json::<Value>(&path)?, malformed);
             fs::remove_file(path)?;
         }
-        assert_eq!(agent.list()?[0]["state"], "stopped");
+        assert_eq!(agent.list().await?[0]["state"], "stopped");
         fs::remove_file(state.join("catalog-id"))?;
-        assert!(agent.list().is_err());
+        assert!(agent.list().await.is_err());
         Ok(())
     }
 
