@@ -1,7 +1,7 @@
 //! Server-rendered documents on the trusted control origin only. Executable
 //! script and CSS bytes are constant. Neither the PR nor the provider supplies
 //! a URL, a form destination or HTML.
-use super::{Execution, Phase, Ticket};
+use super::{Execution, Phase, Ticket, session::Run};
 use crate::{
     ingress::grant::preview::PATH,
     review::{
@@ -159,7 +159,7 @@ fn stop(id: Uuid) -> String {
 }
 fn resume(id: Uuid) -> String {
     format!(
-        r#"<form method="post" action="/progress" id="progress">{}<button>Open preview</button></form>"#,
+        r#"<form method="post" action="/progress" target="_blank" rel="noopener">{}<button>Open preview</button></form>"#,
         operation(id)
     )
 }
@@ -169,9 +169,9 @@ pub(super) fn home(
     pull: Option<u64>,
     signed_in: bool,
     enabled: bool,
-    active: Option<Uuid>,
+    active: Option<&Run>,
 ) -> Reply {
-    let name = match pull {
+    let name = match active.map(|run| run.pull).or(pull) {
         Some(n) => format!("{slug} · #{n}"),
         None => slug.to_string(),
     };
@@ -185,8 +185,24 @@ pub(super) fn home(
         return Document::new("Private review", body, false)
             .render(StatusCode::OK, "'self' https://github.com");
     }
-    if let Some(id) = active {
-        write!(body,r#"<h2>Your preview</h2><div class="actions">{}{}</div><p>Stop this preview before starting another.</p>"#,resume(id),stop(id)).unwrap();
+    if let Some(run) = active {
+        write!(
+            body,
+            r#"<h2>Your preview</h2><code>{}</code><div class="actions">{}{}</div>"#,
+            run.head,
+            resume(run.id),
+            stop(run.id)
+        )
+        .unwrap();
+        if let Some(requested) = pull.filter(|n| *n != run.pull) {
+            write!(
+                body,
+                "<p>Stop this preview before reviewing #{requested}.</p>"
+            )
+            .unwrap();
+        } else {
+            body.push_str("<p>Keep this tab open to stop the preview. Closing the app tab leaves the VM running.</p>");
+        }
     } else if pull.is_some() && enabled {
         write!(body,r#"<p>Check your role and your independent GitHub approval of the current revision. This step runs no code.</p>
 <form method="post" action="/inspect">{number}<button>Check approval</button></form>"#).unwrap();
@@ -266,9 +282,9 @@ pub(super) fn offer(offer: &Offer, vm: &Execution, busy: bool) -> Reply {
     let id = offer.operation;
     write!(body,r#"<form id="confirm" method="post" action="/confirm" target="_blank" rel="noopener">{}
 <label><input type="checkbox" name="accept" value="yes" required>I trust this exact revision and agree to run its scripts in this browser with disposable data.</label>
-<div class="actions"><button>Launch and open</button><button class="text" formtarget="_self">Launch in this tab</button></div></form>
+<div class="actions"><button>Launch and open</button></div></form>
 <p>Confirm within {seconds} seconds of this check. GitHub access is checked again before boot, before delivery and during use.</p>
-<div id="after" hidden><h2>Preview controls</h2><div class="actions">{}{}</div></div>"#,operation(id),resume(id),stop(id)).unwrap();
+<div id="after" hidden><h2>Preview controls</h2><p>Keep this tab open to stop the VM. If your browser blocked the new tab, allow tabs for this site and choose Launch and open again. Use Open preview to resume a launch already in progress.</p><div class="actions">{}{}</div></div>"#,operation(id),resume(id),stop(id)).unwrap();
     Document::new("Review this revision", body, true)
         .script(LAUNCH)
         .send()
@@ -281,10 +297,10 @@ pub(super) fn progress(id: Uuid, phase: Phase) -> Reply {
         Phase::Booting=>("Starting the app","Waiting for the guest and checking your access before delivery."),
         Phase::Closing=>("Stopping the VM","Closing streams and verifying that the guest has exited."),
         Phase::Busy=>return busy(),
-        Phase::Running=>return Document::new("Preview opened",format!(r#"<p>Use the original preview tab. A new tab cannot repeat the handoff.</p>{}"#,stop(id)),true).send(),
+        Phase::Running=>return Document::new("Access already sent",format!(r#"<p>Check the first preview tab. If it never opened, stop the VM and start a fresh review. This one-time link cannot be sent again.</p>{}"#,stop(id)),true).send(),
         Phase::Stopped=>return Document::new("Preview stopped",r#"<p>The guest is no longer running. Already delivered code can still run in open tabs.</p><a href="/">Private reviews</a>"#.into(),true).send(),
         Phase::Failed=>return Document::new("Preview unavailable",r#"<p>The checks failed or access ended. The slot stays reserved if cleanup could not be verified. No code runs on the host.</p><a href="/">Private reviews</a>"#.into(),true).send(),
-        Phase::Offered=>return denied(),
+        Phase::Offered=>return Document::new("Waiting for confirmation","<p>No VM has started. Allow new tabs for this site, then choose Launch and open in the original review tab.</p>".into(),true).send(),
     };
     let cancel = if phase == Phase::Closing {
         String::new()
@@ -294,8 +310,8 @@ pub(super) fn progress(id: Uuid, phase: Phase) -> Reply {
     Document::new(
         title,
         format!(
-            r#"<p role="status">{description}</p><div class="actions">{}{cancel}</div>"#,
-            resume(id)
+            r#"<p role="status">{description}</p><div class="actions"><form method="post" action="/progress" id="progress">{}<button>Check again</button></form>{cancel}</div>"#,
+            operation(id)
         ),
         true,
     )

@@ -18,6 +18,9 @@ pub(super) struct Session {
     pub revoked: Revocation,
     expires: Duration,
     current: Mutex<Option<Arc<Run>>>,
+    // Only competing inspections and confirmations use this guard. Stop
+    // and logout never need it, even while provider I/O is stalled.
+    pub inspection: Mutex<()>,
 }
 
 impl Session {
@@ -28,6 +31,7 @@ impl Session {
             revoked: login.revocation.clone(),
             expires: login.expires_at,
             current: Mutex::new(None),
+            inspection: Mutex::new(()),
         }
     }
     pub fn active(&self) -> bool {
@@ -35,13 +39,13 @@ impl Session {
             && !self.revoked.ended()
             && boot_time().is_ok_and(|now| now < self.expires)
     }
-    pub fn active_run(&self) -> Option<Uuid> {
+    pub fn active_run(&self) -> Option<Arc<Run>> {
         self.current
             .lock()
             .expect("review session")
             .as_ref()
             .filter(|r| r.pending())
-            .map(|r| r.id)
+            .cloned()
     }
     pub fn lookup(&self, id: Uuid) -> Option<Arc<Run>> {
         self.current
@@ -57,10 +61,16 @@ impl Session {
             self.active() && current.as_ref().is_none_or(|r| !r.pending()),
             "review in use"
         );
-        *current = Some(Arc::new(Run::new(offer.operation, offer.expires_at)));
+        *current = Some(Arc::new(Run::new(
+            offer.operation,
+            offer.expires_at,
+            offer.details.pull,
+            offer.details.head.clone(),
+        )));
         Ok(())
     }
     pub fn confirm(&self, id: Uuid) -> Option<Arc<Run>> {
+        let _inspect = self.inspection.try_lock().ok()?;
         let current = self.current.lock().expect("review session");
         let run = current.as_ref().filter(|r| r.id == id)?;
         (self.active() && run.confirm()).then(|| run.clone())
@@ -75,15 +85,19 @@ struct Status {
 
 pub(super) struct Run {
     pub id: Uuid,
+    pub pull: u64,
+    pub head: String,
     until: Duration,
     pub stop: Revocation,
     state: Mutex<Status>,
 }
 
 impl Run {
-    fn new(id: Uuid, until: Duration) -> Self {
+    fn new(id: Uuid, until: Duration, pull: u64, head: String) -> Self {
         Self {
             id,
+            pull,
+            head,
             until,
             stop: Revocation::new(),
             state: Mutex::new(Status {
@@ -169,6 +183,8 @@ mod tests {
         let run = Arc::new(Run::new(
             Uuid::new_v4(),
             boot_time().unwrap() + Duration::from_secs(5),
+            42,
+            "a".repeat(40),
         ));
         let attempts: Vec<_> = (0..12)
             .map(|_| {
@@ -193,6 +209,6 @@ mod tests {
         assert!(run.pending());
         run.finish(Phase::Stopped);
         assert!(!run.pending());
-        assert!(!Run::new(Uuid::new_v4(), Duration::ZERO).confirm());
+        assert!(!Run::new(Uuid::new_v4(), Duration::ZERO, 42, "a".repeat(40)).confirm());
     }
 }

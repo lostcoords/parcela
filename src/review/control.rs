@@ -142,7 +142,7 @@ impl State {
             pull,
             session.is_some(),
             self.execution.is_some(),
-            session.and_then(Session::active_run),
+            session.and_then(Session::active_run).as_deref(),
         )
     }
 
@@ -211,6 +211,9 @@ impl State {
             Action::Inspect(pull) => {
                 let (Some(vm), Some(session)) = (&self.execution, session) else {
                     return page::denied();
+                };
+                let Ok(_inspection) = session.inspection.try_lock() else {
+                    return page::busy();
                 };
                 if session.active_run().is_some() {
                     return self.home(Some(pull), Some(&session));

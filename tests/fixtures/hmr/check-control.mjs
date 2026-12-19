@@ -166,7 +166,20 @@ try {
 }
 
 async function launch(context, page) {
-  await button(page, 'Check approval').click();
+  if (mode === 'tabs') {
+    const concurrent = await context.newPage();
+    await concurrent.goto(item);
+    assert.equal(await line('renewal'), 'ok');
+    const first = button(page, 'Check approval').click();
+    await waitForState('1 1 false true');
+    await button(concurrent, 'Check approval').click();
+    await concurrent.getByRole('heading', { name: 'Review service busy' }).waitFor();
+    await concurrent.close();
+    assert.equal(await line('release'), 'ok');
+    await first;
+  } else {
+    await button(page, 'Check approval').click();
+  }
   await page.getByRole('heading', { name: 'Review this revision' }).waitFor();
   const offer = await content(page);
   for (const text of ['c5dfd8ff8b8543bdfeade15a43b051f473037993', 'e9a2bca1748d90aa77dbb471be7beee02965114e',
@@ -177,6 +190,19 @@ async function launch(context, page) {
   assert.equal(await accept.isChecked(), false);
   assert.equal(await accept.evaluate(el => el.form.checkValidity()), false);
   await accept.check();
+  if (mode === 'stop' && contexts.length === 1) {
+    // Cancel a single submission to model a suppressed progress tab.
+    await page.locator('#confirm').evaluate(form => {
+      form.addEventListener('submit', event => event.preventDefault(), { once: true });
+    });
+    await button(page, 'Launch and open').click();
+    const [waiting] = await Promise.all([
+      context.waitForEvent('page'), button(page, 'Open preview').click(),
+    ]);
+    await waiting.getByRole('heading', { name: 'Waiting for confirmation' }).waitFor();
+    await waiting.close();
+    await waitForState('1 1 false false');
+  }
   const [progress] = await Promise.all([
     context.waitForEvent('page'),
     button(page, 'Launch and open').click()
@@ -271,11 +297,28 @@ async function deliver(context, page) {
     const busy = await launch(other, second);
     await busy.getByRole('heading', { name: 'Review service busy' }).waitFor();
     await waitForState('2 2 true false');
-    await button(page, 'Open preview').click();
-    await page.getByRole('heading', { name: 'Preview opened' }).waitFor();
+    const confirmed = await page.locator('dt + dd code').first().innerText();
+    await page.goto(host + '/acme/shop/pull/43');
+    assert.equal(await page.locator('.tag').innerText(), 'acme/shop · #42');
+    assert((await content(page)).includes(confirmed));
+    assert((await content(page)).includes('before reviewing #43'));
+    const [repeat] = await Promise.all([
+      context.waitForEvent('page'), button(page, 'Open preview').click(),
+    ]);
+    await repeat.getByRole('heading', { name: 'Access already sent' }).waitFor();
+    await repeat.close();
     assert.equal(postbacks.length, 1);
     assert.equal(await app.evaluate(async () => (await fetch('/api')).ok && window.lost === 0), true);
     console.log('PASS copied URL denied, second signed-in profile busy without queue, no duplicate handoff');
+  }
+  if (mode === 'tabs') {
+    await app.close();
+    await waitForState('2 2 true false');
+    await button(page, 'Stop preview').click();
+    await waitForState('2 2 false false');
+    await page.getByRole('heading', { name: 'Preview stopped' }).waitFor();
+    console.log('PASS concurrent inspection refused and original tab stopped the VM after the app tab closed');
+    return;
   }
   if (mode === 'renewal') {
     assert.equal(await line('renewal'), 'ok');
