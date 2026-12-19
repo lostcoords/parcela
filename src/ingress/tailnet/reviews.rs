@@ -105,19 +105,7 @@ impl Listener {
             anyhow::bail!("reviews require operator domains");
         };
         ensure!(self.reviews.is_none(), "review service already configured");
-        let control_site = site(control)?;
-        let preview_site = site(zone)?;
-        ensure!(
-            control_site != preview_site && zone.len() + "pr-.".len() + SUFFIX_LEN <= 253,
-            "expected a dedicated preview wildcard"
-        );
-        for app in zones.values() {
-            let app_site = site(app)?;
-            ensure!(
-                app_site != preview_site && app_site != control_site,
-                "review sites must exclude trusted apps"
-            );
-        }
+        Reviews::validate_sites(control, zone, zones.values().map(String::as_str))?;
         let reviews = Reviews(Arc::new(Namespace {
             control: control.into(),
             zone: zone.into(),
@@ -140,6 +128,27 @@ impl Listener {
 }
 
 impl Reviews {
+    pub(crate) fn validate_sites<'a>(
+        control: &str,
+        zone: &str,
+        zones: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        let control_site = site(control)?;
+        let preview_site = site(zone)?;
+        ensure!(
+            control_site != preview_site && zone.len() + "pr-.".len() + SUFFIX_LEN <= 253,
+            "expected a dedicated preview wildcard"
+        );
+        for app in zones {
+            let app_site = site(app)?;
+            ensure!(
+                app_site != preview_site && app_site != control_site,
+                "review sites must exclude trusted apps"
+            );
+        }
+        Ok(())
+    }
+
     pub fn control(&self) -> &str {
         &self.0.control
     }

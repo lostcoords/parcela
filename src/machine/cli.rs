@@ -111,6 +111,9 @@ enum Command {
     EnrollTailnet { name: String },
     #[command(name = "__edge", hide = true)]
     Edge,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    #[command(name = "__review", hide = true)]
+    Review,
     #[command(name = "__issuer", hide = true)]
     Issuer,
     #[command(name = "__agent", hide = true)]
@@ -602,6 +605,8 @@ fn run(cli: Cli) -> Result<()> {
         Command::EnrollTailnet { name } => return install::enroll_tailnet_worker(&name),
         Command::Edge => return service(edge::run()),
         Command::Issuer => return service(edge::issuer()),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+        Command::Review => return service(super::review::run()),
         Command::Agent { boot } => return service(account::run(boot)),
         Command::Owner {
             workspace_id,

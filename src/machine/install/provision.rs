@@ -157,6 +157,14 @@ fn preflight(
         .or_else(|| journal.installed.as_ref().map(|i| &i.machine))
         .unwrap();
     let mut complete = check_paths(owned, machine)?;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    {
+        complete &= super::review::preflight(
+            owned,
+            next,
+            change.request.as_ref().and_then(|r| r.review()),
+        )?;
+    }
     #[cfg(target_os = "macos")]
     platform::Upgrade::preflight(journal, resume)?;
     if platform::switching(machine)? {
@@ -788,6 +796,12 @@ fn apply(
     if let Some(previous) = old {
         platform::agents::deactivate(previous, Some(target), &check.jobs)?;
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    super::review::apply(
+        old.map(|d| &d.machine),
+        Some(machine),
+        change.request.as_ref().and_then(|r| r.review()),
+    )?;
     artifact.install()?;
     for (path, text) in platform::documents(machine) {
         files::write(Path::new(&path), &text, 0o644, 0)?;
@@ -834,6 +848,8 @@ fn remove(journal: &mut Journal, jobs: &Jobs, retirement: &retirement::Plan) -> 
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     super::enrollment::sign_out(journal)?;
     let machine = &journal.installed.as_ref().unwrap().machine;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    super::review::apply(Some(machine), None, None)?;
     for path in platform::links(machine).keys() {
         files::remove(Path::new(path))?;
     }

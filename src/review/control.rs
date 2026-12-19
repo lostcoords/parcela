@@ -318,6 +318,11 @@ impl Control {
         Ok(Self(Arc::new(Owner { state })))
     }
 
+    #[cfg(feature = "native-review")]
+    pub(crate) fn healthy(&self) -> bool {
+        self.0.state.tasks.healthy() && !self.0.state.closed.ended()
+    }
+
     /// A successful later read cannot prove a lost provider acknowledgement.
     pub fn token_warning(&self) -> Option<TokenWarning> {
         *self.0.state.warning.lock().expect("token warning")

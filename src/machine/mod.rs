@@ -9,5 +9,8 @@ pub mod ipc;
 pub mod policy;
 pub mod trust;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+mod review;
+
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 pub mod control;

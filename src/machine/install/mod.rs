@@ -33,6 +33,14 @@ mod provision;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod retirement;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+mod review;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+pub(super) fn review_uid() -> anyhow::Result<u32> {
+    platform::identities::Identities::load()?.review_uid()
+}
+
 /// On macOS current_exe preserves the invoked symlink. Only accept our
 /// declared CLI link, after verifying its protected parents, owner and exact
 /// target. The caller still compares the open target to the running image.

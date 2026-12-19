@@ -305,6 +305,7 @@ pub(super) fn validate_login(name: &str) -> Result<()> {
                     | "nobody"
                     | "parcela-edge"
                     | "parcela-issuer"
+                    | "parcela-review"
                     | "_parcela_edge"
                     | "_parcela_issuer"
             ),

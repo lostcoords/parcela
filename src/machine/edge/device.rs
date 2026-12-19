@@ -1,6 +1,10 @@
 //! One optional private transport per installed edge. Startup, certificate
 //! renewal and control-plane outages never block local HTTPS readiness.
 pub(super) mod apps;
+#[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+mod review;
+#[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+use crate::review::control::device::{Bridge, Link};
 
 use super::{
     control::Broker,
@@ -58,6 +62,14 @@ struct Online {
     installation: Uuid,
     policy: Tailnet,
     dashboard: Option<Dashboard>,
+    #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+    reviews: Option<Arc<Bridge>>,
+}
+
+struct Accepted {
+    incoming: Incoming,
+    #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+    review: Option<Arc<Link>>,
 }
 
 fn dispatch(machine: &Machine, policy: &Tailnet) -> Result<Registry> {
@@ -136,7 +148,7 @@ impl Online {
                     .collect(),
             ),
         };
-        let listener = Arc::new(Listener::new(
+        let listener = Listener::new(
             tailnet::Device {
                 tailnet: policy.device.tailnet.clone(),
                 fqdn: policy.device.fqdn.clone(),
@@ -145,7 +157,10 @@ impl Online {
             naming,
             certs.clone(),
             crypto,
-        )?);
+        )?;
+        #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+        let (listener, reviews) = review::configure(machine, listener, certs.clone());
+        let listener = Arc::new(listener);
         let registry = dispatch(machine, policy)?;
         let device = Arc::new(Device::open(&policy.config(), &policy.device)?);
         // The SDK can have waited for a control connection across the
@@ -166,10 +181,12 @@ impl Online {
             installation: machine.id,
             policy: policy.clone(),
             dashboard,
+            #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+            reviews,
         }))
     }
 
-    fn admit(&self, incoming: Incoming, connections: &mut JoinSet<()>) -> Result<()> {
+    fn admit(&self, accepted: Accepted, connections: &mut JoinSet<()>) -> Result<()> {
         let Incoming {
             tls,
             peer,
@@ -178,7 +195,7 @@ impl Online {
             listener,
             control,
             control_only,
-        } = incoming;
+        } = accepted.incoming;
         let mut peer = self
             .listener
             .peer(&peer.node, peer.user, peer.incarnation)?;
@@ -195,6 +212,26 @@ impl Online {
             destination,
             service,
         };
+        #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+        if let Some(link) = accepted.review {
+            let dashboard = control
+                .zip(self.dashboard.as_ref())
+                .map(|(authority, d)| (authority, d.broker.clone(), d.slot.clone()));
+            connections.spawn(self.listener.accept_device_with_reviews(
+                tls,
+                evidence,
+                move |io, h2| async move {
+                    if let Some((authority, broker, slot)) = dashboard {
+                        broker.serve(io, h2, authority, slot).await;
+                    }
+                },
+                move |peer, request| {
+                    let link = link.clone();
+                    async move { link.handle(peer, request).await }
+                },
+            )?);
+            return Ok(());
+        }
         if let Some(verified) = control {
             let dashboard = self.dashboard.as_ref().context("dashboard_disabled")?;
             let slot = dashboard.slot.clone();
@@ -213,11 +250,39 @@ impl Online {
         loop {
             while connections.try_join_next().is_some() {}
             let device = self.device.clone();
-            if let Some(incoming) = spawn_blocking(move || device.accept()).await?? {
+            #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+            let monitor = self
+                .reviews
+                .as_ref()
+                .map(|bridge| (bridge.clone(), self.listener.clone()));
+            let accepted = spawn_blocking(move || {
+                device.accept().map(|stream| {
+                    stream.map(|incoming| Accepted {
+                        #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+                        review: monitor.and_then(|(bridge, listener)| {
+                            bridge.accept(&device, &listener, &incoming)
+                        }),
+                        incoming,
+                    })
+                })
+            })
+            .await??;
+            if let Some(stream) = accepted {
                 // Malformed or over-quota streams are an individual refusal.
-                let _ = self.admit(incoming, &mut connections);
+                let _ = self.admit(stream, &mut connections);
             }
         }
+    }
+
+    async fn review(&self) {
+        #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
+        if let Some(bridge) = self.reviews.as_ref()
+            && let Some(enrollment) = self.policy.review.as_ref()
+        {
+            review::run(self.installation, self.device.clone(), bridge, enrollment).await;
+        }
+        // Failure of the optional service cannot restart the device.
+        std::future::pending().await
     }
 
     async fn maintain(&self) -> Result<()> {
@@ -295,6 +360,7 @@ impl Service {
                     self.online.send_replace(Arc::downgrade(&online));
                     tokio::select! {
                         _=online.accept()=>{},
+                        _=online.review()=>{},
                         _=online.renew()=>{},
                         _=online.maintain()=>{},
                         _=online.watch(assignment)=>{},

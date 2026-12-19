@@ -111,6 +111,30 @@ impl Identities {
         Ok(Some(entry[3]))
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    pub(in crate::machine::install) fn review_uid(&self) -> Result<u32> {
+        let name = "parcela-review";
+        let user = parse_user(&self.passwd, name)?;
+        let uid = user.uid;
+        ensure!(
+            (1..=999).contains(&uid)
+                && uid == user.gid
+                && user.home == Path::new("/nonexistent")
+                && matches!(
+                    user.shell.as_str(),
+                    "/usr/sbin/nologin" | "/usr/bin/nologin" | "/sbin/nologin"
+                )
+                && !self.primary(uid, name)
+                && self.group(name, uid)? == Some("")
+                && !self.groups.lines().any(|line| line
+                    .split(':')
+                    .nth(3)
+                    .is_some_and(|members| members.split(',').any(|member| member == name))),
+            "parcela-review requires an exclusive system UID and GID, no login or supplementary groups"
+        );
+        Ok(uid)
+    }
+
     /// Emit only absent, pre-authorized identities. A partial creation may be
     /// retried while the private installation journal still names this owner.
     pub fn prepare(
@@ -165,6 +189,13 @@ impl Identities {
             }
         }
         if let Some(machine) = machine {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+            if let Some(review) = machine.review() {
+                ensure!(
+                    self.review_uid()? == review.uid,
+                    "review service identity changed"
+                );
+            }
             for account in machine.accounts.iter().filter(|a| a.enabled) {
                 let user = self.user(&account.login)?;
                 ensure!(

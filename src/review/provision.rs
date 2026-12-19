@@ -26,7 +26,7 @@ const STATE: &str = "/var/lib/parcela/review";
 const ASSETS: &str = "/opt/parcela/review";
 const INVALID: &str = "invalid GitHub App credential";
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub client_id: String,
@@ -40,7 +40,7 @@ pub struct Settings {
     pub execution: Option<ExecutionSettings>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionSettings {
     pub manifest_sha256: String,

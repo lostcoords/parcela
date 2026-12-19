@@ -31,11 +31,14 @@ pub fn role(machine: &Machine, expected: u32) -> Result<()> {
     let exact_role = unsafe {
         libc::getuid() == expected && libc::getgid() == expected && libc::getegid() == expected
     };
+    let registered = [machine.edge_uid, machine.issuer_uid].contains(&expected);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    let registered = registered
+        || machine
+            .review()
+            .is_some_and(|review| review.uid == expected);
     ensure!(
-        expected != 0
-            && expected == uid()
-            && exact_role
-            && [machine.edge_uid, machine.issuer_uid].contains(&expected),
+        expected != 0 && expected == uid() && exact_role && registered,
         "wrong_service_identity"
     );
     super::policy::require_installed_executable()?;

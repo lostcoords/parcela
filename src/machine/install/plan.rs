@@ -122,6 +122,11 @@ impl Request {
         Ok(request)
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    pub(super) fn review(&self) -> Option<&super::review::Selection> {
+        self.tailnet.as_ref()?.review()
+    }
+
     pub fn empty(&self) -> bool {
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         if self.tailnet.is_some() {
@@ -285,7 +290,7 @@ impl Request {
             "fresh installation requires --account LOGIN"
         );
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-        tailnet::apply(&mut machine, self.tailnet.as_ref())?;
+        tailnet::apply(&mut machine, self.tailnet.as_ref(), ids)?;
         if current.is_some_and(|old| old != &machine) {
             machine.revision = machine
                 .revision

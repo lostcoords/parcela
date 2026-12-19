@@ -207,7 +207,7 @@ impl Tailnet {
         let accounts = &machine.accounts;
         let suffix = validate_device(&self.name, &self.device)?;
         ensure!(
-            !self.dashboard.is_empty() || !self.apps.is_empty(),
+            self.has_audience(),
             "use tailnet: false to withdraw the device"
         );
         ensure!(
@@ -215,6 +215,10 @@ impl Tailnet {
                 || self.dashboard.is_empty() && self.names == Naming::Domains,
             "acknowledge_public_ct: true required for dashboard or Tailscale Service certificates"
         );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+        if let Some(review) = &self.review {
+            review.validate(machine, self)?;
+        }
         let enrolled = |id: &Uuid| accounts.iter().find(|a| a.enabled && a.id == *id);
         let mut grants = BTreeSet::new();
         ensure!(
@@ -279,6 +283,22 @@ impl Tailnet {
             .retain(|id| accounts.iter().any(|a| a.enabled && a.id == *id));
         self.zones.retain(|id, _| self.apps.contains(id));
         self.services.retain(|_, s| self.apps.contains(&s.owner));
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+        if self.review.as_ref().is_some_and(|site| {
+            !accounts
+                .iter()
+                .any(|owner| owner.enabled && owner.id == site.account)
+        }) {
+            self.review = None;
+        }
+        self.has_audience()
+    }
+
+    fn has_audience(&self) -> bool {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+        if self.review.is_some() {
+            return true;
+        }
         !self.apps.is_empty() || !self.dashboard.is_empty()
     }
 }

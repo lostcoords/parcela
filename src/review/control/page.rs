@@ -204,20 +204,27 @@ pub(super) fn home(
     enabled: bool,
     active: Option<&Run>,
 ) -> Reply {
+    let Some(inbox) = inbox else {
+        let number = pull
+            .map(|n| format!(r#"<input type="hidden" name="pull" value="{n}">"#))
+            .unwrap_or_default();
+        let explanation = if enabled {
+            "A preview starts only after you approve a specific revision for this browser."
+        } else {
+            "This inbox is read-only. Previews are disabled."
+        };
+        let body = format!(
+            r#"<p>Sign in with GitHub to check your access to this repository. {explanation}</p>
+<form method="post" action="/login">{number}<button>Sign in with GitHub</button></form>"#
+        );
+        return Document::new("Private review", body, false)
+            .render(StatusCode::OK, "'self' https://github.com");
+    };
     let name = match active.map(|run| run.pull).or(pull) {
         Some(n) => format!("{slug} · #{n}"),
         None => slug.to_string(),
     };
     let mut body = format!(r#"<div class="tag">{name}</div>"#);
-    let Some(inbox) = inbox else {
-        let number = pull
-            .map(|n| format!(r#"<input type="hidden" name="pull" value="{n}">"#))
-            .unwrap_or_default();
-        write!(body,r#"<p>Sign in with GitHub to check your access to this repository. A preview starts only after you approve a specific revision for this browser.</p>
-<form method="post" action="/login">{number}<button>Sign in with GitHub</button></form>"#).unwrap();
-        return Document::new("Private review", body, false)
-            .render(StatusCode::OK, "'self' https://github.com");
-    };
     let readiness = if let Some(run) = active {
         write!(
             body,

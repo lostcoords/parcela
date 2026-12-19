@@ -39,6 +39,9 @@ pub(super) struct Selection {
     zones: Vec<AssignedZone>,
     #[serde(default)]
     services: Vec<Approval>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<super::super::review::Selection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,8 +62,18 @@ struct Approval {
     sole_host: String,
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+impl Setting {
+    pub(super) fn review(&self) -> Option<&super::super::review::Selection> {
+        match self {
+            Self::Enabled(plan) => plan.review.as_ref(),
+            Self::Off(_) => None,
+        }
+    }
+}
+
 impl Selection {
-    fn resolve(&self, machine: &Machine) -> Result<Tailnet> {
+    fn resolve(&self, machine: &Machine, _ids: &super::Identities) -> Result<Tailnet> {
         let accounts = &machine.accounts;
         // This is the current installation's own previous committed policy.
         // Account changes already ran. Match by enrollment and exact device,
@@ -118,14 +131,29 @@ impl Selection {
             zones,
             services,
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
-            review: None,
+            review: self
+                .review
+                .as_ref()
+                .map(|review| {
+                    review.resolve(
+                        machine,
+                        owner(&review.owner)?,
+                        _ids.review_uid()?,
+                        continuing.is_some(),
+                    )
+                })
+                .transpose()?,
         })
     }
 }
 
-pub(super) fn apply(machine: &mut Machine, selection: Option<&Setting>) -> Result<()> {
+pub(super) fn apply(
+    machine: &mut Machine,
+    selection: Option<&Setting>,
+    ids: &super::Identities,
+) -> Result<()> {
     match selection {
-        Some(Setting::Enabled(request)) => machine.tailnet = Some(request.resolve(machine)?),
+        Some(Setting::Enabled(request)) => machine.tailnet = Some(request.resolve(machine, ids)?),
         Some(Setting::Off(value)) => {
             ensure!(
                 !value,
