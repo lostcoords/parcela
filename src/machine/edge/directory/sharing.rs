@@ -351,7 +351,7 @@ impl Endpoint {
 
 impl Share {
     /// Renew only from a complete and freshly verified local observation.
-    /// Keep a small terminal status so the owner can diagnose failed mDNS.
+    /// Keep a small terminal status so the owner can diagnose failures after a grant ends.
     pub fn observe(&mut self, pulse: bool) -> Shared {
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         if pulse && let Some(pending) = self.pending.as_mut() {

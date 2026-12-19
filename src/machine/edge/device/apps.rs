@@ -297,7 +297,7 @@ impl Worker {
         self.verify().await?;
         self.certificate()
             .await
-            .context("tailnet_certificate_unavailable")?;
+            .context("private_certificate_unavailable")?;
         self.verify().await?;
         ensure!(
             self.admission.current() && self.admission.slot.current().is_some(),

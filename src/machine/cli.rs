@@ -237,7 +237,12 @@ fn summary(value: &Value) -> String {
     lines.join("\n")
 }
 
-fn select_http(current: &Value, service: Option<String>, json: bool) -> Result<String> {
+fn select_http(
+    current: &Value,
+    service: Option<String>,
+    json: bool,
+    audience: Audience,
+) -> Result<String> {
     let names: Vec<_> = current["endpoints"]
         .as_array()
         .context("no HTTP endpoints")?
@@ -256,10 +261,14 @@ fn select_http(current: &Value, service: Option<String>, json: bool) -> Result<S
         return Ok((*name).to_owned());
     }
     ensure!(!names.is_empty(), "no running HTTP service");
+    let network = match audience {
+        Audience::Lan => "lan",
+        Audience::Tailnet => "tailnet",
+    };
     let choices = names.join(", ");
     ensure!(
         !json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
-        "choose a service with parcela share lan SERVICE ({choices})"
+        "choose a service with parcela share {network} SERVICE ({choices})"
     );
     eprint!("Share which service ({choices})? ");
     std::io::stderr().flush()?;
@@ -685,7 +694,12 @@ fn run(cli: Cli) -> Result<()> {
                 "service_not_ready"
             );
             let run = serde_json::from_value(current["run"].clone())?;
-            UserCommand::Share(target, run, select_http(&current, name, json)?, audience)
+            UserCommand::Share(
+                target,
+                run,
+                select_http(&current, name, json, audience)?,
+                audience,
+            )
         }
         Command::Unshare { if_run } => UserCommand::Unshare(selected()?, if_run),
     };
@@ -759,6 +773,25 @@ mod tests {
             "Revoked control device mobile."
         );
         Ok(())
+    }
+
+    #[test]
+    fn service_selection_keeps_the_requested_audience() {
+        let status = json!({"endpoints":[
+             {"route":"published","service":"web"},
+             {"route":"published","service":"admin"},
+             {"route":"down","service":"old"}]});
+        for (audience, name) in [(Audience::Lan, "lan"), (Audience::Tailnet, "tailnet")] {
+            let pick = |service| select_http(&status, service, true, audience);
+            assert!(
+                pick(None)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(&format!("share {name} SERVICE (web, admin)"))
+            );
+            assert!(pick(Some("old".into())).is_err());
+            assert_eq!(pick(Some("web".into())).unwrap(), "web");
+        }
     }
 
     #[test]
