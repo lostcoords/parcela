@@ -227,9 +227,11 @@ async fn serve(agent: Arc<Agent>, request: Request<Incoming>) -> Reply {
         }
         return set_cookie(agent.browser.logout(&id));
     }
-    // Once authorized, finish the operation even if a navigation or a
-    // transport reset interrupts the response.
-    match tokio::spawn(async move { agent.act(&path, &bytes, id).await }).await {
+    // A navigation may interrupt the response. The session must still
+    // be live when a queued operation reaches its commit point.
+    match tokio::spawn(async move { agent.act(&path, &bytes, browser::Session::Local(id)).await })
+        .await
+    {
         Ok(result) => answer(result),
         Err(_) => failure(
             StatusCode::INTERNAL_SERVER_ERROR,

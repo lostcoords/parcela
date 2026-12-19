@@ -2,6 +2,7 @@
 //! cannot supply a path, shell command, environment, port or target URL.
 use super::{
     Agent,
+    browser::Session,
     confirmation::{Intent, Pending, retirement_digest},
     policy,
 };
@@ -117,10 +118,17 @@ impl Agent {
         }
     }
 
-    pub(super) async fn act(&self, path: &str, bytes: &[u8], session: String) -> Result<Value> {
+    pub(super) async fn act(
+        self: &Arc<Self>,
+        path: &str,
+        bytes: &[u8],
+        session: Session,
+    ) -> Result<Value> {
         self.enrolled()?;
         if path == "/api/preferences" {
             let prefs: Preferences = serde_json::from_slice(bytes)?;
+            session.recheck().await?;
+            self.browser.check(&session)?;
             private::write_json(&self.account.state().join("preferences.json"), &prefs)?;
             return Ok(json!(prefs));
         }
@@ -135,7 +143,7 @@ impl Agent {
             origin,
             lan,
             ..
-        } = self.browser.consume(&session, id, action, &approval)?;
+        } = self.browser.consume(session, id, action, &approval)?;
         let target = Target::Id(id);
         match command {
             Intent::Share { run, service } => {
@@ -161,7 +169,7 @@ impl Agent {
             Intent::Retire { .. } => {
                 let _guard = operation::stopped_locks(&self.account, id)?;
                 let item = Catalog::open(&self.account, false)?.get(id)?;
-                stamp.begin(&self.account, &item)?;
+                stamp.begin(self, &item).await?;
                 ensure!(
                     matches!(self.link.request(Action::Retire(id)).await?, Applied::Done),
                     "retire_pending"
@@ -170,34 +178,37 @@ impl Agent {
                 Ok(json!({"retired":id}))
             }
             command => {
-                let account = self.account.clone();
+                let agent = self.clone();
                 tokio::task::spawn_blocking(move || {
-                    let _guard = operation::stopped_locks(&account, id)?;
-                    let item = Catalog::open(&account, false)?.get(id)?;
-                    stamp.begin(&account, &item)?;
+                    let account = &agent.account;
+                    let _guard = operation::stopped_locks(account, id)?;
+                    let item = Catalog::open(account, false)?.get(id)?;
+                    // This worker can wait in the blocking queue even when
+                    // the originating HTTP channel has already disappeared.
+                    tokio::runtime::Handle::current().block_on(stamp.begin(&agent, &item))?;
                     let w = item.checkout.resource();
                     let approved =
                         |digest: &str| item.checkout.confirmed(Some(digest)).map(|(_, m)| m);
                     match command {
                         Intent::Snapshot { digest, name } => {
-                            data::snapshot(&account, &w, &approved(&digest)?, &name)?;
+                            data::snapshot(account, &w, &approved(&digest)?, &name)?;
                         }
                         Intent::Restore { digest, name } => data::restore(
-                            &account,
+                            account,
                             &w,
                             &approved(&digest)?,
                             &name,
                             &origin.context("review the snapshot source")?,
                         )?,
                         Intent::Fresh { digest, retained } => {
-                            data::choose_fresh(&account, &w, &approved(&digest)?, &retained)?
+                            data::choose_fresh(account, &w, &approved(&digest)?, &retained)?
                         }
                         Intent::Setup {
                             digest,
                             generation,
                             decision,
                         } => data::resolve_setup(
-                            &account,
+                            account,
                             &w,
                             &approved(&digest)?,
                             generation,

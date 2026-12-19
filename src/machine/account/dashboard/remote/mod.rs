@@ -46,6 +46,62 @@ pub(in crate::machine::account) struct Access {
     credentials: Mutex<Credentials>,
 }
 
+/// Do not keep a disconnected channel alive while an action waits for a
+/// publication lock or a blocking worker. The handle belongs to this POST.
+pub(super) struct ActionSession {
+    access: Weak<Access>,
+    visitor: Visitor,
+    binding: Box<Binding>,
+}
+
+impl ActionSession {
+    pub(super) async fn recheck(&self) -> Result<()> {
+        let access = self.access.upgrade().ok_or(Denied)?;
+        // Verify checks the visitor on the live connection and the exact
+        // active machine binding, including a suspension pending delivery.
+        let answer = access
+            .edge
+            .call(
+                Check::Verify {
+                    visitor: self.visitor.id,
+                    binding: (*self.binding).clone(),
+                },
+                CHECK,
+            )
+            .await?;
+        ensure!(
+            matches!(answer, Answer::Confirmed(live) if live == *self.binding),
+            "peer_changed"
+        );
+        Ok(())
+    }
+
+    fn check_locked(&self, current: &Access, state: &mut Credentials, id: &str) -> Result<()> {
+        let key = state.sessions.get(id).ok_or(Denied)?;
+        ensure!(
+            std::ptr::eq(self.access.as_ptr(), current)
+                && self.visitor.peer(current.epoch, current.scope.tailnet())? == key.peer
+                && state.account.agent().permits(&key.session, &key.peer)
+                && current.edge.live(),
+            "expired_session"
+        );
+        Ok(())
+    }
+
+    pub(super) fn permitted(
+        &self,
+        id: &str,
+        check_browser: impl FnOnce() -> Result<u64>,
+    ) -> Result<u64> {
+        let access = self.access.upgrade().ok_or(Denied)?;
+        // Keep credentials before browser state in the lock order. A busy
+        // verifier cannot establish authority at the SQLite commit point.
+        let mut state = access.credentials.try_lock().map_err(|_| Denied)?;
+        self.check_locked(&access, &mut state, id)?;
+        check_browser()
+    }
+}
+
 impl Drop for Access {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.upgrade()
@@ -228,18 +284,31 @@ impl Access {
         }
     }
 
-    fn authorize(&self, visitor: &Visitor, id: &str) -> Result<String> {
+    fn authorize(&self, visitor: &Visitor, id: &str) -> Result<(String, Binding)> {
+        // Do not hold the credential lock through a transport lookup.
+        // Logout and already confirmed actions must be able to progress.
+        let current = self.current(visitor).ok_or(Denied)?;
         let mut state = self.credentials()?;
         self.prune(&mut state)?;
         let session = state.sessions.get(id).ok_or(Denied)?;
-        ensure!(
-            self.current(visitor).as_ref() == Some(&session.peer),
-            "peer_changed"
-        );
-        self.owner()?
+        ensure!(current == session.peer, "peer_changed");
+        let binding = state
+            .account
+            .inventory()
+            .into_iter()
+            .find(|entry| {
+                entry.active
+                    && entry.binding.node() == visitor.node
+                    && entry.binding.user() == visitor.user
+            })
+            .ok_or(Denied)?
+            .binding;
+        let csrf = self
+            .owner()?
             .browser
             .csrf(ipc::stamp()?, id)
-            .context("expired_session")
+            .context("expired_session")?;
+        Ok((csrf, binding))
     }
 
     async fn manage(
@@ -254,7 +323,7 @@ impl Access {
         let access = self.clone();
         let key = id.clone();
         let client = visitor.clone();
-        let csrf = spawn_blocking(move || access.authorize(&client, &key)).await??;
+        let (csrf, binding) = spawn_blocking(move || access.authorize(&client, &key)).await??;
         let owner = self.owner()?;
         let result = if let Some(post) = post {
             ensure!(post.csrf == csrf, "wrong_csrf");
@@ -270,7 +339,18 @@ impl Access {
                 .await??;
                 return Ok(Reply::SignedOut);
             }
-            owner.act(&path, post.body.as_bytes(), id.clone()).await
+            let action = ActionSession {
+                access: Arc::downgrade(&self),
+                visitor: visitor.clone(),
+                binding: Box::new(binding),
+            };
+            owner
+                .act(
+                    &path,
+                    post.body.as_bytes(),
+                    browser::Session::Private(id.clone(), action),
+                )
+                .await
         } else {
             owner.read(path.clone(), csrf).await
         };
@@ -406,3 +486,6 @@ impl Agent {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

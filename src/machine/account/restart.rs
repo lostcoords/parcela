@@ -55,7 +55,7 @@ impl Agent {
                 report.publishable(&root) && report.replacing.is_none(),
                 "owner_unavailable"
             );
-            stamp.begin(&self.account, &item)?;
+            stamp.begin(self, &item).await?;
             let path = root.join("restart.json");
             if let Some(prev) = catalog::optional::<Request>(&path)?
                 && prev.owner == report.owner

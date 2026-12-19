@@ -64,9 +64,9 @@ impl Agent {
         })
     }
 
-    fn fence(&self, item: &Item, approval: Option<Stamp>) -> Result<()> {
+    async fn fence(&self, item: &Item, approval: Option<Stamp>) -> Result<()> {
         if let Some(stamp) = approval {
-            stamp.begin(&self.account, item)
+            stamp.begin(self, item).await
         } else {
             Catalog::open(&self.account, true)?.advance(item.checkout.id, item.revision)
         }
@@ -96,7 +96,7 @@ impl Agent {
         }
         let (machine, _) = self.enrolled()?;
         ensure!(machine.revision == plan.revision, "policy_changed");
-        self.fence(&item, approval.map(|a| a.0))?;
+        self.fence(&item, approval.map(|a| a.0)).await?;
         store::endorse_lan(
             machine.account(self.account.uid)?,
             self.issuer_uid,
@@ -145,7 +145,7 @@ impl Agent {
         ensure!(expected.is_none() || item.lease == expected, "run_changed");
         if let Some(run) = item.lease {
             let share = permit.as_ref().map(|(_, id)| *id);
-            self.fence(&item, permit.map(|p| p.0))?;
+            self.fence(&item, permit.map(|p| p.0)).await?;
             let result = self
                 .link
                 .request(Action::Sharing(Sharing::End { run, id: share }))
@@ -198,7 +198,7 @@ impl Agent {
                 .context("share_changed")?;
             self.lan_plan(&item, run, &service)?;
         }
-        self.fence(&item, Some(stamp))?;
+        self.fence(&item, Some(stamp)).await?;
         let reply = self
             .link
             .request(Action::Sharing(Sharing::Decide {

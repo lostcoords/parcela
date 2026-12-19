@@ -538,6 +538,21 @@ impl Catalog {
         ensure!(self.0.execute("UPDATE checkouts SET revision=revision+1 WHERE id=?1 AND revision=?2 AND retired=0",params![id.to_string(),revision])?==1,"workspace_changed: review the current state");
         Ok(())
     }
+    /// A dashboard command can lose authority while waiting for another
+    /// writer. Roll back the revision change unless the session is still live.
+    pub(super) fn advance_checked(
+        &mut self,
+        id: Uuid,
+        revision: i64,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&self.0, TransactionBehavior::Exclusive)?;
+        self.advance(id, revision)?;
+        check()?;
+        transaction.commit()?;
+        Ok(())
+    }
     pub fn activate(&self, id: Uuid, run: Uuid, boot: &str) -> Result<()> {
         ensure!(self.0.execute("UPDATE checkouts SET activated_boot=?3 WHERE id=?1 AND lease=?2 AND retired=0 AND activated_boot IS NULL",params![id.to_string(),run.to_string(),boot])?==1,"run_changed");
         Ok(())

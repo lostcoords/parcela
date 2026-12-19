@@ -1,0 +1,193 @@
+use super::super::{Browser, browser};
+use super::*;
+use std::{fs, os::unix::fs::PermissionsExt};
+use tempfile::TempDir;
+
+struct Fixture {
+    agent: Agent,
+    catalog: Catalog,
+    item: Item,
+    _root: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Result<Self> {
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let state = root.path().canonicalize()?;
+        let mut catalog = Catalog::fixture(&state)?;
+        fs::write(
+            state.join("parcela.yaml"),
+            "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo hello'}\n",
+        )?;
+        let item = catalog.register(&state, None)?;
+        let machine = policy::tests::fixture();
+        let agent = Agent::new(machine.accounts[0].clone(), machine);
+        Ok(Self {
+            agent,
+            catalog,
+            item,
+            _root: root,
+        })
+    }
+
+    fn offer(&self, session: Session, command: Intent) -> Result<String> {
+        self.agent.browser.offer(Pending {
+            stamp: Stamp {
+                session,
+                issued: ipc::stamp()?,
+                enrollment: self.agent.account.id,
+                item: self.item.clone(),
+                launch_hash: None,
+                inputs: None,
+            },
+            command,
+            origin: None,
+            lan: None,
+        })
+    }
+
+    fn retire(&self, id: &str) -> Result<String> {
+        self.offer(
+            Session::Local(id.into()),
+            Intent::Retire {
+                digest: retirement_digest(&self.item.checkout)?,
+            },
+        )
+    }
+}
+
+fn login(browser: &Browser, previous: Option<&str>) -> Result<String> {
+    let ticket = browser.ticket()?;
+    let cookie = browser
+        .exchange(ipc::stamp()?, &ticket, previous)
+        .context("login failed")?;
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert("cookie", cookie.split(';').next().unwrap().parse()?);
+    browser::cookie(&headers).context("missing session")
+}
+
+#[tokio::test]
+async fn logout_after_consumption_cancels_queued_sharing_and_approval() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let browser = &f.agent.browser;
+    let workspace = f.item.checkout.id;
+    let run = Uuid::new_v4();
+    f.catalog.intent(workspace, run)?;
+    f.item = f.catalog.get(workspace)?;
+    for command in [
+        Intent::Share {
+            run,
+            service: "web".into(),
+        },
+        Intent::Visitor {
+            run,
+            share: Uuid::new_v4(),
+            visitor: Uuid::new_v4(),
+            decision: Decision::Approve,
+        },
+    ] {
+        let id = login(browser, None)?;
+        let action = command.name();
+        let token = f.offer(Session::Local(id.clone()), command)?;
+        let held = f.agent.publications.lock().await;
+        let (consumed, waiting) = tokio::sync::oneshot::channel();
+        let delayed = async {
+            let pending = browser.consume(Session::Local(id.clone()), workspace, action, &token)?;
+            consumed.send(()).unwrap();
+            let _order = f.agent.publications.lock().await;
+            pending.stamp.authorize(&f.agent, &mut f.catalog).await
+        };
+        let logout = async {
+            waiting.await.unwrap();
+            browser.logout(&id);
+            drop(held);
+        };
+        let (result, _) = tokio::join!(delayed, logout);
+        assert_eq!(result.unwrap_err().to_string(), "session expired");
+        assert_eq!(f.catalog.get(workspace)?.revision, f.item.revision);
+        assert!(
+            browser
+                .consume(Session::Local(id), workspace, action, &token)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn expiry_and_login_rotation_cancel_already_consumed_actions() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let browser = &f.agent.browser;
+    let workspace = f.item.checkout.id;
+    for rotate in [true, false] {
+        let id = login(browser, None)?;
+        let pending = browser.consume(
+            Session::Local(id.clone()),
+            workspace,
+            "retire",
+            &f.retire(&id)?,
+        )?;
+        if rotate {
+            login(browser, Some(&id))?;
+        } else {
+            // Advance only this browser authority beyond the session deadline.
+            assert!(browser.csrf(u64::MAX, &id).is_none());
+        }
+        assert!(
+            pending
+                .stamp
+                .authorize(&f.agent, &mut f.catalog)
+                .await
+                .is_err()
+        );
+        assert_eq!(f.catalog.get(workspace)?.revision, f.item.revision);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_confirmation_is_owner_bound_single_use_and_revision_fenced() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let browser = &f.agent.browser;
+    let workspace = f.item.checkout.id;
+    let id = login(browser, None)?;
+    let other = login(browser, None)?;
+    let first = f.retire(&id)?;
+    let stale = f.retire(&id)?;
+    let consume = |user: &str, action, token| {
+        browser.consume(Session::Local(user.into()), workspace, action, token)
+    };
+    assert!(consume(&other, "retire", &first).is_err());
+    assert!(consume(&id, "down", &first).is_err());
+    browser.logout(&other);
+    let pending = consume(&id, "retire", &first)?;
+    pending.stamp.authorize(&f.agent, &mut f.catalog).await?;
+    assert!(consume(&id, "retire", &first).is_err());
+    let pending = consume(&id, "retire", &stale)?;
+    assert!(
+        pending
+            .stamp
+            .authorize(&f.agent, &mut f.catalog)
+            .await
+            .is_err()
+    );
+    assert_eq!(f.catalog.get(workspace)?.revision, f.item.revision + 1);
+    Ok(())
+}
+
+#[test]
+fn session_loss_at_the_sqlite_write_rolls_back_the_revision() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let id = login(&f.agent.browser, None)?;
+    let workspace = f.item.checkout.id;
+    let value = f.catalog.advance_checked(workspace, f.item.revision, || {
+        f.agent.browser.logout(&id);
+        f.agent.browser.check_id(&id)?;
+        Ok(())
+    });
+    assert_eq!(value.unwrap_err().to_string(), "session expired");
+    assert_eq!(f.catalog.get(workspace)?.revision, f.item.revision);
+    Ok(())
+}

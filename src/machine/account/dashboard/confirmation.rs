@@ -1,7 +1,7 @@
 //! An approval names exactly one operation in one reviewed workspace state.
 //! The browser receives a short-lived opaque ID. It cannot change an argument
 //! at confirmation time. A later state transition fences every previous tab.
-use super::{Agent, ipc, policy};
+use super::{Agent, browser::Session, ipc, policy};
 use crate::machine::{
     account::{
         catalog::{self, Catalog, Checkout, Item, Launch},
@@ -99,7 +99,6 @@ struct Prepare {
 }
 
 pub(super) struct Pending {
-    pub session: String,
     pub stamp: Stamp,
     pub command: Intent,
     pub origin: Option<SnapshotOrigin>,
@@ -107,6 +106,7 @@ pub(super) struct Pending {
 }
 
 pub(in crate::machine::account) struct Stamp {
+    pub(super) session: Session,
     issued: u64,
     enrollment: Uuid,
     item: Item,
@@ -134,7 +134,8 @@ impl Stamp {
 
     /// Called under the workspace operation lock. Invalidating prior
     /// confirmations before executing also covers a partial/failed action.
-    pub(in crate::machine::account) fn begin(self, account: &Account, item: &Item) -> Result<()> {
+    pub(in crate::machine::account) async fn begin(self, agent: &Agent, item: &Item) -> Result<()> {
+        let account = &agent.account;
         ensure!(
             self.fresh(ipc::stamp()?)
                 && self.enrollment == account.id
@@ -143,18 +144,32 @@ impl Stamp {
                 && item.revision == self.item.revision,
             "workspace_changed: review this operation again"
         );
-        if let Some(hash) = self.launch_hash {
+        if let Some(ref hash) = self.launch_hash {
             ensure!(
-                policy::digest(launch(account, item)?.document.as_bytes()) == hash,
+                policy::digest(launch(account, item)?.document.as_bytes()) == *hash,
                 "run_changed"
             );
         }
-        Catalog::open(account, true)?.advance(item.checkout.id, item.revision)
+        let mut catalog = Catalog::open(account, true)?;
+        self.authorize(agent, &mut catalog).await
+    }
+
+    async fn authorize(self, agent: &Agent, catalog: &mut Catalog) -> Result<()> {
+        self.session.recheck().await?;
+        // A concurrent writer can delay the revision change. Check the
+        // session and confirmation again after obtaining the write lock.
+        catalog.advance_checked(self.workspace(), self.item.revision, || {
+            ensure!(
+                self.fresh(agent.browser.check(&self.session)?),
+                "confirmation expired"
+            );
+            Ok(())
+        })
     }
 }
 
 impl Agent {
-    pub(super) async fn prepare(&self, id: Uuid, session: String, bytes: &[u8]) -> Result<Value> {
+    pub(super) async fn prepare(&self, id: Uuid, session: Session, bytes: &[u8]) -> Result<Value> {
         let Prepare { revision, command } = serde_json::from_slice(bytes)?;
         let item = Catalog::open(&self.account, false)?.get(id)?;
         ensure!(
@@ -263,7 +278,9 @@ impl Agent {
             environment = approved.review();
             inputs = approved.fingerprint;
         }
+        session.recheck().await?;
         let stamp = Stamp {
+            session,
             issued: ipc::stamp()?,
             enrollment: self.account.id,
             item,
@@ -271,7 +288,6 @@ impl Agent {
             inputs,
         };
         let approval = self.browser.offer(Pending {
-            session,
             stamp,
             command,
             origin,
@@ -282,3 +298,6 @@ impl Agent {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

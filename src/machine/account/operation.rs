@@ -123,7 +123,7 @@ impl Agent {
         let mut inputs = super::inputs::Inputs::load(&root)?;
         let digest = if let Some((stamp, digest)) = approved {
             inputs.check(&stamp.inputs)?;
-            stamp.begin(&self.account, &item)?;
+            stamp.begin(self, &item).await?;
             Some(digest)
         } else {
             None
@@ -231,7 +231,7 @@ impl Agent {
                 return self.view(&fresh);
             };
             if let Some(stamp) = approval {
-                stamp.begin(&self.account, &fresh)?;
+                stamp.begin(self, &fresh).await?;
             } else {
                 Catalog::open(&self.account, true)?.advance(id, fresh.revision)?;
             }

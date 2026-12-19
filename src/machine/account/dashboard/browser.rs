@@ -23,6 +23,37 @@ fn key(input: &str) -> Option<String> {
     Some(policy::digest(input.as_bytes()))
 }
 
+/// Only the local dashboard or its authenticated private channel can
+/// construct a session. A submitted confirmation carries this request's
+/// visitor, even when the review page used a different connection.
+pub(super) enum Session {
+    Local(String),
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    Private(String, super::remote::ActionSession),
+}
+
+impl Session {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Local(id) => id,
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            Self::Private(id, _) => id,
+        }
+    }
+
+    pub(super) async fn recheck(&self) -> Result<()> {
+        match self {
+            Self::Local(id) => ensure!(!id.starts_with("device/"), "wrong_session"),
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            Self::Private(id, remote) => {
+                ensure!(id.starts_with("device/"), "wrong_session");
+                remote.recheck().await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Authority {
     pending: HashMap<String, u64>,
@@ -40,7 +71,7 @@ impl Authority {
         self.sessions
             .retain(|_, (issued, _)| now >= *issued && now - *issued < SESSION_MS);
         self.actions
-            .retain(|_, p| p.stamp.fresh(now) && self.sessions.contains_key(&p.session));
+            .retain(|_, p| p.stamp.fresh(now) && self.sessions.contains_key(p.stamp.session.id()));
     }
     fn ticket(&mut self, now: u64) -> Result<String> {
         self.prune(now);
@@ -87,6 +118,10 @@ pub(super) fn private_key(secret: &str) -> Option<String> {
 }
 
 impl Browser {
+    pub(super) fn ticket(&self) -> Result<String> {
+        self.0.lock().expect("session lock").ticket(ipc::stamp()?)
+    }
+
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     pub(super) fn private_session(&self, now: u64) -> Result<(String, String)> {
         let mut state = self.0.lock().expect("session lock");
@@ -106,10 +141,34 @@ impl Browser {
         Ok((secret, id))
     }
 
+    /// The last check is synchronous so nothing can queue the operation
+    /// again between this point and the commit. Never wait on the private
+    /// channel with the session lock held.
+    pub(super) fn check(&self, session: &Session) -> Result<u64> {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        if let Session::Private(id, remote) = session {
+            return remote.permitted(id, || self.check_id(id));
+        }
+        self.check_id(session.id())
+    }
+
+    /// Private device actions already hold their credentials lock. They
+    /// check passkey authority separately before checking this browser ID.
+    pub(super) fn check_id(&self, id: &str) -> Result<u64> {
+        let mut a = self.0.lock().expect("session lock");
+        let now = ipc::stamp()?;
+        a.prune(now);
+        ensure!(a.sessions.contains_key(id), "session expired");
+        Ok(now)
+    }
+
     pub(super) fn offer(&self, pending: Pending) -> Result<String> {
         let mut a = self.0.lock().expect("session lock");
         a.prune(ipc::stamp()?);
-        ensure!(a.sessions.contains_key(&pending.session), "session expired");
+        ensure!(
+            a.sessions.contains_key(pending.stamp.session.id()),
+            "session expired"
+        );
         ensure!(
             a.actions.len() < 192,
             "too many pending confirmations, wait for an older one to expire"
@@ -121,7 +180,7 @@ impl Browser {
     }
     pub(super) fn consume(
         &self,
-        session: &str,
+        session: Session,
         workspace: Uuid,
         action: &str,
         approval: &str,
@@ -134,12 +193,14 @@ impl Browser {
             .get(&k)
             .context("confirmation expired or already used, review again")?;
         ensure!(
-            pending.session == session
+            pending.stamp.session.id() == session.id()
                 && pending.stamp.workspace() == workspace
                 && pending.command.name() == action,
             "confirmation does not match this action"
         );
-        Ok(a.actions.remove(&k).expect("checked"))
+        let mut pending = a.actions.remove(&k).expect("checked");
+        pending.stamp.session = session;
+        Ok(pending)
     }
     pub(super) fn exchange(
         &self,
@@ -155,7 +216,7 @@ impl Browser {
     pub(super) fn logout(&self, id: &str) -> String {
         let mut a = self.0.lock().expect("session lock");
         a.sessions.remove(id);
-        a.actions.retain(|_, p| p.session != id);
+        a.actions.retain(|_, p| p.stamp.session.id() != id);
         format!("{SESSION}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
     }
 }
@@ -196,12 +257,7 @@ impl Agent {
                 .unwrap_or_else(|| "certificate or edge unavailable".into());
             bail!("dashboard unavailable ({reason}), inspect parcela doctor");
         };
-        let ticket = self
-            .browser
-            .0
-            .lock()
-            .expect("session lock")
-            .ticket(ipc::stamp()?)?;
+        let ticket = self.browser.ticket()?;
         Ok(json!({"launch":format!("{origin}/#login={ticket}"),"expires_in":LOGIN_MS/1000}))
     }
 }
