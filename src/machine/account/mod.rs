@@ -268,7 +268,11 @@ impl Agent {
         Ok(())
     }
 
-    async fn pulse(&self, scans: &mut Scans) -> Result<()> {
+    async fn pulse(
+        self: &Arc<Self>,
+        scans: &mut Scans,
+        recovery: &mut scans::Recovery,
+    ) -> Result<()> {
         let mut retried = false;
         let (reply, withdrawals, unresolved, order) = loop {
             let (observations, unresolved) = scans.observations(&self.account).await?;
@@ -323,16 +327,13 @@ impl Agent {
             Err(error) => Err(error),
         };
         drop(order);
-        for item in unresolved {
-            if let Err(error) = self.reconcile(item, applied.is_ok()).await {
-                self.routes.write().expect("routes").error = Some(error.to_string());
-            }
-        }
+        recovery.schedule(self, unresolved, applied.is_ok());
         applied
     }
 
     async fn monitor(self: Arc<Self>) -> Result<()> {
         let mut scans = Scans::default();
+        let mut recovery = scans::Recovery::default();
         let mut ticks = interval(PULSE_INTERVAL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let signals = Signals::new()?;
@@ -344,7 +345,7 @@ impl Agent {
                 return Ok(());
             }
             self.refresh_policy()?;
-            match self.pulse(&mut scans).await {
+            match self.pulse(&mut scans, &mut recovery).await {
                 Err(e) => self.routes.write().expect("routes").lost(&e.to_string()),
                 #[cfg(target_os = "linux")]
                 // The first successful heartbeat can still be waiting
