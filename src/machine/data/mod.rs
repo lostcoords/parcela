@@ -35,6 +35,14 @@ pub enum Setup {
     Complete { generation: i64 },
 }
 
+/// Explicit choices after inspecting an interrupted setup and its data.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    Completed,
+    Retry,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resource {
@@ -133,6 +141,18 @@ pub fn recover(account: &Account, workspace: &Workspace, manifest: &Manifest) ->
     Inventory::open(account)?.recover(workspace, manifest)
 }
 
+/// Resolve only the reviewed generation while the workspace is stopped.
+/// Retry permits a new setup on the next explicit up. No hooks run here.
+pub fn resolve_setup(
+    account: &Account,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    generation: i64,
+    decision: Resolution,
+) -> Result<()> {
+    Inventory::open(account)?.resolve_setup(workspace, manifest, generation, decision)
+}
+
 pub fn preview(account: &Account, workspace: &Workspace, manifest: &Manifest) -> Result<Preview> {
     let view = Inventory::open(account)?.inspect(workspace, manifest)?;
     let usage = view.resource.as_ref().map(|r| usage(&r.data));
@@ -176,13 +196,14 @@ pub fn restore(
 impl Inventory {
     fn begin(self, workspace: &Workspace, manifest: &Manifest) -> Result<Start> {
         let _lock = self.lock()?;
+        let generation = workspace.generation;
+        ensure!(generation > 0, "missing workspace generation");
         let view = self.inspect(workspace, manifest)?;
         view.allow_start()?;
         let mut record = match view.resource {
             Some(record) => record,
             None => self.claim(workspace, manifest, None)?,
         };
-        let generation = workspace.generation;
         ensure!(generation > record.generation, "stale workspace generation");
         let setup = manifest.hooks.setup.is_some() && record.setup == Setup::Fresh;
         if setup {
@@ -222,6 +243,31 @@ impl Inventory {
             generation,
             setup,
         })
+    }
+
+    fn resolve_setup(
+        &self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+        generation: i64,
+        decision: Resolution,
+    ) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut record = self
+            .inspect(workspace, manifest)?
+            .resource
+            .context("missing data inventory")?;
+        ensure!(
+            generation > 0
+                && generation == record.generation
+                && record.setup == Setup::Pending { generation },
+            "setup decision changed, inspect the workspace again"
+        );
+        record.setup = match decision {
+            Resolution::Completed => Setup::Complete { generation },
+            Resolution::Retry => Setup::Fresh,
+        };
+        self.save(&record)
     }
 
     fn choose_fresh(

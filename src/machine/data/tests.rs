@@ -120,6 +120,42 @@ fn generation_and_enrollment_bind_initial_setup_across_crash_and_rename() -> Res
 }
 
 #[test]
+fn interrupted_setup_only_allows_the_exact_reviewed_decision() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let mut ws = f.workspace("review")?;
+    ws.generation = 0;
+    assert!(inv.clone().begin(&ws, &f.manifest).is_err());
+    assert!(!inv.runtime(Uuid::parse_str(&ws.id)?).join("data").exists());
+    ws.generation = 1;
+    let lost = inv.clone().begin(&ws, &f.manifest)?;
+    assert!(lost.setup());
+    assert!(
+        inv.resolve_setup(&ws, &f.manifest, 2, Resolution::Completed)
+            .is_err()
+    );
+    assert!(inv.inspect(&ws, &f.manifest)?.allow_start().is_err());
+    inv.resolve_setup(&ws, &f.manifest, 1, Resolution::Retry)?;
+    assert!(lost.setup_completed().is_err());
+    assert!(inv.clone().begin(&ws, &f.manifest).is_err());
+    ws.generation = 2;
+    assert!(inv.clone().begin(&ws, &f.manifest)?.setup());
+    assert!(
+        inv.resolve_setup(&ws, &f.manifest, 1, Resolution::Retry)
+            .is_err()
+    );
+    assert!(inv.inspect(&ws, &f.manifest)?.allow_start().is_err());
+    inv.resolve_setup(&ws, &f.manifest, 2, Resolution::Completed)?;
+    assert!(
+        inv.resolve_setup(&ws, &f.manifest, 2, Resolution::Retry)
+            .is_err()
+    );
+    ws.generation = 3;
+    assert!(!inv.clone().begin(&ws, &f.manifest)?.setup());
+    Ok(())
+}
+
+#[test]
 fn independent_workspaces_with_identical_labels_get_private_data() -> Result<()> {
     let f = Fixture::new()?;
     let a = f.workspace("a")?;
