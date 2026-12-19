@@ -56,6 +56,12 @@ as_user() {
         exit 1
     }
 )
+if [[ -x /suite/late-test ]]; then
+    echo
+    as_user alice /usr/bin/node /suite/check-late.mjs
+    echo PARCELA-BROWSER-COMPLETE
+    exit 0
+fi
 stage=/opt/parcela/staging/parcela
 args=(install --account alice --account bob --streams 64 --port 32443)
 "$stage" "${args[@]}" >/dev/null 2>/run/install

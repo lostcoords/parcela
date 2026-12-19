@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", feature = "tailnet-fixture"))]
+mod late;
+
 use crate::{
     environment::{
         native,

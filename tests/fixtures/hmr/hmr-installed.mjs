@@ -14,13 +14,20 @@ export function source(version) {
     'if (import.meta.hot) import.meta.hot.accept();\n';
 }
 
-async function observe(context, origin) {
+export async function observe(context, origin) {
   const app = await context.newPage();
   const sockets = [], errors = [];
-  let documents = 0;
-  app.on('websocket', socket => sockets.push(socket));
+  const documents = [];
+  app.on('websocket', socket => {
+    sockets.push(socket);
+    socket.on('socketerror', error => {
+      // Never include a WebSocket query string or HMR token.
+      const reason = error.match(/response code: [0-9]{3}|net::ERR_[A-Z_]+/)?.[0] || 'upgrade failed';
+      errors.push(new URL(socket.url()).origin + ' ' + reason);
+    });
+  });
   app.on('pageerror', e => errors.push(e.message));
-  app.on('framenavigated', frame => { if (frame === app.mainFrame()) documents++; });
+  app.on('framenavigated', frame => { if (frame === app.mainFrame()) documents.push(new URL(frame.url()).origin); });
   assert.equal((await app.goto(origin)).status(), 200);
   const main = app.locator('main');
   await app.getByText('revision 1').waitFor();
@@ -35,12 +42,13 @@ async function observe(context, origin) {
   await app.waitForFunction(() => stream.last > 0);
   let last = 0;
   return {
-    app, peer: await context.newPage(),
+    app, sockets, peer: await context.newPage(),
     async check(version) {
       await app.waitForFunction(value => document.querySelector('main').textContent === value, 'revision ' + version);
       assert(await original.evaluate(el => el === document.querySelector('main')));
-      assert.equal(documents, 1, 'the Vite document reloaded');
-      assert.equal(sockets.length, 1, 'Vite WebSocket reconnected');
+      assert.deepEqual(documents, [origin], 'unexpected Vite navigations ' + documents);
+      const targets = sockets.map(s => new URL(s.url()).origin);
+      assert.equal(sockets.length, 1, 'Vite WebSocket attempts ' + targets + ' errors ' + errors);
       assert.equal(new URL(sockets[0].url()).origin, origin.replace('https:', 'wss:'));
       assert(!sockets[0].isClosed(), 'Vite WebSocket closed');
       assert.deepEqual(errors, []);

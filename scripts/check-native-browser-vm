@@ -1,8 +1,10 @@
 #!/bin/bash
 # Real browsers, Rails, Vite and the installed systemd candidate on an offline, RAM-only machine.
 set -euo pipefail
+late=0
+if [[ ${1:-} == --late ]]; then late=1; shift; fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage (non-root): $0 [--late] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
@@ -77,6 +79,21 @@ while read -r _ archive; do
     install -m644 "$cache/$archive" "$root/suite/gems/"
 done <"$tmp/checksums"
 (cd "$root/suite/gems" && sha256sum --strict --quiet -c "$tmp/checksums")
+if ((late)); then
+    # Keep the synthetic peer adapter in the guest test binary only.
+    (
+        cd "$base"
+        cargo test --locked --lib --features tailnet-fixture --no-run --message-format=json >"$tmp/built"
+        fixture=$(python - "$tmp/built" <<'PYTHON'
+import json, sys
+target, = (m["executable"] for m in map(json.loads, open(sys.argv[1])) if m.get("executable"))
+print(target)
+PYTHON
+        )
+        install -m755 "$fixture" "$root/suite/late-test"
+        install -m644 tests/fixtures/hmr/check-late.mjs "$root/suite/"
+    )
+fi
 pack_guest
 guest_memory_mb=6144
 if ! run_guest 600 4 || ! grep -q '^PARCELA-BROWSER-COMPLETE' "$tmp/log"; then

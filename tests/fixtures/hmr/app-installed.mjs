@@ -3,11 +3,13 @@ import { createServer } from 'vite';
 import { gzipSync } from 'node:zlib';
 
 const hostname = new URL(process.env.PARCELA_URL).hostname;
+const allowedHosts = [hostname, ...(process.env.PARCELA_CANDIDATE_ORIGINS || '')
+  .split(',').filter(Boolean).map(origin => new URL(origin).hostname)];
 const port = Number(process.env.PORT);
 const vite = await createServer({
   root: process.cwd(), configFile: false, envFile: false, logLevel: 'error',
   plugins: [{ name: 'fixture', configureServer(server) { server.middlewares.use(handle); } }],
-  cacheDir: '.cache', server: { host: '127.0.0.1', port, allowedHosts: [hostname], strictPort: true },
+  cacheDir: '.cache', server: { host: '127.0.0.1', port, allowedHosts, strictPort: true },
 });
 let visits = 0;
 function handle(req, res, next) {

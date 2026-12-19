@@ -7,7 +7,12 @@ class Fixture < Rails::Application
   config.load_defaults 8.1
   config.enable_reloading = false
   config.eager_load = false
-  config.hosts = [ENV.fetch("PARCELA_HOSTNAME")]
+  config.hosts = [ENV.fetch("PARCELA_HOSTNAME")] + ENV.fetch("PARCELA_CANDIDATE_HOSTS", "").split(",")
+  # Distinguish a denial by Rails' HostAuthorization middleware from a
+  # pairing challenge at the private edge. No browser secret is echoed.
+  config.host_authorization = { response_app: ->(_env) {
+    [403, { "content-type" => "text/plain", "x-fixture-denial" => "rails-host" }, ["Host not configured"]]
+  } }
   config.secret_key_base = SecureRandom.hex(64)
   config.session_store :cookie_store, key: "__Host-rails-session", secure: true, httponly: true
   config.logger = Logger.new($stderr, level: :warn)
