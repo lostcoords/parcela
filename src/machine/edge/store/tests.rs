@@ -2,7 +2,7 @@ use super::*;
 use crate::machine::policy::Local;
 use std::{
     net::{Ipv4Addr, TcpListener},
-    sync::Barrier,
+    sync::{Barrier, OnceLock},
 };
 use tempfile::TempDir;
 
@@ -126,6 +126,7 @@ fn retry_keeps_ownership_and_replacement_retires_old_browser_state() -> Result<(
     assert!(s.prepare(&m, alice, &p).is_err());
     let old = p.run;
     s.finish(alice.id, p.run)?;
+    let s = Store::at(s.path, &m)?;
     assert!(s.prepare(&m, alice, &p).is_err());
     p.run = Uuid::new_v4();
     let next = s.prepare(&m, alice, &p)?;
@@ -513,22 +514,143 @@ fn machine_never_promises_a_port_which_requires_socket_reuse() -> Result<()> {
 }
 
 #[test]
-fn service_tokens_remain_reserved_across_retirement_and_other_stems() -> Result<()> {
+fn colliding_normalized_names_survive_restart_and_keep_retired_tokens_reserved() -> Result<()> {
     let (_dir, machine, store, plan) = fixture();
-    let owner = &machine.accounts[0];
-    let allocation = store.prepare(&machine, owner, &plan)?;
-    let local = &allocation.endpoints["web"].0;
-    store.finish(owner.id, plan.run)?;
-    let review = store.retirement(&machine, owner.id, plan.workspace)?;
-    store.retire(&machine, owner.id, plan.workspace, &review.digest)?;
-    let name = format!(
-        "different-{}.localhost",
-        suffix(owner.id, local.binding, 10)
+    let plans = ["Feature/A", "feature-a"].map(|label| Plan {
+        services: BTreeMap::from([("web".into(), label.into())]),
+        ..plan.clone()
+    });
+    // Both accounts try the first writer's real suffix with distinct bindings.
+    // Every successful reservation must still pass independent issuer validation.
+    let first = OnceLock::new();
+    let compete = |store: &Store, i: usize, plan: &Plan| -> Result<_> {
+        let mut attempts = 0;
+        let allocation = store.prepare_with_suffix(
+            &machine,
+            &machine.accounts[i],
+            plan,
+            |id, binding, width| {
+                attempts += 1;
+                if attempts == 1 {
+                    first
+                        .get_or_init(|| (i, suffix(id, binding, width)))
+                        .1
+                        .clone()
+                } else {
+                    suffix(id, binding, width)
+                }
+            },
+        )?;
+        Ok((allocation, attempts))
+    };
+    let ready = Barrier::new(2);
+    let (a, b) = std::thread::scope(|scope| {
+        let start = |i| {
+            ready.wait();
+            compete(&store, i, &plans[i])
+        };
+        let a = scope.spawn(move || start(0));
+        let b = scope.spawn(move || start(1));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let results = [a?, b?];
+    let &(winner, ref token) = first.get().unwrap();
+    let other = 1 - winner;
+    assert_eq!((results[winner].1, results[other].1), (1, 2));
+    let original = &results[winner].0.endpoints["web"].0;
+    assert_eq!(original.hostname, format!("feature-a-{token}.localhost"));
+    assert_ne!(
+        original.hostname,
+        results[other].0.endpoints["web"].0.hostname
     );
-    assert_ne!(name, local.hostname);
-    let added=store.change(|tx|Ok(tx.execute("INSERT OR IGNORE INTO names(binding,hostname,account,workspace,service) VALUES (?1,?2,?3,?4,'web')",
-        params![Uuid::new_v4().to_string(),name,machine.accounts[1].id.to_string(),Uuid::new_v4().to_string()])?))?;
-    assert_eq!(added, 0);
+
+    let store = Store::at(store.path, &machine)?;
+    for (i, (allocation, _)) in results.iter().enumerate() {
+        let owner = &machine.accounts[i];
+        assert_eq!(&store.prepare(&machine, owner, &plans[i])?, allocation);
+        let name = &allocation.endpoints["web"].0;
+        assert!(name.hostname.starts_with("feature-a-"));
+        assert_eq!(
+            assignment(&store.path, &machine, &name.hostname, name.binding)?,
+            Some(owner)
+        );
+    }
+    let owner = machine.accounts[winner].id;
+    store.finish(owner, plan.run)?;
+    let review = store.retirement(&machine, owner, plan.workspace)?;
+    let (retired, _) = store.retire(&machine, owner, plan.workspace, &review.digest)?;
+
+    let store = Store::at(store.path, &machine)?;
+    for label in ["feature-a", "different"] {
+        let replacement = Plan {
+            workspace: Uuid::new_v4(),
+            run: Uuid::new_v4(),
+            services: BTreeMap::from([("web".into(), label.into())]),
+            ports: Vec::new(),
+        };
+        let (next, attempts) = compete(&store, other, &replacement)?;
+        assert_eq!(attempts, 2);
+        let name = &next.endpoints["web"].0;
+        assert_ne!(suffix(machine.accounts[other].id, name.binding, 10), *token);
+        assert!(lookup(&store.path, &machine, &name.hostname, name.binding)?);
+    }
+    assert_eq!(store.retirement(&machine, owner, plan.workspace)?, retired);
+    assert!(!lookup(
+        &store.path,
+        &machine,
+        &original.hostname,
+        original.binding
+    )?);
+    assert_eq!(
+        store.allocation(machine.accounts[other].id, plan.run)?,
+        results[other].0
+    );
+    Ok(())
+}
+
+#[test]
+fn exhausted_suffix_retries_roll_back_the_whole_preparation() -> Result<()> {
+    let (_dir, mut machine, store, mut plan) = fixture();
+    machine.accounts[1].max_runs = 1;
+    machine.accounts[1].max_names = 2;
+    let (alice, bob) = (&machine.accounts[0], &machine.accounts[1]);
+    let original = store.prepare(&machine, alice, &plan)?;
+    let (name, port) = &original.endpoints["web"];
+    let token = suffix(alice.id, name.binding, 10);
+
+    // Reserve all three ports and the first name before the second name fails.
+    plan.services.insert("api".into(), "api".into());
+    plan.ports.push("db".into());
+    let mut bindings = HashSet::new();
+    let error = store
+        .prepare_with_suffix(&machine, bob, &plan, |id, binding, width| {
+            assert!(bindings.insert(binding), "reused a failed binding");
+            if bindings.len() == 1 {
+                suffix(id, binding, width)
+            } else {
+                token.clone()
+            }
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), "name_conflict");
+    assert_eq!(bindings.len(), 1 + 8);
+
+    let store = Store::at(store.path, &machine)?;
+    assert_eq!(store.usage(bob.id, machine.revision)?, (0, 0, None));
+    assert!(store.allocation(bob.id, plan.run).is_err());
+    assert_eq!(store.names()?, [(alice.id, name.clone())]);
+    assert_eq!(store.allocation(alice.id, plan.run)?, original);
+    let conn = connect(&store.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let leases = conn
+        .prepare("SELECT port, generation FROM ports")?
+        .query_map([], |row| Ok((row.get::<_, u16>(0)?, row.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(leases, [(*port, original.generation)]);
+
+    let retry = store.prepare(&machine, bob, &plan)?;
+    assert_eq!(retry.endpoints.len(), 2);
+    assert!(retry.ports.contains_key("db"));
+    assert_eq!(store.usage(bob.id, machine.revision)?, (1, 2, None));
     Ok(())
 }
 

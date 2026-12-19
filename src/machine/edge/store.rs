@@ -331,7 +331,7 @@ impl Store {
     }
 
     pub fn dashboard(&self, owner: &Account) -> Result<Name> {
-        self.change(|tx| reserve(tx, owner, Uuid::nil(), "", "parcela"))
+        self.change(|tx| reserve(tx, owner, Uuid::nil(), "", "parcela", suffix))
     }
 
     /// Mirror the admission counts in a single read-only snapshot. Keep
@@ -374,6 +374,16 @@ impl Store {
     }
 
     pub fn prepare(&self, policy: &Machine, owner: &Account, plan: &Plan) -> Result<Allocation> {
+        self.prepare_with_suffix(policy, owner, plan, suffix)
+    }
+
+    fn prepare_with_suffix(
+        &self,
+        policy: &Machine,
+        owner: &Account,
+        plan: &Plan,
+        mut next_suffix: impl FnMut(Uuid, Uuid, usize) -> String,
+    ) -> Result<Allocation> {
         let _maintenance = self.maintenance_guard(owner.id)?;
         ensure!(
             owner.enabled && policy.account(owner.uid)? == owner,
@@ -428,7 +438,7 @@ impl Store {
             let mut result = Allocation { generation, run: plan.run, workspace: plan.workspace,
                 endpoints: BTreeMap::new(), ports: BTreeMap::new() };
             for (service, label) in &plan.services {
-                let name = reserve(tx, owner, plan.workspace, service, label)?;
+                let name = reserve(tx, owner, plan.workspace, service, label, &mut next_suffix)?;
                 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
                 if let Some(policy) = policy.tailnet.as_ref().filter(|p| p.apps.contains(&owner.id)
                     && p.names == crate::machine::policy::Naming::Services)
@@ -620,6 +630,7 @@ fn reserve(
     workspace: Uuid,
     service: &str,
     label: &str,
+    mut next_suffix: impl FnMut(Uuid, Uuid, usize) -> String,
 ) -> Result<Name> {
     ensure!(owner.enabled, "account_disabled");
     let account = owner.id.to_string();
@@ -654,7 +665,7 @@ fn reserve(
     let stem = label[..label.len().min(62 - width)].trim_end_matches('-');
     for _ in 0..8 {
         let binding = Uuid::new_v4();
-        let host = format!("{stem}-{}.localhost", suffix(owner.id, binding, width));
+        let host = format!("{stem}-{}.localhost", next_suffix(owner.id, binding, width));
         if tx.execute("INSERT OR IGNORE INTO names(binding,hostname,account,workspace,service) VALUES (?1,?2,?3,?4,?5)",
             params![binding.to_string(),host,account,workspace,service])? == 1 {
             return Ok(Name {binding,hostname:host});
