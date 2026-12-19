@@ -17,7 +17,7 @@ The original observations in this table are from disposable Linux x86-64 loopbac
 
 The native harness used Tokio 1.54.2, Hyper 1.13.1, hyper-util 0.1.22, rustls 0.23.49, tokio-rustls 0.26.6 and rcgen 0.14.12. Node provided client and backend fixtures only. These are observations, not dependency pins. Self-signed leaves were pinned separately after a common two-leaf trust list failed verification. The harness used a fixed map and test commands on stdin. Withdrawal closed upgraded TCP streams. It did not implement graceful close, active HTTP/2 stream cancellation, machine enrollment, real CA trust, production backend verification or concurrent account isolation.
 
-**First implementation, 19 December 2026.** The Rust loopback listener passed nine unit tests and 100 cycles per machine on Linux x86-64 and macOS arm64. A remained connected. B's WebSocket and HTTP/2 event stream ended on withdrawal and its HTTP/2 connection survived. Each run acknowledged 302 ping and event pairs. The fixture uses an ephemeral CA, two fixed names, simulated account IDs and trusted fixture ports. The production CLI continues to use Caddy.
+**Implementation evidence, 19 December 2026.** The Rust loopback listener passed 13 focused unit tests on Linux x86-64 and macOS arm64. After fixing a withdrawal race, three 100-cycle runs on Linux and one on macOS preserved A while repeatedly publishing and withdrawing B. Each run acknowledged 302 WebSocket ping and event pairs. B's WebSocket and SSE stream ended, its HTTP/2 connection survived, streaming uploads and requests waiting for headers returned 503, and both backend sockets closed within the two-second test deadline. The test also verifies WebSocket Origin and cookie filtering. The fixture uses an ephemeral CA, two fixed names, simulated account IDs and trusted fixture ports. The production CLI continues to use Caddy.
 
 Run `cargo test --locked --lib ingress::`, `cargo build --locked --example native-ingress` and `node scripts/check-native.mjs target/debug/examples/native-ingress` with Node 24 or newer. This does not exercise OS user credentials, live browser HMR, sleep, grant-level cancellation, the widget, the machine issuer or network sharing. Trailers are dropped. The response header deadline currently includes upload time. These are open release gates.
 
@@ -58,14 +58,13 @@ Pin reviewed releases, select a supported [rustls provider](https://docs.rs/rust
 
 ### Machine policy example
 
-Illustrative target schema for an enrolled Linux machine. The default generated laptop file needs only the local listener and first account. The credentials below are operator-managed file references. This example contains no network grants or currently supported configuration for v0.14.
+Illustrative target schema for an enrolled Linux machine. The default generated laptop file needs only the local listener and first account. The example permits one account to share and leaves the other local. The credentials below are operator-managed file references. This example contains no network grants or currently supported configuration for v0.14.
 
 ```yaml
 schema: 1
 local:
   address: 127.0.0.1
   port: 1443
-  short_names: davafons
 accounts:
   - alias: davafons
     uid: 1001
@@ -77,7 +76,7 @@ tailnet:
   device: parcela-tower
   zones:
     - owner: davafons
-      suffix: davafons.lostcoords.com
+      suffix: dev-a.example
       certificate: /etc/parcela/certs/davafons/chain.pem
       key: /etc/parcela/certs/davafons/key.pem
 ```
@@ -116,7 +115,7 @@ stateDiagram-v2
 ```
 
 1. Reserve `(listener, canonical authority)` to an enrolled account, workspace and service. Normalize case, explicit default port and DNS representation once. Deny ambiguous or invalid names. Reserve system and review names before apps. Reject overlapping tenant wildcards. Disable tenant names by default. A stale account or agent disconnect cannot make an existing browser origin available to another owner. Retire old names to avoid inheriting browser cookies and service workers.
-2. An authenticated agent submits `publish` with workspace, endpoint, generation, verified backend handle, intended audience and deadline. The edge derives owner, namespace and allowed listeners from its enrollment and policy. Compare current machine epoch, policy revision, agent instance and expected generation. An identical retry is idempotent. A different owner gets a conflict without disturbing the winner.
+2. Separate the workspace run from an endpoint publication. Order publications by run and then revision within a reservation. A restart of one service or a reconnect requires a fresh revision and verified backend identity. A newer run supersedes all previous revisions. A delayed message for a previous publication cannot renew, revoke or affect its replacement. An authenticated agent submits `publish` with workspace, endpoint, generation, verified backend handle, intended audience and deadline. The edge derives owner, namespace and allowed listeners from its enrollment and policy. Compare current machine epoch, policy revision, agent instance and expected generation. An identical retry is idempotent. A different owner gets a conflict without disturbing the winner.
 3. The agent verifies the owner lock, boot identity, process birth identity, listener ownership and readiness. Replace mandatory `lsof` and `ps` with native OS facilities. On Linux evaluate [process file descriptors and socket identities](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) in the agent's namespace. On macOS validate supported process and socket inspection APIs against real dev servers. Fail closed on inaccessible or ambiguous evidence. Pin private sockets where stronger isolation is needed. Never assume a reused TCP port denotes the same service.
 4. Commit a route atomically only after admission and upstream verification. Record a monotonically advancing registration revision and receive a lease ID. Separate route liveness from the lifetime of a browser grant. Recheck the live record on every HTTP request and before admitting an upgrade. Use a connection pool per owner, service and generation. Drop pools on replacement.
 5. Start with one-second renewal and a five-second expiry. Renew independently of CLI connections. Use elapsed time that accounts for suspend or invalidate leases on wake before accepting traffic. Deadlines must never gain time from clock changes. Reject stale renewals, delayed withdrawals and old callbacks. On edge restart assign a fresh epoch, start empty and require re-verification. A disconnected authenticated channel immediately blocks new admissions on that channel. A silent freeze is bounded by lease expiry.
@@ -150,13 +149,138 @@ The compatibility baseline is the behavior in [router.rs](../src/proxy/router.rs
 | HTTP bodies | Stream uploads and downloads with backpressure and bounded buffers. Preserve path, escaping, query, redirect location, ETag, ranges, multiple Set-Cookie fields, compression, HEAD, 204, 304, 100 Continue, early hints and trailers where supported. Reject ambiguous framing. Never retry a partially forwarded write. Return 502 for failed upstream connections and 504 for a response-header deadline before a response begins. Cancel upstream work on disconnect. |
 | WebSockets and events | Implement the HTTP/1.1 WebSocket handshake and bidirectional upgrade with bounded copy and cancellation. Support HMR clients and SSE without buffering. Keep unrelated streams alive through changes. Do not advertise HTTP/2 extended CONNECT until implemented and independently tested. Use the ordinary WebSocket fallback in browser acceptance tests. |
 | Widget | Transform only eligible top-level HTML GET document responses. Carry forward the injector's 1 MiB and five-second inspection bounds. Preserve split/chunked tags, nonce selection, CSP, base URL behavior, early hints and pass-through on unsupported encodings. Never relax CSP or transform partial bodies. Remove stale size and validator headers only on modification. Exclude APIs, assets, WebSockets, frames and SSE. |
-| Control paths | Scope control paths to the authorized origin and run. Reserve `/_parcela/` on local app origins. On the LAN reserve only certificate paths and, when enabled, the paired widget script, icon and state endpoints. Other LAN paths belong to the app. Never forward a tailnet request to dashboard handlers. Test every transport with the widget on and off. A live `HEAD /_parcela/unavailable` returns 204 with no-store and never calls the application. Only a stopped local navigation can offer an owner-confirmed start. Other stopped requests return 503. No start from a passive request. |
-| Dashboard | Keep one-use five-minute sign-in, time-bounded sessions, same-origin and action-header checks. Separate approved app controls from dashboard sessions. Never route the dashboard via LAN, tailnet or viewer ingress. Reject cross-account session and approval reuse. |
+| Control paths | Scope control paths to the authorized origin and run. Reserve `/_parcela/` on local app origins. On the LAN reserve only certificate paths and, when enabled, the paired widget script, icon and state endpoints. Other LAN paths belong to the app. Never forward a tailnet request to dashboard handlers. Test every transport with the widget on and off. A live `HEAD /_parcela/unavailable` returns 204 with no-store and never calls the application. Only a stopped local navigation can link to the dashboard for an owner-confirmed start. Other stopped requests return 503. No start from a passive request. |
+| Dashboard | Keep one-use five-minute sign-in, time-bounded sessions, same-origin and action-header checks. No control credential is available to app code. Never route the dashboard via LAN, tailnet or viewer ingress. Reject cross-account session and approval reuse. |
 | Browser grants | Enforce approval before forwarding HTTP requests or upgrades. Unapproved document loads can display a waiting page. API calls receive 403 without creating pending requests. Keep pending requests at most 15 minutes and grants at most 12 hours or the run deadline. Revocation covers active streams. Only approved local controls can decide. Expose LAN CA download and fingerprint instructions before admission, never private state. |
 | Tailscale | Only authenticated embedded streams reach this listener. Treat forwarded identity headers as untrusted. Peer identity, binding, hostname and grant must agree. Closing an app removes only its own grant and streams. |
 | LAN | Announce only authorized account-qualified mDNS names on the allowed link after the listener is ready. Verify conflicts independently. On interface replacement withdraw stale names and grants. No alternate direct port on relay removal. Use the same route logic for explicit LAN 443 and high ports. |
 
 Normative references are [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html), [HTTP/1.1 framing](https://www.rfc-editor.org/rfc/rfc9112.html), [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html), [WebSockets](https://www.rfc-editor.org/rfc/rfc6455.html) and [HTTP/2 extended CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html). Set explicit [HTTP/1 limits and timers](https://docs.rs/hyper/latest/hyper/server/conn/http1/struct.Builder.html) and [HTTP/2 stream and header budgets](https://docs.rs/hyper/latest/hyper/server/conn/http2/struct.Builder.html). Treat unsupported behavior as a documented compatibility decision before release.
+
+## Boundary review
+
+An independent review of local main `ab0466c600c3` found cases where a convenient UI, a successful TLS handshake or a healthy process still gives the wrong answer. The requirements below apply to the replacement. A source reference describes the baseline, not a completed fix. Use tests B1–B12 alongside N1–N11. Each failure blocks its corresponding feature.
+
+| Release blocker | Tracked work | First proof |
+| --- | --- | --- |
+| App page holds control credentials, stale browser state | [PARC-104](https://vostro.lostcoords.com/i/lostcoords/PARC-104) | B1–B4 with an existing browser profile |
+| Pending or stalled stream outlives its grant | [PARC-99](https://vostro.lostcoords.com/i/lostcoords/PARC-99) | B5 plus N5 with a stalled HTTP/2 client |
+| Local-only app binds to all interfaces, ports collide | [PARC-105](https://vostro.lostcoords.com/i/lostcoords/PARC-105) | B6–B7 with two OS users |
+| Resource cleanup targets a reused label | [PARC-106](https://vostro.lostcoords.com/i/lostcoords/PARC-106) | B8 on the same container engine |
+| Share appears healthy while the app rejects the host | [PARC-101](https://vostro.lostcoords.com/i/lostcoords/PARC-101) | B9 with a real project and second device |
+| Buffered frames, stale guest launcher and uncertain cleanup | [PARC-107](https://vostro.lostcoords.com/i/lostcoords/PARC-107) | B10–B12 and N10 under the private test repository |
+
+### Who authorizes what
+
+| Person or process | Proof and scope | Must never imply |
+| --- | --- | --- |
+| Operator | Administrator-authorized install, immutable policy revision, account enrollment and machine keys | Authority for a project to run as the operator |
+| Developer CLI | OS peer credentials plus current enrollment on a private socket | Identity of a browser on the same machine |
+| Dashboard browser | Exchange a single-use ticket on the reserved local account origin within five minutes. Session expires within 12 hours or on account disable, agent replacement or logout. | Another account, review session or permanent device enrollment |
+| Local app visitor | Access to the machine's loopback network. The app supplies its own login. | Private to one UID. Another user on the machine may reach it. |
+| LAN or tailnet browser | Current network policy and explicit app-specific browser pairing for the live grant. Bind the authenticated peer on tailnet too. | Control, dashboard, another endpoint or a subsequent run |
+| GitHub reviewer | Current GitHub identity, exact repository, current role, allowlist and independent approval of the selected revision | Permission to run on the host, change repository settings or run a new revision |
+| Observer | Authenticated account with read access, approved single-use request for the exact live guest and browser | Input, downloads, inheritance on a restart or promotion to developer |
+| Agent | Same-user native work inherits that OS user's real authority. Untrusted work belongs in a guest. | Safe confinement by an API permission, checkout or Git branch |
+
+**B1 · Control origin.** The baseline `src/proxy/dashboard/widget.js` and `unavailable.js` use app-side authorization. Remove that path from the replacement. A script in the app, an extension of that app or an old service worker must have no authority over local logs, pairing, commands or guest actions. Keep the dashboard in its own reserved origin with a minimal static client. Exchange the short-lived ticket once, erase the fragment immediately and set a server-backed `__Host-` cookie with Secure, HttpOnly, Path=/ and SameSite=Strict. Invalidate the server session on logout. Never put tokens in query strings, app HTML, referrers, analytics or logs. Scrub the one-use launch fragment from history before loading other resources. Do not send credentials to a dashboard tab opened from an app.
+
+Use exact HTTPS Origin, a session-bound anti-forgery token and a non-simple action header for writes. Reject cross-origin and missing-origin writes. Deny cross-origin reads, embedding and opener access. Restrict scripts and connections to the dashboard, forbid framing and disable caching. A confirmation binds the enrolled user, intended operation, workspace ID, run, checkout identity, configuration digest and expiry. Re-evaluate before acting. If the checkout, hook or target changed, show the new plan. Test two logged-in browsers, stale tabs, replay, a changed manifest and an app-origin script. See [OWASP's browser request guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
+
+**B2 · Pairing.** Only a top-level navigation can offer pairing. Require the visitor to request it, compare a short code out of band and show the exact app, peer, expiry and requested scope to its owner. Rate-limit per peer and grant. Denial ends that request. Each pending request expires within 15 minutes. Pairing establishes browser access to one app, not proof of a person's name. Approve only from a signed-in dashboard. Keep admission separate from app credentials. Reject duplicate management cookies. Validate trust against a fingerprint obtained through the owner dashboard or terminal, never solely from a page on the untrusted connection. Test copied links, rejected and expired codes, stale cookies, peer loss, policy changes and existing streams. Never issue a bearer shared with the app.
+
+```mermaid
+sequenceDiagram
+    participant V as Visiting browser
+    participant E as Private edge
+    participant D as Local dashboard
+    participant A as App
+    V->>E: Open a shared hostname
+    E-->>V: Pairing offer without app bytes
+    V->>E: Request one browser grant
+    E-->>D: Pending request, scope and code
+    D->>E: Owner confirms code and current run
+    E-->>V: Host-only grant cookie
+    V->>E: Request or WebSocket handshake
+    E->>A: Verified request without control credentials
+    D->>E: Revoke the browser grant
+    E->>A: Cancel this grant's upstream work
+    E-->>V: End affected streams
+    E-->>D: Report drain result
+```
+
+### Browser and HTTP behavior
+
+**B3 · Origin lifetime.** Keep a readable label plus a fresh collision-checked random reservation ID with at least 80 bits of entropy. The ID is public and provides no authorization. Never let a project choose a previously owned host. Reserve names for stopped workspaces and retire them on removal. A clean installation generates fresh names even if the checkout, UID and DNS zone look identical. Test a real profile containing old cookies, IndexedDB, local storage, Cache Storage and an active [service worker](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API) through removal, re-enrollment and clean install. Verify no new app, dashboard or viewer receives the old origin.
+
+An app response can set host-only application cookies. Drop reserved names and any Set-Cookie with Domain, keeping each accepted field separate. A proxy cannot infer which domains supplied incoming cookies or stop JavaScript from writing broader cookies. [Cookie scope](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie) and [script access](https://developer.mozilla.org/en-US/docs/Web/API/Document/cookie) are distinct from origin checks. Use separate registrable domains for different trust groups. Treat siblings in one app zone as mutually trusted. Reject overlapping zones and viewer aliases. Do not use a parent's production login domain. Verify callbacks and HTTPS ports with a browser. Document apps requiring cross-subdomain cookies as unsupported in this release.
+
+**B4 · Caches.** No edge response cache. Pass through local application caching semantics on unchanged content. For shared app traffic override cache directives with `private, no-store` and never reuse an authenticated response for a different grant. For pairing, stopped pages, redirects generated by Parcela, errors, control data and guest frames always use `no-store`. Recheck admission before conditional requests, ranges and HEAD. Never produce a shared 304 for an unapproved client. Preserve Vary and content negotiation. For transformed HTML, drop stale entity validators, integrity metadata and length, avoid partial responses and prevent reuse of previously injected content. An unknown encoding passes through unchanged.
+
+Test fresh and stale browser caches, back/forward navigation, offline mode, compressed and conditional responses and a service-worker-controlled reload after revoke. [HTTP cache controls](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2.2.5) cannot erase a screenshot, downloaded data or content cached by scripts. Show “Access ended” only for network access. Do not automatically clear other sites' cookies or storage.
+
+**B5 · HTTP and streams.** Validate the effective authority on each request, including reused connections. Test connection coalescing, H2 authority disagreement, absolute-form targets, duplicate framing, connection-nominated security headers, 1xx, 204, HEAD, redirects, invalid upgrades and cancellation before and after headers. Follow [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-7.6.1) and [HTTP/1.1 framing](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3). Do not rewrite application CORS or weaken CSP. No retries of writes. Report upstream failure before headers as 502, header timeout as 504 and withdrawal as 503. After headers, terminate only the affected stream.
+
+Browser WebSockets require one exact matching HTTPS Origin, valid version and key, bound authority, current grant on shared routes and validated backend handshake. Cross-origin and originless upgrades are unsupported. The upstream still authenticates the application. Preserve negotiated protocols, extensions and bidirectional backpressure. Follow [OWASP's WebSocket guidance](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html). Revoke through a cancellation task independent of further body polls. Count pending handshakes, blocked writes and upstream requests until termination. Test an HTTP/2 zero-window client, a stalled WebSocket, SSE reconnect with Last-Event-ID, slow upload, pending headers and a second permitted stream on the same connection. Acknowledge successful revocation only after drain completes. Return a distinct pending or failed result on timeout and keep admission closed.
+
+### Process, data and recovery
+
+**B6 · Direct listeners.** The current `src/process.rs` accepts wildcard binds. Require loopback-only evidence on IPv4 and IPv6 for every declared local service, named port and published container port before readiness and on revalidation. Detect a second wildcard socket and dual-stack listeners. Stop the offending owned service and show the exact address and corrective configuration. Never kill a conflicting stranger. Verify process and socket identity again after connecting and before sending request bytes. Test a lost listener with an immediate replacement. A native process can open unrelated sockets or briefly bind before detection. Parcela cannot promise network confinement for arbitrary host code. Use a guest when confinement is required.
+
+**B7 · Port ownership and launch context.** Reserve all required ports atomically for the account and run before any setup hook, across every enrolled user. Retain leases through setup and verified cleanup. Reserve an actual socket when the runtime supports inheritance, otherwise recheck the bind before publication. After an edge restart reconcile surviving reservations before accepting conflicting starts. Test two users, a one-port range, setup blocked, worker crash and stop during recovery. The loser never executes hooks.
+
+Start account agents with a clean environment. Resolve project tools, declared secrets, explicit unsets and Docker context per launch. Never copy an earlier shell's PATH, credentials or agent sockets into unrelated runs. Test a marker from shell A, a launch in checkout B and a browser launch from another account. Report missing context. Require no version manager, dashboard or working checkout for generation-checked status, stop and revoke.
+
+**B8 · Data ownership.** Bind storage to an immutable, owner-private resource identity distinct from the display label and run. Include that identity in Compose project names. Pin the engine and verify labels, volumes and current identity before cleanup. [Docker engine access](https://docs.docker.com/engine/security/) is privileged. Never give its socket to the edge or review guest. Keep an owner-readable inventory of data outside disposable settings. Clean installation preserves data and never auto-adopts it. If matching retained data might be present, stop before setup and explain how to inspect it. Test two identical labels on one engine, an engine switch, interrupted cleanup, retained Compose volume, SQLite file, PostgreSQL database and snapshot. No implicit teardown, data reassignment or setup rerun.
+
+**B9 · Late sharing.** `src/environment/variables.rs` builds allowed hosts when a process starts. Pass exact candidate origins separately from live grants. On a running Rails or Vite fixture verify allowed-host checks, form submission, redirects, session cookies, API paths and real browser HMR through the external origin. Confirm the PID stays unchanged and sibling services stay private. A new domain, redirect allowlist or callback requirement can require a deliberate restart or app configuration. Never broaden project permissions automatically. Test a route with a working network path but a rejected application Host. Preserve local access and report the failed layer.
+
+### One execution path for pull requests
+
+**B10 · Authentication and delivery.** In the baseline, `pulls/team.rs` checks authorization at frame release. `pulls.rs` and `pulls/interactive.rs` can hand out already buffered frames after an earlier check. The replacement keeps listing independent and gives execution to a single viewer. A personal dashboard authenticates the developer locally, then opens a viewer link carrying only repository and PR identifiers. Local login alone cannot authorize review. When the optional viewer is absent the inbox remains read-only.
+
+- Sign in via the [GitHub App user flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) using a pinned HTTPS callback, browser-bound single-use state and PKCE. Consume within five minutes. Limit the viewer session to 15 minutes. Verify the immutable repository ID, current private repository policy and user permission. Require an allowlisted maintainer or administrator to launch. The observer must retain repository read access.
+- Use [repository-restricted installation tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) for the tasks that require them. Separate listing, approved source read and optional Checks write. Withhold the App key and every token from the guest. Do not use the developer's ambient CLI login. No comment permission required.
+- Confirm one launch for the exact repository, PR, head, base, trusted image and actor. A material change invalidates the confirmation. Before accepting input and before releasing each new batch of captured bytes, revalidate current authority, approval, guest identity, session and deadline. Coalesce concurrent identical checks only while in flight. Never cache a successful check across a delayed poll. On timeout, rate limit or lost authority, close access and discard queued frames. Stop idle guests even without a client. Cap observer requests at 60 seconds and invalidate them on guest replacement, even for the same SHA.
+- Pause between capture and poll, then dismiss approval, change the base or remove the viewer. Require zero returned pixels, rejected input, terminated observer streams and reclaimed capacity. Measure GitHub requests per minute during interactive use. Do not weaken authorization to reach a frame-rate goal. Defer continuous video if the request budget cannot support it.
+
+```mermaid
+sequenceDiagram
+    participant R as Reviewer
+    participant V as Private viewer
+    participant G as GitHub
+    participant B as VM broker
+    participant M as Offline VM
+    R->>V: Sign in and select PR
+    V->>G: Verify identity and approved revision
+    R->>V: Confirm launch
+    V->>B: Acquire machine slot
+    B->>M: Supply pinned files and trusted image
+    M->>M: Browser opens guest loopback app
+    M-->>V: Buffer bounded frame
+    R->>V: Poll for frame
+    V->>G: Recheck authority and revision
+    alt Approval still valid
+        V-->>R: Authorized frame only
+    else Authority lost
+        V-->>R: Access ended, no frame
+        V->>B: Cancel input and discard buffers
+        B->>M: Destroy guest
+        B-->>V: Confirm cleanup then release slot
+    end
+```
+
+**B11 · Guest boundary.** Keep one Linux x86-64 KVM/QEMU implementation. The existing [review guide](../examples/pr-review/README.md) describes an image for this path. A Git worktree separates edits, and Compose can organize dependencies. Neither meets the untrusted execution requirement. A different microVM monitor would add a second image, networking, confinement and lifecycle matrix. [Firecracker's production guidance](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) includes its own jailer and host configuration. Revisit it only if measured cold start, density or process isolation misses a documented target. No Docker, host checkout, emulated CPU or remote runner fallback.
+
+- Use a dedicated non-login service and unprivileged VM process with strict resource controls, approved device backends and an isolated writable scratch disk. Validate the trusted image and immutable source manifest before boot. Supply files from the approved object IDs. Reject unexpected archive paths, links outside the tree, unresolved external content and oversized inputs. No guest NIC, writable base image, shared host filesystem, credentials, agent forwarding, clipboard, USB or container socket. Apply the [QEMU security model](https://www.qemu.org/docs/master/system/security.html) to the selected machine and devices.
+- `scripts/live/review_guest.py` currently calls launch flags removed by the proposed CLI. `scripts/build-review-image` sources an image recipe that copies Caddy. Replace this with a private guest entry point using the same supervisor library with a fixed, trusted launch plan. Use guest loopback only. No host registration, public CLI switches, managed ingress, CA or Caddy. Run the browser inside the guest, exchange bounded validated frames and typed input over a private channel. Reject raw guest HTML, navigation requests targeting the host and oversized or malformed replies.
+- Build a fresh image without Caddy and execute a self-contained fixture with no network or install steps. Test missing KVM, wrong image, missing dependency, cold start, guest crash, disk exhaustion, idle expiry and malformed output. A missing offline dependency produces a specific unsupported state. Never provision production databases or secrets. New edits require explicit promotion to a separately reviewed trusted workspace. Never reuse a guest between PR launches.
+
+**B12 · Capacity, crash and check reporting.** One machine budget covers preparation, transfer, boot, active use and teardown across every account. Default to one concurrent guest until measured. The existing guest requests 4 GiB and two virtual CPUs. Reserve additional space for QEMU, the browser, transfer buffers, scratch storage and the host. A configured limit is a ceiling, not a capacity claim. Record median and p95 startup, maximum resident memory, disk high-water mark and post-destruction usage for representative stacks before increasing it.
+
+Reserve a durable launch record before creating external resources. Record run ID, repository ID, approved revisions, image digest, decision, actor, deadlines, guest identity, check intent and cleanup state. Exclude tokens, source, screenshots, URL queries and logs. Apply a finite retention period to completed records. Derive the check's external identifier from the run. After a lost create response, reconcile by repository, SHA, App and external identifier before any retry. Ambiguity requires an operator decision. A failed check write never extends guest life. Stop input first, invalidate queued output, destroy the verified guest and scratch storage, then release the slot. Keep an unresolved slot occupied until cleanup is proven.
+
+Exercise two real accounts racing for one slot. Interrupt after reservation, after guest creation, after GitHub accepts a check, after completion and during deletion. Verify suspend, physical reboot and a lost check response with the real viewer, private test repository and consented browsers. Reconcile before issuing new capacity. Separate these results from simulated API, watchdog and guest-only reset tests. The dashboard must show distinct readiness for inbox access, sign-in, approval, trusted source, VM capability, available slots and optional check reporting.
 
 ## What one installation includes
 
@@ -170,7 +294,7 @@ Normative references are [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110
 | GitHub | App configuration, repository authorization and existing reviewer-specific tooling where required | Leave reviews disabled without blocking development. Never silently use the host's personal GitHub login. |
 | Offline VM review | Supported Linux x86-64, KVM, QEMU, trusted guest image and documented Python and sandbox helpers | Refuse the review. Never run a PR on the host as fallback. |
 
-Replace mandatory shell probes in [process inspection](../src/process.rs). Remove Caddy trust operations, download scripts and host binary checks. Eliminate optional shell-based update and telemetry calls from the normal launch path. Keep the existing telemetry opt-out, send no route names, paths or credentials, and make network failures immaterial to local startup. Preserve OS and package-manager ownership of updates.
+Replace mandatory shell probes in [process inspection](../src/process.rs). Remove Caddy trust operations, download scripts and host binary checks. Eliminate optional shell-based update and telemetry calls from the normal launch path. Disable telemetry by default, including on clean replacement. Test a release build for unsolicited network activity during install, up and down with a network-free project. Preserve OS and package-manager ownership of updates.
 
 ## Verification and operating budgets
 
@@ -201,7 +325,7 @@ These are proposed gate thresholds, not measured performance. Validate against t
 | [Sharing](../src/share.rs) | Transport planning, consent and cleanup | Per-account port bridges and LAN relay dispatch with machine policy and listener assignments |
 | [Process checks](../src/process.rs) | Birth identity, lease ownership and safe refusal | Shell inspection dependencies with platform adapters |
 
-**CI must prove execution.** Replace early-success branches when Caddy is absent in [proxy tests](../tests/proxy.rs). Port [check-live](../scripts/check-live) and the device, account and review fixtures. Require named case counts and report which host capabilities were missing. Run the native job where invoking `caddy` fails the job. A skipped platform is unverified. Store redacted reports per release target. Keep a separate comparison fixture for v0.14 while developing, then retire it from mandatory release dependencies.
+**CI must prove execution.** The [reference tests](../tests/proxy.rs) now require Caddy. Port [check-live](../scripts/check-live) and the device, account and review fixtures. Require named case counts and report which host capabilities were missing. Run the native job where invoking `caddy` fails the job. A skipped platform is unverified. Store redacted reports per release target. Keep a separate comparison fixture for v0.14 while developing, then retire it from mandatory release dependencies.
 
 **Diagnostics.** `status --json` and the dashboard expose account alias, workspace, generation, service, URL, transport, admission, grant expiry, route state, reason, observed time and remote verification status. `doctor` checks machine version, enrollment, protocol compatibility, listener and issuer health, agent handshake, listener evidence and provider dependencies. Retain explicit reasons such as `name_conflict`, `account_disabled`, `lease_expired`, `binding_changed`, `certificate_invalid`, `renewal_pending`, `quota_exceeded` and `publisher_failed`. Include a suggested owner or operator action. Never expose tokens, query strings, raw headers, session cookies, private keys or another account's project inventory.
 
