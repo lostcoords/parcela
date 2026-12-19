@@ -13,10 +13,10 @@ if not (__debug__ and __name__ == "__main__" and os.geteuid() == 0
 
 guest = importlib.import_module("native-accounts")
 guest.TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
-origin, headers = guest.dashboard("alice")
 hook = """  teardown:
     command: |
       set -e
+      trap 'exit 0' TERM
       test "$REVIEWED" = approved
       test -z "$PORT$PARCELA_URL$PARCELA_PORT_CACHE" || exit 14
       id -u >> "$PARCELA_DATA_DIR/final"
@@ -32,10 +32,15 @@ def exercise(mode):
     manifest = folder / "parcela.yaml"
     guest.run("alice", "touch", manifest)
     text = guest.MANIFEST.replace("project: sample", "project: final-" + mode)
-    manifest.write_text(text.replace("hooks:\n", "hooks:\n" + hook))
+    text = text.replace("  worker:\n", "  teardown:\n    stop: 'echo stopped >> stop-count'\n")
+    text = text.replace("exec /usr/bin/sleep 900", "echo service-running; exec /usr/bin/sleep 900")
+    command = hook.replace("exit 0\n", "exit 9\n") if mode == "failed" else hook
+    manifest.write_text(text.replace("hooks:\n", "hooks:\n" + command))
     active = guest.cli("alice", "-C", folder, "up")
     uid = active["workspace"]
     guest.cli("alice", "-w", uid, "down", "--if-run", active["run"])
+    guest.CHECKOUT = folder.name
+    origin, headers = guest.dashboard("alice")
     path = "/api/workspaces/" + uid
 
     def call(endpoint, body=None, status=200):
@@ -80,21 +85,32 @@ def exercise(mode):
     assert guest.cli("alice", "doctor")["usage"]["runs"] == 1
     call("teardown", permit, 409)
     assert "teardown_active" in guest.cli("alice", "-w", uid, "up", success=False)["error"]
-    if mode == "complete":
+    if mode in ("complete", "failed"):
         guest.run("alice", "touch", folder / "finish")
     elif mode == "interrupted":
         os.kill(running["owner_pid"], signal.SIGKILL)
     else:
-        guest.cli("alice", "-w", uid, "down", "--if-run", running["run"])
+        cancel = call("prepare", {"revision": running["revision"], "command": {
+            "action": "down", "params": {"run": running["run"]}}})
+        assert cancel["commands"] == []
+        call("down", {"approval": cancel["approval"]})
     guest.poll(lambda: not current()["active"], seconds=20)
     result = current()
     assert result["reason"] == "retirement_pending", (mode, result)
+    assert guest.cli("alice", "doctor")["usage"]["runs"] == 0
+    messages = guest.cli("alice", "-w", uid, "logs")
+    assert "service-running" in str(messages["teardown"]) and "teardown running" not in str(messages["teardown"])
+    assert "teardown running" in str(messages["hooks_teardown"])
     if mode == "complete":
         assert result["teardown"] == "completed", result
+    elif mode == "failed":
+        assert result["teardown"] == "failed" and "exit code 9" in result["teardown_error"], result
     else:
-        assert result["teardown"] in ("failed", "unconfirmed"), result
+        assert result["teardown"] == "unconfirmed", result
+        assert "teardown_" in result["teardown_error"], result
     assert "retirement_pending" in guest.cli("alice", "-w", uid, "up", success=False)["error"]
     assert proof.read_text() == (folder / "setup-count").read_text() == setup
+    assert (folder / "stop-count").read_text() == "stopped\n"
     retirement = call("retirement")
     final = guest.prepare_action(origin, headers, path, retirement["revision"], "retire",
                                  {"digest": retirement["digest"]})
@@ -102,6 +118,6 @@ def exercise(mode):
     assert proof.read_text() == setup and manifest.read_text() == original
 
 
-for case in ("complete", "interrupted", "cancel"):
+for case in ("complete", "failed", "interrupted", "cancel"):
     exercise(case)
 print("PASS reviewed final hooks respect quotas, changed inputs, owner loss and cancellation without replay")

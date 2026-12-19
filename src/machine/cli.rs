@@ -171,6 +171,11 @@ fn summary(value: &Value) -> String {
             "  Teardown {outcome}. Inspect the log and any external effects."
         ));
     }
+    if let Some(detail) = value["teardown_error"].as_str()
+        && detail != field("reason")
+    {
+        lines.push(format!("  {}", detail.escape_debug()));
+    }
     for key in ["reason", "warning"] {
         if !field(key).is_empty() {
             lines.push(format!("  {}", field(key)));

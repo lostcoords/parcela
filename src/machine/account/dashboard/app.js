@@ -528,6 +528,7 @@
       'Workspace ID': code(ws.workspace),
       'Run owner': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live owner reported',
       ...(ws.teardown ? { 'Final teardown': label(ws.teardown) } : {}),
+      ...(ws.teardown_error ? { 'Teardown detail': clean(ws.teardown_error) } : {}),
       'Run ID': ws.run ? code(ws.run) : ws.state === 'uncertain' ? 'Unknown' : 'Never started'
     }));
     if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
@@ -1210,6 +1211,11 @@
   }
 
   function stop(ws) {
+    if (ws.teardown && !ws.release_pending) {
+      return confirmAction(ws, 'Cancel teardown?',
+        'Stop the final hook. This cannot undo changes it has already made. Check the log and external data before retirement. You cannot run this hook again from Parcela.',
+        'Cancel teardown', 'down', { run: ws.run }, 'Cancellation requested', true);
+    }
     if (ws.cleanup_failed) {
       return confirmAction(ws, 'Retry unfinished cleanup?',
         'A stop command failed. Review the logs and any outside effects before retrying. Completed stop commands will be skipped.',
@@ -1445,7 +1451,8 @@
       panel.append(note(last_urls ? 'This run had no local URLs.' : 'Unknown. No verified run record is available.'));
     }
     if (ws.teardown) {
-      panel.append(fields({ 'Final teardown': label(ws.teardown) }),
+      panel.append(fields({ 'Final teardown': label(ws.teardown), Log: code('hooks_teardown'),
+        ...(ws.teardown_error ? { Detail: clean(ws.teardown_error) } : {}) }),
         note('Inspect the log and verify any external effects. Retirement will never retry the hook.'));
     }
     if (plan.service_definitions?.length) {

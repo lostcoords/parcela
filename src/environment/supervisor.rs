@@ -624,7 +624,15 @@ impl Supervisor {
             let Program::Shell(script) = &node.program else {
                 anyhow::bail!("unsupported native command");
             };
-            let log = crate::environment::logs::open(&self.logs, &node.name)?;
+            // A final hook preserves the preceding service logs. Use a key
+            // outside the project service namespace, even for a project
+            // with a service literally named teardown.
+            let log_name = if node.kind == Kind::Hook && node.name == "teardown" {
+                "hooks_teardown"
+            } else {
+                &node.name
+            };
+            let log = crate::environment::logs::open(&self.logs, log_name)?;
             let (task, gate) = native::Task::launch(node, script, Some(log))?;
             let slot = &mut self.slots[index];
             let was_started = slot.started;

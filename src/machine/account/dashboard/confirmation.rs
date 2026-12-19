@@ -287,7 +287,7 @@ impl Agent {
                     );
                     let process = manifest.processes.get(service).context("unknown service")?;
                     commands.push(json!({"name":service,"command":process.command}));
-                } else {
+                } else if record.teardown.is_none() {
                     for (name, p) in manifest.processes {
                         if p.compose.is_some() {
                             commands.push(json!({"name":name,"command":"Stop recorded containers by ID. Retain volumes."}));

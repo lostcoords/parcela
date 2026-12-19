@@ -275,6 +275,16 @@ try {
   await click('Stop', env('storefront'));
   await confirm('Stop environment', '/api/workspaces/' + workspaceId(1) + '/down', { run: workspaceId(101) });
 
+  workspaces[0].teardown = 'running';
+  await click('Refresh');
+  await click('Stop', env('storefront'));
+  await dialog.getByText(/cannot undo changes/).waitFor();
+  await by('Cancel teardown', dialog).waitFor();
+  assert.equal(await by('Stop environment', dialog).count(), 0);
+  await click('Cancel', dialog);
+  delete workspaces[0].teardown;
+  await click('Refresh');
+
   const docs = '/api/workspaces/' + workspaceId(4) + '/';
   plan.compose_file = 'compose.yaml';
   const beforeCompose = sequence;

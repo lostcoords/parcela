@@ -468,8 +468,14 @@ fn supervise(
             enrolled(account)?;
             check_account = now + Duration::from_millis(500);
         }
-        if signals.received() != 0 || stopping(root, report.run)? || report.phase == Phase::Stopping
-        {
+        let cancelled = signals.received() != 0 || stopping(root, report.run)?;
+        if cancelled || report.phase == Phase::Stopping {
+            if cancelled && launch.teardown.is_some() && report.error.is_none() {
+                // A hook can handle SIGTERM and exit zero after partial work.
+                // A successful process exit cannot undo the cancellation.
+                report.error =
+                    Some("teardown_cancelled: inspect the log and external effects".into());
+            }
             graph.stop();
             if report.phase != Phase::Stopping {
                 report.phase = Phase::Stopping;

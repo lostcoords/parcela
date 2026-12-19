@@ -130,7 +130,7 @@ impl Evidence {
             run,
             launch,
             report,
-            stopping: item.lease.is_some() && stop == item.lease,
+            stopping: run.is_some() && stop == run,
         })
     }
 }
@@ -663,7 +663,17 @@ impl Agent {
                 .and_then(|c| c.exit);
             match (phase, exit) {
                 (Some(Phase::Stopped), Some(0)) if !stop => "completed",
-                (Some(Phase::Failed), Some(_)) => "failed",
+                (Some(Phase::Failed), Some(code))
+                    if code != 0
+                        && !stop
+                        && !report.is_some_and(|r| {
+                            r.error
+                                .as_deref()
+                                .is_some_and(|e| e.starts_with("teardown_"))
+                        }) =>
+                {
+                    "failed"
+                }
                 (Some(Phase::Starting), _) if active && alive => "running",
                 (Some(Phase::Stopping), _) if active => "stopping",
                 _ => "unconfirmed",
@@ -698,7 +708,7 @@ impl Agent {
             json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
                 "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
                 "data_location": if checkout.data_home.is_some() {"home"} else {"installation"},
-                "teardown":teardown,
+                "teardown":teardown,"teardown_error":teardown.and_then(|_| details?.error.as_deref()),
                 "active":active,"application_ready":application_ready,"revision":item.revision,"cleanup_failed":phase==Some(Phase::CleanupFailed),
                 "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
                 "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,
