@@ -19,3 +19,6 @@ pub mod project;
 pub mod proxy;
 pub mod share;
 pub mod state;
+
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+pub mod review;

@@ -1,0 +1,16 @@
+#!/bin/bash
+# Never accepts a repository, guest command, service, address or port.
+set -euo pipefail
+[[ $# == 3 && $EUID != 0 && $(uname -sm) == "Linux x86_64" ]] || {
+    echo "Usage (Linux x86-64, non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
+    exit 2
+}
+set -- "$(realpath -e "$1")" "$(realpath -e "$2")" "$(realpath -e "$3")"
+base=$(cd "$(dirname "$0")/.." && pwd)
+cd "$base"
+export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+cargo build --offline --locked --features native --example native-review-channel --example native-review-guest
+test_driver=$(realpath "${CARGO_TARGET_DIR:-target}/debug/examples/native-review-channel")
+# shellcheck source=scripts/live/native-review-channel-image.sh
+source "$base/scripts/live/native-review-channel-image.sh"
+timeout -k 3 75 "$test_driver"
