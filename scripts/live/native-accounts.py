@@ -67,8 +67,8 @@ def poll(probe, seconds=12):
 
 def connect(origin, ipv6=False):
     url = urlsplit(origin)
-    assert url.scheme == "https" and url.port == PORT and url.hostname.endswith(".localhost")
-    s = socket.create_connection(("::1" if ipv6 else "127.0.0.1", PORT), timeout=4)
+    assert url.scheme == "https" and url.port in (None, PORT) and url.hostname.endswith(".localhost")
+    s = socket.create_connection(("::1" if ipv6 else "127.0.0.1", url.port or 443), timeout=4)
     sock = TRUST.wrap_socket(s, server_hostname=url.hostname)
     assert sock.getpeercert()["subjectAltName"] == (("DNS", url.hostname),)
     conn = http.client.HTTPConnection(url.netloc, timeout=4)

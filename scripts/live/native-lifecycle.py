@@ -529,6 +529,41 @@ def uninstall():
     print("PASS fresh installation replaced both enrollments, installation ID and root")
 
 
+def stopped_port_change():
+    stopped = fixture.cli("alice", "status")
+    workspace = stopped["workspace"]
+    (endpoint,) = stopped["endpoints"]
+    hostname = endpoint["hostname"]
+    assert endpoint["url"] == f"https://{hostname}:{fixture.PORT}"
+    launch = Path(stopped["environment_file"]).with_name("run.json")
+    original = launch.read_bytes()
+    for port in (443, fixture.PORT):
+        assert admin("install", "--port", str(port))["changed"]
+        # A port change retires the old on-demand agent at its next heartbeat.
+        fixture.poll(lambda: fixture.cli("alice", "doctor")["agent"] == "not_running")
+        url = f"https://{hostname}" + ("" if port == 443 else f":{port}")
+        fixture.poll(lambda: fixture.request(url, status=503))
+        current = fixture.cli("alice", "-w", workspace, "status")
+        origin, headers = fixture.dashboard("alice")
+        state = json.loads(fixture.request(origin, "/api/state", headers=headers)[1])
+        assert state["health"]["port"] == port
+        for row in (current, next(w for w in state["workspaces"] if w["workspace"] == workspace)):
+            assert row["run"] == stopped["run"] and not row["active"] and row["state"] == "stopped"
+            (ep,) = row["endpoints"]
+            assert ep["route"] == "stopped" and ep["url"] == url, (ep["url"], url)
+        assert fixture.reservations(origin, headers)[workspace] == [hostname]
+        review = f"/api/workspaces/{workspace}/retirement"
+        assert json.loads(fixture.request(origin, review, headers=headers)[1])["local_urls"] == [url]
+        fixture.request(url, status=503, ipv6=True)
+        assert launch.read_bytes() == original
+    restored = fixture.cli("alice", "up")
+    assert restored["workspace"] == workspace and restored["run"] != stopped["run"]
+    assert restored["endpoints"][0]["url"] == endpoint["url"]
+    fixture.check_app("alice", restored)
+    fixture.cli("alice", "down", "--if-run", restored["run"])
+    print("PASS stopped app kept its name and launch record across both HTTPS port changes")
+
+
 def reboot():
     saved = json.loads(SAVED.read_text())
     assert saved["boot"] != BOOT.read_text()
@@ -562,6 +597,7 @@ def reboot():
         fixture.cli(login, "down", "--if-run", value["run"])
     print("PASS cold boot drops both sessions and runs while retaining workspace, URL, CA and setup state")
     retire_teardown(saved["final"]["workspace"])
+    stopped_port_change()
     begin_disable()
 
 
