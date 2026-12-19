@@ -833,6 +833,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "libloading",
+ "pem",
  "rcgen",
  "rusqlite",
  "rustls",
@@ -846,10 +847,12 @@ dependencies = [
  "sha2",
  "signal-hook",
  "tempfile",
+ "time",
  "tokio",
  "tokio-rustls",
  "uuid",
  "webpki-roots",
+ "x509-parser",
 ]
 
 [[package]]

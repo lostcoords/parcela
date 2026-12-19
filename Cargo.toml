@@ -21,6 +21,10 @@ h2 = "0.4"
 httparse = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 libc = "0.2"
+pem = "4"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
+time = "0.3"
+x509-parser = "0.18"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -45,7 +49,6 @@ clap_complete = "4.6"
 libloading = "0.8.9"
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio = { version = "1", features = ["test-util", "io-std"] }
 schemars = "1.2"
 

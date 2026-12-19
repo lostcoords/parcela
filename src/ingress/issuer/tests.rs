@@ -1,0 +1,547 @@
+use super::*;
+use rcgen::{KeyPair, PublicKeyData};
+use rustls::{
+    ClientConfig, RootCertStore, ServerConfig,
+    crypto::CryptoProvider,
+    pki_types::{CertificateDer, ServerName},
+};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+use tempfile::TempDir;
+use time::OffsetDateTime;
+use tokio::{net::UnixListener, task::JoinHandle};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+const NAME: &str = "project-k4h7nv2q5z.localhost";
+
+#[allow(deprecated, reason = "fixture selects the configured TLS provider")]
+fn provider() -> Arc<CryptoProvider> {
+    ServerConfig::builder().crypto_provider().clone()
+}
+
+struct Fixture {
+    _dir: TempDir,
+    maintenance: PathBuf,
+    signer: PathBuf,
+    socket: PathBuf,
+    anchor: Anchor,
+}
+
+fn private(path: &Path) {
+    fs::create_dir(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let maintenance = base.join("maintenance");
+        let signer = base.join("signer");
+        let socket = base.join("issuer.sock");
+        private(&maintenance);
+        private(&signer);
+        let anchor = provision(&maintenance, &signer, files::uid()).unwrap();
+        Self {
+            _dir: dir,
+            maintenance,
+            signer,
+            socket,
+            anchor,
+        }
+    }
+
+    fn client(&self) -> Client {
+        Client::new(self.socket.clone(), files::uid(), self.anchor.clone())
+    }
+
+    fn serve(
+        &self,
+        edge: u32,
+        approved: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> JoinHandle<Result<()>> {
+        let socket = UnixListener::bind(&self.socket).unwrap();
+        tokio::spawn(
+            Signer::open(&self.signer)
+                .unwrap()
+                .serve(socket, edge, approved),
+        )
+    }
+
+    fn issue(&self) -> Certificate {
+        let issuer = Signer::open(&self.signer).unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let signed = issuer
+            .sign(
+                NAME,
+                &key.subject_public_key_info(),
+                OffsetDateTime::now_utc(),
+            )
+            .unwrap();
+        Certificate::local(NAME, signed, key.into(), &self.anchor, &provider()).unwrap()
+    }
+
+    fn roots(&self) -> RootCertStore {
+        let mut roots = RootCertStore::empty();
+        roots.add(self.anchor.der.clone()).unwrap();
+        roots
+    }
+}
+
+#[test]
+fn root_and_signer_remain_separate_across_reconciliation() {
+    let f = Fixture::new();
+    let root = f.maintenance.join("root.pem");
+    let signer = f.signer.join("issuer.pem");
+    let maintenance = fs::read(&root).unwrap();
+    let online = fs::read(&signer).unwrap();
+    let sections = pem::parse_many(&maintenance).unwrap();
+    let active = pem::parse_many(&online).unwrap();
+    assert_eq!(sections.len(), 2);
+    assert_eq!(active.len(), 3);
+    assert_ne!(sections[0].contents(), active[0].contents());
+    assert_eq!(sections[1].contents(), active[2].contents());
+    for path in [&root, &signer] {
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o400);
+    }
+    let anchor = provision(&f.maintenance, &f.signer, files::uid()).unwrap();
+    assert_eq!(f.anchor.fingerprint(), anchor.fingerprint());
+    assert_eq!(fs::read(&root).unwrap(), maintenance);
+    assert_eq!(fs::read(&signer).unwrap(), online);
+
+    // Interrupted before publishing the signer. Re-running keeps the root.
+    fs::remove_file(&signer).unwrap();
+    let recovered = provision(&f.maintenance, &f.signer, files::uid()).unwrap();
+    assert_eq!(recovered.fingerprint(), anchor.fingerprint());
+    assert_ne!(fs::read(&signer).unwrap(), online);
+    fs::remove_file(&root).unwrap();
+    assert!(provision(&f.maintenance, &f.signer, files::uid()).is_err());
+    assert!(!root.exists());
+    assert!(f.issue().expires_at() < anchor.expires_at());
+}
+
+#[test]
+fn public_export_refuses_foreign_material_and_requires_exact_removal() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let path = f.socket.with_extension("pem");
+    f.anchor.write(&path).unwrap();
+    let fingerprint = f.anchor.fingerprint();
+    assert_eq!(fingerprint.len(), 64);
+    let exported = Anchor::read(&path, files::uid()).unwrap();
+    assert_eq!(exported.fingerprint(), fingerprint);
+    assert!(!exported.pem().contains("PRIVATE"));
+    f.anchor.write(&path).unwrap();
+    assert!(other.anchor.write(&path).is_err());
+    assert!(Anchor::read(&path, files::uid() + 1).is_err());
+    assert!(Anchor::remove_matching(&path, &other.anchor.fingerprint()).is_err());
+    assert!(path.exists());
+    Anchor::remove_matching(&path, &fingerprint).unwrap();
+    assert!(!path.exists());
+    fs::write(&path, f.anchor.pem() + &other.anchor.pem()).unwrap();
+    assert!(Anchor::read(&path, files::uid()).is_err());
+    assert!(Anchor::remove_matching(&path, &fingerprint).is_err());
+    assert!(path.exists());
+}
+
+#[test]
+fn keys_reject_links_tampering_permissions_and_untrusted_ancestors() {
+    let f = Fixture::new();
+    let path = f.signer.join("issuer.pem");
+    let saved = f.signer.join("saved.pem");
+    symlink(&f.signer, &f.socket).unwrap();
+    assert!(Signer::open(&f.socket).is_err());
+    fs::rename(&path, &saved).unwrap();
+    symlink(&saved, &path).unwrap();
+    assert!(rotate_intermediate(&f.maintenance, &f.signer, files::uid()).is_err());
+    assert!(Signer::open(&f.signer).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&saved, &path).unwrap();
+    assert!(Signer::open(&f.signer).is_err());
+    fs::remove_file(&saved).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(Signer::open(&f.signer).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&f.signer, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(Signer::open(&f.signer).is_err());
+    fs::set_permissions(&f.signer, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut parts = pem::parse_many(fs::read(&path).unwrap()).unwrap();
+    parts[0] = pem::Pem::new("PRIVATE KEY", KeyPair::generate().unwrap().serialize_der());
+    fs::write(&path, pem::encode_many(&parts)).unwrap();
+    assert!(Signer::open(&f.signer).is_err());
+    assert!(provision(&f.maintenance, &f.signer, files::uid()).is_err());
+    assert!(provision(&f.maintenance, &f.maintenance, files::uid()).is_err());
+}
+
+#[test]
+fn local_signatures_have_one_san_and_end_no_later_than_the_issuer() {
+    let f = Fixture::new();
+    let signer = Signer::open(&f.signer).unwrap();
+    let spki = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .unwrap()
+        .subject_public_key_info();
+    let now = OffsetDateTime::now_utc();
+    for invalid in [
+        "",
+        "localhost",
+        "*.localhost",
+        "one.two.localhost",
+        "a.localhost.",
+        "Shop.local",
+        "a.example",
+        "127.0.0.1",
+        "-a.local",
+        "a.local:1443",
+    ] {
+        assert!(signer.sign(invalid, &spki, now).is_err());
+    }
+    assert!(signer.sign(NAME, b"arbitrary CSR", now).is_err());
+    let [leaf, _] = signer.sign(NAME, &spki, now).unwrap();
+    let parsed = authority::parse(&leaf).unwrap();
+    let period = authority::Validity::of(&parsed);
+    assert_eq!(period.end - period.start, 86400);
+    assert!(!parsed.is_ca());
+    assert_eq!(
+        parsed
+            .subject_alternative_name()
+            .unwrap()
+            .unwrap()
+            .value
+            .general_names
+            .len(),
+        1
+    );
+    let expiry = OffsetDateTime::from_unix_timestamp(signer.expires_at()).unwrap();
+    let [short, _] = signer
+        .sign("one.local", &spki, expiry - time::Duration::seconds(5))
+        .unwrap();
+    assert_eq!(
+        authority::Validity::of(&authority::parse(&short).unwrap()).end,
+        signer.expires_at()
+    );
+    assert!(signer.sign(NAME, &spki, expiry).is_err());
+    assert!(
+        signer
+            .sign(NAME, &spki, now - time::Duration::days(1))
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn peer_ids_are_checked_in_both_directions_and_jobs_coalesce() {
+    let f = Fixture::new();
+    let uid = files::uid();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let issuer = f.serve(uid, move |name| {
+        count.fetch_add(1, Ordering::Relaxed);
+        name == NAME
+    });
+    let provider = provider();
+    let spoof = Client::new(f.socket.clone(), uid + 1, f.anchor.clone());
+    assert!(spoof.issue(NAME, &provider).await.is_err());
+    let client = f.client();
+    assert!(client.issue("bad.example", &provider).await.is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let (a, b) = tokio::join!(client.issue(NAME, &provider), client.issue(NAME, &provider));
+    assert!(Arc::ptr_eq(&a.unwrap().key(), &b.unwrap().key()));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(client.issue("other.localhost", &provider).await.is_err());
+    assert!(client.issue("unapproved.local", &provider).await.is_err());
+
+    let other = Fixture::new();
+    let wrong_root = Client::new(f.socket.clone(), uid, other.anchor);
+    assert!(wrong_root.issue(NAME, &provider).await.is_err());
+    issuer.abort();
+    let _ = issuer.await;
+    let separate = Fixture::new();
+    let blocked = separate.serve(uid + 1, |_| true);
+    assert!(separate.client().issue(NAME, &provider).await.is_err());
+    blocked.abort();
+}
+
+async fn handshake(
+    certs: Arc<Certificates>,
+    roots: RootCertStore,
+    name: &'static str,
+) -> Result<Vec<CertificateDer<'static>>> {
+    let server = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_cert_resolver(certs);
+    let client = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server = TlsAcceptor::from(Arc::new(server));
+    let client = TlsConnector::from(Arc::new(client));
+    let (one, two) = tokio::io::duplex(64 * 1024);
+    let (_, tls) = tokio::try_join!(
+        server.accept(one),
+        client.connect(ServerName::try_from(name)?, two)
+    )?;
+    Ok(tls.get_ref().1.peer_certificates().unwrap().to_vec())
+}
+
+#[tokio::test]
+async fn tls_survives_signer_loss_rotates_chains_and_refuses_unknown_or_retired_names() {
+    let f = Fixture::new();
+    let certs = Arc::new(Certificates::default());
+    let slot = certs.reserve(NAME).unwrap();
+    assert!(slot.renewal_due());
+    assert!(certs.reserve(NAME).is_err());
+    assert!(handshake(certs.clone(), f.roots(), NAME).await.is_err());
+    let original = f.issue();
+    let expires_at = original.expires_at();
+    slot.install(original).unwrap();
+    assert!(!slot.renewal_due());
+    assert_eq!(slot.status(), Status::Ready { expires_at });
+    let before = handshake(certs.clone(), f.roots(), NAME).await.unwrap();
+    assert_eq!(before.len(), 2);
+    assert!(
+        handshake(certs.clone(), f.roots(), "other.localhost")
+            .await
+            .is_err()
+    );
+    assert!(
+        handshake(certs.clone(), RootCertStore::empty(), NAME)
+            .await
+            .is_err()
+    );
+    assert!(f.client().issue(NAME, &provider()).await.is_err());
+    slot.renewal_failed();
+    assert!(slot.renewal_due());
+    assert_eq!(slot.status(), Status::RenewalPending { expires_at });
+    assert_eq!(
+        handshake(certs.clone(), f.roots(), NAME).await.unwrap(),
+        before
+    );
+    rotate_intermediate(&f.maintenance, &f.signer, files::uid()).unwrap();
+    slot.install(f.issue()).unwrap();
+    let after = handshake(certs.clone(), f.roots(), NAME).await.unwrap();
+    assert_ne!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+    assert!(certs.remove(NAME));
+    let replacement = certs.reserve(NAME).unwrap();
+    assert!(slot.install(f.issue()).is_err());
+    assert_eq!(slot.status(), Status::Retired);
+    assert_eq!(replacement.status(), Status::Unavailable);
+    assert!(handshake(certs.clone(), f.roots(), NAME).await.is_err());
+}
+
+#[tokio::test]
+async fn stale_or_malformed_requests_never_reach_the_signer_or_reauthorize_a_name() {
+    use std::sync::atomic::AtomicBool;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixStream,
+    };
+    let f = Fixture::new();
+    let allow = Arc::new(AtomicBool::new(true));
+    let authorized = allow.clone();
+    let issuer = f.serve(files::uid(), move |name| {
+        name == NAME && authorized.load(Ordering::SeqCst)
+    });
+    let invalid = [
+        vec![2, 1, b'x', 0],
+        vec![1, 255, b'a'],
+        vec![1, 255, 0xff],
+        vec![1; 513],
+        [&[1, 11], b"web.example".as_slice(), b"bad-key"].concat(),
+    ];
+    for request in invalid {
+        let mut socket = UnixStream::connect(&f.socket).await.unwrap();
+        socket.write_all(&request).await.unwrap();
+        socket.shutdown().await.unwrap();
+        let mut out = Vec::new();
+        let _ = socket.read_to_end(&mut out).await;
+        assert!(out.is_empty());
+    }
+    let client = f.client();
+    let certs = Certificates::default();
+    let slot = certs.reserve(NAME).unwrap();
+    slot.renew(&client, &provider()).await.unwrap();
+    assert!(slot.current().is_some());
+    allow.store(false, Ordering::SeqCst);
+    assert!(slot.renew(&client, &provider()).await.is_err());
+    assert!(slot.current().is_none());
+    assert_eq!(slot.status(), Status::Retired);
+    assert!(!slot.renewal_due());
+    assert!(slot.install(f.issue()).is_err());
+    issuer.abort();
+}
+
+fn ca(name: &str, depth: u8) -> rcgen::CertificateParams {
+    use rcgen::{BasicConstraints, DnType, IsCa, KeyUsagePurpose};
+    let mut ca = rcgen::CertificateParams::default();
+    ca.distinguished_name.push(DnType::CommonName, name);
+    ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(depth));
+    ca.key_usages.push(KeyUsagePurpose::KeyCertSign);
+    ca
+}
+
+#[tokio::test]
+async fn operator_rotation_replaces_the_served_chain_even_when_the_leaf_is_identical() {
+    use rcgen::{CertificateParams, Issuer};
+    const APP: &str = "shop.dev.example";
+    let f = Fixture::new();
+    let root = ca("Test operator", 1);
+    let key = KeyPair::generate().unwrap();
+    let root_der = root.self_signed(&key).unwrap();
+    let authority = Issuer::new(root, key);
+    let mut trust = RootCertStore::empty();
+    trust.add(root_der.der().clone()).unwrap();
+
+    let mut intermediate = ca("Test intermediary", 0);
+    let signing_key = KeyPair::generate().unwrap();
+    let initial = intermediate.signed_by(&signing_key, &authority).unwrap();
+    intermediate.serial_number = Some(42.into());
+    let replacement = intermediate.signed_by(&signing_key, &authority).unwrap();
+    let issuer = Issuer::new(intermediate, signing_key);
+    let key = KeyPair::generate().unwrap();
+    let wildcard = CertificateParams::new(vec!["*.dev.example".into()]).unwrap();
+    let leaf = wildcard.signed_by(&key, &issuer).unwrap();
+
+    let chain = f.socket.with_extension("chain");
+    let secret = f.socket.with_extension("key");
+    let operator = Operator {
+        zone: "dev.example",
+        chain: &chain,
+        key: &secret,
+        owner_uid: files::uid(),
+    };
+    files::write(
+        &secret,
+        key.serialize_pem().as_bytes(),
+        files::uid(),
+        true,
+        false,
+    )
+    .unwrap();
+    fs::write(&chain, leaf.pem() + &initial.pem()).unwrap();
+    let certs = Arc::new(Certificates::default());
+    let slot = certs.reserve(APP).unwrap();
+    slot.load_operator(&operator, &trust, &provider()).unwrap();
+    let first = handshake(certs.clone(), trust.clone(), APP).await.unwrap();
+    assert_eq!(first[1], *initial.der());
+    for wrong in [
+        "another.example",
+        "nested.shop.dev.example",
+        "dev.example",
+        "foo.localhost",
+    ] {
+        assert!(operator.load(wrong, &trust, &provider()).is_err());
+    }
+    assert!(
+        handshake(certs.clone(), trust.clone(), "other.dev.example")
+            .await
+            .is_err()
+    );
+
+    fs::write(&chain, leaf.pem() + &replacement.pem()).unwrap();
+    slot.load_operator(&operator, &trust, &provider()).unwrap();
+    let second = handshake(certs.clone(), trust.clone(), APP).await.unwrap();
+    assert_eq!(first[0], second[0]);
+    assert_ne!(first[1], second[1]);
+    assert_eq!(second[1], *replacement.der());
+
+    let extra = CertificateParams::new(vec![APP.into(), "other.example".into()])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
+    let mut expired = wildcard.clone();
+    expired.not_after = OffsetDateTime::now_utc() - time::Duration::seconds(2);
+    let stale = expired.signed_by(&key, &issuer).unwrap();
+    let wrong = wildcard
+        .signed_by(&KeyPair::generate().unwrap(), &issuer)
+        .unwrap();
+    for invalid in [
+        leaf.pem(),
+        leaf.pem() + &initial.pem() + &replacement.pem(),
+        extra.pem() + &initial.pem(),
+        stale.pem() + &initial.pem(),
+        wrong.pem() + &initial.pem(),
+    ] {
+        fs::write(&chain, invalid).unwrap();
+        assert!(slot.load_operator(&operator, &trust, &provider()).is_err());
+        assert!(matches!(slot.status(), Status::RenewalPending { .. }));
+        assert_eq!(
+            handshake(certs.clone(), trust.clone(), APP).await.unwrap(),
+            second
+        );
+    }
+    fs::write(&chain, leaf.pem() + &replacement.pem()).unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(operator.load(APP, &trust, &provider()).is_err());
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(
+        slot.load_operator(&operator, &f.roots(), &provider())
+            .is_err()
+    );
+    assert_eq!(slot.status(), Status::Retired);
+    assert!(handshake(certs, trust, APP).await.is_err());
+}
+
+#[test]
+fn unrelated_issuers_cannot_reuse_a_local_reservation() {
+    let f = Fixture::new();
+    let different = Fixture::new();
+    let certs = Certificates::default();
+    let slot = certs.reserve(NAME).unwrap();
+    slot.install(f.issue()).unwrap();
+    assert!(slot.install(different.issue()).is_err());
+    assert_eq!(slot.status(), Status::Retired);
+    assert!(certs.get(NAME).is_none());
+}
+
+pub(super) fn issued() -> Certificate {
+    Fixture::new().issue()
+}
+
+#[test]
+fn independent_path_validation_enforces_ca_dns_and_ip_constraints() {
+    // Exercise the CA extension apart from the signer's even narrower exact
+    // reservation check. These keys belong only to this isolated fixture.
+    let f = Fixture::new();
+    let bundle = pem::parse_many(fs::read(f.signer.join("issuer.pem")).unwrap()).unwrap();
+    let key = KeyPair::try_from(bundle[0].contents()).unwrap();
+    let intermediate = CertificateDer::from(bundle[1].contents());
+    let issuer = rcgen::Issuer::from_ca_cert_der(&intermediate, key).unwrap();
+    let roots = f.roots();
+    let provider = provider();
+    for (name, valid) in [
+        (NAME, true),
+        ("project.local", true),
+        ("other.example", false),
+        ("evillocalhost", false),
+        ("127.0.0.1", false),
+        ("::1", false),
+    ] {
+        let leaf = rcgen::CertificateParams::new(vec![name.into()])
+            .unwrap()
+            .signed_by(&KeyPair::generate().unwrap(), &issuer)
+            .unwrap();
+        let cert = webpki::EndEntityCert::try_from(leaf.der()).unwrap();
+        assert_eq!(
+            cert.verify_for_usage(
+                provider.signature_verification_algorithms.all,
+                &roots.roots,
+                std::slice::from_ref(&intermediate),
+                rustls::pki_types::UnixTime::now(),
+                webpki::KeyUsage::server_auth(),
+                None,
+                None
+            )
+            .is_ok(),
+            valid,
+            "{name}"
+        );
+    }
+}

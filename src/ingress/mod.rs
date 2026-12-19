@@ -7,6 +7,7 @@ pub mod grant;
 mod hints;
 mod http1;
 mod http2;
+pub mod issuer;
 mod lease;
 mod lifetime;
 mod output;
