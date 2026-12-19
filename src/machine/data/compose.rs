@@ -58,6 +58,7 @@ pub struct Cleanup {
 /// Require an explicit local endpoint. No inherited context, registry,
 /// project plugin path, Docker config, shell profile or environment file.
 struct Client {
+    context: Engine,
     path: PathBuf,
     socket: Identity,
     deadline: Instant,
@@ -83,12 +84,14 @@ impl Client {
                 && dir.is_dir()
                 && dir.uid() == owner
                 && dir.mode() & 0o022 == 0
+                && (engine != Engine::Rootless || dir.mode() & 0o077 == 0)
                 && m.file_type().is_socket()
                 && m.uid() == owner
                 && m.mode() & 0o002 == 0,
             "unverified Docker socket"
         );
         Ok(Self {
+            context: engine,
             socket: Identity::read(&path)?,
             deadline: Instant::now() + Duration::from_secs(25),
             path,
@@ -126,7 +129,16 @@ impl Client {
     }
 
     fn daemon(&self) -> Result<String> {
-        let id = self.query(&["info", "--format", "{{.ID}}"])?;
+        let details = self.query(&[
+            "info",
+            "--format",
+            "[{{json .ID}},{{json .SecurityOptions}}]",
+        ])?;
+        let (id, security): (String, Vec<String>) = serde_json::from_str(&details)?;
+        ensure!(
+            security.iter().any(|s| s == "name=rootless") == (self.context == Engine::Rootless),
+            "Docker privilege mode does not match the selected local socket"
+        );
         ensure!(
             (16..=128).contains(&id.len())
                 && id
@@ -135,6 +147,29 @@ impl Client {
             "missing Docker identity"
         );
         Ok(id)
+    }
+
+    /// A rootless daemon may answer info and create stopped containers
+    /// before its user's systemd manager can accept a delegated scope.
+    /// This is a launch check only. Keep inspection and stop independent.
+    fn before_launch(&self) -> Result<()> {
+        if self.context == Engine::Rootless
+            && self.query(&["info", "--format", "{{.CgroupDriver}}"])? == "systemd"
+        {
+            // SAFETY: geteuid has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            let scope = format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/cgroup.controllers");
+            ensure!(
+                std::path::Path::new(&scope).is_file()
+                    && self
+                        .path
+                        .with_file_name("bus")
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.uid() == uid && m.file_type().is_socket()),
+                "compose_context: rootless Docker requires this account's systemd user manager, D-Bus and cgroup delegation"
+            );
+        }
+        Ok(())
     }
 
     fn objects(&self, kind: &str, project: &str) -> Result<Vec<String>> {

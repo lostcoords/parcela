@@ -259,6 +259,7 @@ impl Session {
                     && a.pending.is_empty()),
                 "compose_interrupted: the original start cannot be replayed"
             );
+            arm()?;
         } else {
             // After a cold boot, starting again requires fresh CLI consent
             // and the exact original engine, IDs and stopped state.
@@ -267,6 +268,7 @@ impl Session {
                 "previous Compose stop is still pending"
             );
             let client = binding.client()?;
+            client.before_launch()?;
             arm()?;
             let active = Activation {
                 run,

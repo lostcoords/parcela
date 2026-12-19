@@ -30,11 +30,19 @@ Use mode 600. This example selects the trusted local machine daemon.
 {"DOCKER_HOST":"unix:///run/docker.sock"}
 ```
 
-A rootless daemon at `unix:///run/user/UID/docker.sock` is a separate
-selection. Substitute your numeric account ID. Rootless Docker still needs
-a live acceptance run. The candidate accepts no remote socket, context
-alias or additional Docker or Compose environment overrides. Reusing the
-checkout on a different engine requires inspecting the old resources first.
+For an account without access to a machine daemon, prefer
+[Rootless Docker](https://docs.docker.com/engine/security/rootless/).
+Set `DOCKER_HOST` to `unix:///run/user/UID/docker.sock` instead and
+substitute the account's numeric ID. The runtime directory must be private
+to the account. Keep the [systemd user manager, D-Bus session and delegated
+cgroup](https://docs.docker.com/engine/security/rootless/tips/) available.
+A daemon can answer inspection while it lacks permission to start containers.
+
+Parcela checks that Docker reports the selected privilege mode. The
+candidate accepts no remote socket, context alias or additional Docker or
+Compose environment overrides. It never switches to the machine daemon
+when a user daemon is unavailable. Reusing a checkout on another engine
+requires inspecting its retained resources first.
 
 ## Example with a private named volume
 
@@ -144,6 +152,14 @@ daemon and exact run can finish it. Independent stopped-resource tests
 cover foreign labels, cross-project network modes, interrupted cleanup
 and retained volume bytes.
 
-This proof uses an unprivileged account with explicit access to the
-guest's rootful Docker daemon. It covers neither Docker Desktop nor
-rootless execution. Container port publication remains unavailable.
+The default fixture uses an account with explicit access to the guest's
+rootful Docker daemon. Run `scripts/check-compose-vm --rootless` with
+the same packages and signed RootlessKit archive to test the private
+account daemon in a second guest. It has no machine daemon or Docker group
+access. It verifies the daemon's UID, denies another user, interrupts the
+user bus before launch and repeats the installed two-workspace checks.
+
+The reference guests ran Docker 29.9.2 and Compose 5.6.1. The separate
+rootless proof used RootlessKit 3.3.0 in a delegated user scope with the
+systemd cgroup driver. Docker Desktop and other cgroup drivers remain
+unverified. Container port publication remains unavailable.

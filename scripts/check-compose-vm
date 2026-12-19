@@ -2,8 +2,10 @@
 # Exercise the Docker daemon only inside a networkless, disposable machine.
 # The Arch packages and detached signatures are supplied by the caller.
 set -euo pipefail
+rootless=0
+if [[ ${1:-} == --rootless ]]; then rootless=1; shift; fi
 [[ $EUID != 0 && $# -ge 7 ]] || {
-    echo "Usage (non-root Linux): $0 ARCH_BOOTSTRAP DOCKER DOCKER_COMPOSE CONTAINERD RUNC LIBPATHRS PYTHON [LIBRARY ...]" >&2
+    echo "Usage (non-root Linux): $0 [--rootless] ARCH_BOOTSTRAP DOCKER DOCKER_COMPOSE CONTAINERD RUNC LIBPATHRS PYTHON [ROOTLESSKIT] [LIBRARY ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,16 +13,23 @@ guest="$base/scripts/live/native-compose-guest.sh"
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"
 cd "$base"
-cargo test --no-run --lib --locked --message-format=json >"$tmp/artifact"
-binary=$(python3 - "$tmp/artifact" <<'PY'
+if (( rootless )); then
+    groups=8
+    [[ -x "$root/usr/bin/rootlesskit" ]] || { echo "Supply signed RootlessKit package" >&2; exit 2; }
+    touch "$root/test-rootless"
+else
+    groups=12
+    cargo test --no-run --lib --locked --message-format=json >"$tmp/artifact"
+    binary=$(python3 - "$tmp/artifact" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     binary, = (o["executable"] for o in map(json.loads, f)
                if o.get("target", {}).get("name") == "parcela" and o.get("executable"))
 print(binary)
 PY
-)
-install -m755 "$binary" "$root/fixture"
+    )
+    install -m755 "$binary" "$root/fixture"
+fi
 install -m644 "$base"/scripts/live/native-{app,accounts,compose}.py "$root/"
 for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
@@ -32,5 +41,5 @@ if ! run_guest 190 3 || ! grep -q '^PARCELA-COMPOSE-COMPLETE' "$tmp/log"; then
     tail -n 50 "$tmp/log" >&2
     exit 1
 fi
-[[ $(grep -c '^PASS ' "$tmp/log") == 12 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == "$groups" ]]
 grep '^PASS ' "$tmp/log"

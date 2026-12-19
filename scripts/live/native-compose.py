@@ -7,7 +7,6 @@ import shutil
 import signal
 import ssl
 import sys
-import subprocess
 
 guest = importlib.import_module("native-accounts")
 MANIFEST = """version: 1
@@ -56,7 +55,14 @@ def cli(path, *command, success=True):
 
 
 def docker(*args):
-    return subprocess.check_output(["docker", *args], timeout=15, text=True).strip()
+    return guest.run("alice", "docker", *args).strip()
+
+
+def context(other=False):
+    machine = "unix:///run/docker.sock"
+    rootless = f"unix:///run/user/{Path('/home/alice').stat().st_uid}/docker.sock"
+    host = rootless if Path("/test-rootless").exists() != other else machine
+    return json.dumps({"DOCKER_HOST": host})
 
 
 def owned(path, content):
@@ -75,7 +81,7 @@ def prepare(name):
     owned(source / ".env", "DOCKER_HOST=unix:///run/must-not-use.sock\n")
     private = Path(cli(source, "init", "--inputs")["environment_file"])
     assert "compose_context" in cli(source, "up", success=False)["error"]
-    owned(private, '{"DOCKER_HOST":"unix:///run/docker.sock"}')
+    owned(private, context())
     return source
 
 
@@ -122,6 +128,22 @@ def exercise():
                   headers=headers, status=409)
     assert not (a / "setup-count").exists() and not docker("ps", "-q")
     print("PASS owner-only context, dashboard start refused and no published ports before setup", flush=True)
+    if Path("/test-rootless").exists():
+        # Only this disposable guest has an account manager. The Docker
+        # socket still answers while new systemd scopes are unavailable.
+        bus = Path(f"/run/user/{a.stat().st_uid}/bus")
+        assert bus.is_socket()
+        held = bus.with_name("test-paused-bus")
+        assert not held.exists()
+        bus.rename(held)
+        try:
+            failure = cli(a, "up", success=False)["error"]
+            assert "compose_context" in failure and "D-Bus" in failure, failure
+            assert not docker("ps", "-q") and not (a / "setup-count").exists()
+        finally:
+            held.rename(bus)
+        guest.poll(lambda: not cli(a, "status")["active"])
+        print("PASS idle rootless daemon cannot start containers without the account manager bus", flush=True)
     first = cli(a, "up")
     ids = verify(a, first)
     second = cli(b, "up")
@@ -142,11 +164,10 @@ def exercise():
     assert not inventory(first["workspace"])["program"]["active"]
     assert verify(b, cli(b, "status")) == other
     private = Path(first["environment_file"])
-    uid = a.stat().st_uid
-    owned(private, json.dumps({"DOCKER_HOST": f"unix:///run/user/{uid}/docker.sock"}))
+    owned(private, context(other=True))
     assert "compose_changed" in cli(a, "up", success=False)["error"]
     guest.poll(lambda: not cli(a, "status")["active"])
-    owned(private, '{"DOCKER_HOST":"unix:///run/docker.sock"}')
+    owned(private, context())
     owned(settings, COMPOSE.replace("available", "different"))
     failure = cli(a, "up", success=False)["error"]
     assert "compose_changed" in failure, failure
