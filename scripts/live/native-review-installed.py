@@ -21,8 +21,8 @@ import device
 import reviews
 from accounts import poll, run
 from reviews import CREDS, ROLE, UNIT, check
-from review_browsers import (ASSETS, BRAVE, BUDGET, CHROMIUM, ENV, PROVIDER,
-                             audit, browser, counts, pending, race, records)
+from review_browsers import (ASSETS, BRAVE, BUDGET, CHROMIUM, ENV, GROUP, PROVIDER,
+                             audit, browser, check_limits, counts, pending, race, records)
 
 
 def digest(path):
@@ -144,11 +144,7 @@ def watch_guest(execution, actor=2):
     assert active["controller"]["pid"] == reviews.pid()
     running = active["phase"]["running"]
     uid = pwd.getpwnam(ROLE).pw_uid
-    group = Path("/sys/fs/cgroup/system.slice", UNIT)
-    assert (group / "pids.max").read_text().strip() == "128"
-    assert int((group / "memory.max").read_text()) == 2304 * 1024**2
-    quota, period = map(int, (group / "cpu.max").read_text().split())
-    assert quota == 2 * period and int((group / "memory.swap.max").read_text()) == 0
+    check_limits()
     handles = []
     for role, reference in [("launcher", Path("/usr/bin/bwrap")),
                             ("emulator", ASSETS / "runtime/bin/qemu-system-x86_64")]:
@@ -157,8 +153,6 @@ def watch_guest(execution, actor=2):
         handles.append(os.pidfd_open(pid))
         assert proc.stat().st_uid == uid and (proc / "exe").samefile(reference)
         assert (proc / "cgroup").read_text().strip() == f"0::/system.slice/{UNIT}"
-    peak = int((group / "memory.peak").read_text()) // 1024**2
-    print("PASS verified launcher, emulator and service resource limits, peak so far", peak, "MiB")
     return handles
 
 
@@ -198,6 +192,8 @@ def exercise(executable, mode, execution):
                 elif command == "running":
                     assert not handles
                     handles = watch_guest(execution)
+                    peak = int((GROUP / "memory.peak").read_text()) // 1024**2
+                    print("PASS verified launcher, emulator and service resource limits, peak so far", peak, "MiB")
                 elif command == "hold" and mode == "policy":
                     (PROVIDER / "hold").touch()
                 elif command == "withdraw" and mode == "policy":

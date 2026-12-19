@@ -1,5 +1,6 @@
 """Sandboxed browser clients for the networkless installed review guest."""
 import contextlib
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -9,12 +10,14 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 import uuid
 
 import device
 from accounts import poll
-from reviews import MACHINE, STATE, UNIT
+from reviews import MACHINE, STATE, UNIT, pid as service_pid
 
+GROUP = Path("/sys/fs/cgroup/system.slice", UNIT)
 ASSETS = Path("/opt/parcela/review")
 BUDGET = STATE / "budget"
 PROVIDER = Path("/run/provider")
@@ -58,13 +61,79 @@ def browser(executable, mode, execution, login="observer", peer=1):
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
 
+def check_limits():
+    assert (GROUP / "pids.max").read_text().strip() == "128"
+    assert int((GROUP / "memory.max").read_text()) == 2304 * 1024**2
+    quota, period = map(int, (GROUP / "cpu.max").read_text().split())
+    assert quota == 2 * period and int((GROUP / "memory.swap.max").read_text()) == 0
+
+
+def processes():
+    return set(map(int, (GROUP / "cgroup.procs").read_text().split()))
+
+
+@dataclass
+class Usage:
+    cpu_us: int
+    throttled: int
+    memory: int
+    tasks: int
+    processes: set[int]
+
+
+def sample():
+    def counters(name):
+        lines = (GROUP / name).read_text().splitlines()
+        return {key: int(value) for key, value in (line.split() for line in lines)}
+
+    check_limits()
+    memory = counters("memory.events")
+    assert memory["max"] == memory["oom"] == memory["oom_kill"] == 0
+    assert counters("pids.events")["max"] == 0
+    assert int((GROUP / "memory.swap.current").read_text()) == 0
+    cpu = counters("cpu.stat")
+    return Usage(cpu["usage_usec"], cpu["nr_throttled"], int((GROUP / "memory.current").read_text()),
+                 int((GROUP / "pids.current").read_text()), processes())
+
+
+def start_sample(peak, controller):
+    # Linux resets memory.peak only for reads through this file descriptor.
+    # Keep it open through teardown so a previous guest cannot set this peak.
+    peak.seek(0)
+    peak.write(b"0")
+    idle = sample()
+    assert idle.processes == {controller}
+    return idle, time.monotonic()
+
+
+def report_sample(turn, peak, elapsed, idle, running):
+    poll(lambda: processes() == idle.processes, 3.5)
+    stopped = sample()
+    peak.seek(0)
+    high = int(peak.read())
+    assert stopped.processes == idle.processes
+    assert idle.cpu_us < running.cpu_us <= stopped.cpu_us
+    assert idle.throttled <= running.throttled <= stopped.throttled
+    samples = idle, running, stopped
+    assert high >= max(s.memory for s in samples)
+    memory = "/".join(f"{s.memory / 2**20:.1f}" for s in samples)
+    tasks = "/".join(str(s.tasks) for s in samples)
+    counts = "/".join(str(len(s.processes)) for s in samples)
+    cpu = "/".join(f"{(s.cpu_us - idle.cpu_us) / 1e6:.3f}" for s in (running, stopped))
+    label = "race with provider hold" if turn == 1 else "fresh retry"
+    print(f"PASS {label}, verified launcher, emulator and service limits, launch to verified app {elapsed:.3f}s, "
+          f"job CPU to ready/stop {cpu}s, {stopped.throttled - idle.throttled} throttled periods, "
+          f"peak {high / 2**20:.1f} MiB, idle/ready/stopped memory {memory} MiB, "
+          f"tasks {tasks}, processes {counts}, "
+          "zero memory or task limit hits and OOMs")
+
+
 def emulators():
-    group = Path("/sys/fs/cgroup/system.slice", UNIT, "cgroup.procs")
     active = set()
-    for pid in group.read_text().split():
+    for pid in processes():
         with contextlib.suppress(FileNotFoundError):
-            if Path("/proc", pid, "exe").samefile(ASSETS / "runtime/bin/qemu-system-x86_64"):
-                active.add(int(pid))
+            if Path("/proc", str(pid), "exe").samefile(ASSETS / "runtime/bin/qemu-system-x86_64"):
+                active.add(pid)
     return active
 
 
@@ -78,7 +147,7 @@ def expect(child, step):
             command, _, value = line[8:].strip().partition(" ")
             assert command == step, f"expected {step} from browser"
             return value
-        print("Browser", line.rstrip())
+        # Browser diagnostics can include request paths. Keep them out of the race report.
     raise RuntimeError(f"browser exited before {step}")
 
 
@@ -92,14 +161,15 @@ def race(execution, watch_guest, verify_exit):
             uids = {Path(f"/proc/{child.pid}").stat().st_uid for child in clients.values()}
             assert uids == {pwd.getpwnam(name).pw_uid for name in ("observer", "bob")}
             assert len(uids) == 2 and 0 not in uids
-            compete(clients, execution, watch_guest, verify_exit)
+            with (GROUP / "memory.peak").open("r+b", buffering=0) as peak:
+                compete(clients, execution, watch_guest, verify_exit, peak)
         finally:
             for child in clients.values():
                 if child.poll() is None:
                     child.kill()
 
 
-def compete(clients, execution, watch_guest, verify_exit):
+def compete(clients, execution, watch_guest, verify_exit, peak):
     before = records()
     issued, revoked = counts()
     assert issued == revoked and pending() is None
@@ -110,7 +180,9 @@ def compete(clients, execution, watch_guest, verify_exit):
         tell(child, "ready")
     offers = {actor: str(uuid.UUID(expect(child, "armed"))) for actor, child in clients.items()}
     assert len(set(offers.values())) == 2
+    controller = service_pid()
     (PROVIDER / "race").touch()
+    idle, started = start_sample(peak, controller)
     for child in clients.values():
         tell(child, "launch")
     for child in clients.values():
@@ -142,10 +214,13 @@ def compete(clients, execution, watch_guest, verify_exit):
             tell(child, "retry")
             run = str(uuid.UUID(expect(child, "armed")))
             assert run not in offers.values() and records() == before
+            idle, started = start_sample(peak, controller)
             tell(child, "launch")
             expect(child, "submitted")
         tell(child, "ready")
         origin = expect(child, "running")
+        elapsed = time.monotonic() - started
+        running = sample()
         assert re.fullmatch(r"https://pr-[a-z2-7]{16}\.apps\.preview\.test/", origin)
         assert origin not in origins
         origins.add(origin)
@@ -154,7 +229,9 @@ def compete(clients, execution, watch_guest, verify_exit):
         approved = active["approved"]
         assert approved["run"] == run and approved["account"] == owner and approved["repository"] == 1
         assert approved["actor"] == actor and approved["pull"] == 42
-        assert emulators() == {active["phase"]["running"]["emulator"]["pid"]}
+        guest = active["phase"]["running"]
+        assert {controller, guest["launcher"]["pid"], guest["emulator"]["pid"]} <= running.processes
+        assert emulators() == {guest["emulator"]["pid"]}
         handles = watch_guest(execution, actor)
         assert counts() == (issued + turn, revoked + turn) and int(reads.read_text()) == baseline + turn
         if turn == 1:
@@ -166,6 +243,7 @@ def compete(clients, execution, watch_guest, verify_exit):
         assert not emulators() and records() == {**before, run: "stopped"}
         assert audit(run)["approved"] == approved
         assert counts() == (issued + turn, revoked + turn) and int(reads.read_text()) == baseline + turn
+        report_sample(turn, peak, elapsed, idle, running)
         before[run] = "stopped"
         tell(child, "closed")
         assert child.wait(timeout=10) == 0
