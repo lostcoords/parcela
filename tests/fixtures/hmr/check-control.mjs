@@ -273,7 +273,7 @@ async function deliver(context, page) {
   await page.getByRole('link', { name: 'Review', exact: true }).click();
   await page.waitForURL(item);
   await waitForState('1 1 false false');
-  const hold = mode === 'hold' || mode === 'token';
+  const hold = ['hold', 'token', 'policy'].includes(mode);
   if (hold) assert.equal(await line('hold'), 'ok');
   if (mode === 'token') assert.equal(await line('lose-revoke'), 'ok');
   const beforeDelivery = ['withdraw', 'changed'].includes(mode);
@@ -310,6 +310,13 @@ async function deliver(context, page) {
   }
   if (hold) {
     await waitForState('2 1 true true', 25000);
+    if (pipe && mode === 'policy') {
+      assert.equal(await line('withdraw'), 'ok');
+      await waitForState('2 2 false false', 10000);
+      assert.equal(postbacks.length, 0);
+      console.log('PASS settings withdrawn during a contents read cancelled the reservation before boot');
+      return;
+    }
     await button(page, 'Stop preview').click();
     await waitForState('2 2 false true', 2400);
     assert.equal(postbacks.length, 0);
@@ -367,6 +374,9 @@ async function deliver(context, page) {
     events.onerror = () => { events.close(); window.lost++; };
   });
   await app.waitForFunction(() => window.active === 2);
+  if (pipe && process.env.PARCELA_TEST_INSTALLED === '1') {
+    assert.equal(await line('running'), 'ok');
+  }
   console.log('PASS verified approval, exact source, private one-use POST, guest root, cookie, POST, reload, WSS and SSE');
   if (mode === 'stop') {
     const other = await profile('second');
@@ -420,6 +430,11 @@ async function deliver(context, page) {
     await button(page, 'Refresh inbox').click();
   }
   await app.waitForFunction(() => window.lost === 2, null, { timeout: 14000 });
+  if (pipe && mode === 'crash') {
+    await waitForState('2 2 true false');
+    console.log('PASS service loss closed both app streams while retaining the crash reservation');
+    return;
+  }
   if (mode === 'renewal') {
     await waitForState('2 2 false true', 1800);
     assert.equal(await line('release'), 'ok');

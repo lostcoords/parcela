@@ -1,4 +1,6 @@
 #!/bin/bash
+# The nested image helper deliberately reuses root and base in its own subshell.
+# shellcheck disable=SC2031
 # No network adapter. Real installed Linux roles and browsers, synthetic SDK.
 set -euo pipefail
 mode=dashboard
@@ -12,6 +14,11 @@ case ${1:-} in
         [[ $client =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ &&
            $driver =~ ^/private/tmp/parcela-[a-zA-Z0-9.-]+/private-browser$ ]] || exit 2
         shift 3 ;;
+    --review-vm)
+        mode=$1
+        shift
+        KERNEL=/usr/lib/modules/$(uname -r)/vmlinuz
+        ulimit -c 0 ;;
     --logout|--reviews) mode=$1; shift ;;
     --apps|--recovery) mode=$1; phases=(install); shift ;;
 esac
@@ -21,7 +28,7 @@ if [[ $mode == --logout && ${1:-} == --previous ]]; then
     shift 2
 fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--apps|--recovery|--reviews|--mac-client SSH_ALIAS CLIENT_DIR|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--apps|--recovery|--reviews|--review-vm|--mac-client SSH_ALIAS CLIENT_DIR|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -29,7 +36,11 @@ guest="$base/scripts/live/native-lifecycle-guest.sh"
 suite=device
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"
-if [[ $mode == dashboard || $mode == --apps ]]; then
+if [[ $mode == --review-vm ]]; then
+    # shellcheck source=scripts/live/native-review-nested.sh
+    source "$base/scripts/live/native-review-nested.sh"
+    guest_memory_mb=7168
+elif [[ $mode == dashboard || $mode == --apps ]]; then
     # shellcheck source=scripts/live/native-browser-runtime.sh
     source "$base/scripts/live/native-browser-runtime.sh"
     guest_memory_mb=6144
@@ -46,9 +57,13 @@ if [[ $mode != dashboard ]]; then
     else
         install -m644 "$base/scripts/live/native-private-apps.py" "$root/native-device.py"
     fi
-    if [[ $mode == --reviews ]]; then
+    if [[ $mode == --reviews || $mode == --review-vm ]]; then
         mv "$root/native-device.py" "$root/private_apps.py"
         install -m644 "$base/scripts/live/native-private-reviews.py" "$root/native-device.py"
+        if [[ $mode == --review-vm ]]; then
+            mv "$root/native-device.py" "$root/reviews.py"
+            install -m644 "$base/scripts/live/native-review-installed.py" "$root/native-device.py"
+        fi
         install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
     fi
     if [[ $mode == --recovery ]]; then

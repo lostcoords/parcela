@@ -38,5 +38,25 @@ file.write_text(code)
 PY
 features=native-tailnet
 if [[ ${mode:-} == --reviews ]]; then features=native-review; fi
+if [[ ${mode:-} == --review-vm ]]; then
+    features=native-review-vm
+    # Use the guest issuer only in this temporary copy. The test provider
+    # lives on loopback in a VM without a network adapter. No token leaves it.
+    python3 - <<'PY2'
+from pathlib import Path
+path = Path("src/review/authority/https.rs")
+before = """RootCertStore::from_iter(
+            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+        )"""
+after = """{
+            let mut store = RootCertStore::empty();
+            store.add(include_bytes!("../../machine/edge/guest.der").to_vec().into()).unwrap();
+            store
+        }"""
+text = path.read_text()
+assert text.count(before) == 1
+path.write_text(text.replace(before, after))
+PY2
+fi
 cargo build --target-dir "$fixture_target" --locked --offline --features "$features" --bin parcela
 install -Dm755 "$fixture_target/debug/parcela" "$root/opt/parcela/staging/parcela"
