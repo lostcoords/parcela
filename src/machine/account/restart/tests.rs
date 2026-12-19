@@ -53,14 +53,16 @@ impl Fixture {
         let source = state.join("checkout");
         fs::create_dir(&source)?;
         fs::write(source.join("parcela.yaml"), PLAN)?;
-        let checkout = Catalog::fixture(&state.join("catalog"))?
-            .register(&source, None)?
-            .checkout;
-        let root = state.join(checkout.id.to_string());
+        let mut machine = policy::tests::fixture();
+        let account = &mut machine.accounts[0];
+        account.fixture_state = Some(state.join("catalog"));
+        private::directory(&account.state())?;
+        let mut catalog = Catalog::open(account, true)?;
+        let checkout = catalog.register(&source, None)?.checkout;
+        let root = catalog::runtime(account, checkout.id);
         private::write_json(&inputs::path(&root), approved)?;
         let inputs = Inputs::load(&root)?;
         let run = Uuid::new_v4();
-        let mut machine = policy::tests::fixture();
         machine.edge_uid = state.metadata()?.uid();
         machine.local.port = 34567;
         machine.backend = policy::Backend {
@@ -84,6 +86,9 @@ impl Fixture {
             compose_digest: None,
             boot: crate::process::boot_id()?,
         };
+        catalog.intent(launch.checkout.id, run)?;
+        launch.save(&machine.accounts[0])?;
+        catalog.activate(launch.checkout.id, run, &launch.boot)?;
         let nodes = native::plan(
             &manifest,
             &launch.workspace(&manifest),
@@ -132,6 +137,7 @@ impl Fixture {
                         .as_ref()
                         .is_some_and(Identity::alive)
                 );
+                self.launch.verify_active(&self.machine.accounts[0])?;
                 self.machine.account(self.machine.accounts[0].uid)?;
                 owner::permit_start(&self.root, run, false)
             },
@@ -191,7 +197,14 @@ fn recheck_after_withdrawal() -> Result<()> {
     let yaml = f.launch.checkout.source.join("parcela.yaml");
     assert_eq!(fs::read_to_string(&starts)?, "started\n");
 
-    for reason in ["environment_changed", "plan_changed", "account_disabled"] {
+    let record = f.root.join("run.json");
+    let original = fs::read(&record)?;
+    for reason in [
+        "environment_changed",
+        "plan_changed",
+        "cleanup_uncertain",
+        "account_disabled",
+    ] {
         let id = f.withdraw()?;
         match reason {
             "environment_changed" => {
@@ -200,6 +213,7 @@ fn recheck_after_withdrawal() -> Result<()> {
                 private::write_json(&inputs::path(&f.root), &changed)?;
             }
             "plan_changed" => fs::write(&yaml, PLAN.replace("echo started", "echo different"))?,
+            "cleanup_uncertain" => private::write_bytes(&record, b"{}")?,
             _ => f.machine.accounts[0].enabled = false,
         }
         let error = f.acknowledge(id)?.unwrap_err();
@@ -210,6 +224,7 @@ fn recheck_after_withdrawal() -> Result<()> {
         assert_eq!(fs::read_to_string(&starts)?, "started\n");
 
         // Restoring the approved state cannot replay the failed request.
+        private::write_bytes(&record, &original)?;
         fs::write(&yaml, PLAN)?;
         private::write_json(&inputs::path(&f.root), &approved)?;
         f.machine.accounts[0].enabled = true;

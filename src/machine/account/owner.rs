@@ -340,6 +340,7 @@ fn supervise(
 ) -> Result<()> {
     let signals = Signals::new()?;
     let authorize = |run, allow_stop: bool| -> Result<()> {
+        launch.verify_active(account)?;
         enrolled(account)?;
         if !allow_stop {
             permit_start(root, run, signals.received() != 0)?;

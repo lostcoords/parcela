@@ -61,7 +61,7 @@ impl Item {
 
 /// The original manifest is kept private for recovery. The current copy
 /// may have changed or no longer exist by the time the owner is stopped.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
     pub checkout: Checkout,
@@ -256,6 +256,19 @@ impl Launch {
         );
         Ok(Some(launch))
     }
+    /// The supervisor's in-memory copy alone is not permission to
+    /// release a newly registered command after a blocking operation.
+    pub(super) fn verify_active(&self, account: &Account) -> Result<()> {
+        let item = Catalog::open(account, false)?.get(self.checkout.id)?;
+        ensure!(
+            item.lease == Some(self.allocation.run)
+                && item.activated_boot.as_ref() == Some(&self.boot)
+                && Self::read(account, &item).ok().flatten().as_ref() == Some(self),
+            "cleanup_uncertain: active launch evidence changed"
+        );
+        Ok(())
+    }
+
     pub fn services(&self) -> Vec<Endpoint> {
         self.allocation
             .endpoints
