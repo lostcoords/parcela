@@ -16,6 +16,8 @@ fn entry(dir: &Path, uid: u32, gid: u32, binding: Uuid, name: &str) -> Result<bo
         meta.is_dir() && meta.uid() == uid && meta.gid() == gid && meta.mode() & 0o7777 == 0o2750,
         "unsafe approvals directory"
     );
+    #[cfg(target_os = "macos")]
+    crate::machine::policy::macos::path_acl(dir, None, false)?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -29,12 +31,16 @@ fn entry(dir: &Path, uid: u32, gid: u32, binding: Uuid, name: &str) -> Result<bo
             && m.mode() & 0o7777 == 0o640,
         "invalid approval owner or mode"
     );
+    #[cfg(target_os = "macos")]
+    crate::machine::policy::macos::file_acl(&file, None, false)?;
     let mut contents = Vec::new();
     file.take(256).read_to_end(&mut contents)?;
     Ok(contents == name.as_bytes())
 }
 
 pub(super) fn matches(owner: &Account, gid: u32, name: &str, binding: Uuid) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    owner.verify_container(&owner.approvals_root(), gid)?;
     entry(&owner.approvals(), owner.uid, gid, binding, name)
 }
 

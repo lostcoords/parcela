@@ -39,6 +39,8 @@ fn fixture() -> (TempDir, Machine, Store, Plan) {
         revision: 1,
         edge_uid: uid,
         issuer_uid: 981,
+        #[cfg(target_os = "macos")]
+        service_ids: crate::machine::policy::ServiceIds::new(),
         local: Local { port: 1443 },
         backend: Backend::default(),
         accounts: vec![account(1001), account(1002)],

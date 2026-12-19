@@ -6,19 +6,25 @@ use clap::Args;
 use serde_json::Value;
 use std::{net::TcpListener, path::PathBuf};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod activation;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod journal;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{edge_policy, wait_for_policy};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod plan;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod provision;
 
 #[derive(Args, Default)]
@@ -69,31 +75,33 @@ pub struct Uninstall {
 }
 
 pub fn install(opts: Install) -> Result<Value> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     return provision::reconcile(Some(&opts), opts.plan);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = opts;
-        anyhow::bail!("native installation requires a verified systemd Linux host")
+        anyhow::bail!(
+            "native installation requires a supported systemd Linux or launchd macOS host"
+        )
     }
 }
 
 pub fn uninstall(opts: Uninstall) -> Result<Value> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     return provision::reconcile(None, opts.plan);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = opts;
-        anyhow::bail!("native removal requires a verified systemd Linux host")
+        anyhow::bail!("native removal requires a supported systemd Linux or launchd macOS host")
     }
 }
 
 /// Only the machine socket manager can supply listeners. Never bind a
 /// substitute port when activation fails or coverage is incomplete.
 pub fn listeners(machine: &Machine) -> Result<[TcpListener; 2]> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     return activation::listeners(machine);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = machine;
         anyhow::bail!("native listener activation is unavailable on this platform")

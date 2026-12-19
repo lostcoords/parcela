@@ -34,6 +34,10 @@ pub struct Deployment {
 #[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
+    /// launchd may spawn the listener immediately at bootstrap. Only the
+    /// non-login roles, their executable and edge socket parent are prepared.
+    #[cfg(target_os = "macos")]
+    Staging,
     /// No account, registry or issuer changes are allowed during binding.
     Claiming,
     /// Only this phase of a fresh install may create the initial registry.
@@ -67,7 +71,9 @@ pub struct Journal {
     pub pending: Option<Change>,
     // A deleted GID can remain in the supplementary groups of processes
     // until reboot. Do not give one of those logins a new account's proof.
+    #[cfg(target_os = "linux")]
     boot: Option<Uuid>,
+    #[cfg(target_os = "linux")]
     retired_groups: BTreeSet<u32>,
 }
 
@@ -79,7 +85,9 @@ impl Journal {
             roles_created: false,
             installed: None,
             pending: None,
+            #[cfg(target_os = "linux")]
             boot: None,
+            #[cfg(target_os = "linux")]
             retired_groups: BTreeSet::new(),
         }
     }
@@ -101,6 +109,11 @@ impl Journal {
         );
         for item in state.owned() {
             item.machine.validate()?;
+            #[cfg(target_os = "macos")]
+            ensure!(
+                item.machine.service_ids == state.roles.principals,
+                "inconsistent service identities"
+            );
             ensure!(
                 item.machine.edge_uid == state.roles.edge
                     && item.machine.issuer_uid == state.roles.issuer
@@ -217,12 +230,15 @@ impl Journal {
             );
             return Ok(());
         }
-        let boot = crate::process::boot_id()?.parse()?;
-        if self.boot != Some(boot) {
-            self.retired_groups.clear();
-            self.boot = Some(boot);
+        #[cfg(target_os = "linux")]
+        {
+            let boot = crate::process::boot_id()?.parse()?;
+            if self.boot != Some(boot) {
+                self.retired_groups.clear();
+                self.boot = Some(boot);
+            }
+            ids.reserve(self.retired_groups.iter().copied());
         }
-        ids.reserve(self.retired_groups.iter().copied());
         let rotate_from = rotate.then(files::signer_digest).transpose()?;
         let mut proofs = BTreeMap::new();
         let next = if let Some(selected) = &request {
@@ -251,6 +267,7 @@ impl Journal {
         } else {
             None
         };
+        #[cfg(target_os = "linux")]
         if let Some(old) = current {
             for account in old.accounts.iter().filter(|a| a.enabled) {
                 if !next.as_ref().is_some_and(|d| {
@@ -265,6 +282,13 @@ impl Journal {
         }
         self.pending = Some(Change {
             stage: if next.is_some() {
+                #[cfg(target_os = "macos")]
+                if self.installed.is_none() {
+                    Stage::Staging
+                } else {
+                    Stage::Claiming
+                }
+                #[cfg(target_os = "linux")]
                 Stage::Claiming
             } else {
                 Stage::Ready

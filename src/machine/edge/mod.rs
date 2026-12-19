@@ -2,7 +2,6 @@
 //! and never receives a dial target. The issuer never listens on TCP.
 mod directory;
 mod health;
-#[cfg(target_os = "linux")]
 pub(crate) use health::active_accounts;
 pub use health::confirm;
 pub(crate) mod maintenance;
@@ -132,6 +131,9 @@ impl Edge {
 }
 
 pub async fn run() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let machine = install::edge_policy()?;
+    #[cfg(not(target_os = "macos"))]
     let machine = Machine::load()?;
     ipc::role(machine.edge_uid)?;
     let path = Path::new(EDGE_SOCKET);
@@ -143,6 +145,8 @@ pub async fn run() -> Result<()> {
             TcpListener::from_std(s)
         })
         .collect::<std::io::Result<Vec<_>>>()?;
+    #[cfg(target_os = "macos")]
+    install::wait_for_policy(&machine).await?;
     let store = Store::open(&machine)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = Arc::new(Certificates::default());

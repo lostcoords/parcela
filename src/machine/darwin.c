@@ -113,3 +113,7 @@ int parcela_peer_version(int fd, uid_t expected_uid, pid_t expected_pid, int *ve
     *version = audit_token_to_pidversion(token);
     return *version == 0 ? -1 : 0;
 }
+
+int parcela_group_uuid(gid_t gid, uuid_t uuid) {
+    return mbr_gid_to_uuid(gid, uuid);
+}

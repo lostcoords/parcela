@@ -12,10 +12,20 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+#[cfg(target_os = "linux")]
 pub const CONFIG: &str = "/etc/parcela";
 pub const LINK: &str = "/usr/local/bin/parcela";
+#[cfg(target_os = "linux")]
 pub const RECEIPT: &str = "/var/lib/parcela/installation.json";
+#[cfg(target_os = "linux")]
 pub const RETIRED: &str = "/var/lib/parcela/retired";
+
+#[cfg(target_os = "macos")]
+pub const CONFIG: &str = "/Library/Application Support/Parcela";
+#[cfg(target_os = "macos")]
+pub const RECEIPT: &str = "/private/var/db/parcela/installation.json";
+#[cfg(target_os = "macos")]
+pub const RETIRED: &str = "/private/var/db/parcela/retired";
 
 pub type Documents = BTreeMap<String, String>;
 pub type Links = BTreeMap<String, String>;
@@ -26,6 +36,13 @@ pub fn inspect(path: &Path) -> Result<Option<Metadata>> {
     ensure!(path.is_absolute(), "absolute installation path required");
     let mut current = PathBuf::new();
     for component in path.components() {
+        ensure!(
+            matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            ),
+            "invalid installation path"
+        );
         current.push(component);
         let metadata = match fs::symlink_metadata(&current) {
             Ok(m) => m,
@@ -40,6 +57,8 @@ pub fn inspect(path: &Path) -> Result<Option<Metadata>> {
             "unprotected installation directory {}",
             current.display()
         );
+        #[cfg(target_os = "macos")]
+        check_admin_acl(&current)?;
     }
     anyhow::bail!("invalid installation path")
 }
@@ -59,6 +78,8 @@ pub struct Directory {
     pub uid: u32,
     pub gid: u32,
     pub mode: u32,
+    #[cfg(target_os = "macos")]
+    account: Option<uuid::Uuid>,
 }
 
 impl Directory {
@@ -68,7 +89,15 @@ impl Directory {
             uid,
             gid,
             mode,
+            #[cfg(target_os = "macos")]
+            account: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn grant_search(mut self, uuid: uuid::Uuid) -> Self {
+        self.account = Some(uuid);
+        self
     }
 
     pub fn present(&self) -> Result<bool> {
@@ -83,6 +112,8 @@ impl Directory {
             "unexpected ownership or mode at {}",
             self.path.display()
         );
+        #[cfg(target_os = "macos")]
+        macos::path_acl(&self.path, self.account, self.account.is_some())?;
         Ok(true)
     }
 
@@ -97,6 +128,12 @@ impl Directory {
         fs::set_permissions(staging.path(), Permissions::from_mode(0o700))?;
         std::os::unix::fs::chown(staging.path(), Some(self.uid), Some(self.gid))?;
         fs::set_permissions(staging.path(), Permissions::from_mode(self.mode))?;
+        #[cfg(target_os = "macos")]
+        if let Some(uuid) = self.account {
+            let file = File::open(staging.path())?;
+            macos::grant(&file, uuid, true)?;
+            file.sync_all()?;
+        }
         fs::rename(staging.path(), &self.path)?;
         File::open(parent)?.sync_all()?;
         Ok(())
@@ -230,6 +267,27 @@ pub fn write(path: &Path, text: &str, mode: u32, gid: u32) -> Result<()> {
     let mut stage = NamedTempFile::new_in(parent)?;
     stage.write_all(text.as_bytes())?;
     commit(stage, path, mode, gid)
+}
+
+pub(super) fn write_proof(account: &Account, proof: &str) -> Result<()> {
+    let path = account.proof_file();
+    #[cfg(target_os = "linux")]
+    write(&path, proof, 0o440, account.proof_gid)?;
+    #[cfg(target_os = "macos")]
+    if inspect(&path)?.is_none() {
+        let mut tmp = NamedTempFile::new_in(account.directory())?;
+        tmp.write_all(proof.as_bytes())?;
+        std::os::unix::fs::chown(tmp.path(), Some(0), Some(0))?;
+        let file = tmp.as_file();
+        file.set_permissions(Permissions::from_mode(0o400))?;
+        macos::grant(file, account.os_uuid, false)?;
+        file.sync_all()?;
+        tmp.persist_noclobber(&path)?;
+        File::open(account.directory())?.sync_all()?;
+    }
+    let actual = account.read_proof()?;
+    ensure!(actual == proof, "enrollment proof changed during setup");
+    account.verify(&actual)
 }
 
 pub fn remove(path: &Path) -> Result<()> {

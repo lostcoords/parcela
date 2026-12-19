@@ -15,6 +15,8 @@ use uuid::Uuid;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(target_os = "macos")]
+pub use macos::ServiceIds;
+#[cfg(target_os = "macos")]
 use macos::local_user;
 
 pub const EXECUTABLE: &str = "/opt/parcela/bin/parcela";
@@ -60,6 +62,8 @@ pub struct Machine {
     pub revision: u64,
     pub edge_uid: u32,
     pub issuer_uid: u32,
+    #[cfg(target_os = "macos")]
+    pub service_ids: ServiceIds,
     pub local: Local,
     pub backend: Backend,
     pub accounts: Vec<Account>,
@@ -109,7 +113,12 @@ pub struct Account {
 
 impl Machine {
     pub fn load() -> Result<Self> {
-        Self::parse(&read_admin(Path::new(POLICY))?).context(POLICY)
+        let machine = Self::parse(&read_admin(Path::new(POLICY))?).context(POLICY)?;
+        #[cfg(target_os = "macos")]
+        machine
+            .service_ids
+            .verify(machine.edge_uid, machine.issuer_uid)?;
+        Ok(machine)
     }
 
     pub(super) fn parse(text: &str) -> Result<Self> {
@@ -150,6 +159,18 @@ impl Machine {
         let mut aliases = HashSet::new();
         let mut logins = HashSet::new();
         let mut ids = HashSet::from([self.id]);
+        #[cfg(target_os = "macos")]
+        for guid in self
+            .service_ids
+            .edge
+            .into_iter()
+            .chain(self.service_ids.issuer)
+        {
+            ensure!(
+                !guid.is_nil() && ids.insert(guid),
+                "invalid or repeated service UUID"
+            );
+        }
         let mut uids = HashSet::from([0, self.edge_uid, self.issuer_uid]);
         #[cfg(not(target_os = "macos"))]
         let mut groups = HashSet::new();
@@ -312,6 +333,18 @@ impl Account {
         self.directory().join("proof")
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn verify_container(&self, parent: &Path, gid: u32) -> Result<()> {
+        admin_directory(parent)?;
+        let metadata = fs::symlink_metadata(parent)?;
+        let mode = if gid == 0 { 0o700 } else { 0o710 };
+        ensure!(
+            metadata.gid() == gid && metadata.mode() & 0o7777 == mode,
+            "unsafe enrollment parent"
+        );
+        macos::path_acl(parent, Some(self.os_uuid), true)
+    }
+
     pub fn home(&self) -> Result<PathBuf> {
         let user = local_user(&self.login)?;
         ensure!(
@@ -345,14 +378,7 @@ impl Account {
         let path = self.proof_file();
         #[cfg(target_os = "macos")]
         let mut file = {
-            let parent = self.directory();
-            admin_directory(&parent)?;
-            let meta = fs::symlink_metadata(&parent)?;
-            ensure!(
-                meta.gid() == 0 && meta.mode() & 0o7777 == 0o700,
-                "unsafe enrollment parent"
-            );
-            macos::path_acl(&parent, Some(self.os_uuid), true)?;
+            self.verify_container(&self.directory(), 0)?;
             let f = open_admin_file(&path)?;
             macos::file_acl(&f, Some(self.os_uuid), false)?;
             let meta = f.metadata()?;
@@ -601,6 +627,8 @@ mod tests {
             revision: 1,
             edge_uid: 980,
             issuer_uid: 981,
+            #[cfg(target_os = "macos")]
+            service_ids: ServiceIds::new(),
             local: Local { port: 1443 },
             backend: Backend::default(),
             accounts: vec![Account {

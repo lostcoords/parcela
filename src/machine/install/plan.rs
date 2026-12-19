@@ -110,6 +110,8 @@ impl Request {
             revision: 1,
             edge_uid: roles.edge,
             issuer_uid: roles.issuer,
+            #[cfg(target_os = "macos")]
+            service_ids: roles.principals,
             local: Local { port: 1443 },
             backend: Backend::default(),
             accounts: Vec::new(),
@@ -158,6 +160,11 @@ impl Request {
                     a.enabled && a.uid == user.uid && a.gid == user.gid && a.login == *name,
                     "account identity mismatch for {name}; disable and explicitly re-enroll"
                 );
+                #[cfg(target_os = "macos")]
+                ensure!(
+                    a.os_uuid == user.os_uuid,
+                    "local account UUID changed for {name}; disable and explicitly re-enroll"
+                );
                 ensure!(
                     selection
                         .alias
@@ -187,7 +194,10 @@ impl Request {
                     streams: 128,
                     max_runs: 64,
                     max_names: 2048,
+                    #[cfg(target_os = "linux")]
                     proof_gid: ids.available_id()?,
+                    #[cfg(target_os = "macos")]
+                    os_uuid: user.os_uuid,
                     proof_sha256: digest(proof.as_bytes()),
                 });
                 proofs.insert(id, proof);

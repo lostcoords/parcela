@@ -20,6 +20,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
             .file("src/machine/darwin.c")
+            .file("src/machine/install/macos/sockets.c")
             .compile("parcela_machine_darwin");
         cc::Build::new()
             .file("src/machine/directory.m")

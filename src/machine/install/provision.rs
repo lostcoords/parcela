@@ -39,7 +39,16 @@ fn directories(machine: &Machine) -> Vec<Directory> {
         Directory::new(format!("{RUNTIME}/issuer"), issuer, edge, 0o2750),
     ];
     for a in machine.accounts.iter().filter(|a| a.enabled) {
+        #[cfg(target_os = "linux")]
         dirs.push(Directory::new(a.directory(), 0, a.proof_gid, 0o710));
+        #[cfg(target_os = "macos")]
+        {
+            // Every user-owned inode sits behind a root-owned search gate.
+            // A repeated UID alone must not reach old state, approvals or IPC.
+            dirs.push(Directory::new(a.directory(), 0, 0, 0o700).grant_search(a.os_uuid));
+            dirs.push(Directory::new(a.approvals_root(), 0, issuer, 0o710).grant_search(a.os_uuid));
+            dirs.push(Directory::new(a.runtime_root(), 0, edge, 0o710).grant_search(a.os_uuid));
+        }
         dirs.push(Directory::new(a.state(), a.uid, a.gid, 0o700));
         dirs.push(Directory::new(a.approvals(), a.uid, issuer, 0o2750));
         dirs.push(Directory::new(a.runtime(), a.uid, edge, 0o2750));
@@ -336,6 +345,10 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         files::write(&Fence::path(), &serde_json::to_string(&fence)?, 0o644, 0)?;
     }
     if opts.is_some() {
+        #[cfg(target_os = "macos")]
+        if journal.pending.as_ref().unwrap().stage == Stage::Staging {
+            stage_daemons(&mut journal, &check, &mut artifact)?;
+        }
         prepare(&mut journal, &check)?;
         apply(&mut journal, &check, &mut artifact)?;
     } else {
@@ -427,6 +440,22 @@ fn rollback(journal: &mut Journal) -> Result<()> {
         journal.installed.as_ref().map(|d| &d.machine),
         &pending.original_units,
     )?;
+    #[cfg(target_os = "macos")]
+    if journal.installed.is_none() {
+        if files::inspect(Path::new(EXECUTABLE))?.is_some() {
+            ensure!(
+                files::installed_artifact(&pending.next.as_ref().unwrap().sha256)?,
+                "staged executable changed during listener rollback"
+            );
+            files::remove(Path::new(EXECUTABLE))?;
+        }
+        files::retire(
+            &Path::new(RUNTIME).join("edge"),
+            &Path::new(RUNTIME)
+                .join("retired")
+                .join(format!("edge-{}", next.id)),
+        )?;
+    }
     if validate_marker(journal, true)? {
         files::remove(&Fence::path())?;
     }
@@ -436,6 +465,24 @@ fn rollback(journal: &mut Journal) -> Result<()> {
     } else {
         files::remove(Path::new(files::RECEIPT))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn stage_daemons(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> Result<()> {
+    ensure!(
+        journal.installed.is_none(),
+        "cannot stage an existing deployment"
+    );
+    let edge = journal.roles.edge;
+    identities::provision(&check.identities)?;
+    Identities::load()?.prepare(journal.roles, None, false, &Default::default())?;
+    Directory::new(RUNTIME, 0, 0, 0o755).create()?;
+    Directory::new(Path::new(RUNTIME).join("edge"), edge, edge, 0o755).create()?;
+    files::parents(Path::new("/opt/parcela/bin"))?;
+    artifact.install()?;
+    journal.roles_created = true;
+    journal.pending.as_mut().unwrap().stage = Stage::Claiming;
+    journal.save()
 }
 
 fn prepare(journal: &mut Journal, check: &Preflight) -> Result<()> {
@@ -461,6 +508,7 @@ fn prepare(journal: &mut Journal, check: &Preflight) -> Result<()> {
     }
     let change = journal.pending.as_ref().unwrap();
     let machine = &change.next.as_ref().unwrap().machine;
+    #[cfg(target_os = "linux")]
     identities::provision(&check.identities)?;
     Identities::load()?.prepare(journal.roles, Some(machine), false, &Default::default())?;
     for path in [files::CONFIG, "/opt/parcela/bin"] {
@@ -471,8 +519,7 @@ fn prepare(journal: &mut Journal, check: &Preflight) -> Result<()> {
     }
     for account in &machine.accounts {
         if let Some(proof) = change.proofs.get(&account.id) {
-            files::write(&account.proof_file(), proof, 0o440, account.proof_gid)?;
-            account.verify(&account.read_proof()?)?;
+            files::write_proof(account, proof)?;
         }
     }
     if change.stage == Stage::Provisioning {
@@ -553,16 +600,18 @@ fn revoke(account: &Account) -> Result<()> {
         &Path::new(files::RETIRED).join(account.id.to_string()),
     )?;
     files::retire(
-        &account.approvals(),
+        &account.approvals_root(),
         &Path::new(files::RETIRED).join(format!("approvals-{}", account.id)),
     )?;
     files::retire(
-        &account.runtime(),
+        &account.runtime_root(),
         &Path::new(RUNTIME)
             .join("retired")
             .join(account.id.to_string()),
     )?;
-    Identities::load()?.release_group(account)
+    #[cfg(target_os = "linux")]
+    Identities::load()?.release_group(account)?;
+    Ok(())
 }
 
 fn remove(journal: &Journal, jobs: &Jobs) -> Result<()> {

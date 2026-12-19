@@ -40,6 +40,11 @@ pub fn account() -> Result<Account> {
     let policy = super::policy::Machine::load()?;
     let account = policy.account(uid())?.clone();
     account.proof()?;
+    #[cfg(target_os = "macos")]
+    {
+        account.verify_container(&account.runtime_root(), policy.edge_uid)?;
+        account.verify_container(&account.approvals_root(), policy.issuer_uid)?;
+    }
     Ok(account)
 }
 
@@ -179,6 +184,10 @@ mod tests {
         assert_eq!(read::<u32>(&mut handler).await?, 42);
         cli.write_u32(u32::MAX).await?;
         assert!(read::<String>(&mut handler).await.is_err());
+        drop(handler);
+        drop(cli);
+        drop(listener);
+        let _recovered = bind(&path, 0o600)?;
         Ok(())
     }
 
@@ -189,6 +198,12 @@ mod tests {
             let mut client = connect(Path::new(&path), uid()).await?;
             let identity = peer(&client)?;
             send(&mut client, &identity.pid).await?;
+            // Darwin drops the peer audit token once the sender closes.
+            // Keep both endpoints alive through the parent's comparison.
+            ensure!(
+                read::<bool>(&mut client).await?,
+                "missing parent acknowledgment"
+            );
             return Ok(());
         }
         let root = tempfile::tempdir()?;
@@ -207,6 +222,7 @@ mod tests {
             let (mut conn, _) = listener.accept().await?;
             let identity = peer(&conn)?;
             let parent = read::<i32>(&mut conn).await?;
+            send(&mut conn, &true).await?;
             Ok::<_, anyhow::Error>((identity, parent))
         })
         .await;

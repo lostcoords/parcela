@@ -3,9 +3,9 @@
 use super::Machine;
 use anyhow::{Context, Result, ensure};
 use std::{
-    env, io,
+    io,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
 pub(super) fn addresses(port: u16) -> [SocketAddr; 2] {
@@ -21,6 +21,12 @@ pub(super) fn listeners(machine: &Machine) -> Result<[TcpListener; 2]> {
         unsafe { libc::geteuid() } == machine.edge_uid,
         "edge service identity mismatch"
     );
+    pair(inherited()?, machine.local.port)
+}
+
+#[cfg(target_os = "linux")]
+fn inherited() -> Result<[TcpListener; 2]> {
+    use std::env;
     ensure!(
         env::var("LISTEN_PID")
             .ok()
@@ -29,10 +35,11 @@ pub(super) fn listeners(machine: &Machine) -> Result<[TcpListener; 2]> {
             && env::var("LISTEN_FDS").as_deref() == Ok("2"),
         "expected two systemd listeners for this edge process"
     );
-    pair([owned(3)?, owned(4)?], machine.local.port)
+    Ok([owned(3)?, owned(4)?])
 }
 
-fn owned(raw: RawFd) -> Result<TcpListener> {
+#[cfg(target_os = "linux")]
+fn owned(raw: std::os::fd::RawFd) -> Result<TcpListener> {
     // Duplicate instead of taking ownership of an arbitrary integer. Both
     // copies must stay out of any future exec.
     // SAFETY: integer-only fcntl operations on inherited descriptors.
@@ -49,6 +56,24 @@ fn owned(raw: RawFd) -> Result<TcpListener> {
     Ok(TcpListener::from(unsafe { OwnedFd::from_raw_fd(fd) }))
 }
 
+#[cfg(target_os = "macos")]
+fn inherited() -> Result<[TcpListener; 2]> {
+    unsafe extern "C" {
+        fn parcela_activate_https(pair: *mut i32) -> i32;
+    }
+    let mut raw = [-1; 2];
+    // SAFETY: the output has space for two descriptors. The adapter closes
+    // all returned descriptors on failure and frees launchd's allocation.
+    let error = unsafe { parcela_activate_https(raw.as_mut_ptr()) };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error))
+            .context("expected two launchd HTTPS sockets");
+    }
+    // SAFETY: launch_activate_socket transferred two distinct descriptors.
+    Ok(raw.map(|fd| TcpListener::from(unsafe { OwnedFd::from_raw_fd(fd) })))
+}
+
+#[cfg(target_os = "linux")]
 fn option(listener: &TcpListener, option: i32) -> Result<i32> {
     let mut value: libc::c_int = 0;
     let mut size = size_of_val(&value) as libc::socklen_t;
@@ -72,16 +97,29 @@ fn option(listener: &TcpListener, option: i32) -> Result<i32> {
     Ok(value)
 }
 
+#[cfg(target_os = "linux")]
+fn exclusive_tcp(listener: &TcpListener) -> Result<bool> {
+    Ok(option(listener, libc::SO_PROTOCOL)? == libc::IPPROTO_TCP
+        && option(listener, libc::SO_ACCEPTCONN)? == 1
+        && option(listener, libc::SO_REUSEPORT)? == 0)
+}
+
+#[cfg(target_os = "macos")]
+fn exclusive_tcp(listener: &TcpListener) -> Result<bool> {
+    unsafe extern "C" {
+        fn parcela_tcp_listener(fd: i32) -> i32;
+    }
+    // SAFETY: the adapter only inspects this live socket descriptor.
+    Ok(unsafe { parcela_tcp_listener(listener.as_raw_fd()) } == 0)
+}
+
 fn pair(mut listeners: [TcpListener; 2], port: u16) -> Result<[TcpListener; 2]> {
     if listeners[0].local_addr()?.is_ipv6() {
         listeners.swap(0, 1);
     }
     for (listener, expected) in listeners.iter().zip(addresses(port)) {
         ensure!(
-            listener.local_addr()? == expected
-                && option(listener, libc::SO_PROTOCOL)? == libc::IPPROTO_TCP
-                && option(listener, libc::SO_ACCEPTCONN)? == 1
-                && option(listener, libc::SO_REUSEPORT)? == 0,
+            listener.local_addr()? == expected && exclusive_tcp(listener)?,
             "expected an exclusive TCP listener on {expected}"
         );
         listener
@@ -97,6 +135,7 @@ mod tests {
 
     /// Run with loopback enabled in a disposable network namespace.
     #[test]
+    #[cfg(target_os = "linux")]
     #[ignore = "isolated network namespace only"]
     fn kernel_rejects_partial_or_mismatched_handoffs() {
         let port = 29_441;
@@ -114,5 +153,29 @@ mod tests {
         assert!(pair([owned(udp.as_raw_fd()).unwrap(), ipv6_copy()], port).is_err());
         let foreign = TcpListener::bind(SocketAddr::from(([127, 0, 0, 2], port))).unwrap();
         assert!(pair([foreign, ipv6_copy()], port).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "disposable Mac test directory with dedicated ports"]
+    fn darwin_checks_real_tcp_descriptors_and_requires_launchd() -> Result<()> {
+        let port = 38436;
+        let [v4, v6] = addresses(port);
+        let ipv4 = TcpListener::bind(v4)?;
+        let ipv6 = TcpListener::bind(v6)?;
+        let verified = pair([ipv6.try_clone()?, ipv4.try_clone()?], port)?;
+        assert_eq!(verified[0].local_addr()?, v4);
+        assert!(pair([ipv4.try_clone()?, ipv4.try_clone()?], port).is_err());
+        assert!(pair([ipv4.try_clone()?, ipv6.try_clone()?], port + 1).is_err());
+        let udp = std::net::UdpSocket::bind(v4)?;
+        assert!(
+            pair(
+                [TcpListener::from(OwnedFd::from(udp)), ipv6.try_clone()?],
+                port
+            )
+            .is_err()
+        );
+        assert!(inherited().is_err());
+        Ok(())
     }
 }

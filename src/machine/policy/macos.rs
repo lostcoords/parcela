@@ -3,7 +3,7 @@
 //! receives traverse permission on the root-owned account containers.
 use super::{User, validate_login};
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::{CStr, CString, c_char, c_int},
     fs::File,
@@ -16,6 +16,7 @@ unsafe extern "C" {
     fn parcela_local_user(login: *const c_char) -> *mut c_char;
     fn parcela_current_executable(fd: c_int) -> c_int;
     fn parcela_user_uuid(uid: u32, uuid: *mut u8) -> c_int;
+    fn parcela_group_uuid(gid: u32, uuid: *mut u8) -> c_int;
     fn parcela_grant(fd: c_int, uuid: *const u8, directory: c_int) -> c_int;
     fn parcela_check_acl(
         path: *const c_char,
@@ -67,7 +68,39 @@ pub(crate) fn kernel_uuid(uid: u32) -> Result<Uuid> {
     Ok(Uuid::from_bytes(uuid))
 }
 
-pub(super) fn local_user(login: &str) -> Result<User> {
+/// [user, primary group] in the local directory. The service names and
+/// numbers alone cannot authorize an account recreated after deletion.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceIds {
+    pub edge: [Uuid; 2],
+    pub issuer: [Uuid; 2],
+}
+
+impl ServiceIds {
+    pub(crate) fn new() -> Self {
+        Self {
+            edge: [Uuid::new_v4(), Uuid::new_v4()],
+            issuer: [Uuid::new_v4(), Uuid::new_v4()],
+        }
+    }
+
+    pub(crate) fn verify(self, edge: u32, issuer: u32) -> Result<()> {
+        for (id, [user, group]) in [(edge, self.edge), (issuer, self.issuer)] {
+            let mut bytes = [0u8; 16];
+            // SAFETY: mbr_gid_to_uuid needs exactly sixteen writable bytes.
+            ensure!(
+                kernel_uuid(id)? == user
+                    && unsafe { parcela_group_uuid(id, bytes.as_mut_ptr()) } == 0
+                    && Uuid::from_bytes(bytes) == group,
+                "service user or group UUID changed"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::machine) fn local_user(login: &str) -> Result<User> {
     validate_login(login)?;
     let name = CString::new(login)?;
     // SAFETY: name is live for this call, and decode consumes the OD allocation.
