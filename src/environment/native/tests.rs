@@ -453,7 +453,13 @@ fn child_server(role: &str) {
     if role == "inherited" {
         // The listening socket is still held on stderr. Keep the process
         // alive without serving a single client under the new image.
-        fs::write(path.join("executed"), std::process::id().to_string()).unwrap();
+        // The observer treats existence as the completed exec notification.
+        // Publish the PID atomically so it never sees an empty new file.
+        crate::state::private::write_bytes(
+            &path.join("executed"),
+            std::process::id().to_string().as_bytes(),
+        )
+        .unwrap();
         until(|| path.join("finished").exists());
         return;
     }
