@@ -162,11 +162,7 @@ impl GitHub for GitHubApp {
         })
     }
 
-    fn access(&self, user: &Self::User, slug: &str, observe: Observer<'_>) -> Result<Access> {
-        self.access_until(user, slug, observe, None)
-    }
-
-    fn access_until(
+    fn access(
         &self,
         user: &Self::User,
         slug: &str,
@@ -216,16 +212,6 @@ impl GitHub for GitHubApp {
     }
 
     fn pull(
-        &self,
-        user: &Self::User,
-        slug: &str,
-        number: u64,
-        observe: Observer<'_>,
-    ) -> Result<Pull> {
-        self.pull_until(user, slug, number, observe, None)
-    }
-
-    fn pull_until(
         &self,
         user: &Self::User,
         slug: &str,

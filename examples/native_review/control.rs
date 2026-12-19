@@ -9,8 +9,8 @@ use hyper::{
 };
 use parcela::review::{
     authority::{
-        Access, Authority, Browser, Exchange, GitHub, Launch, Observer, Policy, Pull, Review,
-        Revocation,
+        Access, Authority, Browser, Exchange, GitHub, Launch, Observer, Policy, Pull, ReadLimit,
+        Review, Revocation,
     },
     budget::{Approved, Reservation},
     source::{Boot, Manifest},
@@ -124,7 +124,13 @@ impl GitHub for Provider {
         Ok(())
     }
 
-    fn access(&self, _: &(), slug: &str, _: Observer<'_>) -> Result<Access> {
+    fn access(
+        &self,
+        _: &(),
+        slug: &str,
+        _: Observer<'_>,
+        _: Option<ReadLimit<'_>>,
+    ) -> Result<Access> {
         ensure!(slug == SLUG, "wrong fixture repository");
         Ok(Access {
             actor: 2,
@@ -142,7 +148,14 @@ impl GitHub for Provider {
         })
     }
 
-    fn pull(&self, _: &(), slug: &str, number: u64, _: Observer<'_>) -> Result<Pull> {
+    fn pull(
+        &self,
+        _: &(),
+        slug: &str,
+        number: u64,
+        _: Observer<'_>,
+        _: Option<ReadLimit<'_>>,
+    ) -> Result<Pull> {
         ensure!(slug == SLUG && number == self.pull, "wrong fixture pull");
         let state = *self.state.lock().unwrap();
         let changed = state == State::NewHead;

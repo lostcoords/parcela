@@ -276,13 +276,16 @@ fn deny_wrong_user_role_repository_or_client_before_the_next_call() -> Result<()
     ]);
     let (github, calls) = scripted(replies)?;
     let user = github.exchange(exchange())?;
-    assert!(github.access(&user, "other/shop", &|_| {}).is_err());
+    assert!(github.access(&user, "other/shop", &|_| {}, None).is_err());
     let (unrelated, _) = scripted(vec![])?;
-    assert!(unrelated.access(&user, SLUG, &|_| {}).is_err());
+    assert!(unrelated.access(&user, SLUG, &|_| {}, None).is_err());
     for _ in 0..actors.len() + repos.len() + permissions.len() {
-        assert!(github.access(&user, SLUG, &|_| {}).is_err());
+        assert!(github.access(&user, SLUG, &|_| {}, None).is_err());
     }
-    assert_eq!(github.access(&user, SLUG, &|_| {})?.role_name, "admin");
+    assert_eq!(
+        github.access(&user, SLUG, &|_| {}, None)?.role_name,
+        "admin"
+    );
     calls.join().unwrap()?;
     Ok(())
 }
@@ -389,7 +392,7 @@ fn deny_mismatched_pull_evidence_before_requesting_reviews() -> Result<()> {
     let (github, calls) = scripted(replies)?;
     let user = github.exchange(exchange())?;
     for _ in &bad {
-        assert!(github.pull(&user, SLUG, 42, &|_| {}).is_err());
+        assert!(github.pull(&user, SLUG, 42, &|_| {}, None).is_err());
     }
     let requests = calls.join().unwrap()?;
     assert!(

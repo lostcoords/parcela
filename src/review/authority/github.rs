@@ -59,7 +59,15 @@ pub trait GitHub {
     fn exchange(&self, request: Exchange<'_>) -> Result<Self::User>;
 
     /// Fresh authenticated user, repository and role for that exact user.
-    fn access(&self, user: &Self::User, slug: &str, observe: Observer<'_>) -> Result<Access>;
+    /// Interrupt network reads on expiry or withdrawal. Only the initial
+    /// sign-in precedes a session and uses the provider's own timeout.
+    fn access(
+        &self,
+        user: &Self::User,
+        slug: &str,
+        observe: Observer<'_>,
+        limit: Option<ReadLimit<'_>>,
+    ) -> Result<Access>;
 
     /// Fresh pull and all its reviews, oldest first. No cached listing.
     fn pull(
@@ -68,30 +76,8 @@ pub trait GitHub {
         slug: &str,
         number: u64,
         observe: Observer<'_>,
+        limit: Option<ReadLimit<'_>>,
     ) -> Result<Pull>;
-
-    /// Network adapters must interrupt blocked reads on expiry or withdrawal.
-    /// Synchronous in-memory providers need no separate I/O driver.
-    fn access_until(
-        &self,
-        user: &Self::User,
-        slug: &str,
-        observe: Observer<'_>,
-        _limit: Option<ReadLimit<'_>>,
-    ) -> Result<Access> {
-        self.access(user, slug, observe)
-    }
-
-    fn pull_until(
-        &self,
-        user: &Self::User,
-        slug: &str,
-        number: u64,
-        observe: Observer<'_>,
-        _limit: Option<ReadLimit<'_>>,
-    ) -> Result<Pull> {
-        self.pull(user, slug, number, observe)
-    }
 }
 
 pub struct Exchange<'a> {
@@ -383,7 +369,7 @@ impl<G: GitHub> Authority<G> {
     ) -> Result<Access> {
         let access = self
             .client
-            .access_until(user, &self.policy.slug, &|event| self.observe(event), limit)
+            .access(user, &self.policy.slug, &|event| self.observe(event), limit)
             .map_err(|error| https::redacted(error, "GitHub membership unavailable"))?;
         if !access.private
             || access.repository != self.policy.repository
@@ -436,7 +422,7 @@ impl<G: GitHub> Authority<G> {
                 }
             })?;
         ensure!(limit.active((self.now)()?), "review withdrawn");
-        let pull = self.client.pull_until(
+        let pull = self.client.pull(
             &session.user,
             &self.policy.slug,
             number,

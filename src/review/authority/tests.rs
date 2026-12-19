@@ -53,7 +53,13 @@ impl GitHub for Fake {
         Ok(())
     }
 
-    fn access(&self, _: &(), slug: &str, _: Observer<'_>) -> Result<Access> {
+    fn access(
+        &self,
+        _: &(),
+        slug: &str,
+        _: Observer<'_>,
+        _: Option<ReadLimit<'_>>,
+    ) -> Result<Access> {
         assert_eq!(slug, "team/shop");
         ensure!(!self.unavailable, "sensitive_provider_response");
         let mut access = Access {
@@ -71,7 +77,14 @@ impl GitHub for Fake {
         Ok(access)
     }
 
-    fn pull(&self, _: &(), slug: &str, number: u64, _: Observer<'_>) -> Result<Pull> {
+    fn pull(
+        &self,
+        _: &(),
+        slug: &str,
+        number: u64,
+        _: Observer<'_>,
+        _: Option<ReadLimit<'_>>,
+    ) -> Result<Pull> {
         assert_eq!(slug, "team/shop");
         assert!(matches!(number, 42 | 43));
         advance(self.delay);

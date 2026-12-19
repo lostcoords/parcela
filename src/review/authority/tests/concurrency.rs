@@ -74,14 +74,27 @@ impl GitHub for Provider {
         self.pause(Call::Exchange)
     }
 
-    fn access(&self, user: &(), slug: &str, observe: Observer<'_>) -> Result<Access> {
-        let access = Fake::default().access(user, slug, observe)?;
+    fn access(
+        &self,
+        user: &(),
+        slug: &str,
+        observe: Observer<'_>,
+        _: Option<ReadLimit<'_>>,
+    ) -> Result<Access> {
+        let access = Fake::default().access(user, slug, observe, None)?;
         self.pause(Call::Access)?;
         Ok(access)
     }
 
-    fn pull(&self, user: &(), slug: &str, number: u64, observe: Observer<'_>) -> Result<Pull> {
-        let mut pull = Fake::default().pull(user, slug, number, observe)?;
+    fn pull(
+        &self,
+        user: &(),
+        slug: &str,
+        number: u64,
+        observe: Observer<'_>,
+        _: Option<ReadLimit<'_>>,
+    ) -> Result<Pull> {
+        let mut pull = Fake::default().pull(user, slug, number, observe, None)?;
         if self.dismissed.load(Ordering::Relaxed) {
             pull.reviews[0].state = "DISMISSED".into();
         }
@@ -216,7 +229,7 @@ fn conflicting_reads_cannot_restore_an_older_approval() -> Result<()> {
     })?;
     assert!(result.is_err());
     let result = auth.client.stalled(Call::Pull, inspect, || {
-        let mut pr = Fake::default().pull(&(), "team/shop", 42, &|_| {})?;
+        let mut pr = Fake::default().pull(&(), "team/shop", 42, &|_| {}, None)?;
         pr.head = "d".repeat(40);
         auth.observe(Evidence::Pull(&pr));
         Ok(())
