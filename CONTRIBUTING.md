@@ -1,6 +1,6 @@
 # Contribute to Parcela
 
-Parcela's Rust CLI supervises local development processes. Caddy handles HTTPS and routing. Read [Architecture](https://parcela.run/docs/architecture) before changing lifecycle, routing, state, or process ownership.
+Parcela's Rust CLI supervises local development processes. The released CLI uses Caddy for HTTPS and routing. The native candidate has a dedicated Rust edge and issuer. Read [Architecture](https://parcela.run/docs/architecture) before changing lifecycle, routing, state, or process ownership.
 
 For the contract governing LAN and Tailscale routing, see the [multi-user sharing specification](https://github.com/lostcoords/parcela/blob/main/specs/sharing.md). It covers account ownership, enrollment, migration and acceptance tests.
 
@@ -21,15 +21,13 @@ Some Rust tests are randomized: the injector, `parcela.yaml` loading and their p
 
 ## Check the native HTTPS work
 
-The [replacement design](specs/native-ingress.md) is in development. Its independent check needs Rust and Node 24 or newer. It runs without Caddy, npm packages, machine enrollment or changes to system trust.
+The [replacement design](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress.md) is in development. Its independent check needs Rust, Git, jj and Node 24 or newer. It runs without Caddy, npm packages, machine enrollment or changes to system trust.
 
 ```sh
-cargo test --locked --lib ingress::
-cargo build --locked --example native-ingress
-node scripts/check-native.mjs target/debug/examples/native-ingress
+scripts/check-native
 ```
 
-The harness creates a temporary CA, two exact localhost certificates and two app fixtures. It changes the second route 100 times while checking WebSockets, HTTP/1.1, HTTP/2 and server-sent events. It must disconnect streams on the withdrawn route. The harness models accounts with UUIDs. It does not test separate OS users, a framework dev server or real trust stores. The CLI still uses Caddy.
+The script runs Clippy and the native library tests. The forwarding fixture creates a temporary CA, two exact localhost certificates and two app fixtures. It changes the second route 100 times while checking WebSockets, HTTP/1.1, HTTP/2 and server-sent events. It must disconnect streams on the withdrawn route. This fixture models accounts with UUIDs. Run the separate [installed tests](https://github.com/lostcoords/parcela/blob/main/specs/native-installation.md) on disposable guests for real accounts and browsers. Report results against the [acceptance criteria](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-contract.md#verification-and-operating-budgets), including skipped cases and unavailable platforms.
 
 ## Verify live behavior
 
