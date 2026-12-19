@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -19,6 +20,9 @@ type device struct {
 	peers     [3]*peer
 	queue     []loss
 	endpoints map[uint64]*endpoint
+	// Slot zero belongs to the device. Only Service IDs can be retired.
+	withdrawn [5]uint64
+	draining  [5]uint64
 	live      map[*bridge]bool
 	incoming  chan offer
 	done      chan struct{}
@@ -84,7 +88,7 @@ func (d *device) monitor() {
 }
 
 func (d *device) refresh() bool {
-	if !guest() {
+	if off, ok := marker("offline-device"); !guest() || !ok || off {
 		d.close(false)
 		return false
 	}
@@ -99,6 +103,21 @@ func (d *device) refresh() bool {
 		}
 		d.observe(p, signals{off, lost, rekey})
 	}
+	for id, e := range d.endpoints {
+		if id == 0 {
+			continue
+		}
+		lost, ok := fault("unapproved", slot(e.service))
+		if !ok {
+			d.close(false)
+			return false
+		}
+		if lost {
+			// One withdrawal per pass. An injected delay can release mu.
+			d.withdraw(id)
+			return current == d
+		}
+	}
 	return true
 }
 
@@ -106,7 +125,7 @@ func (d *device) close(logout bool) result {
 	current = nil
 	close(d.done)
 	for id := range d.endpoints {
-		d.withdraw(id)
+		d.remove(id)
 	}
 	defer d.dir.Close()
 	if len(d.queue) > 0 {
@@ -132,10 +151,37 @@ func slot(s service) int {
 	return 0
 }
 
+func fault(name string, i int) (bool, bool) {
+	return marker(name + "-" + strconv.Itoa(i))
+}
+
+// These methods run with mu held. Simulate latency without serializing other
+// callers or letting a delayed operation affect a successor device.
+func (d *device) delay() bool {
+	mu.Unlock()
+	select {
+	case <-time.After(2600 * time.Millisecond):
+	case <-d.done:
+	}
+	mu.Lock()
+	return current == d && d.refresh()
+}
+
 func (d *device) publish(s service) result {
 	i := slot(s)
 	if d.config.Names != "services" || i == 0 {
 		return fail("policy_denied")
+	}
+	if slow, ok := fault("slow-publish", i); !ok {
+		return fail("policy_denied")
+	} else if slow && !d.delay() {
+		return fail("device_closed")
+	}
+	if disabled, ok := fault("unapproved", i); !ok || disabled {
+		return fail("service_approval_required")
+	}
+	if d.draining[i] != 0 {
+		return fail("drain_pending")
 	}
 	for _, e := range d.endpoints {
 		if e.ip == s.IPs[0] || e.service.FQDN == s.FQDN {
@@ -149,7 +195,36 @@ func (d *device) publish(s service) result {
 	return result{"publication": e.id}
 }
 
-func (d *device) withdraw(id uint64) {
+func (d *device) retired(id uint64) bool {
+	return id != 0 && slices.Contains(d.withdrawn[:], id)
+}
+
+func (d *device) withdraw(id uint64) result {
+	if d.retired(id) {
+		return result{}
+	}
+	if id == 0 || d.endpoints[id] == nil {
+		return fail("binding_changed")
+	}
+	i := slot(d.endpoints[id].service)
+	d.remove(id)
+	d.draining[i] = id
+	if slow, ok := fault("slow-withdraw", i); !ok {
+		d.close(false)
+		return fail("publisher_failed")
+	} else if slow && !d.delay() {
+		return fail("device_closed")
+	}
+	if failed, ok := fault("fail-withdraw", i); !ok || failed {
+		d.close(false)
+		return fail("publisher_failed")
+	}
+	d.draining[i] = 0
+	d.withdrawn[i] = id
+	return result{}
+}
+
+func (d *device) remove(id uint64) {
 	if e := d.endpoints[id]; e != nil {
 		delete(d.endpoints, id)
 		close(e.done)
@@ -170,7 +245,7 @@ func (d *device) listen(e *endpoint, base int) bool {
 	for i := range d.peers {
 		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: base + i + 1})
 		if err != nil {
-			d.withdraw(e.id)
+			d.remove(e.id)
 			return false
 		}
 		e.tcp = append(e.tcp, l)
@@ -213,7 +288,7 @@ func (d *device) accept(fd int) result {
 	if o.client == nil {
 		return fail("idle")
 	}
-	if current != d || d.endpoints[o.id] != o.endpoint || !d.refresh() ||
+	if current != d || !d.refresh() || d.endpoints[o.id] != o.endpoint ||
 		!o.peer.available() || len(d.live) >= 128 {
 		o.client.Close()
 		return fail("idle")

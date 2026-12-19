@@ -46,7 +46,7 @@ type result map[string]any
 
 func fail(code string) result { return result{"error": code} }
 
-// Operations are serialized except while waiting for an incoming connection.
+// Release the mutex during connection waits and injected SDK delays.
 // The caller keeps ownership of the request buffer and its Unix socket.
 var (
 	mu      sync.Mutex
@@ -86,14 +86,16 @@ func call(input []byte, fd int) result {
 	case "publish":
 		return d.publish(req.Service)
 	case "withdraw":
-		d.withdraw(req.Publication)
-		return result{}
+		return d.withdraw(req.Publication)
 	case "status", "certificate":
 		name, label := d.identity.FQDN, "device"
 		status := result{"identity": d.identity}
 		if req.Publication != 0 {
 			e := d.endpoints[req.Publication]
 			if e == nil {
+				if d.retired(req.Publication) {
+					return fail("service_approval_required")
+				}
 				return fail("binding_changed")
 			}
 			name, label = e.service.FQDN, e.label

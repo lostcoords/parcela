@@ -73,9 +73,18 @@ Remove a marker before triggering the same event again.
 | `offline-1` | Lose peer 1 transport and refuse connections until removed. |
 | `rekey-1` | Rotate peer 1's key once and signal transport loss. |
 | `identity-1` | Signal identity loss for peer 1 and refuse connections until removed. |
+| `offline-device` | Close all sockets, including the dashboard. Refuse to open the embedded device until removed. |
+| `slow-publish-1` | Hold slot 1 activation for 2.6 seconds before binding sockets. |
+| `slow-withdraw-1` | Close slot 1 sockets and bridges immediately, then delay confirmation for 2.6 seconds. |
+| `fail-withdraw-1` | Fail slot 1 withdrawal with `publisher_failed` and close the entire device. Recovery requires reopening the enrolled identity. |
+| `unapproved-1` | Refuse slot 1 activation with `service_approval_required` or withdraw it on the next poll if already active. |
 | `renew` | Return `device-next.crt` and `device-next.key` on the next request. Services use `service-s-next.crt` and `service-s-next.key`. |
 
-Substitute `2` or `3` for the other peers. A peer loss closes its streams
-and rotates its app identity incarnation. Monitored control bindings require
+Peer markers accept indices 1 through 3. Service markers accept slots 1
+through 4. Delays release the SDK mutex so the dashboard and other slots
+can continue working. If a Service fails withdrawal, no successful receipt
+for that publication survives recovery.
+
+A peer loss closes its streams and rotates its app identity incarnation. Monitored control bindings require
 ordered event acknowledgement before reuse. Identity loss also retires the
 old watch. A normal browser connection closing leaves the peer unchanged.

@@ -144,3 +144,42 @@ func TestBridge(t *testing.T) {
 		t.Fatal("live after loss", err)
 	}
 }
+
+func TestWithdrawalReceipt(t *testing.T) {
+	d := device{endpoints: map[uint64]*endpoint{0: {}}}
+	d.withdrawn[2] = 17
+	d.draining[3] = 24
+	for _, id := range []uint64{0, 1, 24} {
+		if d.withdraw(id)["error"] != "binding_changed" {
+			t.Fatalf("unexpected receipt for ID %d", id)
+		}
+	}
+	if d.endpoints[0] == nil || len(d.withdraw(17)) != 0 || len(d.withdraw(17)) != 0 {
+		t.Fatal("device or completed receipt changed")
+	}
+}
+
+func TestDelayLeavesOtherCallsAvailableAndChecksDevice(t *testing.T) {
+	d := device{done: make(chan struct{})}
+	started, ready := make(chan struct{}), make(chan bool, 1)
+	go func() {
+		mu.Lock()
+		defer mu.Unlock()
+		close(started)
+		ready <- d.delay()
+	}()
+	<-started
+	go func() {
+		mu.Lock()
+		defer mu.Unlock()
+		close(d.done)
+	}()
+	select {
+	case live := <-ready:
+		if live {
+			t.Fatal("accepted delayed work for a different device")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SDK delay retained the mutex")
+	}
+}
