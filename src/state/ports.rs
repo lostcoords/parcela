@@ -194,11 +194,20 @@ fn bind_only(address: SocketAddr, reuse: bool) -> std::io::Result<OwnedFd> {
     {
         storage.ss_len = length as u8;
     }
-    let fd = unsafe { libc::socket(storage.ss_family as _, libc::SOCK_STREAM, 0) };
+    // A child launched while probing must not retain the port across exec.
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_STREAM;
+    let fd = unsafe { libc::socket(storage.ss_family as _, kind, 0) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    #[cfg(not(target_os = "linux"))]
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     let enable: libc::c_int = reuse.into();
     let bound = unsafe {
         libc::setsockopt(
@@ -229,6 +238,14 @@ mod tests {
     const IPV6_LOOPBACK_PORT: u16 = 47343;
     const IPV4_LOOPBACK_PORT: u16 = 47344;
 
+    #[test]
+    fn probe_socket_is_closed_on_exec() {
+        use std::os::fd::AsRawFd;
+        let probe = bind_only((Ipv4Addr::LOCALHOST, 0).into(), true).unwrap();
+        let flags = unsafe { libc::fcntl(probe.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn named_ports_exclude_time_wait_even_when_http_can_rebind() {
@@ -241,7 +258,16 @@ mod tests {
         peer.read_to_end(&mut Vec::new()).unwrap();
         drop(peer);
         drop(listener);
-        assert!(claim(address.port()).is_some());
+        // A concurrent fork can temporarily hold the listener until exec.
+        // Wait for HTTP reuse before checking the stricter named-port probe.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while claim(address.port()).is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "HTTP cannot reuse {address}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(claim_named(address.port()).is_none());
     }
 
