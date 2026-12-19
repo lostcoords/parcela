@@ -154,6 +154,14 @@ fn preflight(
     let jobs = Jobs::load(!owned.is_empty())?;
     let owned_ports: Vec<_> = owned.iter().map(|i| i.machine.local.port).collect();
     let reserved = next.is_some() && jobs.check_port(machine.local.port, &owned_ports)?;
+    #[cfg(target_os = "macos")]
+    let reserved = reserved
+        && (change.stage != Stage::Claiming
+            || journal
+                .installed
+                .as_ref()
+                .zip(change.next.as_ref())
+                .is_none_or(|(old, new)| platform::same_listener(&old.documents, &new.documents)));
     if let Some(next) = next {
         for a in next.accounts.iter().filter(|a| a.enabled) {
             if let Some(proof) = change.proofs.get(&a.id) {
@@ -336,7 +344,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         "installation changed during preflight; rerun the plan"
     );
     let _maintenance = acquire(&journal, resume)?;
-    if opts.is_some() && !check.reserved && !resume {
+    if opts.is_some() && (!check.reserved || cfg!(target_os = "macos")) && !resume {
         journal.pending.as_mut().unwrap().original_units = platform::snapshot()?;
     }
     journal.save()?;

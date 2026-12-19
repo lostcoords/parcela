@@ -39,7 +39,13 @@ fn pending() -> Result<Option<Machine>> {
         return Ok(None);
     };
     ensure!(meta.mode() & 0o7777 == 0o644, "invalid handover marker");
-    let candidate = Machine::parse(&read_admin(path)?)?;
+    // The installer can finish publishing between inspect and open.
+    // The edge will still require the exact committed machine below.
+    let text = match read_admin(path) {
+        Err(_) if files::inspect(path)?.is_none() => return Ok(None),
+        result => result?,
+    };
+    let candidate = Machine::parse(&text)?;
     candidate
         .service_ids
         .verify(candidate.edge_uid, candidate.issuer_uid)?;
@@ -133,6 +139,27 @@ fn pair(machine: &Machine, jobs: &Jobs) -> Result<()> {
     Ok(())
 }
 
+/// A kickstart reuses launchd's in-memory job. Changed edge templates must
+/// go through the same checked bootout/bootstrap as a port reassignment.
+pub(super) fn same_listener(older: &Documents, newer: &Documents) -> bool {
+    let path = plist(EDGE_JOB);
+    older
+        .get(&path)
+        .is_some_and(|value| Some(value) == newer.get(&path))
+}
+
+fn wait_for_claim(machine: &Machine) -> Result<()> {
+    wait(|| {
+        let jobs = Jobs::load(true)?;
+        pair(machine, &jobs)?;
+        claim(
+            machine,
+            jobs.pid(EDGE_JOB).context("launchd edge has no process")?,
+        )
+    })
+    .context("edge did not confirm both launchd sockets; machine policy has not been published")
+}
+
 pub(super) fn reserve(machine: &Machine, jobs: &Jobs) -> Result<()> {
     if !switching(machine)? {
         files::write(
@@ -152,7 +179,9 @@ pub(super) fn reserve(machine: &Machine, jobs: &Jobs) -> Result<()> {
         "requested port is occupied"
     );
     bootstrap(EDGE_JOB)?;
-    pair(machine, &Jobs::load(true)?)
+    // A matching kernel table alone cannot prove that launchd transferred
+    // both descriptors to our process. Keep rollback available until it does.
+    wait_for_claim(machine)
 }
 
 pub(super) fn before_policy(
@@ -164,17 +193,7 @@ pub(super) fn before_policy(
     let jobs = Jobs::load(true)?;
     if switching(machine)? {
         jobs.start(EDGE_JOB, upgrade)?;
-        wait(|| {
-            let jobs = Jobs::load(true)?;
-            pair(machine, &jobs)?;
-            claim(
-                machine,
-                jobs.pid(EDGE_JOB).context("launchd edge has no process")?,
-            )
-        })
-        .context(
-            "edge did not confirm both launchd sockets; machine policy has not been published",
-        )?;
+        wait_for_claim(machine)?;
     }
     if rotate && !upgrade {
         jobs.start(ISSUER_JOB, true)?;
@@ -230,36 +249,37 @@ pub(super) fn rollback(
     backup: &Documents,
 ) -> Result<()> {
     let current = snapshot()?;
-    if !switching(machine)? {
-        ensure!(
-            current == *backup || previous.is_some() && backup.is_empty(),
-            "missing launchd handover marker"
-        );
-        return Ok(());
-    }
-    verify_unit_paths()?;
-    let staged = documents(machine);
-    for (path, contents) in &current {
-        ensure!(
-            backup.get(path) == Some(contents) || staged.get(path) == Some(contents),
-            "unexpected job during rollback at {path}"
-        );
-    }
-    Jobs::load(true)?.stop(EDGE_JOB)?;
     let path = plist(EDGE_JOB);
-    if let Some(data) = backup.get(&path) {
-        files::write(Path::new(&path), data, 0o644, 0)?;
+    if switching(machine)? {
+        verify_unit_paths()?;
+        let staged = documents(machine);
+        for (path, contents) in &current {
+            ensure!(
+                backup.get(path) == Some(contents) || staged.get(path) == Some(contents),
+                "unexpected job during rollback at {path}"
+            );
+        }
+        Jobs::load(true)?.stop(EDGE_JOB)?;
+        if let Some(data) = backup.get(&path) {
+            files::write(Path::new(&path), data, 0o644, 0)?;
+        } else {
+            files::remove(Path::new(&path))?;
+        }
+        ensure!(snapshot()? == *backup, "launchd rollback incomplete");
+        files::remove(Path::new(SWITCH))?;
     } else {
-        files::remove(Path::new(&path))?;
+        ensure!(current == *backup, "missing launchd handover marker");
     }
-    ensure!(snapshot()? == *backup, "launchd rollback incomplete");
-    files::remove(Path::new(SWITCH))?;
-    if let Some(previous) = previous {
+    // A crash after removing the handover marker must still restore the
+    // previous job. Never bootstrap a job absent from the verified backup.
+    if let Some(previous) = previous
+        && backup.contains_key(&path)
+    {
         ensure!(
             Machine::load()? == *previous,
             "previous policy changed during handover"
         );
-        bootstrap(EDGE_JOB)?;
+        Jobs::load(true)?.start(EDGE_JOB, false)?;
         wait_ready(previous)?;
     }
     Ok(())
@@ -282,6 +302,18 @@ mod tests {
     use super::super::{Install, journal::Journal, plan::Request};
     use super::*;
     use crate::machine::policy::{POLICY, STATE, admin_directory};
+
+    #[test]
+    fn an_edge_template_change_requires_a_fresh_socket_handover() {
+        let mut before = Documents::from([(plist(EDGE_JOB), "v1".into())]);
+        let mut after = before.clone();
+        after.insert(plist(ISSUER_JOB), "issuer-v2".into());
+        assert!(same_listener(&before, &after));
+        after.insert(plist(EDGE_JOB), "v2".into());
+        assert!(!same_listener(&before, &after));
+        before.clear();
+        assert!(!same_listener(&before, &after));
+    }
 
     #[test]
     #[ignore = "read-only system directory and launchd availability check on a clean Mac"]
