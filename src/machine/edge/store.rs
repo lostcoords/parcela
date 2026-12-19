@@ -241,7 +241,7 @@ impl Store {
             tx.execute("INSERT INTO runs(account,workspace,run,plan) VALUES (?1,?2,?3,?4)",
                 params![account,workspace,run,encoded])?;
             let generation = tx.last_insert_rowid();
-            let mut ports = allocate(tx, policy.backend, generation, plan.ports.len() + plan.services.len())?.into_iter();
+            let mut ports = allocate(tx, policy.backend, policy.local.port, generation, plan.ports.len() + plan.services.len())?.into_iter();
             let mut result = Allocation { generation, run: plan.run, workspace: plan.workspace,
                 endpoints: BTreeMap::new(), ports: BTreeMap::new() };
             for (service, label) in &plan.services {
@@ -429,6 +429,7 @@ fn suffix(width: usize) -> String {
 fn allocate(
     tx: &Transaction<'_>,
     range: Backend,
+    local: u16,
     generation: i64,
     count: usize,
 ) -> Result<Vec<u16>> {
@@ -444,7 +445,7 @@ fn allocate(
     let first = Uuid::new_v4().as_fields().0 % span;
     for step in 0..span {
         let port = range.first + ((step + first) % span) as u16;
-        if busy.contains(&port) {
+        if port == local || busy.contains(&port) {
             continue;
         }
         let Ok(_v4) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else {

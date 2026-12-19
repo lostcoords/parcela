@@ -1,0 +1,18 @@
+#!/bin/bash
+# Build a clean, RAM-only Arch systemd machine. Never install on the host.
+set -euo pipefail
+[[ $# -ge 2 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    exit 2
+}
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-guest.sh"
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+pack_guest
+if ! run_guest 180 4 || ! grep -q '^PARCELA-NATIVE-COMPLETE' "$tmp/log"; then
+    tail -n 75 "$tmp/log" >&2
+    exit 1
+fi
+grep '^PASS ' "$tmp/log"
+[[ $(grep -c '^PASS ' "$tmp/log") == 5 ]]

@@ -344,6 +344,7 @@ pub(super) fn prepare_request(
     authority: &str,
     peer: IpAddr,
     websocket: bool,
+    dashboard: bool,
 ) {
     strip_hop_headers(headers, websocket);
     let host = HeaderValue::from_str(authority).expect("canonical route authority");
@@ -363,7 +364,13 @@ pub(super) fn prepare_request(
             .split(|b| *b == b';')
             .map(<[u8]>::trim_ascii)
         {
-            if pair.is_empty() || reserved_cookie(pair) {
+            if pair.is_empty()
+                || (if dashboard {
+                    !pair.starts_with(b"__Host-parcela-session=")
+                } else {
+                    reserved_cookie(pair)
+                })
+            {
                 continue;
             }
             if !cookies.is_empty() {
@@ -380,12 +387,18 @@ pub(super) fn prepare_request(
     }
 }
 
-pub(super) fn prepare_response(headers: &mut HeaderMap, websocket: bool) {
+pub(super) fn prepare_response(headers: &mut HeaderMap, websocket: bool, dashboard: bool) {
     strip_hop_headers(headers, websocket);
     let cookies: Vec<_> = headers
         .get_all(header::SET_COOKIE)
         .iter()
-        .filter(|field| app_cookie(field))
+        .filter(|field| {
+            if dashboard {
+                field.as_bytes().starts_with(b"__Host-parcela-session=")
+            } else {
+                app_cookie(field)
+            }
+        })
         .cloned()
         .collect();
     headers.remove(header::SET_COOKIE);
@@ -501,7 +514,7 @@ mod tests {
         assert_eq!(authorize(&r, APP, 443), Ok(()));
         assert!(websocket(&r));
         let mut h = r.headers().clone();
-        prepare_request(&mut h, APP, "127.0.0.1".parse().unwrap(), true);
+        prepare_request(&mut h, APP, "127.0.0.1".parse().unwrap(), true, false);
         assert_eq!(h["connection"], "Upgrade");
         assert_eq!(h["upgrade"], "websocket");
         assert!(websocket_response(&h));
@@ -668,7 +681,7 @@ mod tests {
         ] {
             h.append(name, value.parse().unwrap());
         }
-        prepare_request(&mut h, APP, "127.0.0.1".parse().unwrap(), false);
+        prepare_request(&mut h, APP, "127.0.0.1".parse().unwrap(), false, false);
         assert_eq!(h.len(), 6);
         assert_eq!(h["cookie"], "a=1; b=x=y");
         assert_eq!(h["authorization"], "app");
@@ -691,9 +704,38 @@ mod tests {
         }
         h.insert(header::CONNECTION, "X-Hop".parse().unwrap());
         h.insert("x-hop", "drop".parse().unwrap());
-        prepare_response(&mut h, false);
+        prepare_response(&mut h, false, false);
         assert_eq!(h.len(), 2);
         let cookies: Vec<_> = h.get_all(header::SET_COOKIE).iter().collect();
         assert_eq!(cookies, ["a=1; Path=/", "b=2; HttpOnly"]);
+    }
+
+    #[test]
+    fn only_the_reserved_origin_receives_dashboard_cookies() {
+        let mut h = HeaderMap::new();
+        for pair in [
+            "app=one",
+            "__Host-parcela-session=two",
+            "__Host-parcela-access=three",
+            "__Host-parcela-session=four",
+        ] {
+            h.append(header::COOKIE, pair.parse().unwrap());
+            h.append(header::SET_COOKIE, pair.parse().unwrap());
+        }
+        let mut local = h.clone();
+        for (headers, dashboard, request, issued) in [
+            (&mut local, false, "app=one", 1),
+            (
+                &mut h,
+                true,
+                "__Host-parcela-session=two; __Host-parcela-session=four",
+                2,
+            ),
+        ] {
+            prepare_request(headers, APP, "127.0.0.1".parse().unwrap(), false, dashboard);
+            assert_eq!(headers[header::COOKIE], request);
+            prepare_response(headers, false, dashboard);
+            assert_eq!(headers.get_all(header::SET_COOKIE).iter().count(), issued);
+        }
     }
 }

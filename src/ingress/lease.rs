@@ -32,6 +32,7 @@ pub(super) struct Reservation {
 pub(super) struct Route {
     pub backend: Arc<dyn Backend>,
     pub grants: Option<Grants>,
+    pub dashboard: bool,
     publication: Publication,
     life: Lifetime,
     listener: watch::Receiver<()>,
@@ -99,6 +100,7 @@ impl Reservation {
         *slot = Some(Route {
             backend,
             grants: grants.clone(),
+            dashboard: access == Access::Dashboard,
             publication,
             life,
             listener: self.listener.clone(),
@@ -146,7 +148,9 @@ impl Lease {
 
 impl Route {
     pub fn active(&self) -> bool {
-        matches!(self.listener.has_changed(), Ok(false)) && self.life.live()
+        matches!(self.listener.has_changed(), Ok(false))
+            && self.life.live()
+            && self.backend.available()
     }
 
     pub async fn revoked(mut self) {

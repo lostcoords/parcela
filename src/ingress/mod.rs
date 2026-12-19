@@ -10,6 +10,7 @@ mod http2;
 pub mod issuer;
 mod lease;
 mod lifetime;
+pub(crate) use lifetime::elapsed;
 mod output;
 mod policy;
 
@@ -40,6 +41,8 @@ use uuid::Uuid;
 pub enum Access {
     Local,
     Paired,
+    /// Only an edge-allocated control hostname may terminate this route.
+    Dashboard,
 }
 
 /// Opaque capability for one durable name. Old writers cannot reassign or

@@ -1,2 +1,178 @@
-//! The edge holds no developer credentials and never receives a dial target.
+//! Two dedicated service roles. The edge holds no developer credentials
+//! and never receives a dial target. The issuer never listens on TCP.
+mod directory;
+pub mod protocol;
+mod session;
 pub mod store;
+
+use super::{
+    install, ipc,
+    policy::{ANCHOR, Account, EDGE_SOCKET, ISSUER_SOCKET, Machine, SIGNER},
+};
+use crate::{
+    ingress::{
+        Listener,
+        issuer::{Anchor, Certificates, Client, Signer},
+    },
+    state::private::Lock,
+};
+use anyhow::{Context, Result, ensure};
+use directory::Directory;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::{Arc, Mutex, atomic::AtomicU64},
+    time::Duration,
+};
+use store::Store;
+use tokio::{
+    net::{TcpListener, UnixListener},
+    sync::{Semaphore, watch},
+    task::{JoinSet, spawn_blocking},
+    time::{MissedTickBehavior, interval},
+};
+use uuid::Uuid;
+
+pub async fn issuer() -> Result<()> {
+    let machine = Machine::load()?;
+    ipc::role(machine.issuer_uid)?;
+    let path = Path::new(ISSUER_SOCKET);
+    let _lock = Lock::acquire(&path.with_extension("lock"))?;
+    let signer = Signer::open(Path::new(SIGNER))?;
+    let socket = ipc::bind(path, 0o660)?;
+    signer
+        .serve(socket, machine.edge_uid, move |name, binding| {
+            let now = Machine::load()?;
+            ensure!(
+                now.id == machine.id
+                    && now.issuer_uid == machine.issuer_uid
+                    && now.edge_uid == machine.edge_uid,
+                "installation_changed"
+            );
+            store::authorized(&now, name, binding)
+        })
+        .await
+}
+
+struct Edge {
+    epoch: Uuid,
+    policy: watch::Sender<Arc<Machine>>,
+    store: Store,
+    directory: Arc<Directory>,
+    revision: AtomicU64,
+    connected: Mutex<HashSet<Uuid>>,
+}
+
+impl Edge {
+    async fn monitor(self: Arc<Self>) -> Result<()> {
+        let mut clock = interval(Duration::from_millis(400));
+        clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            clock.tick().await;
+            let next = spawn_blocking(Machine::load).await??;
+            let old = self.policy.borrow().clone();
+            if next == *old {
+                continue;
+            }
+            ensure!(
+                next.id == old.id
+                    && next.revision > old.revision
+                    && next.edge_uid == old.edge_uid
+                    && next.issuer_uid == old.issuer_uid
+                    && next.local == old.local,
+                "incompatible_machine_policy"
+            );
+            let changed = next.clone();
+            let store = self.store.clone();
+            spawn_blocking(move || store.sync_policy(&changed)).await??;
+            for a in old.accounts.iter().filter(|a| a.enabled) {
+                if let Ok(new) = next.account(a.uid)
+                    && new.id == a.id
+                {
+                    // A quota change needs new admission semaphores. Until
+                    // that is supported atomically, restart fail-closed.
+                    ensure!(a.streams == new.streams, "stream_quota_changed");
+                } else {
+                    self.directory.disable(a.id);
+                }
+            }
+            self.policy.send_replace(Arc::new(next));
+        }
+    }
+
+    async fn serve(self: Arc<Self>, socket: UnixListener) -> Result<()> {
+        let mut handshakes = HashMap::<u32, Arc<Semaphore>>::new();
+        let mut tasks = JoinSet::new();
+        loop {
+            while tasks.try_join_next().is_some() {}
+            let (peer, _) = socket.accept().await?;
+            let Ok(cred) = peer.peer_cred() else { continue };
+            let Ok(account) = self.policy.borrow().account(cred.uid()).cloned() else {
+                continue;
+            };
+            let permits = handshakes
+                .entry(account.uid)
+                .or_insert_with(|| Arc::new(Semaphore::new(3)));
+            let Ok(permit) = permits.clone().try_acquire_owned() else {
+                continue;
+            };
+            let server = self.clone();
+            tasks.spawn(async move {
+                let _permit = permit;
+                let _ = session::serve(peer, server, account).await;
+            });
+        }
+    }
+}
+
+pub async fn run() -> Result<()> {
+    let machine = Machine::load()?;
+    ipc::role(machine.edge_uid)?;
+    let path = Path::new(EDGE_SOCKET);
+    let _lock = Lock::acquire(&path.with_extension("lock"))?;
+    let sockets = install::listeners(&machine)?
+        .into_iter()
+        .map(|s| {
+            s.set_nonblocking(true)?;
+            TcpListener::from_std(s)
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let store = Store::open(&machine)?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = Arc::new(Certificates::default());
+    let (listener, registry) = Listener::local(sockets, tls.clone(), provider.clone())?;
+    let issuer = Client::new(
+        ISSUER_SOCKET.into(),
+        machine.issuer_uid,
+        Anchor::read(Path::new(ANCHOR), 0)?,
+    );
+    let directory = Arc::new(Directory::new(registry, tls, provider, issuer));
+    let accounts: HashMap<Uuid, &Account> = machine
+        .accounts
+        .iter()
+        .filter(|a| a.enabled)
+        .map(|a| (a.id, a))
+        .collect();
+    for (owner, name) in store.names()? {
+        directory.load(
+            accounts.get(&owner).context("unknown_reservation_owner")?,
+            &name,
+            false,
+        )?;
+    }
+    let edge = Arc::new(Edge {
+        epoch: Uuid::new_v4(),
+        revision: AtomicU64::new(1),
+        policy: watch::channel(Arc::new(machine)).0,
+        store,
+        directory: directory.clone(),
+        connected: Mutex::default(),
+    });
+    let socket = ipc::bind(path, 0o666)?;
+    tokio::select! {
+        result=listener.run()=>result.context("https_stopped"),
+        result=directory.maintain()=>result,
+        result=edge.clone().monitor()=>result,
+        result=edge.serve(socket)=>result,
+    }
+}

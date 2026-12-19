@@ -1,0 +1,93 @@
+#!/bin/bash
+# This test is destructive only inside a newly booted, disposable guest.
+set -Eeuo pipefail
+[[ $EUID == 0 && $PPID == 1 && $0 == /check ]] && grep -qw parcelavm /proc/cmdline || exit 2
+report_failure() {
+    echo "FAILED line $1"
+    journalctl -b --no-pager -n 30 -u parcela-edge -u parcela-issuer -u parcela-https.socket
+    exit 1
+}
+trap 'report_failure "$LINENO"' ERR
+export PATH=/usr/local/bin:/usr/bin HOME=/root PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 DO_NOT_TRACK=1
+mkdir -p /var/tmp /var/log /var/lib /usr/local/bin
+chmod 1777 /tmp /var/tmp
+ip link set lo up
+useradd -m alice
+useradd -m bob
+useradd -m charlie
+[[ ! -e /usr/local/bin/parcela ]]
+! command -v caddy || exit 1
+stage=/opt/parcela/staging/parcela
+args=(install --account alice --account bob --streams 32 --port 32443)
+as_user() {
+    local user=$1
+    shift
+    setpriv --reuid="$user" --regid="$user" --init-groups env HOME="/home/$user" USER="$user" "$@"
+}
+reject() {
+    if "$@" >/run/negative 2>&1; then echo 'unexpected success'; exit 1; fi
+}
+check_change() {
+    python -c 'import json,sys
+assert json.load(sys.stdin)["changed"] == (sys.argv[1]=="yes")' "$1"
+}
+edge_pid() { systemctl show -P MainPID parcela-edge; }
+issuer_pid() { systemctl show -P MainPID parcela-issuer; }
+cd /
+reject as_user alice "$stage" "${args[@]}"
+# An unrelated listener at the desired address must stay in place.
+systemd-socket-activate -l "127.0.0.1:32443" -a /usr/bin/cat >/dev/null 2>&1 &
+holder=$!
+for _ in {1..50}; do ss -H -ltn "sport = :32443" | grep -q . && break; sleep .02; done
+reject "$stage" "${args[@]}"
+kill -0 "$holder"
+kill "$holder"
+wait "$holder" || true
+"$stage" "${args[@]}" --plan | check_change yes
+[[ ! -e /etc/parcela && ! -e /var/lib/parcela && ! -e /etc/systemd/system/parcela-edge.service ]]
+echo
+echo 'PASS occupied listener preserved and clean plan made no changes'
+"$stage" "${args[@]}" >/run/initial
+check_change yes </run/initial
+[[ -x /usr/local/bin/parcela && -S /run/parcela/issuer/sign.sock && -S /run/parcela/edge/control.sock ]]
+[[ $(ss -H -ltn "sport = :32443" | wc -l) == 2 ]]
+[[ $(ss -H -ltn "sport = :443 or sport = :80" | wc -l) == 0 ]]
+systemctl is-active --quiet parcela-edge
+systemctl is-active --quiet parcela-issuer
+edge=$(edge_pid)
+signer=$(issuer_pid)
+[[ $edge -gt 1 && $signer -gt 1 && $edge != "$signer" ]]
+[[ $(stat -c %U /proc/"$edge") == parcela-edge && $(stat -c %U /proc/"$signer") == parcela-issuer ]]
+reject as_user alice cat /var/lib/parcela/signer/issuer.pem
+reject as_user parcela-edge cat /var/lib/parcela/signer/issuer.pem
+reject as_user parcela-issuer cat /var/lib/parcela/maintenance/root.pem
+reject as_user parcela-issuer test -w /var/lib/parcela/edge/registry.sqlite3
+as_user parcela-issuer test -r /var/lib/parcela/edge/registry.sqlite3
+as_user parcela-issuer test -r /var/lib/parcela/signer/issuer.pem
+echo 'PASS fresh two-account provisioning, exact activated listeners and private service roles'
+parcela "${args[@]}" | check_change no
+[[ $edge == "$(edge_pid)" && $signer == "$(issuer_pid)" ]]
+echo 'PASS idempotent install keeps service processes'
+parcela install --account charlie >/run/more
+[[ $edge == "$(edge_pid)" && $signer == "$(issuer_pid)" ]]
+parcela install --disable charlie >/run/disabled
+parcela install --reenroll charlie >/run/reenrolled
+python - <<'PY'
+import json
+def item(name):
+    return next(a for a in json.load(open("/run/"+name))["accounts"] if a["login"]=="charlie")
+assert not item("disabled")["enabled"]
+assert item("more")["state"]!=item("reenrolled")["state"]
+PY
+echo 'PASS live enrollment, disable and new identity'
+first=$(sha256sum /etc/parcela/root.crt)
+as_user alice touch /home/alice/kept
+parcela uninstall --plan | check_change yes
+parcela uninstall | check_change yes
+[[ ! -e /usr/local/bin/parcela && ! -e /etc/parcela/root.crt && -f /home/alice/kept ]]
+[[ $(ss -H -ltn "sport = :32443" | wc -l) == 0 ]]
+"$stage" uninstall | check_change no
+"$stage" "${args[@]}" | check_change yes
+[[ $(sha256sum /etc/parcela/root.crt) != "$first" && -f /home/alice/kept ]]
+echo 'PASS clean uninstall and reinstall retain source, release sockets and rotate CA'
+echo PARCELA-NATIVE-COMPLETE

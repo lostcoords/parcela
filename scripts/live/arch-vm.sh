@@ -32,12 +32,20 @@ done
         bsdtar -xf "$package" -C "$root" --no-same-owner
     done
 )
-(
-    cd "$base"
-    cargo build --locked
-    install -m755 "${CARGO_TARGET_DIR:-target}/debug/parcela" "$root/usr/local/bin/parcela"
-)
-install -m755 "$(command -v caddy)" "$root/usr/local/bin/caddy"
+if [[ $guest == "$base/scripts/live/native-guest.sh" ]]; then
+    (
+        cd "$base"
+        cargo build --locked --features native --bin parcela
+        install -Dm755 "${CARGO_TARGET_DIR:-target}/debug/parcela" "$root/opt/parcela/staging/parcela"
+    )
+else
+    (
+        cd "$base"
+        cargo build --locked
+        install -m755 "${CARGO_TARGET_DIR:-target}/debug/parcela" "$root/usr/local/bin/parcela"
+    )
+    install -m755 "$(command -v caddy)" "$root/usr/local/bin/caddy"
+fi
 install -m755 "$guest" "$root/check"
 ln -s /usr/lib/systemd/systemd "$root/init"
 cat >"$root/etc/systemd/system/parcela-check.service" <<'UNIT'

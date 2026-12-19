@@ -14,6 +14,10 @@ include = ["build.rs", "src/**", ".agents/skills/parcela/SKILL.md", "/docs/app/v
 [package.metadata.dist]
 dist = true
 
+[features]
+# Build the gated replacement separately. No runtime backend selection.
+native = []
+
 [dependencies]
 anyhow = "1.0"
 base64 = "0.23"

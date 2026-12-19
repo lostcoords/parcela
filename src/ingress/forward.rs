@@ -130,6 +130,7 @@ pub(super) async fn handle(
         Err(code) => return empty(code),
     };
     let shared = op.route.grants.is_some();
+    let dashboard = op.route.dashboard;
     if !shared && req.uri().path().starts_with("/_parcela/") {
         return empty(
             if req.method() == Method::HEAD && req.uri().path() == "/_parcela/unavailable" {
@@ -162,9 +163,18 @@ pub(super) async fn handle(
         req.headers_mut().remove(header::EXPECT);
     }
     let websocket = policy::websocket(&req);
+    if websocket && dashboard {
+        return empty(StatusCode::FORBIDDEN);
+    }
     let front = websocket.then(|| (upgrade::on(&mut req), policy::Upgrade::offer(req.headers())));
     let trailers = req.version() == Version::HTTP_2 || policy::wants_trailers(req.headers());
-    policy::prepare_request(req.headers_mut(), &authority, conn.peer, websocket);
+    policy::prepare_request(
+        req.headers_mut(),
+        &authority,
+        conn.peer,
+        websocket,
+        dashboard,
+    );
     if req.version() == Version::HTTP_2
         && !req.body().is_end_stream()
         && !req.headers().contains_key(header::CONTENT_LENGTH)
@@ -245,11 +255,11 @@ pub(super) async fn handle(
             .boxed_unsync()
         })
     };
-    policy::prepare_response(reply.headers_mut(), switching);
+    policy::prepare_response(reply.headers_mut(), switching, dashboard);
     if !trailers {
         reply.headers_mut().remove(header::TRAILER);
     }
-    if shared {
+    if shared || dashboard {
         private(&mut reply);
     }
     reply.extensions_mut().insert(op);
