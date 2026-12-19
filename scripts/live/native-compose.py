@@ -22,11 +22,15 @@ hooks:
       set -eu
       test -n "$PARCELA_COMPOSE_WRITER_ID"
       test "$(docker exec "$PARCELA_COMPOSE_READER_ID" /usr/bin/cat /data/value)" = available
+      printf '%s\\n' "$PARCELA_COMPOSE_READER_ID" >> "$PARCELA_DATA_DIR/reader-id"
       printf 'setup\\n' >> setup-count
 services:
   web:
     depends_on: [dependencies]
-    command: exec /usr/bin/python -u /native-app.py
+    command: |
+      set -eu
+      test "$(cat "$PARCELA_DATA_DIR/reader-id")" = "$PARCELA_COMPOSE_READER_ID"
+      exec /usr/bin/python -u /native-app.py
     http: {healthcheck: /}
   dependencies:
     compose:
@@ -104,6 +108,17 @@ def inventory(workspace):
     return resource(workspace)["compose"]
 
 
+def verify_data(status, location, ids):
+    workspace = status["workspace"]
+    home = Path("/home/alice/.local/share/parcela/workspaces") / workspace / "data"
+    installation = Path(status["environment_file"]).parent / "data"
+    data, unused = (home, installation) if location == "home" else (installation, home)
+    record = resource(workspace)
+    assert status["data_location"] == location and Path(record["data"]) == data
+    assert not unused.exists() and (data / "reader-id").read_text() == ids["reader"] + "\n"
+    assert record["compose"]["observed"]["containers"] == ids
+
+
 def verify(source, status):
     assert status["ready"] and not status["shares"]
     assert (source / "setup-count").read_text() == "setup\n"
@@ -173,7 +188,11 @@ def changed_before_stop(source, ids, private):
 def exercise():
     rejected_start()
     compose_probes.exercise(sys.modules[__name__])
-    a, b = prepare("left"), prepare("right")
+    config = Path("/home/alice/.config/parcela/config.yaml")
+    guest.run("alice", "mkdir", "-p", "-m", "700", config.parent)
+    assert not config.exists() and not config.is_symlink()
+    owned(config, "version: 1\ndata_location: home\n")
+    a = prepare("left")
     settings = a / "compose.yaml"
     owned(settings, COMPOSE.replace("    command:", "    ports: ['5432']\n    command:"))
     assert "compose_config" in cli(a, "up", success=False)["error"]
@@ -209,9 +228,14 @@ def exercise():
         print("PASS idle rootless daemon cannot start containers without the account manager bus", flush=True)
     first = cli(a, "up")
     ids = verify(a, first)
+    verify_data(first, "home", ids)
+    owned(config, "version: 1\ndata_location: installation\n")
+    b = prepare("right")
+    config.unlink()
     compose_controls.exercise(sys.modules[__name__], origin, headers, first)
     second = cli(b, "up")
     other = verify(b, second)
+    verify_data(second, "installation", other)
     assert first["name"] == second["name"] and first["workspace"] != second["workspace"]
     assert not set(ids.values()).intersection(other.values())
     docker("exec", ids["writer"], "/usr/bin/bash", "-c", "printf mine >/data/only-here")
@@ -221,12 +245,14 @@ def exercise():
     guest.poll(lambda: cli(a, "status")["owner_pid"] not in (None, first["owner_pid"]))
     recovered = cli(a, "status", "--wait")
     assert recovered["run"] == first["run"] and verify(a, recovered) == ids
+    verify_data(recovered, "home", ids)
     assert verify(b, cli(b, "status")) == other
     print("PASS owner crash recovers the same running dependencies without setup replay", flush=True)
     os.kill(recovered["owner_pid"], signal.SIGKILL)
     stopped = cli(a, "down", "--if-run", first["run"])
     assert stopped["state"] == "stopped" and not stopped["active"] and not stopped["release_pending"]
     assert not inventory(first["workspace"])["program"]["active"]
+    verify_data(stopped, "home", ids)
     assert "run_changed" in cli(a, "down", "--if-run", first["run"], success=False)["error"]
     print("PASS immediate stop after owner loss adopts and releases the exact run once", flush=True)
     assert verify(b, cli(b, "status")) == other
@@ -243,9 +269,10 @@ def exercise():
     owned(a / "parcela.yaml", MANIFEST.replace("    http:", STOP + "    http:"))
     again = cli(a, "up")
     assert verify(a, again) == ids and again["run"] != first["run"]
+    verify_data(again, "home", ids)
     assert docker("exec", ids["reader"], "/usr/bin/cat", "/data/only-here") == "mine"
     assert "run_changed" in cli(a, "down", "--if-run", first["run"], success=False)["error"]
-    print("PASS pinned configuration, stale stop, exact IDs and volume bytes across runs", flush=True)
+    print("PASS pinned home data, Compose IDs and volume bytes survive changed defaults, recovery and restart", flush=True)
     error = cli(a, "down", "--if-run", again["run"], success=False)["error"]
     assert "cleanup_failed" in error and "Compose dependencies" in error, error
     assert all(item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
@@ -283,6 +310,7 @@ def recover(phase):
         check = '''    stop: |
       set -eu
       echo invoked >> checked-stop
+      test "$(cat "$PARCELA_DATA_DIR/reader-id")" = "$PARCELA_COMPOSE_READER_ID"
       test "$(docker info --format '{{.ID}}')" = "$(cat expected-daemon)"
       docker inspect "$PARCELA_COMPOSE_READER_ID" >/dev/null
 '''
