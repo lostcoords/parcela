@@ -310,6 +310,38 @@ fn revoked_group_is_not_reused_even_after_its_os_entry_disappears() {
 }
 
 #[test]
+fn one_request_cannot_reassign_a_missing_group_to_a_new_enrollment() -> Result<()> {
+    let (mut ids, roles) = fixture();
+    let mut journal = Journal::fresh(roles);
+    journal.begin(Some(&enroll(&["alice"])), &mut ids, SHA256)?;
+    journal.installed = journal.pending.take().unwrap().next;
+    let former = journal
+        .installed
+        .as_ref()
+        .unwrap()
+        .machine
+        .account(1100)?
+        .proof_gid;
+    let request = Install {
+        disable: vec!["alice".into()],
+        ..enroll(&["bob"])
+    };
+    let (mut accounts, _) = fixture();
+    journal.begin(Some(&request), &mut accounts, SHA256)?;
+    let after = &journal
+        .pending
+        .as_ref()
+        .unwrap()
+        .next
+        .as_ref()
+        .unwrap()
+        .machine;
+    assert_ne!(former, after.account(1101)?.proof_gid);
+    assert!(after.account(1100).is_err());
+    Ok(())
+}
+
+#[test]
 fn rotation_is_an_explicit_standalone_operator_action() {
     let (mut ids, roles) = fixture();
     let mut journal = Journal::fresh(roles);

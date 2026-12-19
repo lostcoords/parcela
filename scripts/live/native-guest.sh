@@ -92,7 +92,34 @@ parcela install --rotate-intermediate | check_change yes
 [[ "$first_root" == "$(sha256sum /etc/parcela/root.crt)" && "$first_key" != "$(sha256sum /var/lib/parcela/signer/issuer.pem)" ]]
 signer=$(issuer_pid)
 echo 'PASS inspect and export root without trust, rotate signer alone'
-parcela install --account charlie >/run/more
+# Keep a real login holding the old supplementary GID after groupdel.
+# A single disable/enroll request must not reuse it or disclose the new proof.
+useradd -m diana
+parcela install --account diana >/run/former
+former=$(python -c 'import json; print(next(a["state"] for a in json.load(open("/run/former"))["accounts"] if a["login"]=="diana"))')
+group=$(stat -c %G "$former/../proof")
+# shellcheck disable=SC2016  # The child must read the original login environment.
+as_user diana bash -ec '
+    test -r "$1/../proof"
+    touch "$HOME/live"
+    for _ in {1..400}; do
+        if [[ -s /run/next-proof ]]; then
+            test ! -r "$(cat /run/next-proof)"
+            exit
+        fi
+        sleep .05
+    done
+    exit 1
+' _ "$former" &
+former_login=$!
+for _ in {1..100}; do [[ ! -e /home/diana/live ]] || break; sleep .05; done
+[[ -f /home/diana/live && $group == parcela-* ]]
+groupdel "$group"
+parcela install --disable diana --account charlie >/run/more
+python -c 'import json, pathlib; print(pathlib.Path(next(a["state"] for a in json.load(open("/run/more"))["accounts"] if a["login"]=="charlie")).parent / "proof")' >/run/next-proof
+as_user charlie test -r "$(cat /run/next-proof)"
+wait "$former_login"
+echo 'PASS missing enrollment group remains reserved during a combined disable and enroll'
 [[ $edge == "$(edge_pid)" && $signer == "$(issuer_pid)" ]]
 parcela install --disable charlie >/run/disabled
 parcela install --reenroll charlie >/run/reenrolled

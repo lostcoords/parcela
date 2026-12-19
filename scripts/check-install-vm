@@ -24,4 +24,4 @@ if ! run_guest 300 4 || ! grep -q '^PARCELA-NATIVE-COMPLETE' "$tmp/log"; then
     exit 1
 fi
 grep '^PASS ' "$tmp/log"
-[[ $(grep -c '^PASS ' "$tmp/log") == 28 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == 29 ]]

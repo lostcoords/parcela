@@ -238,6 +238,18 @@ impl Journal {
                 self.boot = Some(boot);
             }
             ids.reserve(self.retired_groups.iter().copied());
+            // A group may already be absent from /etc/group while old
+            // logins still hold its GID. Reserve active proofs before
+            // allocating any new ones, even for a combined disable/enroll.
+            if let Some(machine) = current {
+                ids.reserve(
+                    machine
+                        .accounts
+                        .iter()
+                        .filter(|a| a.enabled)
+                        .map(|a| a.proof_gid),
+                );
+            }
         }
         let rotate_from = rotate.then(files::signer_digest).transpose()?;
         let mut proofs = BTreeMap::new();
