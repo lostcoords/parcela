@@ -146,7 +146,12 @@ pub(crate) struct GitSibling {
 }
 
 impl GitSibling {
-    pub fn review(source: &Path, name: &str, registered: &[PathBuf]) -> Result<Self> {
+    pub fn review(
+        source: &Path,
+        project_id: &str,
+        name: &str,
+        registered: &[PathBuf],
+    ) -> Result<Self> {
         let directory = sibling_directory(source, name, registered)?;
         let root = repository(source)?;
         ensure!(
@@ -167,7 +172,23 @@ impl GitSibling {
             matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid Git commit"
         );
-        require_git_manifest(root, source, &commit, true)?;
+        // Check the actual committed bytes, not the potentially dirty working
+        // tree. Materialized files are checked again before registration.
+        let blob = require_git_manifest(root, source, &commit, true)?;
+        let output = process::capture(
+            checkout_git(root, true).args(["cat-file", "blob", &blob]),
+            Duration::from_secs(10),
+            config::MANIFEST_LIMIT,
+        )?;
+        ensure!(
+            output.status.success(),
+            "cannot read committed parcela.yaml"
+        );
+        let manifest = config::Manifest::parse_native(std::str::from_utf8(&output.stdout)?)?;
+        ensure!(
+            manifest.project.id == project_id,
+            "invalid project in committed parcela.yaml"
+        );
         Ok(Self { directory, commit })
     }
 
@@ -465,7 +486,7 @@ fn disable_checkout_filters(root: &Path, command: &mut Command, agent: bool) -> 
     Ok(())
 }
 
-fn require_git_manifest(root: &Path, source: &Path, commit: &str, agent: bool) -> Result<()> {
+fn require_git_manifest(root: &Path, source: &Path, commit: &str, agent: bool) -> Result<String> {
     let relative = source.strip_prefix(root)?.join("parcela.yaml");
     let literal = format!(":(literal){}", relative.display());
     let entry = capture(checkout_git(root, agent).args([
@@ -481,7 +502,16 @@ fn require_git_manifest(root: &Path, source: &Path, commit: &str, agent: bool) -
         "commit {} as a regular file before using parcela create. Git uses local HEAD",
         relative.display()
     );
-    Ok(())
+    let (header, _) = entry.split_once('\t').context("invalid Git tree entry")?;
+    let blob = header
+        .split_ascii_whitespace()
+        .nth(2)
+        .context("missing blob id")?;
+    ensure!(
+        blob.len() == commit.len() && blob.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid Git blob id"
+    );
+    Ok(blob.to_owned())
 }
 
 fn destination(

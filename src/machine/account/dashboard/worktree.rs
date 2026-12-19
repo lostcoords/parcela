@@ -11,7 +11,10 @@ use crate::{
         policy::{Account, digest},
     },
     project::{checkout::GitSibling, config::Manifest},
-    state::private::{self, Lock},
+    state::{
+        private::{self, Lock},
+        registry::checkout_identity,
+    },
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
@@ -49,6 +52,7 @@ fn verified_sibling(
     home: Option<PathBuf>,
 ) -> Result<(Checkout, String)> {
     source.validate()?;
+    let identity = checkout_identity(path)?;
     let repo = Repository::locate(&source.source)?;
     let sibling = Repository::locate(path)?;
     ensure!(
@@ -58,13 +62,9 @@ fn verified_sibling(
         "wrong sibling"
     );
     let text = catalog::document(path)?;
-    let manifest = Manifest::parse(&text)?;
-    ensure!(
-        manifest.project.id == source.project_id && !manifest.has_project_sharing(),
-        "project_changed"
-    );
-    let candidate = Checkout::candidate(path, name, home, &manifest)?;
-    candidate.validate()?;
+    let manifest = Manifest::parse_native(&text)?;
+    ensure!(manifest.project.id == source.project_id, "project_changed");
+    let candidate = Checkout::candidate(path, identity, name, home, &manifest)?;
     Ok((candidate, digest(text.as_bytes())))
 }
 
@@ -91,8 +91,8 @@ impl Plan {
                     anyhow!("Use a short lowercase name with letters, numbers or internal hyphens.")
                 })?;
                 let paths: Vec<_> = items.into_iter().map(|i| i.checkout.source).collect();
-                let git = GitSibling::review(&source.source, name, &paths)
-                    .map_err(|_| anyhow!("Check for a reserved or existing destination and commit parcela.yaml in Git before creating a worktree."))?;
+                let git = GitSibling::review(&source.source, &source.project_id, name, &paths)
+                    .map_err(|_| anyhow!("Choose an unused name and commit a valid parcela.yaml for this project in Git. Remove project sharing settings."))?;
                 let relative = source
                     .source
                     .strip_prefix(Repository::locate(&source.source)?.root)?;

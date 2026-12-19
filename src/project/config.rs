@@ -9,6 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Native review reads the same maximum document from disk and Git.
+pub(crate) const MANIFEST_LIMIT: usize = 1024 * 1024;
+
 /// The validated project configuration, as the runtime uses it. `parcela.yaml` is parsed from
 /// [`File`] into this shape, which is also saved with each run.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -487,6 +490,20 @@ impl Manifest {
 
     /// Parse and validate `parcela.yaml` text.
     pub fn parse(text: &str) -> Result<Self> {
+        Self::parse_document(text, false)
+    }
+
+    /// Native CLI and dashboard reviews must agree on what can be registered.
+    pub(crate) fn parse_native(text: &str) -> Result<Self> {
+        let manifest = Self::parse_document(text, true)?;
+        ensure!(
+            manifest.services.values().all(|service| !service.wildcard),
+            "native routes require exact hostnames, wildcard services are unavailable"
+        );
+        Ok(manifest)
+    }
+
+    fn parse_document(text: &str, native: bool) -> Result<Self> {
         // A repository controls its manifest. Bound alias work before the
         // expanded tree is materialized, including ignored x-* fields.
         let options = serde_saphyr::options! {
@@ -513,10 +530,14 @@ impl Manifest {
         // can be stopped and inspected after an upgrade; the project's sharing is never applied.
         let project_sharing = fields.remove("sharing").is_some();
         if project_sharing {
+            ensure!(
+                !native,
+                "remove project sharing settings. Share explicitly after starting the project"
+            );
             moved_sharing();
         }
         let file: File = serde_json::from_value(Value::Object(fields)).map_err(|error| {
-            if error.to_string().starts_with("unknown field `") {
+            if !native && error.to_string().starts_with("unknown field `") {
                 anyhow::anyhow!(
                     "{error}; check the field spelling at https://parcela.run/docs/configuration/; if this configuration needs a newer release, run `parcela upgrade` (or upgrade with your package manager)"
                 )

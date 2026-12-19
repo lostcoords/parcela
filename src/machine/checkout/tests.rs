@@ -235,10 +235,11 @@ fn dashboard_git_review_pins_the_commit_and_never_runs_hooks_or_filters() -> Res
     fs::create_dir_all(hook.parent().unwrap())?;
     fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n")?;
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
-    let review = |name| checkout::GitSibling::review(&repo.project, name, &[]);
+    let review = |name| checkout::GitSibling::review(&repo.project, "mono", name, &[]);
     let folder = repo.destination("signup");
     assert!(
-        checkout::GitSibling::review(&repo.project, "signup", &[folder.join("apps/web")]).is_err()
+        checkout::GitSibling::review(&repo.project, "mono", "signup", &[folder.join("apps/web")])
+            .is_err()
     );
     assert!(review("../elsewhere").is_err());
     let pinned = review("signup")?;
@@ -274,6 +275,41 @@ fn dashboard_git_review_pins_the_commit_and_never_runs_hooks_or_filters() -> Res
         "next commit"
     );
     assert!(review("signup").is_err());
+    Ok(())
+}
+
+#[test]
+fn dashboard_review_requires_a_usable_manifest_in_the_commit() -> Result<()> {
+    let repo = Repo::new(false);
+    let file = repo.project.join("parcela.yaml");
+    let original = fs::read_to_string(&file)?;
+    checkout::GitSibling::review(&repo.project, "mono", "signup", &[])?;
+    for invalid in [
+        "invalid: [".to_owned(),
+        original.replace("mono", "other"),
+        format!("{original}\nsharing: {{}}"),
+        format!("{original}\n#{}", "x".repeat(config::MANIFEST_LIMIT)),
+    ] {
+        fs::write(&file, invalid)?;
+        repo.run(
+            "git",
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-a",
+                "-m",
+                "change manifest",
+            ],
+        );
+        fs::write(&file, &original)?;
+        assert!(checkout::GitSibling::review(&repo.project, "mono", "signup", &[]).is_err());
+        assert!(!repo.destination("signup").exists());
+    }
     Ok(())
 }
 

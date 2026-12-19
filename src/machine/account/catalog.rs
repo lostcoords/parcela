@@ -114,14 +114,19 @@ pub fn document(source: &Path) -> Result<String> {
         "expected a regular parcela.yaml"
     );
     let mut doc = String::new();
-    file.take(1024 * 1024 + 1).read_to_string(&mut doc)?;
-    ensure!(doc.len() <= 1024 * 1024, "parcela.yaml exceeds 1 MiB");
+    file.take(config::MANIFEST_LIMIT as u64 + 1)
+        .read_to_string(&mut doc)?;
+    ensure!(
+        doc.len() <= config::MANIFEST_LIMIT,
+        "parcela.yaml exceeds 1 MiB"
+    );
     Ok(doc)
 }
 
 impl Checkout {
     pub(super) fn candidate(
         source: &Path,
+        identity: String,
         label: Option<&str>,
         data_home: Option<PathBuf>,
         manifest: &Manifest,
@@ -145,7 +150,7 @@ impl Checkout {
         let checkout = Checkout {
             id: Uuid::new_v4(),
             source: source.to_path_buf(),
-            identity: checkout_identity(source)?,
+            identity,
             label,
             project_id: manifest.project.id.clone(),
             vcs: repo.vcs.to_owned(),
@@ -157,6 +162,7 @@ impl Checkout {
                 Role::Primary
             },
         };
+        checkout.validate()?;
         Ok(checkout)
     }
 
@@ -194,14 +200,10 @@ impl Checkout {
                 "plan_changed: review the current project commands and data policy"
             );
         }
-        let manifest = Manifest::parse(&text)?;
+        let manifest = Manifest::parse_native(&text)?;
         ensure!(
             manifest.project.id == self.project_id,
             "project_changed: inspect retained data before continuing"
-        );
-        ensure!(
-            !manifest.has_project_sharing(),
-            "remove project sharing settings before starting"
         );
         Ok((text, manifest))
     }
@@ -526,25 +528,27 @@ impl Catalog {
         label: Option<&str>,
         data_home: Option<PathBuf>,
     ) -> Result<Item> {
-        let manifest = Manifest::parse(&document(source)?)?;
-        if let Some(item) = self.by_path(source)? {
+        let identity = checkout_identity(source)?;
+        let manifest = Manifest::parse_native(&document(source)?)?;
+        let existing = || -> Result<Option<Item>> {
+            let Some(item) = self.by_path(source)? else {
+                return Ok(None);
+            };
             item.require_live_registration()?;
             item.checkout.validate()?;
+            ensure!(item.checkout.identity == identity, "workspace_changed");
             ensure!(
                 item.checkout.project_id == manifest.project.id,
                 "project_changed"
             );
+            Ok(Some(item))
+        };
+        if let Some(item) = existing()? {
             return Ok(item);
         }
-        let checkout = Checkout::candidate(source, label, data_home, &manifest)?;
+        let checkout = Checkout::candidate(source, identity.clone(), label, data_home, &manifest)?;
         if !self.insert_new(&checkout)? {
-            if let Some(item) = self.by_path(source)? {
-                item.require_live_registration()?;
-                item.checkout.validate()?;
-                ensure!(
-                    item.checkout.project_id == manifest.project.id,
-                    "project_changed"
-                );
+            if let Some(item) = existing()? {
                 return Ok(item);
             }
             self.check_move(source)?;
@@ -840,6 +844,22 @@ fn decode(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn checkout_moved_during_manifest_read_cannot_be_registered() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let root = state.path().canonicalize()?;
+        let source = root.join("checkout");
+        fs::create_dir(&source)?;
+        let identity = checkout_identity(&source)?;
+        let manifest =
+            Manifest::parse_native("version: 1\nproject: demo\nservices: {web: {command: run}}")?;
+        fs::rename(&source, root.join("moved"))?;
+        fs::create_dir(&source)?;
+        assert!(Checkout::candidate(&source, identity, None, None, &manifest).is_err());
+        Checkout::candidate(&source, checkout_identity(&source)?, None, None, &manifest)?;
+        Ok(())
+    }
 
     #[test]
     fn an_existing_account_cannot_silently_get_a_new_catalog() -> Result<()> {
