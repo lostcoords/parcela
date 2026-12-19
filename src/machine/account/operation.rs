@@ -306,7 +306,13 @@ impl Agent {
                     "cleanup_failed: {}. Inspect logs and retry with --if-run {run}",
                     report.error.as_deref().unwrap_or("stop failed")
                 );
-                if report.phase.done() && start.elapsed() > Duration::from_secs(2) {
+                // A slow stop hook can finish after the offline grace period.
+                // When the edge is reachable, wait for Finish and catalog
+                // release so an immediate up cannot race the previous run.
+                if report.phase.done()
+                    && start.elapsed() > Duration::from_secs(2)
+                    && !self.routes.read().expect("routes").edge_available()
+                {
                     return self.view(&item);
                 }
             }

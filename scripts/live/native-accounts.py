@@ -371,7 +371,7 @@ with socket.socket(socket.AF_UNIX) as control:
     print("PASS explicit stop withdraws both routes and releases process and port ownership", flush=True)
     manifest=home("alice")/"parcela.yaml"
     manifest.write_text(MANIFEST.replace("    http:", "    stop: 'echo done >> web-stops'\n    http:")+
-                        "    stop: 'echo stop >> worker-stops; test -e permit-cleanup'\n")
+                        "    stop: 'echo stop >> worker-stops; test -e permit-cleanup && sleep 2.2'\n")
     failed=cli("alice","up")
     error=cli("alice","down",success=False)
     assert "cleanup_failed" in error["error"],error
@@ -382,7 +382,7 @@ with socket.socket(socket.AF_UNIX) as control:
     cli("alice","down","--if-run",str(uuid4()),success=False)
     run("alice","touch",str(home("alice")/"permit-cleanup"))
     retry=cli("alice","down","--if-run",failed["run"])
-    assert retry["state"]=="stopped",retry
+    assert retry["state"]=="stopped" and not retry["active"] and not retry["release_pending"], retry
     assert (home("alice")/"worker-stops").read_text().splitlines()==["stop","stop"]
     assert (home("alice")/"web-stops").read_text().splitlines()==["done"]
     print("PASS a failed custom stop holds its lease until a run-checked retry of unfinished stops",flush=True)

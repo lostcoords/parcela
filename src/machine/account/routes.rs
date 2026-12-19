@@ -149,11 +149,13 @@ impl Routes {
                         .is_some_and(|i| i.pid == pid && i.alive())
             })
     }
+    pub fn edge_available(&self) -> bool {
+        self.last_ack
+            .is_some_and(|t| ipc::stamp().is_ok_and(|now| now >= t && now - t <= 2000))
+    }
+
     pub fn state(&self, run: Uuid, service: &str) -> &str {
-        if self
-            .last_ack
-            .is_none_or(|t| ipc::stamp().map_or(true, |now| now < t || now - t > 2000))
-        {
+        if !self.edge_available() {
             return "edge_unavailable";
         }
         self.targets
