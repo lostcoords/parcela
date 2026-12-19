@@ -6,6 +6,7 @@ use crate::machine::{
     account::{
         catalog::{self, Catalog, Checkout, Item, Launch},
         inputs::Inputs,
+        operation::Evidence,
     },
     data::{self, Resolution, SnapshotOrigin},
     edge::protocol::{Audience, Decision},
@@ -185,6 +186,7 @@ impl Agent {
             item.revision == revision,
             "workspace_changed: refresh and review again"
         );
+        Evidence::read(&self.account, &item)?;
         let mut origin = None;
         let mut commands = Vec::new();
         let mut launch_hash = None;

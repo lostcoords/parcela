@@ -66,8 +66,12 @@ pub struct Report {
 }
 
 impl Report {
+    pub(super) fn saved(root: &Path) -> Result<Option<Self>> {
+        catalog::optional(&root.join("owner.json"))
+    }
+
     pub fn load(root: &Path, run: Uuid) -> Result<Option<Self>> {
-        Ok(catalog::optional::<Self>(&root.join("owner.json"))?.filter(|record| record.run == run))
+        Ok(Self::saved(root)?.filter(|record| record.run == run))
     }
     fn stop_dependencies(&mut self, account: &Account, id: Uuid) -> Result<()> {
         if self.compose_owed {
@@ -112,8 +116,12 @@ impl Report {
     }
 }
 
+pub(super) fn stop_request(root: &Path) -> Result<Option<Uuid>> {
+    catalog::optional(&root.join("stop.json"))
+}
+
 pub fn stopping(root: &Path, run: Uuid) -> Result<bool> {
-    Ok(catalog::optional::<Uuid>(&root.join("stop.json"))? == Some(run))
+    Ok(stop_request(root)? == Some(run))
 }
 
 pub fn stop(root: &Path, run: Uuid) -> Result<()> {

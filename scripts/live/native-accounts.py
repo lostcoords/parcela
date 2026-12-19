@@ -148,6 +148,74 @@ def dashboard(login):
     return origin, headers
 
 
+def damaged_workspace(active, runtime, peer):
+    origin, headers = dashboard("alice")
+    path = "/api/workspaces/" + active["workspace"]
+    stop = {"revision": active["revision"], "command": {"action": "down", "params": {"run": active["run"]}}}
+    _, pending = request(origin, path + "/prepare", stop, headers=headers)
+
+    def check(damaged, healthy):
+        bare = json.loads(run("alice", "parcela", "--json", "status"))
+        _, state = request(origin, "/api/state", headers=headers)
+        for rows in (bare, json.loads(state)["workspaces"]):
+            items = {w["workspace"]: w for w in rows}
+            bad = items[damaged["workspace"]]
+            if damaged["active"]:
+                check_uncertain(bad, damaged)
+            else:
+                assert bad["state"] == "uncertain" and not bad["active"] and not bad["run"]
+            assert bad["revision"] == damaged["revision"] and bad["path"] == damaged["path"]
+            assert not any(bad.get(k) for k in ["owner_pid", "services", "ports", "generation"])
+            assert len(bad["reason"]) < 128 and "PRIVATE_" not in json.dumps(bad)
+            good = items[healthy["workspace"]]
+            assert good["state"] == healthy["state"] and good["run"] == healthy["run"]
+
+    launch = runtime / "run.json"
+    saved = runtime / "run.saved"
+    launch.rename(saved)
+    try:
+        # An unknown field would echo arbitrary record contents in a raw
+        # decoder error. Also exercise the private file permission check.
+        malformed = json.dumps({"PRIVATE_" * 1000: None})
+        run("alice", "sh", "-c", 'umask 077; printf "%s" "$1" > "$2"', "sh", malformed, launch)
+        for mode in (0o600, 0):
+            launch.chmod(mode)
+            check(active, peer)
+        launch.chmod(0o600)
+        request(origin, path + "/prepare", stop, status=409, headers=headers)
+        request(origin, path + "/down", {"approval": json.loads(pending)["approval"]},
+                status=409, headers=headers)
+        for action in [("up",), ("status", "--wait"), ("down", "--if-run", active["run"])]:
+            error = cli("alice", *action, success=False)["error"]
+            assert "cleanup_uncertain" in error and "PRIVATE_" not in error
+        check(active, peer)
+        assert launch.read_text() == malformed and not (runtime / "stop.json").exists()
+    finally:
+        saved.rename(launch)
+    restored = cli("alice", "status", "--wait")
+    assert restored["owner_pid"] == active["owner_pid"] and restored["run"] == active["run"]
+
+    # This installation allows only one live run. Damage the stopped peer's
+    # history and restart the healthy run's worker through the dashboard.
+    report = Path(peer["environment_file"]).parent / "owner.json"
+    assert not report.exists()
+    run("alice", "sh", "-c", 'umask 077; printf "%s" "$1" > "$2"', "sh", malformed, report)
+    try:
+        check(peer, restored)
+        error = cli("alice", "-w", peer["workspace"], "up", success=False)["error"]
+        assert "cleanup_uncertain" in error and report.read_text() == malformed
+        _, approval = request(origin, path + "/prepare",
+                              {"revision": restored["revision"], "command": {"action": "restart",
+                               "params": {"run": restored["run"], "service": "worker"}}}, headers=headers)
+        _, response = request(origin, path + "/restart",
+                              {"approval": json.loads(approval)["approval"]}, headers=headers)
+        worker = next(s for s in restored["services"] if s["name"] == "worker")
+        assert json.loads(response)["pid"] != worker["pid"]
+        assert cli("alice", "status", "--wait")["run"] == restored["run"]
+    finally:
+        report.unlink()
+
+
 def exercise():
     for login in USERS:
         user = pwd.getpwnam(login)
@@ -344,7 +412,9 @@ with socket.socket(socket.AF_UNIX) as control:
     assert json.loads(error)["error"] == "run_quota_exceeded", error
     assert not (alt / "setup-count").exists()
     assert check_app("alice", a) == apid
-    print("PASS run quota denial does not execute setup or disturb the active lease", flush=True)
+    peer = json.loads(run("alice", "parcela", "--json", "-C", alt, "status"))
+    damaged_workspace(a, runtime, peer)
+    print("PASS run quota denial skips setup, damaged history stays isolated in CLI and dashboard, healthy peer remains manageable", flush=True)
     def unit_pid(unit):
         return int(subprocess.check_output(["systemctl", "show", "-P", "MainPID", "parcela-" + unit]))
     edge = unit_pid("edge")

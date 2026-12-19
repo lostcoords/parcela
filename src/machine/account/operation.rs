@@ -20,7 +20,7 @@ use crate::{
     process,
     state::private::{self, Lock},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -77,14 +77,55 @@ pub fn tail(account: &Account, id: Uuid, name: Option<&str>, lines: usize) -> Re
     Ok(json!(services))
 }
 
+/// Only these per-workspace reads may degrade into an uncertain status row.
+/// Keep errors bounded and private. A parser error can quote arbitrary file
+/// contents, including the original project document.
+pub(super) struct Evidence {
+    run: Option<Uuid>,
+    launch: Option<Launch>,
+    report: Option<Report>,
+    stopping: bool,
+}
+
+impl Evidence {
+    pub(super) fn read(account: &Account, item: &Item) -> Result<Self> {
+        let root = catalog::runtime(account, item.checkout.id);
+        let launch = Launch::read(account, item)
+            .map_err(|_| anyhow!("cleanup_uncertain: cannot read saved launch"))?
+            .filter(|l| item.lease.is_none_or(|id| id == l.allocation.run));
+        let run = item
+            .lease
+            .or_else(|| launch.as_ref().map(|l| l.allocation.run));
+        let report = Report::saved(&root)
+            .map_err(|_| anyhow!("cleanup_uncertain: cannot read saved supervisor"))?
+            .filter(|r| Some(r.run) == run);
+        let stop = owner::stop_request(&root)
+            .map_err(|_| anyhow!("cleanup_uncertain: cannot read saved stop request"))?;
+        if let Some(boot) = &item.activated_boot {
+            ensure!(
+                report.is_some() && launch.as_ref().is_some_and(|l| &l.boot == boot),
+                "cleanup_uncertain: missing or mismatched saved supervisor or launch"
+            );
+        }
+        Ok(Self {
+            run,
+            launch,
+            report,
+            stopping: item.lease.is_some() && stop == item.lease,
+        })
+    }
+}
+
 pub fn stopped_locks(account: &Account, id: Uuid) -> Result<(Lock, Lock)> {
     let root = catalog::runtime(account, id);
     let op = Lock::acquire(&root.join("operation.lock"))?;
     let owner = Lock::acquire(&root.join("owner.lock"))?;
+    let item = Catalog::open(account, false)?.get(id)?;
     ensure!(
-        Catalog::open(account, false)?.get(id)?.lease.is_none(),
+        item.lease.is_none(),
         "stop the workspace before managing its data"
     );
+    Evidence::read(account, &item)?;
     Ok((op, owner))
 }
 
@@ -126,13 +167,14 @@ impl Agent {
             "workspace_changed: inspect parcela -w {id} status"
         );
         let item = fresh;
+        let evidence = Evidence::read(&self.account, &item)?;
         if let Some(run) = item.lease {
             ensure!(
                 approved.is_none(),
                 "a run is already active, refresh the dashboard"
             );
-            ensure!(!owner::stopping(&root, run)?, "stop_in_progress");
-            let report = Report::load(&root, run)?.context("recovering_preparation")?;
+            ensure!(!evidence.stopping, "stop_in_progress");
+            let report = evidence.report.context("recovering_preparation")?;
             ensure!(!report.phase.done(), "cleanup_pending");
             return Ok((id, run));
         }
@@ -273,6 +315,7 @@ impl Agent {
                 "workspace_changed: inspect parcela -w {id} status"
             );
             ensure!(expected.is_none() || expected == fresh.lease, "run_changed");
+            let evidence = Evidence::read(&self.account, &fresh)?;
             let Some(run) = fresh.lease else {
                 return self.view(&fresh);
             };
@@ -282,7 +325,9 @@ impl Agent {
             } else {
                 Catalog::open(&self.account, true)?.advance(id, fresh.revision)?;
             }
-            let retry = Report::load(&root, run)?.is_some_and(|r| r.phase == Phase::CleanupFailed);
+            let retry = evidence
+                .report
+                .is_some_and(|r| r.phase == Phase::CleanupFailed);
             ensure!(
                 !retry || expected == Some(run),
                 "cleanup_failed: review the previous stop and retry with --if-run {run}"
@@ -318,15 +363,7 @@ impl Agent {
                 ensure!(item.lease.is_none(), "run_changed");
                 return self.view(&item);
             }
-            let report = Report::load(&root, run)?;
-            if item.activated_boot.is_some()
-                && (report.is_none() || Launch::read(&self.account, &item)?.is_none())
-            {
-                bail!(
-                    "cleanup_uncertain: stop requested but missing saved supervisor or launch, inspect the workspace"
-                );
-            }
-            if let Some(report) = report {
+            if let Some(report) = Evidence::read(&self.account, &item)?.report {
                 ensure!(
                     report.phase != Phase::Uncertain,
                     "cleanup_uncertain: inspect the saved process identities"
@@ -384,16 +421,10 @@ impl Agent {
     }
 
     pub fn view(&self, item: &Item) -> Result<Value> {
-        let launch = Launch::read(&self.account, item)?;
-        let root = catalog::runtime(&self.account, item.checkout.id);
-        let run = item
-            .lease
-            .or_else(|| launch.as_ref().map(|l| l.allocation.run));
-        let report = run
-            .map(|run| Report::load(&root, run))
-            .transpose()?
-            .flatten();
-        self.describe(item, launch.as_ref(), report.as_ref(), &root, run)
+        match Evidence::read(&self.account, item) {
+            Ok(evidence) => self.describe(item, evidence),
+            Err(error) => self.uncertain(item, &error.to_string()),
+        }
     }
 
     fn uncertain(&self, item: &Item, reason: &str) -> Result<Value> {
@@ -412,27 +443,17 @@ impl Agent {
         }))
     }
 
-    fn describe(
-        &self,
-        item: &Item,
-        launch: Option<&Launch>,
-        report: Option<&Report>,
-        root: &Path,
-        run: Option<Uuid>,
-    ) -> Result<Value> {
+    fn describe(&self, item: &Item, evidence: Evidence) -> Result<Value> {
         let checkout = &item.checkout;
-        let launch = launch.filter(|l| Some(l.allocation.run) == run);
-        if item.activated_boot.is_some() && (report.is_none() || launch.is_none()) {
-            return self.uncertain(item, "cleanup_uncertain: missing saved supervisor or launch");
-        }
+        let root = catalog::runtime(&self.account, checkout.id);
+        let run = evidence.run;
+        let launch = evidence.launch.as_ref();
+        let report = evidence.report.as_ref();
         let phase = report.map(|r| r.phase);
-        let alive = report.is_some_and(|r| r.alive(root) && ipc::fresh(r.observed));
+        let alive = report.is_some_and(|r| r.alive(&root) && ipc::fresh(r.observed));
         let active = item.lease.is_some();
         let mut reason = report.and_then(|r| r.error.clone());
-        let stop = match item.lease {
-            Some(run) => owner::stopping(root, run)?,
-            None => false,
-        };
+        let stop = evidence.stopping;
         let routes = self.routes.read().expect("routes");
         let application_ready =
             active && launch.is_some() && !stop && alive && phase == Some(Phase::Ready);
@@ -520,7 +541,7 @@ impl Agent {
                 "active":active,"application_ready":application_ready,"revision":item.revision,"cleanup_failed":phase==Some(Phase::CleanupFailed),
                 "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
                 "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,
-                "environment_file":super::inputs::path(root),
+                "environment_file":super::inputs::path(&root),
                 "ports":launch.map(|l|&l.allocation.ports),"services":processes,
                 "waiting":report.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
                 "last_renewal_ms":last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
@@ -533,7 +554,43 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    use std::{fs, fs::Permissions, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn damaged_history_blocks_changes_without_masking_registry_errors() -> Result<()> {
+        let home = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()?;
+        let state = home.path().canonicalize()?;
+        let mut machine = crate::machine::policy::tests::fixture();
+        machine.accounts[0].fixture_state = Some(state.clone());
+        let agent = Agent::new(machine.accounts[0].clone(), machine);
+        let account = &agent.account;
+        fs::write(
+            state.join("parcela.yaml"),
+            "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo hello'}\n",
+        )?;
+        let id = super::super::register(account, &state, None)?;
+        let root = catalog::runtime(account, id);
+        let malformed = json!({"PRIVATE_FIELD": true});
+        for name in ["run.json", "owner.json", "stop.json"] {
+            let path = root.join(name);
+            private::write_json(&path, &malformed)?;
+            let row = &agent.list()?[0];
+            assert_eq!(row["workspace"], json!(id));
+            assert_eq!(row["state"], "uncertain");
+            assert_eq!(row["active"], false);
+            assert!(row["run"].is_null());
+            assert!(!row.to_string().contains("PRIVATE_FIELD"));
+            assert!(stopped_locks(account, id).is_err());
+            assert_eq!(private::read_json::<Value>(&path)?, malformed);
+            fs::remove_file(path)?;
+        }
+        assert_eq!(agent.list()?[0]["state"], "stopped");
+        fs::remove_file(state.join("catalog-id"))?;
+        assert!(agent.list().is_err());
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn stop_waits_for_a_handoff_but_never_steals_a_lock() -> Result<()> {
