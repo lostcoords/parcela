@@ -2,13 +2,16 @@
 //! API. The coordinator authenticates the OS account, verifies the private
 //! listener, device and peer, and controls the owner invitation. No account
 //! message or browser field can supply Proof, Session or Policy.
-use super::{super::policy::Machine, protocol::Session};
+use super::{
+    super::policy::{Machine, Tailnet},
+    protocol::Session,
+};
 use anyhow::{Context, Result, ensure};
 use database::{Database, Phase};
 use parcela_passkey::{Binding, Peer, Scope, Status};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     num::NonZeroU64,
     path::Path,
     sync::{Arc, Mutex, Weak},
@@ -29,8 +32,8 @@ fn identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// The installed policy currently has no remote opt-in. A caller must
-/// explicitly supply the administrator's set of allowed enrollment UUIDs.
+/// Only a validated installation can supply dashboard authorization IDs.
+/// The machine revision alone cannot reveal grants withdrawn while offline.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Policy {
     installation: Uuid,
@@ -39,36 +42,27 @@ pub struct Policy {
     tailnet: String,
     device: String,
     fqdn: String,
-    allowed: BTreeSet<Uuid>,
+    grants: BTreeMap<Uuid, Uuid>,
 }
 
 impl Policy {
-    pub fn new(
-        machine: &Machine,
-        tailnet: &str,
-        device: &str,
-        fqdn: &str,
-        allowed: impl IntoIterator<Item = Uuid>,
-    ) -> Result<Self> {
+    pub fn new(machine: &Machine, policy: &Tailnet) -> Result<Self> {
         machine.validate()?;
-        // Validate the pin even when no accounts are allowed.
-        Scope::new(machine.id, machine.id, tailnet, fqdn)?;
-        ensure!(identifier(device), "invalid_device_id");
-        let mut ids = BTreeSet::new();
-        for id in allowed {
-            ensure!(
-                ids.insert(id) && machine.accounts.iter().any(|a| a.id == id && a.enabled),
-                "dashboard_not_permitted"
-            );
-        }
+        ensure!(
+            machine.tailnet.as_ref() == Some(policy),
+            "dashboard_not_permitted"
+        );
+        let device = &policy.device;
+        // Validate the pin even when the final dashboard grant was removed.
+        Scope::new(machine.id, machine.id, &device.tailnet, &device.fqdn)?;
         Ok(Self {
             installation: machine.id,
             edge_uid: machine.edge_uid,
             revision: machine.revision.try_into()?,
-            tailnet: tailnet.into(),
-            device: device.into(),
-            fqdn: fqdn.into(),
-            allowed: ids,
+            tailnet: device.tailnet.clone(),
+            device: device.node.clone(),
+            fqdn: device.fqdn.clone(),
+            grants: policy.dashboard.grants().clone(),
         })
     }
 
@@ -270,11 +264,16 @@ impl Registry {
     pub fn sync_policy(&self, next: Policy) -> Result<()> {
         State::run(&self.0, |s| {
             if next != s.policy {
-                s.channels.clear();
                 if let Err(error) = s.database.sync_policy(&next) {
                     s.stop();
                     return Err(error);
                 }
+                let prior = &s.policy.grants;
+                s.channels.retain(|id, _| {
+                    next.grants
+                        .get(id)
+                        .is_some_and(|grant| prior.get(id) == Some(grant))
+                });
                 s.policy = next;
             }
             Ok(())
@@ -314,7 +313,7 @@ impl Registry {
     pub fn retire_disabled(&self, binding: &Binding) -> Result<()> {
         State::run(&self.0, |s| {
             ensure!(
-                !s.policy.allowed.contains(&binding.scope().enrollment()),
+                !s.policy.grants.contains_key(&binding.scope().enrollment()),
                 "enrollment_enabled"
             );
             s.database.unbind(&s.policy, binding)
@@ -326,7 +325,7 @@ impl Registry {
         State::run(&self.0, |s| {
             s.ready()?;
             ensure!(
-                s.policy.allowed.contains(&enrollment)
+                s.policy.grants.contains_key(&enrollment)
                     && !session.id.is_nil()
                     && !session.epoch.is_nil()
                     && s.epoch.is_none_or(|e| e == session.epoch)
@@ -373,7 +372,7 @@ impl Registry {
             ensure!(
                 slot.phase == Phase::Active
                     && slot.monitor == *monitor
-                    && s.policy.allowed.contains(&owner)
+                    && s.policy.grants.contains_key(&owner)
                     && s.channels
                         .get(&owner)
                         .is_some_and(|c| c.reconciled && c.lease.strong_count() != 0),

@@ -54,13 +54,7 @@ struct Online {
 
 fn dispatch(machine: &Machine, policy: &Tailnet) -> Result<Registry> {
     let dir = Path::new(EDGE_STATE).join("dispatch");
-    let assignment = Policy::new(
-        machine,
-        &policy.device.tailnet,
-        &policy.device.node,
-        &policy.device.fqdn,
-        policy.dashboard.iter().copied(),
-    )?;
+    let assignment = Policy::new(machine, policy)?;
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {
             // EDGE_STATE has a setgid bit for the issuer's read-only view

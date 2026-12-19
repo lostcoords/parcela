@@ -56,7 +56,8 @@ fn enrollment_pin_and_per_account_authority_survive_only_matching_identity() -> 
         machine
     );
     let policy = machine.tailnet.as_ref().unwrap();
-    assert_eq!(policy.dashboard, [machine.account(1100)?.id].into());
+    assert_eq!(policy.dashboard.grants().len(), 1);
+    assert!(policy.dashboard.contains(&machine.account(1100)?.id));
     assert_eq!(policy.apps, [machine.account(1101)?.id].into());
     assert_eq!(policy.services[SERVICE].owner, machine.account(1101)?.id);
     assert!(policy.config().dashboard);
@@ -211,7 +212,8 @@ fn disable_withdraws_only_affected_approvals_and_reenrollment_grants_none() -> R
         let off = apply(disable, Some(&machine))?;
         let policy = off.tailnet.as_ref().unwrap();
         assert!(policy.apps.is_empty() && policy.services.is_empty() && policy.zones.is_empty());
-        assert_eq!(policy.dashboard, [machine.account(1100)?.id].into());
+        assert_eq!(policy.dashboard.grants().len(), 1);
+        assert!(policy.dashboard.contains(&machine.account(1100)?.id));
         let reenroll = json!({"schema":1,"accounts":[{"login":"bob","reenroll":true}]});
         let fresh = apply(reenroll, Some(&off))?;
         assert_ne!(fresh.account(1101)?.id, old);
@@ -260,5 +262,93 @@ fn transport_policy_opens_only_the_edge_and_never_demands_idle_apps() -> Result<
         .unwrap()
         .machine = machine;
     assert!(journal.fence()?.is_none());
+    Ok(())
+}
+
+fn two_dashboards() -> Value {
+    let mut doc = services();
+    doc["accounts"][1]["headless"] = json!(true);
+    doc["tailnet"]["dashboard"] = json!(["alice", "bob"]);
+    doc
+}
+
+fn grants(machine: &Machine) -> &BTreeMap<Uuid, Uuid> {
+    machine.tailnet.as_ref().unwrap().dashboard.grants()
+}
+
+#[test]
+fn only_continuous_dashboard_permission_preserves_an_authorization() -> Result<()> {
+    let initial = apply(two_dashboards(), None)?;
+    let alice = initial.account(1100)?.id;
+    let bob = initial.account(1101)?.id;
+    let original = grants(&initial);
+    let saved = Machine::parse(&serde_json::to_string(&initial)?)?;
+    assert_eq!(apply(two_dashboards(), Some(&saved))?, initial);
+    let limits = apply(
+        json!({"schema":1,"accounts":[{"login":"alice","streams":25}]}),
+        Some(&saved),
+    )?;
+    assert!(limits.revision > initial.revision);
+    assert_eq!(grants(&limits), original);
+
+    // A private app naming change alone cannot invalidate dashboard pairing.
+    let mut zones = domains();
+    zones["tailnet"]["dashboard"] = json!(["bob", "alice"]);
+    assert_eq!(grants(&apply(zones, Some(&saved))?), original);
+    let mut only_bob = two_dashboards();
+    only_bob["tailnet"]["dashboard"] = json!(["bob"]);
+    for withdrawal in [
+        only_bob,
+        json!({"schema":1,"accounts":[{"login":"alice","headless":false}]}),
+    ] {
+        let removed = apply(withdrawal, Some(&initial))?;
+        assert!(!grants(&removed).contains_key(&alice));
+        let restored = apply(two_dashboards(), Some(&removed))?;
+        assert_eq!(restored.account(1100)?.id, alice);
+        assert_ne!(grants(&restored)[&alice], original[&alice]);
+        assert_eq!(grants(&restored)[&bob], original[&bob]);
+    }
+
+    let off = apply(json!({"schema":1,"tailnet":false}), Some(&initial))?;
+    let restored = apply(two_dashboards(), Some(&off))?;
+    for owner in [alice, bob] {
+        assert_ne!(grants(&restored)[&owner], original[&owner]);
+    }
+    let disabled = apply(
+        json!({"schema":1,"accounts":[{"login":"alice","enabled":false}]}),
+        Some(&initial),
+    )?;
+    let mut replace = two_dashboards();
+    replace["accounts"][0]["reenroll"] = json!(true);
+    let fresh = apply(replace, Some(&disabled))?;
+    let replacement = fresh.account(1100)?.id;
+    assert_ne!(replacement, alice);
+    assert!(!grants(&fresh).contains_key(&alice));
+    assert_ne!(grants(&fresh)[&replacement], original[&alice]);
+    assert_eq!(grants(&fresh)[&bob], original[&bob]);
+    Ok(())
+}
+
+#[test]
+fn authorization_is_generated_by_the_installer_for_one_device() -> Result<()> {
+    let initial = apply(two_dashboards(), None)?;
+    let mut submitted = two_dashboards();
+    submitted["tailnet"]["dashboard"] = json!(grants(&initial));
+    assert!(apply(submitted, Some(&initial)).is_err());
+    let mut alternate = two_dashboards();
+    alternate["tailnet"]["device"]["ips"] = json!(["100.98.1.9"]);
+    // The receipt separately rejects changed pins. Even the planning layer
+    // cannot transfer a grant to a different device.
+    let other = apply(alternate, Some(&initial))?;
+    for (owner, grant) in grants(&initial) {
+        assert_ne!(*grant, grants(&other)[owner]);
+    }
+    let alice = initial.account(1100)?.id;
+    let bob = initial.account(1101)?.id;
+    for duplicate in [initial.id, alice, Uuid::nil(), grants(&initial)[&bob]] {
+        let mut bad = serde_json::to_value(&initial)?;
+        bad["tailnet"]["dashboard"][alice.to_string()] = json!(duplicate);
+        assert!(Machine::parse(&serde_json::to_string(&bad)?).is_err());
+    }
     Ok(())
 }

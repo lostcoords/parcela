@@ -76,6 +76,10 @@ Provide one non-overlapping zone per app owner. Point its wildcard at the device
 
 The installer resolves login names to enrollment IDs. A supplied `tailnet` object replaces the entire audience selection. Omitting it retains surviving grants, disabling headless removes that login's dashboard grant and disabling an account removes all its grants. A replacement enrollment starts without inherited permissions. Losing the final audience closes the transport.
 
+The installer assigns a separate authorization UUID to each dashboard enrollment. It stays stable through an unchanged grant on the same installation and device, even if an unrelated quota or app permission changes. Removing a dashboard grant, turning off its headless login, replacing the account or withdrawing the entire tailnet ends that authorization. Granting access again creates a new UUID. The operator document accepts login names only.
+
+On startup the edge compares its recorded grants before restoring any peer monitors. It suspends old approvals even when it missed the intermediate withdrawal or crashed during an update. Unchanged grants keep their approvals. Pair again after reauthorization. If the same account still has a suspended record, inspect it with `parcela ui --devices`, revoke the exact old peer using `parcela ui --revoke NODE`, then start `parcela ui --pair` in an interactive terminal. Revoke paired devices before replacing a login whenever possible. This candidate keeps an orphaned reservation blocked if the previous account cannot confirm credential retirement.
+
 ## Withdraw and verify
 
 Apply `schema: 1` with `tailnet: false` to withdraw persistent network authority. The device receipt and private state remain available for later explicit approval. Uninstall locks the retired edge tree. Review device removal, Service assignments and DNS in their respective administration systems.
@@ -84,4 +88,4 @@ Only an enabled policy removes the edge unit's local IP restriction to permit DN
 
 ## Evidence boundary
 
-The focused tests use policy documents, in-memory installation transactions and a local Unix socket pair with synthetic data. They cover conflicting options, disabled features, bounded input, refusal of shared descriptors, redaction, lost replies, receipt pinning, account replacement, CT approval, Service VIPs, operator paths, systemd unit generation and maintenance scope. They never call a live SDK. Real registration, public certificate issuance, remote peer checks, revocation and reboot behavior on a disposable tailnet remain release checks.
+The focused tests use policy documents, in-memory installation transactions and a local Unix socket pair with synthetic data. They cover conflicting options, disabled features, bounded input, refusal of shared descriptors, redaction, lost replies, receipt pinning, account replacement, CT approval, Service VIPs, operator paths, systemd unit generation and maintenance scope. Disposable SQLite tests cover clean and interrupted opens after a missed withdrawal, a failed policy transaction, staged approvals and unaffected owners. They never call a live SDK. Real registration, public certificate issuance, remote peer checks, revocation and reboot behavior on a disposable tailnet remain release checks.

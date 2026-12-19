@@ -15,7 +15,7 @@ use uuid::Uuid;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 pub(in crate::machine) mod tailnet;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-pub use tailnet::{Naming, Service, Tailnet, Zone};
+pub use tailnet::{Dashboard, Naming, Service, Tailnet, Zone};
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(target_os = "macos")]
@@ -255,7 +255,7 @@ impl Machine {
         }
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         if let Some(tailnet) = &self.tailnet {
-            tailnet.validate(&self.accounts)?;
+            tailnet.validate(self)?;
         }
         ensure!(
             names <= 65_536,

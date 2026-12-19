@@ -1,6 +1,6 @@
 //! Root-selected transport and audiences. The edge checks the live device,
 //! publisher, certificate and browser evidence separately on each binding.
-use super::{Account, EDGE_STATE};
+use super::{Account, EDGE_STATE, Machine};
 use crate::{
     ingress::issuer::{Operator, Scope},
     project::config::dns_label,
@@ -74,6 +74,41 @@ pub struct Service {
     pub sole_host: String,
 }
 
+/// A grant belongs to one uninterrupted authorization of one enrollment.
+/// Persist its ID even while the edge or embedded device is offline.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Dashboard(BTreeMap<Uuid, Uuid>);
+
+impl Dashboard {
+    pub fn contains(&self, enrollment: &Uuid) -> bool {
+        self.0.contains_key(enrollment)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(in crate::machine) fn grants(&self) -> &BTreeMap<Uuid, Uuid> {
+        &self.0
+    }
+
+    pub(in crate::machine) fn assign(enrollments: BTreeSet<Uuid>, previous: Option<&Self>) -> Self {
+        Self(
+            enrollments
+                .into_iter()
+                .map(|id| {
+                    let grant = previous
+                        .and_then(|old| old.0.get(&id))
+                        .copied()
+                        .unwrap_or_else(Uuid::new_v4);
+                    (id, grant)
+                })
+                .collect(),
+        )
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Tailnet {
@@ -81,7 +116,7 @@ pub struct Tailnet {
     pub device: Identity,
     pub names: Naming,
     pub acknowledge_public_ct: bool,
-    pub dashboard: BTreeSet<Uuid>,
+    pub dashboard: Dashboard,
     pub apps: BTreeSet<Uuid>,
     pub zones: BTreeMap<Uuid, Zone>,
     pub services: BTreeMap<String, Service>,
@@ -165,7 +200,8 @@ impl Tailnet {
         }
     }
 
-    pub(super) fn validate(&self, accounts: &[Account]) -> Result<()> {
+    pub(super) fn validate(&self, machine: &Machine) -> Result<()> {
+        let accounts = &machine.accounts;
         let suffix = validate_device(&self.name, &self.device)?;
         ensure!(
             !self.dashboard.is_empty() || !self.apps.is_empty(),
@@ -177,11 +213,16 @@ impl Tailnet {
             "acknowledge_public_ct: true required for dashboard or Tailscale Service certificates"
         );
         let enrolled = |id: &Uuid| accounts.iter().find(|a| a.enabled && a.id == *id);
+        let mut grants = BTreeSet::new();
         ensure!(
-            self.dashboard
-                .iter()
-                .all(|id| enrolled(id).is_some_and(|a| a.headless)),
-            "tailnet dashboard requires an enabled headless account"
+            self.dashboard.grants().iter().all(|(id, grant)| {
+                enrolled(id).is_some_and(|a| a.headless)
+                    && !grant.is_nil()
+                    && *grant != machine.id
+                    && !accounts.iter().any(|a| a.id == *grant)
+                    && grants.insert(*grant)
+            }),
+            "tailnet dashboard requires a distinct grant for each enabled headless account"
         );
         ensure!(
             self.apps.iter().all(|id| enrolled(id).is_some()),
@@ -226,7 +267,7 @@ impl Tailnet {
     /// An omitted operator selection must never transfer permission to a
     /// new enrollment of the same login or UID.
     pub(in crate::machine) fn retain_enabled(&mut self, accounts: &[Account]) -> bool {
-        self.dashboard.retain(|id| {
+        self.dashboard.0.retain(|id, _| {
             accounts
                 .iter()
                 .any(|a| a.enabled && a.headless && a.id == *id)

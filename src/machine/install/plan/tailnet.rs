@@ -1,6 +1,6 @@
 //! Resolve administrator-selected logins once, after any account changes.
 //! Only immutable enrollment IDs enter the edge's policy.
-use crate::machine::policy::{Account, Machine, Naming, Service, Tailnet, Zone};
+use crate::machine::policy::{Dashboard, Machine, Naming, Service, Tailnet, Zone};
 use anyhow::{Context, Result, ensure};
 use parcela_tsnet::Identity;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -60,7 +60,16 @@ struct Approval {
 }
 
 impl Selection {
-    fn resolve(&self, accounts: &[Account]) -> Result<Tailnet> {
+    fn resolve(&self, machine: &Machine) -> Result<Tailnet> {
+        let accounts = &machine.accounts;
+        // This is the current installation's own previous committed policy.
+        // Account changes already ran. Match by enrollment and exact device,
+        // never by login, UID, DNS name alone or the machine revision.
+        let continuing = machine
+            .tailnet
+            .as_ref()
+            .filter(|old| old.name == self.name && old.device == self.device)
+            .map(|old| &old.dashboard);
         let owner = |login: &str| {
             accounts
                 .iter()
@@ -104,7 +113,7 @@ impl Selection {
             device: self.device.clone(),
             names: self.names,
             acknowledge_public_ct: self.acknowledge_public_ct,
-            dashboard: grants(&self.dashboard)?,
+            dashboard: Dashboard::assign(grants(&self.dashboard)?, continuing),
             apps: grants(&self.apps)?,
             zones,
             services,
@@ -114,9 +123,7 @@ impl Selection {
 
 pub(super) fn apply(machine: &mut Machine, selection: Option<&Setting>) -> Result<()> {
     match selection {
-        Some(Setting::Enabled(request)) => {
-            machine.tailnet = Some(request.resolve(&machine.accounts)?)
-        }
+        Some(Setting::Enabled(request)) => machine.tailnet = Some(request.resolve(machine)?),
         Some(Setting::Off(value)) => {
             ensure!(
                 !value,

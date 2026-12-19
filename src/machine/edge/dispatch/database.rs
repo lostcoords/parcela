@@ -50,7 +50,7 @@ impl Slot {
             id == monitor.id.to_string()
                 && user == monitor.user.to_string()
                 && owner == scope.enrollment().to_string()
-                && (phase == Phase::Suspended || policy.allowed.contains(&scope.enrollment())),
+                && (phase == Phase::Suspended || policy.grants.contains_key(&scope.enrollment())),
             "invalid_dispatch_identity"
         );
         let binding = Binding::new(scope, &monitor.node, monitor.user.get(), digest)?;
@@ -114,10 +114,10 @@ fn check_dir(dir: &Path, uid: u32) -> Result<()> {
 fn initialize(tx: &Transaction<'_>, p: &Policy) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE machine(
-            schema INTEGER PRIMARY KEY CHECK(schema=1),
+            schema INTEGER PRIMARY KEY CHECK(schema=2),
             installation TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
             edge_uid INTEGER NOT NULL, tailnet TEXT NOT NULL, device TEXT NOT NULL,
-            fqdn TEXT NOT NULL, allowed TEXT NOT NULL,
+            fqdn TEXT NOT NULL, grants TEXT NOT NULL,
             dirty INTEGER NOT NULL CHECK(dirty IN (0,1))
          ) STRICT;
          CREATE TABLE credentials(
@@ -132,7 +132,7 @@ fn initialize(tx: &Transaction<'_>, p: &Policy) -> Result<()> {
          CREATE INDEX by_owner ON bindings(owner);",
     )?;
     tx.execute(
-        "INSERT INTO machine VALUES (1,?1,?2,?3,?4,?5,?6,?7,0)",
+        "INSERT INTO machine VALUES (2,?1,?2,?3,?4,?5,?6,?7,0)",
         params![
             p.installation.to_string(),
             p.revision,
@@ -140,16 +140,16 @@ fn initialize(tx: &Transaction<'_>, p: &Policy) -> Result<()> {
             p.tailnet,
             p.device,
             p.fqdn,
-            serde_json::to_string(&p.allowed)?
+            serde_json::to_string(&p.grants)?
         ],
     )?;
     Ok(())
 }
 
 fn apply_policy(tx: &Transaction<'_>, p: &Policy) -> Result<bool> {
-    let (revision, allowed, dirty): (i64, String, bool) = tx
+    let (revision, grants, dirty): (i64, String, bool) = tx
         .query_row(
-            "SELECT revision,allowed,dirty FROM machine WHERE schema=1 AND installation=?1
+            "SELECT revision,grants,dirty FROM machine WHERE schema=2 AND installation=?1
          AND edge_uid=?2 AND tailnet=?3 AND device=?4 AND fqdn=?5",
             params![
                 p.installation.to_string(),
@@ -161,21 +161,30 @@ fn apply_policy(tx: &Transaction<'_>, p: &Policy) -> Result<bool> {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .context("dispatch_policy_mismatch")?;
-    let next = serde_json::to_string(&p.allowed)?;
+    let next = serde_json::to_string(&p.grants)?;
     ensure!(
-        p.revision > revision || (p.revision == revision && allowed == next),
+        p.revision > revision || (p.revision == revision && grants == next),
         "stale_dispatch_policy"
     );
     if p.revision != revision {
-        let old: BTreeSet<Uuid> = serde_json::from_str(&allowed)?;
-        for owner in old.difference(&p.allowed) {
-            tx.execute(
-                "UPDATE bindings SET phase='suspended' WHERE owner=?1",
-                [owner.to_string()],
-            )?;
+        // All active and staged bindings were admitted under this durable
+        // map. Suspend withdrawals and regrants atomically with its update,
+        // including on a dirty open before monitor reconciliation.
+        let old: BTreeMap<Uuid, Uuid> = serde_json::from_str(&grants)?;
+        ensure!(
+            serde_json::to_string(&old)? == grants,
+            "invalid_dispatch_grants"
+        );
+        for (owner, grant) in old {
+            if p.grants.get(&owner) != Some(&grant) {
+                tx.execute(
+                    "UPDATE bindings SET phase='suspended' WHERE owner=?1",
+                    [owner.to_string()],
+                )?;
+            }
         }
         tx.execute(
-            "UPDATE machine SET revision=?1,allowed=?2",
+            "UPDATE machine SET revision=?1,grants=?2",
             params![p.revision, next],
         )?;
     }

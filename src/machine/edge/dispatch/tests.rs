@@ -11,6 +11,8 @@ use tempfile::TempDir;
 const INSTALLATION: Uuid = Uuid::from_u128(1);
 const ALICE: Uuid = Uuid::from_u128(2);
 const BOB: Uuid = Uuid::from_u128(3);
+const ALICE_GRANT: Uuid = Uuid::from_u128(21);
+const BOB_GRANT: Uuid = Uuid::from_u128(22);
 const NET: &str = "private-network";
 const NAME: &str = "parcela-zzzzzzzzzzzzzzzz.tailfixture.ts.net";
 
@@ -18,6 +20,7 @@ fn machine() -> Machine {
     let mut m = policy::tests::fixture();
     m.id = INSTALLATION;
     m.accounts[0].id = ALICE;
+    m.accounts[0].headless = true;
     let mut bob = m.accounts[0].clone();
     bob.id = BOB;
     bob.alias = "bob".into();
@@ -27,11 +30,22 @@ fn machine() -> Machine {
     bob.proof_gid += 1;
     bob.proof_sha256 = policy::digest(&[1; 64]);
     m.accounts.push(bob);
+    m.tailnet = Some(
+        serde_json::from_value(serde_json::json!({
+            "name":"parcela-zzzzzzzzzzzzzzzz",
+            "device":{"fqdn":NAME,"node":"tower","tailnet":NET,"ips":["100.99.98.97"]},
+            "names":"services","acknowledge_public_ct":true,
+            "dashboard":BTreeMap::from([(ALICE,ALICE_GRANT),(BOB,BOB_GRANT)]),
+            "apps":[],"zones":{},"services":{}
+        }))
+        .unwrap(),
+    );
     m
 }
 
 fn policy() -> Policy {
-    let mut p = Policy::new(&machine(), NET, "tower", NAME, [ALICE, BOB]).unwrap();
+    let machine = machine();
+    let mut p = Policy::new(&machine, machine.tailnet.as_ref().unwrap()).unwrap();
     // Use only the current test process and its disposable private directory.
     // SAFETY: getuid has no preconditions.
     p.edge_uid = unsafe { libc::getuid() };
@@ -374,15 +388,14 @@ fn disabling_or_replacing_the_enrollment_requires_fresh_pairing() -> Result<()> 
     let b = activate(&alice, &p, 1);
     let good = activate(&bob, &q, 2);
     let mut disabled = policy();
-    disabled.allowed.remove(&ALICE);
+    disabled.grants.remove(&ALICE);
     disabled.revision += 1;
     reg.sync_policy(disabled.clone())?;
     assert!(alice.snapshot().is_err());
     assert!(reg.attach(ALICE, session()).is_err());
     assert!(reg.lookup(NET, &p).is_err());
     assert!(reg.monitors()? == [q.clone()]);
-    let bob = reg.attach(BOB, session())?;
-    bob.reconcile(&[status(&good)])?;
+    assert!(bob.snapshot()? == [good]);
     assert_eq!(reg.lookup(NET, &q)?, Some(BOB));
     assert!(
         bob.stage(&proof(&bob, &p, 1), None, &bind(BOB, &p, 3))
@@ -400,7 +413,7 @@ fn disabling_or_replacing_the_enrollment_requires_fresh_pairing() -> Result<()> 
     assert!(reg.lookup(NET, &p).is_err());
     disabled.revision = enabled.revision + 1;
     let replacement = Uuid::new_v4();
-    disabled.allowed.insert(replacement);
+    disabled.grants.insert(replacement, Uuid::new_v4());
     reg.sync_policy(disabled)?;
     let new = connect(&reg, replacement);
     assert!(new.snapshot()?.is_empty());
@@ -515,10 +528,14 @@ fn failed_sqlite_activation_disables_dispatch_and_keeps_the_reservation() -> Res
 fn a_different_installation_device_or_unversioned_grant_cannot_open_the_registry() -> Result<()> {
     let mut disabled = machine();
     disabled.accounts[0].enabled = false;
-    assert!(Policy::new(&disabled, NET, "tower", NAME, [ALICE]).is_err());
-    assert!(Policy::new(&machine(), NET, "tower", NAME, [BOB, BOB]).is_err());
-    assert!(Policy::new(&machine(), NET, "tower", NAME, [Uuid::new_v4()]).is_err());
-    assert!(Policy::new(&machine(), NET, "tower", "localhost", [BOB]).is_err());
+    disabled.accounts[0].headless = false;
+    assert!(Policy::new(&disabled, disabled.tailnet.as_ref().unwrap()).is_err());
+    let mut invalid = machine().tailnet.unwrap();
+    invalid.device.fqdn = "localhost".into();
+    assert!(Policy::new(&machine(), &invalid).is_err());
+    let mut local = machine();
+    local.tailnet = None;
+    assert!(Policy::new(&local, machine().tailnet.as_ref().unwrap()).is_err());
     let (dir, reg) = fixture();
     reg.shutdown()?;
     drop(reg);
@@ -535,7 +552,10 @@ fn a_different_installation_device_or_unversioned_grant_cannot_open_the_registry
     changed.tailnet = "other".into();
     assert!(Registry::open(dir.path(), changed).is_err());
     let mut changed = policy();
-    changed.allowed.remove(&ALICE);
+    changed.grants.insert(ALICE, Uuid::new_v4());
+    assert!(Registry::open(dir.path(), changed).is_err());
+    let mut changed = policy();
+    changed.grants.remove(&ALICE);
     assert!(Registry::open(dir.path(), changed.clone()).is_err());
     let reg = Registry::open(dir.path(), policy())?;
     assert!(reg.sync_policy(changed).is_err());
@@ -657,5 +677,124 @@ fn interrupted_replacement_retires_both_digests_and_blocks_the_peer_until_deleti
     assert!(alice.unbind(&old).is_err());
     alice.unbind(&candidate)?;
     assert_eq!(reg.lookup(NET, &p)?, None);
+    Ok(())
+}
+
+fn regranted() -> Policy {
+    let mut changed = policy();
+    // The edge missed the intervening revision that disabled Alice.
+    changed.revision += 2;
+    changed.grants.insert(ALICE, Uuid::new_v4());
+    changed
+}
+
+#[test]
+fn missed_withdrawal_suspends_old_pairings_before_clean_or_interrupted_restore() -> Result<()> {
+    for clean in [false, true] {
+        let (dir, reg) = fixture();
+        let alice = connect(&reg, ALICE);
+        let bob = connect(&reg, BOB);
+        let p = monitor(1);
+        let q = monitor(2);
+        let old = activate(&alice, &p, 1);
+        let good = activate(&bob, &q, 2);
+        if clean {
+            reg.shutdown()?;
+        }
+        drop(reg);
+
+        let next = regranted();
+        let reg = Registry::open(dir.path(), next.clone())?;
+        assert_eq!(
+            reg.monitoring(),
+            if clean {
+                Monitoring::Restore
+            } else {
+                Monitoring::Interrupted
+            }
+        );
+        assert!(reg.monitors()? == [q.clone()]);
+        // Another interruption before monitoring starts cannot restore a
+        // previously suspended slot, even at the identical policy revision.
+        drop(reg);
+        let reg = Registry::open(dir.path(), next)?;
+        assert!(reg.reconcile_gap(&[p.clone(), q.clone()]).is_err());
+        reg.reconcile_gap(std::slice::from_ref(&q))?;
+        let bob = reg.attach(BOB, session())?;
+        assert!(bob.reconcile(&[status(&good)])?.is_empty());
+        assert_eq!(reg.lookup(NET, &q)?, Some(BOB));
+        let alice = reg.attach(ALICE, session())?;
+        assert!(alice.reconcile(&[status(&old)])? == [old.clone()]);
+        let fresh = proof(&alice, &p, 2);
+        assert!(reg.lookup(NET, &p).is_err());
+        assert!(alice.verify(&fresh, &old).is_err());
+        assert!(alice.stage(&fresh, Some(&old), &old).is_err());
+        let new = bind(ALICE, &p, 3);
+        alice.stage(&fresh, Some(&old), &new)?;
+        alice.activate(&fresh, &new)?;
+        assert_eq!(reg.lookup(NET, &p)?, Some(ALICE));
+        assert!(alice.verify(&fresh, &old).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_live_regrant_invalidates_only_the_affected_channel_and_pending_approval() -> Result<()> {
+    let (_dir, reg) = fixture();
+    let alice = connect(&reg, ALICE);
+    let bob = connect(&reg, BOB);
+    let p = monitor(1);
+    let q = monitor(2);
+    let a = bind(ALICE, &p, 1);
+    let b = bind(BOB, &q, 2);
+    let pending = proof(&alice, &p, 1);
+    let continuing = proof(&bob, &q, 1);
+    alice.stage(&pending, None, &a)?;
+    bob.stage(&continuing, None, &b)?;
+    let mut unrelated = policy();
+    unrelated.revision += 1;
+    reg.sync_policy(unrelated)?;
+    assert!(alice.snapshot()? == [a.clone()]);
+    reg.sync_policy(regranted())?;
+    assert!(alice.activate(&pending, &a).is_err());
+    assert!(alice.snapshot().is_err());
+    bob.activate(&continuing, &b)?;
+    assert_eq!(reg.lookup(NET, &q)?, Some(BOB));
+    let alice = reg.attach(ALICE, session())?;
+    assert!(alice.reconcile(&[status(&a)])? == [a.clone()]);
+    assert!(alice.activate(&proof(&alice, &p, 2), &a).is_err());
+    assert!(reg.lookup(NET, &p).is_err());
+    Ok(())
+}
+
+#[test]
+fn failed_grant_commit_is_retried_before_dispatch_reopens() -> Result<()> {
+    let (dir, reg) = fixture();
+    let alice = connect(&reg, ALICE);
+    let peer = monitor(1);
+    let binding = activate(&alice, &peer, 1);
+    let next = regranted();
+    let fault = rusqlite::Connection::open(dir.path().join("dispatch.sqlite3"))?;
+    fault.execute_batch(
+        "CREATE TRIGGER fail_grant BEFORE UPDATE OF grants ON machine
+        BEGIN SELECT RAISE(ABORT,'test'); END;",
+    )?;
+    assert!(reg.sync_policy(next.clone()).is_err());
+    assert_eq!(reg.monitoring(), Monitoring::Stopped);
+    assert!(reg.lookup(NET, &peer).is_err());
+    assert_eq!(
+        fault.query_row("SELECT phase FROM bindings", [], |row| row
+            .get::<_, String>(0))?,
+        "active"
+    );
+    fault.execute_batch("DROP TRIGGER fail_grant;")?;
+    drop(fault);
+    drop(reg);
+    let reg = Registry::open(dir.path(), next)?;
+    assert!(reg.monitors()?.is_empty());
+    reg.reconcile_gap(&[])?;
+    let alice = reg.attach(ALICE, session())?;
+    assert!(alice.reconcile(&[status(&binding)])? == [binding]);
+    assert!(reg.lookup(NET, &peer).is_err());
     Ok(())
 }
