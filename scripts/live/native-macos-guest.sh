@@ -235,6 +235,9 @@ project() {
 version: 1
 project: sample
 readiness_timeout_seconds: 10
+hooks:
+  setup:
+    command: '/usr/bin/id -u >> setup-count'
 services:
   web:
     command: exec /opt/parcela/staging/native-macos-app
@@ -262,6 +265,44 @@ verify_run() {
 }
 a_dir=$(project "$alice")
 b_dir=$(project "$bob")
+# Only one backend port is available across both identities. The losing
+# enrollment cannot run even its setup hook until the winner releases it.
+"$first" install --backend-first 38300 --backend-last 38300 >"$results/one-port"
+start_contender() {
+    as_user "$1" "$cli" --json -C "$2" up >"$results/race-$1" 2>"$results/race-$1.err"
+}
+check_contender() {
+    local user=$1 dir=$2 info=$results/race-$1
+    [[ $(field "$info" endpoints.0.backend_port) == 38300 ]]
+    [[ $(as_user "$user" /bin/cat "$dir/setup-count") == "$(id -u "$user")" ]]
+    verify_run "$user" "$info" >/dev/null
+    as_user "$user" "$cli" --json -w "$(field "$info" workspace)" down --if-run "$(field "$info" run)" >/dev/null
+}
+start_contender "$alice" "$a_dir" &
+a_start=$!
+start_contender "$bob" "$b_dir" &
+b_start=$!
+a_exit=0
+b_exit=0
+wait "$a_start" || a_exit=$?
+wait "$b_start" || b_exit=$?
+if (( a_exit == 0 && b_exit != 0 )); then
+    winner=$alice winner_dir=$a_dir loser=$bob loser_dir=$b_dir
+elif (( a_exit != 0 && b_exit == 0 )); then
+    winner=$bob winner_dir=$b_dir loser=$alice loser_dir=$a_dir
+else
+    echo 'expected exactly one successful contender' >&2
+    exit 1
+fi
+[[ $(field "$results/race-$loser.err" error) == no_free_backend_ports ]]
+[[ ! -e $loser_dir/setup-count && ! -L $loser_dir/setup-count ]]
+check_contender "$winner" "$winner_dir"
+cp "$results/race-$loser.err" "$results/denied-before-setup"
+start_contender "$loser" "$loser_dir"
+check_contender "$loser" "$loser_dir"
+"$first" install --backend-last 38331 >"$results/restore-ports"
+echo 'PASS one port, one setup, one owner and immediate reuse by the losing account'
+
 as_user "$alice" "$cli" --json -C "$a_dir" up >"$results/alice" &
 a_start=$!
 as_user "$bob" "$cli" --json -C "$b_dir" up >"$results/bob" &
