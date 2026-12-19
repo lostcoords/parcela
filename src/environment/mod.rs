@@ -8,6 +8,7 @@ pub mod inventory;
 pub mod launch;
 pub mod lifecycle;
 pub mod logs;
+pub mod native;
 mod owner;
 pub mod record;
 pub mod recovery;

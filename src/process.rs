@@ -17,7 +17,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-pub use verified::VerifiedListener;
+pub use verified::{ListenerStamp, VerifiedListener};
 
 /// Re-exec the exact CLI that prepared the launch snapshot. On Linux an
 /// atomic upgrade can unlink the pathname while this process is running.

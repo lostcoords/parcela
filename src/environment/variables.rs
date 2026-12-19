@@ -120,39 +120,11 @@ pub fn build(
     ports: &BTreeMap<String, u16>,
     share: &Share,
 ) -> Result<BTreeMap<String, String>> {
-    let mut context = BTreeMap::from([
-        ("PARCELA_PROJECT_ID".into(), workspace.project_id.clone()),
-        ("PARCELA_ROLE".into(), workspace.role.as_str().into()),
-        ("PARCELA_ENVIRONMENT_ID".into(), workspace.id.clone()),
-        (
-            "PARCELA_GENERATION".into(),
-            workspace.generation.to_string(),
-        ),
-        (
-            "PARCELA_RUNTIME_DIR".into(),
-            runtime.to_str().context("non-UTF-8 runtime path")?.into(),
-        ),
-        (
-            "PARCELA_DATA_DIR".into(),
-            runtime
-                .join("data")
-                .to_str()
-                .context("non-UTF-8 runtime path")?
-                .into(),
-        ),
-        ("PARCELA_ENVIRONMENT_NAME".into(), workspace.label.clone()),
-        (
-            "PARCELA_PRIMARY_DIR".into(),
-            crate::project::config::main_checkout(&workspace.source)
-                .unwrap_or_else(|| workspace.source.clone())
-                .to_str()
-                .context("non-UTF-8 checkout path")?
-                .into(),
-        ),
+    let mut context = workspace_context(workspace, runtime)?;
+    context.extend([
         ("PARCELA_URL".into(), url.into()),
         ("PARCELA_HOSTNAME".into(), workspace.hostname.clone()),
         ("PARCELA_SHARE_HOSTS".into(), share.hosts(endpoints)),
-        ("HOST".into(), "127.0.0.1".into()),
         (
             "BROWSER".into(),
             browser(runtime)
@@ -207,6 +179,43 @@ pub fn build(
         context.insert(key.clone(), resolved);
     }
     Ok(context)
+}
+
+pub(super) fn workspace_context(
+    workspace: &Workspace,
+    runtime: &Path,
+) -> Result<BTreeMap<String, String>> {
+    Ok(BTreeMap::from([
+        ("PARCELA_PROJECT_ID".into(), workspace.project_id.clone()),
+        ("PARCELA_ROLE".into(), workspace.role.as_str().into()),
+        ("PARCELA_ENVIRONMENT_ID".into(), workspace.id.clone()),
+        (
+            "PARCELA_GENERATION".into(),
+            workspace.generation.to_string(),
+        ),
+        (
+            "PARCELA_RUNTIME_DIR".into(),
+            runtime.to_str().context("non-UTF-8 runtime path")?.into(),
+        ),
+        (
+            "PARCELA_DATA_DIR".into(),
+            runtime
+                .join("data")
+                .to_str()
+                .context("non-UTF-8 runtime path")?
+                .into(),
+        ),
+        ("PARCELA_ENVIRONMENT_NAME".into(), workspace.label.clone()),
+        (
+            "PARCELA_PRIMARY_DIR".into(),
+            crate::project::config::main_checkout(&workspace.source)
+                .unwrap_or_else(|| workspace.source.clone())
+                .to_str()
+                .context("non-UTF-8 checkout path")?
+                .into(),
+        ),
+        ("HOST".into(), "127.0.0.1".into()),
+    ]))
 }
 
 /// Insert `${NAME}` placeholders from `context`; an unknown placeholder is an error.

@@ -104,10 +104,15 @@ impl Supervisor {
             if !slot.healthy {
                 return Ok(None);
             }
-            if let Some(Probe::Http { port, .. }) = node.probe
-                && process::listener_identity(port, &[identity.pid])?.is_empty()
-            {
-                return Ok(None);
+            if let Some(Probe::Http { port, .. }) = node.probe {
+                if node.launch.is_some() {
+                    slot.listener
+                        .as_ref()
+                        .context("missing verified HTTP listener")?
+                        .revalidate()?;
+                } else if process::listener_identity(port, &[identity.pid])?.is_empty() {
+                    return Ok(None);
+                }
             }
             return Ok(Some(identity.pid));
         }
@@ -126,6 +131,9 @@ impl Supervisor {
                 }
             }
             slot.terminated.get_or_insert_with(Instant::now);
+            if slot.listener.take().is_some() {
+                slot.healthy = false;
+            }
             return Ok(None);
         }
 
@@ -153,10 +161,12 @@ impl Supervisor {
             }
         }
         if let Some(Probe::Http { port, .. }) = node.probe {
-            ensure!(
-                process::Listeners::inspect([port])?.on(port)?.is_empty(),
-                "service port {port} is occupied"
-            );
+            let free = if node.launch.is_some() {
+                !process::VerifiedListener::bound(port)?
+            } else {
+                process::Listeners::inspect([port])?.on(port)?.is_empty()
+            };
+            ensure!(free, "service port {port} is occupied");
         }
         self.check_dependencies(index)?;
         self.spawn(index)?;

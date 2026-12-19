@@ -4,27 +4,31 @@ set -eu
 cd "$(dirname "$0")/.."
 build=$(mktemp)
 trap 'rm -- "$build"' EXIT
-cargo test --locked --no-run --test native_listener --message-format=json > "$build"
-binary=$(python3 - "$build" <<'PY'
+cargo test --locked --no-run --test native_listener --test native_supervisor --message-format=json > "$build"
+artifact() {
+    python3 - "$build" "$1" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as source:
     (path,) = [item["executable"] for item in map(json.loads, source)
-               if item.get("target", {}).get("name") == "native_listener" and item.get("executable")]
+               if item.get("target", {}).get("name") == sys.argv[2] and item.get("executable")]
 print(path)
 PY
-)
+}
+binary=$(artifact native_listener)
+supervisor=$(artifact native_supervisor)
 export PARCELA_NO_TRUST=1
 PARCELA_TEST_NODE=$(command -v node)
 export PARCELA_TEST_NODE
 PARCELA_HOST_NETNS=$(readlink /proc/self/ns/net)
 export PARCELA_HOST_NETNS
-# The fixture executable is the only host file copied to private tmpfs.
-unshare --user --map-root-user --map-auto --net --mount --pid --mount-proc --fork --kill-child sh -es 3<"$binary" <<'NAMESPACE'
+# Only the two test executables are copied to the private tmpfs.
+unshare --user --map-root-user --map-auto --net --mount --pid --mount-proc --fork --kill-child sh -es 3<"$binary" 4<"$supervisor" <<'NAMESPACE'
     ip link set lo up
     mount -t tmpfs -o size=128M,mode=1777 tmpfs /tmp
     cat <&3 > /tmp/fixture
-    exec 3<&-
-    chmod 755 /tmp/fixture
+    cat <&4 > /tmp/supervisor
+    exec 3<&- 4<&-
+    chmod 755 /tmp/fixture /tmp/supervisor
     cd /tmp
     unset TMPDIR
     require_case() {
@@ -46,4 +50,6 @@ unshare --user --map-root-user --map-auto --net --mount --pid --mount-proc --for
     run 1002 & second=$!
     wait "$first"
     wait "$second"
+    setpriv --reuid=1001 --regid=1001 --clear-groups -- env PATH=/nonexistent ./supervisor \
+        --include-ignored --test-threads=1
 NAMESPACE

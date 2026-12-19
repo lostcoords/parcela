@@ -1,0 +1,461 @@
+//! Account-side graph construction and listener checks. The machine supplies
+//! leased ports and exact origins. A project never chooses a route or grant.
+
+use super::{
+    supervisor::{self, Child, Node, Probe},
+    variables,
+};
+use crate::{
+    process::{Identity, VerifiedListener},
+    project::config::{self, Manifest},
+    state::{
+        private,
+        registry::{Endpoint, Workspace},
+    },
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::TcpStream,
+    path::{Component, Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
+
+#[derive(Debug)]
+pub(super) struct Launch {
+    checkout: PathBuf,
+    runtime: PathBuf,
+    directory: private::Identity,
+    pub ports: BTreeMap<String, u16>,
+}
+
+impl Launch {
+    /// Refuse a mixture of launch contexts, including a plan constructed for
+    /// a different resource root. Check on adoption as well as fresh start.
+    pub(super) fn scope<'a>(nodes: &'a [Node], runtime: &Path) -> Result<Option<&'a Self>> {
+        let Some(launch) = nodes.iter().find_map(|node| node.launch.as_ref()) else {
+            return Ok(None);
+        };
+        ensure!(
+            launch.runtime == runtime
+                && nodes.iter().all(|node| node
+                    .launch
+                    .as_ref()
+                    .is_some_and(|context| Arc::ptr_eq(context, launch))),
+            "process graph contains a different launch context"
+        );
+        Ok(Some(launch))
+    }
+
+    /// Applied to hooks, services, execution probes and stop commands alike.
+    pub(super) fn configure(
+        &self,
+        command: &mut Command,
+        path: &Path,
+        env: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        ensure!(
+            self.directory.matches(&self.checkout),
+            "the approved checkout was replaced"
+        );
+        let path = path
+            .canonicalize()
+            .context("resolve service working directory")?;
+        ensure!(
+            path.starts_with(&self.checkout) && path.is_dir(),
+            "service working directory must stay inside the approved checkout"
+        );
+        command.current_dir(path).env_clear().envs(env);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: in the forked child only async-signal-safe calls are
+            // made. Mark, rather than close, the runtime's exec error pipe.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::syscall(
+                        libc::SYS_close_range,
+                        3_u32,
+                        u32::MAX,
+                        libc::CLOSE_RANGE_CLOEXEC,
+                    ) < 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    libc::umask(0o077);
+                    Ok(())
+                });
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        bail!("native process launch is unavailable on this platform")
+    }
+}
+
+/// Prepare only the current workspace's owner-private runtime.
+pub(super) fn prepare(nodes: &[Node], runtime: &Path) -> Result<()> {
+    private::directory(runtime)?;
+    for path in ["home", "tmp", "cache", "hooks", "data", "log"] {
+        private::directory(&runtime.join(path))?;
+    }
+    // Only the markers of hooks actually scheduled for a fresh generation.
+    // Adoption still needs the previous generation's completion evidence.
+    for node in nodes
+        .iter()
+        .filter(|node| node.kind == supervisor::Kind::Hook)
+    {
+        let exit = supervisor::hook_exit(runtime, &node.name);
+        match std::fs::symlink_metadata(&exit) {
+            Ok(_) => {
+                private::credential(&exit).context("unsafe hook exit marker")?;
+                std::fs::remove_file(&exit)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Plan a trusted local run without running any project code. `runtime` is
+/// the private directory for the immutable workspace ID, never its label.
+pub fn plan(
+    manifest: &Manifest,
+    workspace: &Workspace,
+    runtime: &Path,
+    endpoints: &[Endpoint],
+    ports: &BTreeMap<String, u16>,
+    candidates: &BTreeMap<String, Vec<String>>,
+    setup: bool,
+) -> Result<Vec<Node>> {
+    ensure!(
+        cfg!(target_os = "linux"),
+        "native process launch is unavailable on this platform"
+    );
+    manifest.validate()?;
+    ensure!(
+        !manifest.has_project_sharing(),
+        "remove project sharing, only an explicit action on a live run can publish a service"
+    );
+    ensure!(
+        manifest.compose().is_none(),
+        "native Compose support requires verified engine and published-port ownership"
+    );
+    ensure!(
+        manifest.services.values().all(|service| !service.wildcard),
+        "native routes require exact hostnames, wildcard services are unavailable"
+    );
+    ensure!(
+        manifest
+            .processes
+            .values()
+            .filter_map(|p| p.working_dir.as_deref())
+            .all(|path| Path::new(path)
+                .components()
+                .all(|part| matches!(part, Component::CurDir | Component::Normal(_)))),
+        "service working directories must be inside the checkout"
+    );
+    ensure!(
+        workspace.source.is_absolute() && runtime.is_absolute(),
+        "absolute checkout and runtime paths required"
+    );
+    let resource = uuid::Uuid::parse_str(&workspace.id).context("invalid workspace ID")?;
+    ensure!(
+        !resource.is_nil() && workspace.id == resource.to_string(),
+        "expected a canonical workspace UUID"
+    );
+    ensure!(
+        runtime.file_name().and_then(|name| name.to_str()) == Some(&workspace.id),
+        "runtime path must be keyed by the workspace UUID"
+    );
+    validate_bindings(endpoints, ports)?;
+    ensure!(
+        manifest.services.len() == endpoints.len()
+            && endpoints
+                .iter()
+                .all(|e| manifest.services.contains_key(&e.service)
+                    && manifest.processes.contains_key(&e.service)),
+        "HTTP reservations do not match the project"
+    );
+    ensure!(
+        manifest.ports.len() == ports.len()
+            && manifest.ports.iter().all(|name| ports.contains_key(name)),
+        "named port reservations do not match the project"
+    );
+    ensure!(
+        candidates
+            .keys()
+            .all(|name| manifest.services.contains_key(name)),
+        "candidate origins require an HTTP service"
+    );
+
+    let checkout = workspace
+        .source
+        .canonicalize()
+        .context("resolve approved checkout")?;
+    let launch = Arc::new(Launch {
+        directory: private::Identity::read(&workspace.source)?,
+        runtime: runtime.to_owned(),
+        checkout,
+        ports: ports.clone(),
+    });
+    let mut base = variables::workspace_context(workspace, runtime)?;
+    base.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
+    for (key, directory) in [
+        ("HOME", "home"),
+        ("TMPDIR", "tmp"),
+        ("XDG_CACHE_HOME", "cache"),
+    ] {
+        base.insert(
+            key.into(),
+            runtime
+                .join(directory)
+                .to_str()
+                .context("non-UTF-8 runtime path")?
+                .into(),
+        );
+    }
+    // Even a project-defined docker compose command must not derive this
+    // resource name from the branch, checkout path or mutable display name.
+    base.insert(
+        "COMPOSE_PROJECT_NAME".into(),
+        format!("parcela-{}", resource.simple()),
+    );
+    let mut default = None;
+    for endpoint in endpoints {
+        if manifest.default_service.as_deref() == Some(endpoint.service.as_str()) {
+            default = Some(endpoint);
+        }
+        let prefix = format!(
+            "PARCELA_SERVICE_{}",
+            endpoint.service.to_ascii_uppercase().replace('-', "_")
+        );
+        base.insert(format!("{prefix}_URL"), endpoint.public_url.clone());
+        base.insert(format!("{prefix}_HOSTNAME"), endpoint.hostname.clone());
+        base.insert(format!("{prefix}_PORT"), endpoint.backend_port.to_string());
+    }
+    for (name, port) in ports {
+        base.insert(config::port_variable(name), port.to_string());
+    }
+    let mut seen_origins = BTreeSet::new();
+    for origin in candidates.values().flatten() {
+        candidate_host(origin)?;
+        ensure!(seen_origins.insert(origin), "duplicate candidate origin");
+    }
+    let mut nodes = supervisor::graph(
+        manifest,
+        endpoints,
+        &launch.checkout,
+        runtime,
+        setup,
+        |name, public| {
+            let mut env = base.clone();
+            if let Some(endpoint) = public.or(default) {
+                env.insert("PARCELA_URL".into(), endpoint.public_url.clone());
+                env.insert("PARCELA_HOSTNAME".into(), endpoint.hostname.clone());
+            }
+            let origins = candidates.get(name).map(Vec::as_slice).unwrap_or_default();
+            let hosts = origins
+                .iter()
+                .map(|origin| candidate_host(origin))
+                .collect::<Result<Vec<_>>>()?;
+            env.insert("PARCELA_CANDIDATE_ORIGINS".into(), origins.join(","));
+            env.insert("PARCELA_CANDIDATE_HOSTS".into(), hosts.join(","));
+            if let Some(endpoint) = public {
+                env.insert("PORT".into(), endpoint.backend_port.to_string());
+            }
+            let local = manifest
+                .processes
+                .get(name)
+                .into_iter()
+                .flat_map(|p| &p.env);
+            for (key, value) in manifest.environment.iter().chain(local) {
+                ensure!(
+                    key != "COMPOSE_PROJECT_NAME",
+                    "COMPOSE_PROJECT_NAME is bound to the workspace UUID"
+                );
+                env.insert(key.clone(), variables::resolve(key, value, &env)?);
+            }
+            Ok(env)
+        },
+    )?;
+    for node in &mut nodes {
+        if let Some(Probe::Http { host, .. }) = &mut node.probe {
+            *host = node.env["PARCELA_URL"]
+                .trim_start_matches("https://")
+                .to_owned();
+        }
+        node.launch = Some(launch.clone());
+    }
+    Ok(nodes)
+}
+
+fn candidate_host(origin: &str) -> Result<&str> {
+    let authority = origin
+        .strip_prefix("https://")
+        .context("candidate origin must be HTTPS")?;
+    let host = match authority.split_once(':') {
+        Some((host, port)) => {
+            ensure!(
+                !port.starts_with('0')
+                    && port.bytes().all(|b| b.is_ascii_digit())
+                    && port.parse::<u16>().is_ok_and(|p| p > 0 && p != 443),
+                "invalid or redundant candidate port"
+            );
+            host
+        }
+        None => authority,
+    };
+    ensure!(
+        host.len() <= 253
+            && host.contains('.')
+            && !host.ends_with(".localhost")
+            && host.parse::<std::net::IpAddr>().is_err()
+            && host
+                .split('.')
+                .all(|label| config::dns_label(label).is_ok()),
+        "expected an exact external DNS origin without a path or credentials"
+    );
+    Ok(host)
+}
+
+fn validate_bindings(endpoints: &[Endpoint], ports: &BTreeMap<String, u16>) -> Result<()> {
+    let mut assigned = BTreeSet::new();
+    let mut services = BTreeSet::new();
+    let mut hosts = BTreeSet::new();
+    let mut ingress = None;
+    for endpoint in endpoints {
+        endpoint.validate()?;
+        let authority = endpoint.public_url.trim_start_matches("https://");
+        let port = authority
+            .split_once(':')
+            .map_or(Ok(443), |(_, port)| port.parse::<u16>())?;
+        ensure!(
+            ingress
+                .replace(port)
+                .is_none_or(|existing| existing == port),
+            "service origins require a single local listener"
+        );
+        ensure!(
+            services.insert(&endpoint.service)
+                && hosts.insert(&endpoint.hostname)
+                && assigned.insert(endpoint.backend_port),
+            "duplicate HTTP reservation"
+        );
+    }
+    for (name, port) in ports {
+        config::port_name(name)?;
+        ensure!(
+            *port >= 1024 && assigned.insert(*port),
+            "invalid or duplicate named port {name}"
+        );
+    }
+    ensure!(
+        ingress.is_none_or(|port| !assigned.contains(&port)),
+        "backend lease overlaps local ingress"
+    );
+    Ok(())
+}
+
+/// Reconstruct HTTP proofs for the account agent from the owner's durable
+/// child records. A matching PID and port cannot replace a successful probe.
+pub fn listeners(
+    children: &BTreeMap<String, Child>,
+    endpoints: &[Endpoint],
+    ports: &BTreeMap<String, u16>,
+) -> Result<Option<BTreeMap<String, VerifiedListener>>> {
+    validate_bindings(endpoints, ports)?;
+    verify_named(children, ports)?;
+    let mut result = BTreeMap::new();
+    for endpoint in endpoints {
+        let child = children
+            .get(&endpoint.service)
+            .filter(|child| child.exit.is_none() && !child.stopped);
+        let root = child.and_then(|child| child.identity.as_ref());
+        let Some(proof) = pin(&endpoint.service, endpoint.backend_port, root)? else {
+            continue;
+        };
+        let Some(ready) = child.and_then(|child| child.listener.as_ref()) else {
+            continue;
+        };
+        ensure!(
+            proof.stamp() == ready,
+            "service {} listener changed since readiness",
+            endpoint.service
+        );
+        result.insert(endpoint.service.clone(), proof);
+    }
+    Ok((result.len() == endpoints.len()).then_some(result))
+}
+
+pub(super) fn pin(
+    name: &str,
+    port: u16,
+    root: Option<&Identity>,
+) -> Result<Option<VerifiedListener>> {
+    if let Some(root) = root.filter(|root| root.alive()) {
+        return VerifiedListener::pin(root, port)
+            .map_err(|error| anyhow::anyhow!("service {name} port {port}: {error:#}"));
+    }
+    ensure!(
+        !VerifiedListener::bound(port)?,
+        "service {name} port {port} is occupied before launch"
+    );
+    Ok(None)
+}
+
+/// Named ports need not be open. Any actual TCP listener must belong to a
+/// single live root from this graph, including on the other address family.
+pub(super) fn verify_named(
+    children: &BTreeMap<String, Child>,
+    ports: &BTreeMap<String, u16>,
+) -> Result<()> {
+    for (name, port) in ports {
+        if !VerifiedListener::bound(*port)
+            .map_err(|e| anyhow::anyhow!("named port {name}: {e:#}"))?
+        {
+            continue;
+        }
+        let mut failure = None;
+        let mut owned = false;
+        for root in children
+            .values()
+            .filter(|child| child.exit.is_none() && !child.stopped)
+            .filter_map(|child| child.identity.as_ref())
+        {
+            match VerifiedListener::pin(root, *port) {
+                Ok(Some(_)) => {
+                    owned = true;
+                    break;
+                }
+                Ok(None) => bail!("named port {name} ({port}) changed during inspection"),
+                Err(error) => failure = Some(error),
+            }
+        }
+        if !owned {
+            let detail = failure.unwrap_or_else(|| anyhow::anyhow!("no live service"));
+            bail!("named port {name} ({port}) has no verified owner: {detail:#}");
+        }
+    }
+    Ok(())
+}
+
+/// A connection error or non-2xx response can be normal during startup.
+/// Never send a health request on a socket with uncertain ownership.
+pub(super) fn ready(proof: &VerifiedListener, host: &str, path: &str) -> Result<bool> {
+    let stream = match TcpStream::connect_timeout(&proof.address(), Duration::from_millis(150)) {
+        Ok(stream) => stream,
+        Err(_) => {
+            proof.revalidate()?;
+            return Ok(false);
+        }
+    };
+    proof.verify_connected(&stream)?;
+    let ready =
+        crate::http::status_on(stream, host, path).is_ok_and(|code| (200..300).contains(&code));
+    proof.revalidate()?;
+    Ok(ready)
+}

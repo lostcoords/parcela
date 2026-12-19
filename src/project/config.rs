@@ -511,7 +511,8 @@ impl Manifest {
         fields.retain(|key, _| !key.starts_with("x-"));
         // Sharing is per machine since 0.8. An old file still loads, so environments it started
         // can be stopped and inspected after an upgrade; the project's sharing is never applied.
-        if fields.remove("sharing").is_some() {
+        let project_sharing = fields.remove("sharing").is_some();
+        if project_sharing {
             moved_sharing();
         }
         let file: File = serde_json::from_value(Value::Object(fields)).map_err(|error| {
@@ -523,9 +524,14 @@ impl Manifest {
                 error.into()
             }
         })?;
-        let manifest = Self::from_file(file)?;
+        let mut manifest = Self::from_file(file)?;
+        manifest._sharing = project_sharing.then_some(serde::de::IgnoredAny);
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    pub(crate) fn has_project_sharing(&self) -> bool {
+        self._sharing.is_some()
     }
 
     fn from_file(file: File) -> Result<Self> {

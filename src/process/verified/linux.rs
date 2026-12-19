@@ -59,6 +59,17 @@ impl Proof {
         Ok(Some(proof))
     }
 
+    pub fn stamp(&self) -> super::ListenerStamp {
+        super::ListenerStamp {
+            root: self.root.clone(),
+            sockets: self
+                .bindings
+                .iter()
+                .map(|(socket, _)| (socket.address, socket.cookie))
+                .collect(),
+        }
+    }
+
     pub fn address(&self) -> SocketAddr {
         // The dump visits IPv4 first, with at most one socket per family.
         self.bindings[0].0.address

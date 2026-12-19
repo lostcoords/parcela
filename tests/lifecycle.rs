@@ -24,6 +24,7 @@ fn web(
         "web".to_owned(),
         parcela::environment::supervisor::Child {
             identity: Some(identity.clone()),
+            listener: None,
             exit: None,
             restarts: 0,
             stopped: false,

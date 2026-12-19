@@ -5,8 +5,9 @@
 //! The owner ticks the graph. If the owner dies, the processes keep running, and the next owner
 //! adopts them by their recorded birth identity and signals them only while that identity holds.
 pub(super) mod restart;
+use super::native;
 use crate::{
-    process::{self, Identity, OwnedChild},
+    process::{self, Identity, ListenerStamp, OwnedChild, VerifiedListener},
     project::config::Manifest,
     state::registry::Endpoint,
 };
@@ -18,6 +19,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -62,11 +64,12 @@ pub enum Program {
 
 #[derive(Debug, Clone)]
 pub struct Node {
+    pub(super) launch: Option<Arc<native::Launch>>,
     pub name: String,
     pub kind: Kind,
     pub program: Program,
     pub working_dir: PathBuf,
-    /// The process's whole environment from Parcela; inherited `PARCELA_` variables are removed.
+    /// Complete environment for a native launch, overrides for a v0.14 launch.
     pub env: BTreeMap<String, String>,
     pub depends_on: Vec<(String, Condition)>,
     /// Checked until the service passes its explicit startup readiness check.
@@ -75,6 +78,19 @@ pub struct Node {
     /// Run when the graph stops, before the process is signaled, for anything the process
     /// started outside its own process group, like containers.
     pub stop: Option<String>,
+}
+
+impl Node {
+    fn configure(&self, command: &mut Command) -> Result<()> {
+        if let Some(launch) = &self.launch {
+            return launch.configure(command, &self.working_dir, &self.env);
+        }
+        command.current_dir(&self.working_dir);
+        if self.kind != Kind::Publisher {
+            super::variables::command_env(command, &self.env);
+        }
+        Ok(())
+    }
 }
 
 /// The graph for one run of `up`. Commands reach the shell unexpanded, so `$PORT` is each HTTP
@@ -91,6 +107,55 @@ pub fn plan(
 ) -> Result<Vec<Node>> {
     let mut env = env.clone();
     env.remove("PORT");
+    let mut nodes = graph(
+        manifest,
+        endpoints,
+        source,
+        runtime,
+        setup,
+        |name, endpoint| {
+            let mut environment = env.clone();
+            if let Some(endpoint) = endpoint {
+                environment.insert("PORT".into(), endpoint.backend_port.to_string());
+            }
+            if let Some(process) = manifest.processes.get(name) {
+                for (key, value) in &process.env {
+                    let resolved = crate::environment::variables::resolve(key, value, &env)?;
+                    environment.insert(key.clone(), resolved);
+                }
+            }
+            Ok(environment)
+        },
+    )?;
+    // Concurrent `tailscale serve` changes can lose a race on the serve config, so a failed
+    // publisher tries again.
+    for (name, command) in shared {
+        nodes.push(Node {
+            launch: None,
+            name: name.clone(),
+            kind: Kind::Publisher,
+            program: command.clone(),
+            working_dir: source.to_owned(),
+            env: env.clone(),
+            depends_on: Vec::new(),
+            probe: None,
+            max_restarts: 10,
+            stop: None,
+        });
+    }
+    Ok(nodes)
+}
+
+/// Build the shared dependency graph while each launch path supplies its
+/// own environment and service identities. No commands run during planning.
+pub(super) fn graph(
+    manifest: &Manifest,
+    endpoints: &[Endpoint],
+    source: &Path,
+    runtime: &Path,
+    setup: bool,
+    environment: impl Fn(&str, Option<&Endpoint>) -> Result<BTreeMap<String, String>>,
+) -> Result<Vec<Node>> {
     let condition = |name: &str| {
         let ready =
             manifest.services.contains_key(name) || manifest.processes[name].healthcheck.is_some();
@@ -121,6 +186,7 @@ pub fn plan(
             .context("non-UTF-8 runtime path")?
             .replace('\'', "'\\''");
         nodes.push(Node {
+            launch: None,
             name: name.into(),
             kind: Kind::Hook,
             program: Program::Shell(format!(
@@ -128,7 +194,7 @@ pub fn plan(
                 hook.command
             )),
             working_dir: source.to_owned(),
-            env: env.clone(),
+            env: environment(name, None)?,
             depends_on,
             probe: None,
             max_restarts: 0,
@@ -137,15 +203,8 @@ pub fn plan(
     }
     let before_hooks = manifest.hook_dependencies();
     for (name, process) in &manifest.processes {
-        let mut environment = env.clone();
         let endpoint = endpoints.iter().find(|endpoint| &endpoint.service == name);
-        if let Some(endpoint) = endpoint {
-            environment.insert("PORT".into(), endpoint.backend_port.to_string());
-        }
-        for (key, value) in &process.env {
-            let resolved = crate::environment::variables::resolve(key, value, &env)?;
-            environment.insert(key.clone(), resolved);
-        }
+        let environment = environment(name, endpoint)?;
         let probe = match (endpoint, &process.healthcheck) {
             (Some(endpoint), _) => Some(Probe::Http {
                 port: endpoint.backend_port,
@@ -164,6 +223,7 @@ pub fn plan(
             depends_on.push((hook.into(), Condition::Completed));
         }
         nodes.push(Node {
+            launch: None,
             name: name.clone(),
             kind: Kind::Service,
             program: Program::Shell(process.command.clone()),
@@ -178,21 +238,6 @@ pub fn plan(
             stop: process.stop.clone(),
         });
     }
-    // Concurrent `tailscale serve` changes can lose a race on the serve config, so a failed
-    // publisher tries again.
-    for (name, command) in shared {
-        nodes.push(Node {
-            name: name.clone(),
-            kind: Kind::Publisher,
-            program: command.clone(),
-            working_dir: source.to_owned(),
-            env: env.clone(),
-            depends_on: Vec::new(),
-            probe: None,
-            max_restarts: 10,
-            stop: None,
-        });
-    }
     Ok(nodes)
 }
 
@@ -204,6 +249,7 @@ pub fn literal(
     source: &Path,
 ) -> Node {
     Node {
+        launch: None,
         name: service.into(),
         kind: Kind::Service,
         program: Program::Argv(argv.to_vec()),
@@ -242,6 +288,9 @@ pub(super) fn read_hook_exit(runtime: &Path, name: &str) -> Option<i32> {
 pub struct Child {
     /// None when the process exited before its identity could be read.
     pub identity: Option<Identity>,
+    /// Exactly the sockets that passed HTTP readiness, never an address to dial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listener: Option<ListenerStamp>,
     /// Known once this owner reaped it, or from a hook's exit file.
     pub exit: Option<i32>,
     pub restarts: u32,
@@ -285,6 +334,7 @@ struct Slot {
     identity: Option<Identity>,
     started: bool,
     healthy: bool,
+    listener: Option<VerifiedListener>,
     restarts: u32,
     next_probe: Instant,
     probe: Option<(OwnedChild, Instant)>,
@@ -304,6 +354,9 @@ impl Supervisor {
     /// A graph whose processes have not started, in the environment's runtime directory. The
     /// previous run's logs are removed.
     pub fn new(nodes: Vec<Node>, runtime: &Path) -> Result<Self> {
+        if native::Launch::scope(&nodes, runtime)?.is_some() {
+            native::prepare(&nodes, runtime)?;
+        }
         crate::environment::logs::reset(&crate::environment::logs::directory(runtime))?;
         Ok(Self::adopt(nodes, runtime, &BTreeMap::new()))
     }
@@ -329,6 +382,7 @@ impl Supervisor {
                     identity: child.and_then(|child| child.identity.clone()),
                     started: child.is_some(),
                     healthy: false,
+                    listener: None,
                     restarts: child.map_or(0, |child| child.restarts),
                     next_probe: now,
                     probe: None,
@@ -341,12 +395,17 @@ impl Supervisor {
                 }
             })
             .collect();
+        let shell = if nodes.iter().any(|node| node.launch.is_some()) {
+            PathBuf::from("/bin/sh")
+        } else {
+            process::on_path("bash").unwrap_or_else(|| "/bin/sh".into())
+        };
         Self {
             nodes,
             slots,
             runtime: runtime.to_owned(),
             logs: crate::environment::logs::directory(runtime),
-            shell: process::on_path("bash").unwrap_or_else(|| "/bin/sh".into()),
+            shell,
             stopping: false,
         }
     }
@@ -366,6 +425,7 @@ impl Supervisor {
                     node.name.clone(),
                     Child {
                         identity: slot.identity.clone(),
+                        listener: slot.listener.as_ref().map(|proof| proof.stamp().clone()),
                         exit: match slot.state {
                             State::Exited(code) => code,
                             _ => None,
@@ -407,6 +467,7 @@ impl Supervisor {
     /// owner records a process before the next one starts. Returns whether the record changed.
     pub fn tick(&mut self, mut started: impl FnMut(&Self) -> Result<()>) -> Result<bool> {
         let mut changed = self.reap()?;
+        let launch = native::Launch::scope(&self.nodes, &self.runtime)?;
         if self.stopping {
             return Ok(self.stop_tick()? || changed);
         }
@@ -418,7 +479,10 @@ impl Supervisor {
                 slot.state = State::Pending;
             }
         }
-        self.probe()?;
+        if let Some(launch) = launch {
+            native::verify_named(&self.children(), &launch.ports)?;
+        }
+        changed |= self.probe()?;
         loop {
             let mut progressed = false;
             for index in 0..self.nodes.len() {
@@ -505,16 +569,15 @@ impl Supervisor {
                 command
             }
         };
-        command.current_dir(&node.working_dir);
-        if node.kind != Kind::Publisher {
-            crate::environment::variables::command_env(&mut command, &node.env);
-        }
+        node.configure(&mut command)?;
         let log = crate::environment::logs::open(&self.logs, &node.name)?;
         let child = OwnedChild::spawn_logged(&mut command, log)
             .with_context(|| format!("start {}", node.name))?;
         let identity = Identity::read(child.id())?;
         let slot = &mut self.slots[index];
         slot.identity = identity;
+        slot.healthy = false;
+        slot.listener = None;
         slot.started = true;
         slot.state = State::Running(Running::Own(child));
         Ok(())
@@ -547,7 +610,14 @@ impl Supervisor {
             if let Some((child, _)) = slot.probe.take() {
                 child.kill_now();
             }
-            if !self.stopping && code != Some(0) && slot.restarts < node.max_restarts {
+            if slot.listener.take().is_some() {
+                slot.healthy = false;
+            }
+            if !self.stopping
+                && slot.terminated.is_none()
+                && code != Some(0)
+                && slot.restarts < node.max_restarts
+            {
                 slot.restarts += 1;
                 slot.state = State::Backoff(Instant::now() + RESTART_BACKOFF);
                 continue;
@@ -572,7 +642,8 @@ impl Supervisor {
     }
 
     /// Checks explicit readiness of running processes until each first passes.
-    fn probe(&mut self) -> Result<()> {
+    fn probe(&mut self) -> Result<bool> {
+        let mut changed = false;
         let now = Instant::now();
         for index in 0..self.nodes.len() {
             let awaited = self.nodes[index].probe.is_some()
@@ -584,6 +655,31 @@ impl Supervisor {
                 });
             let node = &self.nodes[index];
             let slot = &mut self.slots[index];
+            if node.launch.is_some()
+                && let Some(Probe::Http { port, host, path }) = &node.probe
+            {
+                if slot.terminated.is_some() {
+                    continue;
+                }
+                let root = matches!(slot.state, State::Running(_))
+                    .then_some(slot.identity.as_ref())
+                    .flatten();
+                if let Some(proof) = &slot.listener {
+                    proof.revalidate().map_err(|error| {
+                        anyhow::anyhow!("service {} port {port}: {error:#}", node.name)
+                    })?;
+                } else if let Some(proof) = native::pin(&node.name, *port, root)?
+                    && now >= slot.next_probe
+                {
+                    slot.next_probe = now + PROBE_PERIOD;
+                    if native::ready(&proof, host, path)? {
+                        slot.listener = Some(proof);
+                        slot.healthy = true;
+                        changed = true;
+                    }
+                }
+                continue;
+            }
             if slot.healthy || !awaited || !matches!(slot.state, State::Running(_)) {
                 if let Some((child, _)) = slot.probe.take() {
                     child.kill_now();
@@ -618,12 +714,11 @@ impl Supervisor {
                     command
                         .arg("-c")
                         .arg(check)
-                        .current_dir(&node.working_dir)
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .process_group(0);
-                    crate::environment::variables::command_env(&mut command, &node.env);
+                    node.configure(&mut command)?;
                     let child =
                         OwnedChild::from_child(command.spawn().context("start a readiness check")?);
                     slot.probe = Some((child, now));
@@ -631,7 +726,7 @@ impl Supervisor {
                 None => {}
             }
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Processes still awaiting startup, explicit readiness, or hook completion.
@@ -751,6 +846,9 @@ impl Supervisor {
     /// Stops starting processes and begins the ordered shutdown, which `tick` carries on.
     pub fn stop(&mut self) {
         self.stopping = true;
+        for slot in &mut self.slots {
+            slot.listener = None;
+        }
     }
 
     /// Whether a node still has to run its `stop` command: it has one, started and has not
@@ -800,10 +898,10 @@ impl Supervisor {
         let mut command = Command::new(&self.shell);
         command
             .arg("-c")
-            .arg(node.stop.as_deref().unwrap_or_default())
-            .current_dir(&node.working_dir);
-        crate::environment::variables::command_env(&mut command, &node.env);
-        let spawned = crate::environment::logs::open(&self.logs, &node.name)
+            .arg(node.stop.as_deref().unwrap_or_default());
+        let spawned = node
+            .configure(&mut command)
+            .and_then(|_| crate::environment::logs::open(&self.logs, &node.name))
             .and_then(|log| OwnedChild::spawn_logged(&mut command, log));
         slot.stop = match spawned {
             Ok(child) => Stop::Running(child, Instant::now()),
@@ -908,6 +1006,7 @@ mod tests {
 
     fn node(name: &str, script: &str, depends_on: &[(&str, Condition)]) -> Node {
         Node {
+            launch: None,
             name: name.into(),
             kind: if name.starts_with("hook") {
                 Kind::Hook
