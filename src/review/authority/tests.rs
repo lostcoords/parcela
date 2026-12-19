@@ -32,6 +32,7 @@ struct Fake {
     access: Option<fn(&mut Access)>,
     pull: Option<fn(&mut Pull)>,
     unavailable: bool,
+    pull_error: bool,
     delay: u64,
     revoke: Option<Revocation>,
 }
@@ -77,6 +78,7 @@ impl GitHub for Fake {
         if let Some(signal) = &self.revoke {
             signal.revoke();
         }
+        ensure!(!self.pull_error, "sensitive_provider_response");
         let mut pull = Pull {
             id: 99,
             number,
@@ -786,5 +788,22 @@ fn a_delayed_provider_result_cannot_revive_a_stopped_or_superseded_guest() -> Re
     let expired = auth.check(other.probe(b.peer)?, &inputs())?;
     advance(20);
     assert!(other.apply(expired).is_err());
+    Ok(())
+}
+
+#[test]
+fn an_actual_provider_failure_still_withdraws_conflicting_pins_if_stop_races_it() -> Result<()> {
+    let mut auth = service();
+    let (first, _) = login(&mut auth, Uuid::new_v4());
+    let (second, _) = login(&mut auth, Uuid::new_v4());
+    let live = serving(&mut auth, &first)?;
+    let mut pending = approved(&mut auth, &second)?;
+    auth.client.revoke = Some(pending.revocation());
+    auth.client.pull_error = true;
+    let error = auth
+        .before_boot(&mut pending, second.peer, &inputs())
+        .unwrap_err();
+    assert!(!format!("{error:#}").contains("sensitive_provider_response"));
+    assert!(!live.live());
     Ok(())
 }

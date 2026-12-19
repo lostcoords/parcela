@@ -38,6 +38,26 @@ const MAX_POST: usize = 16 * 1024;
 const MAX_CALLS: usize = 8;
 const FAILED: &str = "GitHub request failed";
 
+// The caller needs to distinguish a locally interrupted read from a
+// rejected or incomplete response. Keep that one bit across redaction.
+#[derive(Debug)]
+pub(super) struct Interrupted;
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(FAILED)
+    }
+}
+impl std::error::Error for Interrupted {}
+
+pub(super) fn redacted(error: anyhow::Error, fallback: &'static str) -> anyhow::Error {
+    if error.is::<Interrupted>() {
+        Interrupted.into()
+    } else {
+        anyhow::anyhow!(fallback)
+    }
+}
+
 pub(in crate::review) struct Client {
     tls: TlsConnector,
     #[cfg(test)]
@@ -227,7 +247,7 @@ impl Client {
                     };
                     let mut sender = tokio::select! {
                         biased;
-                        _ = active.expired() => anyhow::bail!(FAILED),
+                        _ = active.expired() => anyhow::bail!(Interrupted),
                         result = connect => result?,
                     };
                     // No token can exist before dispatch. From here on an
@@ -246,14 +266,18 @@ impl Client {
                     };
                     tokio::select! {
                         biased;
-                        _=window.expired()=>Err(anyhow::anyhow!(FAILED)),
+                        _=window.expired()=>Err(anyhow::anyhow!(Interrupted)),
                         result=transfer=>result,
                     }
                 })
             })
             .map_err(|_| anyhow::anyhow!(FAILED))?;
         // Never propagate provider bytes, headers, paths or library errors.
-        let body = worker.join().ok().and_then(Result::ok).context(FAILED)?;
+        let body = worker
+            .join()
+            .ok()
+            .context(FAILED)?
+            .map_err(|error| redacted(error, FAILED))?;
         if !issuing {
             deadline.check()?;
         }

@@ -1,3 +1,5 @@
+mod interrupt;
+
 use super::*;
 use crate::review::authority::{
     Authority, Browser, Inputs,

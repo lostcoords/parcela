@@ -92,8 +92,13 @@ impl Task {
             peer: self.session.peer.id(),
             headers,
         };
-        let (approval, decision) =
-            authority.confirm(browser, self.run.id, true, vm.manifest.inputs())?;
+        let (approval, decision) = authority.confirm_until(
+            browser,
+            self.run.id,
+            true,
+            vm.manifest.inputs(),
+            Some(&self.run.stop),
+        )?;
         ensure!(
             self.active() && decision.session() == self.session.id,
             "review session changed"
@@ -102,12 +107,18 @@ impl Task {
         Ok(vm.budget.reserve(approval)?.map(|slot| (decision, slot)))
     }
 
-    async fn cancelled(&self, decision: &Revocation) {
+    async fn withdrawn(&self) {
         tokio::select! {
             _=self.run.stop.revoked()=>(),
             _=self.session.revoked.revoked()=>(),
             _=self.session.peer.revoked()=>(),
             _=self.state.closed.revoked()=>(),
+        }
+    }
+
+    async fn cancelled(&self, decision: &Revocation) {
+        tokio::select! {
+            _=self.withdrawn()=>(),
             _=decision.revoked()=>(),
         }
     }
@@ -119,11 +130,20 @@ impl Task {
         stream: UnixStream,
     ) -> Result<Phase> {
         let task = self.clone();
-        let reserved = tokio::task::spawn_blocking(move || {
+        let mut pending = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             task.reserve(&headers)
-        })
-        .await??;
+        });
+        // Before bind there is no decision for Stop to revoke. Forward
+        // peer loss too, then join so a racing reservation is still owned.
+        let reserved = tokio::select! {
+            biased;
+            _=self.withdrawn()=>{
+                self.run.cancel();
+                pending.await??
+            }
+            result=&mut pending=>result??,
+        };
         let Some((decision, slot)) = reserved else {
             return Ok(Phase::Busy);
         };

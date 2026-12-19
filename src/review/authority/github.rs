@@ -5,9 +5,10 @@ mod app;
 pub(super) mod metadata;
 pub use app::{GitHubApp, GitHubUser};
 
-use super::{Action, Authority, Inputs, Policy, State, login::Reviewer};
+use super::{Action, Authority, Inputs, Policy, Revocation, State, https, login::Reviewer};
 use crate::project::config::dns_label;
 use anyhow::{Result, ensure};
+use std::time::Duration;
 
 /// Negative evidence can arrive before the remaining provider calls.
 /// Discard affected decisions immediately, even when the next read stalls.
@@ -20,6 +21,35 @@ pub enum Evidence<'a> {
 }
 
 pub type Observer<'a> = &'a dyn Fn(Evidence<'_>);
+
+/// The absolute boot-clock deadline and the cancellation signals for a
+/// single reviewer read. Only confirmation has an independent Stop signal
+/// before the broker can attach the verified decision to its run.
+#[derive(Clone, Copy)]
+pub struct ReadLimit<'a> {
+    pub until: Duration,
+    pub(super) session: &'a Revocation,
+    pub(super) decision: Option<&'a Revocation>,
+    pub(super) stop: Option<&'a Revocation>,
+}
+
+impl<'a> ReadLimit<'a> {
+    pub(super) fn session<U>(reviewer: &'a Reviewer<U>) -> Self {
+        Self {
+            until: reviewer.until,
+            session: &reviewer.revoked,
+            decision: None,
+            stop: None,
+        }
+    }
+
+    pub fn active(&self, now: Duration) -> bool {
+        now < self.until
+            && !self.session.ended()
+            && !self.decision.is_some_and(Revocation::ended)
+            && !self.stop.is_some_and(Revocation::ended)
+    }
+}
 
 pub trait GitHub {
     type User;
@@ -39,6 +69,29 @@ pub trait GitHub {
         number: u64,
         observe: Observer<'_>,
     ) -> Result<Pull>;
+
+    /// Network adapters must interrupt blocked reads on expiry or withdrawal.
+    /// Synchronous in-memory providers need no separate I/O driver.
+    fn access_until(
+        &self,
+        user: &Self::User,
+        slug: &str,
+        observe: Observer<'_>,
+        _limit: Option<ReadLimit<'_>>,
+    ) -> Result<Access> {
+        self.access(user, slug, observe)
+    }
+
+    fn pull_until(
+        &self,
+        user: &Self::User,
+        slug: &str,
+        number: u64,
+        observe: Observer<'_>,
+        _limit: Option<ReadLimit<'_>>,
+    ) -> Result<Pull> {
+        self.pull(user, slug, number, observe)
+    }
 }
 
 pub struct Exchange<'a> {
@@ -323,11 +376,15 @@ impl<G: GitHub> Authority<G> {
         self.state().observe(&self.policy, evidence);
     }
 
-    pub(super) fn check_access(&self, user: &G::User) -> Result<Access> {
+    pub(super) fn check_access(
+        &self,
+        user: &G::User,
+        limit: Option<ReadLimit<'_>>,
+    ) -> Result<Access> {
         let access = self
             .client
-            .access(user, &self.policy.slug, &|event| self.observe(event))
-            .map_err(|_| anyhow::anyhow!("GitHub membership unavailable"))?;
+            .access_until(user, &self.policy.slug, &|event| self.observe(event), limit)
+            .map_err(|error| https::redacted(error, "GitHub membership unavailable"))?;
         if !access.private
             || access.repository != self.policy.repository
             || !self.policy.slug.eq_ignore_ascii_case(&access.slug)
@@ -354,27 +411,41 @@ impl<G: GitHub> Authority<G> {
         session: &Reviewer<G::User>,
         number: u64,
         inputs: &Inputs,
+        limit: ReadLimit<'_>,
     ) -> Result<Details> {
         ensure!(
             number > 0 && digest(&inputs.image, 64) && dns_label(&inputs.scope).is_ok(),
             "invalid review inputs"
         );
         let actor = session.actor;
-        // A different control action can discover lost membership while an
-        // earlier launch is serving. Revoke the session on that path too.
+        ensure!(limit.active((self.now)()?), "review withdrawn");
+        // A local withdrawal conveys no evidence against another approval.
+        // Keep rejecting actual provider failures, even if Stop raced them.
+        let interrupted = |error: &anyhow::Error| {
+            error.is::<https::Interrupted>() && (self.now)().is_ok_and(|now| !limit.active(now))
+        };
         let access = self
-            .check_access(&session.user)
+            .check_access(&session.user, Some(limit))
             .and_then(|access| {
                 ensure!(access.actor == actor, "reviewer changed");
                 Ok(access)
             })
-            .inspect_err(|_| session.revoked.revoke())?;
-        ensure!(session.active((self.now)()?), "review session lost");
-        let pull = self
-            .client
-            .pull(&session.user, &self.policy.slug, number, &|event| {
-                self.observe(event)
-            });
+            .inspect_err(|error| {
+                if !interrupted(error) {
+                    session.revoked.revoke();
+                }
+            })?;
+        ensure!(limit.active((self.now)()?), "review withdrawn");
+        let pull = self.client.pull_until(
+            &session.user,
+            &self.policy.slug,
+            number,
+            &|event| self.observe(event),
+            Some(limit),
+        );
+        if pull.as_ref().is_err_and(interrupted) {
+            anyhow::bail!("review withdrawn");
+        }
         // An incomplete review list can accompany a changed head. Never
         // leave another session's old decision live after a failed read.
         let current = |reviewer| {

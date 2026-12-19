@@ -11,7 +11,8 @@ use crate::ingress::elapsed;
 use anyhow::{Context, Result, ensure};
 pub(super) use github::metadata::{PullRequest, Repository};
 pub use github::{
-    Access, Details, Evidence, Exchange, GitHub, GitHubApp, GitHubUser, Observer, Pull, Review,
+    Access, Details, Evidence, Exchange, GitHub, GitHubApp, GitHubUser, Observer, Pull, ReadLimit,
+    Review,
 };
 use hyper::HeaderMap;
 #[cfg(feature = "private-ingress")]
@@ -320,7 +321,11 @@ impl<G: GitHub> Authority<G> {
             };
             (key, session.reviewer.clone())
         };
-        let result = self.decision(&reviewer, pull, inputs);
+        let limit = ReadLimit {
+            until: (start + CHECK).min(reviewer.until),
+            ..ReadLimit::session(&reviewer)
+        };
+        let result = self.decision(&reviewer, pull, inputs, limit);
         let mut state = self.state();
         let now = (self.now)()?;
         let session = state
@@ -368,6 +373,17 @@ impl<G: GitHub> Authority<G> {
         accept_browser_code: bool,
         inputs: &Inputs,
     ) -> Result<(Approved, Launch)> {
+        self.confirm_until(browser, operation, accept_browser_code, inputs, None)
+    }
+
+    pub(super) fn confirm_until(
+        &self,
+        browser: Browser<'_>,
+        operation: Uuid,
+        accept_browser_code: bool,
+        inputs: &Inputs,
+        stop: Option<&Revocation>,
+    ) -> Result<(Approved, Launch)> {
         let start = (self.now)()?;
         let (key, pin, reviewer) = {
             let mut state = self.state();
@@ -379,13 +395,16 @@ impl<G: GitHub> Authority<G> {
             let pin = pin.clone();
             session.action = Action::Idle;
             ensure!(
-                accept_browser_code && !pin.revoked.ended() && start < pin.offer.expires_at,
+                accept_browser_code
+                    && !pin.revoked.ended()
+                    && !stop.is_some_and(Revocation::ended)
+                    && start < pin.offer.expires_at,
                 "explicit review consent required"
             );
             session.action = Action::Confirming(operation);
             (key, pin, session.reviewer.clone())
         };
-        let result = self.verify(key, &pin.offer.details, inputs, start, pin.offer.expires_at);
+        let result = self.verify(key, &pin, inputs, start, pin.offer.expires_at, stop);
         let mut state = self.state();
         let session = state
             .sessions
@@ -400,6 +419,7 @@ impl<G: GitHub> Authority<G> {
         let now = (self.now)()?;
         ensure!(
             reviewer.active(now)
+                && !stop.is_some_and(Revocation::ended)
                 && !pin.revoked.ended()
                 && (start..until.min(pin.offer.expires_at)).contains(&now),
             "review approval revoked"
@@ -452,10 +472,11 @@ impl<G: GitHub> Authority<G> {
             );
             let until = self.verify(
                 launch.key,
-                launch.details(),
+                &launch.pin,
                 inputs,
                 start,
                 launch.valid_until,
+                None,
             )?;
             ensure!(!launch.pin.revoked.ended(), "review approval revoked");
             Ok((start, until))
@@ -485,10 +506,11 @@ impl<G: GitHub> Authority<G> {
         );
         let until = self.verify(
             probe.key,
-            &probe.pin.offer.details,
+            &probe.pin,
             inputs,
             probe.start,
             probe.prior,
+            None,
         )?;
         ensure!(!probe.pin.revoked.ended(), "review approval revoked");
         Ok(Verified { probe, until })
@@ -497,11 +519,13 @@ impl<G: GitHub> Authority<G> {
     fn verify(
         &self,
         key: Key,
-        expected: &Details,
+        pin: &Pin,
         inputs: &Inputs,
         start: Duration,
         prior: Duration,
+        stop: Option<&Revocation>,
     ) -> Result<Duration> {
+        let expected = &pin.offer.details;
         let reviewer = self
             .state()
             .sessions
@@ -513,13 +537,17 @@ impl<G: GitHub> Authority<G> {
             reviewer.active(start) && expected.inputs == *inputs,
             "review inputs changed"
         );
-        let current = self.decision(&reviewer, expected.pull, inputs)?;
-        let now = (self.now)()?;
         let until = (start + CHECK).min(reviewer.until);
+        let limit = ReadLimit {
+            until: prior.min(until),
+            session: &reviewer.revoked,
+            decision: Some(&pin.revoked),
+            stop,
+        };
+        let current = self.decision(&reviewer, expected.pull, inputs, limit)?;
+        let now = (self.now)()?;
         ensure!(
-            reviewer.active(now)
-                && (start..prior.min(until)).contains(&now)
-                && current == *expected,
+            now >= start && limit.active(now) && current == *expected,
             "review changed or expired"
         );
         Ok(until)

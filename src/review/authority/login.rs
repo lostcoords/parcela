@@ -266,7 +266,7 @@ impl<G: GitHub> Authority<G> {
                         .is_some_and(|c| current < c.until),
                     "GitHub callback expired"
                 );
-                Ok((self.check_access(&user)?.actor, user))
+                Ok((self.check_access(&user, None)?.actor, user))
             });
 
         let mut entries = self.state();
@@ -332,7 +332,7 @@ impl<G: GitHub> Authority<G> {
             .1
             .reviewer
             .clone();
-        self.check_access(&reviewer.user)
+        self.check_access(&reviewer.user, Some(super::ReadLimit::session(&reviewer)))
             .and_then(|access| {
                 ensure!(
                     access.actor == reviewer.actor && reviewer.active((self.now)()?),

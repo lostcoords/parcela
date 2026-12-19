@@ -7,7 +7,7 @@ mod response;
 mod tests;
 
 use super::metadata::{PullRequest, Repository};
-use super::{Access, Evidence, Exchange, GitHub, Observer, Policy, Pull, segment};
+use super::{Access, Evidence, Exchange, GitHub, Observer, Policy, Pull, ReadLimit, segment};
 use crate::review::authority::https;
 use anyhow::{Result, ensure};
 use response::{Identity, Permission};
@@ -65,12 +65,20 @@ impl GitHubApp {
         })
     }
 
-    fn reader<'a>(&'a self, user: &'a GitHubUser, slug: &str) -> Result<Reader<'a>> {
+    fn reader<'a>(
+        &'a self,
+        user: &'a GitHubUser,
+        slug: &str,
+        limit: Option<ReadLimit<'_>>,
+    ) -> Result<Reader<'a>> {
         ensure!(user.app == self.id && slug == self.slug, UNAVAILABLE);
         Ok(Reader {
             client: &self.client,
             bearer: &user.token,
-            end: https::Window::after(BUDGET)?,
+            end: match limit {
+                Some(limit) => https::Window::for_reviewer(limit, BUDGET)?,
+                None => https::Window::after(BUDGET)?,
+            },
         })
     }
 }
@@ -155,7 +163,17 @@ impl GitHub for GitHubApp {
     }
 
     fn access(&self, user: &Self::User, slug: &str, observe: Observer<'_>) -> Result<Access> {
-        let api = self.reader(user, slug)?;
+        self.access_until(user, slug, observe, None)
+    }
+
+    fn access_until(
+        &self,
+        user: &Self::User,
+        slug: &str,
+        observe: Observer<'_>,
+        limit: Option<ReadLimit<'_>>,
+    ) -> Result<Access> {
+        let api = self.reader(user, slug, limit)?;
         let actor: Identity = api.get("/user", 32 * 1024)?;
         ensure!(segment(&actor.login), UNAVAILABLE);
         let repo: Repository = api.get(&format!("/repos/{slug}"), 128 * 1024)?;
@@ -204,7 +222,18 @@ impl GitHub for GitHubApp {
         number: u64,
         observe: Observer<'_>,
     ) -> Result<Pull> {
-        let api = self.reader(user, slug)?;
+        self.pull_until(user, slug, number, observe, None)
+    }
+
+    fn pull_until(
+        &self,
+        user: &Self::User,
+        slug: &str,
+        number: u64,
+        observe: Observer<'_>,
+        limit: Option<ReadLimit<'_>>,
+    ) -> Result<Pull> {
+        let api = self.reader(user, slug, limit)?;
         let path = format!("/repos/{slug}/pulls/{number}");
         let pr: PullRequest = api.get(&path, 1024 * 1024)?;
         let pull = observation(self.repository, slug, number, pr, observe, || {
