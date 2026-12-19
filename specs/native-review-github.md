@@ -5,14 +5,15 @@ implements the [reviewer contract](native-review-authority.md) through
 [`GitHubApp`](../src/review/authority/github/app.rs). This component does
 not install an App, open a listener, expose a CLI command or launch a guest.
 The [B10–B12 release checks](native-ingress-contract.md#one-execution-path-for-pull-requests)
-still require a consented private repository and a real deployment.
+still require an independently approved private PR and a real deployment.
 
 ## Trust and credentials
 
 The trusted review worker creates `GitHubApp::new(&policy, client_secret)`
 and passes it to `Authority::new` with the same policy. Use a dedicated
 GitHub.com App with **Metadata read** and **Pull requests read** on the
-approved private repository. Register the exact control site's HTTPS
+approved private repository. Add **Contents read** for an authorized source
+export. There is no Checks write or webhook requirement. Register the exact control site's HTTPS
 callback ending in `/github/callback`. Keep credentials and the control
 site outside all project, preview and guest inputs.
 
@@ -54,8 +55,12 @@ a 101st item, reversed timestamps, pending or unknown states, duplicate
 authorization fields, or missing evidence. Returned URLs are compared as
 data. IDs must be positive integers representable exactly by a browser.
 A failed pull or review read invalidates outstanding decisions for that PR,
-including decisions in another browser. A failed membership check revokes
-the affected control session. The authority still enforces author,
+including decisions in another browser. Process a changed head, base,
+author, PR identity, state or draft flag before waiting for reviews. A new
+default branch invalidates decisions for the previous branch. A confirmed
+role loss revokes that actor's sessions. A public or mismatched repository
+invalidates every session. An unconfirmed membership check ends the
+calling session. The authority still enforces author,
 default-branch, reviewer, consent and launch restrictions.
 
 ## Limits and verification
@@ -93,3 +98,101 @@ revocation across sessions, malformed HTTP, wrong hostnames, resolver
 saturation and slow TLS or body delivery. They do not verify live GitHub
 authorization, production DNS or CA reachability, rate limits, external
 revocation latency, browser isolation or VM teardown.
+
+## Installation credentials
+
+The [installation client](../src/review/installation.rs) accepts a pinned
+account, control site, repository ID and name, App client ID, installation
+ID and private key. Only the review service holds this key. Use an App
+dedicated to a single repository with selected access and no write grants.
+Keep the OAuth client secret separate. Never place either in a worktree,
+build image, browser or application environment.
+
+The service signs a short-lived
+[App JWT](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app)
+and asks GitHub for an
+[installation token](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
+limited to the numeric repository ID and one read permission plus metadata.
+Reject other repositories, broader grants, nonprivate evidence and an
+unexpected lifetime. On each operation, attempt
+[revocation](https://docs.github.com/en/rest/apps/installations#revoke-an-installation-access-token)
+even on read or scope failure. Require HTTP 204 before returning a result.
+An unreadable issuance reply can leave a token outstanding until GitHub
+expires it. The client reports uncertainty and cannot retry that launch.
+
+| Operation | Authority and result |
+| --- | --- |
+| Refresh the [inbox](../src/review/installation/inbox.rs) | An explicit request for the enrolled account uses `pull_requests: read`. Read the private repository before and after the [open list](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests). Require one complete page of at most 100 items. Render titles as text. Build links locally. Drafts, forks and deleted source repositories get no control link. |
+| Check a reviewer | Only the signed-in user's token can supply reviewer evidence. A listing or installation token cannot authorize a guest. |
+| Prepare [source](native-review-source.md) | After consent and slot reservation, use `contents: read`. Bind the account, ID and name to the manifest and launch. A failed operation ends that decision. |
+
+## Source reads
+
+The [object reader](../src/review/source/github/objects.rs) uses
+[commits](https://docs.github.com/en/rest/git/commits#get-a-commit),
+[nonrecursive trees](https://docs.github.com/en/rest/git/trees#get-a-tree)
+and [blobs](https://docs.github.com/en/rest/git/blobs#get-a-blob).
+Verify the private repository before the first object and again after
+each object, before parsing its bytes. Metadata is a separate observation.
+GitHub cannot make a set of REST calls atomic. Each GET has a five-second
+limit within the original approval window. Stop, logout and a failed
+clock check interrupt pending reads. After sending a token request, drain
+its bounded response only to recover the token for revocation. Cleanup
+has its own three-second budget.
+
+Signed commits need the original verification payload and signature.
+Preserve the final newline as a continuation of the
+[Git signature header](https://git-scm.com/docs/gitformat-signature).
+Do not use a provider's verification flag as proof of object identity.
+For unsigned commits, use only the reported names, dates, parents and
+message. Reject any reconstructed object whose Git ID differs. Some
+ordinary commits cannot be reproduced from REST fields. One unsigned
+Contents API revision in the test repository failed this check. The check
+kept rejecting it. A [second synthetic revision](https://github.blog/changelog/2021-09-13-a-simpler-api-for-authoring-commits/)
+provided an exact signed payload. Large exports may exceed API quotas or
+the preparation window. No ref lookup, archive fallback, credential refresh
+or unverified checkout is allowed.
+
+## Private repository check
+
+Run `scripts/check-native-review-github /absolute/test-directory` on an
+authorized Linux x86-64 machine with a prepopulated Cargo cache. This
+optional check reads a disposable synthetic repository. It creates and
+revokes short-lived tokens and consumes GitHub API quota. It does not
+write to the repository, authorize a reviewer, reserve a slot or boot a VM.
+
+Use a directory owned by the test user with mode 0700. All four files
+must be private regular files, mode 0600 or 0400 with one link.
+
+| File | Contents |
+| --- | --- |
+| `app.json` | App registration with its `client_id` |
+| `installation.id` | Decimal ID of the one-repository installation |
+| `github.pem` | The test App RSA private key |
+| `github-fixture.json` | A private fixture record described below |
+
+The exact JSON fields are `synthetic` set to true, numeric `repository`,
+`author` and `pull`, `slug` in the form `owner/parcela-private-review-fixture-NAME`,
+and full Git IDs `base`, `head`, `root`, `preview` and `page`. Require one open
+non-draft PR against `main` with no reviews. The last three IDs identify
+the head tree, its final `preview` subtree and the sole `index.html` file
+under that directory. Use these UTF-8 contents with LF after each line.
+
+```html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Parcela private review</title>
+<h1>Private review fixture 97</h1>
+<p>This synthetic page belongs to the approved preview revision.</p>
+</html>
+```
+
+At `49c3033e` on 19 December 2026 UTC, the private fixture passed in
+17.63 seconds. The client verified one listing, unchanged revisions,
+an unapproved PR ineligible for its author, both signed commits, both
+trees, the fixed page and three revocations. The test binary received
+only the private directory path in its environment. The live PR supplies
+two reasons to deny launch. Independent self-review refusal is covered
+by the synthetic approval tests. No reviewer signed in or approved the
+fixture. The private network, peer, browser and VM remain separate proofs.

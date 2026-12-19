@@ -99,9 +99,10 @@ case-aliased names, traversal, absolute paths, control characters, names
 outside printable ASCII and reserved metadata names. Reject Git LFS pointer
 headers. The proof intentionally supports a restricted subset of Git trees.
 
-The trusted installation-token adapter must authenticate repository ID and
-private visibility for every response. Never reconstruct missing commit
-bytes from normalized JSON or silently omit signature headers. Enforce each
+The [installation client](native-review-github.md#source-reads) checks
+the private repository before reading source and again after every object.
+GitHub returns visibility separately from Git bytes, so these checks cannot
+form an atomic snapshot. Never guess missing bytes or omit signature headers. Enforce each
 request's byte limit while receiving and decompressing the data. Honor the
 absolute `CLOCK_BOOTTIME` deadline and stop on cancellation. A blocked
 reader cannot extend consent.
@@ -189,9 +190,9 @@ loss, dismissal, malformed objects, unsupported paths and size limits.
 
 The [four-guest check](native-review-channel.md#evidence-and-limits) ran
 both revisions in separate KVM guests with fresh file, database and process
-state. For the negative case the broker flips one bit of the trusted
-digest. The guest must reject the supplied digest and accept exactly the
-same firmware bytes with that bit restored. Only a complete, valid recipe
+state. The mismatch test uses a deliberately changed digest. The guest
+must reject it and accept exactly the same firmware bytes with that bit
+restored. Only a complete, valid recipe
 and empty scratch allow the diagnostic. The guest never extracts this
 test transfer. Negative controls cover unchanged and unrelated hashes,
 truncation, oversized input, a modified byte and invalid or unsupported
@@ -203,8 +204,10 @@ The preparation script verifies three signed package archives. It trusts
 the local kernel, modules and test launcher. It computes the manifest pin
 locally for that run. It cannot establish independent operator approval or
 protect against the same OS account replacing the runner. GitHub data,
-repository contents, reviewer and peer are synthetic. Still required are
-protected provisioning and broker identity, a bounded live source adapter,
-a consented private repository, independent accounts and real device tests.
+repository contents, reviewer and peer in these KVM checks are synthetic.
+A [separate private fixture](native-review-github.md#private-repository-check)
+checks live source reads without handing a file to a VM. Still required are
+protected provisioning and broker identity, an independently approved launch
+from that repository, separate accounts and real device tests.
 The [B11 release checks](native-ingress-contract.md#one-execution-path-for-pull-requests)
 remain mandatory.

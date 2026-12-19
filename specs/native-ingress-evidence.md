@@ -169,3 +169,9 @@ tests](native-review-channel.md) cover distinct components. There is no
 production PR launcher. Keep the replacement closed until mandatory local
 and installation checks pass. Gate optional features separately. The
 released executable still uses Caddy.
+
+## Installation and review integration on 19 December 2026 UTC
+
+- The [local archives](native-core-evidence.md#archive-checks-at-44688a595079) at `44688a595079` passed verification on Linux x86-64 and macOS arm64. The Linux core archive passed seven guest groups. The Linux SDK build passed 38 installed groups and the separate [lifecycle](native-lifecycle-evidence.md) and [headless](native-headless-boot.md) runs passed 22 and 15 groups across eight boots. An isolated PostgreSQL 18.6 server verified the retained-data check. No live device was created.
+- The [GitHub installation check](native-review-github.md#private-repository-check) at `49c3033e` used an actual private synthetic repository and read-only App. It denied the unapproved PR and verified five inert Git objects. The 56 separate authorization, installation and source tests included a hold before review delivery, cancellation during token issuance, Stop and logout during an unfinished download, visibility change between blobs and refusal to reuse a failed decision. The live check was excluded from that offline count and run explicitly.
+- The site passed 24 Rails tests with 1,513 assertions, nine JavaScript tests, production export, card generation and the static site browser check. The [browser and KVM proofs](native-review-channel.md) still use synthetic identities. Gate E requires an independently approved private launch and separate network evidence. No release or live cutover occurred.

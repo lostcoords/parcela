@@ -1,0 +1,9 @@
+flowchart TD
+    Browser["Reviewer's browser"] -->|"Sign in and confirm one revision"| Control["Trusted review site"]
+    Control <-->|"Reviewer, role and approval"| GitHub["GitHub App"]
+    Control -->|"Reserve one slot"| Broker["Review service"]
+    Broker <-->|"Read pinned source and revoke token"| GitHub
+    Broker -->|"Verified image and selected files"| Guest["Disposable VM without network access"]
+    Browser -->|"One-use admission by POST"| Edge["Private preview origin"]
+    Edge <-->|"Bounded application channel"| Guest
+    Control -->|"Stop or withdraw on access loss"| Edge

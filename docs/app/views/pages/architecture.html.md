@@ -16,7 +16,11 @@ The candidate is for disposable test machines. The ordinary build stays on loopb
 
 An approved account agent can start at boot. Its dashboard uses the device name. A trusted terminal opens a short pairing window. The owner compares the browser code and network identity there. Later sign-ins require the passkey and the same approved peer. An app gets a separate Service name or an operator-managed domain. The proxy removes its own credentials before forwarding to the app.
 
-The [preview experiment](https://github.com/lostcoords/parcela/blob/main/specs/native-review-channel.md) sends browser requests directly to a disposable guest over a private channel. Its tests use synthetic repository and network identities. The installed dashboard cannot launch a PR.
+The [review service](https://github.com/lostcoords/parcela/blob/main/specs/native-review-authority.md) is under development. A read-only GitHub App inbox links to a separate control site. A maintainer must approve the exact revision and agree to run its scripts in the browser. The service checks the private repository, verifies the selected Git objects and revokes the source token before the guest can boot.
+
+![The review service checks consent and GitHub approval. The private edge sends only approved browser requests to an isolated guest.](../diagrams/native-review.mmd)
+
+The [browser test](https://github.com/lostcoords/parcela/blob/main/specs/native-review-channel.md) uses a real VM with simulated GitHub and network identities. A [separate private repository test](https://github.com/lostcoords/parcela/blob/main/specs/native-review-github.md) verifies read-only access and rejects an unapproved PR. The installed dashboard cannot launch a PR.
 
 See the [installation test guide](https://github.com/lostcoords/parcela/blob/main/specs/native-installation.md) and [release checks](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) for current coverage. The remaining sections describe the released CLI.
 

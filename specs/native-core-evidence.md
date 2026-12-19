@@ -47,3 +47,34 @@ At `ded1f71e` two fresh boots reproduced a failed first launch immediately after
 - Four calibration packets reached the dummy device. The transmit counter stayed at four through both removals. The Arch TLS bundle was byte-identical and no Parcela system anchor appeared. The terminal trust guard was enabled throughout.
 
 **N1 remains open.** This run covers two locally built Linux x86-64 release-profile candidates on one distribution. Signed distribution packages, migration from the released Caddy installation, explicit system trust changes, a cold host reboot, graphical browsers, Linux arm64 and macOS require separate evidence.
+
+## Archive checks at `44688a595079`
+
+These local, unsigned [packages](native-package.md) identify the source
+used for the tests on 19 December 2026 UTC. Their digests are build records.
+They have no distribution signature.
+
+| Target and options | Bytes | Rust source links | Archive SHA-256 |
+| --- | ---: | ---: | --- |
+| Linux x86-64 core | 7,420,580 | 136 | `9f3f8e43b0cc1f8b248f0a162d599c21106c2afbac8f77c2c1bf0d20fe6e8794` |
+| Linux x86-64 LAN and embedded tailnet | 18,196,255 | 242 | `0ef8426e576dfdf424315605dc5134e1366bd75443f67521c1498eed70ad553c` |
+| macOS arm64 core | 6,621,080 | 133 | `3bbbf490765c4316a595dd8078cbe1f6af7a3f3391344785afb003efc25e4171` |
+
+The core Linux package passed all seven groups above, including
+reinstallation and upgrade from the previous local build. The app and
+account agent ran unprivileged. Both loopbacks served verified TLS. No
+new packet reached the dummy interface after calibration. This used the
+archive payload through `scripts/check-native-core-vm --archive`. The
+combined package passed build and archive verification. A separate
+installed test with the real SDK linked passed 38 groups on Linux.
+It used no live tailnet enrollment.
+
+On macOS arm64, the exported source matched all 769 tracked files and
+executable bits of the local jj snapshot. The build used Rust 1.95.0 and
+cargo-about 0.9.2. Archive verification and extraction succeeded. The
+extracted executable returned the expected `0.14.0-native.1` version and
+help. The ordinary checks, native forwarding fixture, read-only trust and
+listener checks, and three opt-in Darwin tests also passed. No account,
+system keychain, launch daemon, privileged listener or login item was
+changed. This cannot verify the macOS installation or trust lifecycle.
+N1, D and F remain open.

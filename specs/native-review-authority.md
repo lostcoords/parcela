@@ -1,10 +1,10 @@
 # Reviewer authorization
 
 **B10 · Gate E stays closed.** The [authorization core](../src/review/authority.rs)
-validates one private repository per trusted control site. The tests use a
-synthetic [GitHub client](../src/review/authority/github.rs). There is no live
-provider transport or installed review service here. Listing PRs and optional
-check reporting remain separate from launch authority. See the
+validates one private repository per trusted control site. The
+[GitHub App adapter](native-review-github.md) handles user authentication
+and fresh reviewer evidence. The installed dashboard cannot launch PRs.
+The read-only inbox and optional check reporting are independent of consent. See the
 [review contract](native-ingress-contract.md#one-execution-path-for-pull-requests).
 
 ## Sign in on the control site
@@ -172,8 +172,9 @@ and teardown time.
 | Expiry while serving | 20,126 ms | 20,098 ms |
 
 The tests use real browsers, TLS and disposable QEMU guests on Linux under
-one unprivileged OS user. No GitHub repository, real credential or live
-tailnet is involved. Still required are the deployed private callback,
-GitHub App, real repository permissions and revocation delays, a consented
-private fixture, separate OS accounts and the Mac browser path. Keep
+one unprivileged OS user. The browser test uses synthetic GitHub and peer
+identities. The [live App check](native-review-github.md#private-repository-check)
+covers a separate unapproved private PR. Still required are the deployed
+private callback, reviewer sign-in, real approval and loss of permission,
+observed revocation delays, separate OS accounts and the Mac browser path. Keep
 B10 through B12 closed until those independently pass.
