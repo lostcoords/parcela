@@ -40,6 +40,14 @@ if [[ $guest == "$base/scripts/live/native-"* ]]; then
             source "$base/scripts/live/native-device-build.sh"
             exit 0
         fi
+        if [[ $guest == "$base/scripts/live/native-core.sh" && -n ${core_archive:-} ]]; then
+            # Fail before starting QEMU on the wrong target, features, or
+            # checksum. No rebuild or fallback to a local target directory.
+            scripts/package-native --verify "$core_archive" --extract-to "$tmp/candidate"
+            install -Dm755 "$tmp/candidate/parcela" "$root/opt/parcela/staging/parcela"
+            cmp "$tmp/candidate/parcela" "$root/opt/parcela/staging/parcela"
+            exit 0
+        fi
         features=native
         if [[ $guest == "$base/scripts/live/native-guest.sh" && ${archive:-0} == 1 ]]; then
             features=native-tailnet

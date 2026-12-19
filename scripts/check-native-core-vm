@@ -1,8 +1,13 @@
 #!/bin/bash
-# N1. Build the candidate and test a real binary upgrade in a RAM-only guest.
+# N1. Test a built or packaged candidate and a real upgrade in a RAM-only guest.
 set -euo pipefail
+core_archive=
+if [[ $# == 6 && $1 == --archive ]]; then
+    core_archive=$(realpath -e "$2")
+    shift 2
+fi
 [[ $# == 4 && $EUID != 0 && -f $1 && -x $1 ]] || {
-    echo "Usage (non-root): $0 PREVIOUS_NATIVE_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
+    echo "Usage (non-root): $0 [--archive CURRENT_CORE_ARCHIVE] PREVIOUS_NATIVE_BINARY ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
     exit 2
 }
 previous=$1

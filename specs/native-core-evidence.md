@@ -4,7 +4,7 @@
 
 ## Reproduce
 
-Use an ordinary account on an Arch Linux x86-64 builder with KVM, QEMU, the running kernel and its TCP diagnostics and dummy network modules, the Arch keyring, Cargo, rustc, binutils, bsdtar, cpio and zstd. Build a previous, compatible native candidate in its own checkout. Both builds in this test speak IPC version 2.
+Use an ordinary account on an Arch Linux x86-64 builder with KVM, QEMU, the running kernel and its TCP diagnostics and dummy network modules, the Arch keyring, Cargo, rustc, binutils, bsdtar, cpio and zstd. Build a previous, compatible native candidate in its own checkout. The installer must retire incompatible earlier agents. The first recorded upgrade used two builds with IPC version 2.
 
 ```sh
 # In the earlier checkout
@@ -17,7 +17,9 @@ scripts/check-native-core-vm /absolute/path/to/earlier/target/release/parcela \
   /path/to/openssl-3.6.5-1-x86_64.pkg.tar.zst
 ```
 
-The driver verifies all three Arch inputs against adjacent detached signatures. It builds the current candidate with the same flags and compiles the [tiny HTTP fixture](../scripts/live/native-macos-app.rs) with rustc. Supply only a trusted previous build. Both candidates run as administrator inside a disposable guest. No host installation, accounts, trust changes, persistent disk, shared folders or network adapter are involved.
+To use a trusted, locally built archive, pass `--archive /path/to/current.tar.gz` before the previous executable. Keep the adjacent `.sha256` file. The [packager](../scripts/package-native) checks the host, core features, format, provenance and member digests before extraction. A mismatch aborts the test. Neither the archive nor a checksum in the same directory authenticates the publisher. For an earlier archive, first run `scripts/package-native --verify /path/to/previous.tar.gz --extract-to /new/private/directory` and supply the extracted `parcela` as the previous executable.
+
+The driver verifies all three Arch inputs against adjacent detached signatures. Without `--archive` it builds the current candidate with the same flags. In either mode it compiles the [tiny HTTP fixture](../scripts/live/native-macos-app.rs) with rustc. Supply only a trusted previous build. Both candidates run as administrator inside a disposable guest. No host installation, accounts, trust changes, persistent disk, shared folders or network adapter are involved.
 
 ## What the guest measures
 
