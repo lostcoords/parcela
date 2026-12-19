@@ -11,6 +11,11 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        cc::Build::new()
+            .file("src/process/darwin.c")
+            .compile("parcela_darwin");
+    }
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs/tags");
