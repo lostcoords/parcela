@@ -1,0 +1,149 @@
+use super::*;
+use crate::machine::policy::Local;
+use std::sync::Barrier;
+use tempfile::TempDir;
+
+fn account(n: u32) -> Account {
+    Account {
+        id: Uuid::new_v4(),
+        alias: format!("user{n}"),
+        login: format!("user{n}"),
+        uid: n,
+        gid: n,
+        enabled: true,
+        streams: 32,
+        max_runs: 3,
+        max_names: 5,
+        proof_gid: n + 100,
+        proof_sha256: "0".repeat(64),
+    }
+}
+
+fn fixture() -> (TempDir, Machine, Store, Plan) {
+    let root = tempfile::tempdir().unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let machine = Machine {
+        schema: 1,
+        id: Uuid::new_v4(),
+        revision: 1,
+        edge_uid: uid,
+        issuer_uid: 981,
+        local: Local { port: 1443 },
+        backend: Backend::default(),
+        accounts: vec![account(1001), account(1002)],
+    };
+    let store = Store::at(root.path().join("test"), &machine).unwrap();
+    let plan = Plan {
+        workspace: Uuid::new_v4(),
+        run: Uuid::new_v4(),
+        services: BTreeMap::from([("web".into(), "a".repeat(150))]),
+        ports: Vec::new(),
+    };
+    (root, machine, store, plan)
+}
+
+#[test]
+fn retry_keeps_ownership_and_replacement_retires_old_browser_state() -> Result<()> {
+    let (_root, m, s, mut p) = fixture();
+    let (alice, bob) = (&m.accounts[0], &m.accounts[1]);
+    let first = s.prepare(&m, alice, &p)?;
+    assert_eq!(first, s.prepare(&m, alice, &p)?);
+    assert_eq!(first, s.allocation(alice.id, p.run)?);
+    assert!(s.allocation(bob.id, p.run).is_err());
+    let host = &first.endpoints["web"].0;
+    assert_eq!(host.hostname.split('.').next().unwrap().len(), 63);
+    assert!(lookup(&s.path, &m, &host.hostname, host.binding)?);
+    assert!(!lookup(&s.path, &m, &host.hostname, Uuid::new_v4())?);
+    let second = s.prepare(&m, bob, &p)?;
+    assert_ne!(host.hostname, second.endpoints["web"].0.hostname);
+    assert_ne!(first.endpoints["web"].1, second.endpoints["web"].1);
+    assert!(s.retire(alice.id, p.workspace).is_err());
+    p.services.insert("web".into(), "new-name".into());
+    assert!(s.prepare(&m, alice, &p).is_err());
+    let old = p.run;
+    s.finish(alice.id, p.run)?;
+    assert!(s.prepare(&m, alice, &p).is_err());
+    p.run = Uuid::new_v4();
+    let next = s.prepare(&m, alice, &p)?;
+    assert_eq!(host, &next.endpoints["web"].0);
+    assert!(next.generation > first.generation);
+    s.finish(alice.id, old)?;
+    assert_eq!(next, s.allocation(alice.id, p.run)?);
+    s.finish(alice.id, p.run)?;
+    assert_eq!(s.retire(alice.id, p.workspace)?, std::slice::from_ref(host));
+    assert!(!lookup(&s.path, &m, &host.hostname, host.binding)?);
+    p.run = Uuid::new_v4();
+    assert!(s.prepare(&m, alice, &p).is_err());
+    p.workspace = Uuid::new_v4();
+    assert_ne!(s.prepare(&m, alice, &p)?.endpoints["web"].0, *host);
+    Ok(())
+}
+
+#[test]
+fn policy_is_ordered_and_a_disabled_identity_loses_issuer_authority() -> Result<()> {
+    let (root, mut m, s, p) = fixture();
+    let original = m.clone();
+    let account = &original.accounts[0];
+    let name = s.dashboard(account)?;
+    assert_eq!(name.hostname.len(), "parcela-.localhost".len() + 16);
+    assert_eq!(s.dashboard(account)?, name);
+    assert!(lookup(&s.path, &m, &name.hostname, name.binding)?);
+    m.accounts[0].enabled = false;
+    m.revision += 1;
+    assert!(!lookup(&s.path, &m, &name.hostname, name.binding)?);
+    s.sync_policy(&m)?;
+    assert!(s.sync_policy(&original).is_err());
+    assert!(s.prepare(&original, account, &p).is_err());
+    assert!(s.dashboard(account).is_err());
+    m.id = Uuid::new_v4();
+    assert!(Store::at(root.path().join("test"), &m).is_err());
+    Ok(())
+}
+
+#[test]
+fn one_port_has_one_winner_including_after_restart_and_interrupted_prepare() -> Result<()> {
+    let (_root, mut m, s, p) = fixture();
+    let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = busy.local_addr()?.port();
+    m.backend = Backend {
+        first: port,
+        last: port,
+    };
+    assert!(s.prepare(&m, &m.accounts[0], &p).is_err());
+    drop(busy);
+    let mut too_many = p.clone();
+    too_many.ports.push("db".into());
+    assert!(s.prepare(&m, &m.accounts[0], &too_many).is_err());
+    assert!(s.names()?.is_empty());
+    let ready = Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let start = |i| {
+            ready.wait();
+            s.prepare(&m, &m.accounts[i], &p)
+        };
+        let a = scope.spawn(move || start(0));
+        let b = scope.spawn(move || start(1));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let winner = usize::from(results[1].is_ok());
+    assert!(results[winner].is_ok() && results[1 - winner].is_err());
+    let reopened = Store::at(s.path.clone(), &m)?;
+    assert!(reopened.prepare(&m, &m.accounts[1 - winner], &p).is_err());
+    reopened.finish(m.accounts[winner].id, p.run)?;
+    assert_eq!(
+        reopened.prepare(&m, &m.accounts[1 - winner], &p)?.endpoints["web"].1,
+        port
+    );
+    Ok(())
+}
+
+#[test]
+fn worker_only_runs_need_no_hostname_or_port() -> Result<()> {
+    let (_root, m, s, mut p) = fixture();
+    p.services.clear();
+    let a = s.prepare(&m, &m.accounts[0], &p)?;
+    assert!(a.endpoints.is_empty() && a.ports.is_empty());
+    assert!(s.names()?.is_empty());
+    Ok(())
+}
