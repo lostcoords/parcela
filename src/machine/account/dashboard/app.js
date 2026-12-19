@@ -653,10 +653,19 @@
   }
 
   function settings() {
-    const { account, health, workspaces } = state;
+    const { account, health } = state;
     const renewalTime = text(renewal());
     renewalTime.id = 'renewal';
     const trust = health.trusted === true ? 'Trusted' : health.trusted === false ? 'Not trusted' : 'Unknown';
+    const expiry = time => time ? new Date(time * 1000).toLocaleString() : 'Unknown';
+    const quota = (key, limit) => `${health.usage?.[key] ?? 'Unknown'} / ${limit}`;
+    const certificate = health.dashboard_certificate;
+    const issuer = health.issuer === 'reachable' ? 'connected' : health.issuer;
+    const issuerNote = {
+      unavailable: 'Ask the administrator to check the issuer. Existing certificates may work until they expire.',
+      certificate_invalid: 'Ask the administrator to check the system clock and issuer certificate.',
+      unknown: 'Run parcela doctor in a terminal to check the edge and issuer.'
+    }[issuer];
     return div('cards',
       section('Personal preferences',
         element('h3', '', 'Theme'), preference('theme', [['System', 'auto'], ['Light', 'light'], ['Dark', 'dark']]),
@@ -664,23 +673,39 @@
         note('Saved for ' + account.alias + ' on this machine.')),
       section('Health', fields({
         'HTTPS edge': badge(health.edge),
-        'Agent version': health.version,
-        'Edge version': health.edge_version ?? 'Not reported',
-        'Agent PID': code(health.agent_pid),
+        'Certificate issuer': badge(issuer),
         'Last renewal': renewalTime,
-        'Certificate trust': trust,
-        'CA expires': health.expires_at ? new Date(health.expires_at * 1000).toLocaleString() : 'Unknown',
-        'CA fingerprint': health.trust_fingerprint ? code(health.trust_fingerprint) : 'Unknown'
-      })),
-      section('Machine policy', fields({
-        Listener: `Loopback · HTTPS ${health.port}`,
-        'Active runs': `${workspaces.filter(ws => ws.active).length} / ${health.max_runs}`,
-        'Name limit': health.max_names,
-        'Stream limit': health.streams
-      }), note('Only the installation administrator can change these limits.')),
+        'Agent version': health.version,
+        'Edge version': health.edge_version,
+        'Issuer version': health.issuer_version,
+        Protocol: health.protocol
+      }), issuerNote ? note(issuerNote) : null, ...(health.warnings || []).map(note)),
       section('Account', fields({
-        Alias: account.alias, Login: account.login, 'User ID': account.uid
-      }), button('Browser access', () => navigate('access'), { glyph: 'access' })));
+        Alias: account.alias, Login: account.login, 'User ID': account.uid, 'Agent PID': code(health.agent_pid)
+      }), button('Browser access', () => navigate('access'), { glyph: 'access' })),
+      section('Machine policy', fields({
+        Revision: health.revision,
+        Listener: `Loopback · HTTPS ${health.port}`,
+        'Backend ports': health.backend ? `${health.backend.first}–${health.backend.last}` : null,
+        Sharing: 'Unavailable',
+        'Remote dashboard': 'Unavailable'
+      }), note('Only the installation administrator can change machine policy.')),
+      section('Account quotas', fields({
+        'Active runs': quota('runs', health.max_runs),
+        'Reserved names': quota('names', health.max_names),
+        'Open streams': quota('streams', health.streams)
+      }), note(health.usage
+        ? 'Stopped workspaces keep their names. Open streams include dashboard requests.'
+        : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
+      health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
+      section('Certificates', fields({
+        Dashboard: badge(certificate?.state),
+        'Dashboard expires': expiry(certificate?.expires_at),
+        'Issuer expires': expiry(health.issuer_expires_at),
+        'System trust': trust,
+        'Root CA expires': expiry(health.expires_at),
+        'Root SHA-256': health.trust_fingerprint ? code(health.trust_fingerprint) : null
+      }), note('Browsers may use a separate trust store. Compare this fingerprint with parcela doctor in your terminal.')));
   }
 
 

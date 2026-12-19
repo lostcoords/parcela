@@ -267,6 +267,45 @@ impl Store {
         self.change(|tx| reserve(tx, owner, Uuid::nil(), "", "parcela"))
     }
 
+    /// Mirror the admission counts in a single read-only snapshot. Keep
+    /// closing and worker-only runs, omit retired names and the dashboard.
+    pub(super) fn usage(&self, owner: Uuid, revision: u64) -> Result<(usize, usize, Option<Name>)> {
+        let conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let (runs, names, dashboard) = conn.query_row(
+            "SELECT
+                (SELECT count(*) FROM runs WHERE account=?1 AND plan IS NOT NULL),
+                (SELECT count(*) FROM names WHERE account=?1 AND service!='' AND retired=0),
+                binding, hostname
+             FROM machine LEFT JOIN names
+               ON account=?1 AND workspace=?2 AND service='' AND retired=0
+             WHERE machine.id=?3 AND machine.revision=?4 AND machine.schema=1",
+            params![
+                owner.to_string(),
+                Uuid::nil().to_string(),
+                self.installation.to_string(),
+                i64::try_from(revision)?
+            ],
+            |row| {
+                let dashboard = row
+                    .get::<_, Option<String>>(2)?
+                    .map(|id| row.get::<_, String>(3).map(|name| (id, name)))
+                    .transpose()?;
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, dashboard))
+            },
+        )?;
+        let dashboard = dashboard
+            .map(|(id, hostname)| {
+                let binding = id.parse()?;
+                ensure!(
+                    valid_assignment(owner, binding, &hostname, true),
+                    "invalid_dashboard"
+                );
+                Ok::<_, anyhow::Error>(Name { binding, hostname })
+            })
+            .transpose()?;
+        Ok((runs.try_into()?, names.try_into()?, dashboard))
+    }
+
     pub fn prepare(&self, policy: &Machine, owner: &Account, plan: &Plan) -> Result<Allocation> {
         let _maintenance = self.maintenance_guard(owner.id)?;
         ensure!(

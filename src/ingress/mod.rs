@@ -212,6 +212,15 @@ impl Registry {
         Ok(claim)
     }
 
+    pub(crate) fn streams_in_use(&self, account: Uuid) -> usize {
+        self.names
+            .read()
+            .expect("route directory")
+            .accounts
+            .get(&account)
+            .map_or(0, |limits| limits.streams.used())
+    }
+
     pub(crate) fn quota(&self, account: Uuid, streams: usize) {
         if let Some(limits) = self
             .names

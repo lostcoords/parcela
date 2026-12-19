@@ -22,6 +22,37 @@ pub enum Purpose {
     Check { challenge: Uuid },
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Health {
+    pub challenge: Uuid,
+    pub protocol: u32,
+    pub version: String,
+    pub revision: u64,
+    pub issuer: Option<Issuer>,
+    pub usage: Option<Usage>,
+    // Only the caller's dashboard reservation can be probed. Neither the
+    // binding nor its name belongs in the diagnostic output.
+    pub dashboard: Option<Name>,
+    pub certificate: Option<crate::ingress::issuer::Status>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Issuer {
+    pub version: String,
+    pub valid_from: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Usage {
+    pub runs: usize,
+    pub names: usize,
+    pub streams: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {

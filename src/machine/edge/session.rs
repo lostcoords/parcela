@@ -11,7 +11,7 @@ use crate::{
     ingress::{Access, Lease, Publication},
     machine::{
         ipc,
-        policy::{Account, Machine},
+        policy::{Account, MAX_RUNS, Machine},
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -127,7 +127,11 @@ impl Agent {
                 Ok(Applied::Done)
             }
             Action::Pulse { dashboard, runs } => {
-                ensure!(runs.len() <= account.max_runs, "run_quota_exceeded");
+                // Prepare enforces the current limit before allocating a
+                // run. A reduced limit must not evict existing allocations
+                // or block the dashboard needed to stop them. Keep the
+                // frame bounded and verify each run against this account.
+                ensure!(runs.len() <= MAX_RUNS, "run_quota_exceeded");
                 let mut desired = HashMap::new();
                 if let Some(handle) = dashboard {
                     desired.insert(self.dashboard.binding, (Uuid::nil(), 1, handle));
@@ -308,11 +312,12 @@ pub(super) async fn serve(
             // This is a read-only probe. In particular it must not displace
             // the current agent or allocate a dashboard for a new account.
             ensure!(!challenge.is_nil(), "empty_challenge");
-            timeout(
-                Duration::from_secs(1),
-                ipc::send(&mut stream, &(challenge, policy.revision)),
-            )
-            .await??;
+            let reply = super::health::diagnose(&edge, &policy, account.id, challenge).await;
+            ensure!(
+                edge.policy.borrow().revision == policy.revision,
+                "policy_changed"
+            );
+            timeout(Duration::from_secs(1), ipc::send(&mut stream, &reply)).await??;
             return Ok(());
         }
         Purpose::Serve { data_proof } => data_proof,

@@ -65,7 +65,11 @@ pub struct Link {
     active: watch::Sender<Option<Peer>>,
 }
 
-pub(super) async fn check(machine: &Machine, account: &Account) -> Result<()> {
+pub(super) async fn check(
+    machine: &Machine,
+    account: &Account,
+    proof: String,
+) -> Result<crate::machine::edge::protocol::Health> {
     let mut stream = ipc::connect(Path::new(EDGE_SOCKET), machine.edge_uid).await?;
     let challenge = Uuid::new_v4();
     ipc::send(
@@ -74,17 +78,24 @@ pub(super) async fn check(machine: &Machine, account: &Account) -> Result<()> {
             protocol: ipc::VERSION,
             installation: machine.id,
             account: account.id,
-            proof: account.proof()?,
+            proof,
             purpose: Purpose::Check { challenge },
         },
     )
     .await?;
-    let response: (Uuid, u64) = ipc::read(&mut stream).await?;
+    let response: crate::machine::edge::protocol::Health = ipc::read(&mut stream).await?;
     ensure!(
-        response == (challenge, machine.revision),
-        "edge_policy_changed"
+        response.challenge == challenge && response.protocol == ipc::VERSION,
+        "incompatible_edge"
     );
-    Ok(())
+    ensure!(response.revision == machine.revision, "edge_policy_changed");
+    if let Some(name) = &response.dashboard {
+        ensure!(
+            store::valid_assignment(account.id, name.binding, &name.hostname, true),
+            "invalid_dashboard"
+        );
+    }
+    Ok(response)
 }
 
 impl Link {

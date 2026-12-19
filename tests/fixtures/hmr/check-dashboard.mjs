@@ -57,6 +57,9 @@ const state = {
   preferences: { theme: 'auto', compact: false },
   health: { agent_pid: 59089, port: 32761, edge: 'connected', trusted: true, trust_fingerprint: '1a2b3c4d'.repeat(8),
     version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
+    edge_version: '2.3.0-native.1', protocol: 2, issuer: 'reachable', issuer_version: '2.3.0-native.1',
+    dashboard_certificate: { state: 'ready', expires_at: 1893456000 }, issuer_expires_at: 1903456000,
+    revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2 },
     max_runs: 10, max_names: 50, streams: 120 },
   capabilities: { lan: false, tailnet: false, remote: false, reviews: false }
 };
@@ -251,6 +254,19 @@ try {
   await page.locator('#nav-issues').click();
   await page.getByText(/ownership is uncertain/).waitFor();
   await nav('Settings');
+  await page.getByText('4 / 10', { exact: true }).waitFor();
+  await page.getByText('7 / 50', { exact: true }).waitFor();
+  await page.getByText('2 / 120', { exact: true }).waitFor();
+  await page.getByText(state.health.trust_fingerprint, { exact: true }).waitFor();
+  const settingsWrites = writes.length;
+  Object.assign(state.health, { max_runs: 3, revision: 42, issuer: 'unavailable', issuer_version: null, issuer_expires_at: null });
+  await click('Refresh');
+  await page.getByText('4 / 3', { exact: true }).waitFor();
+  await page.getByText(/check the issuer/).waitFor();
+  assert.equal(writes.length, settingsWrites);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await page.setViewportSize({ width: 1366, height: 900 });
   await click('Dark');
   await page.locator('html[data-theme=dark]').waitFor();
   assert.deepEqual(writes.at(-1), ['/api/preferences', { theme: 'dark', compact: false }]);

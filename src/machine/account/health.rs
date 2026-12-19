@@ -1,0 +1,434 @@
+//! Read-only account and service diagnostics. No agent startup, registration,
+//! signing request, application request or listener discovery from a project.
+use super::{Account, Agent, Command, Machine, ipc, link, policy, request};
+use crate::{
+    ingress::issuer::{Anchor, Status},
+    machine::{edge::protocol::Health, trust},
+};
+use anyhow::{Result, ensure};
+use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+use time::OffsetDateTime;
+use tokio::{net::TcpStream, task::spawn_blocking, time::timeout};
+use tokio_rustls::TlsConnector;
+use uuid::Uuid;
+
+const BUDGET: Duration = Duration::from_millis(1500);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentReply {
+    challenge: Uuid,
+    protocol: u32,
+    version: String,
+    last_renewal_ms: Option<u64>,
+}
+
+impl Agent {
+    pub(super) fn check(&self, challenge: Uuid) -> Result<Value> {
+        Ok(serde_json::to_value(AgentReply {
+            challenge,
+            protocol: ipc::VERSION,
+            version: ipc::RELEASE.to_owned(),
+            last_renewal_ms: self.routes.read().expect("routes").last_ack,
+        })?)
+    }
+
+    pub(super) async fn dashboard_health(self: &Arc<Self>) -> Result<Value> {
+        // A compatible install can change limits while keeping the agent,
+        // sessions and applications alive. Read the current enrollment.
+        let agent = self.clone();
+        let ((machine, proof), trust) =
+            spawn_blocking(move || Ok::<_, anyhow::Error>((agent.enrolled()?, Trust::read())))
+                .await??;
+        let account = machine.account(self.account.uid)?;
+        let edge = probe_edge(&machine, account, proof).await;
+        let ack = self.routes.read().expect("routes").last_ack;
+        let mut health = json!({
+            "version": ipc::RELEASE, "agent_pid": std::process::id(),
+            "port": self.port, "trust_fingerprint": trust.sha256,
+            "expires_at": trust.expires_at, "trusted": trust.system_trusted,
+            "edge": if ack.is_some_and(ipc::fresh) {"connected"} else {"unavailable"},
+            "last_renewal_ms": ack, "observed_ms": ipc::stamp()?,
+        });
+        details(&mut health, &machine, account, edge.as_ref());
+        Ok(health)
+    }
+}
+
+async fn probe_agent(account: &Account) -> Result<AgentReply> {
+    let mut cli = ipc::connect(&account.runtime().join("cli.sock"), account.uid).await?;
+    let challenge = Uuid::new_v4();
+    let reply: AgentReply =
+        serde_json::from_value(request(&mut cli, account, Command::Check(challenge)).await?)?;
+    ensure!(
+        reply.challenge == challenge
+            && reply.protocol == ipc::VERSION
+            && reply.version == ipc::RELEASE,
+        "incompatible_agent"
+    );
+    Ok(reply)
+}
+
+async fn probe_edge(machine: &Machine, account: &Account, proof: String) -> Option<Health> {
+    timeout(BUDGET, link::check(machine, account, proof))
+        .await
+        .ok()?
+        .ok()
+}
+
+#[derive(Serialize)]
+struct Trust {
+    certificate: &'static str,
+    sha256: Option<String>,
+    expires_at: Option<i64>,
+    valid: bool,
+    system_trusted: Option<bool>,
+}
+
+impl Trust {
+    fn read() -> Self {
+        let anchor = Anchor::read(Path::new(policy::ANCHOR), 0).ok();
+        Self::inspect(anchor.as_ref())
+    }
+
+    fn inspect(anchor: Option<&Anchor>) -> Self {
+        let sha256 = anchor.map(Anchor::fingerprint);
+        Self {
+            certificate: policy::ANCHOR,
+            system_trusted: sha256.as_ref().and_then(|s| trust::trusted(s).ok()),
+            sha256,
+            expires_at: anchor.map(Anchor::expires_at),
+            valid: anchor.is_some_and(|ca| ca.valid_at(OffsetDateTime::now_utc().unix_timestamp())),
+        }
+    }
+}
+
+fn issuer_state(edge: Option<&Health>, now: i64) -> &'static str {
+    match edge {
+        None => "unknown",
+        Some(Health { issuer: None, .. }) => "unavailable",
+        Some(Health {
+            issuer: Some(issuer),
+            ..
+        }) => {
+            if !(issuer.valid_from..issuer.expires_at).contains(&now) {
+                "certificate_invalid"
+            } else {
+                "reachable"
+            }
+        }
+    }
+}
+
+// This allowlist is shared by the dashboard and the CLI. Never serialize the
+// raw edge reply, the account's policy or an error from a peer.
+fn details(out: &mut Value, machine: &Machine, account: &Account, edge: Option<&Health>) {
+    let issuer = edge.and_then(|h| h.issuer.as_ref());
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let mut warnings = Vec::new();
+    if issuer.is_some_and(|s| (now..=now + 14 * 86_400).contains(&s.expires_at)) {
+        warnings.push("Issuer certificate expires within 14 days. Ask the administrator to rotate the intermediate.");
+    }
+    if matches!(
+        edge.and_then(|h| h.certificate),
+        Some(Status::RenewalPending { .. })
+    ) {
+        warnings.push(
+            "The dashboard certificate is still valid, but renewal is pending. Check the issuer.",
+        );
+    }
+    out["warnings"] = json!(warnings);
+    out["revision"] = json!(machine.revision);
+    out["backend"] = json!(machine.backend);
+    out["max_runs"] = json!(account.max_runs);
+    out["max_names"] = json!(account.max_names);
+    out["streams"] = json!(account.streams);
+    out["usage"] = json!(edge.and_then(|h| h.usage.as_ref()));
+    out["protocol"] = json!(ipc::VERSION);
+    out["edge_protocol"] = json!(edge.map(|h| h.protocol));
+    out["edge_version"] = json!(edge.map(|h| &h.version));
+    out["dashboard_certificate"] = json!(edge.and_then(|h| h.certificate));
+    out["issuer"] = json!(issuer_state(edge, now));
+    out["issuer_version"] = json!(issuer.map(|s| &s.version));
+    out["issuer_expires_at"] = json!(issuer.map(|s| s.expires_at));
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Listener {
+    Unknown,
+    Unavailable,
+    TcpReachable,
+    TlsFailed,
+    Verified,
+}
+
+fn tls(anchor: &Anchor) -> Result<TlsConnector> {
+    let mut roots = RootCertStore::empty();
+    roots.add(anchor.certificate())?;
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+async fn listener(
+    ip: IpAddr,
+    port: u16,
+    name: Option<&str>,
+    client: Option<&TlsConnector>,
+) -> Listener {
+    let Ok(Ok(stream)) = timeout(Duration::from_millis(350), TcpStream::connect((ip, port))).await
+    else {
+        return Listener::Unavailable;
+    };
+    // Before the first agent login no dashboard exists. Keep the evidence
+    // at TCP level until an authorized name is already reserved.
+    let Some(name) = name else {
+        return Listener::TcpReachable;
+    };
+    let (Ok(name), Some(client)) = (ServerName::try_from(name.to_owned()), client) else {
+        return Listener::TlsFailed;
+    };
+    match timeout(Duration::from_millis(650), client.connect(name, stream)).await {
+        Ok(Ok(_)) => Listener::Verified,
+        _ => Listener::TlsFailed,
+    }
+}
+
+async fn listeners(port: u16, edge: Option<&Health>, anchor: Option<&Anchor>) -> [Listener; 2] {
+    let Some(edge) = edge else {
+        return [Listener::Unknown; 2];
+    };
+    let name = edge.dashboard.as_ref().map(|d| d.hostname.as_str());
+    let client = name.and(anchor).and_then(|a| tls(a).ok());
+    let (ipv4, ipv6) = tokio::join!(
+        listener(Ipv4Addr::LOCALHOST.into(), port, name, client.as_ref()),
+        listener(Ipv6Addr::LOCALHOST.into(), port, name, client.as_ref())
+    );
+    [ipv4, ipv6]
+}
+
+/// Keep a stable machine-readable reason alongside an owner or operator action.
+fn problem(
+    edge: Option<&Health>,
+    agent: &str,
+    linked: Option<bool>,
+    trust: &Trust,
+    listeners: [Listener; 2],
+) -> Option<(&'static str, &'static str)> {
+    let Some(health) = edge else {
+        return Some((
+            "edge_unavailable",
+            "Ask the administrator to check the edge service and reconcile the installed version and policy.",
+        ));
+    };
+    if !trust.valid {
+        return Some((
+            "certificate_invalid",
+            "Ask the administrator to check the machine CA and system clock before trusting this installation.",
+        ));
+    }
+    match issuer_state(edge, OffsetDateTime::now_utc().unix_timestamp()) {
+        "certificate_invalid" => {
+            return Some((
+                "certificate_invalid",
+                "Ask the administrator to check the clock and issuer certificate. An expired intermediate needs parcela install --rotate-intermediate.",
+            ));
+        }
+        "unavailable" => {
+            return Some((
+                "issuer_unavailable",
+                "Ask the administrator to check the issuer service. Existing certificates can work until they expire.",
+            ));
+        }
+        _ => {}
+    }
+    if health.usage.is_none() {
+        return Some((
+            "registry_unavailable",
+            "Ask the administrator to check the edge registry and applied policy revision.",
+        ));
+    }
+    if listeners.contains(&Listener::Unavailable) {
+        return Some((
+            "listener_unavailable",
+            "Ask the administrator to check both loopback listeners on the configured HTTPS port.",
+        ));
+    }
+    if listeners.contains(&Listener::TlsFailed)
+        || matches!(
+            health.certificate,
+            Some(Status::CertificateInvalid | Status::Retired | Status::Unavailable)
+        )
+    {
+        return Some((
+            "certificate_invalid",
+            "The dashboard certificate could not be verified. Retry after renewal or ask the administrator to inspect the issuer and listener.",
+        ));
+    }
+    if agent == "unresponsive" {
+        return Some((
+            "agent_unresponsive",
+            "The account agent did not answer a compatible request. Check the login session and agent version before retrying.",
+        ));
+    }
+    if linked == Some(false) {
+        return Some((
+            "agent_disconnected",
+            "The agent has no recent lease renewal. Retry shortly, then check parcela status.",
+        ));
+    }
+    None
+}
+
+fn next_step(edge: Option<&Health>, account: &Account) -> &'static str {
+    if let Some(usage) = edge.and_then(|h| h.usage.as_ref()) {
+        if usage.runs >= account.max_runs {
+            return "Run parcela status to review active runs before starting another.";
+        }
+        if usage.names >= account.max_names {
+            return "The name limit is reached. Review stopped workspaces in parcela ui or ask the administrator for a higher limit.";
+        }
+        if usage.streams >= account.streams {
+            return "The stream limit is reached. Close an open stream or retry shortly.";
+        }
+    }
+    "Run parcela up in a checkout."
+}
+
+pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -> Result<Value> {
+    let proof = account.proof()?;
+    let root = Anchor::read(Path::new(policy::ANCHOR), 0).ok();
+    let trust = Trust::inspect(root.as_ref());
+    let (edge, reply) = tokio::join!(
+        probe_edge(machine, account, proof),
+        timeout(BUDGET, probe_agent(account))
+    );
+    let (agent, signal) = match reply {
+        Ok(Ok(reply)) => ("reachable", Some(reply)),
+        Ok(Err(e))
+            if e.downcast_ref::<io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                )
+            }) =>
+        {
+            ("not_running", None)
+        }
+        _ => ("unresponsive", None),
+    };
+    let edge = edge.as_ref();
+    let port = machine.local.port;
+    let linked = signal
+        .as_ref()
+        .map(|s| s.last_renewal_ms.is_some_and(ipc::fresh));
+    let probes = listeners(port, edge, root.as_ref()).await;
+    let problem = problem(edge, agent, linked, &trust, probes);
+    let mut result = json!({
+        "schema":1,"version":env!("CARGO_PKG_VERSION"),"cli_version":ipc::RELEASE,
+        "account":account.alias,"enrollment":account.id,"https_port":port,
+        "edge":if edge.is_some() {"reachable"} else {"unavailable"},
+        "agent":agent, "agent_version":signal.as_ref().map(|s| &s.version),
+        "agent_protocol":signal.as_ref().map(|s| s.protocol), "agent_connected":linked,
+        "last_renewal_ms":signal.and_then(|s| s.last_renewal_ms), "observed_ms":ipc::stamp()?,
+        "listeners":{"ipv4":probes[0],"ipv6":probes[1]}, "trust":trust,
+        "ready":problem.is_none(), "reason":problem.map(|(reason, _)| reason),
+        "next":problem.map_or_else(|| next_step(edge,account), |(_, remedy)| remedy),
+        "capabilities":{"sharing":false,"remote_dashboard":false,"review_guests":false}
+    });
+    details(&mut result, machine, account, edge);
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::edge::protocol::{Issuer, Usage};
+
+    fn live_edge() -> Health {
+        Health {
+            challenge: Uuid::new_v4(),
+            protocol: ipc::VERSION,
+            version: ipc::RELEASE.into(),
+            revision: 1,
+            issuer: Some(Issuer {
+                version: ipc::RELEASE.into(),
+                valid_from: 1,
+                expires_at: i64::MAX,
+            }),
+            usage: Some(Usage {
+                runs: 0,
+                names: 0,
+                streams: 0,
+            }),
+            dashboard: None,
+            certificate: None,
+        }
+    }
+
+    #[test]
+    fn issuer_status_requires_a_live_reply_and_a_current_certificate() {
+        let mut edge = live_edge();
+        assert_eq!(issuer_state(None, 1), "unknown");
+        assert_eq!(issuer_state(Some(&edge), 0), "certificate_invalid");
+        assert_eq!(issuer_state(Some(&edge), 1), "reachable");
+        assert_eq!(issuer_state(Some(&edge), i64::MAX), "certificate_invalid");
+        edge.issuer = None;
+        assert_eq!(issuer_state(Some(&edge), 1), "unavailable");
+    }
+
+    #[test]
+    fn cold_agent_and_optional_trust_are_distinct_from_failed_required_checks() {
+        let edge = live_edge();
+        let trust = Trust {
+            certificate: policy::ANCHOR,
+            sha256: None,
+            expires_at: None,
+            valid: true,
+            system_trusted: Some(false),
+        };
+        let check = |agent, linked, listeners| {
+            problem(Some(&edge), agent, linked, &trust, listeners).map(|issue| issue.0)
+        };
+        let cold = [Listener::TcpReachable; 2];
+        assert_eq!(check("not_running", None, cold), None);
+        assert_eq!(
+            check("unresponsive", None, cold),
+            Some("agent_unresponsive")
+        );
+        assert_eq!(
+            check("reachable", Some(false), cold),
+            Some("agent_disconnected")
+        );
+        assert_eq!(
+            check(
+                "not_running",
+                None,
+                [Listener::TcpReachable, Listener::Unavailable]
+            ),
+            Some("listener_unavailable")
+        );
+        assert_eq!(
+            check(
+                "reachable",
+                Some(true),
+                [Listener::TlsFailed, Listener::Verified]
+            ),
+            Some("certificate_invalid")
+        );
+    }
+}

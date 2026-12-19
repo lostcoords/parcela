@@ -63,6 +63,36 @@ fn fixture() -> (TempDir, Machine, Store, Plan) {
 }
 
 #[test]
+fn health_reads_only_the_callers_current_reservations() -> Result<()> {
+    let (_root, m, store, plan) = fixture();
+    let (alice, bob) = (&m.accounts[0], &m.accounts[1]);
+    let usage = |owner| store.usage(owner, m.revision);
+    assert_eq!(usage(alice.id)?, (0, 0, None));
+    assert!(store.names()?.is_empty());
+    let dashboard = Some(store.dashboard(alice)?);
+    store.prepare(&m, alice, &plan)?;
+    assert_eq!(usage(bob.id)?, (0, 0, None));
+    assert_eq!(usage(alice.id)?, (1, 1, dashboard.clone()));
+    assert!(store.usage(alice.id, m.revision + 1).is_err());
+    store.finish(alice.id, plan.run)?;
+    assert_eq!(usage(alice.id)?, (0, 1, dashboard.clone()));
+    store.retire(alice.id, plan.workspace)?;
+    assert_eq!(usage(alice.id)?, (0, 0, dashboard.clone()));
+    let worker = Plan {
+        workspace: Uuid::new_v4(),
+        run: Uuid::new_v4(),
+        services: BTreeMap::new(),
+        ports: Vec::new(),
+    };
+    store.prepare(&m, alice, &worker)?;
+    store.close(alice.id, worker.run)?;
+    assert_eq!(usage(alice.id)?, (1, 0, dashboard.clone()));
+    store.finish(alice.id, worker.run)?;
+    assert_eq!(usage(alice.id)?, (0, 0, dashboard));
+    Ok(())
+}
+
+#[test]
 fn retry_keeps_ownership_and_replacement_retires_old_browser_state() -> Result<()> {
     let (_root, m, s, mut p) = fixture();
     let (alice, bob) = (&m.accounts[0], &m.accounts[1]);

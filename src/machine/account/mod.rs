@@ -3,7 +3,9 @@
 //! observation or on seeing a stopped registration.
 pub(super) mod catalog;
 mod dashboard;
+mod health;
 mod inputs;
+pub(super) use health::diagnose;
 mod link;
 mod operation;
 pub mod owner;
@@ -30,7 +32,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     io,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -67,6 +72,7 @@ pub struct Agent {
     port: u16,
     installation: Uuid,
     link: Link,
+    stream_limit: AtomicUsize,
     routes: RwLock<Routes>,
     dashboard_handle: Uuid,
     browser: dashboard::Browser,
@@ -76,6 +82,7 @@ impl Agent {
     fn new(account: Account, policy: Machine) -> Self {
         Self {
             link: Link::new(&account, policy.id),
+            stream_limit: AtomicUsize::new(account.streams),
             edge_uid: policy.edge_uid,
             issuer_uid: policy.issuer_uid,
             account,
@@ -86,7 +93,7 @@ impl Agent {
             browser: dashboard::Browser::default(),
         }
     }
-    fn enrolled(&self) -> Result<()> {
+    fn enrolled(&self) -> Result<(Machine, String)> {
         policy::require_installed_executable()?;
         let policy = Machine::load()?;
         ensure!(
@@ -98,8 +105,8 @@ impl Agent {
         );
         let account = policy.account(self.account.uid)?;
         ensure!(account.id == self.account.id, "account_changed");
-        account.proof()?;
-        Ok(())
+        let proof = account.proof()?;
+        Ok((policy, proof))
     }
 
     fn observe(account: &Account, item: &Item) -> Result<Option<Observation>> {
@@ -204,7 +211,14 @@ impl Agent {
         Ok(())
     }
 
-    async fn pulse(&self) -> Result<()> {
+    fn refresh_policy(&self) -> Result<()> {
+        let (policy, _) = self.enrolled()?;
+        self.stream_limit
+            .store(policy.account(self.account.uid)?.streams, Ordering::Relaxed);
+        Ok(())
+    }
+
+    async fn observations(&self) -> Result<(Vec<Observation>, Vec<(Uuid, Uuid)>)> {
         let mut scans = JoinSet::new();
         for item in Catalog::open(&self.account, false)?.all(true)? {
             let account = self.account.clone();
@@ -222,22 +236,44 @@ impl Agent {
                 _ => unresolved.push((item.checkout.id, item.lease.context("invalid lease")?)),
             }
         }
-        let withdrawals = observations
-            .iter()
-            .filter_map(|o| {
-                o.report
-                    .withdrawal
-                    .map(|id| (o.root.join("withdrawn.json"), id))
-            })
-            .collect::<Vec<_>>();
-        let runs = self.routes.write().expect("routes").refresh(observations);
-        let reply = self
-            .link
-            .request(Action::Pulse {
-                dashboard: Some(self.dashboard_handle),
-                runs,
-            })
-            .await;
+        Ok((observations, unresolved))
+    }
+
+    async fn pulse(&self) -> Result<()> {
+        let mut retried = false;
+        let (reply, withdrawals, unresolved) = loop {
+            let (observations, unresolved) = self.observations().await?;
+            let withdrawals = observations
+                .iter()
+                .filter_map(|o| {
+                    o.report
+                        .withdrawal
+                        .map(|id| (o.root.join("withdrawn.json"), id))
+                })
+                .collect::<Vec<_>>();
+            let runs = self.routes.write().expect("routes").refresh(observations);
+            let reply = self
+                .link
+                .request(Action::Pulse {
+                    dashboard: Some(self.dashboard_handle),
+                    runs,
+                })
+                .await;
+            // A compatible policy update rejects the old revision before
+            // applying this pulse. Recheck enrollment and every listener
+            // once before clearing a healthy dashboard. Never retry a
+            // project command, write, or a pulse with an ambiguous outcome.
+            if !retried
+                && reply
+                    .as_ref()
+                    .is_err_and(|e| e.to_string() == "policy_changed")
+            {
+                self.refresh_policy()?;
+                retried = true;
+                continue;
+            }
+            break (reply, withdrawals, unresolved);
+        };
         let now = ipc::stamp()?;
         let applied = match reply {
             Ok(Applied::Pulse { dashboard, states }) => {
@@ -274,7 +310,7 @@ impl Agent {
             if signals.received() != 0 {
                 return Ok(());
             }
-            self.enrolled()?;
+            self.refresh_policy()?;
             if let Err(e) = self.pulse().await {
                 self.routes.write().expect("routes").lost(&e.to_string());
             }
@@ -324,7 +360,7 @@ impl Agent {
                 operation::tail(&self.account, item.checkout.id, name.as_deref(), lines)
             }
             Command::Ui => self.launch_dashboard().await,
-            Command::Check(nonce) => Ok(serde_json::json!(nonce)),
+            Command::Check(nonce) => self.check(nonce),
         }
     }
 
@@ -468,46 +504,6 @@ async fn request(cli: &mut UnixStream, account: &Account, command: Command) -> R
             return answer.map_err(anyhow::Error::msg);
         }
     }
-}
-
-/// Query both roles without starting an agent or reserving an origin.
-pub(super) async fn diagnose(machine: &Machine, account: &Account) -> (&'static str, &'static str) {
-    let probe_agent = async {
-        let path = account.runtime().join("cli.sock");
-        let mut cli = ipc::connect(&path, account.uid).await?;
-        let challenge = Uuid::new_v4();
-        let reply = request(&mut cli, account, Command::Check(challenge)).await?;
-        ensure!(
-            reply == serde_json::json!(challenge),
-            "wrong_agent_response"
-        );
-        Ok::<(), anyhow::Error>(())
-    };
-    let budget = Duration::from_millis(1500);
-    let (edge, agent) = tokio::join!(
-        timeout(budget, link::check(machine, account)),
-        timeout(budget, probe_agent)
-    );
-    let edge = if matches!(edge, Ok(Ok(()))) {
-        "reachable"
-    } else {
-        "unavailable"
-    };
-    let agent = match agent {
-        Ok(Ok(())) => "reachable",
-        Ok(Err(e))
-            if e.downcast_ref::<io::Error>().is_some_and(|e| {
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                )
-            }) =>
-        {
-            "not_running"
-        }
-        _ => "unresponsive",
-    };
-    (edge, agent)
 }
 
 /// Prepare a private input path before the first launch. Neither the

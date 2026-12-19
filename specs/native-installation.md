@@ -55,6 +55,12 @@ accounts:
 
 Start a fresh login to pick up the enrollment group. Run `parcela doctor` and compare the machine CA fingerprint with the administrator's record. For a custom trust file use `parcela trust --export`. For optional system trust follow the separate [terminal approval and removal procedure](native-ingress-issuer.md#explicit-trust-in-the-machine-candidate). Starting a project never requests trust.
 
+`parcela --json doctor` reports `ready` and a suggested `next` action. Check `ready` even when the command succeeds. A stopped agent and optional system trust are normal on a fresh installation. The check leaves the agent stopped. It first checks both loopback addresses over TCP. Once the account has a reserved dashboard name, it verifies the TLS handshake on each address against the installation CA. It sends no HTTP requests and never signs a certificate or runs a project.
+
+**Settings** and `doctor` show the current policy revision, issuer status, certificate expiry and account usage. An issuer check can be reused for one second. A frozen issuer prevents new certificates while existing ones can keep working. The system trust result covers the OS store only. Browsers can use their own trust store.
+
+Closing runs count until the edge releases them. Stopped workspaces retain their names. Dashboard requests count as open streams. Lower limits apply to new admissions, so usage can temporarily exceed the displayed limit. Stop an existing run or wait for a stream to close to make room.
+
 In a trusted checkout, preview the configuration before writing. Replace the example with the project's foreground server and use an appropriate health check. The account runs commands with a clean environment. Declare inputs explicitly and use absolute tool paths when needed. Leave HTTP off workers.
 
 ```sh

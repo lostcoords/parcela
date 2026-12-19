@@ -4,7 +4,7 @@ use super::{
     account::{self, Command as UserCommand, Target},
     checkout, edge, install, ipc, policy, trust,
 };
-use crate::{ingress::issuer::Anchor, project::checkout::native_project_root};
+use crate::project::checkout::native_project_root;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(name="parcela",version=concat!(env!("CARGO_PKG_VERSION"),"-native.1"),about="Run each checkout on its own local HTTPS origin")]
+#[command(name="parcela",version=ipc::RELEASE,about="Run each checkout on its own local HTTPS origin")]
 struct Cli {
     /// Select a checkout by directory.
     #[arg(
@@ -233,21 +233,107 @@ fn output(value: Value, json: bool) -> Result<()> {
     emit(&serde_json::to_string_pretty(&value)?)
 }
 
-fn doctor() -> Result<Value> {
+fn doctor(json: bool) -> Result<()> {
     policy::require_installed_executable()?;
-    let policy = policy::Machine::load()?;
+    let policy = policy::Machine::load().map_err(|_| {
+        anyhow::anyhow!(
+            "machine_policy_invalid: ask the administrator to check the installation and policy"
+        )
+    })?;
     let account = policy.account(ipc::uid())?;
-    account.proof()?;
-    let root = Anchor::read(Path::new(policy::ANCHOR), 0)?;
-    let (edge, agent) = service(async { Ok(account::diagnose(&policy, account).await) })?;
-    Ok(
-        json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"protocol":ipc::VERSION,"account":account.alias,
-        "enrollment":account.id,"revision":policy.revision,"https_port":policy.local.port,
-        "edge":edge,"agent":agent,
-        "trust":{"certificate":policy::ANCHOR,"sha256":root.fingerprint(),"expires_at":root.expires_at(),"system_trusted":trust::trusted(&root.fingerprint()).ok()},
-        "next":if edge!="reachable"{"Ask the administrator to reconcile the installation."}else if agent=="unresponsive"{"Agent did not answer. Check the enrolled account before retrying."}else{"Run parcela up in a checkout."},
-        "capabilities":{"sharing":false,"remote_dashboard":false,"review_guests":false}}),
-    )
+    let diagnosis = service(account::diagnose(&policy, account))?;
+    if json {
+        output(diagnosis, true)
+    } else {
+        emit(&doctor_summary(&diagnosis))
+    }
+}
+
+fn doctor_summary(report: &Value) -> String {
+    let field = |key: &str| report[key].as_str().unwrap_or("unknown");
+    let role = |key: &str, version: &str| {
+        let state = field(key).replace('_', " ");
+        match report[version].as_str() {
+            Some(v) => format!("{state} · {v}"),
+            None => state,
+        }
+    };
+    let usage = |key: &str| {
+        report["usage"][key]
+            .as_u64()
+            .map_or("?".into(), |n| n.to_string())
+    };
+    let listener = |key: &str| match report["listeners"][key].as_str() {
+        Some("verified") => "TLS verified",
+        Some("tcp_reachable") => "TCP only",
+        Some("tls_failed") => "TLS failed",
+        Some("unavailable") => "unavailable",
+        _ => "unknown",
+    };
+    let expires = |seconds: &Value| {
+        seconds
+            .as_i64()
+            .and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok())
+            .map_or(String::new(), |date| {
+                format!(" · expires {} UTC", date.date())
+            })
+    };
+    let trust = &report["trust"];
+    let trusted = match trust["system_trusted"].as_bool() {
+        Some(true) => "trusted by the system",
+        Some(false) => "not in system trust",
+        None => "system trust unknown",
+    };
+    let mut lines = vec![
+        format!(
+            "{} · {} · Parcela {} · protocol {}",
+            if report["ready"] == true {
+                "Ready"
+            } else {
+                "Needs attention"
+            },
+            field("account"),
+            field("cli_version"),
+            report["protocol"]
+        ),
+        format!("Edge      {}", role("edge", "edge_version")),
+        format!(
+            "HTTPS     :{} · 127.0.0.1 {} · [::1] {}",
+            report["https_port"],
+            listener("ipv4"),
+            listener("ipv6")
+        ),
+        format!(
+            "Issuer    {}{}",
+            role("issuer", "issuer_version"),
+            expires(&report["issuer_expires_at"])
+        ),
+        format!("Agent     {}", role("agent", "agent_version")),
+        format!(
+            "Policy    revision {} · {}/{} runs · {}/{} names · {}/{} streams",
+            report["revision"],
+            usage("runs"),
+            report["max_runs"],
+            usage("names"),
+            report["max_names"],
+            usage("streams"),
+            report["streams"]
+        ),
+        format!("Root CA   {trusted}{}", expires(&trust["expires_at"])),
+        format!(
+            "SHA-256   {}",
+            trust["sha256"].as_str().unwrap_or("unavailable")
+        ),
+    ];
+    if let Some(warnings) = report["warnings"].as_array() {
+        lines.extend(warnings.iter().filter_map(Value::as_str).map(String::from));
+    }
+    lines.push("Local only. Sharing, remote dashboards and review guests are disabled.".into());
+    if trust["system_trusted"] == false && trust["valid"] == true {
+        lines.push("Use parcela trust --export for a client CA file or parcela trust to approve system trust.".into());
+    }
+    lines.push(field("next").to_owned());
+    lines.join("\n")
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -274,7 +360,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Uninstall(args) => return output(install::uninstall(args)?, json),
         Command::Trust(args) => return output(trust::trust(args)?, json),
         Command::TrustAdmin(args) => return output(trust::apply_trust(args)?, json),
-        Command::Doctor => return output(doctor()?, json),
+        Command::Doctor => return doctor(json),
         Command::Edge => return service(edge::run()),
         Command::Issuer => return service(edge::issuer()),
         Command::Agent => return service(account::run()),

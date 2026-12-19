@@ -3,10 +3,9 @@
 use super::{
     Agent,
     confirmation::{Intent, Pending, retirement_digest},
-    ipc, policy,
+    policy,
 };
 use crate::{
-    ingress::issuer::Anchor,
     machine::{
         account::{
             Target,
@@ -15,14 +14,14 @@ use crate::{
         },
         data,
         edge::protocol::{Action, Applied},
-        trust,
     },
     state::private,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::sync::Arc;
+use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
 #[derive(Default, Deserialize, Serialize)]
@@ -59,33 +58,28 @@ fn workspace(path: &str) -> Result<(Uuid, &str)> {
 }
 
 impl Agent {
-    fn state(&self, csrf: &str) -> Result<Value> {
+    fn state(&self, csrf: &str, health: Value) -> Result<Value> {
         let account = &self.account;
         let preferences =
             catalog::optional::<Preferences>(&account.state().join("preferences.json"))?
                 .unwrap_or_default();
-        let ca = Anchor::read(Path::new(policy::ANCHOR), 0)?;
-        let fingerprint = ca.fingerprint();
-        let trusted = trust::trusted(&fingerprint).ok();
-        let ack = self.routes.read().expect("routes").last_ack;
         Ok(json!({
             "csrf":csrf,"account":{"alias":account.alias,"login":account.login,"uid":account.uid},
-            "health":{
-                "version":concat!(env!("CARGO_PKG_VERSION"),"-native.1"),"agent_pid":std::process::id(),
-                "port":self.port,"trust_fingerprint":fingerprint,"expires_at":ca.expires_at(),"trusted":trusted,
-                "edge":if ack.is_some_and(ipc::fresh){"connected"}else{"unavailable"},
-                "last_renewal_ms":ack,"observed_ms":ipc::stamp()?,"max_runs":account.max_runs,
-                "max_names":account.max_names,"streams":account.streams
-            },
+            "health":health,
             "workspaces":self.list()?,"preferences":preferences,
             "capabilities":{"lan":false,"tailnet":false,"remote":false,"reviews":false}
         }))
     }
 
-    pub(super) fn read(&self, path: &str, csrf: &str) -> Result<Value> {
+    pub(super) async fn read(self: Arc<Self>, path: String, csrf: String) -> Result<Value> {
         if path == "/api/state" {
-            return self.state(csrf);
+            let health = self.dashboard_health().await?;
+            return spawn_blocking(move || self.state(&csrf, health)).await?;
         }
+        spawn_blocking(move || self.details(&path)).await?
+    }
+
+    fn details(&self, path: &str) -> Result<Value> {
         let (id, action) = workspace(path)?;
         let item = Catalog::open(&self.account, false)?.get(id)?;
         match action {

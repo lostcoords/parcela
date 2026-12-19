@@ -212,10 +212,7 @@ async fn serve(agent: Arc<Agent>, request: Request<Incoming>) -> Reply {
     };
     let path = path.to_owned();
     if !post {
-        return match tokio::task::spawn_blocking(move || agent.read(&path, &csrf)).await {
-            Ok(result) => answer(result),
-            Err(_) => failure(StatusCode::INTERNAL_SERVER_ERROR, "read failed"),
-        };
+        return answer(agent.read(path, csrf).await);
     }
     if action != Some(csrf.as_str()) {
         return denied();

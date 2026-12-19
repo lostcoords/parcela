@@ -20,6 +20,7 @@ pub use macos::ServiceIds;
 use macos::local_user;
 
 pub const EXECUTABLE: &str = "/opt/parcela/bin/parcela";
+pub(super) const MAX_RUNS: usize = 1024;
 
 #[cfg(not(target_os = "macos"))]
 mod paths {
@@ -209,7 +210,7 @@ impl Machine {
             );
             ensure!(
                 (1..=4096).contains(&a.streams)
-                    && (1..=1024).contains(&a.max_runs)
+                    && (1..=MAX_RUNS).contains(&a.max_runs)
                     && (1..=2048).contains(&a.max_names),
                 "invalid streams, max_runs or max_names for {}",
                 a.login

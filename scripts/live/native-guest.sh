@@ -134,6 +134,7 @@ echo 'PASS live enrollment, disable and new identity'
 as_user alice env PATH= /usr/local/bin/parcela -C /home/alice --json status --worktrees >/run/discovery
 ! compgen -G "/var/lib/parcela/accounts/*/state/workspaces.sqlite3" || exit 1
 SHELL_A_ONLY=private SSH_AUTH_SOCK=/run/no-credentials-here python -u /native-accounts.py
+python -u /native-health.py
 python -u /native-inputs.py
 as_user alice python -u /native-worktrees.py
 first=$(sha256sum /etc/parcela/root.crt)

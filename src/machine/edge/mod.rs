@@ -43,6 +43,15 @@ pub async fn issuer() -> Result<()> {
     let path = Path::new(ISSUER_SOCKET);
     let _lock = Lock::acquire(&path.with_extension("lock"))?;
     let signer = Signer::open(Path::new(SIGNER))?;
+    let health = health::Service::Issuer {
+        installation: machine.id,
+        edge_uid: machine.edge_uid,
+        status: protocol::Issuer {
+            version: ipc::RELEASE.to_owned(),
+            valid_from: signer.valid_from(),
+            expires_at: signer.expires_at(),
+        },
+    };
     let socket = ipc::bind(path, 0o660).await?;
     let signing = signer.serve(socket, machine.edge_uid, move |name, binding| {
         let now = Machine::load()?;
@@ -56,7 +65,7 @@ pub async fn issuer() -> Result<()> {
     });
     tokio::select! {
         result=signing=>result,
-        result=health::serve(ISSUER_SOCKET,None)=>result,
+        result=health::serve(health)=>result,
     }
 }
 
@@ -67,6 +76,7 @@ struct Edge {
     directory: Arc<Directory>,
     revision: AtomicU64,
     connected: Mutex<HashSet<Uuid>>,
+    issuer_check: health::IssuerCheck,
 }
 
 impl Edge {
@@ -180,13 +190,14 @@ pub async fn run() -> Result<()> {
         store,
         directory: directory.clone(),
         connected: Mutex::default(),
+        issuer_check: health::IssuerCheck::default(),
     });
     let socket = ipc::bind(path, 0o666).await?;
     tokio::select! {
         result=listener.run()=>result.context("https_stopped"),
         result=directory.maintain()=>result,
         result=edge.clone().monitor()=>result,
-        result=health::serve(EDGE_SOCKET,Some(edge.clone()))=>result,
+        result=health::serve(health::Service::Edge(edge.clone()))=>result,
         result=edge.clone().serve(socket)=>result,
     }
 }

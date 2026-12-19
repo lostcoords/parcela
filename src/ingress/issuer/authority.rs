@@ -102,6 +102,14 @@ impl Anchor {
         pem::encode(&pem::Pem::new("CERTIFICATE", self.der.to_vec()))
     }
 
+    pub(crate) fn certificate(&self) -> CertificateDer<'static> {
+        self.der.clone()
+    }
+
+    pub(crate) fn valid_at(&self, time: i64) -> bool {
+        self.valid.contains(time)
+    }
+
     /// Unix seconds, for diagnostics and advance notice of manual retirement.
     pub fn expires_at(&self) -> i64 {
         self.valid.end
@@ -441,6 +449,10 @@ impl Signer {
 
     pub fn expires_at(&self) -> i64 {
         self.material.valid.end
+    }
+
+    pub(crate) fn valid_from(&self) -> i64 {
+        self.material.valid.start
     }
 
     pub(super) fn sign(

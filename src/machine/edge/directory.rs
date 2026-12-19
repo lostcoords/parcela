@@ -127,6 +127,10 @@ impl Directory {
         self.registry.quota(owner, streams)
     }
 
+    pub(super) fn streams_in_use(&self, owner: Uuid) -> usize {
+        self.registry.streams_in_use(owner)
+    }
+
     pub fn disable(&self, owner: Uuid) {
         let ids: Vec<_> = self
             .names

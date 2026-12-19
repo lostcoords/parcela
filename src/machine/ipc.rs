@@ -18,6 +18,7 @@ use tokio::{
 // v2 distinguishes health checks from agent sessions and permits null
 // progress frames while a CLI waits. Reject a v1 mutation before dispatch.
 pub const VERSION: u32 = 2;
+pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
 const LIMIT: usize = 256 * 1024;
 
 pub fn uid() -> u32 {

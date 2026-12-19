@@ -15,13 +15,13 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 use tokio::{
     io::AsyncWriteExt,
     net::{UnixListener, UnixStream},
-    sync::{Semaphore, watch},
+    sync::watch,
     task::JoinSet,
     time::timeout,
 };
@@ -144,20 +144,21 @@ impl Routes {
 }
 
 pub async fn serve(agent: Arc<Agent>, data: UnixListener) -> Result<()> {
-    let permits = Arc::new(Semaphore::new(agent.account.streams.max(96) + 8));
     let mut jobs = JoinSet::new();
     loop {
-        while jobs.try_join_next().is_some() {}
         let (stream, _) = data.accept().await?;
+        while jobs.try_join_next().is_some() {}
         if ipc::check(&stream, agent.edge_uid).is_err() {
             continue;
         }
-        let Ok(permit) = permits.clone().try_acquire_owned() else {
+        // The edge enforces stream admission. Bound this account's private
+        // jobs too, with headroom for handshakes and draining connections.
+        // A lower ceiling must never tear down work already in progress.
+        if jobs.len() >= agent.stream_limit.load(Ordering::Relaxed).max(96) + 8 {
             continue;
-        };
+        }
         let agent = agent.clone();
         jobs.spawn(async move {
-            let _permit = permit;
             let _ = dispatch(agent, stream).await;
         });
     }
