@@ -206,7 +206,17 @@ fn probe_rejects_failure_and_reaps_timed_out_children() -> Result<()> {
 #[ignore = "requires unprivileged user namespaces, Bubblewrap and KVM"]
 fn live_probe_checks_kvm_without_booting_a_guest() -> Result<()> {
     let (root, pin) = fixture()?;
-    Runtime::open(uid(), root.path(), &pin, LIFETIME)?.probe()
+    let open = || Runtime::open(uid(), root.path(), &pin, LIFETIME);
+    assert!(open()?.probe().is_err(), "firmware absent");
+    fs::write(root.path().join("share/qemu/bios-256k.bin"), b"fixture")?;
+    open()?.probe()?;
+    // The owner cannot execute this file even though one execute bit is set.
+    fs::set_permissions(root.path().join(EXE), Permissions::from_mode(0o401))?;
+    assert!(
+        open()?.probe().is_err(),
+        "emulator lacks execute permission"
+    );
+    Ok(())
 }
 
 #[tokio::test]

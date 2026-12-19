@@ -99,7 +99,10 @@ pub(super) fn probe_command(runtime: &Runtime, deadline: Duration) -> Result<Com
     let mut command = sandbox_command(runtime, None, deadline)?;
     // Linux x86-64 kvm.h: KVM_GET_API_VERSION = _IO(0xAE, 0), KVM_API_VERSION = 12.
     command.arg(concat!(
-        "import fcntl, sys\n",
+        "import fcntl, os, sys\n",
+        "if not os.access('/emulator/bin/qemu-system-x86_64', os.X_OK): sys.exit(1)\n",
+        "with open('/emulator/share/qemu/bios-256k.bin', 'rb') as firmware:\n",
+        "    if not firmware.read(1): sys.exit(1)\n",
         "with open('/dev/kvm', 'r+b', buffering=0) as kvm:\n",
         "    sys.exit(fcntl.ioctl(kvm, 0xAE00) != 12)\n",
     ));
@@ -133,6 +136,8 @@ pub(super) fn guest_command(
         "/emulator/bin/qemu-system-x86_64",
         "-L",
         "/emulator/share/qemu",
+        "-bios",
+        "/emulator/share/qemu/bios-256k.bin",
         "-nodefaults",
         "-no-user-config",
         "-no-reboot",
