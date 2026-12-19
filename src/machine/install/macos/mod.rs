@@ -27,7 +27,7 @@ use uuid::Uuid;
 const SWITCH: &str = "/private/var/db/parcela/switching";
 const WAIT: Duration = Duration::from_secs(15);
 
-pub(super) fn links() -> Links {
+pub(super) fn links(_machine: &Machine) -> Links {
     Links::from([(files::LINK.to_owned(), EXECUTABLE.to_owned())])
 }
 

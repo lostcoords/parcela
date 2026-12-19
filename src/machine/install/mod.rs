@@ -82,6 +82,7 @@ pub struct Install {
     #[arg(long)]
     rotate_intermediate: bool,
     /// Apply a root-owned declarative policy from this absolute path.
+    /// Linux native-headless builds support accounts[].headless for boot startup only.
     #[arg(long, value_name = "FILE")]
     policy: Option<PathBuf>,
 }

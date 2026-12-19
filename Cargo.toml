@@ -21,6 +21,8 @@ native = []
 tailnet-fixture = ["native"]
 # Optional Linux LAN admission and scoped Avahi publishing.
 native-lan = ["native"]
+# Linux operator-managed boot agents. No remote authentication or listener.
+native-headless = ["native"]
 
 [dependencies]
 anyhow = "1.0"

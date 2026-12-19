@@ -103,7 +103,10 @@ enum Command {
     #[command(name = "__issuer", hide = true)]
     Issuer,
     #[command(name = "__agent", hide = true)]
-    Agent,
+    Agent {
+        #[arg(long)]
+        boot: Option<Uuid>,
+    },
     #[command(name = "__owner", hide = true)]
     Owner {
         workspace_id: Uuid,
@@ -381,7 +384,15 @@ fn doctor_summary(report: &Value) -> String {
             role("issuer", "issuer_version"),
             expires(&report["issuer_expires_at"])
         ),
-        format!("Agent     {}", role("agent", "agent_version")),
+        format!(
+            "Agent     {}{}",
+            role("agent", "agent_version"),
+            if report["headless"] == true {
+                " · starts at boot"
+            } else {
+                ""
+            }
+        ),
         format!(
             "Policy    revision {} · {}/{} runs · {}/{} names · {}/{} app streams · {}/{} dashboard streams",
             report["revision"],
@@ -446,7 +457,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Doctor => return doctor(json),
         Command::Edge => return service(edge::run()),
         Command::Issuer => return service(edge::issuer()),
-        Command::Agent => return service(account::run()),
+        Command::Agent { boot } => return service(account::run(boot)),
         Command::Owner {
             workspace_id,
             run,

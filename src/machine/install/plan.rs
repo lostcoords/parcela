@@ -27,6 +27,8 @@ pub struct Request {
 struct Selection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     allow_lan: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    headless: Option<bool>,
     login: String,
     uid: Option<u32>,
     alias: Option<String>,
@@ -182,7 +184,12 @@ impl Request {
                     selection.allow_lan != Some(true),
                     "cannot permit sharing for a disabled account"
                 );
+                ensure!(
+                    selection.headless != Some(true),
+                    "cannot start a disabled account at boot"
+                );
                 a.enabled = false;
+                a.headless = false;
                 a.allow_lan = false;
                 continue;
             }
@@ -240,12 +247,14 @@ impl Request {
                     #[cfg(target_os = "macos")]
                     os_uuid: user.os_uuid,
                     allow_lan: false,
+                    headless: false,
                     proof_sha256: digest(proof.as_bytes()),
                 });
                 proofs.insert(id, proof);
                 machine.accounts.last_mut().unwrap()
             };
             account.allow_lan = selection.allow_lan.unwrap_or(account.allow_lan);
+            account.headless = selection.headless.unwrap_or(account.headless);
             account.streams = selection.streams.unwrap_or(account.streams);
             account.max_runs = selection.max_runs.unwrap_or(account.max_runs);
             account.max_names = selection.max_names.unwrap_or(account.max_names);

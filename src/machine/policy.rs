@@ -107,6 +107,8 @@ pub struct Account {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_lan: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub headless: bool,
     pub streams: usize,
     pub max_runs: usize,
     pub max_names: usize,
@@ -234,6 +236,11 @@ impl Machine {
             ensure!(
                 !a.allow_lan || (a.enabled && self.lan.is_some()),
                 "LAN permission requires an enabled account and an explicit private network"
+            );
+            ensure!(
+                !a.headless
+                    || (a.enabled && cfg!(all(target_os = "linux", feature = "native-headless"))),
+                "headless requires an enabled account and Linux native-headless support"
             );
             if a.enabled {
                 names += a.max_names + 1; // Include the account dashboard.
@@ -364,6 +371,11 @@ impl Account {
             "unsafe enrollment parent"
         );
         macos::path_acl(parent, Some(self.os_uuid), true)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn boot_service(&self) -> String {
+        format!("parcela-agent-{}.service", self.uid)
     }
 
     pub fn home(&self) -> Result<PathBuf> {
@@ -668,6 +680,7 @@ pub(super) mod tests {
                 #[cfg(target_os = "macos")]
                 os_uuid: Uuid::new_v4(),
                 allow_lan: false,
+                headless: false,
                 proof_sha256: digest(&[0; 64]),
             }],
         }

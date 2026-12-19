@@ -109,7 +109,10 @@ impl Agent {
             "installation_changed"
         );
         let account = policy.account(self.account.uid)?;
-        ensure!(account.id == self.account.id, "account_changed");
+        ensure!(
+            account.id == self.account.id && account.headless == self.account.headless,
+            "account_changed"
+        );
         let proof = account.proof()?;
         Ok((policy, proof))
     }
@@ -334,14 +337,24 @@ impl Agent {
         let mut ticks = interval(Duration::from_millis(400));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let signals = Signals::new()?;
+        #[cfg(target_os = "linux")]
+        let mut notify = self.account.headless;
         loop {
             ticks.tick().await;
             if signals.received() != 0 {
                 return Ok(());
             }
             self.refresh_policy()?;
-            if let Err(e) = self.pulse().await {
-                self.routes.write().expect("routes").lost(&e.to_string());
+            match self.pulse().await {
+                Err(e) => self.routes.write().expect("routes").lost(&e.to_string()),
+                #[cfg(target_os = "linux")]
+                // The first successful heartbeat can still be waiting
+                // for the issuer. Do not report a dashboard that serves 503.
+                Ok(()) if notify && self.routes.read().expect("routes").dashboard.is_some() => {
+                    notify_ready()?;
+                    notify = false;
+                }
+                Ok(()) => {}
             }
         }
     }
@@ -463,15 +476,74 @@ impl Agent {
     }
 }
 
-pub async fn run() -> Result<()> {
+/// PID 1 waits for the first published, authenticated dashboard route.
+#[cfg(target_os = "linux")]
+fn notify_ready() -> Result<()> {
+    use std::os::{
+        linux::net::SocketAddrExt,
+        unix::{
+            ffi::OsStrExt,
+            net::{SocketAddr, UnixDatagram},
+        },
+    };
+    let path = std::env::var_os("NOTIFY_SOCKET").context("missing systemd readiness socket")?;
+    let address = match path.as_bytes().strip_prefix(b"@") {
+        Some(name) => SocketAddr::from_abstract_name(name)?,
+        None => SocketAddr::from_pathname(path)?,
+    };
+    UnixDatagram::unbound()?.send_to_addr(b"READY=1", &address)?;
+    Ok(())
+}
+
+pub async fn run(boot: Option<Uuid>) -> Result<()> {
     policy::require_installed_executable()?;
     let account = ipc::account()?;
-    let _lock = Lock::acquire(&account.state().join("agent.lock"))?;
+    ensure!(
+        boot == account.headless.then_some(account.id),
+        "agent_startup_mode_changed: check administrator policy"
+    );
+    #[cfg(target_os = "linux")]
+    if account.headless {
+        // Admission still requires the normal enrollment proof. This also
+        // keeps a manual invocation from racing PID 1 for the account lock.
+        let group = format!("0::/system.slice/{}", account.boot_service());
+        // SAFETY: both calls only read process identity.
+        ensure!(
+            unsafe { libc::getppid() == 1 && libc::getegid() == account.gid }
+                && std::fs::read_to_string("/proc/self/cgroup")?
+                    .lines()
+                    .any(|s| s == group),
+            "headless_agent_requires_system_service"
+        );
+    }
+    let path = account.state().join("agent.lock");
+    let _lock = if account.headless {
+        // The old on-demand agent may still be processing the mode change.
+        // Wait for voluntary release. Never signal a PID or replace a lock.
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(lock) = Lock::try_acquire(&path)? {
+                    return Ok::<_, anyhow::Error>(lock);
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .context("previous agent still owns the account")??
+    } else {
+        Lock::acquire(&path)?
+    };
+    let machine = Machine::load()?;
+    let current = machine.account(account.uid)?;
+    ensure!(
+        current.id == account.id && current.headless == account.headless,
+        "account_changed"
+    );
     private::directory(&account.state().join("workspaces"))?;
     Catalog::open(&account, true)?;
     let ctl = ipc::bind(&account.runtime().join("cli.sock"), 0o600).await?;
     let data = ipc::bind(&account.runtime().join("data.sock"), 0o660).await?;
-    let agent = Arc::new(Agent::new(account, Machine::load()?));
+    let agent = Arc::new(Agent::new(account, machine));
     tokio::select! {
         result=agent.clone().commands(ctl)=>result,
         result=routes::serve(agent.clone(),data)=>result,
@@ -500,7 +572,7 @@ async fn connect(account: &Account) -> Result<UnixStream> {
             Instant::now() < deadline,
             "agent_unavailable: run parcela doctor"
         );
-        if !started {
+        if !started && !account.headless {
             let mut child = owner::command(account, "__agent")?.spawn()?;
             std::thread::spawn(move || child.wait());
             started = true;

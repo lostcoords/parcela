@@ -2,8 +2,10 @@
 # A private, disposable ext4 disk carries the same installation through four
 # KVM boots. Only the guests may mount it, manage accounts or run systemd.
 set -euo pipefail
+suite=lifecycle
+if [[ ${1:-} == --headless ]]; then suite=headless; shift; fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage (non-root): $0 [--headless] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,8 +16,13 @@ source "$base/scripts/live/arch-vm.sh"
 install -m644 "$base"/scripts/live/native-{app,lifecycle}.py "$root/"
 install -m644 "$base/scripts/live/native-accounts.py" "$root/accounts.py"
 install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
-# Caddy is a separate incumbent, deliberately outside the candidate's PATH.
-install -Dm755 "$(command -v caddy)" "$root/opt/incumbent/caddy"
+if [[ $suite == headless ]]; then
+    install -m644 "$base/scripts/live/native-headless.py" "$root/"
+    mv "$root/native-lifecycle.py" "$root/lifecycle.py"
+else
+    # Caddy is a separate incumbent, deliberately outside the candidate's PATH.
+    install -Dm755 "$(command -v caddy)" "$root/opt/incumbent/caddy"
+fi
 for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
     if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
@@ -33,17 +40,20 @@ cd "$tmp"
 truncate -s 128M task.raw
 for phase in install reboot disable uninstall; do
     mkdir "$phase"
-    if ! run_guest 500 4 "$tmp/$phase" '' "lifecycle-$phase" "$(( $(boot_centiseconds) + 50000 ))" ||
-        ! grep -q "^PARCELA-LIFECYCLE-$phase-COMPLETE" "$phase/log"; then
+    if ! run_guest 500 4 "$tmp/$phase" '' "$suite-$phase" "$(( $(boot_centiseconds) + 50000 ))" ||
+        ! grep -q "^PARCELA-${suite^^}-$phase-COMPLETE" "$phase/log"; then
         tail -n 75 "$phase/log" >&2
         exit 1
     fi
     grep '^PASS ' "$phase/log"
-    case $phase in
-        install) count=8 ;;
-        reboot) count=6 ;;
-        disable) count=4 ;;
-        uninstall) count=4 ;;
+    case $suite-$phase in
+        lifecycle-install) count=8 ;;
+        lifecycle-reboot) count=6 ;;
+        lifecycle-disable|lifecycle-uninstall) count=4 ;;
+        headless-install) count=4 ;;
+        headless-reboot) count=5 ;;
+        headless-disable) count=3 ;;
+        headless-uninstall) count=2 ;;
     esac
     [[ $(grep -c '^PASS ' "$phase/log") == "$count" ]]
 done

@@ -26,6 +26,7 @@ fn account(n: u32) -> Account {
         #[cfg(target_os = "macos")]
         os_uuid: Uuid::new_v4(),
         allow_lan: false,
+        headless: false,
         proof_sha256: "0".repeat(64),
     }
 }

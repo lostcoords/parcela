@@ -60,6 +60,7 @@ pub(super) fn check_host() -> Result<()> {
 pub(super) fn documents(machine: &Machine) -> Documents {
     let mut docs = units(machine);
     docs.insert(TMPFILES.into(), runtime(machine));
+    docs.extend(agents::documents(machine));
     docs
 }
 
@@ -86,7 +87,7 @@ pub(super) fn before_policy(
 
 pub(super) fn activate(machine: &Machine, restart: bool, start: bool) -> Result<()> {
     finish_switch(machine)?;
-    if restart || start {
+    if restart || start || agents::names(machine).next().is_some() {
         verify_unit_paths()?;
         control(&["daemon-reload"])?;
         Jobs::load(true)?;
@@ -96,7 +97,8 @@ pub(super) fn activate(machine: &Machine, restart: bool, start: bool) -> Result<
     } else if start {
         control(&["start", ISSUER_JOB, EDGE_JOB])?;
     }
-    wait_ready(machine)
+    wait_ready(machine)?;
+    agents::start(machine)
 }
 
 pub(super) fn stop(jobs: &Jobs) -> Result<()> {

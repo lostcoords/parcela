@@ -11,8 +11,8 @@ mount -t sysfs sys /sys
 [[ $(ls /sys/class/net) == lo && -b /dev/vda && ! -b /dev/vdb ]] || exit 2
 phase=$(</sys/block/vda/serial)
 case $phase in
-    lifecycle-install) mkfs.ext4 -q /dev/vda ;;
-    lifecycle-reboot|lifecycle-disable|lifecycle-uninstall) ;;
+    lifecycle-install|headless-install) mkfs.ext4 -q /dev/vda ;;
+    lifecycle-reboot|lifecycle-disable|lifecycle-uninstall|headless-reboot|headless-disable|headless-uninstall) ;;
     *) exit 2 ;;
 esac
 mkdir /disk
@@ -20,7 +20,7 @@ mount -t ext4 -o nodev,nosuid /dev/vda /disk
 chmod 700 /disk
 for path in /etc /home /var /opt/parcela/bin /usr/local/bin; do
     mkdir -p "$path"
-    if [[ $phase == lifecycle-install ]]; then
+    if [[ $phase == *-install ]]; then
         mkdir -p "/disk${path%/*}"
         cp -a "$path" "/disk$path"
     fi

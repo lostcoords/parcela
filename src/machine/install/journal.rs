@@ -155,14 +155,15 @@ impl Journal {
             {
                 // A replacement gets a new enrollment ID. Check the retired
                 // ID, including a previously disabled enrollment, for leases.
+                // Switching the agent owner also requires idle workspaces.
                 let affected: BTreeSet<_> = old
                     .accounts
                     .iter()
                     .filter(|account| {
-                        !new.machine
-                            .accounts
-                            .iter()
-                            .any(|a| a.id == account.id && (!account.enabled || a.enabled))
+                        !new.machine.accounts.iter().any(|a| {
+                            a.id == account.id
+                                && (!account.enabled || a.enabled && a.headless == account.headless)
+                        })
                     })
                     .map(|a| a.id)
                     .collect();

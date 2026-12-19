@@ -61,17 +61,29 @@ fn check_paths(owned: &[Deployment], machine: &Machine) -> Result<bool> {
     let managed = !owned.is_empty();
     let allowed: Vec<_> = owned.iter().map(|i| i.sha256.as_str()).collect();
     let mut complete = files::check_binary(&allowed)?;
-    for path in documents(machine)?.keys() {
+    // Include units being retired. An operator replacement or foreign
+    // enablement link must stop a disable request before its first write.
+    let mut known = documents(machine)?;
+    for item in owned {
+        known.extend(platform::documents(&item.machine));
+    }
+    for path in known.keys() {
         let versions: Vec<_> = owned
             .iter()
             .filter_map(|deployment| deployment.documents.get(path).map(String::as_str))
             .collect();
         complete &= files::matches(Path::new(path), &versions)?;
     }
-    for (path, target) in platform::links() {
+    let prior: files::Links = owned
+        .iter()
+        .flat_map(|item| platform::links(&item.machine))
+        .collect();
+    let mut links = platform::links(machine);
+    links.extend(prior.clone());
+    for (path, target) in links {
         let exists = files::linked(Path::new(&path), &target)?;
         ensure!(
-            !exists || managed,
+            !exists || prior.contains_key(&path),
             "existing link at {path} is not owned by this installation"
         );
         complete &= exists;
@@ -159,6 +171,10 @@ fn preflight(
     let identities = ids.prepare(journal.roles, next, !journal.roles_created, &change.proofs)?;
     platform::verify_unit_paths()?;
     let jobs = Jobs::load(!owned.is_empty())?;
+    #[cfg(target_os = "linux")]
+    {
+        complete &= platform::agents::preflight(&jobs, owned, machine)?;
+    }
     let owned_ports: Vec<_> = owned.iter().map(|i| i.machine.local.port).collect();
     let reserved = next.is_some() && jobs.check_port(machine.local.port, &owned_ports)?;
     #[cfg(target_os = "macos")]
@@ -254,21 +270,25 @@ fn report(
     let machine = &item.machine;
     let accounts: Vec<_> = machine.accounts.iter().map(|a| json!({
         "login": a.login, "uid": a.uid, "alias": a.alias, "enabled": a.enabled && !removing,
-        "allow_lan": a.allow_lan && !removing, "streams": a.streams, "max_runs": a.max_runs, "max_names": a.max_names,
+        "allow_lan": a.allow_lan && !removing, "headless": a.headless && !removing, "streams": a.streams, "max_runs": a.max_runs, "max_names": a.max_names,
         "fresh": change.proofs.contains_key(&a.id), "state": a.state(), "runtime": a.runtime()
     })).collect();
     let files: Vec<_> = documents(machine)?
         .into_keys()
-        .chain(platform::links().into_keys())
+        .chain(platform::links(machine).into_keys())
         .collect();
     let old_port = journal.installed.as_ref().map(|i| i.machine.local.port);
+    let services = JOBS.into_iter().map(String::from);
+    #[cfg(target_os = "linux")]
+    let services = services.chain(platform::agents::names(machine));
+    let services = services.collect::<Vec<_>>();
     Ok(json!({
         "schema": 1, "operation": if removing { "uninstall" } else { "install" },
         "rotate_intermediate": change.rotate_from.is_some(),
         "retirements": retirement.report()?,
         "plan": plan, "changed": changed, "resuming": resuming, "revision": machine.revision,
         "pending_stage": (plan && resuming).then_some(change.stage),
-        "executable": EXECUTABLE, "sha256": item.sha256, "services": JOBS,
+        "executable": EXECUTABLE, "sha256": item.sha256, "services": services,
         "edge_uid": machine.edge_uid, "issuer_uid": machine.issuer_uid,
         "files": files, "state": STATE, "runtime": RUNTIME, "accounts": accounts,
         "local": {"protocol": "tcp", "addresses": activation::addresses(machine.local.port)},
@@ -676,11 +696,15 @@ fn apply(
     anchor.write(Path::new(ANCHOR))?;
     target.fingerprint = anchor.fingerprint();
 
+    #[cfg(target_os = "linux")]
+    if let Some(previous) = old {
+        platform::agents::deactivate(previous, Some(target), &check.jobs)?;
+    }
     artifact.install()?;
     for (path, text) in platform::documents(machine) {
         files::write(Path::new(&path), &text, 0o644, 0)?;
     }
-    for (path, target) in platform::links() {
+    for (path, target) in platform::links(machine) {
         files::link(Path::new(&path), &target)?;
     }
     let upgrade = old.is_some_and(|d| d.sha256 != target.sha256 || d.machine.lan != machine.lan);
@@ -715,8 +739,10 @@ fn remove(journal: &Journal, jobs: &Jobs, retirement: &retirement::Plan) -> Resu
         Anchor::read(&archived, 0)?.fingerprint() == previous.fingerprint,
         "CA archive mismatch"
     );
+    #[cfg(target_os = "linux")]
+    platform::agents::deactivate(previous, None, jobs)?;
     platform::stop(jobs)?;
-    for path in platform::links().keys() {
+    for path in platform::links(machine).keys() {
         files::remove(Path::new(path))?;
     }
     for path in documents(machine)?.keys() {

@@ -413,11 +413,94 @@ fn maintenance_scope_covers_upgrades_removal_and_replaced_enrollments() -> Resul
         SHA256,
     )?;
     let affected = Scope::Accounts(BTreeSet::from([first]));
+    let mut boot = plan(Some(&no_change), SHA256)?;
+    boot.pending
+        .as_mut()
+        .unwrap()
+        .next
+        .as_mut()
+        .unwrap()
+        .machine
+        .accounts[0]
+        .headless = true;
+    assert_eq!(boot.fence()?.unwrap().scope, affected);
     assert_eq!(off.fence()?.unwrap().scope, affected);
     off.installed = off.pending.take().unwrap().next;
     let mut replacement = Install::default();
     replacement.reenroll.push("alice".to_owned());
     off.begin(Some(&replacement), &mut ids, SHA256)?;
     assert_eq!(off.fence()?.unwrap().scope, affected);
+    Ok(())
+}
+
+#[test]
+fn headless_is_an_explicit_account_capability_without_a_listener() -> Result<()> {
+    let (mut ids, roles) = fixture();
+    let (local, _) = plan(enroll(&["alice", "bob"]), roles, &mut ids, None)?;
+    assert!(local.accounts.iter().all(|a| !a.headless));
+    assert!(agents::names(&local).next().is_none());
+    let selection = |options: &str| -> Result<Request> {
+        Ok(serde_saphyr::from_str(&format!(
+            "schema: 1\naccounts: [{{login: alice, {options}}}]\n"
+        ))?)
+    };
+    assert!(
+        selection("headless: true, enabled: false")?
+            .apply(roles, &mut ids, Some(&local))
+            .is_err()
+    );
+    let request = selection("headless: true")?;
+    let selected = request.apply(roles, &mut ids, Some(&local));
+    if !cfg!(feature = "native-headless") {
+        assert!(
+            selected
+                .unwrap_err()
+                .to_string()
+                .contains("native-headless")
+        );
+        return Ok(());
+    }
+    let (machine, proofs) = selected?;
+    let alice = machine.account(1100)?;
+    assert_eq!(alice.id, local.account(1100)?.id);
+    assert!(alice.headless && !alice.allow_lan && proofs.is_empty());
+    assert_eq!(machine.account(1101)?, local.account(1101)?);
+    assert_eq!(units(&machine), units(&local));
+    assert_eq!(runtime(&machine), runtime(&local));
+    let services = agents::documents(&machine);
+    let name = alice.boot_service();
+    assert_eq!(services.len(), 1);
+    let (fragment, contents) = services.first_key_value().unwrap();
+    assert_eq!(fragment, &format!("/etc/systemd/system/{name}"));
+    assert_eq!(
+        links(&machine)[&format!("/etc/systemd/system/multi-user.target.wants/{name}")],
+        *fragment
+    );
+    assert!(contents.lines().any(|line| line == "User=1100"));
+    assert!(
+        contents
+            .lines()
+            .any(|line| line == format!("ExecStart={EXECUTABLE} __agent --boot {}", alice.id))
+    );
+    for forbidden in [
+        "Listen",
+        "ExecStartPre",
+        "/bin/sh",
+        "SupplementaryGroups",
+        "PAMName",
+        "EnvironmentFile",
+    ] {
+        assert!(!contents.contains(forbidden));
+    }
+    let (same, _) = plan(enroll(&["alice"]), roles, &mut ids, Some(&machine))?;
+    assert_eq!(same, machine);
+    let (off, _) = selection("headless: false")?.apply(roles, &mut ids, Some(&machine))?;
+    assert!(off.account(1100)?.enabled && !off.account(1100)?.headless);
+    assert_eq!(agents::links(&off), agents::links(&local));
+    let (off, _) = selection("enabled: false")?.apply(roles, &mut ids, Some(&machine))?;
+    assert!(!off.accounts[0].headless);
+    let (fresh, _) = selection("reenroll: true")?.apply(roles, &mut ids, Some(&off))?;
+    assert!(!fresh.account(1100)?.headless);
+    assert_ne!(fresh.account(1100)?.id, alice.id);
     Ok(())
 }

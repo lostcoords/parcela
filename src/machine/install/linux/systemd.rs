@@ -1,5 +1,7 @@
 //! Ask PID 1 to own the listeners, including on the default high port. The
 //! same boot path is used for explicit 443. No executable gains capabilities.
+pub mod agents;
+
 use super::{
     activation::addresses,
     command,
@@ -104,7 +106,7 @@ WantedBy=multi-user.target
     )
 }
 
-pub fn links() -> Links {
+pub fn links(machine: &Machine) -> Links {
     let mut links = BTreeMap::from([(files::LINK.into(), EXECUTABLE.into())]);
     for name in JOBS {
         let target = if name == SOCKET {
@@ -117,6 +119,7 @@ pub fn links() -> Links {
             format!("{UNITS}/{name}"),
         );
     }
+    links.extend(agents::links(machine));
     links
 }
 
@@ -142,6 +145,9 @@ pub fn control(args: &[&str]) -> Result<()> {
 #[derive(Default)]
 struct Unit {
     active: bool,
+    running: bool,
+    main_pid: Option<u32>,
+    user: String,
     enabled: bool,
     path: String,
     overrides: bool,
@@ -168,7 +174,10 @@ fn parse_units(output: &str) -> BTreeMap<String, Unit> {
         for (key, value) in block.lines().filter_map(|line| line.split_once('=')) {
             match key {
                 "Id" => name = value,
+                "User" => unit.user = value.into(),
+                "MainPID" => unit.main_pid = value.parse().ok().filter(|pid| *pid > 0),
                 "ActiveState" => {
+                    unit.running = value == "active";
                     unit.active = matches!(value, "active" | "activating" | "reloading")
                 }
                 "FragmentPath" => unit.path = value.into(),
@@ -199,6 +208,11 @@ fn enabled_sockets(files: &str) -> BTreeSet<&str> {
 /// Orphan drop-ins may not appear in systemctl show until the unit is
 /// installed. Check the manager's actual search path *before* writing it.
 pub fn verify_unit_paths() -> Result<()> {
+    verify_paths(&BTreeSet::new())
+}
+
+fn verify_paths(extra: &BTreeSet<String>) -> Result<()> {
+    let names = || JOBS.into_iter().chain(extra.iter().map(String::as_str));
     let paths = command("systemctl", &["show", "--property=UnitPath", "--value"])?;
     let roots: BTreeSet<_> = paths
         .split(|c: char| c.is_ascii_whitespace() || c == ':')
@@ -225,7 +239,7 @@ pub fn verify_unit_paths() -> Result<()> {
             continue;
         }
         admin_directory(directory)?;
-        for name in JOBS {
+        for name in names() {
             let fragment = directory.join(name);
             ensure!(
                 root == UNITS || files::inspect(&fragment)?.is_none(),
@@ -241,9 +255,9 @@ pub fn verify_unit_paths() -> Result<()> {
                 );
             }
         }
-        for name in
-            JOBS.into_iter()
-                .chain(["parcela-.service", "parcela-.socket", "service", "socket"])
+        for name in names()
+            .chain(["parcela-.service", "parcela-.socket", "service", "socket"])
+            .chain((!extra.is_empty()).then_some("parcela-agent-.service"))
         {
             let overrides = directory.join(format!("{name}.d"));
             if files::inspect(&overrides)?.is_some() {
@@ -296,7 +310,7 @@ impl Jobs {
         )?;
         let mut query = vec![
             "show",
-            "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths",
+            "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths,MainPID,User",
             "--",
         ];
         let enabled = enabled_sockets(&files);
@@ -311,7 +325,7 @@ impl Jobs {
             files
                 .lines()
                 .filter_map(|line| line.split_whitespace().next())
-                .filter(|name| JOBS.contains(name)),
+                .filter(|name| JOBS.contains(name) || name.starts_with("parcela-agent-")),
         );
         let mut units = if names.is_empty() {
             BTreeMap::new()

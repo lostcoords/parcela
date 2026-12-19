@@ -59,7 +59,13 @@ impl Agent {
             "edge": if ack.is_some_and(ipc::fresh) {"connected"} else {"unavailable"},
             "last_renewal_ms": ack, "observed_ms": ipc::stamp()?,
         });
-        details(&mut health, &machine, account, edge.as_ref());
+        details(
+            &mut health,
+            &machine,
+            account,
+            edge.as_ref(),
+            home_warning(account),
+        );
         Ok(health)
     }
 }
@@ -131,10 +137,30 @@ fn issuer_state(edge: Option<&Health>, now: i64) -> &'static str {
 
 // This allowlist is shared by the dashboard and the CLI. Never serialize the
 // raw edge reply, the account's policy or an error from a peer.
-fn details(out: &mut Value, machine: &Machine, account: &Account, edge: Option<&Health>) {
+// Only probe the home during an explicit diagnostic, as the login itself.
+// A private catalog can remain accessible while an encrypted home is locked.
+fn home_warning(account: &Account) -> Option<&'static str> {
+    (account.headless
+        && !account
+            .home()
+            .is_ok_and(|home| std::fs::read_dir(home.join(".")).is_ok()))
+    .then_some(
+        "The home directory is unavailable. Unlock it or restore access before starting projects.",
+    )
+}
+
+fn details(
+    out: &mut Value,
+    machine: &Machine,
+    account: &Account,
+    edge: Option<&Health>,
+    home: Option<&str>,
+) {
     let issuer = edge.and_then(|h| h.issuer.as_ref());
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let mut warnings = Vec::new();
+    warnings.extend(home);
+    out["headless"] = json!(account.headless);
     if issuer.is_some_and(|s| (now..=now + 14 * 86_400).contains(&s.expires_at)) {
         warnings.push("Issuer certificate expires within 14 days. Ask the administrator to rotate the intermediate.");
     }
@@ -339,7 +365,15 @@ pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -
         .as_ref()
         .map(|s| s.last_renewal_ms.is_some_and(ipc::fresh));
     let probes = listeners(port, edge, root.as_ref()).await;
-    let problem = problem(edge, agent, linked, &trust, probes);
+    let home = home_warning(account);
+    let problem = problem(edge, agent, linked, &trust, probes)
+        .or_else(|| {
+            (account.headless && agent == "not_running").then_some((
+                "boot_agent_unavailable",
+                "Ask the administrator to check the account service and run parcela install again.",
+            ))
+        })
+        .or_else(|| home.map(|message| ("home_unavailable", message)));
     let mut result = json!({
         "schema":1,"version":env!("CARGO_PKG_VERSION"),"cli_version":ipc::RELEASE,
         "account":account.alias,"enrollment":account.id,"https_port":port,
@@ -352,7 +386,7 @@ pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -
         "next":problem.map_or_else(|| next_step(edge,account), |(_, remedy)| remedy),
         "capabilities":{"sharing":false,"remote_dashboard":false,"review_guests":false}
     });
-    details(&mut result, machine, account, edge);
+    details(&mut result, machine, account, edge, home);
     Ok(result)
 }
 

@@ -37,6 +37,9 @@ if [[ $guest == "$base/scripts/live/native-"* ]]; then
         cd "$base"
         features=native
         if [[ $guest == "$base/scripts/live/native-lan-installed.sh" ]]; then features=native-lan; fi
+        if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == headless ]]; then
+            features=native-headless
+        fi
         build=(cargo build --locked --features "$features" --bin parcela)
         profile=debug
         if [[ ${native_release:-0} == 1 ]]; then
