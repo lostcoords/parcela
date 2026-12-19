@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+mod tailnet;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -17,6 +20,13 @@ pub struct Request {
     local: Option<Local>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lan: Option<LanSetting>,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[serde(
+        default,
+        deserialize_with = "tailnet::setting",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tailnet: Option<tailnet::Setting>,
     backend: Option<Backend>,
     #[serde(default)]
     accounts: Vec<Selection>,
@@ -61,8 +71,13 @@ impl Request {
                     && opts.backend_last.is_none(),
                 "use --policy on its own"
             );
-            let request: Self = serde_saphyr::from_str(&read_admin(path)?)
-                .context("invalid administrator policy")?;
+            let options = serde_saphyr::options! {
+                alias_limits: serde_saphyr::alias_limits! { max_total_replayed_events: 0 },
+            };
+            // A malformed operator document might contain a misplaced secret.
+            // Parser diagnostics can include the full source line.
+            let request: Self = serde_saphyr::from_str_with_options(&read_admin(path)?, options)
+                .map_err(|_| anyhow::anyhow!("invalid administrator policy"))?;
             ensure!(request.schema == 1, "expected machine policy schema 1");
             return Ok(request);
         }
@@ -108,6 +123,10 @@ impl Request {
     }
 
     pub fn empty(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        if self.tailnet.is_some() {
+            return false;
+        }
         self.local.is_none()
             && self.lan.is_none()
             && self.backend.is_none()
@@ -131,6 +150,8 @@ impl Request {
             local: Local { port: 1443 },
             backend: Backend::default(),
             lan: None,
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            tailnet: None,
             accounts: Vec::new(),
         });
         machine.local = self.local.unwrap_or(machine.local);
@@ -263,6 +284,8 @@ impl Request {
             !machine.accounts.is_empty(),
             "fresh installation requires --account LOGIN"
         );
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        tailnet::apply(&mut machine, self.tailnet.as_ref())?;
         if current.is_some_and(|old| old != &machine) {
             machine.revision = machine
                 .revision

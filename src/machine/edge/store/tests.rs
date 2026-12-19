@@ -46,6 +46,8 @@ fn fixture() -> (TempDir, Machine, Store, Plan) {
         local: Local { port: 1443 },
         backend: Backend::default(),
         lan: None,
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        tailnet: None,
         accounts: vec![account(1001), account(1002)],
     };
     let staged = tempfile::NamedTempFile::new_in(root.path()).unwrap();

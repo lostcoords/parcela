@@ -1,0 +1,136 @@
+//! Resolve administrator-selected logins once, after any account changes.
+//! Only immutable enrollment IDs enter the edge's policy.
+use crate::machine::policy::{Account, Machine, Naming, Service, Tailnet, Zone};
+use anyhow::{Context, Result, ensure};
+use parcela_tsnet::Identity;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    path::PathBuf,
+};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Setting {
+    Enabled(Box<Selection>),
+    Off(bool),
+}
+
+/// Only omission retains existing grants. Do not silently accept null.
+pub(super) fn setting<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Setting>, D::Error> {
+    Setting::deserialize(d).map(Some)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Selection {
+    name: String,
+    device: Identity,
+    names: Naming,
+    #[serde(default)]
+    acknowledge_public_ct: bool,
+    #[serde(default)]
+    dashboard: Vec<String>,
+    #[serde(default)]
+    apps: Vec<String>,
+    #[serde(default)]
+    zones: Vec<AssignedZone>,
+    #[serde(default)]
+    services: Vec<Approval>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignedZone {
+    owner: String,
+    suffix: String,
+    certificate: PathBuf,
+    key: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Approval {
+    owner: String,
+    fqdn: String,
+    ips: Vec<IpAddr>,
+    sole_host: String,
+}
+
+impl Selection {
+    fn resolve(&self, accounts: &[Account]) -> Result<Tailnet> {
+        let owner = |login: &str| {
+            accounts
+                .iter()
+                .find(|a| a.enabled && a.login == login)
+                .map(|a| a.id)
+                .context("tailnet permission requires an enabled login")
+        };
+        let grants = |logins: &[String]| -> Result<BTreeSet<Uuid>> {
+            let mut ids = BTreeSet::new();
+            for login in logins {
+                ensure!(ids.insert(owner(login)?), "duplicate tailnet permission");
+            }
+            Ok(ids)
+        };
+        let mut zones = BTreeMap::new();
+        for z in &self.zones {
+            let zone = Zone {
+                suffix: z.suffix.clone(),
+                certificate: z.certificate.clone(),
+                key: z.key.clone(),
+            };
+            ensure!(
+                zones.insert(owner(&z.owner)?, zone).is_none(),
+                "duplicate zone owner"
+            );
+        }
+        let mut services = BTreeMap::new();
+        for s in &self.services {
+            let service = Service {
+                owner: owner(&s.owner)?,
+                ips: s.ips.clone(),
+                sole_host: s.sole_host.clone(),
+            };
+            ensure!(
+                services.insert(s.fqdn.clone(), service).is_none(),
+                "duplicate Tailscale Service"
+            );
+        }
+        Ok(Tailnet {
+            name: self.name.clone(),
+            device: self.device.clone(),
+            names: self.names,
+            acknowledge_public_ct: self.acknowledge_public_ct,
+            dashboard: grants(&self.dashboard)?,
+            apps: grants(&self.apps)?,
+            zones,
+            services,
+        })
+    }
+}
+
+pub(super) fn apply(machine: &mut Machine, selection: Option<&Setting>) -> Result<()> {
+    match selection {
+        Some(Setting::Enabled(request)) => {
+            machine.tailnet = Some(request.resolve(&machine.accounts)?)
+        }
+        Some(Setting::Off(value)) => {
+            ensure!(
+                !value,
+                "tailnet requires explicit device enrollment, identity and permissions"
+            );
+            machine.tailnet = None;
+        }
+        None => {
+            if let Some(policy) = &mut machine.tailnet
+                && !policy.retain_enabled(&machine.accounts)
+            {
+                machine.tailnet = None;
+            }
+        }
+    }
+    Ok(())
+}

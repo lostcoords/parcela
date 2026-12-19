@@ -12,6 +12,10 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(in crate::machine) mod tailnet;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub use tailnet::{Naming, Service, Tailnet, Zone};
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(target_os = "macos")]
@@ -70,6 +74,9 @@ pub struct Machine {
     pub backend: Backend,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan: Option<crate::ingress::lan::Network>,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<Tailnet>,
     pub accounts: Vec<Account>,
 }
 
@@ -245,6 +252,10 @@ impl Machine {
             if a.enabled {
                 names += a.max_names + 1; // Include the account dashboard.
             }
+        }
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        if let Some(tailnet) = &self.tailnet {
+            tailnet.validate(&self.accounts)?;
         }
         ensure!(
             names <= 65_536,
@@ -665,6 +676,8 @@ pub(super) mod tests {
             local: Local { port: 1443 },
             backend: Backend::default(),
             lan: None,
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            tailnet: None,
             accounts: vec![Account {
                 id: Uuid::new_v4(),
                 alias: "alice".into(),
