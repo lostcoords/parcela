@@ -4,7 +4,7 @@
 use super::{
     Edge,
     directory::PrivateStream,
-    protocol::{Action, Applied, Hello, Request, Response, Session, Welcome},
+    protocol::{Action, Applied, Hello, Open, Request, Response, Session, Welcome},
     store::{Allocation, Name},
 };
 use crate::{
@@ -37,6 +37,8 @@ struct Agent {
     edge: Arc<Edge>,
     account: Account,
     session: Session,
+    pid: i32,
+    data_proof: Uuid,
     dashboard: Name,
     runs: HashMap<Uuid, Allocation>,
     live: HashMap<Uuid, Published>,
@@ -58,7 +60,7 @@ impl Agent {
     fn current(&self) -> Result<Arc<Machine>> {
         let machine = self.edge.policy.borrow().clone();
         ensure!(
-            machine.account(self.account.uid)? == &self.account,
+            machine.account(self.account.uid)?.id == self.account.id,
             "account_changed"
         );
         Ok(machine)
@@ -87,7 +89,7 @@ impl Agent {
     async fn apply(&mut self, req: Request) -> Result<Applied> {
         let machine = self.current()?;
         let store = self.edge.store.clone();
-        let account = self.account.clone();
+        let account = machine.account(self.account.uid)?.clone();
         let owner = account.id;
         let observed = req.observed;
         match req.action {
@@ -96,7 +98,11 @@ impl Agent {
                     spawn_blocking(move || store.prepare(&machine, &account, &plan)).await??;
                 self.current()?;
                 for (name, _) in allocation.endpoints.values() {
-                    self.edge.directory.load(&self.account, name, true)?;
+                    self.edge.directory.load(
+                        &self.current()?.account(self.account.uid)?.clone(),
+                        name,
+                        true,
+                    )?;
                 }
                 self.runs.insert(allocation.run, allocation.clone());
                 Ok(Applied::Allocation(allocation))
@@ -104,9 +110,11 @@ impl Agent {
             Action::Finish(run) | Action::Close(run) => {
                 ensure!(!run.is_nil(), "invalid_run");
                 self.withdraw(|_, p| p.run == run).await?;
+                self.runs.remove(&run);
                 if matches!(req.action, Action::Finish(_)) {
-                    self.runs.remove(&run);
                     spawn_blocking(move || store.finish(owner, run)).await??;
+                } else {
+                    spawn_blocking(move || store.close(owner, run)).await??;
                 }
                 Ok(Applied::Done)
             }
@@ -176,8 +184,15 @@ impl Agent {
                         let revision = self.edge.revision.fetch_add(1, Ordering::Relaxed);
                         let backend = Arc::new(PrivateStream::new(
                             &account,
-                            self.session,
-                            handle,
+                            self.pid,
+                            self.data_proof,
+                            Open {
+                                protocol: ipc::VERSION,
+                                session: self.session,
+                                handle,
+                                run,
+                                generation,
+                            },
                             entry.slot,
                         ));
                         let access = if run.is_nil() {
@@ -247,6 +262,8 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
         "incompatible_agent"
     );
     account.verify(&hello.proof)?;
+    let pid = stream.peer_cred()?.pid().context("missing_agent_pid")?;
+    ensure!(!hello.data_proof.is_nil() && pid > 0, "missing_agent_proof");
     let session = Session {
         epoch: edge.epoch,
         id: Uuid::new_v4(),
@@ -262,6 +279,8 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
         edge: edge.clone(),
         account,
         session,
+        pid,
+        data_proof: hello.data_proof,
         dashboard,
         runs: HashMap::new(),
         live: HashMap::new(),
@@ -270,12 +289,14 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
     edge.directory
         .load(&agent.account, &agent.dashboard, true)?;
     let welcome = Welcome {
+        dashboard: agent.dashboard.clone(),
         protocol: ipc::VERSION,
         session,
         revision: policy.revision,
     };
     timeout(Duration::from_secs(1), ipc::send(&mut stream, &welcome)).await??;
     let mut seq = 0u64;
+    let mut replies = std::collections::VecDeque::new();
     let mut checks = interval(Duration::from_millis(500));
     checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut policy = edge.policy.subscribe();
@@ -304,14 +325,27 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
         }
         let operation = req.operation;
         let snapshot = agent.current()?;
-        let result =
-            if req.revision != snapshot.revision && !matches!(req.action, Action::Pulse { .. }) {
-                Err("policy_changed".into())
+        // Keep the session guard until a blocking mutation has really
+        // completed. Timing out a JoinHandle would detach the DB write
+        // and allow a replacement agent to race a delayed release.
+        let result = if req.revision != snapshot.revision {
+            Err("policy_changed".into())
+        } else if matches!(req.action, Action::Pulse { .. }) {
+            agent.apply(req).await.map_err(|e| public_error(&e))
+        } else {
+            let digest = crate::machine::policy::digest(&serde_json::to_vec(&req.action)?);
+            if let Some((_, saved, reply)) = replies.iter().find(|(id, _, _)| *id == operation) {
+                ensure!(*saved == digest, "operation_changed");
+                Clone::clone(reply)
             } else {
-                timeout(Duration::from_secs(3), agent.apply(req))
-                    .await?
-                    .map_err(|e| public_error(&e))
-            };
+                let result = agent.apply(req).await.map_err(|e| public_error(&e));
+                if replies.len() >= 32 {
+                    replies.pop_front();
+                }
+                replies.push_back((operation, digest, result.clone()));
+                result
+            }
+        };
         let revision = agent.current()?.revision;
         timeout(
             Duration::from_secs(1),

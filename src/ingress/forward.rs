@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
+    sync::{OwnedSemaphorePermit, mpsc, oneshot},
     time::timeout,
 };
 
@@ -37,7 +37,7 @@ pub(super) struct Connection {
     pub peer: IpAddr,
     pub identity: String,
     pub reservation: Arc<Reservation>,
-    pub streams: Arc<Semaphore>,
+    pub streams: Arc<super::quota::Quota>,
     pub _permits: Vec<OwnedSemaphorePermit>,
     pub header_deadline: Duration,
 }

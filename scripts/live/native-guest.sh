@@ -43,6 +43,11 @@ reject "$stage" "${args[@]}"
 kill -0 "$holder"
 kill "$holder"
 wait "$holder" || true
+mkdir -p /etc/systemd/system/parcela-https.socket.d
+printf '[Socket]\nListenStream=127.0.0.1:32444\n' >/etc/systemd/system/parcela-https.socket.d/orphan.conf
+reject "$stage" "${args[@]}"
+rm /etc/systemd/system/parcela-https.socket.d/orphan.conf
+rmdir /etc/systemd/system/parcela-https.socket.d
 "$stage" "${args[@]}" --plan | check_change yes
 [[ ! -e /etc/parcela && ! -e /var/lib/parcela && ! -e /etc/systemd/system/parcela-edge.service ]]
 echo
@@ -68,6 +73,20 @@ echo 'PASS fresh two-account provisioning, exact activated listeners and private
 parcela "${args[@]}" | check_change no
 [[ $edge == "$(edge_pid)" && $signer == "$(issuer_pid)" ]]
 echo 'PASS idempotent install keeps service processes'
+[[ $(as_user alice parcela trust --print) == /etc/parcela/root.crt ]]
+as_user alice parcela trust --export | python -c 'import sys; assert sys.stdin.buffer.read() == open("/etc/parcela/root.crt","rb").read()'
+reject as_user alice parcela trust
+reject as_user alice parcela __edge
+reject as_user alice parcela __issuer
+first_root=$(sha256sum /etc/parcela/root.crt)
+first_key=$(sha256sum /var/lib/parcela/signer/issuer.pem)
+parcela install --rotate-intermediate --plan | check_change yes
+[[ "$first_key" == "$(sha256sum /var/lib/parcela/signer/issuer.pem)" ]]
+parcela install --rotate-intermediate | check_change yes
+[[ $edge == "$(edge_pid)" && $signer != "$(issuer_pid)" ]]
+[[ "$first_root" == "$(sha256sum /etc/parcela/root.crt)" && "$first_key" != "$(sha256sum /var/lib/parcela/signer/issuer.pem)" ]]
+signer=$(issuer_pid)
+echo 'PASS inspect and export root without trust, rotate signer alone'
 parcela install --account charlie >/run/more
 [[ $edge == "$(edge_pid)" && $signer == "$(issuer_pid)" ]]
 parcela install --disable charlie >/run/disabled

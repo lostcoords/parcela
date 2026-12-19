@@ -1,7 +1,7 @@
 //! Namespace and port decisions are machine-wide. SQLite serializes changes
 //! off the HTTP path. No project path, command, session key or secret belongs
 //! in this database. Losing an agent does not release any of its reservations.
-use super::super::policy::{Account, Backend, EDGE_STATE, Machine};
+use super::super::policy::{Account, Backend, EDGE_STATE, MAINTENANCE, Machine, STATE};
 use crate::project::config::{dns_label, sanitize_label};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{
@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::OpenOptions,
+    fs::{self, File},
     net::{Ipv4Addr, Ipv6Addr, TcpListener},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -83,77 +83,136 @@ fn check_installation(conn: &Connection, expected: Uuid) -> Result<()> {
     Ok(())
 }
 
-impl Store {
-    pub fn open(policy: &Machine) -> Result<Self> {
-        Self::at(database(), policy)
-    }
-
-    fn at(path: PathBuf, policy: &Machine) -> Result<Self> {
-        let mut options = OpenOptions::new();
-        options
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let file = match options.create_new(true).mode(0o640).open(&path) {
-            Ok(file) => {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(std::fs::Permissions::from_mode(0o640))?;
-                file
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                options.create_new(false).open(&path)?
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file()
-                && meta.uid() == policy.edge_uid
-                && meta.nlink() == 1
-                && meta.mode() & 0o7777 == 0o640,
-            "invalid edge database ownership or mode"
-        );
-        // DELETE journal allows a second, read-only UID to check authorization.
-        // A hot journal is recovered here by the writer before serving.
-        let mut conn = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS machine(
+// Only create databases inside a protected staging directory. Never open
+// edge-owned SQLite files, attached journals or sidecars as administrator.
+fn initialize(path: &Path, policy: &Machine) -> Result<()> {
+    let mut conn = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TABLE machine(
                 schema INTEGER PRIMARY KEY CHECK(schema=1),
-                id TEXT NOT NULL, revision INTEGER NOT NULL
+                id TEXT NOT NULL, revision INTEGER NOT NULL, boot TEXT NOT NULL
              ) STRICT;
-             CREATE TABLE IF NOT EXISTS names(
+             CREATE TABLE names(
                 binding TEXT PRIMARY KEY, hostname TEXT NOT NULL UNIQUE,
                 account TEXT NOT NULL, workspace TEXT NOT NULL, service TEXT NOT NULL,
                 retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
                 UNIQUE(account,workspace,service)
              ) STRICT;
-             CREATE TABLE IF NOT EXISTS runs(
+             CREATE TABLE runs(
                 generation INTEGER PRIMARY KEY AUTOINCREMENT,
                 account TEXT NOT NULL, workspace TEXT NOT NULL, run TEXT NOT NULL,
-                plan TEXT, allocation TEXT, UNIQUE(account,run)
+                plan TEXT, allocation TEXT, closing INTEGER NOT NULL DEFAULT 0, UNIQUE(account,run)
              ) STRICT;
-             CREATE UNIQUE INDEX IF NOT EXISTS active ON runs(account,workspace)
+             CREATE UNIQUE INDEX active ON runs(account,workspace)
                 WHERE plan IS NOT NULL;
-             CREATE TABLE IF NOT EXISTS ports(
+             CREATE TABLE ports(
                 port INTEGER PRIMARY KEY, generation INTEGER NOT NULL REFERENCES runs
              ) STRICT;
-             CREATE TABLE IF NOT EXISTS removed(
+             CREATE TABLE removed(
                 account TEXT NOT NULL, workspace TEXT NOT NULL, PRIMARY KEY(account,workspace)
              ) STRICT;",
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO machine VALUES (1, ?1, ?2)",
-            params![policy.id.to_string(), i64::try_from(policy.revision)?],
-        )?;
+    )?;
+    tx.execute(
+        "INSERT INTO machine VALUES (1, ?1, ?2, ?3)",
+        params![
+            policy.id.to_string(),
+            i64::try_from(policy.revision)?,
+            crate::process::boot_id()?
+        ],
+    )?;
+
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn provision(policy: &Machine) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let path = database();
+    match fs::symlink_metadata(&path) {
+        Ok(_) => return validate(policy),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let tmp = tempfile::NamedTempFile::new_in(MAINTENANCE)?;
+    initialize(tmp.path(), policy)?;
+    let file = tmp.as_file();
+    // SAFETY: the file is open and its parent is still administrator-only.
+    ensure!(
+        unsafe { libc::fchown(file.as_raw_fd(), policy.edge_uid, policy.issuer_uid) } == 0,
+        "could not assign registry ownership"
+    );
+    file.set_permissions(fs::Permissions::from_mode(0o640))?;
+    file.sync_all()?;
+    tmp.persist_noclobber(&path)?;
+    File::open(EDGE_STATE)?.sync_all()?;
+    validate(policy)
+}
+
+pub fn validate(policy: &Machine) -> Result<()> {
+    let meta = fs::symlink_metadata(database())
+        .context("missing_registry: recover the machine database")?;
+    ensure!(meta.gid() == policy.issuer_uid, "wrong registry group");
+    validate_metadata(&meta, policy)
+}
+
+fn validate_metadata(meta: &fs::Metadata, policy: &Machine) -> Result<()> {
+    ensure!(
+        meta.is_file()
+            && meta.uid() == policy.edge_uid
+            && meta.nlink() == 1
+            && meta.mode() & 0o7777 == 0o640
+            && meta.len() > 0,
+        "invalid registry file, size or ownership"
+    );
+    Ok(())
+}
+
+impl Store {
+    pub fn open(policy: &Machine) -> Result<Self> {
+        validate(policy)?;
+        Self::at(database(), policy)
+    }
+
+    fn at(path: PathBuf, policy: &Machine) -> Result<Self> {
+        validate_metadata(&fs::symlink_metadata(&path)?, policy)?;
+        // Only the edge opens a writable file. Recover any hot journal
+        // without creating a missing registry, table or identity.
+        let mut conn = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.execute_batch("PRAGMA synchronous=FULL;")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_installation(&tx, policy.id)?;
+        ensure!(
+            tx.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? == "ok"
+                && !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+            "corrupt_registry"
+        );
+        ensure!(tx.query_row("SELECT count(*) FROM sqlite_schema WHERE (type='table' AND name IN ('machine','names','runs','ports','removed')) OR (type='index' AND name='active')",[],|r|r.get::<_,i64>(0))?==6,"incomplete_registry");
+        let boot: String = tx.query_row("SELECT boot FROM machine", [], |r| r.get(0))?;
+        let current = crate::process::boot_id()?;
+        let old = Uuid::parse_str(&boot)?;
+        let now = Uuid::parse_str(&current)?;
+        ensure!(!old.is_nil() && !now.is_nil(), "invalid_boot_id");
+        if old != now {
+            // No user processes survive a verified boot change. This also
+            // clears quarantined leases for disabled or removed accounts.
+            tx.execute_batch("DELETE FROM ports; UPDATE runs SET plan=NULL,allocation=NULL WHERE plan IS NOT NULL;")?;
+            tx.execute("UPDATE machine SET boot=?1", [current])?;
+        }
         apply_policy(&tx, policy)?;
         tx.commit()?;
         Ok(Self {
             path,
             installation: policy.id,
         })
+    }
+
+    pub fn idle(&self) -> Result<bool> {
+        let conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check_installation(&conn, self.installation)?;
+        Ok(!conn
+            .prepare("SELECT 1 FROM runs WHERE plan IS NOT NULL")?
+            .exists([])?)
     }
 
     fn change<T>(&self, apply: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -163,6 +222,17 @@ impl Store {
         let result = apply(&tx)?;
         tx.commit()?;
         Ok(result)
+    }
+
+    fn maintenance_guard(&self) -> Result<File> {
+        let dir = if self.path == database() {
+            Path::new(STATE)
+        } else {
+            self.path.parent().context("registry directory")?
+        };
+        let file = File::open(dir)?;
+        file.try_lock_shared().context("maintenance_in_progress")?;
+        Ok(file)
     }
 
     pub fn sync_policy(&self, policy: &Machine) -> Result<()> {
@@ -192,6 +262,7 @@ impl Store {
     }
 
     pub fn prepare(&self, policy: &Machine, owner: &Account, plan: &Plan) -> Result<Allocation> {
+        let _maintenance = self.maintenance_guard()?;
         ensure!(
             owner.enabled && policy.account(owner.uid)? == owner,
             "account_disabled"
@@ -259,13 +330,23 @@ impl Store {
         check_installation(&conn, self.installation)?;
         let encoded: String = conn
             .query_row(
-                "SELECT allocation FROM runs WHERE account=?1 AND run=?2 AND plan IS NOT NULL",
+                "SELECT allocation FROM runs WHERE account=?1 AND run=?2 AND plan IS NOT NULL AND closing=0",
                 params![account.to_string(), run.to_string()],
                 |r| r.get(0),
             )
             .optional()?
             .context("run_not_reserved")?;
         Ok(serde_json::from_str(&encoded)?)
+    }
+
+    pub fn close(&self, account: Uuid, run: Uuid) -> Result<()> {
+        self.change(|tx| {
+            tx.execute(
+                "UPDATE runs SET closing=1 WHERE account=?1 AND run=?2 AND plan IS NOT NULL",
+                params![account.to_string(), run.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     // Retain the tombstone so a delayed prepare can never run setup again.
@@ -348,24 +429,66 @@ fn apply_policy(tx: &Transaction<'_>, policy: &Machine) -> Result<()> {
 /// The issuer independently checks its read-only view. Failures opening the
 /// file are transient errors. Only an authoritative denial retires a key.
 pub fn authorized(policy: &Machine, name: &str, binding: Uuid) -> Result<bool> {
-    lookup(&database(), policy, name, binding)
+    let Some(owner) = assignment(&database(), policy, name, binding)? else {
+        return Ok(false);
+    };
+    owner.home()?;
+    // This authority is outside the edge's write boundary. In particular a
+    // fabricated row cannot grant a .local, external or arbitrary app name.
+    endorsement::matches(owner, policy.issuer_uid, name, binding)
 }
 
-fn lookup(path: &Path, policy: &Machine, name: &str, binding: Uuid) -> Result<bool> {
+fn assignment<'a>(
+    path: &Path,
+    policy: &'a Machine,
+    name: &str,
+    binding: Uuid,
+) -> Result<Option<&'a Account>> {
     let conn = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     check_installation(&conn, policy.id)?;
-    let owner: Option<String> = conn
-        .query_row(
-            "SELECT account FROM names WHERE hostname=?1 AND binding=?2 AND retired=0",
-            params![name, binding.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(policy
+    let record:Option<(String,String,String,i64)>=conn.query_row(
+        "SELECT account,workspace,service,revision FROM names CROSS JOIN machine WHERE hostname=?1 AND binding=?2 AND retired=0",
+        params![name,binding.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+    ).optional()?;
+    let Some((account, workspace, service, revision)) = record else {
+        return Ok(None);
+    };
+    let Some(owner) = policy
         .accounts
         .iter()
-        .any(|a| a.enabled && Some(a.id.to_string()) == owner))
+        .find(|a| a.enabled && a.id.to_string() == account)
+    else {
+        return Ok(None);
+    };
+    ensure!(
+        revision == i64::try_from(policy.revision)?,
+        "policy_not_applied"
+    );
+    let workspace = Uuid::parse_str(&workspace)?;
+    if workspace.is_nil() != service.is_empty()
+        || !valid_assignment(owner.id, binding, name, workspace.is_nil())
+    {
+        return Ok(None);
+    }
+    Ok(Some(owner))
 }
+
+pub fn valid_assignment(account: Uuid, binding: Uuid, name: &str, dashboard: bool) -> bool {
+    let Some(label) = name.strip_suffix(".localhost") else {
+        return false;
+    };
+    let Some((stem, tag)) = label.rsplit_once('-') else {
+        return false;
+    };
+    !binding.is_nil()
+        && dns_label(label).is_ok()
+        && dns_label(stem).is_ok()
+        && (!dashboard || stem == "parcela")
+        && tag == suffix(account, binding, if dashboard { 16 } else { 10 })
+}
+
+mod endorsement;
+pub use endorsement::endorse;
 
 fn reserve(
     tx: &Transaction<'_>,
@@ -400,14 +523,14 @@ fn reserve(
             "name_quota_exceeded"
         );
     }
-    // IDs are not authentication secrets. A separate random suffix avoids
-    // coupling a public hostname to any private database identifier.
+    // Derive a random public label from the new binding and enrollment.
+    // The signer can check the exact scope independently of the edge.
     let width = if dashboard { 16 } else { 10 };
     let label = sanitize_label(label).context("invalid_label")?;
     let stem = label[..label.len().min(62 - width)].trim_end_matches('-');
     for _ in 0..8 {
-        let host = format!("{stem}-{}.localhost", suffix(width));
         let binding = Uuid::new_v4();
+        let host = format!("{stem}-{}.localhost", suffix(owner.id, binding, width));
         if tx.execute("INSERT OR IGNORE INTO names(binding,hostname,account,workspace,service) VALUES (?1,?2,?3,?4,?5)",
             params![binding.to_string(),host,account,workspace,service])? == 1 {
             return Ok(Name {binding,hostname:host});
@@ -416,9 +539,12 @@ fn reserve(
     bail!("name_conflict")
 }
 
-fn suffix(width: usize) -> String {
+fn suffix(account: Uuid, binding: Uuid, width: usize) -> String {
     const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let bytes = Sha256::digest(Uuid::new_v4().as_bytes());
+    let bytes = Sha256::new()
+        .chain_update(account.as_bytes())
+        .chain_update(binding.as_bytes())
+        .finalize();
     bytes
         .iter()
         .take(width)

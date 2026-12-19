@@ -13,6 +13,7 @@ mod lifetime;
 pub(crate) use lifetime::elapsed;
 mod output;
 mod policy;
+mod quota;
 
 pub use backend::{Backend, Channel, Opening, Transport};
 pub use grant::Grant;
@@ -70,8 +71,7 @@ impl Claim {
 }
 
 struct Limits {
-    limit: usize,
-    streams: Arc<Semaphore>,
+    streams: Arc<quota::Quota>,
     connections: Arc<Semaphore>,
 }
 
@@ -126,10 +126,7 @@ impl Registry {
             "duplicate or retired hostname"
         );
         ensure!(!account.is_nil() && !id.is_nil(), "invalid reservation");
-        ensure!(
-            names.entries.len() + names.retired.len() < 65536,
-            "name limit"
-        );
+        ensure!(names.entries.len() < 65536, "name limit");
         ensure!(
             names.accounts.contains_key(&account) || names.accounts.len() < 1024,
             "enrollment limit"
@@ -139,14 +136,13 @@ impl Registry {
             .entry(account)
             .or_insert_with(|| {
                 Arc::new(Limits {
-                    limit: streams,
-                    streams: Arc::new(Semaphore::new(streams)),
+                    streams: Arc::new(quota::Quota::new(streams)),
                     connections: Arc::new(Semaphore::new(96)),
                 })
             })
             .clone();
         ensure!(
-            limits.limit == streams,
+            limits.streams.limit() == streams,
             "account quota changed without policy reload"
         );
         let (lifetime, stopped) = watch::channel(());
@@ -170,7 +166,28 @@ impl Registry {
         Ok(claim)
     }
 
+    pub(crate) fn quota(&self, account: Uuid, streams: usize) {
+        if let Some(limits) = self
+            .names
+            .read()
+            .expect("route directory")
+            .accounts
+            .get(&account)
+        {
+            limits.streams.resize(streams);
+        }
+    }
+
     pub fn retire(&self, claim: &Claim) -> bool {
+        self.detach(claim, true)
+    }
+
+    /// Machine reservations have their permanent tombstones in SQLite.
+    pub(crate) fn forget_durable(&self, claim: &Claim) -> bool {
+        self.detach(claim, false)
+    }
+
+    fn detach(&self, claim: &Claim, tombstone: bool) -> bool {
         let mut names = self.names.write().expect("route directory");
         if !names.entries.get(&claim.name).is_some_and(|entry| {
             entry.id == claim.id
@@ -184,7 +201,9 @@ impl Registry {
         if let Some(entry) = names.entries.remove(&claim.name) {
             entry._lifetime.send_replace(());
         }
-        names.retired.insert(claim.name.clone());
+        if tombstone {
+            names.retired.insert(claim.name.clone());
+        }
         if !names
             .entries
             .values()

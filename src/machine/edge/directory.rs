@@ -1,9 +1,6 @@
 //! Loaded names outlive the publishing agent. A stopped URL still has its own
 //! certificate and can return a generic 503 without starting any application.
-use super::{
-    protocol::{Open, Session},
-    store::Name,
-};
+use super::{protocol::Open, store::Name};
 use crate::{
     ingress::{
         Backend, Channel, Claim, Opening, Registry,
@@ -39,6 +36,7 @@ struct Names {
     entries: HashMap<Uuid, Entry>,
     order: VecDeque<Uuid>,
     urgent: HashSet<Uuid>,
+    refresh: HashSet<Uuid>,
 }
 
 pub struct Directory {
@@ -99,10 +97,20 @@ impl Directory {
     pub fn remove(&self, id: Uuid) {
         let mut names = self.names.lock().expect("names");
         if let Some(entry) = names.entries.remove(&id) {
-            self.registry.retire(&entry.claim);
+            self.registry.forget_durable(&entry.claim);
             self.tls.remove(&entry.slot);
         }
         names.urgent.remove(&id);
+        names.refresh.remove(&id);
+    }
+
+    pub fn refresh(&self) {
+        let mut names = self.names.lock().expect("names");
+        names.refresh = names.entries.keys().copied().collect();
+    }
+
+    pub fn resize(&self, owner: Uuid, streams: usize) {
+        self.registry.quota(owner, streams)
     }
 
     pub fn disable(&self, owner: Uuid) {
@@ -146,7 +154,9 @@ impl Directory {
                 if !success {
                     retries.insert(id, Instant::now() + Duration::from_secs(3));
                 } else {
-                    self.names.lock().expect("names").urgent.remove(&id);
+                    let mut names = self.names.lock().expect("names");
+                    names.urgent.remove(&id);
+                    names.refresh.remove(&id);
                 }
             }
             let now = Instant::now();
@@ -161,13 +171,13 @@ impl Directory {
                     }
                 }
                 // Round-robin across owners even after a flood of cold names.
-                let mut select = |id: Uuid, entry: &Entry| {
+                let mut select = |id: Uuid, entry: &Entry, force: bool| {
                     if next.len() >= 3
                         || inflight.len() >= 12
                         || inflight.contains_key(&id)
                         || retries.contains_key(&id)
                         || inflight.values().filter(|o| **o == entry.owner).count() >= 2
-                        || !entry.slot.renewal_due()
+                        || (!force && !entry.slot.renewal_due())
                     {
                         return;
                     }
@@ -176,7 +186,7 @@ impl Directory {
                 };
                 for id in &names.urgent {
                     if let Some(entry) = names.entries.get(id) {
-                        select(*id, entry);
+                        select(*id, entry, names.refresh.contains(id));
                     }
                 }
                 for _ in 0..names.order.len().min(256) {
@@ -184,7 +194,7 @@ impl Directory {
                         break;
                     };
                     if let Some(entry) = names.entries.get(&id) {
-                        select(id, entry);
+                        select(id, entry, names.refresh.contains(&id));
                         names.order.push_back(id);
                     }
                 }
@@ -203,35 +213,35 @@ impl Directory {
 pub struct PrivateStream {
     socket: PathBuf,
     uid: u32,
-    session: Session,
-    handle: Uuid,
+    pid: i32,
+    proof: Uuid,
+    open: Open,
     slot: Slot,
 }
 
 impl PrivateStream {
-    pub fn new(account: &Account, session: Session, handle: Uuid, slot: Slot) -> Self {
+    pub fn new(account: &Account, pid: i32, proof: Uuid, open: Open, slot: Slot) -> Self {
         Self {
             socket: account.runtime().join("data.sock"),
             uid: account.uid,
-            session,
-            handle,
+            pid,
+            proof,
+            open,
             slot,
         }
     }
 
     async fn dial(&self) -> Result<Channel> {
         let mut socket = ipc::connect(&self.socket, self.uid).await?;
-        ipc::send(
-            &mut socket,
-            &Open {
-                protocol: ipc::VERSION,
-                session: self.session,
-                handle: self.handle,
-            },
-        )
-        .await?;
         ensure!(
-            socket.read_u8().await? == 1 && self.available(),
+            socket.peer_cred()?.pid() == Some(self.pid),
+            "agent_replaced"
+        );
+        ipc::send(&mut socket, &self.open).await?;
+        let mut proof = [0; 16];
+        socket.read_exact(&mut proof).await?;
+        ensure!(
+            proof == *self.proof.as_bytes() && self.available(),
             "binding_changed"
         );
         Ok(Box::new(socket))

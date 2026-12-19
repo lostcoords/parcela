@@ -52,7 +52,7 @@ pub(super) struct Operation {
     browser: Option<Lifetime>,
     _grant: Option<Work>,
     _route: Work,
-    _quota: tokio::sync::OwnedSemaphorePermit,
+    _quota: super::quota::Permit,
 }
 
 impl Reservation {
@@ -164,7 +164,7 @@ impl Route {
         self,
         headers: &hyper::HeaderMap,
         peer: &str,
-        quota: Arc<tokio::sync::Semaphore>,
+        quota: Arc<super::quota::Quota>,
     ) -> Result<Arc<Operation>, hyper::StatusCode> {
         use hyper::StatusCode;
         let browser = self
@@ -177,9 +177,7 @@ impl Route {
             .map(|life| life.enter().ok_or(StatusCode::FORBIDDEN))
             .transpose()?;
         let route = self.life.enter().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        let permit = quota
-            .try_acquire_owned()
-            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        let permit = quota.take().ok_or(StatusCode::TOO_MANY_REQUESTS)?;
         Ok(Arc::new(Operation {
             route: self,
             browser,

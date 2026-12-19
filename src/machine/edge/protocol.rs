@@ -12,6 +12,7 @@ pub struct Hello {
     pub installation: Uuid,
     pub account: Uuid,
     pub proof: String,
+    pub data_proof: Uuid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -24,6 +25,7 @@ pub struct Session {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Welcome {
+    pub dashboard: Name,
     pub protocol: u32,
     pub session: Session,
     pub revision: u64,
@@ -68,7 +70,7 @@ pub struct Response {
     pub result: Result<Applied, String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum Applied {
     Allocation(Allocation),
@@ -82,6 +84,8 @@ pub enum Applied {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Open {
+    pub run: Uuid,
+    pub generation: u64,
     pub protocol: u32,
     pub session: Session,
     pub handle: Uuid,

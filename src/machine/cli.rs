@@ -1,6 +1,6 @@
 //! Candidate command surface. Development builds select this entry point at
 //! compile time. Nothing here discovers a legacy profile or starts Caddy.
-use super::{edge, install, ipc, policy};
+use super::{edge, install, ipc, policy, trust};
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
@@ -18,6 +18,10 @@ enum Command {
     Install(install::Install),
     /// Remove the machine services and retain account data.
     Uninstall(install::Uninstall),
+    /// Inspect the installation CA or approve trust at a system password prompt.
+    Trust(trust::Trust),
+    #[command(name = "_trust", hide = true)]
+    TrustAdmin(trust::TrustAdmin),
     #[command(name = "__edge", hide = true)]
     Edge,
     #[command(name = "__issuer", hide = true)]
@@ -34,7 +38,16 @@ fn service(future: impl Future<Output = Result<()>>) -> Result<()> {
 }
 
 fn output(value: Value) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(&value)?);
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let text = match value {
+        Value::String(text) => text,
+        other => serde_json::to_string_pretty(&other)?,
+    };
+    out.write_all(text.as_bytes())?;
+    if !text.ends_with('\n') {
+        out.write_all(b"\n")?;
+    }
     Ok(())
 }
 
@@ -42,6 +55,8 @@ fn run() -> Result<()> {
     match Cli::parse().command {
         Command::Install(args) => output(install::install(args)?),
         Command::Uninstall(args) => output(install::uninstall(args)?),
+        Command::Trust(args) => output(trust::trust(args)?),
+        Command::TrustAdmin(args) => output(trust::apply_trust(args)?),
         role @ (Command::Edge | Command::Issuer) => {
             ensure!(
                 ipc::uid() != 0,

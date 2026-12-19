@@ -3,6 +3,10 @@ use crate::machine::policy::Local;
 use std::sync::Barrier;
 use tempfile::TempDir;
 
+fn lookup(path: &Path, policy: &Machine, name: &str, binding: Uuid) -> Result<bool> {
+    Ok(assignment(path, policy, name, binding)?.is_some())
+}
+
 fn account(n: u32) -> Account {
     Account {
         id: Uuid::new_v4(),
@@ -33,6 +37,13 @@ fn fixture() -> (TempDir, Machine, Store, Plan) {
         backend: Backend::default(),
         accounts: vec![account(1001), account(1002)],
     };
+    let staged = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+    initialize(staged.path(), &machine).unwrap();
+    staged
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o640))
+        .unwrap();
+    staged.persist(root.path().join("test")).unwrap();
     let store = Store::at(root.path().join("test"), &machine).unwrap();
     let plan = Plan {
         workspace: Uuid::new_v4(),
@@ -145,5 +156,80 @@ fn worker_only_runs_need_no_hostname_or_port() -> Result<()> {
     let a = s.prepare(&m, &m.accounts[0], &p)?;
     assert!(a.endpoints.is_empty() && a.ports.is_empty());
     assert!(s.names()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn restart_never_recreates_a_lost_registry_or_table() -> Result<()> {
+    let (_root, m, s, _) = fixture();
+    let conn = Connection::open(&s.path)?;
+    conn.execute("DROP TABLE ports", [])?;
+    drop(conn);
+    assert!(Store::at(s.path.clone(), &m).is_err());
+    fs::write(&s.path, [])?;
+    assert!(Store::at(s.path.clone(), &m).is_err());
+    assert_eq!(fs::metadata(&s.path)?.len(), 0);
+    fs::remove_file(&s.path)?;
+    assert!(Store::at(s.path.clone(), &m).is_err());
+    assert!(!s.path.exists());
+    Ok(())
+}
+
+#[test]
+fn administrative_maintenance_blocks_prepare_and_boot_clears_only_leases() -> Result<()> {
+    let (root, m, s, p) = fixture();
+    let guard = File::open(root.path())?;
+    guard.try_lock()?;
+    let a = &m.accounts[0];
+    assert!(s.prepare(&m, a, &p).is_err());
+    drop(guard);
+    s.prepare(&m, a, &p)?;
+    assert!(!s.idle()?);
+    let conn = Connection::open(&s.path)?;
+    conn.execute("UPDATE machine SET boot=?1", [Uuid::new_v4().to_string()])?;
+    drop(conn);
+    let reopened = Store::at(s.path.clone(), &m)?;
+    assert!(reopened.idle()?);
+    assert_eq!(reopened.names()?.len(), 1);
+    assert!(reopened.prepare(&m, a, &p).is_err());
+    Ok(())
+}
+
+#[test]
+fn signer_excludes_other_listeners_bad_suffixes_and_stale_policy() -> Result<()> {
+    let (_dir, mut m, s, p) = fixture();
+    let owner = &m.accounts[0];
+    let name = s.prepare(&m, owner, &p)?.endpoints["web"].0.clone();
+    assert!(valid_assignment(
+        owner.id,
+        name.binding,
+        &name.hostname,
+        false
+    ));
+    assert!(!valid_assignment(
+        m.accounts[1].id,
+        name.binding,
+        &name.hostname,
+        false
+    ));
+    assert!(!valid_assignment(
+        owner.id,
+        name.binding,
+        &name.hostname,
+        true
+    ));
+    m.revision += 1;
+    assert!(lookup(&s.path, &m, &name.hostname, name.binding).is_err());
+    s.sync_policy(&m)?;
+    let c = Connection::open(&s.path)?;
+    for bad in [
+        "other.localhost",
+        "*.localhost",
+        "parcela.local",
+        "outside.invalid",
+    ] {
+        c.execute("UPDATE names SET hostname=?1", [bad])?;
+        assert!(!lookup(&s.path, &m, bad, name.binding)?);
+    }
     Ok(())
 }

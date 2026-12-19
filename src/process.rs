@@ -541,7 +541,7 @@ impl Identity {
     }
 }
 #[cfg(target_os = "linux")]
-fn boot_id() -> Result<String> {
+pub(crate) fn boot_id() -> Result<String> {
     Ok(std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
         .trim()
         .to_owned())
@@ -601,7 +601,7 @@ impl LinuxProcess {
     }
 }
 #[cfg(target_os = "macos")]
-fn boot_id() -> Result<String> {
+pub(crate) fn boot_id() -> Result<String> {
     let name = std::ffi::CString::new("kern.bootsessionuuid")?;
     let mut bytes = [0u8; 128];
     let mut size = bytes.len();
@@ -644,7 +644,7 @@ fn birth(pid: u32) -> Result<Option<u64>> {
     ))
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn boot_id() -> Result<String> {
+pub(crate) fn boot_id() -> Result<String> {
     anyhow::bail!("process identity requires macOS or Linux")
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

@@ -1,6 +1,8 @@
 //! Two dedicated service roles. The edge holds no developer credentials
 //! and never receives a dial target. The issuer never listens on TCP.
 mod directory;
+mod health;
+pub use health::{check_quiescent, confirm, quiescent};
 pub mod protocol;
 mod session;
 pub mod store;
@@ -40,18 +42,20 @@ pub async fn issuer() -> Result<()> {
     let _lock = Lock::acquire(&path.with_extension("lock"))?;
     let signer = Signer::open(Path::new(SIGNER))?;
     let socket = ipc::bind(path, 0o660)?;
-    signer
-        .serve(socket, machine.edge_uid, move |name, binding| {
-            let now = Machine::load()?;
-            ensure!(
-                now.id == machine.id
-                    && now.issuer_uid == machine.issuer_uid
-                    && now.edge_uid == machine.edge_uid,
-                "installation_changed"
-            );
-            store::authorized(&now, name, binding)
-        })
-        .await
+    let signing = signer.serve(socket, machine.edge_uid, move |name, binding| {
+        let now = Machine::load()?;
+        ensure!(
+            now.id == machine.id
+                && now.issuer_uid == machine.issuer_uid
+                && now.edge_uid == machine.edge_uid,
+            "installation_changed"
+        );
+        store::authorized(&now, name, binding)
+    });
+    tokio::select! {
+        result=signing=>result,
+        result=health::serve(ISSUER_SOCKET,None)=>result,
+    }
 }
 
 struct Edge {
@@ -89,14 +93,13 @@ impl Edge {
                 if let Ok(new) = next.account(a.uid)
                     && new.id == a.id
                 {
-                    // A quota change needs new admission semaphores. Until
-                    // that is supported atomically, restart fail-closed.
-                    ensure!(a.streams == new.streams, "stream_quota_changed");
+                    self.directory.resize(a.id, new.streams);
                 } else {
                     self.directory.disable(a.id);
                 }
             }
             self.policy.send_replace(Arc::new(next));
+            self.directory.refresh();
         }
     }
 
@@ -173,6 +176,7 @@ pub async fn run() -> Result<()> {
         result=listener.run()=>result.context("https_stopped"),
         result=directory.maintain()=>result,
         result=edge.clone().monitor()=>result,
-        result=edge.serve(socket)=>result,
+        result=health::serve(EDGE_SOCKET,Some(edge.clone()))=>result,
+        result=edge.clone().serve(socket)=>result,
     }
 }
