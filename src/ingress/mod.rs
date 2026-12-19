@@ -17,7 +17,7 @@ pub(crate) use lifetime::elapsed;
 mod output;
 mod policy;
 mod quota;
-#[cfg(feature = "tailnet-fixture")]
+#[cfg(feature = "private-ingress")]
 pub mod tailnet;
 
 pub use backend::{Backend, Channel, Opening, Transport};
@@ -108,7 +108,7 @@ enum Binding {
     Loopback(Option<Access>),
     #[cfg(all(target_os = "linux", feature = "native-lan"))]
     Lan(lan::Target),
-    #[cfg(feature = "tailnet-fixture")]
+    #[cfg(feature = "private-ingress")]
     Tailnet(tailnet::Target),
 }
 
@@ -205,7 +205,7 @@ impl Registry {
             Binding::Loopback(purpose) => *purpose,
             #[cfg(all(target_os = "linux", feature = "native-lan"))]
             Binding::Lan(_) => anyhow::bail!("LAN aliases require a current local reservation"),
-            #[cfg(feature = "tailnet-fixture")]
+            #[cfg(feature = "private-ingress")]
             Binding::Tailnet(target) => {
                 target.check_unique(&names, hostname)?;
                 Some(Access::Paired)
@@ -401,7 +401,7 @@ enum Source {
     Loopback(IpAddr),
     #[cfg(all(target_os = "linux", feature = "native-lan"))]
     Lan(Ipv4Addr),
-    #[cfg(feature = "tailnet-fixture")]
+    #[cfg(feature = "private-ingress")]
     Tailnet(tailnet::Evidence),
 }
 
@@ -457,7 +457,7 @@ impl Edge {
                 (Binding::Loopback(_), Source::Loopback(ip)) => {
                     (policy::Sni::local(name)?, ip, ip.to_string())
                 }
-                #[cfg(feature = "tailnet-fixture")]
+                #[cfg(feature = "private-ingress")]
                 (Binding::Tailnet(target), Source::Tailnet(evidence)) => {
                     // Require protocol negotiation on a private stream.
                     // rustls rejects an offer without a supported protocol.
@@ -470,7 +470,7 @@ impl Edge {
                     target.admit(name, peer, &entry.reservation)?
                 }
                 #[cfg(any(
-                    feature = "tailnet-fixture",
+                    feature = "private-ingress",
                     all(target_os = "linux", feature = "native-lan")
                 ))]
                 _ => return None,

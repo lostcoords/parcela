@@ -28,7 +28,7 @@ impl Sni {
         Some(Self(name))
     }
 
-    #[cfg(feature = "tailnet-fixture")]
+    #[cfg(feature = "private-ingress")]
     pub fn private(name: String) -> Option<Self> {
         super::issuer::external_name(&name).then_some(Self(name))
     }
