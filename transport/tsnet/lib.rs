@@ -68,6 +68,42 @@ pub struct Peer {
     pub incarnation: NonZeroU64,
 }
 
+/// A coordinator may persist this under the pinned device, tailnet and
+/// enrollment. Never accept it from a browser, project or unverified caller.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    id: NonZeroU64,
+    pub node: String,
+    pub user: NonZeroU64,
+}
+
+/// Dashboard authority has its own process-local incarnation. A browser may
+/// use parallel TCP connections and switch address families within it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Authority {
+    pub binding: Binding,
+    pub incarnation: NonZeroU64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LossReason {
+    /// Invalidate pending ceremonies and sessions. Require fresh sign-in.
+    TransportLost,
+    /// Invalidate the durable binding and credential. Require new pairing.
+    IdentityLost,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Loss {
+    ticket: NonZeroU64,
+    pub authority: Authority,
+    pub reason: LossReason,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Destination {
     /// Only operator-configured domain routes and the exact dashboard name.
@@ -82,6 +118,9 @@ pub enum Destination {
 pub struct Incoming {
     pub tls: UnixStream,
     pub peer: Peer,
+    /// Present only on an enabled device listener. The operator must still
+    /// check the dashboard destination, TLS name, HTTP authority and policy.
+    pub control: Option<Authority>,
     pub source: SocketAddr,
     pub destination: SocketAddr,
     pub listener: Destination,
@@ -148,6 +187,25 @@ enum Request<'a> {
     Accept {
         device: u64,
     },
+    Recheck {
+        device: u64,
+        authority: &'a Authority,
+    },
+    RestoreControl {
+        device: u64,
+        binding: &'a Binding,
+    },
+    ForgetControl {
+        device: u64,
+        binding: &'a Binding,
+    },
+    Loss {
+        device: u64,
+    },
+    Acknowledge {
+        device: u64,
+        ticket: NonZeroU64,
+    },
     Close {
         device: u64,
     },
@@ -164,6 +222,7 @@ struct Response {
     publication: Option<Publication>,
     service: Option<Service>,
     stream: Option<Metadata>,
+    loss: Option<Loss>,
     certificate: Option<KeyPair>,
 }
 
@@ -176,6 +235,7 @@ struct KeyPair {
 #[derive(Deserialize)]
 struct Metadata {
     peer: Peer,
+    control: Option<Authority>,
     source: SocketAddr,
     destination: SocketAddr,
     service: u64,
@@ -328,13 +388,86 @@ impl Device {
             },
             _ => return Err(protocol_error()),
         };
+        if let Some(authority) = &meta.control
+            && (listener != Destination::Node
+                || authority.binding.node != meta.peer.node
+                || authority.binding.user.get() != meta.peer.user)
+        {
+            return Err(protocol_error());
+        }
         Ok(Some(Incoming {
             tls,
             peer: meta.peer,
+            control: meta.control,
             source: meta.source,
             destination: meta.destination,
             listener,
         }))
+    }
+
+    /// Recheck the exact dashboard incarnation against the embedded SDK.
+    /// This also arms idle monitoring until explicit removal. Check before
+    /// committing a terminal approval and at each protected operation.
+    pub fn recheck(&self, authority: &Authority) -> Result<()> {
+        call(
+            Request::Recheck {
+                device: self.generation.get(),
+                authority,
+            },
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Arm monitoring from protected storage before serving the dashboard.
+    /// This issues no proof, browser session or authorization to dispatch.
+    pub fn restore_control(&self, binding: &Binding) -> Result<()> {
+        call(
+            Request::RestoreControl {
+                device: self.generation.get(),
+                binding,
+            },
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Stop monitoring only after serialized removal of the binding and any
+    /// pending ceremonies. Refuses to discard unacknowledged events.
+    pub fn forget_control(&self, binding: &Binding) -> Result<()> {
+        call(
+            Request::ForgetControl {
+                device: self.generation.get(),
+                binding,
+            },
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Peek at the oldest pending loss. A single coordinator must keep
+    /// draining and committing these. Any error closes dashboard admission
+    /// until the coordinator has reconciled the affected records.
+    pub fn loss(&self) -> Result<Option<Loss>> {
+        Ok(call(
+            Request::Loss {
+                device: self.generation.get(),
+            },
+            None,
+        )?
+        .loss)
+    }
+
+    /// Acknowledge only after applying the loss and persisting its effects.
+    pub fn acknowledge(&self, loss: &Loss) -> Result<()> {
+        call(
+            Request::Acknowledge {
+                device: self.generation.get(),
+                ticket: loss.ticket,
+            },
+            None,
+        )
+        .map(drop)
     }
 
     /// Withdraw listeners and verify cleanup while retaining the identity.

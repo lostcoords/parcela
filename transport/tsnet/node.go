@@ -45,6 +45,7 @@ type node struct {
 	slots        chan struct{}
 	certificates chan struct{}
 	peers        peerBook
+	peerDone     chan struct{}
 
 	change   sync.Mutex // serializes the two LocalClient advertisement operations
 	device   *endpoint
@@ -335,6 +336,7 @@ func (n *node) withdrawLocked(id uint64) error {
 }
 
 func (n *node) close(logout bool) error {
+	orderly := n.ctx.Err() == nil
 	n.cancel()
 	<-n.stopped
 	err := n.stopErr
@@ -347,6 +349,16 @@ func (n *node) close(logout bool) error {
 	}
 	if n.server.Close() != nil {
 		err = errPublisher
+	}
+	if n.peerDone != nil {
+		select {
+		case <-n.peerDone:
+		case <-time.After(time.Second):
+			err = errDrain
+		}
+	}
+	if err == nil && n.policy.Dashboard && !n.peers.reconciled(orderly) {
+		err = errAuthorityGap
 	}
 	if n.lock != nil {
 		n.lock.Close()

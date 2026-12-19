@@ -1,7 +1,7 @@
 //! The synthetic Go test owns the device and drives browser requests. It
 //! links this module into its process, so Device::accept calls exactly the
 //! exported production ABI. There is no interprocess listener or proxy.
-use super::{Destination, Device, KeyPair, Naming, Peer, Publication};
+use super::{Authority, Destination, Device, KeyPair, LossReason, Naming, Peer, Publication};
 use anyhow::{Context, Result, ensure};
 use parcela::ingress::{
     Access, Backend, Channel, Claim, Grant, Lease, Opening, Publication as Run,
@@ -83,6 +83,16 @@ enum Command {
         routes: Vec<Route>,
     },
     Accept,
+    Control {
+        same: bool,
+    },
+    Recheck {
+        live: bool,
+    },
+    Loss {
+        reason: LossReason,
+    },
+    RestoreControl,
     Approve {
         name: String,
         peer: Peer,
@@ -111,6 +121,7 @@ enum Command {
 struct Fixture {
     // Go keeps the real transport alive across the edge-restart test.
     device: ManuallyDrop<Device>,
+    control: Option<Authority>,
     listener: tailnet::Listener,
     claims: HashMap<String, Claim>,
     certs: Arc<Certificates>,
@@ -189,6 +200,7 @@ impl Fixture {
         }
         Ok(Self {
             device,
+            control: None,
             listener,
             claims,
             certs,
@@ -210,6 +222,45 @@ impl Fixture {
             "test route expired"
         );
         match command {
+            // Adapter checks only. No dashboard route or browser session is
+            // created. Drop the socket before the next terminal recheck.
+            Command::Control { same } => {
+                let stream = self.device.accept()?.context("missing device stream")?;
+                let authority = stream.control.context("missing control authority")?;
+                ensure!(stream.listener == Destination::Node, "Service control");
+                ensure!((self.control.as_ref() == Some(&authority)) == same);
+                self.device.recheck(&authority)?;
+                self.control = Some(authority);
+            }
+            Command::Recheck { live } => {
+                let a = self.control.as_ref().context("missing proof")?;
+                if live {
+                    self.device.recheck(a)?;
+                    ensure!(self.device.loss()?.is_none());
+                } else {
+                    ensure!(self.device.recheck(a).unwrap_err().code() == "peer_denied");
+                }
+            }
+            Command::Loss { reason } => {
+                let loss = self.device.loss()?.context("missing revocation")?;
+                ensure!(self.control.as_ref() == Some(&loss.authority) && reason == loss.reason);
+                ensure!(self.device.loss()?.as_ref() == Some(&loss));
+                ensure!(self.device.forget_control(&loss.authority.binding).is_err());
+                self.device.acknowledge(&loss)?;
+                ensure!(self.device.acknowledge(&loss).is_err());
+            }
+            Command::RestoreControl => {
+                let a = self.control.as_ref().context("missing proof")?;
+                self.device.forget_control(&a.binding)?;
+                let mut wrong = a.binding.clone();
+                wrong.user = wrong.user.checked_add(1).context("test user overflow")?;
+                ensure!(self.device.restore_control(&wrong).is_err());
+                let lost = self.device.loss()?.context("missing stale binding loss")?;
+                ensure!(lost.reason == LossReason::IdentityLost && lost.authority.binding == wrong);
+                self.device.acknowledge(&lost)?;
+                self.device.restore_control(&a.binding)?;
+                ensure!(self.device.recheck(a).is_err());
+            }
             Command::Accept => {
                 let stream = self.device.accept()?.context("no verified connection")?;
                 let service = match stream.listener {

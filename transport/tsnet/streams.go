@@ -20,6 +20,7 @@ type endpoint struct {
 
 type metadata struct {
 	Peer        peerIdentity   `json:"peer"`
+	Control     *authority     `json:"control,omitempty"`
 	Source      netip.AddrPort `json:"source"`
 	Destination netip.AddrPort `json:"destination"`
 	// Zero only for streams received on the node itself. An explicit Service
@@ -204,6 +205,9 @@ func (n *node) take(ctx context.Context, rust net.Conn) (metadata, error) {
 			return metadata{}, errIdle
 		}
 		o.meta.Peer = peer.identity
+		if n.policy.Dashboard && o.endpoint.service == nil {
+			o.meta.Control = n.peers.controlFor(peer)
+		}
 		select {
 		case o.writer <- delivery{rust, peer}:
 			return o.meta, nil

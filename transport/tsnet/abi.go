@@ -28,6 +28,9 @@ type request struct {
 	Device      uint64           `json:"device"`
 	Service     serviceRequest   `json:"service"`
 	Publication uint64           `json:"publication"`
+	Authority   authority        `json:"authority"`
+	Binding     controlBinding   `json:"binding"`
+	Ticket      uint64           `json:"ticket"`
 }
 
 type result struct {
@@ -36,6 +39,7 @@ type result struct {
 	Publication uint64           `json:"publication,omitempty"`
 	Service     *serviceRequest  `json:"service,omitempty"`
 	Stream      *metadata        `json:"stream,omitempty"`
+	Loss        *controlLoss     `json:"loss,omitempty"`
 	Certificate *certificate     `json:"certificate,omitempty"`
 	Error       string           `json:"error,omitempty"`
 }
@@ -93,6 +97,10 @@ func dispatch(req request, fd int) (result, error) {
 	}
 	runtimeNode.Unlock()
 	switch req.Op {
+	case "recheck", "restore_control":
+		return result{}, n.recheck(req)
+	case "loss", "acknowledge", "forget_control":
+		return n.controlEvent(req)
 	case "accept":
 		rust, err := socketPairEnd(fd)
 		if err != nil {

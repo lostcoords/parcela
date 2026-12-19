@@ -12,15 +12,20 @@ import (
 	"tailscale.com/types/key"
 )
 
+const maxPeers = 4096
+
 // A browser may outlive all of its TCP connections. Keep watching every
 // admitted peer until even a maximum-duration idle grant would have expired.
 // Returning with the same stable IDs never restores an old incarnation.
 type peerBook struct {
 	sync.Mutex
 	current map[tailcfg.NodeID]*peerSession
+	control controlBook
 }
 
 type peerSession struct {
+	id       tailcfg.NodeID
+	online   bool
 	identity peerIdentity
 	key      key.NodePublic
 	addrs    []netip.Prefix
@@ -49,19 +54,26 @@ func (b *peerBook) verify(who *apitype.WhoIsResponse, src netip.Addr) (*peerSess
 	b.Lock()
 	defer b.Unlock()
 	source := netip.PrefixFrom(src, src.BitLen())
+	if who != nil && who.Node != nil {
+		b.control.observe(who.Node)
+		if who.UserProfile != nil && who.UserProfile.ID != who.Node.User {
+			b.control.lose(who.Node.ID, identityLost)
+		}
+	}
 	proof, err := peerFor(who, src)
 	if err != nil || who.Node.ID == 0 || who.Node.Key.IsZero() {
 		// A failed live lookup also invalidates the peer's idle approvals.
 		for id, old := range b.current {
 			if slices.Contains(old.addrs, source) {
 				b.remove(id)
+				b.control.lose(id, transportLost)
 			}
 		}
 		return nil, errPeer
 	}
 	p := who.Node
 	if s := b.current[p.ID]; s != nil && s.matches(p) {
-		s.lastSeen, s.expires = time.Now(), p.KeyExpiry
+		s.lastSeen, s.expires, s.online = time.Now(), p.KeyExpiry, online(p)
 		return s, nil
 	}
 	// A replacement that inherits a peer address must not leave the old
@@ -71,14 +83,14 @@ func (b *peerBook) verify(who *apitype.WhoIsResponse, src netip.Addr) (*peerSess
 			b.remove(id)
 		}
 	}
-	if len(b.current) >= 4096 {
+	if len(b.current) >= maxPeers {
 		return nil, errBusy
 	}
 	if b.current == nil {
 		b.current = make(map[tailcfg.NodeID]*peerSession)
 	}
 	proof.Incarnation = generation.Add(1)
-	s := &peerSession{identity: proof, key: p.Key, addrs: slices.Clone(p.Addresses),
+	s := &peerSession{id: p.ID, online: online(p), identity: proof, key: p.Key, addrs: slices.Clone(p.Addresses),
 		expires: p.KeyExpiry, lastSeen: time.Now(), lost: make(chan struct{})}
 	b.current[p.ID] = s
 	return s, nil
@@ -89,13 +101,15 @@ func (b *peerBook) observe(update ipn.Notify) {
 	defer b.Unlock()
 	for _, id := range update.PeersRemoved {
 		b.remove(id)
+		b.control.lose(id, identityLost)
 	}
 	for _, p := range update.PeersChanged {
+		b.control.observe(p)
 		if s := b.current[p.ID]; s != nil {
 			if !s.matches(p) {
 				b.remove(p.ID)
 			} else {
-				s.expires = p.KeyExpiry
+				s.expires, s.online = p.KeyExpiry, online(p)
 			}
 		}
 	}
@@ -104,6 +118,7 @@ func (b *peerBook) observe(update ipn.Notify) {
 func (b *peerBook) expire() {
 	b.Lock()
 	defer b.Unlock()
+	b.control.expire()
 	for id, s := range b.current {
 		if s.expired() {
 			b.remove(id)
@@ -121,7 +136,9 @@ func (n *node) watchPeers() error {
 	if err != nil {
 		return errIdentity
 	}
+	n.peerDone = make(chan struct{})
 	go func() {
+		defer close(n.peerDone)
 		defer watcher.Close()
 		defer n.cancel()
 		for {
