@@ -138,6 +138,10 @@ impl<T: AsyncWrite + Unpin, F: Output> AsyncWrite for Wire<T, F> {
         Poll::Ready(Ok(()))
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_shutdown(cx)
+        // A buffered transport can flush application data on shutdown.
+        self.flush.before_write(cx)?;
+        std::task::ready!(Pin::new(&mut self.io).poll_shutdown(cx))?;
+        self.flush.flushed();
+        Poll::Ready(Ok(()))
     }
 }

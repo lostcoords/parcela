@@ -114,3 +114,51 @@ async fn revoked_before_blocked_flush_resumes() {
 async fn revoked_before_switching_protocols_resumes() {
     blocked(OFFER, SWITCH, 0).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn closing_a_buffered_pipeline_cannot_finish_a_withdrawn_response() {
+    for withdraw in [false, true] {
+        let (_listener, lifetime) = watch::channel(());
+        let owner = Uuid::new_v4();
+        let slot = Reservation::new(owner, lifetime);
+        let live = Arc::new(AtomicBool::new(true));
+        let lease = slot
+            .publish(
+                owner,
+                Publication {
+                    run: 1,
+                    revision: 1,
+                },
+                App {
+                    live: live.clone(),
+                    response: OK,
+                },
+            )
+            .unwrap();
+        let (mut client, writer) = duplex(512);
+        let mut wire = Wire {
+            io: BufWriter::with_capacity(512, writer),
+            framing: None,
+            flush: Responses::default(),
+        };
+        let quota = Arc::new(Quota::new(2));
+        for _ in 0..2 {
+            let op = slot
+                .current()
+                .unwrap()
+                .enter(&hyper::HeaderMap::new(), "", quota.clone())
+                .unwrap();
+            wire.flush.start(op);
+            wire.write_all(OK).await.unwrap();
+            wire.flush.encoded();
+        }
+        assert!(!lease.receipt().empty());
+        live.store(!withdraw, Ordering::Relaxed);
+        assert_eq!(wire.shutdown().await.is_err(), withdraw);
+        drop(wire);
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received, if withdraw { vec![] } else { OK.repeat(2) });
+        assert!(lease.receipt().empty());
+    }
+}
