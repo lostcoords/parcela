@@ -57,6 +57,8 @@ pub struct Launch {
     pub local_port: u16,
     #[serde(default)]
     pub lan_candidate: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tailnet_candidates: std::collections::BTreeMap<String, String>,
     pub document: String,
     pub inputs: Option<String>,
     pub boot: String,
@@ -186,11 +188,16 @@ impl Launch {
     /// Freeze the candidate list with the approved launch. Recovery never
     /// adds a host to processes that started before permission was granted.
     pub fn candidates(&self, inputs: &mut crate::environment::native::Inputs) -> Result<()> {
-        if self.lan_candidate {
-            for (service, (local, _)) in &self.allocation.endpoints {
-                inputs
-                    .candidates
-                    .insert(service.clone(), vec![local.lan()?.url(self.local_port)]);
+        for (service, (local, _)) in &self.allocation.endpoints {
+            let mut origins = Vec::new();
+            if self.lan_candidate {
+                origins.push(local.lan()?.url(self.local_port));
+            }
+            if let Some(candidate) = self.tailnet_candidates.get(service) {
+                origins.push(candidate.clone());
+            }
+            if !origins.is_empty() {
+                inputs.candidates.insert(service.clone(), origins);
             }
         }
         Ok(())

@@ -37,6 +37,51 @@ pub struct Name {
 }
 
 impl Name {
+    /// A candidate is only a launch input. The edge must independently
+    /// authorize this exact reservation, certificate and listener at share.
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub fn tailnet(&self, owner: Uuid, policy: &crate::machine::policy::Tailnet) -> Result<Self> {
+        use crate::machine::policy::Naming;
+        ensure!(policy.apps.contains(&owner), "tailnet_not_permitted");
+        ensure!(
+            valid_assignment(owner, self.binding, &self.hostname, false),
+            "wrong_app_assignment"
+        );
+        let (stem, tag) = self
+            .hostname
+            .strip_suffix(".localhost")
+            .and_then(|label| label.rsplit_once('-'))
+            .context("wrong_app_assignment")?;
+        let hostname = match policy.names {
+            Naming::Services => {
+                let (_, suffix) = policy
+                    .device
+                    .fqdn
+                    .split_once('.')
+                    .context("invalid_device")?;
+                format!("app-{tag}.{suffix}")
+            }
+            Naming::Domains => {
+                let suffix = &policy.zones.get(&owner).context("no_app_zone")?.suffix;
+                // Keep the public suffix intact even on a long custom zone.
+                let room = 253usize
+                    .checked_sub(suffix.len() + tag.len() + 2)
+                    .filter(|width| *width > 0)
+                    .context("zone_too_long")?;
+                let stem = stem[..stem.len().min(room)].trim_end_matches('-');
+                format!("{stem}-{tag}.{suffix}")
+            }
+        };
+        ensure!(
+            hostname.len() <= 253 && hostname != policy.device.fqdn,
+            "invalid_app_name"
+        );
+        Ok(Self {
+            binding: self.binding,
+            hostname,
+        })
+    }
+
     pub fn lan(&self) -> Result<Self> {
         let label = self
             .hostname
@@ -199,6 +244,13 @@ impl Store {
             "corrupt_registry"
         );
         ensure!(tx.query_row("SELECT count(*) FROM sqlite_schema WHERE (type='table' AND name IN ('machine','names','runs','ports','removed')) OR (type='index' AND name='active')",[],|r|r.get::<_,i64>(0))?==6,"incomplete_registry");
+        // Services use the ten-character token immediately before
+        // ".localhost". Reserve it irrespective of the checkout stem or
+        // enrollment. Retiring the local hostname never frees its token.
+        tx.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS endpoint_tokens
+            ON names(substr(hostname,-20,10)) WHERE service!='';",
+        )?;
         let boot: String = tx.query_row("SELECT boot FROM machine", [], |r| r.get(0))?;
         let current = crate::process::boot_id()?;
         let old = Uuid::parse_str(&boot)?;

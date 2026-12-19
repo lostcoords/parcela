@@ -151,11 +151,33 @@ impl Agent {
                 allocation.run == run && allocation.workspace == id,
                 "allocation_changed"
             );
+            let (machine, _) = self.enrolled()?;
+            let enrolled = machine.account(self.account.uid)?;
+            #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+            let tailnet_candidates = BTreeMap::new();
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            let tailnet_candidates = {
+                let mut origins = BTreeMap::new();
+                if let Some(network) = machine
+                    .tailnet
+                    .as_ref()
+                    .filter(|p| p.apps.contains(&enrolled.id))
+                {
+                    for (service, (name, _)) in &allocation.endpoints {
+                        origins.insert(
+                            service.clone(),
+                            name.tailnet(enrolled.id, network)?.url(443),
+                        );
+                    }
+                }
+                origins
+            };
             let launch = Launch {
                 checkout: item.checkout,
                 allocation,
                 local_port: self.port,
-                lan_candidate: self.enrolled()?.0.account(self.account.uid)?.allow_lan,
+                lan_candidate: enrolled.allow_lan,
+                tailnet_candidates,
                 document,
                 inputs: inputs.fingerprint,
                 boot: process::boot_id()?,
@@ -383,7 +405,7 @@ impl Agent {
                 }
                 endpoints.push(json!({"service":endpoint.service,"hostname":endpoint.hostname,"url":endpoint.public_url,
                     "backend_port":endpoint.backend_port,"route":route,"transport":"loopback","admission":"local","share":shares.iter().find(|s|s.service==endpoint.service),
-                    "lan_candidate":launch.lan_candidate,"remote_verified":false}));
+                    "lan_candidate":launch.lan_candidate,"tailnet_candidate":launch.tailnet_candidates.get(&endpoint.service),"remote_verified":false}));
             }
         }
         let missing =

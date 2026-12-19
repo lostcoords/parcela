@@ -327,3 +327,57 @@ fn machine_never_promises_a_port_which_requires_socket_reuse() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn service_tokens_remain_reserved_across_retirement_and_other_stems() -> Result<()> {
+    let (_dir, machine, store, plan) = fixture();
+    let owner = &machine.accounts[0];
+    let allocation = store.prepare(&machine, owner, &plan)?;
+    let local = &allocation.endpoints["web"].0;
+    store.finish(owner.id, plan.run)?;
+    store.retire(owner.id, plan.workspace)?;
+    let name = format!(
+        "different-{}.localhost",
+        suffix(owner.id, local.binding, 10)
+    );
+    assert_ne!(name, local.hostname);
+    let added=store.change(|tx|Ok(tx.execute("INSERT OR IGNORE INTO names(binding,hostname,account,workspace,service) VALUES (?1,?2,?3,?4,'web')",
+        params![Uuid::new_v4().to_string(),name,machine.accounts[1].id.to_string(),Uuid::new_v4().to_string()])?))?;
+    assert_eq!(added, 0);
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+#[test]
+fn tailnet_names_use_only_the_enrolled_endpoint_and_exact_selected_zone() -> Result<()> {
+    let (_dir, machine, store, plan) = fixture();
+    let owner = &machine.accounts[0];
+    let allocation = store.prepare(&machine, owner, &plan)?;
+    let local = &allocation.endpoints["web"].0;
+    let tag = suffix(owner.id, local.binding, 10);
+    let mut policy: crate::machine::policy::Tailnet = serde_json::from_value(serde_json::json!({
+        "name":"parcela-zzzzzzzzzzzzzzzz",
+        "device":{"fqdn":"parcela-zzzzzzzzzzzzzzzz-1.team.ts.net","node":"n1","tailnet":"t1","ips":["100.91.5.123"]},
+        "names":"services","acknowledge_public_ct":true,"dashboard":{},"apps":[owner.id],"services":{},"zones":{}
+    }))?;
+    let planned = local.tailnet(owner.id, &policy)?;
+    assert_eq!(planned.hostname, format!("app-{tag}.team.ts.net"));
+    assert_eq!(planned.binding, local.binding);
+    assert!(local.tailnet(machine.accounts[1].id, &policy).is_err());
+    assert!(store.dashboard(owner)?.tailnet(owner.id, &policy).is_err());
+    policy.names = crate::machine::policy::Naming::Domains;
+    assert!(local.tailnet(owner.id, &policy).is_err());
+    let long = format!("{}example", "test.".repeat(46));
+    policy.zones.insert(
+        owner.id,
+        crate::machine::policy::Zone {
+            suffix: long.clone(),
+            certificate: "cert".into(),
+            key: "key".into(),
+        },
+    );
+    let domain = local.tailnet(owner.id, &policy)?;
+    assert_eq!(domain.hostname.len(), 253);
+    assert!(domain.hostname.ends_with(&format!("-{tag}.{long}")));
+    Ok(())
+}
