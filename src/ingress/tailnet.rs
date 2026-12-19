@@ -10,7 +10,10 @@ use std::{
     net::{IpAddr, SocketAddr},
     num::NonZeroU64,
     os::unix::net::UnixStream,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -38,6 +41,7 @@ pub struct Peer {
     user: NonZeroU64,
     incarnation: NonZeroU64,
     control_only: bool,
+    generation: u64,
 }
 
 impl Peer {
@@ -81,6 +85,7 @@ pub struct Listener {
     ordinary: Pool,
     reserved: Pool,
     dashboards: Arc<Pool>,
+    generation: AtomicU64,
 }
 
 struct Occupant {
@@ -206,6 +211,7 @@ impl Listener {
             ordinary: Pool::new(112, 24, 32),
             reserved: Pool::new(16, 4, 6),
             dashboards: Arc::new(Pool::new(24, 6, 8)),
+            generation: AtomicU64::new(0),
         })
     }
 
@@ -217,6 +223,7 @@ impl Listener {
             user: NonZeroU64::new(user).context("invalid peer user")?,
             incarnation,
             control_only: false,
+            generation: self.generation.load(Ordering::Acquire),
         })
     }
 
@@ -230,12 +237,19 @@ impl Listener {
         streams: usize,
         service: Option<Service>,
     ) -> Result<Claim> {
+        let target = self.target(name, account, service)?;
+        self.edge
+            .routes
+            .insert(name, account, id, streams, Binding::Tailnet(target))
+    }
+
+    fn target(&self, name: &str, account: Uuid, service: Option<Service>) -> Result<Target> {
         ensure!(
             issuer::external_name(name) && name != self.device.fqdn,
             "invalid app hostname"
         );
         let (label, zone) = name.split_once('.').context("missing zone")?;
-        let target = match (&self.naming, service) {
+        let destination = match (&self.naming, service) {
             (Naming::Services, Some(s)) => {
                 let suffix = label.strip_prefix("app-").context("invalid Service name")?;
                 ensure!(
@@ -248,20 +262,22 @@ impl Listener {
                         && !s.ips.iter().any(|ip| self.device.ips.contains(ip)),
                     "invalid Service binding"
                 );
-                Target::Service(s)
+                Destination::Service(s)
             }
             (Naming::Domains(zones), None) => {
                 ensure!(
                     zones.get(&account).is_some_and(|z| z == zone),
                     "unassigned account zone"
                 );
-                Target::Device(self.device.ips.clone())
+                Destination::Device(self.device.ips.clone())
             }
             _ => anyhow::bail!("wrong naming policy"),
         };
-        self.edge
-            .routes
-            .insert(name, account, id, streams, Binding::Tailnet(target))
+        Ok(Target {
+            destination,
+            original: None,
+            generation: 0,
+        })
     }
 
     pub fn retire(&self, claim: &Claim) -> bool {
@@ -278,7 +294,12 @@ impl Listener {
             .get(&claim.name)
             .filter(|entry| entry.owned_by(claim))
             .context("retired binding")?;
-        let Binding::Tailnet(Target::Service(previous)) = &old.binding else {
+        let Binding::Tailnet(Target {
+            destination: Destination::Service(previous),
+            original: None,
+            ..
+        }) = &old.binding
+        else {
             anyhow::bail!("expected Service binding");
         };
         ensure!(
@@ -289,7 +310,7 @@ impl Listener {
             old.reservation.current().is_none(),
             "Service still published"
         );
-        let target = Target::Service(verified);
+        let target = self.target(&claim.name, old.account, Some(verified))?;
         target.check_unique(&names, &claim.name)?;
         let next = Arc::new(Entry::new(
             Binding::Tailnet(target),
@@ -414,17 +435,112 @@ impl Listener {
     }
 }
 
-pub(super) enum Target {
+/// Pin the live local publication before any SDK or certificate work. A
+/// replacement on the same durable name can never satisfy this capability.
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(crate) struct App {
+    account: Uuid,
+    binding: Uuid,
+    limits: Arc<super::Limits>,
+    original: super::lease::Route,
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+impl App {
+    pub(crate) fn pin(
+        registry: &super::Registry,
+        claim: &Claim,
+        account: Uuid,
+        binding: Uuid,
+    ) -> Result<Self> {
+        let entry = registry
+            .entry(&claim.name)
+            .filter(|e| e.owned_by(claim) && e.account == account && e.id == binding)
+            .context("binding_changed")?;
+        ensure!(
+            matches!(entry.binding, Binding::Loopback(Some(super::Access::Local))),
+            "expected a local app"
+        );
+        let original = entry
+            .reservation
+            .current()
+            .filter(|r| !r.dashboard && r.grants.is_none())
+            .context("local_app_unavailable")?;
+        Ok(Self {
+            account,
+            binding,
+            limits: entry.limits.clone(),
+            original,
+        })
+    }
+
+    pub(crate) fn live(&self) -> bool {
+        self.original.active()
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+impl Listener {
+    pub(crate) fn alias(&self, name: &str, app: &App, service: Option<Service>) -> Result<Claim> {
+        let mut target = self.target(name, app.account, service)?;
+        ensure!(app.live(), "binding_changed");
+        let mut names = self.edge.routes.names.write().expect("private routes");
+        ensure!(
+            !names.entries.contains_key(name) && !names.retired.contains(name),
+            "name_conflict"
+        );
+        target.check_unique(&names, name)?;
+        // Domain connections carry no Service ID. Pin the generation seen
+        // at accept so a delayed ClientHello cannot reach a later alias.
+        target.generation = self.generation.fetch_add(1, Ordering::Release) + 1;
+        target.original = Some(Box::new(app.original.clone()));
+        let entry = Arc::new(Entry::new(
+            Binding::Tailnet(target),
+            app.binding,
+            app.account,
+            app.limits.clone(),
+        ));
+        let alias = Claim {
+            name: name.into(),
+            account: app.account,
+            id: app.binding,
+            purpose: Some(super::Access::Paired),
+            reservation: Arc::downgrade(&entry.reservation),
+        };
+        names.entries.insert(name.into(), entry);
+        Ok(alias)
+    }
+
+    pub(crate) fn release(&self, alias: &Claim) {
+        // The durable reservation remains in the machine directory.
+        self.edge.routes.forget_durable(alias);
+    }
+}
+
+enum Destination {
     Device(Vec<IpAddr>),
     Service(Service),
 }
 
+pub(super) struct Target {
+    destination: Destination,
+    original: Option<Box<super::lease::Route>>,
+    generation: u64,
+}
+
 impl Target {
+    pub(super) fn original(&self) -> Option<&super::lease::Route> {
+        self.original.as_deref()
+    }
+
     pub(super) fn check_unique(&self, names: &Names, hostname: &str) -> Result<()> {
-        if let Self::Service(service) = self {
+        if let Destination::Service(service) = &self.destination {
             for (name, entry) in &names.entries {
                 if name != hostname
-                    && let Binding::Tailnet(Self::Service(other)) = &entry.binding
+                    && let Binding::Tailnet(Self {
+                        destination: Destination::Service(other),
+                        ..
+                    }) = &entry.binding
                 {
                     ensure!(
                         service.publication != other.publication
@@ -444,9 +560,14 @@ impl Target {
         reservation: &Reservation,
     ) -> Option<(policy::Sni, IpAddr, String)> {
         let dst = evidence.destination.ip();
-        match (self, evidence.service) {
-            (Self::Device(ips), None) if ips.contains(&dst) => {}
-            (Self::Service(s), Some((id, fqdn)))
+        if evidence.peer.generation < self.generation
+            || self.original().is_some_and(|r| !r.active())
+        {
+            return None;
+        }
+        match (&self.destination, evidence.service) {
+            (Destination::Device(ips), None) if ips.contains(&dst) => {}
+            (Destination::Service(s), Some((id, fqdn)))
                 if id == s.publication && fqdn == name && s.ips.contains(&dst) => {}
             _ => return None,
         }
@@ -487,6 +608,95 @@ mod tests {
             publication: NonZeroU64::new(id).unwrap(),
             ips: vec![ip.parse().unwrap()],
         })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[tokio::test]
+    async fn aliases_pin_one_local_publication_and_share_its_limits() -> Result<()> {
+        let account = Uuid::new_v4();
+        let binding = Uuid::new_v4();
+        let (local, _lifetime) = Edge::new(
+            1443,
+            Arc::new(rustls::server::ResolvesServerCertUsingSni::new()),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )?;
+        let local = local.routes;
+        let app_name = "one.localhost";
+        let claim = local.reserve_for(app_name, account, binding, 1, Some(Access::Local))?;
+        assert!(App::pin(&local, &claim, account, binding).is_err());
+        let backend = Arc::new("127.0.0.1:1".parse::<SocketAddrV4>()?);
+        let first = Publication {
+            run: 1,
+            revision: 1,
+        };
+        let lease = claim.bind(first, backend.clone(), Access::Local)?;
+        assert!(App::pin(&local, &claim, Uuid::new_v4(), binding).is_err());
+        assert!(App::pin(&local, &claim, account, Uuid::new_v4()).is_err());
+        let app = App::pin(&local, &claim, account, binding)?;
+        let apps = listener(Naming::Domains(HashMap::from([(
+            account,
+            "dev.example".into(),
+        )])))?;
+        let name = "one.dev.example";
+        let alias = apps.alias(name, &app, None)?;
+        assert!(apps.alias(name, &app, None).is_err());
+        assert!(alias.bind(first, backend.clone(), Access::Local).is_err());
+        let _paired = alias.bind(first, backend.clone(), Access::Paired)?;
+        let private = apps.edge.routes.entry(name).unwrap();
+        let permit = private.limits.streams.take().unwrap();
+        assert!(
+            local
+                .entry(app_name)
+                .unwrap()
+                .limits
+                .streams
+                .take()
+                .is_none()
+        );
+        local.quota(account, 2);
+        assert!(private.limits.streams.take().is_some());
+        drop(permit);
+        assert_eq!(local.streams_in_use(account), (0, 0));
+        let evidence = || -> Result<Evidence> {
+            Ok(Evidence {
+                peer: apps.peer("visitor", 1, NonZeroU64::new(1).unwrap())?,
+                source: "100.64.0.9:5000".parse()?,
+                destination: "100.64.0.1:443".parse()?,
+                service: None,
+            })
+        };
+        let admit = |entry: &Entry, incoming| {
+            let Binding::Tailnet(target) = &entry.binding else {
+                unreachable!()
+            };
+            target
+                .admit(name.into(), incoming, &entry.reservation)
+                .is_some()
+        };
+        assert!(admit(&private, evidence()?));
+        let delayed = evidence()?;
+        apps.release(&alias);
+        assert!(!admit(&private, evidence()?));
+        let next = apps.alias(name, &app, None)?;
+        let _paired = next.bind(first, backend.clone(), Access::Paired)?;
+        apps.release(&alias);
+        let current = apps.edge.routes.entry(name).unwrap();
+        assert!(!admit(&current, delayed));
+        assert!(admit(&current, evidence()?));
+        drop(lease);
+        let _replacement = claim.bind(
+            Publication {
+                run: 2,
+                revision: 1,
+            },
+            backend,
+            Access::Local,
+        )?;
+        assert!(!app.live());
+        assert!(!admit(&current, evidence()?));
+        apps.release(&next);
+        assert!(apps.alias(name, &app, None).is_err());
+        Ok(())
     }
 
     #[tokio::test]

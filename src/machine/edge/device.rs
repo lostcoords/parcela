@@ -1,5 +1,7 @@
 //! One optional private transport per installed edge. Startup, certificate
 //! renewal and control-plane outages never block local HTTPS readiness.
+pub(super) mod apps;
+
 use super::{
     control::Broker,
     dispatch::{Policy, Registry},
@@ -31,12 +33,14 @@ use uuid::Uuid;
 
 pub(super) struct Service {
     online: watch::Sender<Weak<Online>>,
+    apps: Arc<apps::Book>,
 }
 
 impl Default for Service {
     fn default() -> Self {
         Self {
             online: watch::channel(Weak::new()).0,
+            apps: Arc::default(),
         }
     }
 }
@@ -49,6 +53,9 @@ struct Dashboard {
 struct Online {
     device: Arc<Device>,
     listener: Arc<Listener>,
+    certs: Arc<Certificates>,
+    installation: Uuid,
+    policy: Tailnet,
     dashboard: Option<Dashboard>,
 }
 
@@ -129,6 +136,9 @@ impl Online {
         Ok(Arc::new(Self {
             device,
             listener,
+            certs,
+            installation: machine.id,
+            policy: policy.clone(),
             dashboard,
         }))
     }

@@ -1,0 +1,615 @@
+//! A private share holds the same local publication throughout verification,
+//! TLS admission and withdrawal. No share is reconstructed on device restart.
+use super::{Machine, Naming, Online, Service, refresh, roots};
+use crate::ingress::{
+    Claim, Registry,
+    issuer::{Certificates, Operator, Slot},
+    tailnet::{self, App, Listener},
+};
+use anyhow::{Context, Result, bail, ensure};
+use parcela_tsnet::{Device, Identity, Publication, Service as Definition};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock, Weak},
+    time::Duration,
+};
+use tokio::{
+    sync::{oneshot, watch},
+    task::spawn_blocking,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+const PENDING: &str = "tailnet_withdrawal_pending";
+const FAILED: &str = "tailnet_withdrawal_failed";
+
+// The SDK can return an already active Service for an identical publish.
+// Serialize by both binding and external name, including while a blocking
+// call outlives its requester. An unconfirmed withdrawal fences the name.
+#[derive(Default)]
+pub(super) struct Book(Mutex<HashMap<Uuid, Registration>>);
+
+struct Registration {
+    owner: Uuid,
+    name: String,
+    failed: bool,
+}
+
+struct Ticket {
+    book: Arc<Book>,
+    binding: Uuid,
+    uncertain: bool,
+}
+
+impl Book {
+    fn acquire(self: &Arc<Self>, owner: Uuid, binding: Uuid, name: &str) -> Result<Ticket> {
+        let mut entries = self.0.lock().expect("tailnet publications");
+        if let Some((_, existing)) = entries
+            .iter()
+            .find(|(id, r)| **id == binding || r.name == name)
+        {
+            bail!(if existing.failed { FAILED } else { PENDING });
+        }
+        entries.insert(
+            binding,
+            Registration {
+                owner,
+                name: name.into(),
+                failed: false,
+            },
+        );
+        Ok(Ticket {
+            book: self.clone(),
+            binding,
+            uncertain: false,
+        })
+    }
+}
+
+impl Ticket {
+    async fn publish(
+        &mut self,
+        request: impl FnOnce() -> Result<Publication, parcela_tsnet::Error> + Send + 'static,
+    ) -> Result<Publication> {
+        self.uncertain = true;
+        match spawn_blocking(request).await? {
+            Ok(id) => Ok(id),
+            Err(err) => {
+                self.uncertain = matches!(
+                    err.code(),
+                    "publisher_failed" | "drain_pending" | "transport_protocol_error"
+                );
+                Err(err.into())
+            }
+        }
+    }
+
+    fn confirm(&mut self, withdrawal: Result<(), parcela_tsnet::Error>) -> Result<()> {
+        withdrawal.context(FAILED)?;
+        self.uncertain = false;
+        Ok(())
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut entries = self.book.0.lock().expect("tailnet publications");
+        if self.uncertain {
+            entries
+                .get_mut(&self.binding)
+                .expect("registered binding")
+                .failed = true;
+        } else {
+            entries.remove(&self.binding);
+        }
+    }
+}
+
+enum Assignment {
+    Service(Definition),
+    Domain(Operator),
+}
+
+impl Assignment {
+    fn for_app(machine: &Machine, owner: Uuid, hostname: &str) -> Result<Self> {
+        let policy = machine.tailnet.as_ref().context("tailnet_not_permitted")?;
+        ensure!(
+            policy.apps.contains(&owner)
+                && machine.accounts.iter().any(|a| a.id == owner && a.enabled),
+            "tailnet_not_permitted"
+        );
+        match policy.names {
+            Naming::Services => {
+                let service = policy
+                    .services
+                    .get(hostname)
+                    .filter(|s| s.owner == owner && s.sole_host == policy.device.node)
+                    .context("service_approval_required")?;
+                ensure!(
+                    policy.acknowledge_public_ct,
+                    "certificate_transparency_required"
+                );
+                Ok(Self::Service(Definition {
+                    fqdn: hostname.into(),
+                    ips: service.ips.clone(),
+                    sole_host: service.sole_host.clone(),
+                }))
+            }
+            Naming::Domains => {
+                let (label, suffix) = hostname.split_once('.').context("unassigned_zone")?;
+                crate::project::config::dns_label(label)?;
+                let zone = policy
+                    .zones
+                    .get(&owner)
+                    .filter(|zone| zone.suffix == suffix)
+                    .context("unassigned_zone")?;
+                Ok(Self::Domain(zone.operator(machine.edge_uid)))
+            }
+        }
+    }
+}
+
+fn verify(expected: &Definition, observed: &Definition) -> Result<()> {
+    ensure!(
+        expected.fqdn == observed.fqdn
+            && expected.ips == observed.ips
+            && expected.sole_host == observed.sole_host,
+        "binding_changed"
+    );
+    Ok(())
+}
+
+struct Admission {
+    device: watch::Receiver<Weak<Online>>,
+    listener: Arc<Listener>,
+    app: App,
+    certs: Arc<Certificates>,
+    slot: Slot,
+    alias: OnceLock<Claim>,
+}
+
+impl Admission {
+    fn current(&self) -> bool {
+        matches!(self.device.has_changed(), Ok(false))
+            && self.device.borrow().strong_count() > 0
+            && self.app.live()
+    }
+
+    fn retire(&self) {
+        if let Some(claim) = self.alias.get() {
+            self.listener.release(claim);
+        }
+        self.certs.remove(&self.slot);
+    }
+
+    async fn lost(&self) {
+        let mut device = self.device.clone();
+        while self.current() && (self.alias.get().is_none() || self.slot.current().is_some()) {
+            tokio::select! {
+                _ = device.changed() => return,
+                _ = sleep(Duration::from_millis(200)) => {}
+            }
+        }
+    }
+}
+
+#[must_use = "dropping the preparation closes the alias and withdraws the Service"]
+pub(in crate::machine::edge) struct Prepared {
+    admission: Arc<Admission>,
+    cancel: Option<oneshot::Sender<()>>,
+    drained: oneshot::Receiver<Result<()>>,
+}
+
+impl Prepared {
+    pub(in crate::machine::edge) fn claim(&self) -> &Claim {
+        self.admission.alias.get().expect("prepared alias")
+    }
+
+    pub(in crate::machine::edge) fn live(&self) -> bool {
+        self.admission.current() && self.admission.slot.current().is_some()
+    }
+
+    pub(in crate::machine::edge) fn slot(&self) -> Slot {
+        self.admission.slot.clone()
+    }
+
+    pub(in crate::machine::edge) async fn withdraw(mut self) -> Result<()> {
+        self.admission.retire();
+        self.cancel.take();
+        timeout(Duration::from_millis(1750), &mut self.drained)
+            .await
+            .context(PENDING)?
+            .context(FAILED)?
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        self.admission.retire();
+    }
+}
+
+// The worker owns the entire SDK transaction. Cancellation may discard the
+// reply, but cannot discard an in-flight publish result or its activation ID.
+struct Worker {
+    ticket: Ticket,
+    name: String,
+    assignment: Assignment,
+    admission: Arc<Admission>,
+    device: Arc<Device>,
+    expected: Identity,
+    publication: Option<Publication>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Even if the task itself is aborted, a Prepared held by the
+        // session must not keep admitting visitors.
+        self.admission.retire();
+    }
+}
+
+impl Worker {
+    async fn verify(&self) -> Result<()> {
+        let device = self.device.clone();
+        let publication = self.publication;
+        let check = spawn_blocking(move || {
+            let id = device.status(publication)?;
+            let service = publication.map(|p| device.service(p)).transpose()?;
+            Ok::<_, anyhow::Error>((id, service))
+        });
+        let (id, service) = timeout(Duration::from_secs(3), check)
+            .await
+            .context("device_unavailable")???;
+        ensure!(id == self.expected, "private_device_changed");
+        match (&self.assignment, service) {
+            (Assignment::Service(expected), Some(observed)) => verify(expected, &observed),
+            (Assignment::Domain(_), None) => Ok(()),
+            _ => bail!("binding_changed"),
+        }
+    }
+
+    async fn certificate(&self) -> Result<()> {
+        let slot = &self.admission.slot;
+        match &self.assignment {
+            Assignment::Service(_) => {
+                refresh(self.device.clone(), slot.clone(), self.publication).await
+            }
+            Assignment::Domain(zone) => {
+                slot.load_operator(
+                    zone,
+                    &roots(),
+                    &rustls::crypto::aws_lc_rs::default_provider(),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn install(&self) -> Result<()> {
+        self.verify().await?;
+        self.certificate()
+            .await
+            .context("tailnet_certificate_unavailable")?;
+        self.verify().await?;
+        ensure!(
+            self.admission.current() && self.admission.slot.current().is_some(),
+            "binding_changed"
+        );
+        let service = self.publication.map(|p| tailnet::Service {
+            publication: p.id(),
+            ips: match &self.assignment {
+                Assignment::Service(definition) => definition.ips.clone(),
+                Assignment::Domain(_) => unreachable!("domain Service"),
+            },
+        });
+        let claim = self
+            .admission
+            .listener
+            .alias(&self.name, &self.admission.app, service)?;
+        self.admission
+            .alias
+            .set(claim)
+            .ok()
+            .expect("single installation");
+        Ok(())
+    }
+
+    async fn start(&mut self, ready: &mut oneshot::Sender<Result<Prepared>>) -> Result<()> {
+        ensure!(
+            !ready.is_closed() && self.admission.current(),
+            "binding_changed"
+        );
+        if let Assignment::Service(service) = &self.assignment {
+            let device = self.device.clone();
+            let service = service.clone();
+            self.publication = Some(
+                self.ticket
+                    .publish(move || device.publish(&service))
+                    .await?,
+            );
+        }
+        tokio::select! {
+            biased;
+            _ = ready.closed() => bail!("request_cancelled"),
+            _ = self.admission.lost() => bail!("binding_changed"),
+            result = self.install() => result,
+        }
+    }
+
+    async fn monitor(&self) -> Result<()> {
+        loop {
+            sleep(Duration::from_secs(2)).await;
+            self.verify().await?;
+        }
+    }
+
+    async fn renew(&self) {
+        loop {
+            sleep(Duration::from_secs(30)).await;
+            // Also detect an operator replacement before normal renewal.
+            if matches!(self.assignment, Assignment::Domain(_)) || self.admission.slot.renewal_due()
+            {
+                // Slot only retains an unexpired chain for this assignment.
+                // Admission::lost closes the alias on loss of that evidence.
+                let _ = self.certificate().await;
+            }
+        }
+    }
+
+    async fn finish(mut self) -> Result<()> {
+        self.admission.retire();
+        spawn_blocking(move || {
+            if let Some(id) = self.publication {
+                self.ticket.confirm(self.device.withdraw(id))?;
+            }
+            drop(self);
+            Ok(())
+        })
+        .await
+        .context(FAILED)?
+    }
+
+    async fn run(mut self, mut ready: oneshot::Sender<Result<Prepared>>) {
+        if let Err(error) = self.start(&mut ready).await {
+            let cleanup = self.finish().await;
+            let _ = ready.send(Err(cleanup.err().unwrap_or(error)));
+            return;
+        }
+        let (cancel, stopped) = oneshot::channel();
+        let (done, drained) = oneshot::channel();
+        let _ = ready.send(Ok(Prepared {
+            admission: self.admission.clone(),
+            cancel: Some(cancel),
+            drained,
+        }));
+        tokio::select! {
+            biased;
+            _ = stopped => {},
+            _ = self.admission.lost() => {},
+            _ = self.monitor() => {},
+            _ = self.renew() => {},
+        }
+        let _ = done.send(self.finish().await);
+    }
+}
+
+impl Service {
+    pub(in crate::machine::edge) fn drained(&self, owner: Uuid, binding: Uuid) -> Result<()> {
+        let entries = self.apps.0.lock().expect("tailnet publications");
+        if let Some(entry) = entries.get(&binding).filter(|r| r.owner == owner) {
+            bail!(if entry.failed { FAILED } else { PENDING });
+        }
+        Ok(())
+    }
+
+    pub(in crate::machine::edge) async fn prepare(
+        &self,
+        machine: Arc<Machine>,
+        owner: Uuid,
+        binding: Uuid,
+        hostname: String,
+        registry: &Registry,
+        local: &Claim,
+    ) -> Result<Prepared> {
+        let assignment = Assignment::for_app(&machine, owner, &hostname)?;
+        let app = App::pin(registry, local, owner, binding)?;
+        let generation = self.online.subscribe();
+        let online = generation
+            .borrow()
+            .upgrade()
+            .context("device_unavailable")?;
+        ensure!(
+            online.installation == machine.id && machine.tailnet.as_ref() == Some(&online.policy),
+            "policy_changed"
+        );
+        let ticket = self.apps.acquire(owner, binding, &hostname)?;
+        let slot = online.certs.reserve(&hostname, binding)?;
+        let worker = Worker {
+            assignment,
+            name: hostname,
+            ticket,
+            admission: Arc::new(Admission {
+                app,
+                device: generation,
+                listener: online.listener.clone(),
+                certs: online.certs.clone(),
+                slot,
+                alias: OnceLock::new(),
+            }),
+            device: online.device.clone(),
+            expected: online.policy.device.clone(),
+            publication: None,
+        };
+        drop(online);
+        let (ready, reply) = oneshot::channel();
+        tokio::spawn(worker.run(ready));
+        reply.await.context(FAILED)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::policy::{Tailnet, Zone, tests::fixture};
+
+    const HOST: &str = "app-abcdefghij.tail-test.ts.net";
+
+    fn machine() -> Machine {
+        let mut machine = fixture();
+        let owner = machine.accounts[0].id;
+        let policy = serde_json::json!({
+            "name":"parcela-aaaaaaaaaaaaaaaa",
+            "device":{
+                "node":"device", "tailnet":"private", "ips":["100.64.0.1"],
+                "fqdn":"parcela-aaaaaaaaaaaaaaaa.tail-test.ts.net"
+            },
+            "names":"services", "acknowledge_public_ct":true,
+            "dashboard":[], "apps":[owner], "zones":{},
+            "services":{(HOST):{"owner":owner,"ips":["100.64.0.2"],"sole_host":"device"}},
+        });
+        machine.tailnet = Some(serde_json::from_value::<Tailnet>(policy).unwrap());
+        machine.validate().unwrap();
+        machine
+    }
+
+    #[test]
+    fn exact_assignment_and_independent_status_required() {
+        let mut m = machine();
+        let owner = m.accounts[0].id;
+        let assigned = |m: &Machine| Assignment::for_app(m, owner, HOST);
+        let Assignment::Service(expected) = assigned(&m).unwrap() else {
+            panic!()
+        };
+        verify(&expected, &expected).unwrap();
+        for field in ["host", "fqdn", "vip"] {
+            let mut observed = expected.clone();
+            match field {
+                "host" => observed.sole_host = "other".into(),
+                "fqdn" => observed.fqdn = "app-zzzzzzzzzz.tail-test.ts.net".into(),
+                _ => observed.ips = vec!["100.64.0.3".parse().unwrap()],
+            }
+            assert!(verify(&expected, &observed).is_err());
+        }
+        assert!(Assignment::for_app(&m, Uuid::new_v4(), HOST).is_err());
+        assert!(Assignment::for_app(&m, owner, "app-zzzzzzzzzz.tail-test.ts.net").is_err());
+        m.accounts[0].enabled = false;
+        assert!(assigned(&m).is_err());
+        m.accounts[0].enabled = true;
+        m.tailnet
+            .as_mut()
+            .unwrap()
+            .services
+            .get_mut(HOST)
+            .unwrap()
+            .sole_host = "other".into();
+        assert!(assigned(&m).is_err());
+    }
+
+    #[test]
+    fn domain_requires_one_label_in_the_owners_zone() {
+        let mut m = machine();
+        let owner = m.accounts[0].id;
+        let policy = m.tailnet.as_mut().unwrap();
+        policy.names = Naming::Domains;
+        policy.services.clear();
+        policy.acknowledge_public_ct = false;
+        let dir = std::path::Path::new(crate::machine::policy::EDGE_STATE)
+            .join("certificates/dev.example");
+        policy.zones.insert(
+            owner,
+            Zone {
+                suffix: "dev.example".into(),
+                certificate: dir.join("chain.pem"),
+                key: dir.join("key.pem"),
+            },
+        );
+        m.validate().unwrap();
+        let Assignment::Domain(zone) = Assignment::for_app(&m, owner, "one.dev.example").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(zone.owner_uid, m.edge_uid);
+        for wrong in [
+            "*.dev.example",
+            "one.other.example",
+            "nested.one.dev.example",
+            "dev.example",
+            HOST,
+        ] {
+            assert!(Assignment::for_app(&m, owner, wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn pending_and_failed_withdrawals_fence_the_name_and_binding() {
+        let service = Service::default();
+        let owner = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let binding = Uuid::new_v4();
+        let ticket = service.apps.acquire(owner, binding, HOST).unwrap();
+        assert!(service.apps.acquire(other, Uuid::new_v4(), HOST).is_err());
+        assert!(service.apps.acquire(owner, binding, "new.example").is_err());
+        assert_eq!(
+            service.drained(owner, binding).unwrap_err().to_string(),
+            PENDING
+        );
+        service.drained(other, binding).unwrap();
+        drop(ticket);
+        service.drained(owner, binding).unwrap();
+        let mut ticket = service.apps.acquire(owner, binding, HOST).unwrap();
+        ticket.uncertain = true;
+        drop(ticket);
+        assert_eq!(
+            service.drained(owner, binding).unwrap_err().to_string(),
+            FAILED
+        );
+        assert!(service.apps.acquire(other, Uuid::new_v4(), HOST).is_err());
+        assert!(service.apps.acquire(owner, binding, "new.example").is_err());
+        service
+            .apps
+            .acquire(other, Uuid::new_v4(), "other.example")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_keeps_late_publish_until_withdrawal_confirmation() -> Result<()> {
+        let service = Service::default();
+        let owner = Uuid::new_v4();
+        let binding = Uuid::new_v4();
+        let mut ticket = service.apps.acquire(owner, binding, HOST)?;
+        let (entered, started) = oneshot::channel();
+        let (complete, release) = oneshot::channel();
+        let (reply, caller) = oneshot::channel::<Publication>();
+        let (withdraw, withdrawing) = oneshot::channel();
+        let (ack, withdrawn) = oneshot::channel();
+        let worker = tokio::spawn(async move {
+            let published = ticket
+                .publish(move || {
+                    entered.send(()).unwrap();
+                    release.blocking_recv().unwrap();
+                    Ok(serde_json::from_str("27").unwrap())
+                })
+                .await?;
+            let id = reply.send(published).unwrap_err();
+            withdraw.send(id).unwrap();
+            withdrawn.await?;
+            ticket.confirm(Ok(()))
+        });
+        started.await?;
+        drop(caller);
+        assert!(service.apps.acquire(owner, binding, HOST).is_err());
+        complete.send(()).unwrap();
+        assert_eq!(withdrawing.await?.id().get(), 27);
+        assert_eq!(
+            service.drained(owner, binding).unwrap_err().to_string(),
+            PENDING
+        );
+        assert!(service.apps.acquire(owner, binding, HOST).is_err());
+        ack.send(()).unwrap();
+        worker.await??;
+        service.drained(owner, binding)?;
+        service.apps.acquire(owner, binding, HOST)?;
+        Ok(())
+    }
+}
