@@ -176,10 +176,16 @@ pub(super) struct Start {
 struct Status {
     row: Value,
     service_failed: bool,
+    oldest_proof: u64,
 }
 
 impl Status {
-    fn ready(self, run: Uuid, unavailable: &mut Option<Instant>) -> Result<Option<Value>> {
+    fn ready(
+        self,
+        run: Uuid,
+        began: u64,
+        unavailable: &mut Option<Instant>,
+    ) -> Result<Option<Value>> {
         let row = self.row;
         ensure!(row["run"] == json!(run), "run_changed");
         let reason = row["reason"].as_str();
@@ -191,7 +197,11 @@ impl Status {
             );
         }
         match row["state"].as_str() {
-            Some("ready") => return Ok(Some(row)),
+            // A newly requested wait must see a subsequent owner heartbeat
+            // and edge acknowledgment, even if both old leases still look live.
+            Some("ready") if self.oldest_proof > began => {
+                return Ok(Some(row));
+            }
             Some("failed" | "stopped" | "stopping" | "uncertain") => {
                 bail!("{}", reason.unwrap_or("run stopped before readiness"))
             }
@@ -501,11 +511,16 @@ impl Agent {
     }
 
     pub async fn wait(&self, id: Uuid, run: Uuid) -> Result<Value> {
+        let began = ipc::stamp()?;
         let mut unavailable = None;
         loop {
             let item = Catalog::open(&self.account, false)?.get(id)?;
             ensure!(item.lease.is_none_or(|latest| latest == run), "run_changed");
-            if let Some(row) = self.status(&item).await?.ready(run, &mut unavailable)? {
+            if let Some(row) = self
+                .status(&item)
+                .await?
+                .ready(run, began, &mut unavailable)?
+            {
                 return Ok(row);
             }
             sleep(Duration::from_millis(125)).await;
@@ -596,6 +611,7 @@ impl Agent {
         Ok(Status {
             row,
             service_failed: false,
+            oldest_proof: 0,
         })
     }
 
@@ -629,6 +645,7 @@ impl Agent {
         let application_ready =
             active && launch.is_some() && !stop && alive && phase == Some(Phase::Ready);
         let mut ready = application_ready;
+        let mut oldest_proof = report.map_or(0, |r| r.observed);
         let mut endpoints = Vec::new();
         let shares: Vec<_> = routes
             .shares
@@ -638,8 +655,14 @@ impl Agent {
             .collect();
         if let Some(launch) = launch {
             for endpoint in launch.services() {
-                let route = if active && !stop && alive {
-                    routes.state(launch.allocation.run, &endpoint.service)
+                let route = if let Some(live) = report.filter(|_| active && !stop && alive) {
+                    let (state, observed) = routes.state(
+                        live,
+                        &endpoint.service,
+                        u64::try_from(launch.allocation.generation)?,
+                    );
+                    oldest_proof = oldest_proof.min(observed);
+                    state
                 } else if active && !stop {
                     "owner_unavailable"
                 } else {
@@ -763,6 +786,7 @@ impl Agent {
         Ok(Status {
             row,
             service_failed: failed.is_some(),
+            oldest_proof,
         })
     }
 }
@@ -899,7 +923,7 @@ mod tests {
         let worker = &replacing.row["services"][0];
         assert_eq!(worker["status"], "restarting");
         assert!(worker.get("exit_code").is_none());
-        assert!(replacing.ready(run, &mut unavailable)?.is_none());
+        assert!(replacing.ready(run, 0, &mut unavailable)?.is_none());
         report["processes"]["services"][1] = json!({
             "name":"web","status":"exited","exit_issue":"status_unavailable","restartable":true
         });
@@ -909,7 +933,7 @@ mod tests {
             "web exited without a recorded status"
         );
         assert_eq!(sibling.row["next"], format!("parcela -w {id} logs web"));
-        assert!(sibling.ready(run, &mut unavailable).is_err());
+        assert!(sibling.ready(run, 0, &mut unavailable).is_err());
         Ok(())
     }
 
@@ -921,12 +945,13 @@ mod tests {
         let disconnected = || Status {
             row: json!({"workspace":id,"run":run,"state":"unavailable","reason":"edge_unavailable"}),
             service_failed: false,
+            oldest_proof: 0,
         };
-        assert!(disconnected().ready(run, &mut unavailable)?.is_none());
+        assert!(disconnected().ready(run, 0, &mut unavailable)?.is_none());
         tokio::time::advance(Duration::from_secs(11)).await;
-        assert!(disconnected().ready(run, &mut unavailable)?.is_none());
+        assert!(disconnected().ready(run, 0, &mut unavailable)?.is_none());
         tokio::time::advance(Duration::from_secs(1)).await;
-        let error = disconnected().ready(run, &mut unavailable).unwrap_err();
+        let error = disconnected().ready(run, 0, &mut unavailable).unwrap_err();
         assert!(
             error
                 .to_string()

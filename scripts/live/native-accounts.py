@@ -589,6 +589,18 @@ with socket.socket(socket.AF_UNIX) as control:
         os.kill(a["owner_pid"],signal.SIGCONT)
     assert check_app("alice",cli("alice","status","--wait"))==apid
     print("PASS a running or frozen owner blocks removal, upgrade and disable before mutation",flush=True)
+    # The just-acknowledged route is still within its lease. It must not
+    # satisfy another wait if the owner stops sending heartbeats now.
+    with ThreadPoolExecutor() as pool:
+        os.kill(a["owner_pid"], signal.SIGSTOP)
+        try:
+            waiting = pool.submit(cli, "alice", "status", "--wait")
+            time.sleep(0.25)
+            assert not waiting.done(), "wait accepted a pre-suspension heartbeat"
+            assert check_app("bob", b) == bpid
+        finally:
+            os.kill(a["owner_pid"], signal.SIGCONT)
+        assert check_app("alice", waiting.result()) == apid
     for signal_target in ["owner_pid","agent_pid"]:
         suspended=a[signal_target]
         started=time.monotonic()

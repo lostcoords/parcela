@@ -92,7 +92,7 @@ parcela -w "$WORKSPACE" down --if-run "$RUN"
 
 For a slow start, check `parcela status` or the dashboard. A missing listener, a readiness request that returns HTTP 403 and a failed worker check have different remedies. Inspect the reported service and its log. The readiness report omits response bodies. Once a check succeeds, the previous failure clears.
 
-Use the [status contract](schema/README.md#reading-status) for automation. Repeated `up` and `status --wait` report a confirmed service failure with a workspace-specific log command. Healthy siblings can keep running. Restart the failed service in `parcela ui` when offered. A clean worker can complete, but a stopped HTTP service or a worker that exited before passing its check still requires attention.
+Use the [status contract](schema/README.md#reading-status) for automation. A readiness wait requires a supervisor heartbeat after the wait began. Each HTTP endpoint also needs a fresh acknowledgment from the edge for the same owner and listener. A plain `status` returns the current observation immediately. Repeated `up` and `status --wait` report a confirmed service failure with a workspace-specific log command. Healthy siblings can keep running. Restart the failed service in `parcela ui` when offered. A clean worker can complete, but a stopped HTTP service or a worker that exited before passing its check still requires attention.
 
 Use the workspace and run IDs returned in JSON. A later run invalidates an earlier stop. A failed cleanup holds its lease until an explicit retry for that run. If a stop is pending while the edge is down, check status again when service returns. Missing ownership evidence requires inspection. Never delete the registry, ownership logs or data to force a fresh start.
 

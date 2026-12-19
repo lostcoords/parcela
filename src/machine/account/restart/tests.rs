@@ -252,3 +252,76 @@ fn recheck_after_withdrawal() -> Result<()> {
     assert!(!worker.alive());
     Ok(())
 }
+
+#[tokio::test]
+async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<()> {
+    use tokio::time::{sleep, timeout};
+
+    let dir = tempfile::tempdir()?;
+    let approved = json!({"RESTART_TEST_BINARY": std::env::current_exe()?});
+    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved)?;
+    let account = f.machine.accounts[0].clone();
+    let agent = Agent::new(account.clone(), f.machine.clone());
+    let id = f.launch.checkout.id;
+    let item = Catalog::open(&account, false)?.get(id)?;
+    let other_owner = f.report.children["web"].identity.clone().unwrap();
+    let publish = |previous_owner: bool| -> Result<()> {
+        let mut observation = Agent::observe(&account, &item)?.context("missing observation")?;
+        if previous_owner {
+            observation.report.owner = other_owner.clone();
+        }
+        let mut routes = agent.routes.write().unwrap();
+        let (runs, _) = routes.refresh(vec![observation]);
+        let handle = *runs[0].bindings.values().next().unwrap();
+        routes.applied(
+            ipc::stamp()?,
+            None,
+            [(handle, "published".into())].into(),
+            vec![],
+        );
+        Ok(())
+    };
+
+    publish(true)?;
+    let stale_owner = agent.view(&item).await?;
+    publish(false)?;
+    assert_eq!(agent.view(&item).await?["ready"], true);
+
+    // A live owner can resume and write to disk before the next pulse.
+    // The previous edge acknowledgment is still in its longer lease.
+    sleep(Duration::from_millis(1050)).await;
+    f.report.save(&f.root, Some(&f.graph))?;
+    let stale = agent.view(&item).await?;
+    assert_eq!(stale["application_ready"], true);
+    assert_eq!(stale["ready"], false);
+    assert_eq!(stale["endpoints"][0]["route"], "verifying");
+    assert_eq!(stale_owner["ready"], false);
+
+    publish(false)?;
+    // An existing, nearly expired observation cannot satisfy a *new*
+    // wait. A second pulse with the same old owner report cannot either.
+    let waiting = agent.wait(id, f.report.run);
+    tokio::pin!(waiting);
+    assert!(
+        timeout(Duration::from_millis(60), &mut waiting)
+            .await
+            .is_err()
+    );
+    publish(false)?;
+    assert!(
+        timeout(Duration::from_millis(160), &mut waiting)
+            .await
+            .is_err()
+    );
+    f.report.save(&f.root, Some(&f.graph))?;
+    publish(false)?;
+    assert_eq!(
+        timeout(Duration::from_secs(2), waiting).await??["ready"],
+        true
+    );
+    f.graph.stop();
+    until(|| {
+        f.graph.tick(|_| Ok(()))?;
+        Ok(f.graph.finished().is_some())
+    })
+}

@@ -84,6 +84,7 @@ impl Routes {
                     .filter(|(_, t)| {
                         t.generation == obs.generation
                             && t.report.owner == report.owner
+                            && t.report.lock == report.lock
                             && t.listener.same_binding(&proof)
                     });
                 let (id, lifetime, health) = match old {
@@ -141,42 +142,70 @@ impl Routes {
         self.dashboard = None;
         self.error = Some(error.into());
     }
-    pub fn handle(&self, run: Uuid, service: &str) -> Result<Uuid> {
-        ensure!(self.state(run, service) == "published", "service_not_ready");
+    fn target(&self, run: Uuid, service: &str) -> Option<(Uuid, &Target)> {
         self.targets
             .iter()
-            .find(|(_, t)| {
-                t.report.run == run && t.service == service && t.report.publishable(&t.root)
-            })
-            .map(|(id, _)| *id)
+            .find(|(_, t)| t.report.run == run && t.service == service)
+            .map(|(id, t)| (*id, t))
+    }
+
+    fn published_target(&self, run: Uuid, service: &str) -> Option<(Uuid, &Target)> {
+        self.target(run, service).filter(|(_, t)| {
+            self.edge_available() && t.health == "published" && t.report.publishable(&t.root)
+        })
+    }
+
+    pub fn handle(&self, run: Uuid, service: &str) -> Result<Uuid> {
+        self.published_target(run, service)
+            .map(|(id, _)| id)
             .context("service_not_ready")
     }
     pub fn published(&self, run: Uuid, service: &str, pid: u32) -> bool {
-        self.state(run, service) == "published"
-            && self.targets.values().any(|t| {
-                t.report.run == run
-                    && t.service == service
-                    && t.report.publishable(&t.root)
-                    && t.report
-                        .children
-                        .get(service)
-                        .and_then(|c| c.identity.as_ref())
-                        .is_some_and(|i| i.pid == pid && i.alive())
-            })
+        self.published_target(run, service)
+            .and_then(|(_, t)| t.report.children.get(service)?.identity.as_ref())
+            .is_some_and(|i| i.pid == pid && i.alive())
     }
     pub fn edge_available(&self) -> bool {
         self.last_ack
             .is_some_and(|t| ipc::stamp().is_ok_and(|now| now >= t && now - t <= 2000))
     }
 
-    pub fn state(&self, run: Uuid, service: &str) -> &str {
+    // The disk report can have advanced since the last routing scan.
+    // Compare it to the proof forward() will actually use. The same binding
+    // may span many heartbeats, so the two timestamps need not be equal.
+    pub(super) fn state(&self, report: &Report, service: &str, generation: u64) -> (&str, u64) {
         if !self.edge_available() {
-            return "edge_unavailable";
+            return ("edge_unavailable", 0);
         }
-        self.targets
-            .values()
-            .find(|t| t.report.run == run && t.service == service)
-            .map_or("not_published", |t| t.health.as_str())
+        let Some((_, t)) = self.target(report.run, service) else {
+            return ("not_published", 0);
+        };
+        if !ipc::fresh(t.report.observed)
+            || t.generation != generation
+            || t.report.owner != report.owner
+            || t.report.lock != report.lock
+            || report.replacing.as_deref() == Some(service)
+            || report
+                .children
+                .get(service)
+                .and_then(|c| c.listener.as_ref())
+                != Some(t.listener.stamp())
+        {
+            return ("verifying", 0);
+        }
+        (
+            t.health.as_str(),
+            t.report.observed.min(self.last_ack.unwrap_or(0)),
+        )
+    }
+
+    fn binding(&self, open: &Open) -> Result<&Target> {
+        let target = self.targets.get(&open.handle).context("binding_changed")?;
+        ensure!(
+            target.report.run == open.run && target.generation == open.generation,
+            "wrong_run"
+        );
+        Ok(target)
     }
 }
 
@@ -235,14 +264,7 @@ async fn dispatch(agent: Arc<Agent>, mut stream: UnixStream) -> Result<()> {
 async fn forward(agent: &Agent, stream: &mut UnixStream, open: &Open, proof: Uuid) -> Result<()> {
     let (listener, root, report, mut ended) = {
         let routes = agent.routes.read().expect("routes");
-        let t = routes
-            .targets
-            .get(&open.handle)
-            .context("binding_changed")?;
-        ensure!(
-            t.report.run == open.run && t.generation == open.generation,
-            "wrong_run"
-        );
+        let t = routes.binding(open)?;
         (
             t.listener.clone(),
             t.root.clone(),
@@ -256,7 +278,10 @@ async fn forward(agent: &Agent, stream: &mut UnixStream, open: &Open, proof: Uui
         result = async {
             ensure!(report.publishable(&root), "owner_unavailable");
             let mut app = listener.connect().await?;
-            ensure!(report.publishable(&root), "owner_changed");
+            // Re-read only under the original handle. It survives a refresh
+            // solely for an unchanged owner, lock, generation and listener.
+            let latest = agent.routes.read().expect("routes").binding(open)?.report.clone();
+            ensure!(latest.publishable(&root), "owner_changed");
             stream.write_all(proof.as_bytes()).await?;
             tokio::io::copy_bidirectional(stream, &mut app).await?;
             Ok(())
