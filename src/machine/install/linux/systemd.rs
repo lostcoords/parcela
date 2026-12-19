@@ -57,6 +57,11 @@ WantedBy=sockets.target
 }
 
 fn service(role: &str, action: &str, dependencies: &str, writable: &str) -> String {
+    let network = if role == EDGE {
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nIPAddressDeny=any\nIPAddressAllow=localhost"
+    } else {
+        "RestrictAddressFamilies=AF_UNIX"
+    };
     format!(
         "[Unit]
 Description=Parcela {role}
@@ -81,7 +86,7 @@ ProtectHome=yes
 ProtectControlGroups=yes
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
-RestrictAddressFamilies=AF_UNIX
+{network}
 ReadWritePaths={writable}
 
 [Install]
@@ -373,4 +378,84 @@ fn start_socket(port: u16) -> Result<()> {
         "systemd did not reserve both listeners"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflict_set_includes_wildcards_and_mapped_addresses_only_on_the_selected_port() {
+        for s in [
+            "127.0.0.1:443",
+            "[::1]:443",
+            "0.0.0.0:443",
+            "[::]:443",
+            "[::ffff:127.0.0.1]:443",
+        ] {
+            assert!(overlaps(s.parse().unwrap(), 443), "{s}");
+        }
+        for s in [
+            "127.0.0.2:443",
+            "[::1]:80",
+            "0.0.0.0:1443",
+            "192.168.0.1:443",
+        ] {
+            assert!(!overlaps(s.parse().unwrap(), 443), "{s}");
+        }
+        let units = parse_units(
+            "Listen=*:443 (Datagram)\nId=udp.socket\nActiveState=active\n\nId=a.socket\nActiveState=active\nListen=[::1]:443 (Stream)\nListen=127.0.0.1:443 (Stream)\n\nId=unused.socket\nListen=*:1443 (Stream)\nActiveState=inactive\n",
+        );
+        assert!(units["udp.socket"].listen.is_empty());
+        assert_eq!(units["a.socket"].listen.len(), 2);
+        assert!(!units["unused.socket"].active);
+        assert!(units["unused.socket"].listen[0].ip().is_unspecified());
+    }
+
+    #[test]
+    fn kernel_tcp_rows_decode_both_families_and_exclude_established_peers() {
+        for address in addresses(1443) {
+            let ip = match address.ip() {
+                IpAddr::V4(ip) => ip.octets().to_vec(),
+                IpAddr::V6(ip) => ip.octets().to_vec(),
+            };
+            let encoded = ip
+                .chunks_exact(4)
+                .map(|b| format!("{:08X}", u32::from_ne_bytes(b.try_into().unwrap())))
+                .collect::<String>();
+            let row = format!("0: {encoded}:05A3 00000000:0000 0A 00:00 00:00 00 1001 0 12345");
+            assert_eq!(tcp_listener(&row).unwrap(), Some((address, 1001)));
+            assert_eq!(tcp_listener(&row.replace(" 0A ", " 01 ")).unwrap(), None);
+        }
+        assert!(tcp_listener("0: 0:0").is_err());
+    }
+
+    #[test]
+    fn exact_loopback_only_and_no_access_to_homes_or_project_commands() {
+        let docs = units(443);
+        let socket = &docs[&format!("{UNITS}/{SOCKET}")];
+        let addresses: Vec<_> = socket
+            .lines()
+            .filter_map(|line| line.strip_prefix("ListenStream="))
+            .collect();
+        assert_eq!(addresses, ["127.0.0.1:443", "[::1]:443"]);
+        assert!(socket.contains("BindIPv6Only=ipv6-only\nReusePort=no"));
+        for (name, user, action) in [(ISSUER_JOB, ISSUER, "__issuer"), (EDGE_JOB, EDGE, "__edge")] {
+            let text = &docs[&format!("{UNITS}/{name}")];
+            for required in [
+                "NoNewPrivileges=yes",
+                "CapabilityBoundingSet=",
+                "ProtectHome=yes",
+                if user == ISSUER {
+                    "RestrictAddressFamilies=AF_UNIX"
+                } else {
+                    "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"
+                },
+                &format!("User={user}"),
+                &format!("ExecStart={EXECUTABLE} {action}"),
+            ] {
+                assert!(text.lines().any(|line| line == required), "{required}");
+            }
+        }
+    }
 }
