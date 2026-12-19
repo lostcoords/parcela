@@ -1,0 +1,28 @@
+#!/bin/sh
+# The test driver has no installed command and no real transport.
+set -eu
+cd "$(dirname "$0")/../.."
+export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+export CARGO_TARGET_DIR="$PWD/target/passkey"
+case "$*" in
+    ""|--browser) ;;
+    *) echo 'usage: auth/passkey/check [--browser]' >&2; exit 2 ;;
+esac
+(
+    cd auth/passkey
+    cargo fmt --check
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo test --locked
+    if [ "${1:-}" = --browser ]; then cargo build --locked --example ceremony; fi
+)
+if [ "${1:-}" != --browser ]; then exit 0; fi
+if [ "$(uname -s)" != Linux ] || [ "$(id -u)" = 0 ]; then
+    echo 'The browser proof needs a non-root Linux user and an isolated network namespace.' >&2
+    exit 2
+fi
+# Bind 443 only inside a new namespace with no routes to other machines.
+unshare --user --map-root-user --net sh -se <<'NAMESPACE'
+    ip link set lo up
+    test "$(ip -o link show | wc -l)" -eq 1
+    exec timeout -k 3 75 node tests/fixtures/hmr/check-passkey.mjs "$CARGO_TARGET_DIR/debug/examples/ceremony"
+NAMESPACE

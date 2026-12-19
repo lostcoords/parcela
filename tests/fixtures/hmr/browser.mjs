@@ -40,11 +40,14 @@ export function testProfile(dir) {
       verify(ca);
       for (const db of stores) nss(db, '-D', '-n', identity(ca));
     },
-    open({ nativeResolution = false, guestAdapter = false } = {}) {
+    open({ nativeResolution = false, guestAdapter = false, loopbackHost } = {}) {
+      if (loopbackHost !== undefined && (nativeResolution || guestAdapter || !/^[a-z0-9.-]+$/.test(loopbackHost))) {
+        throw new Error('Expected one loopback test hostname');
+      }
       return chromium.launchPersistentContext(join(home, 'profile'), {
         headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined, env,
         args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync',
-          ...(nativeResolution ? [] : ['--host-resolver-rules=MAP *.localhost 127.0.0.1, ' +
+          ...(nativeResolution ? [] : ['--host-resolver-rules=MAP ' + (loopbackHost ?? '*.localhost') + ' 127.0.0.1, ' +
             (guestAdapter ? 'MAP *.dev.example 127.0.0.1:34568, ' : '') + 'MAP * ~NOTFOUND'])]
       });
     }

@@ -1,0 +1,20 @@
+[package]
+name = "parcela-passkey"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "AGPL-3.0-only"
+publish = false
+description = "Account-side verification for the gated Parcela dashboard"
+
+[dependencies]
+rustix = { version = "1.1", features = ["time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+uuid = { version = "1.24", features = ["v4", "serde"] }
+webauthn-rs = { version = "0.6.3", default-features = false }
+
+[profile.dev]
+debug = 0
+incremental = false
