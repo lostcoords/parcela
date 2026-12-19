@@ -38,7 +38,15 @@ never frees capacity.
 
 The deadlines use the suspend-aware boot clock. The controller and the guest
 watchdog must independently stop an expired guest. Database state alone
-cannot stop a process or attest to a completed stream drain.
+cannot stop a process or attest to a completed stream drain. The disposable
+browser fixture sets its own stricter 60-second watchdog from the start of
+the final boot approval check.
+
+On a preparation failure, drop any staged resources and report the cause
+through `Reservation::failed_start`. Certificate, bind and other failures in
+the reserved phase cancel the unstarted slot. A durable start record keeps
+the slot occupied even if approval lapses immediately after the write. The
+error preserves the original cause and identifies the need for recovery.
 
 ## Recovery and retention
 
@@ -68,6 +76,7 @@ must invoke `prune` periodically. Pending records never expire.
 
 ```sh
 cargo test --offline --locked --features native --lib -- review::budget process::
+cargo test --offline --locked --features native --example native-review-browser
 ```
 
 These tests use temporary private directories, distinct synthetic account
@@ -75,32 +84,32 @@ IDs and real short-lived processes under one OS user. Two independent
 connections race for one slot. Child harnesses exit without unwinding after
 reservation, before spawn, after child registration, while running, after
 drain, after guest exit, during an uncommitted SQLite update and after
-completion. The old-boot check uses simulated boot evidence.
+completion. The old-boot check uses simulated boot evidence. The browser
+driver tests use an invalid certificate hostname and an occupied loopback
+port to check that a failed setup releases the slot with the original error.
 
-Still required for release are two real accounts and the actual service,
-a consented private repository, real browsers, sandbox destruction under
-service failure, suspend and physical reboot. Keep the ceiling at one until
-representative measurements cover startup, peak memory, disk usage and
-post-destruction usage. Optional GitHub check reporting remains disabled.
+Release still requires two real accounts, the installed service, a consented
+private repository, direct access from the Mac browser and verified sandbox
+destruction under service failure, suspend and physical reboot. Keep the
+ceiling at one until representative measurements cover startup, peak memory,
+disk usage and post-destruction usage. Optional GitHub check reporting remains disabled.
 
 ## Real guest cancellation and recovery
 
 Run [the KVM browser fixture](native-review-channel.md) with both Chromium
-and Brave on Linux. The private budget directory survives all ten
+and Brave on Linux. The private budget directory survives all fourteen
 [authorization and guest cases](native-review-authority.md#browser-authorization-and-guest-together).
 Only explicit provisioning creates the database.
 
-In the earlier three-case run on 19 December 2026, both browsers completed
-all three launches. A second
-process using a distinct synthetic account was refused during boot and
-while the preview was active. An early cancellation released the slot
-without issuing a ticket. The second controller was then killed while a
-WebSocket and an event stream were live. Both streams closed, the TLS
-listener refused connections and the recovery process checked the exact
-dead controller, launcher and QEMU identities before releasing the slot.
-The third launch went through orderly Stop, stream drain and verified
-guest exit in 148 ms with Chromium and 147 ms with Brave.
+The browser checks a second process with a distinct synthetic account
+while the launch is reserved, while the emulator starts and during active
+service. Neither contention nor an attempted reconciliation releases the
+slot. Stop and expiry while the worker holds approved inputs or waits
+for a guest handshake must release it without issuing a ticket. Killing
+the controller during a live WebSocket and event stream closes both.
+Recovery verifies the exact dead controller, launcher and QEMU identities
+before releasing the slot. The next guest starts with fresh private scratch.
 
-These are real guest and process exits on one Linux boot. Both controllers
+These are real guest and process exits on one Linux boot. All controllers
 use the same unprivileged UID. This exercise does not cover a production
 image, a live GitHub authorization, host power loss or separate OS users.

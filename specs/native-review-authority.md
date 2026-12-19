@@ -67,7 +67,7 @@ reviewer's own browser and obtain explicit consent for that revision.
 | Inspect | Fetch fresh membership, [pull metadata](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request) and [chronological reviews](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request). Require an open, non-draft, same-repository PR against the default branch, an allowlisted author distinct from the reviewer and the reviewer's latest approval for the exact head. Require a complete result of at most 100 reviews. |
 | Confirm | Consume the one-use offer from the same browser session within 60 seconds. Recheck all pins including PR and review IDs, author, base, head, image and scope. A changed approval needs a fresh decision. |
 | Reserve | Pass the returned approval immediately to the [machine budget](native-review-budget.md). On busy, discard the launch. Never queue or retry the decision. |
-| Boot | Use [the staged inputs](native-review-source.md#broker-sequence) and call `Prepared::before_boot` once with the verified peer within 60 seconds of confirmation. It rechecks the reviewer and all pins before giving the VM any source. |
+| Boot | Use [the staged inputs](native-review-source.md#broker-sequence) and call `Prepared::before_boot` once with the verified peer within 60 seconds of confirmation. It rechecks the reviewer and all pins. Only `Authorized::start` can commit a start and release the handles. |
 | Deliver | Call `recheck` after boot before issuing any [preview ticket](native-ingress-urls.md#where-the-app-actually-starts). The check must finish before the previous deadline. Only a serving launch can be live. |
 
 Run the synchronous provider calls outside the edge and its cancellation
@@ -129,13 +129,17 @@ and again after boot before sending a ticket. Each delivery check starts
 at the edge before the provider call. The edge also caps the lease at the
 authority's absolute boot-clock deadline.
 
-The script uses fresh directories for eleven cases and verifies an empty
-installation slot after each one.
+The fixture tells the reviewer its 60-second watchdog starts with the boot
+approval check. The script uses fresh directories for fourteen cases and
+verifies an empty installation slot after each one.
 
 | Case | Required observation |
 | --- | --- |
 | Stale after confirmation | An already approved replacement head cannot launch under the old consent. No emulator or ticket is created. |
 | Stop after sealing | A second synthetic account cannot reserve or reconcile the occupied slot. Stop drops all sealed inputs and releases the unstarted reservation without a ticket. |
+| Stop after approval | Stop interrupts the worker between fresh approval and durable start. The unstarted reservation is released. |
+| Expiry before spawn | The approved worker stalls through the original 20-second deadline. Neither QEMU nor a ticket may be created. |
+| Late attachment | Delay the approved worker for 18 seconds and the real guest preface for 3 seconds. Verify the running emulator is destroyed at the original deadline without a ticket. |
 | Early Stop | The owner can stop a verified emulator during channel startup. The browser receives no ticket. |
 | Crash | SIGKILL during a WebSocket and SSE closes both. Explicit recovery requires verified process exit. |
 | Stop | PR 43 runs different verified bytes with no PR 42 file, SQLite row or environment marker from the crash case. A second signed-in browser cannot stop the guest or reuse its URL. The owner's Stop drains streams before release. |
@@ -144,24 +148,28 @@ installation slot after each one.
 | Peer and signal | Loss of the simulated private peer or a real SIGTERM closes admission and destroys the guest. |
 | Expiry | Keep a WebSocket and SSE open and fetch the API 18 seconds after the last positive check. All traffic must end at the 20-second deadline plus drain time. |
 
-On 19 December 2026, Chromium 155 and Brave 1.98.60 each passed all eleven
+On 19 December 2026, Chromium 155 and Brave 1.98.60 each passed all fourteen
 cases on Linux x86-64 with KVM. These single-run observations include
 verified exit for started guests and browser detection of both stream
-closures for active previews. Expiry starts with the last positive check
-and includes the 20-second authorization window. The script separately
-verifies the durable slot after each case.
+closures for active previews. Startup expiry and late attachment are
+measured from the worker's approval signal. Serving expiry starts with
+the last positive check. Each includes the 20-second authorization window
+and teardown time.
 
 | Trigger | Chromium | Brave |
 | --- | ---: | ---: |
-| Stop after sealing | 100 ms | 100 ms |
-| Stop during boot | 203 ms | 199 ms |
-| Stop while serving | 150 ms | 150 ms |
-| Access downgrade | 104 ms | 94 ms |
-| Changed head | 104 ms | 173 ms |
-| Dismissed review | 77 ms | 88 ms |
-| Lost peer | 105 ms | 84 ms |
-| SIGTERM | 195 ms | 76 ms |
-| Expiry | 20,206 ms | 20,213 ms |
+| Stop after sealing | 206 ms | 109 ms |
+| Stop after approval | 133 ms | 116 ms |
+| Expiry before spawn | 20,396 ms | 20,376 ms |
+| Late attachment | 20,403 ms | 20,395 ms |
+| Stop during boot | 200 ms | 195 ms |
+| Stop while serving | 159 ms | 165 ms |
+| Access downgrade | 115 ms | 9 ms |
+| Changed head | 150 ms | 165 ms |
+| Dismissed review | 172 ms | 151 ms |
+| Lost peer | 191 ms | 13 ms |
+| SIGTERM | 236 ms | 85 ms |
+| Expiry while serving | 20,126 ms | 20,098 ms |
 
 The tests use real browsers, TLS and disposable QEMU guests on Linux under
 one unprivileged OS user. No GitHub repository, real credential or live

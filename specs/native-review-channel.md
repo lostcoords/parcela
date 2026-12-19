@@ -25,7 +25,9 @@ Treat the image, bridge and application as untrusted after boot.
 
 1. The guest writes the version preface `PRVW0001`. The broker sends the
    launch UUID and a fresh session UUID. The guest must echo both within the
-   20-second attachment deadline. These identifiers detect stale traffic.
+   20-second channel timeout. The driver also enforces the shorter remaining
+   approval window from the start of the boot check. A slow boot never
+   grants a fresh timeout. These identifiers detect stale traffic.
    Ownership comes from the private socket pair and verified launch.
 2. Each frame has a 16-byte session ID, a nonzero 32-bit stream ID, one
    opcode byte and a 16-bit length in network byte order. Only DATA carries
@@ -105,12 +107,12 @@ boots on Linux 7.2.11 x86-64, KVM, QEMU 11.1.4, Rust 1.95.0 and Python
 | Approval and transfer | PR 42 ran the exact Python source and binary seed under UID 1501. Scratch was initially empty. |
 | Capacity and release | Sixteen streams opened. The next was refused. Cancellation allowed reuse. |
 | Concurrent assets | Eight requests crossed a barrier while SSE stayed live and the 8 MiB download stalled. |
-| Client cancellation | The guest app recorded the SSE disconnect after 123 ms. |
+| Client cancellation | The guest app recorded the SSE disconnect after 119 ms. |
 | Request and response | A 256 KiB POST echoed byte-for-byte after a half-close and retained the escaped query. |
-| Upgrade and withdrawal | A masked WebSocket echo passed. Withdrawal through verified QEMU exit took 92 ms. |
+| Upgrade and withdrawal | A masked WebSocket echo passed. Withdrawal through verified QEMU exit took 173 ms. |
 | Fresh VM and peer loss | PR 43 ran different source with no file, SQLite row or environment marker from PR 42. Losing QEMU closed an active stream and rejected new opens. |
 | Protocol failure | A third guest reflected OPEN. The broker rejected it and closed the channel while QEMU was still alive. |
-| Wrong digest | The fourth launcher explicitly refused a mismatched digest with scratch still empty. A timeout or early exit fails this test. |
+| Wrong digest | The fourth launcher rejected a deliberately flipped digest, validated the unchanged bytes with that bit restored and verified empty scratch. Timeout, parser failure or early exit fails the test. |
 
 The channel check uses offline provider responses and programmatic
 consent to a known fixture. Direct HTTP, SSE and a WebSocket echo go
@@ -146,9 +148,11 @@ guest state are disposable.
    `/`. The tab has no opener and receives no review path or controls.
 3. The guest serves its own assets and paths. An accepted verification is
    good for at most 20 seconds from the start of that check. The ordinary
-   five-second heartbeat cannot extend it. A ticket expires by 60 seconds
-   and a launch by five minutes from the start of boot. Withdrawing the
-   lease drains streams before the fixture destroys the guest.
+   heartbeat cannot extend it. Tickets expire within 60 seconds. The
+   approval policy caps a launch at five minutes. The fixture configures
+   and displays a stricter 60-second watchdog from the boot approval check.
+   These cases exercise the earlier approval deadline. They do not measure
+   the watchdog in isolation. Withdrawal drains streams before destruction.
 
 On 19 December 2026 Chromium 155 and Brave 1.98.60 confirmed the
 cross-site POST, root HTML, JavaScript, API, escaped query, login redirect,
@@ -166,11 +170,20 @@ can retain delivered data after the guest ends. Keep B10–B12 and N10 open.
 
 ### Cancellation during startup
 
-The same Stop control works while the inputs are sealed, during verified
-emulator startup and after streaming begins. A test-only pause before
-boot checks that the slot is still reserved. Another process must be unable
-to take or reconcile the slot. Stop revokes the pending launch, drops all
-three inputs and cancels the reservation before spawn. The next case waits
-for the running emulator record, then stops the guest before admission.
-Neither cancellation may deliver a ticket. A second synthetic reviewer
-session cannot stop a running guest.
+The same Stop control works while the inputs are sealed, during the final
+approval check, while joining the worker, during verified emulator startup
+and after streaming begins. The driver polls Stop until the worker returns,
+checks the decision again before spawn and checks the absolute boot clock
+in the child before exec. Polling continues through identity discovery
+and attachment. An outstanding registration must finish even after Stop,
+so that cleanup can prove which emulator exited.
+
+Two test pauses, after sealing and after provider approval, verify that
+the unstarted slot stays reserved. Another process cannot take or reconcile
+the slot. Stop revokes the decision, drops all inputs and cancels the
+reservation. Waiting for the full approval window must cancel it too.
+The delayed-attachment test starts an emulator with two seconds remaining.
+That guest waits three seconds before sending its preface. The driver must
+close the pending channel at the original deadline and verify guest exit
+without issuing any ticket. A different browser session cannot stop a
+running guest.

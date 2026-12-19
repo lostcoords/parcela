@@ -47,12 +47,16 @@ recognize the fixed recipe and fail if it or its dependencies are missing.
    image. The immutable launch also binds scope and account. Check the live
    session and decision before and after each object read.
 4. The staged result borrows the exact launch and reservation exclusively.
-   It exposes no descriptor. Call `prepared.before_boot` with the authority
-   and current authenticated peer immediately before spawn. It checks the
-   reservation again, repeats live reviewer and revision checks, persists
-   `Reservation::starting` and verifies the boot deadline and revocation
-   signals before returning the handles. Do not call `starting` again.
-5. Only the trusted broker may use those handles. Pass an explicit descriptor
+   Call `prepared.before_boot` with the authority and authenticated peer.
+   It checks the reservation again, repeats live reviewer and revision
+   checks and returns an `Authorized` value. Both steps keep the handles
+   private and the reservation cancellable.
+5. Call `authorized.start()` immediately before spawn. It checks approval
+   on both sides of the durable `Reservation::starting` transition before
+   returning any handles. Do not call `starting` again. Monitor Stop and
+   `Launch::boot_remaining` while waiting, before spawn and through the
+   guest handshake. No phase can restart the 20-second approval clock.
+6. Only the trusted broker may use those handles. Pass an explicit descriptor
    allowlist to the private sandbox, record the launcher and emulator and
    continue the ordinary authorization and teardown checks. Boot permission
    grants no browser access. Check again before first delivery.
@@ -128,10 +132,11 @@ The source is a byte stream. Its SHA-256 travels separately from its bytes.
 
 The [host test driver](../examples/native_review/vm.rs) resolves the emulator
 and opens a private socket pair while the slot is still reserved. A blocking
-worker stages the three sealed files. Stop can revoke approval while the
-worker copies inputs. The worker waits for permission to perform the last
-approval check and persist the start record. Only then may the driver clear
-close-on-exec for those three files in the Bubblewrap child. The private
+worker stages the three sealed files, checks approval and persists the start
+record. The driver continues polling Stop until that worker returns. It
+checks the pending Stop and absolute deadline again just before fork. The
+Bubblewrap child checks `CLOCK_BOOTTIME` before exec and clears
+close-on-exec for those three files. The private
 channel uses stdin. Bubblewrap consumes the explicit file descriptors with
 `--ro-bind-data` and gives QEMU read-only copies at fixed paths. Replacing
 the original files cannot redirect a boot. No source directory is mounted.
@@ -171,9 +176,10 @@ launch or accept a guest's identity based on a response from the application.
 
 ```sh
 cargo test --offline --locked --features native --lib -- review::source
+cargo test --offline --locked --features native --example native-review-guest
 ```
 
-On 19 December 2026 all 12 source tests passed on Linux x86-64 with the
+On 19 December 2026 all 13 source tests passed on Linux x86-64 with the
 native build. The [fixtures](../src/review/source/tests.rs) use synthetic raw objects,
 a disposable SQLite reservation, an offline reviewer client and actual
 Linux seals. They check exact binary output, subtree exclusion and replacing
@@ -183,13 +189,18 @@ loss, dismissal, malformed objects, unsupported paths and size limits.
 
 The [four-guest check](native-review-channel.md#evidence-and-limits) ran
 both revisions in separate KVM guests with fresh file, database and process
-state. A deliberately mismatched digest produced an explicit guest refusal
-before any files appeared in scratch. The [browser test](native-review-authority.md#browser-authorization-and-guest-together)
+state. For the negative case the broker flips one bit of the trusted
+digest. The guest must reject the supplied digest and accept exactly the
+same firmware bytes with that bit restored. Only a complete, valid recipe
+and empty scratch allow the diagnostic. The guest never extracts this
+test transfer. Negative controls cover unchanged and unrelated hashes,
+truncation, oversized input, a modified byte and invalid or unsupported
+modes. The [browser test](native-review-authority.md#browser-authorization-and-guest-together)
 also checks a fresh PR 43 after killing the PR 42 controller and recovering
 its slot.
 
-The preparation script verifies three signed package archives but uses
-a local kernel, modules and test launcher. It computes the manifest pin
+The preparation script verifies three signed package archives. It trusts
+the local kernel, modules and test launcher. It computes the manifest pin
 locally for that run. It cannot establish independent operator approval or
 protect against the same OS account replacing the runner. GitHub data,
 repository contents, reviewer and peer are synthetic. Still required are
