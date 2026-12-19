@@ -7,6 +7,9 @@ fn main() {
 }
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_review/capacity.rs"]
+mod capacity;
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[path = "common/pki.rs"]
 mod pki;
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
@@ -28,6 +31,9 @@ async fn main() -> anyhow::Result<()> {
         net::TcpListener,
     };
     use uuid::Uuid;
+    if capacity::command()? {
+        return Ok(());
+    }
     let [port, control]: [u16; 2] = std::env::args()
         .skip(1)
         .map(|s| s.parse())
@@ -55,6 +61,7 @@ async fn main() -> anyhow::Result<()> {
         first.as_deref() == Some("launch"),
         "expected explicit consent"
     );
+    let mut slot = capacity::reserve(id, account)?;
     let mut launch = Launch::local_fixture(id, Uuid::new_v4(), control)?;
     let start = Instant::now();
     let pending = vm::Fixture::start_until(
@@ -67,6 +74,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         },
         || println!("booting"),
+        Some(&mut slot),
     )
     .await?;
     let Some(mut fixture) = pending else {
@@ -100,9 +108,11 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     let stop = Instant::now();
-    let drain = owner.withdraw().await;
+    owner.withdraw().await?;
+    slot.drained()?;
     fixture.stop()?;
-    drain?;
+    drop(fixture);
+    slot.finish()?;
     eprintln!(
         "Review withdrawal through verified guest exit in {}ms",
         stop.elapsed().as_millis()

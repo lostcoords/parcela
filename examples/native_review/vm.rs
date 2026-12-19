@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use parcela::{
     process::{self, Identity},
-    review::channel::ReviewChannel,
+    review::{budget::Reservation, channel::ReviewChannel},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -62,7 +62,7 @@ impl Drop for Guest {
 
 impl Fixture {
     pub async fn start(launch: Uuid) -> Result<Self> {
-        Self::start_until(launch, std::future::pending(), || {})
+        Self::start_until(launch, std::future::pending(), || {}, None)
             .await?
             .context("unexpected cancellation")
     }
@@ -72,7 +72,7 @@ impl Fixture {
         use parcela::ingress::Backend;
         use tokio::time::timeout;
 
-        let mut bad = Self::boot(Uuid::new_v4(), true, std::future::pending(), || {})
+        let mut bad = Self::boot(Uuid::new_v4(), true, std::future::pending(), || {}, None)
             .await?
             .context("unexpected cancellation")?;
         let limit = Duration::from_secs(2);
@@ -90,8 +90,9 @@ impl Fixture {
         launch: Uuid,
         cancel: impl Future<Output = Result<()>>,
         started: impl FnOnce(),
+        slot: Option<&mut Reservation>,
     ) -> Result<Option<Self>> {
-        Self::boot(launch, false, cancel, started).await
+        Self::boot(launch, false, cancel, started, slot).await
     }
 
     async fn boot(
@@ -99,13 +100,14 @@ impl Fixture {
         fault: bool,
         cancel: impl Future<Output = Result<()>>,
         started: impl FnOnce(),
+        mut slot: Option<&mut Reservation>,
     ) -> Result<Option<Self>> {
         tokio::pin!(cancel);
         ensure!(!launch.is_nil(), "empty test launch");
         // SAFETY: geteuid has no arguments.
         ensure!(unsafe { libc::geteuid() } != 0, "refusing host root");
         let expected = env::var("PARCELA_TEST_REVIEW_HASH").context("missing signed test image")?;
-        let seal = tokio::task::spawn_blocking(move || {
+        let mut seal = tokio::task::spawn_blocking(move || {
             let (kernel_hash, initrd_hash) =
                 expected.split_once(':').context("invalid test manifest")?;
             let kernel = sealed("kernel", 32 << 20, kernel_hash)?;
@@ -114,20 +116,33 @@ impl Fixture {
         });
         let (kernel, initrd) = tokio::select! {
             biased;
-            signal = &mut cancel => {signal?; return Ok(None);},
-            images = seal => images??,
+            signal = &mut cancel => {
+                signal?;
+                drop(seal.await??);
+                if let Some(slot)=slot {slot.cancel()?;}
+                return Ok(None);
+            },
+            images = &mut seal => images??,
         };
         let emulator = PathBuf::from(env::var_os("PARCELA_TEST_QEMU_USR").context("missing QEMU")?);
         let expected = fs::metadata(emulator.join("bin/qemu-system-x86_64"))?;
         let (broker, peer) = std::os::unix::net::UnixStream::pair()?;
         broker.set_nonblocking(true)?;
         let peer = OwnedFd::from(peer);
+        if let Some(slot) = slot.as_deref_mut() {
+            slot.starting()?;
+        }
         let mut guest = Guest {
             child: launch_guest(&kernel, &initrd, &emulator, peer, fault)?,
             emulator: None,
         };
         let owner = Identity::read(guest.child.id())?.context("test guest failed to start")?;
-        let identity = tokio::time::timeout(Duration::from_secs(5), async {
+        if let Some(slot) = slot.as_deref_mut() {
+            slot.launched(&owner)?;
+        }
+        // Between spawn and identity discovery a crash must leave an
+        // occupied slot. Keep an ordinary Stop queued through that boundary.
+        let identity = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let mut matching = process::tree(std::slice::from_ref(&owner))?
                     .into_iter()
@@ -138,24 +153,16 @@ impl Fixture {
                     });
                 if let Some(identity) = matching.next() {
                     ensure!(matching.next().is_none(), "unexpected guest process");
-                    return anyhow::Ok(Some(identity));
+                    return anyhow::Ok(identity);
                 }
                 ensure!(
                     guest.child.try_wait()?.is_none(),
                     "test guest failed to start"
                 );
-                tokio::select! {
-                    biased;
-                    signal=&mut cancel=>{signal?; return anyhow::Ok(None);},
-                    _=tokio::time::sleep(Duration::from_millis(20))=>(),
-                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await??;
-        let Some(identity) = identity else {
-            guest.stop()?;
-            return Ok(None);
-        };
         let pid = identity.pid;
         guest.emulator = Some(identity);
         ensure!(
@@ -170,13 +177,21 @@ impl Fixture {
                 "unexpected QEMU network socket"
             );
         }
+        if let Some(slot) = slot.as_deref_mut() {
+            slot.running(guest.emulator.as_ref().context("missing emulator")?)?;
+        }
         started();
         let attach = ReviewChannel::attach(launch, UnixStream::from_std(broker)?);
         let channel = tokio::select! {
             biased;
             signal=&mut cancel=>{
-                guest.stop()?;
                 signal?;
+                // No route or stream was admitted during attach.
+                if let Some(slot)=slot {
+                    slot.drained()?;
+                    guest.stop()?;
+                    slot.finish()?;
+                }else{guest.stop()?;}
                 return Ok(None);
             },
             channel=attach=>Arc::new(channel?),

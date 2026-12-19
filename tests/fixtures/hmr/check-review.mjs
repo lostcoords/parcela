@@ -1,7 +1,7 @@
 // B10–11. The trusted controller and GitHub authority are synthetic.
 // The browser, TLS listener, QEMU, guest supervisor and app are real.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -22,6 +22,8 @@ const post = "document.forms[0].submit()";
 const hash = createHash('sha256').update(post).digest('base64');
 const command = process.argv[2];
 const early = process.argv[3] === '--cancel';
+const crash = process.argv[3] === '--crash';
+const inspectBudget = (...args) => execFileSync(command, args, { timeout: 5000, stdio: ['ignore', 'ignore', 'inherit'] });
 const server = createServer();
 const contexts = [];
 let driver;
@@ -41,6 +43,7 @@ async function test() {
   driver = spawn(command, [String(edgePort), String(controlPort)], {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: { PATH: process.env.PATH, HOME: process.cwd(), PARCELA_NO_TRUST: '1',
+      PARCELA_TEST_REVIEW_BUDGET: process.env.PARCELA_TEST_REVIEW_BUDGET,
       PARCELA_TEST_QEMU_USR: process.env.PARCELA_TEST_QEMU_USR,
       PARCELA_TEST_REVIEW_HASH: process.env.PARCELA_TEST_REVIEW_HASH }
   });
@@ -176,6 +179,7 @@ async function test() {
   ]);
   if (early) {
     await started.promise;
+    inspectBudget('--busy');
     const start = performance.now();
     await Promise.all([
       page.getByRole('button', { name: 'Stop' }).click(),
@@ -267,6 +271,17 @@ async function test() {
   });
   await app.waitForFunction(() => window.active === 2);
   console.log('PASS guest root, assets, API, POST, escaped path, redirects, deep reload, WSS and SSE');
+  inspectBudget('--busy');
+  if (crash) {
+    const exit = once(driver, 'exit');
+    assert(driver.kill('SIGKILL'));
+    assert.deepEqual(await exit, [null, 'SIGKILL']);
+    await app.waitForFunction(() => window.lost === 2, null, { timeout: 2000 });
+    await assert.rejects(probe({ headers: { Cookie: auth } }), { code: 'ECONNREFUSED' });
+    inspectBudget('--recover', name.slice(3, 35));
+    console.log('PASS controller crash closed admission, WSS and SSE, recovered slot only after sandbox exit');
+    return;
+  }
   const start = performance.now();
   await Promise.all([
     page.getByRole('button', { name: 'Stop' }).click(),
@@ -294,5 +309,6 @@ try {
   server.closeAllConnections();
   await Promise.all(contexts.map(context => context.close()));
   if (driver && driver.exitCode === null && !driver.signalCode) await once(driver, 'exit');
-  if (driver) assert.equal(driver.exitCode, 0);
+  if (driver && crash) assert.equal(driver.signalCode, 'SIGKILL');
+  else if (driver) assert.equal(driver.exitCode, 0);
 }
