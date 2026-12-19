@@ -12,10 +12,20 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os/signal"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	// This test executable hosts Rust as a static library, so Rust's usual
+	// startup handling of SIGPIPE never runs. A TLS worker flushing after
+	// revocation must receive EPIPE even when it uses writev.
+	signal.Ignore(syscall.SIGPIPE)
+	m.Run()
+}
 
 type edgeRoute struct {
 	Name        string       `json:"name"`
@@ -199,6 +209,10 @@ func revokeWithin(t *testing.T, resp *http.Response, action func()) {
 	} else {
 		t.Logf("acknowledgement and stream cancellation in %s", elapsed)
 	}
+}
+
+func TestRustClosedBridge(t *testing.T) {
+	rust(t, "closed_bridge")
 }
 
 func TestRustServiceAdmission(t *testing.T) {

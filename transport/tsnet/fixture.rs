@@ -83,6 +83,7 @@ impl ResolvesServerCert for Certificates {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    ClosedBridge,
     Start {
         device: NonZeroU64,
         naming: Naming,
@@ -393,6 +394,22 @@ fn command(input: &[u8]) -> Result<()> {
     static EDGE: Mutex<Option<Fixture>> = Mutex::new(None);
     let mut edge = EDGE.lock().expect("fixture");
     match serde_json::from_slice(input)? {
+        Command::ClosedBridge => {
+            use std::{
+                io::{ErrorKind, IoSlice, Write},
+                os::unix::net::UnixStream,
+            };
+            // Force the same writev as rustls flushing close_notify on a
+            // worker after the Go side has revoked its end of the socket.
+            let result = std::thread::spawn(|| {
+                let (mut stream, peer) = UnixStream::pair()?;
+                drop(peer);
+                stream.write_vectored(&[IoSlice::new(b"header"), IoSlice::new(b"payload")])
+            })
+            .join()
+            .expect("closed bridge worker");
+            ensure!(result.is_err_and(|e| e.kind() == ErrorKind::BrokenPipe));
+        }
         Command::Start {
             device,
             naming,
