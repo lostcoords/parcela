@@ -49,7 +49,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn start(state: &Path, approved: &Value) -> Result<Self> {
+    fn start(state: &Path, approved: &Value, first_port: u16) -> Result<Self> {
         let source = state.join("checkout");
         fs::create_dir(&source)?;
         fs::write(source.join("parcela.yaml"), PLAN)?;
@@ -65,9 +65,11 @@ impl Fixture {
         let run = Uuid::new_v4();
         machine.edge_uid = state.metadata()?.uid();
         machine.local.port = 34567;
+        // Separate stores have no common reservation table. Give concurrent
+        // supervisors disjoint ranges through every restart and rebind.
         machine.backend = policy::Backend {
-            first: 29000,
-            last: 29499,
+            first: first_port,
+            last: first_port + 249,
         };
         let (_, manifest) = checkout.confirmed(None)?;
         let store = Store::fixture(state, &machine)?;
@@ -192,7 +194,7 @@ fn recheck_after_withdrawal() -> Result<()> {
 
     let dir = tempfile::tempdir()?;
     let approved = json!({"RESTART_TEST_BINARY":std::env::current_exe()?, "APP_KEY":"original"});
-    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved)?;
+    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved, 29000)?;
     let worker = f.report.children["worker"].identity.clone().unwrap();
     let starts = f.root.join("data/starts");
     let yaml = f.launch.checkout.source.join("parcela.yaml");
@@ -259,7 +261,7 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
 
     let dir = tempfile::tempdir()?;
     let approved = json!({"RESTART_TEST_BINARY": std::env::current_exe()?});
-    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved)?;
+    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved, 29250)?;
     let account = f.machine.accounts[0].clone();
     let agent = Agent::new(account.clone(), f.machine.clone());
     let id = f.launch.checkout.id;
