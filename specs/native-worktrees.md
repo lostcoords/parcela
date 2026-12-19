@@ -18,6 +18,8 @@ The list shows physical project paths, Git branch and commit or jj workspace nam
 
 Discovery opens the account index read-only and never starts the agent. It reads Git's worktree list or jj's workspace list without snapshotting the working copy. No status filters, hooks or project commands run. It makes no claim about uncommitted changes. If the optional VCS tool is unavailable, a warning explains the limited inventory. A plain directory works without either tool.
 
+A path in the VCS list can outlive the checkout. Parcela checks the physical root, shared repository and nested project path before showing a branch, commit or workspace name. If a different repository now occupies that path, the list reports `unverified` or `conflict` and omits launch instructions. Inspect and repair stale entries with your VCS.
+
 `create signup` prints the path of a stopped sibling and returns its workspace ID in JSON. Git checks out a detached local HEAD. Commit the project file first. jj uses the current working copy. A registered path stays reserved even when missing on disk. An existing directory or symlink also blocks creation. If a later step fails, inspect the retained checkout. Parcela never rolls back by deleting source.
 
 Use your VCS for other branch or revision choices. Review branch code, commands and data bindings before running `parcela up` there. Trusted worktrees run with your OS account's authority.

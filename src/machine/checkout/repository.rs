@@ -83,6 +83,25 @@ pub struct Repository<'a> {
 }
 
 impl<'a> Repository<'a> {
+    /// Two different roots may share a repository only as VCS-linked
+    /// workspaces. The selected root must still have its original control.
+    pub(super) fn includes(&self, other: &Repository<'_>) -> bool {
+        if self.vcs != other.vcs {
+            return false;
+        }
+        match (&self.identity, &other.identity) {
+            (Some(a), Some(b)) if a.verifiable() && b.verifiable() => {
+                if self.root == other.root {
+                    a == b
+                } else {
+                    a.store == b.store && (self.linked || other.linked)
+                }
+            }
+            (None, None) => self.root == other.root,
+            _ => false,
+        }
+    }
+
     pub fn locate(source: &'a Path) -> Result<Self> {
         for root in source.ancestors() {
             let jj = root.join(".jj");

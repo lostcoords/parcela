@@ -425,6 +425,70 @@ fn worktree_inventory_keeps_dirty_git_edits_and_joins_moves_by_identity() -> Res
 }
 
 #[test]
+fn a_stale_git_worktree_never_borrows_another_repositorys_registration() -> Result<()> {
+    let repo = Repo::new(false);
+    repo.create("signup")?;
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let main = db.register(&repo.project, None)?;
+    let root = repo.destination("signup");
+    let path = root.join("apps/web");
+    fs::rename(&root, repo.destination("saved"))?;
+    let replacement = Repo::new(false);
+    fs::rename(&replacement.root, &root)?;
+
+    let check = |items: Vec<_>, state: &str| -> Result<()> {
+        let inventory = worktrees::inventory(Target::Id(main.checkout.id), &items)?;
+        let rows = inventory["worktrees"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["path"] == json!(path)).unwrap();
+        assert_eq!(row["state"], state, "{row}");
+        for field in ["git", "root", "workspace", "registered_path", "name", "run"] {
+            assert!(row[field].is_null(), "{row}");
+        }
+        assert!(!row["next"].as_str().unwrap().contains("parcela"));
+        Ok(())
+    };
+    check(db.all(false)?, "unverified")?;
+    let foreign = db.register(&path, None)?;
+    foreign.checkout.validate()?;
+    check(db.all(false)?, "conflict")?;
+    let view = worktrees::inventory(Target::Id(foreign.checkout.id), &db.all(false)?)?;
+    let rows = view["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["workspace"], json!(foreign.checkout.id));
+    assert!(rows[0]["git"]["head"].is_string());
+    Ok(())
+}
+
+#[test]
+fn inventory_does_not_cross_nested_repository_or_symlink_boundaries() -> Result<()> {
+    let repo = Repo::new(false);
+    repo.create("signup")?;
+    let root = repo.destination("signup");
+    let path = root.join("apps/web");
+    let check = || -> Result<()> {
+        let view = worktrees::inventory(Target::Path(repo.project.clone()), &[])?;
+        let rows = view["worktrees"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["path"] == json!(path)).unwrap();
+        assert_eq!(row["state"], "unverified", "{row}");
+        assert!(row["git"].is_null());
+        assert!(!row["next"].as_str().unwrap().contains("parcela"));
+        Ok(())
+    };
+    let marker = root.join("apps/.git");
+    fs::create_dir(&marker)?;
+    check()?;
+    fs::remove_dir(&marker)?;
+    fs::rename(&path, root.join("apps/saved"))?;
+    symlink("saved", &path)?;
+    check()?;
+    fs::remove_file(&path)?;
+    fs::rename(root.join("apps/saved"), &path)?;
+    fs::rename(&root, repo.destination("saved"))?;
+    symlink(&repo.root, &root)?;
+    check()
+}
+
+#[test]
 fn jj_inventory_does_not_snapshot_or_discard_edits_and_pins_the_repository() -> Result<()> {
     let repo = Repo::new(true);
     repo.create("signup")?;
