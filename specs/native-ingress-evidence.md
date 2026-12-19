@@ -155,6 +155,8 @@ tailnet, public issuance or Mac-to-Tower evidence.
 | Withdrawal at `01ea7083` | Eight checks passed. Failure retained the exact name through local restart. A fresh verified device reopen cleared the failed advertisement without restoring a share. The sibling SSE stream, local dashboard and second Service survived a slow withdrawal during HTTP restart. | The guest injected delay and failure in the synthetic adapter. |
 | SDK at `da100b8b` | 25 Go tests under the race detector and eight Rust tests passed. The SDK rejected unknown withdrawal results and read back cleared state on reopen. | Isolated SDK instances with a synthetic authority. |
 
+At `4af25729` the synthetic logout fixture passed nine checks across two boots. A failed logout prevented device restart. A lost reply stayed unconfirmed until the operator explicitly attested to the matching device. A separate real SDK run against the isolated test authority passed 26 Go race tests and eight Rust tests. The SDK removed the saved profile, rejected a retired handle and left another client signed in. This does not establish live control-plane propagation or deletion of an administrative device record.
+
 A missing live approval or denied origin must keep the local service
 running. Only one external audience can hold the endpoint, including
 during verification and withdrawal. IPC version 5 reports pending stream
