@@ -57,7 +57,10 @@ impl Broker {
         );
         match request {
             Check::Reconcile(inventory) => {
-                Ok(Answer::Closed(account.channel.reconcile(&inventory)?))
+                account.reconciled.store(false, Ordering::Release);
+                let closed = account.channel.reconcile(&inventory)?;
+                account.reconciled.store(true, Ordering::Release);
+                Ok(Answer::Closed(closed))
             }
             Check::Invite(id) => {
                 let mut live = self.live()?;
@@ -97,17 +100,41 @@ impl Broker {
                 let (_, proof) = self.current(account, visitor)?;
                 Ok(Answer::Confirmed(account.channel.verify(&proof, &binding)?))
             }
-            Check::Suspend(binding) => {
+            Check::Detach(binding) => {
+                // Serialize against both steps of registration. A dropped
+                // Stage request can leave a local-only pending credential.
+                // A lost Detach reply has the same safe retry semantics.
                 let mut live = self.live()?;
-                account.channel.suspend(&binding)?;
+                let owner = live
+                    .accounts
+                    .iter()
+                    .find_map(|(id, p)| {
+                        p.upgrade()
+                            .filter(|entry| entry.session == account.session)
+                            .map(|_| *id)
+                    })
+                    .context(UNAVAILABLE)?;
+                ensure!(
+                    binding.scope()
+                        == &Scope::new(self.installation, owner, &self.tailnet, &self.fqdn)?,
+                    UNAVAILABLE
+                );
+                let assigned = account
+                    .channel
+                    .snapshot()?
+                    .into_iter()
+                    .find(|item| item.node() == binding.node());
+                if let Some(current) = &assigned {
+                    ensure!(*current == binding, UNAVAILABLE);
+                    account.channel.suspend(&binding)?;
+                }
                 live.tickets.retain(|_, t| {
                     t.session != account.session || t.visitor.node != binding.node()
                 });
-                Ok(Answer::Done)
-            }
-            Check::Unbind(binding) => {
-                let peer = account.channel.unbind(&binding)?;
-                self.forget_if_free(transport(peer))?;
+                if assigned.is_some() {
+                    let peer = account.channel.unbind(&binding)?;
+                    live.abandoned.push(transport(peer));
+                }
                 Ok(Answer::Done)
             }
         }

@@ -176,6 +176,12 @@ pub(super) async fn diagnose(
         usage,
         dashboard,
         certificate,
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        remote: machine
+            .tailnet
+            .as_ref()
+            .filter(|policy| policy.dashboard.contains(&account))
+            .map(|_| edge.device.health(account)),
     }
 }
 

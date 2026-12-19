@@ -164,11 +164,12 @@ impl Access {
         let mut state = self.credentials()?;
         state.account.suspend(binding)?;
         self.prune(&mut state)?;
-        self.done(Check::Suspend(binding.clone()))?;
-        // A broken response leaves the machine reservation suspended. The
-        // edge will not promote an orphan reservation on reconnect.
-        state.account.delete(binding, |_| Ok(()))?;
-        self.done(Check::Unbind(binding.clone()))?;
+        // A crash on either side of the acknowledgement leaves a local
+        // suspended record. It can still be enumerated and removed on the
+        // next attachment, without locking out other approved devices.
+        state.account.delete(binding, |status| {
+            self.done(Check::Detach(status.binding.clone()))
+        })?;
         Ok(())
     }
 

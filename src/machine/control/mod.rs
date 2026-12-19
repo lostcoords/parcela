@@ -34,8 +34,7 @@ pub enum Check {
     Stage { visitor: Uuid, binding: Binding },
     Activate { visitor: Uuid, binding: Binding },
     Verify { visitor: Uuid, binding: Binding },
-    Suspend(Binding),
-    Unbind(Binding),
+    Detach(Binding),
 }
 
 #[derive(Serialize, Deserialize)]

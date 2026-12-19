@@ -172,6 +172,41 @@ fn details(
             "The dashboard certificate is still valid, but renewal is pending. Check the issuer.",
         );
     }
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if let Some(t) = machine
+        .tailnet
+        .as_ref()
+        .filter(|t| t.dashboard.contains(&account.id))
+    {
+        let remote = edge.and_then(|h| h.remote.as_ref());
+        let certificate = remote.and_then(|r| r.certificate);
+        let reason = match remote {
+            None => Some("edge_unavailable"),
+            Some(r) if !r.online => Some("private_device_unavailable"),
+            Some(_)
+                if !matches!(
+                    certificate,
+                    Some(Status::Ready { .. } | Status::RenewalPending { .. })
+                ) =>
+            {
+                Some("certificate_unavailable")
+            }
+            Some(r) if !r.agent => Some("private_agent_unavailable"),
+            Some(_) => None,
+        };
+        out["remote_dashboard"] = json!({
+            "ready":reason.is_none(),
+            "reason":reason,
+            "certificate":certificate,
+            "url":reason.is_none().then(||format!("https://{}/",t.device.fqdn)),
+        });
+        out["capabilities"]["remote_dashboard"] = json!(reason.is_none());
+        if matches!(certificate, Some(Status::RenewalPending { .. })) {
+            warnings.push(
+                "The private dashboard certificate remains valid, but its renewal is pending.",
+            );
+        }
+    }
     out["warnings"] = json!(warnings);
     out["revision"] = json!(machine.revision);
     out["backend"] = json!(machine.backend);
@@ -414,6 +449,8 @@ mod tests {
             }),
             dashboard: None,
             certificate: None,
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            remote: None,
         }
     }
 

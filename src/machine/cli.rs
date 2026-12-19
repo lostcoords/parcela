@@ -436,7 +436,27 @@ fn doctor_summary(report: &Value) -> String {
             link["interface"].as_str().unwrap_or("unknown"),
             link["address"].as_str().unwrap_or("unknown")
         ));
-    } else {
+    }
+    if let Some(remote) = report["remote_dashboard"].as_object() {
+        if let Some(url) = remote["url"].as_str() {
+            lines.push(format!(
+                "Private dashboard  {url} · approve a device with parcela ui --pair"
+            ));
+        } else {
+            let problem = match remote["reason"].as_str() {
+                Some("private_agent_unavailable") => {
+                    "the account agent has not connected. Check the boot service and credential store."
+                }
+                Some("certificate_unavailable") => {
+                    "the device certificate is unavailable. Check HTTPS approval and issuance."
+                }
+                _ => {
+                    "the private device is unavailable. Check the edge, its enrolled identity and network access."
+                }
+            };
+            lines.push(format!("Private dashboard unavailable · {problem}"));
+        }
+    } else if report["lan"].is_null() {
         lines.push("Local only. Sharing, remote dashboards and review guests are disabled.".into());
     }
     if trust["system_trusted"] == false && trust["valid"] == true {

@@ -45,6 +45,17 @@ pub(crate) struct Health {
     // binding nor its name belongs in the diagnostic output.
     pub dashboard: Option<Name>,
     pub certificate: Option<crate::ingress::issuer::Status>,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub remote: Option<Remote>,
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Remote {
+    pub online: bool,
+    pub agent: bool,
+    pub certificate: Option<crate::ingress::issuer::Status>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

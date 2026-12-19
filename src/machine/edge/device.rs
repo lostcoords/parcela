@@ -208,7 +208,12 @@ impl Online {
             if let Some(loss) = loss {
                 dashboard.broker.loss(&loss.authority, loss.reason).await?;
                 let device = self.device.clone();
-                spawn_blocking(move || device.acknowledge(&loss)).await??;
+                let broker = dashboard.broker.clone();
+                spawn_blocking(move || {
+                    device.acknowledge(&loss)?;
+                    broker.after_acknowledgement(&loss)
+                })
+                .await??;
             }
         }
     }
@@ -237,6 +242,16 @@ impl Online {
 }
 
 impl Service {
+    pub fn health(&self, account: Uuid) -> super::protocol::Remote {
+        let device = self.online.borrow().upgrade();
+        let dashboard = device.as_ref().and_then(|d| d.dashboard.as_ref());
+        super::protocol::Remote {
+            online: device.is_some(),
+            agent: dashboard.is_some_and(|d| d.broker.attached(account)),
+            certificate: dashboard.map(|d| d.slot.status()),
+        }
+    }
+
     pub async fn run(&self, policy: watch::Receiver<Arc<Machine>>, epoch: Uuid) -> Result<()> {
         loop {
             let machine = policy.borrow().clone();

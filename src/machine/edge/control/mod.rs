@@ -19,7 +19,10 @@ use parcela_passkey::{Binding, Scope};
 use parcela_tsnet::{Authority, Binding as PeerId, Device, LossReason};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -38,7 +41,7 @@ const SHORT: Duration = Duration::from_secs(2);
 pub trait Network: Send + Sync + 'static {
     fn recheck(&self, authority: &Authority) -> Result<()>;
     fn forget(&self, peer: &PeerId) -> Result<()>;
-    fn restore(&self, peer: &PeerId) -> Result<()>;
+    fn restore(&self, peer: &PeerId, registry: &Registry) -> Result<()>;
 }
 
 impl Network for Device {
@@ -48,8 +51,32 @@ impl Network for Device {
     fn forget(&self, peer: &PeerId) -> Result<()> {
         Ok(self.forget_control(peer)?)
     }
-    fn restore(&self, peer: &PeerId) -> Result<()> {
-        Ok(self.restore_control(peer)?)
+    fn restore(&self, peer: &PeerId, registry: &Registry) -> Result<()> {
+        match self.restore_control(peer) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.code() == "peer_denied" => {}
+            Err(e) => return Err(e.into()),
+        }
+        // An armed but offline peer also returns peer_denied. Only a
+        // matching, ordered loss proves that the monitor was installed.
+        // Commit every earlier event before acknowledging that event.
+        loop {
+            let loss = self.loss()?.context("missing_control_loss")?;
+            let identity = &loss.authority.binding;
+            let owner = monitor(identity);
+            match loss.reason {
+                LossReason::IdentityLost => {
+                    registry.identity_lost(&owner)?;
+                }
+                LossReason::TransportLost => {
+                    registry.transport_lost(&owner, loss.authority.incarnation)?
+                }
+            }
+            self.acknowledge(&loss)?;
+            if identity == peer {
+                return Ok(());
+            }
+        }
     }
 }
 
@@ -91,6 +118,7 @@ struct Account {
     session: Session,
     rpc: Agent,
     limit: Arc<Semaphore>,
+    reconciled: AtomicBool,
 }
 
 #[derive(Default)]
@@ -98,6 +126,7 @@ struct Live {
     invitation: Option<Invitation>,
     accounts: HashMap<Uuid, Weak<Account>>,
     tickets: HashMap<Uuid, Ticket>,
+    abandoned: Vec<PeerId>,
 }
 
 impl Live {
@@ -116,14 +145,15 @@ impl Live {
     }
 
     fn close(&mut self, session: Session) {
-        self.tickets.retain(|_, ticket| ticket.session != session);
         if self
             .invitation
             .as_ref()
             .is_some_and(|i| i.session == session)
+            && let Some(id) = self.cancel()
         {
-            self.invitation = None;
+            self.abandoned.push(id);
         }
+        self.tickets.retain(|_, ticket| ticket.session != session);
     }
 
     fn expire(&mut self) -> Result<Option<PeerId>> {
@@ -169,10 +199,12 @@ impl Broker {
             !installation.is_nil() && !edge.is_nil(),
             "invalid_control_installation"
         );
-        let monitors = registry.monitors()?;
-        for item in &monitors {
-            network.restore(&transport(item.clone()))?;
+        for item in registry.monitors()? {
+            network.restore(&transport(item), &registry)?;
         }
+        // Offline monitors remain armed and identity losses have already
+        // suspended their exact reservations before admission can start.
+        let monitors = registry.monitors()?;
         match registry.monitoring() {
             dispatch::Monitoring::Restore => registry.restore_monitors(&monitors)?,
             // Reconcile only after every active, pinned monitor was
@@ -196,6 +228,14 @@ impl Broker {
         self.live.lock().map_err(|_| anyhow::anyhow!(UNAVAILABLE))
     }
 
+    pub fn attached(&self, owner: Uuid) -> bool {
+        self.live
+            .try_lock()
+            .ok()
+            .and_then(|live| live.accounts.get(&owner).and_then(Weak::upgrade))
+            .is_some_and(|a| a.rpc.live() && a.reconciled.load(Ordering::Acquire))
+    }
+
     fn forget_if_free(&self, peer: PeerId) -> Result<()> {
         let state = self.live()?;
         // Never remove monitoring for an approved, staged or unavailable
@@ -206,12 +246,19 @@ impl Broker {
                 Ok(None)
             )
         {
-            self.network.forget(&peer)?;
+            // SDK refuses to forget an unacknowledged loss. A loss
+            // coordinator retries after transport loss, and identity loss
+            // removes the monitor itself. Never restart unrelated users.
+            let _ = self.network.forget(&peer);
         }
         Ok(())
     }
 
     pub fn expire(&self) -> Result<()> {
+        let abandoned = std::mem::take(&mut self.live()?.abandoned);
+        for peer in abandoned {
+            self.forget_if_free(peer)?;
+        }
         let unused = self.live()?.expire()?;
         if let Some(unused) = unused {
             self.forget_if_free(unused)?;
@@ -243,6 +290,7 @@ impl Broker {
             session,
             rpc,
             limit: Arc::new(Semaphore::new(8)),
+            reconciled: AtomicBool::new(false),
         });
         self.live()?
             .accounts
@@ -270,6 +318,13 @@ impl Broker {
                 }
             })
             .await
+    }
+
+    pub fn after_acknowledgement(&self, loss: &parcela_tsnet::Loss) -> Result<()> {
+        if loss.reason == LossReason::TransportLost {
+            self.forget_if_free(loss.authority.binding.clone())?;
+        }
+        Ok(())
     }
 
     /// Suspend a lost identity before acknowledging the transport event.

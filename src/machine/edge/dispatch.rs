@@ -507,7 +507,8 @@ impl Channel {
         })
     }
 
-    /// Finalize only a suspended reservation after local deletion succeeds.
+    /// Release only after durable local suspension, before deleting the
+    /// local record. A lost reply leaves the account able to retry.
     /// Credential digests stay retired even after the node is released.
     pub fn unbind(&self, binding: &Binding) -> Result<Monitor> {
         self.run(true, |db, p, _| {
