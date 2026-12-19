@@ -136,12 +136,7 @@ impl Replacement {
                 matches!(report.phase, Phase::Ready | Phase::Degraded),
                 "not_ready"
             );
-            let (doc, _) = launch.checkout.confirmed(None)?;
-            ensure!(
-                doc == launch.document,
-                "plan_changed: restart the workspace for new commands"
-            );
-            super::inputs::Inputs::load(root)?.check(&launch.inputs)?;
+            owner::approved_commands(root, launch)?;
             graph.prepare_restart(&req.service)
         };
         match start() {
@@ -177,6 +172,7 @@ impl Replacement {
         report: &mut Report,
         graph: &mut Supervisor,
         limit: Duration,
+        authorize: impl Fn(Uuid) -> Result<()>,
     ) -> Result<bool> {
         if current.is_none() {
             *current = Self::begin(root, launch, report, graph, limit)?;
@@ -206,7 +202,13 @@ impl Replacement {
                 }
                 report.withdrawal = None;
             }
-            graph.advance_registered(&mut active.op, |state| report.save(root, Some(state)))
+            graph.advance_registered(&mut active.op, |state| {
+                // Withdrawal, process drain and durable registration can all
+                // block. The replacement still has no command or credentials.
+                report.save(root, Some(state))?;
+                owner::approved_commands(root, launch)?;
+                authorize(report.run)
+            })
         };
         let outcome = match advance() {
             Ok(None) => return Ok(true),
@@ -221,3 +223,6 @@ impl Replacement {
         Ok(true)
     }
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests;

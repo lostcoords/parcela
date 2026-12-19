@@ -1,0 +1,238 @@
+use super::*;
+use crate::{
+    environment::native,
+    machine::{
+        account::inputs::{self, Inputs},
+        edge::store::Store,
+        policy,
+    },
+};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    thread,
+};
+
+const PLAN: &str = r#"
+version: 1
+project: demo
+services:
+  web:
+    command: |
+      echo started >> "$PARCELA_DATA_DIR/starts"
+      exec "$RESTART_TEST_BINARY" --exact machine::account::restart::tests::recheck_after_withdrawal
+    http: {healthcheck: /}
+  worker:
+    command: 'exec /bin/sleep 60'
+"#;
+
+fn until(mut check: impl FnMut() -> Result<bool>) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !check()? {
+        ensure!(Instant::now() < deadline, "restart fixture timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+struct Fixture {
+    root: PathBuf,
+    machine: policy::Machine,
+    launch: Launch,
+    graph: Supervisor,
+    report: Report,
+    pending: Option<Replacement>,
+    _lock: Lock,
+}
+
+impl Fixture {
+    fn start(state: &Path, approved: &Value) -> Result<Self> {
+        let source = state.join("checkout");
+        fs::create_dir(&source)?;
+        fs::write(source.join("parcela.yaml"), PLAN)?;
+        let checkout = Catalog::fixture(&state.join("catalog"))?
+            .register(&source, None)?
+            .checkout;
+        let root = state.join(checkout.id.to_string());
+        private::write_json(&inputs::path(&root), approved)?;
+        let inputs = Inputs::load(&root)?;
+        let run = Uuid::new_v4();
+        let mut machine = policy::tests::fixture();
+        machine.edge_uid = state.metadata()?.uid();
+        machine.local.port = 34567;
+        machine.backend = policy::Backend {
+            first: 29000,
+            last: 29499,
+        };
+        let (_, manifest) = checkout.confirmed(None)?;
+        let store = Store::fixture(state, &machine)?;
+        let launch = Launch {
+            allocation: store.prepare(
+                &machine,
+                &machine.accounts[0],
+                &checkout.plan(&manifest, run),
+            )?,
+            checkout,
+            local_port: machine.local.port,
+            lan_candidate: false,
+            tailnet_candidates: Default::default(),
+            document: PLAN.into(),
+            inputs: inputs.fingerprint,
+            compose_digest: None,
+            boot: crate::process::boot_id()?,
+        };
+        let nodes = native::plan(
+            &manifest,
+            &launch.workspace(&manifest),
+            &root,
+            &launch.services(),
+            &launch.allocation.ports,
+            &inputs.launch,
+            false,
+        )?;
+        let lock = Lock::acquire(&root.join("owner.lock"))?;
+        let mut report = Report::starting(run, &lock)?;
+        let mut graph = Supervisor::new(nodes, &root)?;
+        until(|| {
+            graph.tick(|state| report.save(&root, Some(state)))?;
+            Ok(graph.waiting().is_empty())
+        })?;
+        report.phase = Phase::Ready;
+        report.reached_ready = true;
+        report.save(&root, Some(&graph))?;
+        Ok(Self {
+            root,
+            machine,
+            launch,
+            graph,
+            report,
+            pending: None,
+            _lock: lock,
+        })
+    }
+
+    fn tick(&mut self) -> Result<bool> {
+        self.graph
+            .tick(|state| self.report.save(&self.root, Some(state)))?;
+        Replacement::tick(
+            &mut self.pending,
+            &self.root,
+            &self.launch,
+            &mut self.report,
+            &mut self.graph,
+            Duration::from_secs(5),
+            |run| {
+                let saved = Report::load(&self.root, run)?.context("missing registration")?;
+                assert!(
+                    saved.children["web"]
+                        .identity
+                        .as_ref()
+                        .is_some_and(Identity::alive)
+                );
+                self.machine.account(self.machine.accounts[0].uid)?;
+                owner::permit_start(&self.root, run, false)
+            },
+        )
+    }
+
+    fn withdraw(&mut self) -> Result<Uuid> {
+        let request = Request {
+            id: Uuid::new_v4(),
+            owner: self.report.owner.clone(),
+            run: self.report.run,
+            service: "web".into(),
+            issued: ipc::stamp()?,
+        };
+        private::write_json(&self.root.join("restart.json"), &request)?;
+        assert!(self.tick()?);
+        assert_eq!(self.report.withdrawal, Some(request.id));
+        assert!(outcome(&self.root, request.id)?.is_none());
+        Ok(request.id)
+    }
+
+    fn acknowledge(&mut self, id: Uuid) -> Result<Result<u32, String>> {
+        private::write_json(&self.root.join("withdrawn.json"), &id)?;
+        until(|| {
+            self.tick()?;
+            Ok(self.pending.is_none())
+        })?;
+        assert_eq!(self.report.replacing, None);
+        assert_eq!(self.report.withdrawal, None);
+        Ok(outcome(&self.root, id)?
+            .context("missing restart outcome")?
+            .result)
+    }
+}
+
+#[test]
+fn recheck_after_withdrawal() -> Result<()> {
+    if std::env::var_os("RESTART_TEST_BINARY").is_some() {
+        let listener = TcpListener::bind(("127.0.0.1", std::env::var("PORT")?.parse::<u16>()?))?;
+        for stream in listener.incoming() {
+            let mut stream = stream?;
+            for line in BufReader::new(&stream).lines() {
+                if line?.is_empty() {
+                    break;
+                }
+            }
+            stream.write_all(b"HTTP/1.1 204 OK\r\nConnection: close\r\n\r\n")?;
+        }
+        return Ok(());
+    }
+
+    let dir = tempfile::tempdir()?;
+    let approved = json!({"RESTART_TEST_BINARY":std::env::current_exe()?, "APP_KEY":"original"});
+    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved)?;
+    let worker = f.report.children["worker"].identity.clone().unwrap();
+    let starts = f.root.join("data/starts");
+    let yaml = f.launch.checkout.source.join("parcela.yaml");
+    assert_eq!(fs::read_to_string(&starts)?, "started\n");
+
+    for reason in ["environment_changed", "plan_changed", "account_disabled"] {
+        let id = f.withdraw()?;
+        match reason {
+            "environment_changed" => {
+                let mut changed = approved.clone();
+                changed["APP_KEY"] = json!("replacement");
+                private::write_json(&inputs::path(&f.root), &changed)?;
+            }
+            "plan_changed" => fs::write(&yaml, PLAN.replace("echo started", "echo different"))?,
+            _ => f.machine.accounts[0].enabled = false,
+        }
+        let error = f.acknowledge(id)?.unwrap_err();
+        assert!(error.starts_with(reason), "{error}");
+        assert!(f.report.children["web"].identity.is_none());
+        assert_eq!(f.report.children["worker"].identity.as_ref(), Some(&worker));
+        assert!(worker.alive());
+        assert_eq!(fs::read_to_string(&starts)?, "started\n");
+
+        // Restoring the approved state cannot replay the failed request.
+        fs::write(&yaml, PLAN)?;
+        private::write_json(&inputs::path(&f.root), &approved)?;
+        f.machine.accounts[0].enabled = true;
+        assert!(!f.tick()?);
+    }
+    let id = f.withdraw()?;
+    let pid = f.acknowledge(id)?.unwrap();
+    assert_eq!(pid, f.report.children["web"].identity.as_ref().unwrap().pid);
+    assert_eq!(fs::read_to_string(&starts)?, "started\nstarted\n");
+    assert_eq!(f.report.children["worker"].identity.as_ref(), Some(&worker));
+    assert!(worker.alive());
+
+    // A stop arriving after the owner's polling check still closes the gate.
+    let id = f.withdraw()?;
+    owner::stop(&f.root, f.report.run)?;
+    assert_eq!(f.acknowledge(id)?.unwrap_err(), "start cancelled");
+    assert_eq!(fs::read_to_string(&starts)?, "started\nstarted\n");
+
+    f.graph.stop();
+    until(|| {
+        f.graph.tick(|_| Ok(()))?;
+        Ok(f.graph.finished().is_some())
+    })?;
+    assert!(!worker.alive());
+    Ok(())
+}

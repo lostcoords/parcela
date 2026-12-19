@@ -1,7 +1,10 @@
 //! A workspace owner runs independently of the CLI, account agent and edge.
 //! It holds the lock and records process identities before commands are
 //! released. Its only control input is a run-scoped stop or restart request.
-use super::catalog::{self, Catalog, Launch};
+use super::{
+    catalog::{self, Catalog, Launch},
+    inputs::Inputs,
+};
 use crate::{
     environment::{
         native,
@@ -15,6 +18,7 @@ use crate::{
         policy::{self, Account, Machine},
     },
     process::{self, Identity, Signals},
+    project::config::Manifest,
     state::private::{self, Lock},
 };
 use anyhow::{Context, Result, ensure};
@@ -68,6 +72,24 @@ pub struct Report {
 }
 
 impl Report {
+    pub(super) fn starting(run: Uuid, lock: &Lock) -> Result<Self> {
+        Ok(Self {
+            run,
+            owner: Identity::read(std::process::id())?.context("unknown_owner")?,
+            lock: lock.identity()?,
+            observed: ipc::stamp()?,
+            phase: Phase::Starting,
+            reached_ready: false,
+            compose_owed: false,
+            children: BTreeMap::new(),
+            processes: None,
+            waiting: Vec::new(),
+            error: None,
+            replacing: None,
+            withdrawal: None,
+        })
+    }
+
     pub(super) fn saved(root: &Path) -> Result<Option<Self>> {
         // A decoder error may quote an arbitrary field or enum value.
         catalog::optional(&root.join("owner.json"))
@@ -137,6 +159,11 @@ pub(super) fn stop_request(root: &Path) -> Result<Option<Uuid>> {
 
 pub fn stopping(root: &Path, run: Uuid) -> Result<bool> {
     Ok(stop_request(root)? == Some(run))
+}
+
+pub(super) fn permit_start(root: &Path, run: Uuid, interrupted: bool) -> Result<()> {
+    ensure!(!interrupted && !stopping(root, run)?, Cancelled);
+    Ok(())
 }
 
 pub fn stop(root: &Path, run: Uuid) -> Result<()> {
@@ -228,21 +255,7 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
     let retry = previous
         .as_ref()
         .is_some_and(|r| r.phase == Phase::CleanupFailed);
-    let mut report = Report {
-        run,
-        owner: Identity::read(std::process::id())?.context("unknown_owner")?,
-        lock: lock.identity()?,
-        observed: ipc::stamp()?,
-        phase: Phase::Starting,
-        reached_ready: false,
-        compose_owed: false,
-        children: BTreeMap::new(),
-        processes: None,
-        waiting: Vec::new(),
-        error: None,
-        replacing: None,
-        withdrawal: None,
-    };
+    let mut report = Report::starting(run, &lock)?;
     if let Some(p) = previous {
         report.children = p.children;
         report.processes = p.processes;
@@ -308,6 +321,15 @@ pub(super) fn stop_owed(launch: &Launch, report: &Report) -> bool {
     })
 }
 
+pub(super) fn approved_commands(root: &Path, launch: &Launch) -> Result<(Manifest, Inputs)> {
+    let (_, manifest) = launch
+        .checkout
+        .confirmed(Some(&policy::digest(launch.document.as_bytes())))?;
+    let inputs = Inputs::load(root)?;
+    inputs.check(&launch.inputs)?;
+    Ok((manifest, inputs))
+}
+
 fn supervise(
     account: &Account,
     root: &Path,
@@ -317,22 +339,15 @@ fn supervise(
     retry: bool,
 ) -> Result<()> {
     let signals = Signals::new()?;
-    let authorize = |run, allow_stop| -> Result<()> {
+    let authorize = |run, allow_stop: bool| -> Result<()> {
         enrolled(account)?;
-        ensure!(
-            allow_stop || (signals.received() == 0 && !stopping(root, run)?),
-            Cancelled
-        );
+        if !allow_stop {
+            permit_start(root, run, signals.received() != 0)?;
+        }
         Ok(())
     };
     let checked_plan = || -> Result<_> {
-        let (document, manifest) = launch.checkout.confirmed(None)?;
-        ensure!(
-            document == launch.document,
-            "plan_changed: cannot start or resume with a changed manifest"
-        );
-        let inputs = super::inputs::Inputs::load(root)?;
-        inputs.check(&launch.inputs)?;
+        let (manifest, inputs) = approved_commands(root, launch)?;
         let workspace = launch.workspace(&manifest);
         let project =
             data::compose::Project::read(&workspace, &manifest, &inputs.launch.environment)?;
@@ -504,6 +519,7 @@ fn supervise(
                 report,
                 &mut graph,
                 limit,
+                |run| authorize(run, false),
             )?;
         }
         if setup_pending
