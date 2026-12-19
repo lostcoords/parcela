@@ -38,6 +38,17 @@ struct Published {
     share: Option<Box<Share>>,
 }
 
+pub(super) struct Online {
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    session: Session,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    peer: ipc::Peer,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    proof: Uuid,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    alive: tokio::sync::watch::Sender<()>,
+}
+
 struct Agent {
     edge: Arc<Edge>,
     account: Account,
@@ -379,7 +390,32 @@ pub(super) async fn serve(
             return Ok(());
         }
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-        Purpose::Control { .. } => bail!("private_dashboard_disabled"),
+        Purpose::Control {
+            session,
+            data_proof,
+        } => {
+            ensure!(
+                policy
+                    .tailnet
+                    .as_ref()
+                    .is_some_and(|t| t.dashboard.contains(&account.id)),
+                "dashboard_disabled"
+            );
+            let mut parent = edge
+                .connected
+                .lock()
+                .expect("sessions")
+                .get(&account.id)
+                .filter(|a| a.session == session && a.peer == peer && a.proof == data_proof)
+                .context("dashboard_parent_lost")?
+                .alive
+                .subscribe();
+            return tokio::select! {
+                biased;
+                _=parent.changed()=>Ok(()),
+                result=edge.device.attach(account.id,stream)=>result,
+            };
+        }
         Purpose::Serve { data_proof } => data_proof,
     };
     ensure!(!data_proof.is_nil(), "missing_agent_proof");
@@ -390,10 +426,23 @@ pub(super) async fn serve(
     let owner = account.clone();
     let store = edge.store.clone();
     let dashboard = spawn_blocking(move || store.dashboard(&owner)).await??;
-    ensure!(
-        edge.connected.lock().expect("sessions").insert(account.id),
-        "agent_connected"
-    );
+    {
+        let mut connected = edge.connected.lock().expect("sessions");
+        ensure!(!connected.contains_key(&account.id), "agent_connected");
+        connected.insert(
+            account.id,
+            Online {
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                session,
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                peer,
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                proof: data_proof,
+                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                alive: tokio::sync::watch::channel(()).0,
+            },
+        );
+    }
     let mut agent = Agent {
         edge: edge.clone(),
         account,

@@ -1,0 +1,283 @@
+//! One optional private transport per installed edge. Startup, certificate
+//! renewal and control-plane outages never block local HTTPS readiness.
+use super::{
+    control::Broker,
+    dispatch::{Policy, Registry},
+};
+use crate::{
+    ingress::{
+        issuer::{Certificates, Slot},
+        tailnet::{self, Listener},
+    },
+    machine::policy::{EDGE_STATE, Machine, Naming, Tailnet},
+};
+use anyhow::{Context, Result, ensure};
+use parcela_tsnet::{Destination, Device, Incoming, Publication};
+use rustls::{RootCertStore, crypto::CryptoProvider};
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::Path,
+    sync::{Arc, Weak},
+    time::Duration,
+};
+use tokio::{
+    net::UnixStream,
+    sync::watch,
+    task::{JoinSet, spawn_blocking},
+    time::{MissedTickBehavior, interval, sleep},
+};
+use uuid::Uuid;
+
+pub(super) struct Service {
+    online: watch::Sender<Weak<Online>>,
+}
+
+impl Default for Service {
+    fn default() -> Self {
+        Self {
+            online: watch::channel(Weak::new()).0,
+        }
+    }
+}
+
+struct Dashboard {
+    broker: Arc<Broker>,
+    slot: Slot,
+}
+
+struct Online {
+    device: Arc<Device>,
+    listener: Arc<Listener>,
+    dashboard: Option<Dashboard>,
+}
+
+fn dispatch(machine: &Machine, policy: &Tailnet) -> Result<Registry> {
+    let dir = Path::new(EDGE_STATE).join("dispatch");
+    let assignment = Policy::new(
+        machine,
+        &policy.device.tailnet,
+        &policy.device.node,
+        &policy.device.fqdn,
+        policy.dashboard.iter().copied(),
+    )?;
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {
+            // EDGE_STATE has a setgid bit for the issuer's read-only view
+            // of local authorizations. No part of dispatch is shared.
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+            let registry = Registry::initialize(&dir, assignment)?;
+            fs::File::open(EDGE_STATE)?.sync_all()?;
+            Ok(registry)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Registry::open(&dir, assignment)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn roots() -> RootCertStore {
+    RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+}
+
+async fn refresh(device: Arc<Device>, slot: Slot, publication: Option<Publication>) -> Result<()> {
+    spawn_blocking(move || {
+        let material = device.certificate(publication)?;
+        slot.load_embedded(
+            material.chain.as_bytes(),
+            material.key.as_bytes(),
+            &roots(),
+            &rustls::crypto::aws_lc_rs::default_provider(),
+        )
+    })
+    .await?
+}
+
+impl Online {
+    fn open(machine: &Machine, epoch: Uuid) -> Result<Arc<Self>> {
+        let policy = machine
+            .tailnet
+            .as_ref()
+            .context("private_dashboard_disabled")?;
+        let certs = Arc::new(Certificates::operator());
+        let crypto: Arc<CryptoProvider> = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let naming = match policy.names {
+            Naming::Services => tailnet::Naming::Services,
+            Naming::Domains => tailnet::Naming::Domains(
+                policy
+                    .zones
+                    .iter()
+                    .map(|(&id, zone)| (id, zone.suffix.clone()))
+                    .collect(),
+            ),
+        };
+        let listener = Arc::new(Listener::new(
+            tailnet::Device {
+                tailnet: policy.device.tailnet.clone(),
+                fqdn: policy.device.fqdn.clone(),
+                ips: policy.device.ips.clone(),
+            },
+            naming,
+            certs.clone(),
+            crypto,
+        )?);
+        let registry = dispatch(machine, policy)?;
+        let device = Arc::new(Device::open(&policy.config(), &policy.device)?);
+        let dashboard = if policy.dashboard.is_empty() {
+            None
+        } else {
+            let slot = certs.reserve(&policy.device.fqdn, Uuid::new_v4())?;
+            let broker =
+                Broker::start(machine.id, epoch, &policy.device, registry, device.clone())?;
+            Some(Dashboard { broker, slot })
+        };
+        Ok(Arc::new(Self {
+            device,
+            listener,
+            dashboard,
+        }))
+    }
+
+    fn admit(&self, incoming: Incoming, connections: &mut JoinSet<()>) -> Result<()> {
+        let Incoming {
+            tls,
+            peer,
+            source,
+            destination,
+            listener,
+            control,
+            control_only,
+        } = incoming;
+        let mut peer = self
+            .listener
+            .peer(&peer.node, peer.user, peer.incarnation)?;
+        if control_only {
+            peer.control_only();
+        }
+        let service = match listener {
+            Destination::Node => None,
+            Destination::Service { publication, fqdn } => Some((publication.id(), fqdn)),
+        };
+        let evidence = tailnet::Evidence {
+            peer,
+            source,
+            destination,
+            service,
+        };
+        if let Some(verified) = control {
+            let dashboard = self.dashboard.as_ref().context("dashboard_disabled")?;
+            let slot = dashboard.slot.clone();
+            let broker = dashboard.broker.clone();
+            connections.spawn(self.listener.accept_device(tls, evidence, move |io, h2| {
+                broker.serve(io, h2, verified, slot)
+            })?);
+        } else {
+            connections.spawn(self.listener.accept(tls, evidence)?);
+        }
+        Ok(())
+    }
+
+    async fn accept(&self) -> Result<()> {
+        let mut connections = JoinSet::new();
+        loop {
+            while connections.try_join_next().is_some() {}
+            let device = self.device.clone();
+            if let Some(incoming) = spawn_blocking(move || device.accept()).await?? {
+                // Malformed or over-quota streams are an individual refusal.
+                let _ = self.admit(incoming, &mut connections);
+            }
+        }
+    }
+
+    async fn maintain(&self) -> Result<()> {
+        let Some(dashboard) = &self.dashboard else {
+            return std::future::pending().await;
+        };
+        let mut clock = interval(Duration::from_millis(150));
+        clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            clock.tick().await;
+            let device = self.device.clone();
+            let broker = dashboard.broker.clone();
+            let loss = spawn_blocking(move || {
+                broker.expire()?;
+                Ok::<_, anyhow::Error>(device.loss()?)
+            })
+            .await??;
+            if let Some(loss) = loss {
+                dashboard.broker.loss(&loss.authority, loss.reason).await?;
+                let device = self.device.clone();
+                spawn_blocking(move || device.acknowledge(&loss)).await??;
+            }
+        }
+    }
+
+    async fn renew(&self) -> Result<()> {
+        let Some(dashboard) = &self.dashboard else {
+            return std::future::pending().await;
+        };
+        loop {
+            let retry = dashboard.slot.renewal_due()
+                && refresh(self.device.clone(), dashboard.slot.clone(), None)
+                    .await
+                    .is_err();
+            sleep(Duration::from_secs(if retry { 60 } else { 300 })).await;
+        }
+    }
+
+    async fn watch(&self, policy: &Tailnet) -> Result<()> {
+        loop {
+            sleep(Duration::from_secs(2)).await;
+            let device = self.device.clone();
+            let observed = spawn_blocking(move || device.status(None)).await??;
+            ensure!(observed == policy.device, "private_device_changed");
+        }
+    }
+}
+
+impl Service {
+    pub async fn run(&self, policy: watch::Receiver<Arc<Machine>>, epoch: Uuid) -> Result<()> {
+        loop {
+            let machine = policy.borrow().clone();
+            let Some(assignment) = machine.tailnet.as_ref() else {
+                return std::future::pending().await;
+            };
+            let launch = machine.clone();
+            match spawn_blocking(move || Online::open(&launch, epoch)).await {
+                Ok(Ok(online)) => {
+                    self.online.send_replace(Arc::downgrade(&online));
+                    tokio::select! {
+                        _=online.accept()=>{},
+                        _=online.renew()=>{},
+                        _=online.maintain()=>{},
+                        _=online.watch(assignment)=>{},
+                    }
+                    self.online.send_replace(Weak::new());
+                    let _ = spawn_blocking(move || drop(online)).await;
+                }
+                _ => {
+                    self.online.send_replace(Weak::new());
+                }
+            }
+            // Never invoke enrollment or change device, name policy or
+            // backend on loss. The SDK holds an exclusive directory lease.
+            sleep(Duration::from_secs(10)).await;
+        }
+    }
+
+    pub async fn attach(&self, account: Uuid, stream: UnixStream) -> Result<()> {
+        let mut device = self.online.subscribe();
+        let state = device
+            .borrow_and_update()
+            .upgrade()
+            .context("device_unavailable")?;
+        let dashboard = state.dashboard.as_ref().context("dashboard_disabled")?;
+        ensure!(dashboard.slot.current().is_some(), "certificate_pending");
+        tokio::select! {
+            biased;
+            _=device.changed()=>Ok(()),
+            result=dashboard.broker.clone().attach(account,stream)=>result,
+        }
+    }
+}

@@ -340,8 +340,17 @@ impl Agent {
         )
         .await?;
         let welcome: Welcome = timeout(CHECK, ipc::read(&mut stream)).await??;
+        let machine = policy::Machine::load()?;
+        let enrolled = machine
+            .tailnet
+            .as_ref()
+            .context("private_dashboard_disabled")?;
         ensure!(
-            welcome.session.epoch == auth.session.epoch && welcome.session.id != auth.session.id,
+            welcome.session.epoch == auth.session.epoch
+                && welcome.session.id != auth.session.id
+                && enrolled.dashboard.contains(&self.account.id)
+                && enrolled.device.tailnet == welcome.scope.tailnet()
+                && enrolled.device.fqdn == welcome.scope.fqdn(),
             "wrong_epoch"
         );
         self.serve_private(stream, welcome).await
@@ -376,6 +385,12 @@ impl Agent {
             let auth = *current.borrow_and_update();
             if let Some(auth) = auth
                 && self.account.headless
+                && self
+                    .enrolled()?
+                    .0
+                    .tailnet
+                    .as_ref()
+                    .is_some_and(|t| t.dashboard.contains(&self.account.id))
             {
                 tokio::select! {
                     biased;

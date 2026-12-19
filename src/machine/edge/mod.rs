@@ -2,6 +2,8 @@
 //! and never receives a dial target. The issuer never listens on TCP.
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 pub mod control;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+mod device;
 mod directory;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 pub mod dispatch;
@@ -27,7 +29,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use directory::Directory;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::Path,
     sync::{Arc, Mutex, atomic::AtomicU64},
     time::Duration,
@@ -79,7 +81,9 @@ struct Edge {
     store: Store,
     directory: Arc<Directory>,
     revision: AtomicU64,
-    connected: Mutex<HashSet<Uuid>>,
+    connected: Mutex<HashMap<Uuid, session::Online>>,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    device: device::Service,
     issuer_check: health::IssuerCheck,
 }
 
@@ -103,6 +107,8 @@ impl Edge {
                     && next.lan == old.lan,
                 "incompatible_machine_policy"
             );
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            ensure!(next.tailnet == old.tailnet, "private_policy_changed");
             let changed = next.clone();
             let store = self.store.clone();
             spawn_blocking(move || store.sync_policy(&changed)).await??;
@@ -204,10 +210,19 @@ pub async fn run() -> Result<()> {
         store,
         directory: directory.clone(),
         connected: Mutex::default(),
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        device: device::Service::default(),
         issuer_check: health::IssuerCheck::default(),
     });
     let socket = ipc::bind(path, 0o666).await?;
+    let transport = async {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        return edge.device.run(edge.policy.subscribe(), edge.epoch).await;
+        #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+        std::future::pending::<Result<()>>().await
+    };
     tokio::select! {
+        result=transport=>result,
         result=listener.run()=>result.context("https_stopped"),
         result=directory.maintain()=>result,
         result=edge.clone().monitor()=>result,
