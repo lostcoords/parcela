@@ -409,6 +409,7 @@ fn supervise(
             report.error = Some(format!("{error:#}"));
             report.save(root, Some(&graph))?;
         }
+        let mut setup_lock = None;
         let mut changed = match graph.tick(|state| {
             // In a stopping graph only a pending stop command can reach
             // this gate. Never release one against a replacement daemon.
@@ -421,8 +422,12 @@ fn supervise(
             report.save(root, Some(state))?;
             // The command is still gated. Recheck after every blocking
             // verification and durable write before releasing the job.
+            let releasing_setup = !setup_permitted && report.children.contains_key("setup");
+            if releasing_setup {
+                setup_lock = Some(start.authorize_setup(&workspace, &manifest)?);
+            }
             authorize(report.run, report.phase == Phase::Stopping)?;
-            setup_permitted |= report.children.contains_key("setup");
+            setup_permitted |= releasing_setup;
             Ok(())
         }) {
             Ok(changed) => changed,
@@ -434,6 +439,7 @@ fn supervise(
             }
             Err(error) => return Err(error),
         };
+        drop(setup_lock);
         if report.phase != Phase::Stopping && ready_once {
             changed |= super::restart::Replacement::tick(
                 &mut replacement,

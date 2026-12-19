@@ -324,6 +324,40 @@ fn retained_notices_match_path_project_or_checkout_without_opening_external_data
 }
 
 #[test]
+fn setup_gate_checks_late_retention_and_the_exact_pending_generation() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let mut ws = f.workspace("delayed")?;
+    let start = inv.clone().begin(&ws, &f.manifest)?;
+    drop(start.authorize_setup(&ws, &f.manifest)?);
+    let (_, id) = put_notice(
+        inv,
+        &serde_json::json!({
+            "schema":1, "project":"archived", "source":ws.context.source,
+            "checkout_identity":"born:201:901", "data":"/absent/offline"
+        }),
+    )?;
+    let view = inv.inspect(&ws, &f.manifest)?;
+    assert!(view.review()?.is_none());
+    assert!(
+        start
+            .authorize_setup(&ws, &f.manifest)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains(&id)
+    );
+    inv.resolve_setup(&ws, &f.manifest, 1, Resolution::Retry)?;
+    let review = inv.inspect(&ws, &f.manifest)?.review()?.unwrap();
+    inv.choose_fresh(&ws, &f.manifest, &review.token)?;
+    ws.context.generation = 2;
+    let next = inv.clone().begin(&ws, &f.manifest)?;
+    assert!(start.authorize_setup(&ws, &f.manifest).is_err());
+    drop(next.authorize_setup(&ws, &f.manifest)?);
+    Ok(())
+}
+
+#[test]
 fn later_setup_after_a_run_without_a_hook_requires_review_and_keeps_existing_data() -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;

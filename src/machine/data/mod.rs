@@ -98,6 +98,31 @@ impl Start {
         self.setup
     }
 
+    /// A host dependency may have delayed setup long after reservation.
+    /// Keep the inventory locked until the supervisor releases the command.
+    pub fn authorize_setup(
+        &self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+    ) -> Result<private::Lock> {
+        let lock = self.inventory.lock()?;
+        let view = self.inventory.inspect(workspace, manifest)?;
+        let generation = self.generation;
+        ensure!(
+            self.setup
+                && workspace.context.generation == generation
+                && view
+                    .resource
+                    .as_ref()
+                    .is_some_and(|record| record.id == self.id
+                        && record.generation == generation
+                        && record.setup == Setup::Pending { generation }),
+            "setup decision changed, inspect the workspace again"
+        );
+        view.allow_setup()?;
+        Ok(lock)
+    }
+
     /// Invoke only for a durably recorded exit status of zero, including
     /// when adopting that child's record after a supervisor crash.
     pub fn setup_completed(&self) -> Result<()> {

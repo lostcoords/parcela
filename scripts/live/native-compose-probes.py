@@ -1,6 +1,8 @@
 """Pause real Docker CLI inspections only in the disposable Linux guest."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,8 +48,54 @@ def delayed_probe():
         os.close(fd)
 
 
+def delayed_setup(guest, name, stop=""):
+    source = guest.prepare(name)
+    manifest = guest.MANIFEST.replace("[dependencies]", "[dependencies, gate]", 1)
+    manifest += """  gate:
+    command: 'echo started > gate-started; exec /usr/bin/sleep 900'
+    healthcheck: test -f release-setup
+""" + stop
+    guest.owned(source / "parcela.yaml", manifest)
+    return source
+
+
+def blocked(guest, source):
+    guest.guest.poll(lambda: (source / "gate-started").exists())
+    status = guest.cli(source, "status")
+    report = json.loads((Path(status["environment_file"]).parent / "owner.json").read_text())
+    assert "gate" in report["children"] and "setup" not in report["children"]
+    expected = {"status": "pending", "generation": status["generation"]}
+    assert guest.resource(status["workspace"])["setup"] == expected
+    assert not (source / "setup-count").exists()
+    return status
+
+
+def late_retention(guest):
+    source = delayed_setup(guest, "late")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        start = pool.submit(guest.cli, source, "up", success=False)
+        status = blocked(guest, source)
+        notice = json.dumps({"schema": 1, "project": "archived", "source": str(source),
+                             "checkout_identity": "born:1:2", "data": "/absent/offline"})
+        folder = Path("/home/alice/.local/share/parcela/resources")
+        digest = hashlib.sha256(notice.encode()).hexdigest()
+        with open(folder / "inventory.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            guest.owned(folder / (digest + ".retained"), notice)
+        guest.owned(source / "release-setup", "yes")
+        failure = start.result()["error"]
+        assert "retained_data" in failure and digest in failure, failure
+    guest.guest.poll(lambda: not guest.cli(source, "status")["active"])
+    resource = guest.resource(status["workspace"])
+    assert resource["setup"]["status"] == "fresh" and not resource["compose"]["program"]["active"]
+    assert "retained_data" in guest.cli(source, "up", success=False)["error"]
+    assert not (source / "setup-count").exists() and not guest.docker("ps", "-q")
+    print("PASS late retention blocks health-gated setup, releases dependencies and requires fresh review", flush=True)
+
+
 def exercise(guest):
     assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
+    late_retention(guest)
     accounts = guest.guest
     source = guest.prepare("probes")
     service_names = [f"worker{i}" for i in range(6)]

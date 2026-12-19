@@ -94,10 +94,14 @@ def prepare(name):
     return source
 
 
-def inventory(workspace):
+def resource(workspace):
     filename = Path("/home/alice/.local/share/parcela/resources") / (workspace + ".json")
     assert filename.stat().st_mode & 0o777 == 0o600
-    return json.loads(filename.read_text())["compose"]
+    return json.loads(filename.read_text())
+
+
+def inventory(workspace):
+    return resource(workspace)["compose"]
 
 
 def verify(source, status):

@@ -33,12 +33,26 @@ impl View {
     /// Bind consent to the exact list the owner saw. A newly reserved
     /// directory, restore, or intervening run also invalidates the dialog.
     pub fn review(&self) -> Result<Option<Review>> {
-        if self.retained.is_empty()
-            || self
-                .resource
-                .as_ref()
-                .is_some_and(|r| r.setup != Setup::Fresh)
+        if self
+            .resource
+            .as_ref()
+            .is_some_and(|r| r.setup != Setup::Fresh)
         {
+            return Ok(None);
+        }
+        let Some(matches) = self.unreviewed()? else {
+            return Ok(None);
+        };
+        let token = crate::machine::policy::digest(&serde_json::to_vec(&(
+            self.id,
+            &self.resource,
+            &matches,
+        ))?);
+        Ok(Some(Review { matches, token }))
+    }
+
+    fn unreviewed(&self) -> Result<Option<String>> {
+        if self.retained.is_empty() {
             return Ok(None);
         }
         let digest = crate::machine::policy::digest;
@@ -51,8 +65,7 @@ impl View {
         {
             return Ok(None);
         }
-        let token = digest(&serde_json::to_vec(&(self.id, &self.resource, &matches))?);
-        Ok(Some(Review { matches, token }))
+        Ok(Some(matches))
     }
 
     pub fn allow_start(&self) -> Result<()> {
@@ -67,8 +80,15 @@ impl View {
                 "Compose cleanup is pending, inspect resource {} before starting",
                 self.id
             );
+            if matches!(resource.setup, Setup::Complete { .. }) {
+                return Ok(());
+            }
         }
-        if self.review()?.is_some() {
+        self.allow_setup()
+    }
+
+    pub fn allow_setup(&self) -> Result<()> {
+        if self.unreviewed()?.is_some() {
             anyhow::bail!(
                 "retained_data: review {} and all matching records in the dashboard before setup",
                 self.retained[0].filename()
