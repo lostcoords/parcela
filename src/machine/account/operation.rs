@@ -88,6 +88,23 @@ pub fn stopped_locks(account: &Account, id: Uuid) -> Result<(Lock, Lock)> {
     Ok((op, owner))
 }
 
+// Recovery briefly owns the operation lock until the new owner registers.
+// A failed owner also publishes its last report just before dropping its lock.
+// Let a stop cross either handoff, then recheck the exact run under the lock.
+async fn stop_lock(path: &Path) -> Result<Lock> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(lock) = Lock::try_acquire(path)? {
+            return Ok(lock);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "operation_busy: inspect parcela status before retrying"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
 impl Agent {
     pub(super) async fn start(
         &self,
@@ -248,7 +265,7 @@ impl Agent {
         let id = item.checkout.id;
         let root = catalog::runtime(&self.account, id);
         let run = {
-            let _op = Lock::acquire(&root.join("operation.lock"))?;
+            let _op = stop_lock(&root.join("operation.lock")).await?;
             let fresh = Catalog::open(&self.account, false)?.get(id)?;
             ensure!(
                 item.checkout == fresh.checkout,
@@ -258,6 +275,7 @@ impl Agent {
             let Some(run) = fresh.lease else {
                 return self.view(&fresh);
             };
+            ensure!(item.lease == Some(run), "run_changed");
             if let Some(stamp) = approval {
                 stamp.begin(self, &fresh).await?;
             } else {
@@ -286,6 +304,7 @@ impl Agent {
                 return Err(error);
             }
             if retry {
+                drop(stop_lock(&root.join("owner.lock")).await?);
                 self.spawn_owner(id, run, true).await?;
             }
             run
@@ -499,5 +518,35 @@ impl Agent {
                 "shares":shares,"next":next, "checkout_state":checkout_state
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_waits_for_a_handoff_but_never_steals_a_lock() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()?;
+        let path = root.path().canonicalize()?.join("operation.lock");
+        let recovering = Lock::acquire(&path)?;
+        let stop = stop_lock(&path);
+        tokio::pin!(stop);
+        assert!(
+            timeout(Duration::from_millis(100), &mut stop)
+                .await
+                .is_err()
+        );
+        drop(recovering);
+        let acquired = stop.await?;
+        assert!(Lock::try_acquire(&path)?.is_none());
+        let busy = stop_lock(&path).await.err().context("stole the lock")?;
+        assert!(busy.to_string().contains("operation_busy"));
+        drop(acquired);
+        assert!(Lock::try_acquire(&path)?.is_some());
+        Ok(())
     }
 }

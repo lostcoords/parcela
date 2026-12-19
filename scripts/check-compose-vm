@@ -14,11 +14,11 @@ guest="$base/scripts/live/native-compose-guest.sh"
 source "$base/scripts/live/arch-vm.sh"
 cd "$base"
 if (( rootless )); then
-    groups=8
+    groups=9
     [[ -x "$root/usr/bin/rootlesskit" ]] || { echo "Supply signed RootlessKit package" >&2; exit 2; }
     touch "$root/test-rootless"
 else
-    groups=12
+    groups=13
     cargo test --no-run --lib --locked --message-format=json >"$tmp/artifact"
     binary=$(python3 - "$tmp/artifact" <<'PY'
 import json, sys
@@ -41,5 +41,5 @@ if ! run_guest 190 3 || ! grep -q '^PARCELA-COMPOSE-COMPLETE' "$tmp/log"; then
     tail -n 50 "$tmp/log" >&2
     exit 1
 fi
-[[ $(grep -c '^PASS ' "$tmp/log") == "$groups" ]]
 grep '^PASS ' "$tmp/log"
+[[ $(grep -c '^PASS ' "$tmp/log") == "$groups" ]]

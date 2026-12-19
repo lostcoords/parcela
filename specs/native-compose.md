@@ -145,10 +145,11 @@ order. Their detached signatures must be adjacent.
 
 The installed test exercises two same-label HTTPS checkouts, setup through
 exact writer and reader IDs, agent-side refusal of dashboard start, a
-killed workspace owner, a changed file and context, stale stop, withdrawal
-after a dependency exits and stop with a missing checkout. A replacement
-daemon on the original socket must leave cleanup pending. The original
-daemon and exact run can finish it. Independent stopped-resource tests
+killed workspace owner, immediate stop during owner recovery, a changed
+file and context, stale stop, withdrawal after a dependency exits and stop
+with a missing checkout. Five consecutive run-checked retries against a
+replacement daemon on the original socket must leave cleanup pending.
+Only the original daemon and exact run can finish it. Independent stopped-resource tests
 cover foreign labels, cross-project network modes, interrupted cleanup
 and retained volume bytes.
 

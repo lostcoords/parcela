@@ -80,6 +80,10 @@ impl Report {
     pub fn alive(&self, root: &Path) -> bool {
         self.owner.alive() && self.lock.locked(&root.join("owner.lock")).unwrap_or(false)
     }
+    pub(super) fn recovery_blocked(&self) -> bool {
+        matches!(self.phase, Phase::Uncertain | Phase::CleanupFailed)
+            || (!self.phase.done() && self.owner.alive())
+    }
     pub fn publishable(&self, root: &Path) -> bool {
         matches!(self.phase, Phase::Ready | Phase::Degraded)
             && ipc::fresh(self.observed)
@@ -302,7 +306,7 @@ fn supervise(
             recover,
             || {
                 ensure!(
-                    signals.received() == 0 && !stopping(root, report.run)?,
+                    recover || (signals.received() == 0 && !stopping(root, report.run)?),
                     "start cancelled"
                 );
                 let current = Machine::load()?;

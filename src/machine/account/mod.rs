@@ -186,8 +186,20 @@ impl Agent {
 
     /// Only reconcile after an explicit launch intent was recorded. A lost
     /// prepare reply can be released, never converted to a fresh start.
-    async fn reconcile(&self, id: Uuid, run: Uuid, online: bool) -> Result<()> {
+    async fn reconcile(&self, observed: Item, online: bool) -> Result<()> {
+        let id = observed.checkout.id;
+        let run = observed.lease.context("invalid lease")?;
         let root = catalog::runtime(&self.account, id);
+        // An idle scan must not take the operator's lock on every pulse.
+        // A stale observation can only defer work until the next pulse.
+        // After a reboot the saved process and stop evidence still matters.
+        if let Some(boot) = observed.activated_boot
+            && boot == process::boot_id()?
+            && let Some(report) = Report::load(&root, run)?
+            && report.recovery_blocked()
+        {
+            return Ok(());
+        }
         let Some(_op) = Lock::try_acquire(&root.join("operation.lock"))? else {
             return Ok(());
         };
@@ -220,9 +232,7 @@ impl Agent {
                     "cleanup_uncertain: outstanding stop from a previous boot"
                 );
             } else if !report.phase.done() {
-                if matches!(report.phase, Phase::Uncertain | Phase::CleanupFailed)
-                    || report.owner.alive()
-                {
+                if report.recovery_blocked() {
                     return Ok(());
                 }
                 drop(pin);
@@ -252,7 +262,7 @@ impl Agent {
         Ok(())
     }
 
-    async fn observations(&self) -> Result<(Vec<Observation>, Vec<(Uuid, Uuid)>)> {
+    async fn observations(&self) -> Result<(Vec<Observation>, Vec<Item>)> {
         let mut scans = JoinSet::new();
         for item in Catalog::open(&self.account, false)?.all(true)? {
             let account = self.account.clone();
@@ -267,7 +277,7 @@ impl Agent {
             let (item, observed) = done?;
             match observed {
                 Ok(Some(proof)) => observations.push(proof),
-                _ => unresolved.push((item.checkout.id, item.lease.context("invalid lease")?)),
+                _ => unresolved.push(item),
             }
         }
         Ok((observations, unresolved))
@@ -336,8 +346,8 @@ impl Agent {
             Err(error) => Err(error),
         };
         drop(order);
-        for (id, run) in unresolved {
-            if let Err(error) = self.reconcile(id, run, applied.is_ok()).await {
+        for item in unresolved {
+            if let Err(error) = self.reconcile(item, applied.is_ok()).await {
                 self.routes.write().expect("routes").error = Some(error.to_string());
             }
         }

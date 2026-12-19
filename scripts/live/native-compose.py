@@ -159,9 +159,12 @@ def exercise():
     assert recovered["run"] == first["run"] and verify(a, recovered) == ids
     assert verify(b, cli(b, "status")) == other
     print("PASS owner crash recovers the same running dependencies without setup replay", flush=True)
+    os.kill(recovered["owner_pid"], signal.SIGKILL)
     stopped = cli(a, "down", "--if-run", first["run"])
     assert stopped["state"] == "stopped" and not stopped["active"] and not stopped["release_pending"]
     assert not inventory(first["workspace"])["program"]["active"]
+    assert "run_changed" in cli(a, "down", "--if-run", first["run"], success=False)["error"]
+    print("PASS immediate stop after owner loss adopts and releases the exact run once", flush=True)
     assert verify(b, cli(b, "status")) == other
     private = Path(first["environment_file"])
     owned(private, context(other=True))
@@ -199,16 +202,18 @@ def recover(phase):
     assert active["active"] and not active["ready"]
     if phase == "denied":
         assert not docker("ps", "-aq")
-        response = cli(a, "down", "--if-run", active["run"], success=False)
-        assert "cleanup_failed" in response["error"], response
+        for _ in range(5):
+            response = cli(a, "down", "--if-run", active["run"], success=False)
+            assert "cleanup_failed" in response["error"] and "Docker engine changed" in response["error"], response
         assert not docker("ps", "-aq")
         assert inventory(active["workspace"])["program"]["active"]["run"] == active["run"]
-        print("PASS changing the daemon during a live run retains the stop obligation", flush=True)
+        print("PASS five consecutive exact stop retries retain the lease after a daemon swap", flush=True)
         return
     assert phase == "settle"
     stopped = cli(a, "down", "--if-run", active["run"])
     assert not stopped["active"] and not stopped["cleanup_failed"] and not docker("ps", "-q")
     assert inventory(active["workspace"])["program"]["active"] is None
+    assert "run_changed" in cli(a, "down", "--if-run", active["run"], success=False)["error"]
     assert (a / "setup-count").read_text() == "setup\n"
     print("PASS only the original daemon and reviewed run release interrupted cleanup", flush=True)
 

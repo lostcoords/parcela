@@ -301,7 +301,9 @@ impl Session {
         };
         let deadline =
             Instant::now() + Duration::from_secs(manifest.readiness_timeout_seconds.min(30));
-        while !session.healthy()? {
+        // A recovered graph may already be stopping. Its first supervisor
+        // tick checks stop intent and health before any process advances.
+        while !recover && !session.healthy()? {
             arm()?;
             ensure!(Instant::now() < deadline, "Compose health check timed out");
             thread::sleep(Duration::from_millis(250));
