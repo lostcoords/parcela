@@ -40,7 +40,7 @@ export function testProfile(dir) {
       verify(ca);
       for (const db of stores) nss(db, '-D', '-n', identity(ca));
     },
-    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer, deviceApp, serviceSlot, reviewPort } = {}) {
+    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer, deviceApp, serviceSlot, reviewPort, chromiumSandbox } = {}) {
       if (loopbackHost !== undefined && (nativeResolution || guestAdapter || !/^[a-z0-9.-]+$/.test(loopbackHost))) {
         throw new Error('Expected one loopback test hostname');
       }
@@ -68,7 +68,7 @@ export function testProfile(dir) {
         ', MAP *.apps.preview.test 127.0.0.1:' + reviewPort + ', ' :
         'MAP ' + target + ', ' + application + (guestAdapter ? 'MAP *.dev.example 127.0.0.1:34568, ' : '');
       return chromium.launchPersistentContext(join(home, 'profile'), {
-        headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined, env,
+        headless: true, chromiumSandbox, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined, env,
         args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync',
           ...(nativeResolution ? [] : ['--host-resolver-rules=' + isolated + 'MAP * ~NOTFOUND'])]
       });

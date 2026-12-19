@@ -35,6 +35,10 @@ done
 if [[ $guest == "$base/scripts/live/native-"* ]]; then
     (
         cd "$base"
+        if [[ $guest == "$base/scripts/live/native-review-roles.py" ]]; then
+            # This guest uses only the private-ingress libtest driver.
+            exit 0
+        fi
         if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == device ]]; then
             # shellcheck source=scripts/live/native-device-build.sh
             source "$base/scripts/live/native-device-build.sh"

@@ -1,0 +1,90 @@
+#!/bin/bash
+# Two service identities and a third browser UID inside a NIC-less RAM VM.
+# Only the review account may boot the nested, signed-fixture KVM image.
+# The image helper intentionally reuses base, root and tmp in a subshell.
+# shellcheck disable=SC2031
+set -euo pipefail
+[[ $EUID != 0 && $(uname -sm) == 'Linux x86_64' && $# -ge 5 &&
+    ${4##*/} == bubblewrap-*-x86_64.pkg.tar.zst ]] || {
+    echo "Usage: $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE BUBBLEWRAP_PACKAGE QEMU_PACKAGE..." >&2
+    exit 2
+}
+export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-review-roles.py"
+# Both guests boot the running kernel so the staged modules match.
+KERNEL=/usr/lib/modules/$(uname -r)/vmlinuz
+ulimit -c 0
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+
+test_driver=$(
+    cd "$base"
+    cargo test --locked --offline --features private-ingress --lib --no-run --message-format=json |
+        python3 -IS -c '
+import json,sys
+(path,)=[m["executable"] for m in map(json.loads,sys.stdin)
+    if m.get("executable") and m["target"]["name"]=="parcela"
+    and "lib" in m["target"]["kind"] and m["profile"]["test"]]
+print(path)
+'
+)
+for role in service edge; do
+    name=review::control::tests::${role}_process
+    "$test_driver" --list --exact --ignored "$name" | grep -Fxq "$name: test"
+done
+install -m755 "$test_driver" "$root/driver"
+(cd "$base" && cargo build --locked --offline --features native --example native-review-guest)
+(
+    image=$root/image
+    mkdir -m700 "$image"
+    # This helper changes working directory and owns a separate cleanup trap.
+    # shellcheck source=scripts/live/native-review-channel-image.sh
+    source "$base/scripts/live/native-review-channel-image.sh" "$1" "$2" "$3"
+    install -m440 kernel initrd manifest.json "$image/"
+)
+
+# shellcheck source=scripts/live/native-browser-runtime.sh
+source "$base/scripts/live/native-browser-runtime.sh"
+install -m644 "$base/tests/fixtures/hmr/check-control.mjs" "$root/suite/"
+install -Dm644 "$base/scripts/live/native-review-channel-app.py" "$root/scripts/live/native-review-channel-app.py"
+
+# QEMU, firmware and Bubblewrap come from the verified guest packages.
+# As for Chromium, fill any missing libraries from root-owned Arch files.
+[[ -r $root/usr/share/qemu/bios-256k.bin && -x $root/usr/bin/bwrap && -x $root/usr/bin/qemu-system-x86_64 ]] || {
+    echo 'Supply signed QEMU, SeaBIOS and Bubblewrap packages for the outer guest' >&2
+    exit 2
+}
+env -i PATH=/usr/bin LD_LIBRARY_PATH="$root/usr/lib" /usr/bin/ldd \
+    "$root"/usr/bin/{qemu-system-x86_64,bwrap} >"$tmp/qemu-libs"
+if grep 'not found' "$tmp/qemu-libs" >&2; then exit 2; fi
+while read -r library; do
+    stage "$library" 755
+done < <(awk '$2=="=>" && $3 ~ /^\/usr\/lib(64)?\// { print $3 }' "$tmp/qemu-libs" | sort -u)
+
+# Pack dependencies in insertion order for exactly the running kernel.
+mkdir "$root/modules"
+stage_module() {
+    local name=$1 module dependencies dep
+    [[ ! -e "$root/modules/$name.ko" ]] || return 0
+    module=$(modinfo -F filename "$name")
+    [[ $module != '(builtin)' ]] || return 0
+    dependencies=$(modinfo -F depends "$name")
+    for dep in ${dependencies//,/ }; do stage_module "$dep"; done
+    zstd -dc "$module" >"$root/modules/$name.ko"
+    echo "$name.ko" >>"$root/modules/order"
+}
+case $(awk '/^vendor_id/ { print $3; exit }' /proc/cpuinfo) in
+    AuthenticAMD) stage_module kvm-amd ;;
+    GenuineIntel) stage_module kvm-intel ;;
+    *) echo 'Need nested x86 KVM' >&2; exit 2 ;;
+esac
+
+guest_memory_mb=6144
+echo 'TimeoutStartSec=570' >>"$root/etc/systemd/system/parcela-check.service"
+pack_guest
+if ! run_guest 600 4 || ! grep -q '^PARCELA-REVIEW-ROLES-COMPLETE' "$tmp/log"; then
+    sed -E '/<launching>|#login=|__Host-parcela-|\x1b/d;s/[a-f0-9]{64}/[redacted]/g;s/\r$//' "$tmp/log" | tail -n 50 >&2
+    exit 1
+fi
+grep -E '^(PASS |GUEST )' "$tmp/log"
