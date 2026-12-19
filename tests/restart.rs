@@ -1,3 +1,5 @@
+#[path = "fixtures/copied.rs"]
+mod copied;
 mod fixtures;
 
 use parcela::process::{Identity, signal_verified};
@@ -52,12 +54,15 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.run_with(std::path::Path::new(env!("CARGO_BIN_EXE_parcela")), args)
+        self.command(std::path::Path::new(env!("CARGO_BIN_EXE_parcela")), args)
+            .output()
+            .unwrap()
     }
 
-    fn run_with(&self, executable: &std::path::Path, args: &[&str]) -> Output {
+    fn command(&self, executable: &std::path::Path, args: &[&str]) -> Command {
         let path = self.0.path();
-        Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .args(["--json", "--path"])
             .arg(path)
             .arg("--state-dir")
@@ -70,9 +75,8 @@ impl Fixture {
             .env_remove("PARCELA_TAILSCALE")
             .env_remove("PARCELA_DOMAIN")
             .env_remove("PARCELA_DOMAIN_PORT")
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        command
     }
 
     fn success(&self, args: &[&str]) -> Value {
@@ -711,7 +715,7 @@ fn atomic_replacement_does_not_break_a_prepared_detached_launch() {
         "set -e\ncp /bin/false next\nmv next parcela\necho '{}'\n",
     )
     .unwrap();
-    let started = fixture.run_with(&bin, &["up", "--detach", "--no-share"]);
+    let started = copied::output(&mut fixture.command(&bin, &["up", "--detach", "--no-share"]));
     assert!(
         started.status.success(),
         "{}",
