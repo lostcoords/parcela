@@ -823,6 +823,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn device_commands_require_the_installed_transport() {
+        let enabled = cfg!(all(target_os = "linux", feature = "native-tailnet"));
+        for args in [
+            &["install", "--enroll-tailnet"][..],
+            &["install", "--enroll-tailnet", "--plan"],
+            &["uninstall", "--confirm-removed-device", "test-device"],
+            &["__enroll-tailnet", "test-device"],
+            &["ui", "--pair"],
+            &["ui", "--devices"],
+            &["ui", "--revoke", "test-node"],
+        ] {
+            let parsed =
+                Cli::try_parse_from(std::iter::once("parcela").chain(args.iter().copied()));
+            assert_eq!(parsed.is_ok(), enabled, "{args:?}");
+        }
+        for option in [
+            "--policy=/policy",
+            "--account=alice",
+            "--rotate-intermediate",
+            "--port=3444",
+            "--auth-key=forbidden",
+        ] {
+            assert!(
+                Cli::try_parse_from(["parcela", "install", "--enroll-tailnet", option]).is_err(),
+                "{option}"
+            );
+        }
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+    #[test]
+    fn private_sharing_fails_before_machine_access_without_a_transport() {
+        let cli = Cli::try_parse_from(["parcela", "share", "tailnet", "web"]).unwrap();
+        let err = run(cli).unwrap_err();
+        assert!(
+            err.to_string().starts_with("tailnet_unavailable:"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
     fn status_summary_includes_waiting_services() {
         let pending = "web: readiness check returned HTTP 403 (expected 2xx)";
         let value = json!({"state":"starting", "waiting":[pending]});

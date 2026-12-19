@@ -357,3 +357,15 @@ impl Request {
         Ok((machine, proofs))
     }
 }
+
+#[cfg(all(test, not(all(target_os = "linux", feature = "native-tailnet"))))]
+#[test]
+fn policy_rejects_device_settings_without_a_transport() {
+    let policy = "schema: 1\naccounts: [{ login: alice }]\n";
+    serde_saphyr::from_str::<Request>(policy).unwrap();
+    for setting in ["false", "null", "{}", "{ apps: {} }"] {
+        let yaml = format!("{policy}tailnet: {setting}\n");
+        let err = serde_saphyr::from_str::<Request>(&yaml).unwrap_err();
+        assert!(err.to_string().contains("tailnet"), "{err}");
+    }
+}

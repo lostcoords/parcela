@@ -176,28 +176,3 @@ pub fn listeners(machine: &Machine) -> Result<[TcpListener; 2]> {
         anyhow::bail!("native listener activation is unavailable on this platform")
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn device_enrollment_is_explicit_standalone_and_feature_gated() {
-    use clap::Parser;
-    #[derive(Parser)]
-    struct Args {
-        #[command(flatten)]
-        install: Install,
-    }
-    for option in [
-        "--plan",
-        "--policy=/policy",
-        "--account=alice",
-        "--rotate-intermediate",
-        "--port=3444",
-        "--auth-key=forbidden",
-    ] {
-        let result = Args::try_parse_from(["install", "--enroll-tailnet", option]);
-        assert_eq!(
-            result.is_ok(),
-            cfg!(feature = "native-tailnet") && option == "--plan"
-        );
-    }
-}
