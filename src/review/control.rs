@@ -29,7 +29,7 @@ use session::Session;
 use std::{
     collections::HashMap,
     fs::File,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::Semaphore;
@@ -63,7 +63,7 @@ struct State {
     account: Uuid,
     slug: String,
     links: Registry,
-    authority: RwLock<Authority<GitHubApp>>,
+    authority: Authority<GitHubApp>,
     app: Installation,
     execution: Option<Execution>,
     sessions: Mutex<HashMap<[u8; 32], Arc<Session>>>,
@@ -87,9 +87,7 @@ impl State {
                 session.revoked.revoke();
                 false
             });
-        if let Ok(mut authority) = self.authority.try_write()
-            && authority.prune().is_err()
-        {
+        if self.authority.prune().is_err() {
             self.close();
         }
     }
@@ -164,22 +162,17 @@ impl State {
             peer: peer.id(),
             headers: req.headers(),
         };
+        let authority = &self.authority;
         match action {
             Action::Login(pull) => {
                 if session.is_some() {
                     return self.home(pull, session.as_deref());
                 }
-                let Ok(mut authority) = self.authority.try_write() else {
-                    return page::busy();
-                };
                 authority
                     .begin_for(peer.id(), pull)
                     .map_or_else(|_| page::denied(), page::login)
             }
             Action::Callback => {
-                let Ok(mut authority) = self.authority.try_write() else {
-                    return page::busy();
-                };
                 let url = format!(
                     "https://{}/github/callback?{}",
                     self.links.host(),
@@ -200,12 +193,9 @@ impl State {
                 let Some(session) = session else {
                     return page::denied();
                 };
-                let Ok(authority) = self.authority.try_read() else {
-                    return page::busy();
-                };
                 let list = authority
                     .authorize_inbox(browser)
-                    .and_then(|_| self.app.bind(&authority)?.inbox(self.account));
+                    .and_then(|_| self.app.bind(authority)?.inbox(self.account));
                 match list {
                     Ok(items) if session.active() && self.admits(&peer) => {
                         page::inbox(&self.slug, items, self.execution.is_some())
@@ -220,9 +210,6 @@ impl State {
                 if session.active_run().is_some() {
                     return self.home(Some(pull), Some(&session));
                 }
-                let Ok(mut authority) = self.authority.try_write() else {
-                    return page::busy();
-                };
                 let Ok(offer) = authority.inspect(browser, pull, vm.manifest.inputs()) else {
                     return page::unapproved(&self.slug, pull);
                 };
@@ -278,7 +265,7 @@ impl Control {
             links,
             app,
             execution,
-            authority: RwLock::new(authority),
+            authority,
             sessions: Mutex::new(HashMap::new()),
             work: Arc::new(Semaphore::new(4)),
             closed: Revocation::new(),

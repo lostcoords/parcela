@@ -84,9 +84,7 @@ impl Task {
         if vm.budget.pending()?.is_some() {
             return Ok(None);
         }
-        let Ok(mut authority) = state.authority.try_write() else {
-            return Ok(None);
-        };
+        let authority = &state.authority;
         let browser = Browser {
             peer: self.session.peer.id(),
             headers,
@@ -147,11 +145,8 @@ impl Task {
                     }
                     let state = &task.state;
                     let vm = state.execution.as_ref().context("missing review runtime")?;
-                    let authority = state
-                        .authority
-                        .read()
-                        .map_err(|_| anyhow::anyhow!("review authority closed"))?;
-                    let inputs = state.app.bind(&authority)?.prepare(
+                    let authority = &state.authority;
+                    let inputs = state.app.bind(authority)?.prepare(
                         &vm.manifest,
                         decision,
                         slot,
@@ -161,7 +156,7 @@ impl Task {
                     if !task.active() {
                         return Ok(None);
                     }
-                    let authorized = inputs.before_boot(&authority, id)?;
+                    let authorized = inputs.before_boot(authority, id)?;
                     if !task.active() {
                         return Ok(None);
                     }
@@ -208,10 +203,7 @@ impl Live<'_> {
         let probe = guest.probe(self.task.session.peer.id())?;
         let state = self.task.state.clone();
         let mut pending = self.task.state.tasks.blocking(move || {
-            let authority = state
-                .authority
-                .read()
-                .map_err(|_| anyhow::anyhow!("review authority closed"))?;
+            let authority = &state.authority;
             authority.check(
                 probe,
                 state
