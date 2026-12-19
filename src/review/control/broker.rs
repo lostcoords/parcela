@@ -40,7 +40,8 @@ pub(super) async fn launch(
     };
     match task.start(headers, permit, stream).await {
         Ok(outcome) => task.run.finish(outcome),
-        Err(_) => {
+        Err(error) => {
+            let warning = task.state.warning(&error, Some(task.run.id));
             // Provider denial is an ordinary outcome. An unverified teardown
             // or an unreadable durable audit blocks clean shutdown.
             let vm = task.state.execution.as_ref().context("missing runtime")?;
@@ -52,7 +53,9 @@ pub(super) async fn launch(
                     .is_ok_and(|row| row.is_none_or(|p| p.approved.run != run))
             })
             .await?;
-            task.run.finish(if clean && task.run.stop.ended() {
+            task.run.finish(if let Some(issue) = warning {
+                Phase::Token(issue)
+            } else if clean && task.run.stop.ended() {
                 Phase::Stopped
             } else {
                 Phase::Failed

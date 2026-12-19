@@ -102,6 +102,15 @@ pub(super) fn denied() -> Reply {
         .render(StatusCode::FORBIDDEN,"'self'")
 }
 
+pub(super) fn token(issue: super::TokenIssue) -> Reply {
+    let detail = match issue {
+        super::TokenIssue::Issuance => "GitHub did not confirm whether it issued a token.",
+        super::TokenIssue::Revocation => "GitHub did not confirm that it revoked the token.",
+    };
+    Document::new("Check GitHub access",format!(r#"<p>{detail} A read-only installation token may still be valid. Parcela discarded the result. Ask the operator to check the GitHub App installation.</p><a href="/">Private reviews</a>"#),true)
+        .render(StatusCode::BAD_GATEWAY,"'self'")
+}
+
 pub(super) fn busy() -> Reply {
     Document::new("Review service busy",r#"<p>Nothing was queued. Return to the review page and try again.</p><a href="/">Private reviews</a>"#.into(),true)
         .render(StatusCode::CONFLICT,"'self'")
@@ -297,6 +306,7 @@ pub(super) fn progress(id: Uuid, phase: Phase) -> Reply {
         Phase::Booting=>("Starting the app","Waiting for the guest and checking your access before delivery."),
         Phase::Closing=>("Stopping the VM","Closing streams and verifying that the guest has exited."),
         Phase::Busy=>return busy(),
+        Phase::Token(issue)=>return token(issue),
         Phase::Running=>return Document::new("Access already sent",format!(r#"<p>Check the first preview tab. If it never opened, stop the VM and start a fresh review. This one-time link cannot be sent again.</p>{}"#,stop(id)),true).send(),
         Phase::Stopped=>return Document::new("Preview stopped",r#"<p>The guest is no longer running. Already delivered code can still run in open tabs.</p><a href="/">Private reviews</a>"#.into(),true).send(),
         Phase::Failed=>return Document::new("Preview unavailable",r#"<p>The checks failed or access ended. The slot stays reserved if cleanup could not be verified. No code runs on the host.</p><a href="/">Private reviews</a>"#.into(),true).send(),

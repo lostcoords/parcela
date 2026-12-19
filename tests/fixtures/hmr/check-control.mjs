@@ -133,6 +133,16 @@ async function exercise() {
   const context = await profile('reviewer');
   const page = await login(context);
   await waitForState('0 0 false false');
+  if (mode === 'inbox') {
+    assert.equal(await line('lose-revoke'), 'ok');
+    await button(page, 'Refresh inbox').click();
+    await page.getByRole('heading', { name: 'Check GitHub access' }).waitFor();
+    assert.equal(await line('warning'), 'inbox');
+    assert(!(await content(page)).includes('Review the <shop>'));
+    await waitForState('1 1 false false');
+    console.log('PASS unconfirmed inbox token revocation discarded results and warned the operator');
+    return;
+  }
   await button(page, 'Refresh inbox').click();
   await page.getByRole('heading', { name: 'Pull requests' }).waitFor();
   assert((await content(page)).includes('Review the <shop> & its cart'));
@@ -215,7 +225,9 @@ async function deliver(context, page) {
   await page.getByRole('link', { name: 'Review', exact: true }).click();
   await page.waitForURL(item);
   await waitForState('1 1 false false');
-  if (mode === 'hold') assert.equal(await line('hold'), 'ok');
+  const hold = mode === 'hold' || mode === 'token';
+  if (hold) assert.equal(await line('hold'), 'ok');
+  if (mode === 'token') assert.equal(await line('lose-revoke'), 'ok');
   const beforeDelivery = ['withdraw', 'changed'].includes(mode);
   if (beforeDelivery) assert.equal(await line('postboot'), 'ok');
   const app = await launch(context, page);
@@ -234,13 +246,19 @@ async function deliver(context, page) {
     console.log('PASS ' + mode + ' at first guest check released the slot without issuing a ticket');
     return;
   }
-  if (mode === 'hold') {
+  if (hold) {
     await waitForState('2 1 true true', 25000);
     await button(page, 'Stop preview').click();
     await waitForState('2 2 false true', 2400);
     assert.equal(postbacks.length, 0);
     assert.equal(await line('release'), 'ok');
-    console.log('PASS Stop during a held HTTPS contents read revoked the token before releasing the slot');
+    if (mode === 'token') {
+      await app.getByRole('heading', { name: 'Check GitHub access' }).waitFor();
+      assert.equal(await line('warning'), 'contents');
+      console.log('PASS unconfirmed token revocation remained visible after Stop');
+    } else {
+      console.log('PASS Stop during a held HTTPS contents read revoked the token before releasing the slot');
+    }
     return;
   }
   const launched = /^https:\/\/pr-[a-z2-7]{16}\.apps\.preview\.test\/$/;

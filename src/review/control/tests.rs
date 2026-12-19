@@ -234,6 +234,17 @@ async fn drive(
                 report(&format!("{grants} {revoked} {busy} {held}"));
                 continue;
             }
+            "lose-revoke" => provider.lose_revocation_reply(),
+            "warning" => {
+                let warning = control.token_warning().context("missing token warning")?;
+                ensure!(warning.issue == TokenIssue::Revocation);
+                report(if warning.run.is_some() {
+                    "contents"
+                } else {
+                    "inbox"
+                });
+                continue;
+            }
             "hold" => provider.hold_contents(true),
             "renewal" => provider.hold_user(),
             "postboot" => provider.hold_after_boot(budget.clone()),

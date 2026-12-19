@@ -45,6 +45,7 @@ struct State {
     issued: usize,
     active: BTreeMap<String, &'static str>,
     hold: bool,
+    lose_revoke: bool,
     hold_user: Option<Box<dyn Fn() -> bool + Send>>,
     held: Option<Reply>,
 }
@@ -142,6 +143,11 @@ impl Provider {
     }
     pub(crate) fn lose_access(&self) {
         self.state.lock().unwrap().lost = true;
+    }
+
+    #[cfg(feature = "private-ingress")]
+    pub(crate) fn lose_revocation_reply(&self) {
+        self.state.lock().unwrap().lose_revoke = true;
     }
 
     #[cfg(feature = "private-ingress")]
@@ -310,6 +316,9 @@ impl State {
         match request.line.as_str() {
             "DELETE /installation/token HTTP/1.1" => {
                 self.active.remove(token);
+                if std::mem::take(&mut self.lose_revoke) {
+                    return Ok(DENIED.into());
+                }
                 Ok(DELETED.into())
             }
             "GET /repos/acme/shop HTTP/1.1" => Ok(ok(&repo().to_string())),

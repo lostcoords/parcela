@@ -155,7 +155,7 @@ impl Run {
         state.handoff = None;
         state.phase = match state.phase {
             Phase::Offered => Phase::Stopped,
-            Phase::Busy | Phase::Stopped | Phase::Failed => state.phase,
+            Phase::Busy | Phase::Stopped | Phase::Failed | Phase::Token(_) => state.phase,
             _ => Phase::Closing,
         };
     }

@@ -15,8 +15,8 @@ EDGE, SERVICE, BROWSER = 1511, 1512, 1513
 SOCKET = Path("/run/parcela/review/control.sock")
 IMAGE = Path("/image")
 ENV = {"PATH": "/usr/bin", "PARCELA_NO_TRUST": "1", "PARCELA_TEST_CONTROL_PORT": "36448"}
-CASES = ("listing", "stop", "tabs", "peer", "shutdown", "hold", "withdraw", "changed", "head", "access", "dismiss", "logout", "renewal")
-COMMANDS = {"state", "peer", "shutdown", "hold", "postboot", "withdraw", "release", "head", "dismiss", "access", "renewal"}
+CASES = ("listing", "stop", "tabs", "peer", "shutdown", "hold", "withdraw", "changed", "inbox", "token", "head", "access", "dismiss", "logout", "renewal")
+COMMANDS = {"state", "peer", "shutdown", "hold", "postboot", "lose-revoke", "warning", "withdraw", "release", "head", "dismiss", "access", "renewal"}
 
 
 def digest(path):

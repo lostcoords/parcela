@@ -17,7 +17,7 @@ mod tests;
 use super::{
     authority::{Authority, Browser, GitHubApp, Policy, Revocation},
     budget::Budget,
-    installation::Installation,
+    installation::{Installation, TokenIssue},
     sandbox::Runtime,
     source::Manifest,
 };
@@ -57,6 +57,15 @@ enum Phase {
     Stopped,
     Busy,
     Failed,
+    Token(TokenIssue),
+}
+
+/// A redacted service diagnostic. A run identifies a contents read. An
+/// inbox refresh has no launch record. No token material leaves this UID.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TokenWarning {
+    pub issue: TokenIssue,
+    pub run: Option<Uuid>,
 }
 
 struct State {
@@ -65,6 +74,7 @@ struct State {
     links: Registry,
     authority: Authority<GitHubApp>,
     app: Installation,
+    warning: Mutex<Option<TokenWarning>>,
     execution: Option<Execution>,
     sessions: Mutex<HashMap<[u8; 32], Arc<Session>>>,
     work: Arc<Semaphore>,
@@ -73,6 +83,16 @@ struct State {
 }
 
 impl State {
+    fn warning(&self, error: &anyhow::Error, run: Option<Uuid>) -> Option<TokenIssue> {
+        let issue = *error.downcast_ref::<TokenIssue>()?;
+        *self.warning.lock().expect("token warning") = Some(TokenWarning { issue, run });
+        // The service journal gets one fixed message for each event. Never
+        // render the provider's error chain, private source or HTTP data.
+        let operation = run.map_or_else(|| "inbox".to_string(), |id| format!("run {id}"));
+        eprintln!("Parcela review {operation} · {issue}. Check the GitHub App installation.");
+        Some(issue)
+    }
+
     fn admits(&self, peer: &Peer) -> bool {
         self.tasks.healthy() && !self.closed.ended() && self.links.admits(peer)
     }
@@ -205,6 +225,9 @@ impl State {
                     Ok(items) if session.active() && self.admits(&peer) => {
                         page::inbox(&self.slug, items, self.execution.is_some())
                     }
+                    Err(error) => self
+                        .warning(&error, None)
+                        .map_or_else(page::denied, page::token),
                     _ => page::denied(),
                 }
             }
@@ -272,6 +295,7 @@ impl Control {
             slug,
             links,
             app,
+            warning: Mutex::new(None),
             execution,
             authority,
             sessions: Mutex::new(HashMap::new()),
@@ -282,6 +306,11 @@ impl Control {
         state.tasks.start(state.clone().accept(listener))?;
         state.tasks.start(state.clone().monitor())?;
         Ok(Self(Arc::new(Owner { state })))
+    }
+
+    /// A successful later read cannot prove a lost provider acknowledgement.
+    pub fn token_warning(&self) -> Option<TokenWarning> {
+        *self.0.state.warning.lock().expect("token warning")
     }
 
     pub async fn shutdown(&self) -> Result<()> {
