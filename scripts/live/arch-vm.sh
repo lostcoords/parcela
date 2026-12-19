@@ -35,8 +35,14 @@ done
 if [[ $guest == "$base/scripts/live/native-"* ]]; then
     (
         cd "$base"
-        cargo build --locked --features native --bin parcela
-        install -Dm755 "${CARGO_TARGET_DIR:-target}/debug/parcela" "$root/opt/parcela/staging/parcela"
+        build=(cargo build --locked --features native --bin parcela)
+        profile=debug
+        if [[ ${native_release:-0} == 1 ]]; then
+            build+=(--release)
+            profile=release
+        fi
+        "${build[@]}"
+        install -Dm755 "${CARGO_TARGET_DIR:-target}/$profile/parcela" "$root/opt/parcela/staging/parcela"
     )
 else
     (

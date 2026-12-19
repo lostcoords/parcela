@@ -1,0 +1,61 @@
+# Installed Linux ingress budgets
+
+[N6 and N7](native-ingress-contract.md#verification-and-operating-budgets) exercise the installed native candidate on loopback. Run the following as a non-root user on an Arch Linux KVM host. Supply the Arch bootstrap and packages with adjacent `.sig` files from the same release set.
+
+```sh
+scripts/check-native-budget-vm "$VM"/archlinux-bootstrap-x86_64.tar.zst \
+  "$VM"/python-*.pkg.tar.zst "$VM"/sudo-*.pkg.tar.zst \
+  /var/cache/pacman/pkg/openssl-3.6.5-1-x86_64.pkg.tar.zst
+```
+
+The harness verifies the signatures and builds `cargo build --locked --features native --bin parcela --release`. It boots a RAM-only systemd guest with no network adapter, shared disk or host ports. All installation, account creation and removal happen inside the guest. The client verifies the exact leaf name with the guest's exported CA. No system trust is added. The installed listener pair uses port 32443 and the backend range is 28000–28100.
+
+## Rig
+
+On 19 December 2026 the executable used the Rust sources at `560cd313` with rustc 1.95.0. The host was an AMD Ryzen 7 5800X with 32 GiB of RAM. QEMU 11.1.4 with KVM provided four host-model vCPUs and 3 GiB to the Arch Linux x86-64 guest running Linux 7.2.11-arch1-1. The HTTP/1.1 client and threaded backend used Python 3.14.8 and OpenSSL 3.6.5. The installer enrolled two real users, Alice and Bob, each with a 32-stream quota and two run slots.
+
+| Input | SHA-256 |
+| --- | --- |
+| Arch bootstrap | `9aae9261f3cbbbec396f73ca0173834f0f451e33679ad753f1a80a0dec7eeb0c` |
+| Native release executable | `3332dadd8c85ff09494c272971605c29830bb31353edd467d633ca6de1368fb9` |
+
+## N6 · Quota and stop fairness
+
+Bob keeps one SSE response and a second connection for requests across all three samples. Each sample sends 600 requests at 10/s for 60 seconds. Each response must contain Bob's UID. Once per second, a separate client checks the published route, run, owner, agent and last renewal. Alice holds 32 stalled HTTP responses throughout each loaded sample and must receive HTTP 429 on excess requests.
+
+The final sample also starts and stops a second Alice checkout. Every startup runs a worker health check with a measured delay of at least one second. The newly published route must reject a request with 429 while the quota is full. After a generation-checked stop, the same connection must receive 503. The test times Alice's own stop and observes the end of all held responses. It verifies released quota by filling all 32 slots again and rejecting request 33 for each account after teardown.
+
+Both loaded p99 values must be below twice that run's unloaded p99 plus 10 ms. All values below are milliseconds.
+
+| Run | Unloaded | Quota | Quota with mutations and probes | Limit |
+| --- | ---: | ---: | ---: | ---: |
+| Initial | 2.687 | 15.790 | Stopped at first miss | 15.375 |
+| Instrumented repeat | 18.503 | 4.102 | 2.519 | 47.007 |
+| Scheduled quiet interval | 2.617 | 2.523 | 2.678 | 15.234 |
+
+The initial run missed by 0.416 ms. Maximum dispatch delay went from 0.57 to 10.69 ms, so the client also experienced scheduling delays. This does not identify the cause. Both samples completed all requests and 60 renewal checks. Alice's 32 streams ended within 490 ms of invoking stop. Subsequent runs log the seven slowest requests and aggregate vCPU steal time per phase. They collect both loaded samples and teardown evidence before enforcing the unchanged limit.
+
+During the instrumented repeat, Linux reported 4,380 ms of CPU steal time in the unloaded phase and 420 ms during quota saturation, summed over four vCPUs. The unusually slow unloaded sample raised the relative limit. With overlapping team builds and other guest checks paused, the three phases recorded 40, 30 and 150 ms of CPU steal time. Both complete runs passed.
+
+Each complete run returned 1,800 correct responses, passed 180 renewal checks and completed 38 publication and withdrawal cycles. Bob's persistent connection received 744 consecutive events in the repeat and 743 in the quiet interval. Each loaded phase rejected all 60 once-per-second excess requests plus checks at the beginning and end. Each of the 38 new publications also returned 429 before stop and 503 afterwards.
+
+In the quiet interval, the shortest worker check took 1,001.55 ms. Alice's stop and drain took 469.23 ms under quota and 317.24 ms after the mutation phase. After both users reacquired and released all 32 slots each, open descriptors returned to their idle counts of 15 in the edge and 10 per agent.
+
+## N7 · Latency, memory and cancellation
+
+After 50 warmups per path the test times 1,000 requests on a single direct app connection and 1,000 on a single verified HTTPS connection. It reports nearest-rank percentiles and checks the difference in p95 against 5 ms. The direct path uses the same Host header.
+
+Each full upload and download carries 256 MiB in position-marked 64 KiB blocks. The client pauses 4 ms every MiB. A second transfer in each direction pauses for 250 ms at 128 MiB, confirms that the backend has not finished, then closes. The backend records its byte count and monotonic time at EOF or write failure. The test sums the Linux peak resident sizes (`VmHWM`) of the edge and Alice's agent and subtracts their combined pre-transfer RSS. Peaks can occur at different times and include earlier work. This gives a conservative observed increase. The harness also checks descriptor counts after each transfer.
+
+The RSS limit is strictly below 32 MiB. Cancellation times measure from the client close to the backend observing EOF or a failed write.
+
+| Run | Direct p95 (ms) | Edge p95 (ms) | Added (ms) | Peak increase (KiB) | Upload cancel (ms) | Download cancel (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Instrumented repeat | 0.301 | 1.527 | 1.226 | 1,044 | 0.391 | 0.527 |
+| Scheduled quiet interval | 0.158 | 0.988 | 0.830 | 868 | 0.383 | 0.500 |
+
+Both runs returned to 15 descriptors in the edge and 11 in Alice's active agent after each transfer. On cancellation the backend received exactly 128 MiB on upload. It reported 134.25 MiB and 133.5 MiB of completed block writes respectively on download, including bytes queued in the transport. Neither stalled download finished in the background.
+
+## Scope
+
+This run covers installed Linux loopback HTTP/1.1 with explicit CA verification. The measurements do not establish all possible queue bounds, HTTP/2 behavior, sharing or browser-grant revocation. The released v0.14 same-rig comparison, macOS and other architectures remain separate checks.

@@ -1,0 +1,29 @@
+#!/bin/bash
+# N6 and N7 on an installed, release-profile native build in an offline systemd guest.
+set -euo pipefail
+[[ $# -ge 3 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    exit 2
+}
+export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-budget.sh"
+# shellcheck source=scripts/live/arch-vm.sh
+native_release=1 source "$base/scripts/live/arch-vm.sh"
+install -m644 "$base/scripts/live/native-budget.py" "$root/"
+install -m644 "$base/scripts/live/native-budget-app.py" "$root/budget_app.py"
+install -m644 "$base/scripts/live/native-accounts.py" "$root/native_accounts.py"
+for module in inet_diag tcp_diag; do
+    file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
+    if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
+done
+echo 'TimeoutStartSec=320' >>"$root/etc/systemd/system/parcela-check.service"
+pack_guest
+rustc --version
+qemu-system-x86_64 --version | head -1
+sha256sum "$root/opt/parcela/staging/parcela"
+if ! run_guest 340 4 || ! grep -q '^PARCELA-BUDGET-COMPLETE' "$tmp/log"; then
+    tail -n 70 "$tmp/log" >&2
+    exit 1
+fi
+grep -E '^(PASS |\{"case")' "$tmp/log"
