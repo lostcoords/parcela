@@ -22,8 +22,8 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    sync::oneshot,
     sync::{Semaphore, watch},
-    task::spawn_blocking,
     time::{sleep, timeout},
 };
 use uuid::Uuid;
@@ -321,10 +321,16 @@ impl Binding {
         let name = self.name.clone();
         let id = self.slot.binding();
         let preview = self.preview.is_some();
-        let result = spawn_blocking(move || {
-            let _permit = permit;
-            policy.verify(&name, id, preview)
-        });
+        // libc DNS resolution has no cancellation primitive. A stuck
+        // lookup holds one of the bounded permits but cannot pin the
+        // Tokio runtime or publish after its one-shot receiver is gone.
+        let (send, result) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("review-dns".into())
+            .spawn(move || {
+                let _permit = permit;
+                let _ = send.send(policy.verify(&name, id, preview));
+            })?;
         let material = timeout(TIMEOUT, result)
             .await
             .context("review preflight timed out")???;
@@ -394,6 +400,13 @@ impl CoverageLease {
 
 impl Drop for CoverageLease {
     fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl CoverageLease {
+    /// Withdrawal must not depend on the lifetime of a retained service handle.
+    pub(crate) fn close(&self) {
         let binding = &self.0;
         if binding.fresh.send_replace(None).is_none() {
             return;

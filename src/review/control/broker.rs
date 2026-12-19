@@ -30,14 +30,35 @@ pub(super) async fn launch(
     run: Arc<Run>,
     headers: HeaderMap,
     permit: OwnedSemaphorePermit,
-) {
+) -> Result<()> {
     let task = Task {
         state,
         session,
         run,
     };
-    let outcome = task.start(headers, permit).await.unwrap_or(Phase::Failed);
-    task.run.finish(outcome);
+    match task.start(headers, permit).await {
+        Ok(outcome) => task.run.finish(outcome),
+        Err(_) => {
+            // Provider denial is an ordinary outcome. An unverified teardown
+            // or an unreadable durable audit blocks clean shutdown.
+            let vm = task.state.execution.as_ref().context("missing runtime")?;
+            let run = task.run.id;
+            let budget = vm.budget.clone();
+            let clean = tokio::task::spawn_blocking(move || {
+                budget
+                    .pending()
+                    .is_ok_and(|row| row.is_none_or(|p| p.approved.run != run))
+            })
+            .await?;
+            task.run.finish(if clean && task.run.stop.ended() {
+                Phase::Stopped
+            } else {
+                Phase::Failed
+            });
+            ensure!(clean, "review slot needs recovery");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -216,7 +237,7 @@ impl Live<'_> {
     async fn recheck(&self, guest: &mut Guest, owner: Option<&Preview>) -> Result<()> {
         let probe = guest.probe(self.task.session.peer.id())?;
         let state = self.task.state.clone();
-        let mut pending = tokio::task::spawn_blocking(move || {
+        let mut pending = self.task.state.tasks.blocking(move || {
             let authority = state
                 .authority
                 .read()
@@ -230,7 +251,7 @@ impl Live<'_> {
                     .manifest
                     .inputs(),
             )
-        });
+        })?;
         let mut beat = tokio::time::interval(HEARTBEAT);
         let proof = loop {
             tokio::select! {

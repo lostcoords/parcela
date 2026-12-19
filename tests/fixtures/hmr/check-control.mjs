@@ -234,8 +234,12 @@ async function deliver(context, page) {
     assert.equal(await app.evaluate(async () => (await fetch('/api')).ok && window.lost === 0), true);
     console.log('PASS copied URL denied, second signed-in profile busy without queue, no duplicate handoff');
   }
+  if (mode === 'renewal') {
+    assert.equal(await line('renewal'), 'ok');
+    await waitForState('2 2 true true', 12500);
+  }
   const start = Date.now();
-  if (mode === 'stop') await button(page, 'Stop preview').click();
+  if (mode === 'stop' || mode === 'renewal') await button(page, 'Stop preview').click();
   else if (mode === 'logout') await button(page, 'Sign out').click();
   else assert.equal(await line(mode), 'ok');
   if (mode === 'head') {
@@ -243,6 +247,10 @@ async function deliver(context, page) {
     await button(page, 'Refresh inbox').click();
   }
   await app.waitForFunction(() => window.lost === 2, null, { timeout: 14000 });
+  if (mode === 'renewal') {
+    await waitForState('2 2 false true', 1800);
+    assert.equal(await line('release'), 'ok');
+  }
   await waitForState((mode === 'head' ? '3 3' : '2 2') + ' false false');
   if (mode === 'stop') await page.getByRole('heading', { name: 'Preview stopped' }).waitFor();
   console.log('PASS ' + mode + ' closed both streams and verified guest exit in ' + (Date.now() - start) + ' ms');

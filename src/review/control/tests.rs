@@ -195,6 +195,8 @@ async fn browser() -> Result<()> {
                 continue;
             }
             "hold" => provider.hold_contents(true),
+            "renewal" => provider.hold_user(),
+            "shutdown" => site.shutdown().await?,
             "release" => provider.hold_contents(false),
             "head" => provider.change_head(),
             "dismiss" => provider.dismiss(),
@@ -211,5 +213,33 @@ async fn browser() -> Result<()> {
     let (issued, revoked) = provider.counts();
     ensure!(issued == revoked, "unresolved installation tokens");
     report("closed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_shutdown_waiter_cannot_release_a_worker_or_keep_tls_alive() -> Result<()> {
+    let (site, _listener, _peer, _operator, _provider) = device(None).await?;
+    let coverage = site.0.state.coverage.clone();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    drop(site.0.state.tasks.blocking(move || gate.recv())?);
+    let retained = site.clone();
+    let timeout = Duration::from_millis(15);
+    assert!(
+        tokio::time::timeout(timeout, site.shutdown())
+            .await
+            .is_err()
+    );
+    assert!(!retained.0.state.site.active());
+    let replacement = coverage.control().await?;
+    assert!(
+        tokio::time::timeout(timeout, retained.shutdown())
+            .await
+            .is_err()
+    );
+    release.send(())?;
+    let (a, b) = tokio::join!(site.shutdown(), retained.shutdown());
+    a?;
+    b?;
+    assert!(replacement.active());
     Ok(())
 }

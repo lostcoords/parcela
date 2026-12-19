@@ -45,6 +45,7 @@ struct State {
     issued: usize,
     active: BTreeMap<String, &'static str>,
     hold: bool,
+    hold_user: bool,
     held: Option<Reply>,
 }
 
@@ -116,9 +117,9 @@ impl Provider {
                 let result = answer(&mut state, &request);
                 // Park only the reply. In particular, the client must still be
                 // able to DELETE its contents token while this read is stalled.
-                if state.hold
-                    && state.held.is_none()
-                    && request.line.starts_with("GET /repos/acme/shop/git/")
+                if state.held.is_none()
+                    && ((state.hold && request.line.starts_with("GET /repos/acme/shop/git/"))
+                        || (state.hold_user && request.line == "GET /user HTTP/1.1"))
                     && let Ok(reply) = result
                 {
                     state.held = Some((stream, reply));
@@ -142,9 +143,15 @@ impl Provider {
         self.state.lock().unwrap().lost = true;
     }
 
+    #[cfg(feature = "private-ingress")]
+    pub(crate) fn hold_user(&self) {
+        self.state.lock().unwrap().hold_user = true;
+    }
+
     pub(crate) fn hold_contents(&self, hold: bool) {
         let mut state = self.state.lock().unwrap();
         state.hold = hold;
+        state.hold_user = false;
         if !hold && let Some(reply) = state.held.take() {
             drop(state);
             respond(reply);

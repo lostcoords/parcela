@@ -5,6 +5,7 @@ mod broker;
 mod page;
 mod request;
 mod session;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +28,7 @@ use std::{
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
-use tokio::{sync::Semaphore, task::JoinSet};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// Optional. A missing execution capability must leave the inbox usable.
@@ -65,11 +66,15 @@ struct State {
     sessions: Mutex<HashMap<[u8; 32], Arc<Session>>>,
     work: Arc<Semaphore>,
     closed: Revocation,
+    tasks: tasks::Tasks,
 }
 
 impl State {
     fn admits(&self, peer: &Reviewer) -> bool {
-        !self.closed.ended() && peer.account() == self.account && self.site.admits(peer)
+        self.tasks.healthy()
+            && !self.closed.ended()
+            && peer.account() == self.account
+            && self.site.admits(peer)
     }
     fn expire(&self) {
         self.sessions
@@ -88,8 +93,40 @@ impl State {
             self.close();
         }
     }
+    async fn monitor(self: Arc<Self>) -> Result<()> {
+        let mut next = super::boot_time()? + Duration::from_secs(3600);
+        loop {
+            tokio::select! {
+                biased;
+                _=self.closed.revoked()=>return Ok(()),
+                _=self.site.revoked()=>{self.close();return Ok(())},
+                _=tokio::time::sleep(Duration::from_secs(1))=>self.expire(),
+            }
+            if !self.tasks.healthy() {
+                self.close();
+                return Ok(());
+            }
+            let now = super::boot_time()?;
+            if now >= next
+                && let Some(vm) = &self.execution
+            {
+                let budget = vm.budget.clone();
+                if !matches!(
+                    tokio::task::spawn_blocking(move || budget.prune()).await,
+                    Ok(Ok(()))
+                ) {
+                    self.close();
+                    anyhow::bail!("review retention maintenance failed");
+                }
+                next = now + Duration::from_secs(3600);
+            }
+        }
+    }
+
     fn close(&self) {
+        self.tasks.close();
         self.closed.revoke();
+        self.site.close();
         for (_, session) in self.sessions.lock().expect("review logins").drain() {
             session.revoked.revoke();
         }
@@ -206,14 +243,10 @@ impl State {
 
 struct Owner {
     state: Arc<State>,
-    tasks: Mutex<JoinSet<()>>,
 }
 impl Drop for Owner {
     fn drop(&mut self) {
         self.state.close();
-        // Never abort a running VM cleanup. The adapter calls shutdown to
-        // await it before stopping Tokio. Unexpected loss retains the audit.
-        self.tasks.get_mut().expect("review tasks").detach_all();
     }
 }
 
@@ -255,23 +288,10 @@ impl Control {
             sessions: Mutex::new(HashMap::new()),
             work: Arc::new(Semaphore::new(4)),
             closed: Revocation::new(),
+            tasks: tasks::Tasks::new(),
         });
-        let mut tasks = JoinSet::new();
-        let monitor = state.clone();
-        tasks.spawn(async move {
-            loop {
-                tokio::select! {
-                    biased;
-                    _=monitor.closed.revoked()=>return,
-                    _=monitor.site.revoked()=>{monitor.close();return},
-                    _=tokio::time::sleep(Duration::from_secs(1))=>monitor.expire(),
-                }
-            }
-        });
-        Ok(Self(Arc::new(Owner {
-            state,
-            tasks: Mutex::new(tasks),
-        })))
+        state.tasks.start(state.clone().monitor())?;
+        Ok(Self(Arc::new(Owner { state })))
     }
 
     /// The device adapter has checked SNI, exact authority and the approved
@@ -313,8 +333,6 @@ impl Control {
                 let Some(run) = session.confirm(id) else {
                     return page::denied();
                 };
-                let mut tasks = self.0.tasks.lock().expect("review tasks");
-                while tasks.try_join_next().is_some() {}
                 if !state.admits(&peer) || !session.active() {
                     run.finish(Phase::Failed);
                     return page::denied();
@@ -323,13 +341,19 @@ impl Control {
                     run.finish(Phase::Busy);
                     return page::busy();
                 };
-                tasks.spawn(broker::launch(
-                    state.clone(),
-                    session,
-                    run,
-                    req.into_parts().0.headers,
-                    permit,
-                ));
+                if state
+                    .tasks
+                    .start(broker::launch(
+                        state.clone(),
+                        session,
+                        run,
+                        req.into_parts().0.headers,
+                        permit,
+                    ))
+                    .is_err()
+                {
+                    return page::denied();
+                }
                 page::progress(id, Phase::Checking)
             }
             _ => {
@@ -338,12 +362,13 @@ impl Control {
                 };
                 let worker = state.clone();
                 let transport = peer.clone();
-                tokio::task::spawn_blocking(move || {
+                let Ok(response) = state.tasks.blocking(move || {
                     let _permit = permit;
                     worker.provider(action, transport, req, session)
-                })
-                .await
-                .unwrap_or_else(|_| page::denied())
+                }) else {
+                    return page::denied();
+                };
+                response.await.unwrap_or_else(|_| page::denied())
             }
         };
         if state.admits(&peer) {
@@ -355,15 +380,6 @@ impl Control {
 
     pub async fn shutdown(&self) -> Result<()> {
         self.0.state.close();
-        let mut tasks = std::mem::take(&mut *self.0.tasks.lock().expect("review tasks"));
-        let mut healthy = true;
-        while let Some(result) = tasks.join_next().await {
-            healthy &= result.is_ok();
-        }
-        ensure!(
-            healthy,
-            "review service interrupted, inspect the guest budget"
-        );
-        Ok(())
+        self.0.state.tasks.drained().await
     }
 }
