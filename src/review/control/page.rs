@@ -1,7 +1,8 @@
 //! Server-rendered documents on the trusted control origin only. Executable
 //! script and CSS bytes are constant. Neither the PR nor the provider supplies
 //! a URL, a form destination or HTML.
-use super::{Execution, Phase, Ticket, session::Run};
+mod readiness;
+use super::{Execution, Inbox, Phase, Ticket, session::Run};
 use crate::{
     ingress::grant::preview::PATH,
     review::{
@@ -12,6 +13,7 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hyper::{Response, StatusCode, body::Bytes, header};
+use readiness::Readiness;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use uuid::Uuid;
@@ -80,7 +82,7 @@ impl Document {
             r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · Parcela</title><style>{CSS}</style></head>
 <body><header><a href="/">Parcela</a> Private reviews{logout}</header>
 <main><h1>{title}</h1>{body}</main>
-<footer>Only this signed-in browser can open its preview. Signing out stops your guest.</footer>{js}</body></html>"#
+<footer>Previews are tied to this browser. Signing out stops any active preview.</footer>{js}</body></html>"#
         );
         Response::builder()
             .status(status)
@@ -111,9 +113,13 @@ pub(super) fn token(issue: super::TokenIssue) -> Reply {
         .render(StatusCode::BAD_GATEWAY,"'self'")
 }
 
-pub(super) fn busy() -> Reply {
-    Document::new("Review service busy",r#"<p>Nothing was queued. Return to the review page and try again.</p><a href="/">Private reviews</a>"#.into(),true)
-        .render(StatusCode::CONFLICT,"'self'")
+pub(super) fn busy(signed_in: bool) -> Reply {
+    Document::new(
+        "Review service busy",
+        r#"<p>Nothing was queued. Wait for the current request to finish, then try again.</p><a href="/">Private reviews</a>"#.into(),
+        signed_in,
+    )
+    .render(StatusCode::CONFLICT, "'self'")
 }
 
 pub(super) fn login(redirect: Redirect) -> Reply {
@@ -173,10 +179,28 @@ fn resume(id: Uuid) -> String {
     )
 }
 
+fn inspect(pull: u64, label: &'static str) -> String {
+    format!(
+        r#"<form method="post" action="/inspect"><input type="hidden" name="pull" value="{pull}"><button>{label}</button></form>"#
+    )
+}
+
+fn slot_busy(pull: u64) -> Reply {
+    let body = format!(
+        "<p>Nothing was queued. Try again later with a fresh approval check for #{pull}.</p>{}",
+        inspect(pull, "Check approval again")
+    );
+    Document::new("Guest slot busy", body, true).render(StatusCode::CONFLICT, "'self'")
+}
+
+const LISTING: &str = "<p>Listing only. You can read pull requests here. Ask the operator to configure a trusted source, guest image and VM runtime to enable previews.</p>";
+const REFRESH: &str =
+    r#"<form method="post" action="/inbox"><button class="text">Refresh inbox</button></form>"#;
+
 pub(super) fn home(
     slug: &str,
     pull: Option<u64>,
-    signed_in: bool,
+    inbox: Option<Inbox>,
     enabled: bool,
     active: Option<&Run>,
 ) -> Reply {
@@ -185,16 +209,16 @@ pub(super) fn home(
         None => slug.to_string(),
     };
     let mut body = format!(r#"<div class="tag">{name}</div>"#);
-    let number = pull
-        .map(|n| format!(r#"<input type="hidden" name="pull" value="{n}">"#))
-        .unwrap_or_default();
-    if !signed_in {
+    let Some(inbox) = inbox else {
+        let number = pull
+            .map(|n| format!(r#"<input type="hidden" name="pull" value="{n}">"#))
+            .unwrap_or_default();
         write!(body,r#"<p>Sign in with GitHub to check your access to this repository. A preview starts only after you approve a specific revision for this browser.</p>
 <form method="post" action="/login">{number}<button>Sign in with GitHub</button></form>"#).unwrap();
         return Document::new("Private review", body, false)
             .render(StatusCode::OK, "'self' https://github.com");
-    }
-    if let Some(run) = active {
+    };
+    let readiness = if let Some(run) = active {
         write!(
             body,
             r#"<h2>Your preview</h2><code>{}</code><div class="actions">{}{}</div>"#,
@@ -212,22 +236,33 @@ pub(super) fn home(
         } else {
             body.push_str("<p>Keep this tab open to stop the preview. Closing the app tab leaves the VM running.</p>");
         }
-    } else if pull.is_some() && enabled {
-        write!(body,r#"<p>Check your role and your independent GitHub approval of the current revision. This step runs no code.</p>
-<form method="post" action="/inspect">{number}<button>Check approval</button></form>"#).unwrap();
-    }
-    if !enabled {
-        body.push_str("<p>Listing only. The operator has not enabled a verified guest image and VM runtime.</p>");
-    }
-    body.push_str(
-        r#"<p>Read the latest open pull requests. GitHub check reporting is off.</p>
-<form method="post" action="/inbox"><button class="text">Refresh inbox</button></form>"#,
-    );
+        Readiness::active(run.phase())
+    } else {
+        if !enabled {
+            body.push_str(LISTING);
+        } else if let Some(n) = pull {
+            body.push_str("<p>Check your role, your independent GitHub approval of this revision and the guest slot. This step runs no code.</p>");
+            body.push_str(&inspect(n, "Check approval"));
+        } else {
+            body.push_str("<p>Refresh the inbox to choose an open pull request.</p>");
+        }
+        Readiness::idle(enabled)
+    };
+    body.push_str(REFRESH);
+    body.push_str(&readiness.render(inbox));
     Document::new("Private review", body, true).send()
 }
 
 pub(super) fn inbox(slug: &str, items: Vec<Item>, enabled: bool) -> Reply {
-    let mut body = format!(r#"<p>{slug} · {} open · Read only</p>"#, items.len());
+    let mut body = format!(r#"<div class="tag">{slug} · {} open</div>"#, items.len());
+    if !enabled {
+        body.push_str(LISTING);
+    }
+    write!(
+        body,
+        r##"<div class="actions">{REFRESH}<a href="#readiness">Review readiness</a></div>"##
+    )
+    .unwrap();
     if items.is_empty() {
         body.push_str("<p>No open pull requests.</p>");
     }
@@ -240,7 +275,7 @@ pub(super) fn inbox(slug: &str, items: Vec<Item>, enabled: bool) -> Reply {
         } else if !enabled {
             "Listing only"
         } else {
-            "Approval required"
+            "Approval not checked"
         };
         let title = escape(&item.title);
         let n = item.number;
@@ -251,21 +286,24 @@ pub(super) fn inbox(slug: &str, items: Vec<Item>, enabled: bool) -> Reply {
         }
         body.push_str("</li>");
     }
-    body.push_str(r#"</ul><form method="post" action="/inbox"><button class="text">Refresh inbox</button></form>"#);
+    body.push_str("</ul>");
+    body.push_str(&Readiness::idle(enabled).render(Inbox::Refreshed));
     Document::new("Pull requests", body, true).send()
 }
-pub(super) fn unapproved(slug: &str, pull: u64) -> Reply {
-    Document::new("Approval unavailable",format!(r#"<p>Parcela could not verify an independent approval of the current revision by your GitHub account. Only an eligible same-repository change can run.</p><a href="/{slug}/pull/{pull}">Check again</a>"#),true).render(StatusCode::FORBIDDEN,"'self'")
+pub(super) fn unapproved(slug: &str, pull: u64, inbox: Inbox) -> Reply {
+    let body = format!(
+        r#"<div class="tag">{slug} · #{pull}</div>
+<p>Parcela could not verify your independent approval. Check that this pull request is open, ready for review and from this repository. Your latest GitHub review must approve the current commit. You cannot approve your own change.</p>
+<div class="actions">{}<a href="https://github.com/{slug}/pull/{pull}" rel="noreferrer" target="_blank">View on GitHub</a></div>{}"#,
+        inspect(pull, "Check approval again"),
+        Readiness::unapproved().render(inbox)
+    );
+    Document::new("Approval unavailable", body, true).render(StatusCode::FORBIDDEN, "'self'")
 }
-pub(super) fn offer(offer: &Offer, vm: &Execution, busy: bool) -> Reply {
+pub(super) fn offer(offer: &Offer, vm: &Execution, busy: bool, inbox: Inbox) -> Reply {
     let d = &offer.details;
     let seconds = boot_time().map_or(0, |now| offer.expires_at.saturating_sub(now).as_secs());
     let life = vm.runtime.lifetime().as_secs();
-    let slot = if busy {
-        "Busy at last check"
-    } else {
-        "Available at last check"
-    };
     let mut body = format!(
         r#"<div class="tag">{} · #{}</div><h2>Approved on GitHub</h2>
 <dl><dt>Head</dt><dd><code>{}</code></dd><dt>Base</dt><dd><bdi>{}</bdi><br><code>{}</code></dd>
@@ -273,9 +311,7 @@ pub(super) fn offer(offer: &Offer, vm: &Execution, busy: bool) -> Reply {
 <dt>Source</dt><dd><code>{}</code> · Scope <code>{}</code></dd>
 <dt>Offline recipe</dt><dd><code>{}</code></dd>
 <dt>Manifest SHA-256</dt><dd><code>{}</code></dd>
-<dt>Disposable VM</dt><dd>1 vCPU · 1 GiB RAM · Up to {life} seconds</dd>
-<dt>Guest slot</dt><dd>{slot} · No queue</dd></dl>
-<aside><h2>The app’s scripts run in this browser</h2>They can make network requests from this device and send data elsewhere. The VM has no network adapter. Stopping it cannot erase data or code already delivered to your browser.</aside>"#,
+<dt>Disposable VM</dt><dd>1 vCPU · 1 GiB RAM · Up to {life} seconds</dd></dl>"#,
         d.slug,
         d.pull,
         d.head,
@@ -288,24 +324,31 @@ pub(super) fn offer(offer: &Offer, vm: &Execution, busy: bool) -> Reply {
         escape(vm.manifest.recipe()),
         d.inputs.image
     );
+    if busy {
+        body.push_str("<p class=\"warning\">The guest slot was busy. Nothing is queued. Wait for a slot to open, then check approval again.</p>");
+        body.push_str(&inspect(d.pull, "Check approval again"));
+    }
     let id = offer.operation;
-    write!(body,r#"<form id="confirm" method="post" action="/confirm" target="_blank" rel="noopener">{}
+    write!(body,r#"<aside><h2>The app’s scripts run in this browser</h2>They can make network requests from this device and send data elsewhere. The VM has no network adapter. Stopping it cannot erase data or code already delivered to your browser.</aside>
+<form id="confirm" method="post" action="/confirm" target="_blank" rel="noopener">{}
 <label><input type="checkbox" name="accept" value="yes" required>I trust this exact revision and agree to run its scripts in this browser with disposable data.</label>
 <div class="actions"><button>Launch and open</button></div></form>
 <p>Confirm within {seconds} seconds of this check. GitHub access is checked again before boot, before delivery and during use.</p>
 <div id="after" hidden><h2>Preview controls</h2><p>Keep this tab open to stop the VM. If your browser blocked the new tab, allow tabs for this site and choose Launch and open again. Use Open preview to resume a launch already in progress.</p><div class="actions">{}{}</div></div>"#,operation(id),resume(id),stop(id)).unwrap();
+    body.push_str(&Readiness::offer(busy).render(inbox));
     Document::new("Review this revision", body, true)
         .script(LAUNCH)
         .send()
 }
 
-pub(super) fn progress(id: Uuid, phase: Phase) -> Reply {
+pub(super) fn progress(id: Uuid, pull: u64, phase: Phase) -> Reply {
     let (title,description)=match phase {
         Phase::Checking=>("Verifying approval","Checking the exact revision again with GitHub."),
         Phase::Preparing=>("Preparing the VM","Verifying private DNS, the certificate, image and approved source."),
         Phase::Booting=>("Starting the app","Waiting for the guest and checking your access before delivery."),
         Phase::Closing=>("Stopping the VM","Closing streams and verifying that the guest has exited."),
-        Phase::Busy=>return busy(),
+        Phase::Busy=>return busy(true),
+        Phase::SlotBusy=>return slot_busy(pull),
         Phase::Token(issue)=>return token(issue),
         Phase::Running=>return Document::new("Access already sent",format!(r#"<p>Check the first preview tab. If it never opened, stop the VM and start a fresh review. This one-time link cannot be sent again.</p>{}"#,stop(id)),true).send(),
         Phase::Stopped=>return Document::new("Preview stopped",r#"<p>The guest is no longer running. Already delivered code can still run in open tabs.</p><a href="/">Private reviews</a>"#.into(),true).send(),

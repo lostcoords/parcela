@@ -72,6 +72,18 @@ async function profile(name) {
   return context;
 }
 function button(page, name) { return page.getByRole('button', { name, exact: true }); }
+async function readiness(page, expected) {
+  const panel = page.getByRole('region', { name: 'Review readiness' });
+  await panel.waitFor();
+  const rows = await panel.locator('dt').evaluateAll(terms =>
+    terms.map(term => [term.textContent, term.nextElementSibling.textContent]));
+  assert.deepEqual(rows.map(([term]) => term), ['GitHub sign-in', 'Inbox access',
+    'Independent approval', 'Trusted source', 'Disposable VM', 'Guest slot', 'GitHub check reporting']);
+  const values = Object.fromEntries(rows);
+  assert.equal(values['GitHub sign-in'], 'Signed in');
+  assert.equal(values['GitHub check reporting'], 'Off · Optional');
+  for (const [term, value] of Object.entries(expected)) assert.equal(values[term], value, term);
+}
 async function login(context) {
   const page = await context.newPage();
   // Playwright routing can skip redirected requests. Only fulfill the GitHub
@@ -102,10 +114,16 @@ async function login(context) {
   assert.match(first.headers()['cache-control'], /no-store/);
   assert.equal(first.headers()['cross-origin-opener-policy'], 'same-origin');
   assert.equal(first.headers()['x-frame-options'], 'DENY');
+  assert.equal(await page.locator('#readiness').count(), 0);
   await button(page, 'Sign in with GitHub').click();
   await page.getByRole('link', { name: 'Approve fixture identity' }).click();
   await page.waitForURL(item);
   await button(page, 'Refresh inbox').waitFor();
+  await readiness(page, {
+    'Inbox access': 'Refresh to check',
+    'Independent approval': mode === 'listing' ? 'Not checked in listing mode' : 'Not checked',
+    'Guest slot': mode === 'listing' ? 'Unavailable' : 'Awaiting approval check'
+  });
   // Restore the browser network stack before observing wire metadata.
   await github.send('Fetch.disable');
   await github.detach();
@@ -139,6 +157,8 @@ async function exercise() {
     await page.getByRole('heading', { name: 'Check GitHub access' }).waitFor();
     assert.equal(await line('warning'), 'inbox');
     assert(!(await content(page)).includes('Review the <shop>'));
+    await page.goto(item);
+    await readiness(page, { 'Inbox access': 'Last refresh failed' });
     await waitForState('1 1 false false');
     console.log('PASS unconfirmed inbox token revocation discarded results and warned the operator');
     return;
@@ -147,11 +167,21 @@ async function exercise() {
   await page.getByRole('heading', { name: 'Pull requests' }).waitFor();
   assert((await content(page)).includes('Review the <shop> & its cart'));
   assert.equal(await page.locator('shop').count(), 0);
+  await readiness(page, { 'Inbox access': 'Last refresh succeeded · Read only' });
   await waitForState('1 1 false false');
   if (mode === 'listing') {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByRole('link', { name: 'Review readiness' }).click();
+    assert.equal(new URL(page.url()).hash, '#readiness');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await waitForState('1 1 false false');
     assert.equal(await page.getByRole('link', { name: 'Review', exact: true }).count(), 0);
     await page.goto(item);
     assert.match(await content(page), /Listing only/);
+    await readiness(page, {
+      'Inbox access': 'Last refresh succeeded · Read only',
+      'Trusted source': 'Unavailable for previews', 'Disposable VM': 'Unavailable'
+    });
     assert.equal(await button(page, 'Check approval').count(), 0);
     await button(page, 'Sign out').click();
     await page.getByRole('heading', { name: 'Signed out' }).waitFor();
@@ -191,6 +221,22 @@ async function launch(context, page) {
     await button(page, 'Check approval').click();
   }
   await page.getByRole('heading', { name: 'Review this revision' }).waitFor();
+  const busy = contexts.length > 1;
+  await readiness(page, {
+    'Inbox access': busy ? 'Refresh to check' : 'Last refresh succeeded · Read only',
+    'Independent approval': 'Verified for this revision',
+    'Trusted source': 'Scope pinned · Files pending verification',
+    'Disposable VM': 'Configured · Image pending verification',
+    'Guest slot': busy ? 'Busy at last check' : 'Available at last check · No reservation'
+  });
+  if (busy) await button(page, 'Check approval again').waitFor();
+  if (mode === 'stop' && !busy) {
+    const original = page.viewportSize();
+    await page.setViewportSize({ width: 320, height: 640 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      'revision identifiers and readiness must fit a narrow viewport');
+    await page.setViewportSize(original);
+  }
   const offer = await content(page);
   for (const text of ['c5dfd8ff8b8543bdfeade15a43b051f473037993', 'e9a2bca1748d90aa77dbb471be7beee02965114e',
     'python-http-v1', 'signed-offline-fixture-v1', digest, 'scripts run in this browser']) {
@@ -329,13 +375,20 @@ async function deliver(context, page) {
     const second = await login(other);
     assert.equal(await button(second, 'Stop preview').count(), 0);
     const busy = await launch(other, second);
-    await busy.getByRole('heading', { name: 'Review service busy' }).waitFor();
+    await busy.getByRole('heading', { name: 'Guest slot busy' }).waitFor();
+    await button(busy, 'Check approval again').waitFor();
+    assert.match(await content(busy), /Nothing was queued/);
+    assert.equal(await button(busy, 'Launch and open').count(), 0);
     await waitForState('2 2 true false');
     const confirmed = await page.locator('dt + dd code').first().innerText();
     await page.goto(host + '/acme/shop/pull/43');
     assert.equal(await page.locator('.tag').innerText(), 'acme/shop · #42');
     assert((await content(page)).includes(confirmed));
     assert((await content(page)).includes('before reviewing #43'));
+    await readiness(page, {
+      'Trusted source': 'Files verified for this revision',
+      'Disposable VM': 'Running', 'Guest slot': 'Reserved for this preview'
+    });
     const [repeat] = await Promise.all([
       context.waitForEvent('page'), button(page, 'Open preview').click(),
     ]);
@@ -374,4 +427,15 @@ async function deliver(context, page) {
   await waitForState((mode === 'head' ? '3 3' : '2 2') + ' false false');
   if (mode === 'stop') await page.getByRole('heading', { name: 'Preview stopped' }).waitFor();
   console.log('PASS ' + mode + ' closed both streams and verified guest exit in ' + (Date.now() - start) + ' ms');
+  if (mode === 'dismiss') {
+    await page.goto(item);
+    await button(page, 'Check approval').click();
+    await page.getByRole('heading', { name: 'Approval unavailable' }).waitFor();
+    await readiness(page, {
+      'Independent approval': 'Could not verify this revision', 'Guest slot': 'Not checked'
+    });
+    assert.equal(await button(page, 'Launch and open').count(), 0);
+    await button(page, 'Check approval again').waitFor();
+    await waitForState('2 2 false false');
+  }
 }

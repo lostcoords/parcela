@@ -145,7 +145,7 @@ impl Task {
             result=&mut pending=>result??,
         };
         let Some((decision, slot)) = reserved else {
-            return Ok(Phase::Busy);
+            return Ok(Phase::SlotBusy);
         };
         let revoked = decision.revocation();
         let mut portal = tokio::select! {

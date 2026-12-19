@@ -27,7 +27,7 @@ use anyhow::{Result, ensure};
 use hyper::{Request, body::Bytes};
 use page::Reply;
 use request::Action;
-use session::Session;
+use session::{Inbox, Session};
 use std::{
     collections::HashMap,
     fs::File,
@@ -58,6 +58,7 @@ enum Phase {
     Closing,
     Stopped,
     Busy,
+    SlotBusy,
     Failed,
     Token(TokenIssue),
 }
@@ -162,7 +163,7 @@ impl State {
         page::home(
             &self.slug,
             pull,
-            session.is_some(),
+            session.map(Session::inbox),
             self.execution.is_some(),
             session.and_then(Session::active_run).as_deref(),
         )
@@ -225,11 +226,14 @@ impl State {
                     .and_then(|_| self.app.bind(authority)?.inbox(self.account));
                 match list {
                     Ok(items) if session.active() && self.admits(&peer) => {
+                        session.record_refresh(Inbox::Refreshed);
                         page::inbox(&self.slug, items, self.execution.is_some())
                     }
-                    Err(error) => self
-                        .warning(&error, None)
-                        .map_or_else(page::denied, page::token),
+                    Err(error) => {
+                        session.record_refresh(Inbox::Failed);
+                        self.warning(&error, None)
+                            .map_or_else(page::denied, page::token)
+                    }
                     _ => page::denied(),
                 }
             }
@@ -238,13 +242,17 @@ impl State {
                     return page::denied();
                 };
                 let Ok(_inspection) = session.inspection.try_lock() else {
-                    return page::busy();
+                    return page::busy(true);
                 };
                 if session.active_run().is_some() {
                     return self.home(Some(pull), Some(&session));
                 }
                 let Ok(offer) = authority.inspect(browser, pull, vm.manifest.inputs()) else {
-                    return page::unapproved(&self.slug, pull);
+                    return if session.active() {
+                        page::unapproved(&self.slug, pull, session.inbox())
+                    } else {
+                        page::denied()
+                    };
                 };
                 let Ok(pending) = vm.budget.pending() else {
                     return page::denied();
@@ -252,7 +260,7 @@ impl State {
                 if !self.admits(&peer) || session.offer(&offer).is_err() {
                     return page::denied();
                 }
-                page::offer(&offer, vm, pending.is_some())
+                page::offer(&offer, vm, pending.is_some(), session.inbox())
             }
             _ => page::denied(),
         }
@@ -372,8 +380,9 @@ impl State {
                 }
                 let Ok(permit) = state.work.clone().try_acquire_owned() else {
                     run.finish(Phase::Busy);
-                    return page::busy();
+                    return page::busy(true);
                 };
+                let pull = run.pull;
                 if state
                     .tasks
                     .start(broker::launch(
@@ -388,11 +397,11 @@ impl State {
                 {
                     return page::denied();
                 }
-                page::progress(id, Phase::Checking)
+                page::progress(id, pull, Phase::Checking)
             }
             _ => {
                 let Ok(permit) = state.work.clone().try_acquire_owned() else {
-                    return page::busy();
+                    return page::busy(session.is_some());
                 };
                 let worker = state.clone();
                 let transport = peer.clone();

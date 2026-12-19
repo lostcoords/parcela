@@ -100,11 +100,84 @@ async fn a_stable_link_and_foreign_peer_cannot_trigger_an_operation() -> Result<
     assert_eq!(login.headers()["cache-control"], "private, no-store");
     let body = std::str::from_utf8(login.body())?;
     assert!(body.contains("Sign in with GitHub") && !body.contains("Launch and open"));
+    assert!(!body.contains("Review readiness"));
+    assert_eq!(
+        login.body(),
+        page::home("acme/shop", Some(42), None, true, None).body()
+    );
     assert_eq!(site.relay.handle(foreign, visit()).await.status(), 403);
     assert_eq!(provider.counts(), (0, 0));
     site.shutdown().await?;
     assert_eq!(site.relay.handle(peer, visit()).await.status(), 403);
     Ok(())
+}
+
+fn html(reply: &Reply) -> &str {
+    std::str::from_utf8(reply.body()).unwrap()
+}
+
+#[test]
+fn signing_in_cannot_verify_the_inbox_approval_source_or_slot() {
+    let home = page::home("acme/shop", Some(42), Some(Inbox::Unchecked), true, None);
+    let body = html(&home);
+    assert_eq!(body.matches("<dt>").count(), 7);
+    for (term, value) in [
+        ("GitHub sign-in", "Signed in"),
+        ("Inbox access", "Refresh to check"),
+        ("Independent approval", "Not checked"),
+        (
+            "Trusted source",
+            "Scope pinned · Files pending verification",
+        ),
+        ("Disposable VM", "Configured · Image pending verification"),
+        ("Guest slot", "Awaiting approval check"),
+        ("GitHub check reporting", "Off · Optional"),
+    ] {
+        assert!(
+            body.contains(&format!("<dt>{term}</dt><dd>{value}</dd>")),
+            "{term}"
+        );
+    }
+    assert!(body.contains(r#"action="/inspect""#));
+    assert!(!body.contains(r#"action="/confirm""#));
+}
+
+#[test]
+fn listing_only_preserves_the_inbox_without_exposing_preview_actions() {
+    let listing = page::inbox("acme/shop", Vec::new(), false);
+    assert!(html(&listing).contains("Last refresh succeeded · Read only"));
+    let failed = page::home("acme/shop", Some(42), Some(Inbox::Failed), false, None);
+    assert!(html(&failed).contains("Last refresh failed"));
+    for reply in [listing, failed] {
+        let body = html(&reply);
+        assert!(body.contains("Listing only") && body.contains("Ask the operator"));
+        assert!(body.contains("<dt>Disposable VM</dt><dd>Unavailable</dd>"));
+        assert!(body.contains(r#"action="/inbox""#));
+        assert!(!body.contains(r#"action="/inspect""#) && !body.contains(r#"action="/confirm""#));
+    }
+}
+
+#[test]
+fn blocked_reviews_offer_a_fresh_check_without_replaying_consent() {
+    let denied = page::unapproved("acme/shop", 42, Inbox::Refreshed);
+    assert_eq!(denied.status(), 403);
+    assert!(html(&denied).contains("Could not verify this revision"));
+    assert!(html(&denied).contains("<dt>Guest slot</dt><dd>Not checked</dd>"));
+    let operation = Uuid::new_v4();
+    let busy = page::progress(operation, 42, Phase::SlotBusy);
+    assert_eq!(busy.status(), 409);
+    assert!(html(&busy).contains("Guest slot busy") && html(&busy).contains("Nothing was queued"));
+    for reply in [denied, busy] {
+        let body = html(&reply);
+        assert!(
+            body.contains(r#"action="/inspect""#) && body.contains(r#"name="pull" value="42""#)
+        );
+        assert!(!body.contains(&operation.to_string()));
+        assert!(!body.contains("<script") && !body.contains(r#"action="/confirm""#));
+        assert_eq!(reply.headers()["cache-control"], "private, no-store");
+    }
+    let overloaded = page::busy(false);
+    assert!(!html(&overloaded).contains("Guest slot") && !html(&overloaded).contains("Sign out"));
 }
 
 #[test]

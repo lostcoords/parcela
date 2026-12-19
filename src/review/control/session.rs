@@ -1,5 +1,5 @@
-//! The control path keeps only credential digests, deadlines and cancellation
-//! handles. Stop and logout never wait for provider I/O or the VM broker.
+//! Session-local review and display state. Stop and logout never wait for
+//! provider I/O or the VM broker.
 use super::{Peer, Phase, Ticket, page};
 use crate::review::{
     authority::{Login, Offer, Revocation},
@@ -12,11 +12,21 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Display only. A refresh says nothing about the next provider request or
+/// another browser, even when both browsers belong to the same reviewer.
+#[derive(Clone, Copy)]
+pub(super) enum Inbox {
+    Unchecked,
+    Refreshed,
+    Failed,
+}
+
 pub(super) struct Session {
     pub id: Uuid,
     pub peer: Peer,
     pub revoked: Revocation,
     expires: Duration,
+    inbox: Mutex<Inbox>,
     current: Mutex<Option<Arc<Run>>>,
     // Only competing inspections and confirmations use this guard. Stop
     // and logout never need it, even while provider I/O is stalled.
@@ -30,9 +40,16 @@ impl Session {
             peer,
             revoked: login.revocation.clone(),
             expires: login.expires_at,
+            inbox: Mutex::new(Inbox::Unchecked),
             current: Mutex::new(None),
             inspection: Mutex::new(()),
         }
+    }
+    pub fn inbox(&self) -> Inbox {
+        *self.inbox.lock().expect("review inbox")
+    }
+    pub fn record_refresh(&self, result: Inbox) {
+        *self.inbox.lock().expect("review inbox") = result;
     }
     pub fn active(&self) -> bool {
         self.peer.active()
@@ -107,9 +124,12 @@ impl Run {
             }),
         }
     }
+    pub fn phase(&self) -> Phase {
+        self.state.lock().expect("review state").phase
+    }
     fn pending(&self) -> bool {
         matches!(
-            self.state.lock().expect("review state").phase,
+            self.phase(),
             Phase::Checking | Phase::Preparing | Phase::Booting | Phase::Running | Phase::Closing
         )
     }
@@ -155,7 +175,9 @@ impl Run {
         state.handoff = None;
         state.phase = match state.phase {
             Phase::Offered => Phase::Stopped,
-            Phase::Busy | Phase::Stopped | Phase::Failed | Phase::Token(_) => state.phase,
+            Phase::Busy | Phase::SlotBusy | Phase::Stopped | Phase::Failed | Phase::Token(_) => {
+                state.phase
+            }
             _ => Phase::Closing,
         };
     }
@@ -171,13 +193,52 @@ impl Run {
         {
             return page::handoff(&name, ticket);
         }
-        page::progress(self.id, state.phase)
+        page::progress(self.id, self.pull, state.phase)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_registered_guest_has_a_verified_source_and_reserved_slot() {
+        let run = Run::new(
+            Uuid::new_v4(),
+            boot_time().unwrap() + Duration::from_secs(60),
+            42,
+            "a".repeat(40),
+        );
+        let home = || {
+            let reply = page::home(
+                "acme/shop",
+                Some(43),
+                Some(Inbox::Unchecked),
+                true,
+                Some(&run),
+            );
+            String::from_utf8(reply.into_body().to_vec()).unwrap()
+        };
+        assert!(run.confirm());
+        assert!(home().contains("Checking availability"));
+        run.bind(Revocation::new()).unwrap();
+        let pending = home();
+        assert!(pending.contains("Files pending verification"));
+        assert!(!pending.contains("Reserved for this preview"));
+        run.started();
+        let boot = home();
+        assert!(boot.contains("Files verified for this revision"));
+        assert!(boot.contains("Reserved for this preview"));
+        assert!(run.ready(
+            "preview.example".into(),
+            String::from("private ticket").into()
+        ));
+        let running = home();
+        assert!(running.contains("Running") && running.contains("before reviewing #43"));
+        assert!(!running.contains("private ticket") && !running.contains("preview.example"));
+        run.cancel();
+        assert!(home().contains("Awaiting cleanup"));
+    }
+
     #[test]
     fn only_one_confirmation_and_stop_never_misses_a_late_decision() {
         let run = Arc::new(Run::new(

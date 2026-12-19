@@ -49,17 +49,23 @@ footer { margin: 1rem .25rem }
 dl { margin: 1.3rem 0; display: grid; grid-template-columns: minmax(5rem,auto) minmax(0,1fr); font-size: .91rem }
 dt, dd { margin: 0; padding: .58rem 0; border-top: 1px solid var(--line) }
 dt { padding-right: 1rem; color: var(--muted) }
-code { font: .91em/1.6 var(--mono); direction: ltr; unicode-bidi: isolate }
+code { font: .91em/1.6 var(--mono); direction: ltr; unicode-bidi: isolate; overflow-wrap: anywhere }
 .tag { display: inline-block; padding: .2rem .55rem; border-radius: .35rem; color: var(--green); background: var(--wash); font: .86rem var(--mono); margin-bottom: .95rem }
-aside { background: var(--risk); color: var(--warn); border-radius: .6rem; padding: 1rem; font-size: .95rem }
+.readiness { margin-top: 1.5rem; padding: 1rem 1.25rem; border: 1px solid var(--line); border-radius: .7rem }
+.readiness dl { margin: 0 }
+.readiness dt, .readiness dd { padding-block: .35rem }
+.readiness dd { font-weight: 550 }
+aside, .warning { background: var(--risk); color: var(--warn); border-radius: .6rem; padding: 1rem; font-size: .95rem }
+.warning + form { margin-bottom: 1rem }
 label { margin: 1.2rem 0; align-items: start; cursor: pointer }
 input { flex-shrink: 0; height: 1.2rem; width: 1.2rem; margin: .18rem 0 }
 .actions { flex-wrap: wrap }
 [hidden] { display: none !important }
 @media(max-width: 34rem) {
-  dl { grid-template-columns: 1fr }
-  dt { padding-bottom: 0 }
-  dd { padding-top: .2rem; border: 0 }
+  dl { grid-template-columns: minmax(0,1fr) }
+  dt, .readiness dt { padding-bottom: 0 }
+  dd, .readiness dd { padding-top: .2rem; border: 0 }
+  .readiness { padding: .8rem }
   header { gap: .6rem; font-size: .82rem }
   li { flex-wrap: wrap }
 }
