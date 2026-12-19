@@ -67,7 +67,7 @@ impl Agent {
             "csrf":csrf,"account":{"alias":account.alias,"login":account.login,"uid":account.uid},
             "health":health,
             "workspaces":self.list()?,"preferences":preferences,
-            "capabilities":{"lan":false,"tailnet":false,"remote":false,"reviews":false}
+            "capabilities":{"lan":self.lan_allowed()?,"tailnet":false,"remote":false,"reviews":false}
         }))
     }
 
@@ -75,6 +75,14 @@ impl Agent {
         if path == "/api/state" {
             let health = self.dashboard_health().await?;
             return spawn_blocking(move || self.state(&csrf, health)).await?;
+        }
+        if let Ok((workspace, action)) = workspace(&path)
+            && let Some(s) = action.strip_prefix("visitors/")
+        {
+            let id = Uuid::parse_str(s)?;
+            ensure!(id.to_string() == s, "invalid_share");
+            let item = Catalog::open(&self.account, false)?.get(workspace)?;
+            return self.visitors(&item, id).await;
         }
         spawn_blocking(move || self.details(&path)).await?
     }
@@ -118,17 +126,32 @@ impl Agent {
         }
         let (id, action) = workspace(path)?;
         if action == "prepare" {
-            return self.prepare(id, session, bytes);
+            return self.prepare(id, session, bytes).await;
         }
         let Confirm { approval } = serde_json::from_slice(bytes)?;
         let Pending {
             stamp,
             command,
             origin,
+            lan,
             ..
         } = self.browser.consume(&session, id, action, &approval)?;
         let target = Target::Id(id);
         match command {
+            Intent::Share { run, service } => {
+                let (handle, revision) = lan.context("share_changed")?;
+                self.share(&target, run, &service, Some((stamp, handle, revision)))
+                    .await
+            }
+            Intent::Unshare { run, share } => {
+                self.unshare(&target, Some(run), Some((stamp, share))).await
+            }
+            Intent::Visitor {
+                run,
+                share,
+                visitor,
+                decision,
+            } => self.decide(id, run, share, visitor, decision, stamp).await,
             Intent::Up { digest } => {
                 let (_, run) = self.start(&target, Some((stamp, &digest))).await?;
                 Ok(json!({"run":run}))

@@ -78,6 +78,15 @@ const writes = [];
 const approvals = new Map();
 let sequence = 0;
 let polls = 0;
+const exampleShare = {
+  id: workspaceId(901), run: workspaces[0].run, service: 'web', audience: 'lan',
+  url: 'https://storefront-k4h7nv2q5z.local:32761', state: 'published',
+  expires_at: Math.floor(Date.now() / 1000) + 3550
+};
+const exampleVisitors = [
+  { id: workspaceId(902), state: 'requested', peer: '192.168.50.9', code: '237-761', request_expires_in: 275 },
+  { id: workspaceId(903), state: 'active', peer: '192.168.50.8', access_expires_in: 3550 }
+];
 let authenticated = false;
 let stale = false;
 
@@ -104,7 +113,10 @@ async function respond(route) {
       assert.equal(data.revision, ws.revision);
       const approval = 'action-' + (++sequence);
       approvals.set(approval, { ...data.command, workspace: ws.workspace });
-      return ok({ approval, commands: [], source: data.command.action === 'restore' ?
+      const { action: intent, params } = data.command;
+      const sharing = intent === 'visitor' ? { share: exampleShare, visitor: exampleVisitors.find(v => v.id === params.visitor), decision: params.decision } :
+        intent === 'share' ? { ...exampleShare, duration: 3600 } : intent === 'unshare' ? exampleShare : null;
+      return ok({ approval, sharing, commands: [], source: data.command.action === 'restore' ?
         { workspace: workspaceId(44), path: '/home/ari/original', seal: '019283' } : null });
     }
     if (ws) {
@@ -129,6 +141,9 @@ async function respond(route) {
   if (path === '/api/state') polls++;
   if (!authenticated) return expired();
   if (path === '/api/state') return ok(state);
+  if (path === '/api/workspaces/' + workspaces[0].workspace + '/visitors/' + exampleShare.id) {
+    return ok({ workspace: workspaces[0].workspace, share: exampleShare, visitors: exampleVisitors });
+  }
   if (ws && (action === 'plan' || action === 'retirement')) return ok({ ...plan, revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project });
   if (ws && action === 'logs') return ok({ web: ['Listening', bad], worker: ['run complete'] });
   throw new Error('Unexpected path ' + path);
@@ -281,6 +296,41 @@ try {
   await nav('Routes');
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
+  const manage = '/api/workspaces/' + workspaces[0].workspace + '/';
+  const run = workspaces[0].run;
+  const end = { run, share: exampleShare.id };
+  state.capabilities.lan = true;
+  workspaces[0].endpoints[0].lan_candidate = true;
+  await click('Refresh');
+  const target = env('storefront');
+  await target.locator('.disclosure').click();
+  await click('Share on LAN', target);
+  await dialog.getByText(exampleShare.url).waitFor();
+  await confirm('Share on LAN', manage + 'share', { run, service: 'web' });
+  workspaces[0].shares = [exampleShare];
+  workspaces[0].endpoints[0].share = exampleShare;
+  await click('Refresh');
+  await click('Manage access', target);
+  await page.getByText('237-761', { exact: true }).waitFor();
+  assert.equal(await page.locator('a[href*=".local:"]').count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await click('Approve browser');
+  await dialog.getByText('237-761', { exact: true }).waitFor();
+  await dialog.getByText('192.168.50.9', { exact: true }).waitFor();
+  await dialog.getByText(exampleShare.url, { exact: true }).waitFor();
+  await noOverflow();
+  await confirm('Approve browser', manage + 'visitor', { ...end, visitor: exampleVisitors[0].id, decision: 'approve' });
+  await click('Deny request');
+  await confirm('Deny request', manage + 'visitor', { ...end, visitor: exampleVisitors[0].id, decision: 'deny' });
+  await click('Revoke access');
+  await confirm('Revoke access', manage + 'visitor', { ...end, visitor: exampleVisitors[1].id, decision: 'revoke' });
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await click('End sharing');
+  await confirm('End sharing', manage + 'unshare', end);
+  workspaces[0].shares = [];
+  workspaces[0].endpoints[0].share = null;
+  state.capabilities.lan = false;
   workspaces[0].name = bad;
   workspaces[0].path = '/home/ari/' + bad;
   workspaces[0].endpoints[0].url = 'https://example.org/';

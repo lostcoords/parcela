@@ -15,6 +15,8 @@ use uuid::Uuid;
 pub struct Request {
     schema: u32,
     local: Option<Local>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lan: Option<LanSetting>,
     backend: Option<Backend>,
     #[serde(default)]
     accounts: Vec<Selection>,
@@ -23,6 +25,8 @@ pub struct Request {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allow_lan: Option<bool>,
     login: String,
     uid: Option<u32>,
     alias: Option<String>,
@@ -32,6 +36,13 @@ struct Selection {
     max_names: Option<usize>,
     #[serde(default)]
     reenroll: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum LanSetting {
+    Network(crate::ingress::lan::Network),
+    Off(bool),
 }
 
 impl Request {
@@ -95,7 +106,10 @@ impl Request {
     }
 
     pub fn empty(&self) -> bool {
-        self.local.is_none() && self.backend.is_none() && self.accounts.is_empty()
+        self.local.is_none()
+            && self.lan.is_none()
+            && self.backend.is_none()
+            && self.accounts.is_empty()
     }
 
     pub fn apply(
@@ -114,10 +128,32 @@ impl Request {
             service_ids: roles.principals,
             local: Local { port: 1443 },
             backend: Backend::default(),
+            lan: None,
             accounts: Vec::new(),
         });
         machine.local = self.local.unwrap_or(machine.local);
         machine.backend = self.backend.unwrap_or(machine.backend);
+        match &self.lan {
+            Some(LanSetting::Network(network)) if machine.lan.as_ref() != Some(network) => {
+                // Changing the network cannot carry over old approvals.
+                for a in &mut machine.accounts {
+                    a.allow_lan = false;
+                }
+                machine.lan = Some(network.clone());
+            }
+            Some(LanSetting::Network(_)) => {}
+            Some(LanSetting::Off(enabled)) => {
+                ensure!(
+                    !enabled,
+                    "lan requires an explicit interface, address and prefix"
+                );
+                machine.lan = None;
+                for a in &mut machine.accounts {
+                    a.allow_lan = false;
+                }
+            }
+            None => {}
+        }
         let mut proofs = BTreeMap::new();
         let mut selected = HashSet::new();
         for selection in &self.accounts {
@@ -142,7 +178,12 @@ impl Request {
                             .is_none_or(|alias| alias == &a.alias),
                     "account identity mismatch for {name}"
                 );
+                ensure!(
+                    selection.allow_lan != Some(true),
+                    "cannot permit sharing for a disabled account"
+                );
                 a.enabled = false;
+                a.allow_lan = false;
                 continue;
             }
             let user = ids.user(name)?;
@@ -198,11 +239,13 @@ impl Request {
                     proof_gid: ids.available_id()?,
                     #[cfg(target_os = "macos")]
                     os_uuid: user.os_uuid,
+                    allow_lan: false,
                     proof_sha256: digest(proof.as_bytes()),
                 });
                 proofs.insert(id, proof);
                 machine.accounts.last_mut().unwrap()
             };
+            account.allow_lan = selection.allow_lan.unwrap_or(account.allow_lan);
             account.streams = selection.streams.unwrap_or(account.streams);
             account.max_runs = selection.max_runs.unwrap_or(account.max_runs);
             account.max_names = selection.max_names.unwrap_or(account.max_names);

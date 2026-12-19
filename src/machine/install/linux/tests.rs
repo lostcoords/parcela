@@ -221,7 +221,7 @@ fn offline_systemd_identity_and_job_validation() {
     );
 
     let mut input = vec![];
-    for (path, unit) in systemd::units(machine.local.port) {
+    for (path, unit) in systemd::units(&machine) {
         fs::write(root.join(path.trim_start_matches('/')), unit).unwrap();
         input.push(path);
     }

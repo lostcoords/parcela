@@ -108,6 +108,9 @@ mod unavailable {
         }
     }
     impl Advertisement {
+        pub(crate) fn worker(&self) -> std::sync::Weak<()> {
+            match self.0 {}
+        }
         pub fn ready(&self) -> bool {
             match self.0 {}
         }

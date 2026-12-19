@@ -68,6 +68,8 @@ pub struct Machine {
     pub service_ids: ServiceIds,
     pub local: Local,
     pub backend: Backend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan: Option<crate::ingress::lan::Network>,
     pub accounts: Vec<Account>,
 }
 
@@ -103,6 +105,8 @@ pub struct Account {
     pub uid: u32,
     pub gid: u32,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_lan: bool,
     pub streams: usize,
     pub max_runs: usize,
     pub max_names: usize,
@@ -156,6 +160,17 @@ impl Machine {
             "edge and issuer require distinct service identities"
         );
         validate_ports(self.local.port, self.backend)?;
+        if let Some(network) = &self.lan {
+            ensure!(
+                cfg!(all(target_os = "linux", feature = "native-lan")),
+                "LAN sharing unavailable in this build"
+            );
+            ensure!(
+                self.local.port >= 1024,
+                "the LAN candidate requires an unprivileged HTTPS port"
+            );
+            network.validate()?;
+        }
         ensure!(self.accounts.len() <= 1024, "too many account enrollments");
         let mut names = 0;
         let mut aliases = HashSet::new();
@@ -215,6 +230,10 @@ impl Machine {
                     && (1..=MAX_NAMES).contains(&a.max_names),
                 "invalid streams, max_runs or max_names for {}",
                 a.login
+            );
+            ensure!(
+                !a.allow_lan || (a.enabled && self.lan.is_some()),
+                "LAN permission requires an enabled account and an explicit private network"
             );
             if a.enabled {
                 names += a.max_names + 1; // Include the account dashboard.
@@ -633,6 +652,7 @@ pub(super) mod tests {
             service_ids: ServiceIds::new(),
             local: Local { port: 1443 },
             backend: Backend::default(),
+            lan: None,
             accounts: vec![Account {
                 id: Uuid::new_v4(),
                 alias: "alice".into(),
@@ -647,6 +667,7 @@ pub(super) mod tests {
                 proof_gid: 990,
                 #[cfg(target_os = "macos")]
                 os_uuid: Uuid::new_v4(),
+                allow_lan: false,
                 proof_sha256: digest(&[0; 64]),
             }],
         }

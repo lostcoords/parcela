@@ -189,6 +189,9 @@ impl Link {
         let events = subscribe().context("monitor LAN interface")?;
         let index = assigned(network)?;
         let socket = TcpSocket::new_v4()?;
+        // A new grant may follow a fully drained active close while the old
+        // connection is in TIME_WAIT. Never share a live listening socket.
+        socket.set_reuseaddr(true)?;
         let device = network.interface.as_bytes();
         socket
             .bind_device(Some(device))

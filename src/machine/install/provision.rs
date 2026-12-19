@@ -254,7 +254,7 @@ fn report(
     let machine = &item.machine;
     let accounts: Vec<_> = machine.accounts.iter().map(|a| json!({
         "login": a.login, "uid": a.uid, "alias": a.alias, "enabled": a.enabled && !removing,
-        "streams": a.streams, "max_runs": a.max_runs, "max_names": a.max_names,
+        "allow_lan": a.allow_lan && !removing, "streams": a.streams, "max_runs": a.max_runs, "max_names": a.max_names,
         "fresh": change.proofs.contains_key(&a.id), "state": a.state(), "runtime": a.runtime()
     })).collect();
     let files: Vec<_> = documents(machine)?
@@ -272,7 +272,8 @@ fn report(
         "edge_uid": machine.edge_uid, "issuer_uid": machine.issuer_uid,
         "files": files, "state": STATE, "runtime": RUNTIME, "accounts": accounts,
         "local": {"protocol": "tcp", "addresses": activation::addresses(machine.local.port)},
-        "previous_port": old_port, "backend": machine.backend, "audiences": ["loopback"],
+        "previous_port": old_port, "backend": machine.backend,
+        "lan": machine.lan, "audiences": if !removing && machine.accounts.iter().any(|a|a.allow_lan) {vec!["loopback","lan"]} else {vec!["loopback"]},
         "port_change": old_port.filter(|port| *port != machine.local.port).map(|_| "Existing HTTPS URLs, bookmarks, browser origins and callback allowlists will change."),
         "trust": {"fingerprint": (!item.fingerprint.is_empty()).then_some(&item.fingerprint),
             "certificate": if removing { format!("{ARCHIVE}/{}.crt", item.fingerprint) } else { ANCHOR.to_owned() },
@@ -682,7 +683,7 @@ fn apply(
     for (path, target) in platform::links() {
         files::link(Path::new(&path), &target)?;
     }
-    let upgrade = old.is_some_and(|d| d.sha256 != target.sha256);
+    let upgrade = old.is_some_and(|d| d.sha256 != target.sha256 || d.machine.lan != machine.lan);
     let restart_both = platform::before_policy(machine, rotate, upgrade, check.reserved)?;
     // Last durable commit point: PID 1 must already own both addresses.
     files::write(

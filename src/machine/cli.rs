@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use std::{
-    io::Write,
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -79,13 +79,13 @@ enum Command {
     Ui,
     /// Inspect the installation and account without starting anything.
     Doctor,
-    /// Request private browser access (unavailable in the local candidate).
+    /// Request private browser access for one live HTTP service. LAN requires installation permission.
     Share {
         #[arg(value_enum)]
         audience: Audience,
         service: Option<String>,
     },
-    /// End an active grant for this run.
+    /// End all grants for this run, keeping the local app running.
     Unshare {
         #[arg(long, value_name = "ID")]
         if_run: Option<Uuid>,
@@ -163,8 +163,81 @@ fn summary(value: &Value) -> String {
             ));
         }
     }
+    if let Some(shares) = value["shares"].as_array() {
+        for share in shares {
+            let expiry = share["expires_at"]
+                .as_i64()
+                .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
+                .map(|d| {
+                    format!(
+                        "{} {:02}:{:02}:{:02} UTC",
+                        d.date(),
+                        d.hour(),
+                        d.minute(),
+                        d.second()
+                    )
+                })
+                .unwrap_or_default();
+            let get = |key: &str| share[key].as_str().unwrap_or("");
+            lines.push(format!(
+                "  {}  {}  {}  {}  expires {}",
+                get("service"),
+                get("audience"),
+                get("url"),
+                get("state"),
+                expiry
+            ));
+            let hint = match get("state") {
+                "published" => {
+                    "Compare visitor codes under Browser access in parcela ui. Check the app in the visitor browser."
+                }
+                "announcing" => "Waiting for mDNS. Check parcela status before sharing the link.",
+                "mdns_conflict" => {
+                    "Another device uses this name. End access and resolve the conflict before sharing again."
+                }
+                "mdns_unavailable" | "mdns_timeout" => {
+                    "Check Avahi on the selected interface, then share again."
+                }
+                "lan_interface_lost" => "Check the installed LAN address, then share again.",
+                _ => "Access ended. Share again to issue a new grant.",
+            };
+            lines.push(format!("  {hint}"));
+        }
+    }
     lines.push(format!("  {}  ·  {}", field("workspace"), field("next")));
     lines.join("\n")
+}
+
+fn select_http(current: &Value, service: Option<String>, json: bool) -> Result<String> {
+    let names: Vec<_> = current["endpoints"]
+        .as_array()
+        .context("no HTTP endpoints")?
+        .iter()
+        .filter(|ep| ep["route"] == "published")
+        .filter_map(|ep| ep["service"].as_str())
+        .collect();
+    if let Some(name) = service {
+        ensure!(
+            names.contains(&name.as_str()),
+            "select a running HTTP service"
+        );
+        return Ok(name);
+    }
+    if let [name] = names.as_slice() {
+        return Ok((*name).to_owned());
+    }
+    ensure!(!names.is_empty(), "no running HTTP service");
+    let choices = names.join(", ");
+    ensure!(
+        !json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        "choose a service with parcela share lan SERVICE ({choices})"
+    );
+    eprint!("Share which service ({choices})? ");
+    std::io::stderr().flush()?;
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input)?;
+    ensure!(names.contains(&input.trim()), "no service selected");
+    Ok(input.trim().to_owned())
 }
 
 fn output(value: Value, json: bool) -> Result<()> {
@@ -422,17 +495,34 @@ fn run(cli: Cli) -> Result<()> {
         Command::Status { wait, .. } => UserCommand::Status(target()?, wait),
         Command::Logs { service, lines } => UserCommand::Logs(selected()?, service, lines),
         Command::Ui => UserCommand::Ui,
-        Command::Share { .. } => {
-            bail!("sharing_unavailable: this installation supports local HTTPS only")
+        Command::Share {
+            audience: Audience::Tailnet,
+            ..
+        } => {
+            bail!("tailnet_unavailable: this build has no enrolled private device")
         }
-        Command::Unshare { if_run } => {
-            let current = service(account::call(UserCommand::Status(Some(selected()?), false)))?;
+        Command::Share {
+            audience: Audience::Lan,
+            service: name,
+        } => {
+            let machine = policy::Machine::load()?;
             ensure!(
-                if_run.is_none_or(|id| current["run"] == json!(id)),
-                "run_changed"
+                machine.account(ipc::uid())?.allow_lan && machine.lan.is_some(),
+                "lan_not_permitted: ask the administrator to enable LAN sharing for this account"
             );
-            return output(json!({"changed":false,"shares":[]}), json);
+            let target = selected()?;
+            let current = service(account::call(UserCommand::Status(
+                Some(target.clone()),
+                false,
+            )))?;
+            ensure!(
+                current["active"] == true && current["ready"] == true,
+                "service_not_ready"
+            );
+            let run = serde_json::from_value(current["run"].clone())?;
+            UserCommand::Share(target, run, select_http(&current, name, json)?)
         }
+        Command::Unshare { if_run } => UserCommand::Unshare(selected()?, if_run),
     };
     let logs = matches!(action, UserCommand::Logs(..));
     let value = service(account::call(action))?;

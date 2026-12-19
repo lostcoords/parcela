@@ -17,7 +17,7 @@ use tokio::{
 
 // v3 renews the edge's issued binding IDs. Reject earlier writers before
 // dispatch, including mutations that otherwise share the same JSON shape.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
 const LIMIT: usize = 256 * 1024;
 

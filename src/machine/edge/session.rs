@@ -3,7 +3,7 @@
 //! Commands use durable run IDs so delayed cleanup cannot touch a new run.
 use super::{
     Edge,
-    directory::PrivateStream,
+    directory::{PrivateStream, Share},
     protocol::{Action, Applied, Hello, Open, Purpose, Request, Response, Session, Welcome},
     store::{Allocation, Name},
 };
@@ -28,10 +28,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod sharing;
+
 struct Published {
     run: Uuid,
     handle: Uuid,
     lease: Lease,
+    backend: Arc<PrivateStream>,
+    share: Option<Box<Share>>,
 }
 
 struct Agent {
@@ -98,15 +102,21 @@ impl Agent {
             .collect();
         for id in ids {
             if let Some(p) = self.live.remove(&id) {
-                drains.spawn(p.lease.withdraw());
+                drains.spawn(async move { p.lease.withdraw().await.context("drain_pending") });
+                if let Some(share) = p.share {
+                    drains.spawn(share.withdraw());
+                }
             }
         }
-        let mut ok = true;
+        let mut result = Ok(());
         while let Some(outcome) = drains.join_next().await {
-            ok &= matches!(outcome, Ok(Ok(())));
+            match outcome {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => result = Err(e),
+                Err(_) => result = Err(anyhow::anyhow!("drain_pending")),
+            }
         }
-        ensure!(ok, "drain_pending");
-        Ok(())
+        result
     }
 
     async fn apply(&mut self, req: Request) -> Result<Applied> {
@@ -117,6 +127,7 @@ impl Agent {
         let owner = account.id;
         let observed = req.observed;
         match req.action {
+            Action::Sharing(action) => self.sharing(&machine, action).await,
             Action::Prepare(plan) => {
                 let allocation =
                     spawn_blocking(move || store.prepare(&machine, &account, &plan)).await??;
@@ -130,6 +141,7 @@ impl Agent {
             Action::Finish(run) | Action::Close(run) => {
                 ensure!(!run.is_nil(), "invalid_run");
                 self.withdraw(|_, p| p.run == run).await?;
+                self.edge.directory.lan_drained(owner, run, None)?;
                 self.runs.remove(&run);
                 if matches!(req.action, Action::Finish(_)) {
                     spawn_blocking(move || store.finish(owner, run)).await??;
@@ -237,10 +249,19 @@ impl Agent {
                                 run: generation,
                                 revision,
                             },
-                            backend,
+                            backend.clone(),
                             access,
                         )?;
-                        self.live.insert(binding, Published { run, handle, lease });
+                        self.live.insert(
+                            binding,
+                            Published {
+                                run,
+                                handle,
+                                lease,
+                                backend,
+                                share: None,
+                            },
+                        );
                     }
                     states.insert(handle, "published".into());
                 }
@@ -250,6 +271,7 @@ impl Agent {
                 Ok(Applied::Pulse {
                     dashboard: ready,
                     states,
+                    shares: self.shares(),
                 })
             }
         }
@@ -278,6 +300,15 @@ fn public_error(error: &anyhow::Error) -> String {
         | "service_not_reserved"
         | "drain_pending"
         | "binding_retired"
+        | "lan_not_permitted"
+        | "lan_certificate_unavailable"
+        | "lan_interface_unavailable"
+        | "lan_interface_lost"
+        | "mdns_unavailable"
+        | "mdns_withdrawal_pending"
+        | "share_quota_exceeded"
+        | "share_unavailable"
+        | "visitor_changed"
         | "name_conflict") => code.to_string(),
         _ => "publication_rejected".to_owned(),
     }
@@ -414,7 +445,9 @@ pub(super) async fn serve(
         // and allow a replacement agent to race a delayed release.
         let result = if req.revision != snapshot.revision {
             Err("policy_changed".into())
-        } else if matches!(req.action, Action::Pulse { .. }) {
+        } else if matches!(req.action, Action::Pulse { .. } | Action::Sharing(_)) {
+            // Visitors contain ephemeral codes, and a prior share may have
+            // been revoked. Never retain or replay either in the reply cache.
             agent.apply(req).await.map_err(|e| public_error(&e))
         } else {
             let digest = crate::machine::policy::digest(&serde_json::to_vec(&req.action)?);

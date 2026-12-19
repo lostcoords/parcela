@@ -58,7 +58,7 @@ pub(super) fn check_host() -> Result<()> {
 }
 
 pub(super) fn documents(machine: &Machine) -> Documents {
-    let mut docs = units(machine.local.port);
+    let mut docs = units(machine);
     docs.insert(TMPFILES.into(), runtime(machine));
     docs
 }

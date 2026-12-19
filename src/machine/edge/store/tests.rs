@@ -25,6 +25,7 @@ fn account(n: u32) -> Account {
         proof_gid: n + 100,
         #[cfg(target_os = "macos")]
         os_uuid: Uuid::new_v4(),
+        allow_lan: false,
         proof_sha256: "0".repeat(64),
     }
 }
@@ -43,6 +44,7 @@ fn fixture() -> (TempDir, Machine, Store, Plan) {
         service_ids: crate::machine::policy::ServiceIds::new(),
         local: Local { port: 1443 },
         backend: Backend::default(),
+        lan: None,
         accounts: vec![account(1001), account(1002)],
     };
     let staged = tempfile::NamedTempFile::new_in(root.path()).unwrap();

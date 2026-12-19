@@ -10,6 +10,14 @@ use std::{
 };
 use uuid::Uuid;
 
+fn filename(binding: Uuid, name: &str) -> String {
+    if name.ends_with(".local") {
+        format!("{binding}.lan")
+    } else {
+        binding.to_string()
+    }
+}
+
 fn entry(dir: &Path, uid: u32, gid: u32, binding: Uuid, name: &str) -> Result<bool> {
     let meta = fs::symlink_metadata(dir)?;
     ensure!(
@@ -21,7 +29,7 @@ fn entry(dir: &Path, uid: u32, gid: u32, binding: Uuid, name: &str) -> Result<bo
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(binding.to_string()))?;
+        .open(dir.join(filename(binding, name)))?;
     let m = file.metadata()?;
     ensure!(
         m.is_file()
@@ -52,8 +60,25 @@ pub fn endorse(owner: &Account, gid: u32, name: &Name, dashboard: bool) -> Resul
             && valid_assignment(owner.id, name.binding, &name.hostname, dashboard),
         "invalid assigned hostname"
     );
+    persist(owner, gid, name)
+}
+
+/// Only an explicit action can endorse a private name. The existence of
+/// the loopback endorsement by itself never authorizes a LAN certificate.
+pub fn endorse_lan(owner: &Account, gid: u32, local: &Name) -> Result<()> {
+    ensure!(
+        owner.allow_lan
+            && owner.uid == crate::machine::ipc::uid()
+            && valid_assignment(owner.id, local.binding, &local.hostname, false)
+            && matches(owner, gid, &local.hostname, local.binding)?,
+        "invalid_lan_assignment"
+    );
+    persist(owner, gid, &local.lan()?)
+}
+
+fn persist(owner: &Account, gid: u32, name: &Name) -> Result<()> {
     let dir = owner.approvals();
-    let path = dir.join(name.binding.to_string());
+    let path = dir.join(filename(name.binding, &name.hostname));
     if !path.try_exists()? {
         let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
         tmp.write_all(name.hostname.as_bytes())?;

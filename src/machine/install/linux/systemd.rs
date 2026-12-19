@@ -26,7 +26,8 @@ const UNITS: &str = "/etc/systemd/system";
 pub const SWITCH: &str = "/var/lib/parcela/switching";
 pub const TMPFILES: &str = "/etc/tmpfiles.d/parcela.conf";
 
-pub fn units(port: u16) -> Documents {
+pub fn units(machine: &Machine) -> Documents {
+    let port = machine.local.port;
     let socket = format!(
         "[Unit]
 Description=Parcela loopback HTTPS
@@ -47,8 +48,9 @@ WantedBy=sockets.target
         "__edge",
         &format!("Requires={SOCKET}\nWants={ISSUER_JOB}\nAfter={SOCKET} {ISSUER_JOB}\n"),
         &format!("{EDGE_STATE} {RUNTIME}/edge"),
+        machine.lan.as_ref(),
     );
-    let issuer = service(ISSUER, "__issuer", "", &format!("{RUNTIME}/issuer"));
+    let issuer = service(ISSUER, "__issuer", "", &format!("{RUNTIME}/issuer"), None);
     BTreeMap::from([
         (format!("{UNITS}/{SOCKET}"), socket),
         (format!("{UNITS}/{EDGE_JOB}"), edge),
@@ -56,11 +58,18 @@ WantedBy=sockets.target
     ])
 }
 
-fn service(role: &str, action: &str, dependencies: &str, writable: &str) -> String {
-    let network = if role == EDGE {
-        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nIPAddressDeny=any\nIPAddressAllow=localhost"
-    } else {
-        "RestrictAddressFamilies=AF_UNIX"
+fn service(
+    role: &str,
+    action: &str,
+    dependencies: &str,
+    writable: &str,
+    lan: Option<&crate::ingress::lan::Network>,
+) -> String {
+    let network = match (role, lan) {
+        (EDGE,Some(link))=>format!("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\nIPAddressDeny=any\nIPAddressAllow=localhost {}",
+                link.subnet()),
+        (EDGE,None)=>"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nIPAddressDeny=any\nIPAddressAllow=localhost".to_owned(),
+        _=>"RestrictAddressFamilies=AF_UNIX".to_owned(),
     };
     format!(
         "[Unit]
@@ -563,7 +572,7 @@ pub fn reserve(next: &Machine, jobs: &Jobs) -> Result<()> {
         files::write(Path::new(SWITCH), &marker(next), 0o600, 0)?;
     }
     stop_pair(jobs)?;
-    for (path, text) in units(next.local.port) {
+    for (path, text) in units(next) {
         files::write(Path::new(&path), &text, 0o644, 0)?;
     }
     verify_unit_paths()?;
@@ -592,7 +601,7 @@ pub fn rollback(next: &Machine, previous: Option<&Machine>, backup: &Documents) 
         return Ok(());
     }
     verify_unit_paths()?;
-    let staged = units(next.local.port);
+    let staged = units(next);
     for (name, bytes) in snapshot()? {
         ensure!(
             staged.get(&name) == Some(&bytes) || backup.get(&name) == Some(&bytes),
@@ -684,7 +693,9 @@ mod tests {
 
     #[test]
     fn exact_loopback_only_and_no_access_to_homes_or_project_commands() {
-        let docs = units(443);
+        let mut machine = crate::machine::policy::tests::fixture();
+        machine.local.port = 443;
+        let docs = units(&machine);
         let socket = &docs[&format!("{UNITS}/{SOCKET}")];
         let addresses: Vec<_> = socket
             .lines()

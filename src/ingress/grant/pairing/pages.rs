@@ -89,11 +89,84 @@ fn set(response: &mut Reply, name: &str, value: &str, ttl: u64) {
     );
 }
 
-pub(super) fn offer(secret: Option<&str>) -> Reply {
+const CERTIFICATE: &str = "/_parcela/certificate";
+const DOWNLOAD: &str = "/_parcela/ca.crt";
+
+pub(super) fn certificate(
+    req: &Request<Payload>,
+    anchor: &crate::ingress::issuer::Anchor,
+) -> Option<Reply> {
+    let path = req.uri().path();
+    if !matches!(path, CERTIFICATE | DOWNLOAD) {
+        return None;
+    }
+    if req.uri().query().is_some()
+        || !matches!(*req.method(), Method::GET | Method::HEAD)
+        || policy::websocket(req)
+        || !req.body().is_end_stream()
+        || req.headers().contains_key(header::TRANSFER_ENCODING)
+    {
+        return Some(empty(StatusCode::BAD_REQUEST));
+    }
+    let (mime, content) = if path == DOWNLOAD {
+        (
+            "application/x-x509-ca-cert",
+            Bytes::copy_from_slice(anchor.certificate().as_ref()),
+        )
+    } else {
+        (
+            "text/html; charset=utf-8",
+            Bytes::from(format!(
+                r#"<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Verify the certificate · Parcela</title>
+<main><h1>Verify the installation certificate</h1>
+<p>Ask the owner to send the SHA-256 fingerprint shown by Parcela over a separate, trusted channel.</p>
+<p><a href="{DOWNLOAD}" download>Download the public root certificate</a></p>
+<p>Check the downloaded certificate on your device before trusting it. Compare the complete fingerprint with the one the owner sent. This page alone cannot establish trust.</p>
+<p>SHA-256 <code>{}</code></p>
+<p>Adding a root certificate allows it to authenticate sites on your device. If you cannot verify it, stop. Browser approval is a separate step.</p></main></html>"#,
+                anchor.fingerprint()
+            )),
+        )
+    };
+    let mut response = empty(StatusCode::OK);
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    headers.insert(header::CONTENT_LENGTH, content.len().into());
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
+    );
+    if path == DOWNLOAD {
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename=parcela-ca.crt"),
+        );
+    }
+    if req.method() == Method::GET {
+        *response.body_mut() = Full::new(content)
+            .map_err(|never| match never {})
+            .boxed_unsync();
+    }
+    Some(response)
+}
+
+pub(super) fn offer(secret: Option<&str>, lan: bool) -> Reply {
     let mut response = page(
         StatusCode::FORBIDDEN,
         "This app is private",
-        "<p>Ask the owner to approve this browser. They’ll see the app, your network identity and a short code to compare with you.</p>",
+        if lan {
+            r#"<p>Ask the owner to approve this browser. Compare the code with them over a trusted channel.</p><p><a href="/_parcela/certificate">Verify the installation certificate</a></p>"#
+        } else {
+            "<p>Ask the owner to approve this browser. They’ll see the app, your network identity and a short code to compare with you.</p>"
+        },
         REQUEST,
         "Request access",
     );

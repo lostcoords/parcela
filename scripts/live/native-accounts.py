@@ -227,7 +227,7 @@ def exercise():
     request(origin, "/api/state", headers=headers, status=401)
     print("PASS agent and owner replacement retained verified running services and dropped the old dashboard session", flush=True)
     current=cli("alice","doctor")
-    assert current["protocol"]==3
+    assert current["protocol"]==4
     enrollment=current["enrollment"]
     # Earlier protocols used the same account mutation envelope.
     # Reject a perfectly valid, run-pinned stop from an old writer.

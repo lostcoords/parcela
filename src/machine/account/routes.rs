@@ -4,7 +4,7 @@ use super::{Agent, owner::Report};
 use crate::{
     machine::{
         edge::{
-            protocol::{Open, Run},
+            protocol::{Open, Run, Shared},
             store::Name,
         },
         ipc,
@@ -50,6 +50,7 @@ pub struct Routes {
     pub last_ack: Option<u64>,
     pub dashboard: Option<Name>,
     pub error: Option<String>,
+    pub shares: Vec<Shared>,
 }
 
 impl Routes {
@@ -99,8 +100,16 @@ impl Routes {
     }
     pub fn close(&mut self, run: Uuid) {
         self.targets.retain(|_, t| t.report.run != run);
+        self.shares.retain(|s| s.run != run);
     }
-    pub fn applied(&mut self, ack: u64, dashboard: Option<Name>, states: BTreeMap<Uuid, String>) {
+    pub fn applied(
+        &mut self,
+        ack: u64,
+        dashboard: Option<Name>,
+        states: BTreeMap<Uuid, String>,
+        shares: Vec<Shared>,
+    ) {
+        self.shares = shares;
         self.dashboard = dashboard;
         self.last_ack = Some(ack);
         self.error = None;
@@ -112,9 +121,20 @@ impl Routes {
         }
     }
     pub fn lost(&mut self, error: &str) {
+        self.shares.clear();
         self.last_ack = None;
         self.dashboard = None;
         self.error = Some(error.into());
+    }
+    pub fn handle(&self, run: Uuid, service: &str) -> Result<Uuid> {
+        ensure!(self.state(run, service) == "published", "service_not_ready");
+        self.targets
+            .iter()
+            .find(|(_, t)| {
+                t.report.run == run && t.service == service && t.report.publishable(&t.root)
+            })
+            .map(|(id, _)| *id)
+            .context("service_not_ready")
     }
     pub fn published(&self, run: Uuid, service: &str, pid: u32) -> bool {
         self.state(run, service) == "published"

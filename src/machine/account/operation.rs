@@ -120,7 +120,7 @@ impl Agent {
             return Ok((id, run));
         }
         let guard = Lock::acquire(&root.join("owner.lock"))?;
-        let inputs = super::inputs::Inputs::load(&root)?;
+        let mut inputs = super::inputs::Inputs::load(&root)?;
         let digest = if let Some((stamp, digest)) = approved {
             inputs.check(&stamp.inputs)?;
             stamp.begin(&self.account, &item)?;
@@ -155,10 +155,12 @@ impl Agent {
                 checkout: item.checkout,
                 allocation,
                 local_port: self.port,
+                lan_candidate: self.enrolled()?.0.account(self.account.uid)?.allow_lan,
                 document,
                 inputs: inputs.fingerprint,
                 boot: process::boot_id()?,
             };
+            launch.candidates(&mut inputs.launch)?;
             native::plan(
                 &manifest,
                 &launch.workspace(&manifest),
@@ -242,7 +244,16 @@ impl Agent {
             // Persist the intent even when the shared service is offline.
             self.routes.write().expect("routes").close(run);
             owner::stop(&root, run)?;
-            let _ = self.link.request(Action::Close(run)).await;
+            // A disconnected edge still permits local stop. A known
+            // outstanding network withdrawal must remain visible.
+            if let Err(error) = self.link.request(Action::Close(run)).await
+                && matches!(
+                    error.to_string().as_str(),
+                    "mdns_withdrawal_pending" | "drain_pending"
+                )
+            {
+                return Err(error);
+            }
             if retry {
                 self.spawn_owner(id, run, true).await?;
             }
@@ -349,6 +360,12 @@ impl Agent {
         let application_ready = active && !stop && alive && phase == Some(Phase::Ready);
         let mut ready = application_ready;
         let mut endpoints = Vec::new();
+        let shares: Vec<_> = routes
+            .shares
+            .iter()
+            .filter(|s| Some(s.run) == item.lease)
+            .cloned()
+            .collect();
         if let Some(launch) = launch {
             for endpoint in launch.services() {
                 let route = if active && !stop && alive {
@@ -365,7 +382,8 @@ impl Agent {
                     }
                 }
                 endpoints.push(json!({"service":endpoint.service,"hostname":endpoint.hostname,"url":endpoint.public_url,
-                    "backend_port":endpoint.backend_port,"route":route,"transport":"loopback","admission":"local","share":null,"remote_verified":false}));
+                    "backend_port":endpoint.backend_port,"route":route,"transport":"loopback","admission":"local","share":shares.iter().find(|s|s.service==endpoint.service),
+                    "lan_candidate":launch.lan_candidate,"remote_verified":false}));
             }
         }
         let missing =
@@ -441,7 +459,7 @@ impl Agent {
                 "ports":launch.map(|l|&l.allocation.ports),"services":processes,
                 "waiting":report.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
                 "last_renewal_ms":last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
-                "shares":[],"next":next, "checkout_state":checkout_state
+                "shares":shares,"next":next, "checkout_state":checkout_state
             }),
         )
     }

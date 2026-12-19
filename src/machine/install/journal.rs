@@ -149,6 +149,7 @@ impl Journal {
         let scope = match next {
             Some(new)
                 if new.machine.local == old.local
+                    && new.machine.lan == old.lan
                     && new.machine.backend == old.backend
                     && new.sha256 == previous.sha256 =>
             {

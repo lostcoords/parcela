@@ -95,7 +95,8 @@ impl Edge {
                     && next.revision > old.revision
                     && next.edge_uid == old.edge_uid
                     && next.issuer_uid == old.issuer_uid
-                    && next.local == old.local,
+                    && next.local == old.local
+                    && next.lan == old.lan,
                 "incompatible_machine_policy"
             );
             let changed = next.clone();
@@ -109,8 +110,12 @@ impl Edge {
                     if let Ok(new) = next.account(a.uid)
                         && new.id == a.id
                     {
+                        if !new.allow_lan {
+                            self.directory.disallow_lan(a.id);
+                        }
                         self.directory.resize(a.id, new.streams);
                     } else {
+                        self.directory.disallow_lan(a.id);
                         self.directory.disable(a.id);
                     }
                 }

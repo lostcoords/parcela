@@ -202,6 +202,8 @@
         sidebar();
         if (first) navigate(view);
         else renderContent();
+      } else if (view === 'access') {
+        document.querySelectorAll('.visitors').forEach(updateVisitors);
       } else if (view === 'settings') {
         $('#renewal').textContent = renewal();
       }
@@ -491,7 +493,7 @@
     if (ws.endpoints.length) {
       body.append(element('h3', '', 'Local routes'));
       for (const ep of ws.endpoints) {
-        body.append(div('service', code(ep.service), badge(ep.route), urlLabel(ep, true),
+        body.append(div('service', code(ep.service), badge(ep.route), urlLabel(ep, true), shareButton(ws, ep),
           button('Route details', () => navigate('routes', null, ep.hostname), { classes: 'quiet', key: 'route-' + ep.hostname })));
       }
     }
@@ -571,9 +573,10 @@
           Application: ws.application_ready ? 'Ready' : 'Readiness unconfirmed',
           Route: badge(ep.route),
           'Second device': ep.remote_verified ? 'Verified' : 'Not verified',
-          Expiry: 'No sharing grant',
+          'LAN access': ep.share ? badge(ep.share.state) : 'Private to this machine',
+          Expiry: live(ep.share) ? expiry(ep.share.expires_at) : 'No sharing grant',
           'Next step': routeHelp(ep)
-        }), button('View environment', () => navigate('environments', null, ws.workspace), { glyph: 'environments', key: 'env-' + key })));
+        }), div('actions', shareButton(ws, ep), button('View environment', () => navigate('environments', null, ws.workspace), { glyph: 'environments', key: 'env-' + key }))));
       }
       list.append(item);
     }
@@ -584,8 +587,111 @@
     return section(title, badge('unavailable'), note(description));
   }
 
+  const expiry = seconds => new Date(seconds * 1000).toLocaleString();
+  const live = share => share && ['announcing', 'published'].includes(share.state);
+
+  function shareButton(ws, ep) {
+    if (ep.share) return button('Manage access', () => navigate('access', null, ep.share.id),
+      { glyph: 'access', key: 'access-' + ep.share.id });
+    if (!state.capabilities.lan || !ws.ready || ep.route !== 'published') return null;
+    if (!ep.lan_candidate) return note('Restart this environment locally before sharing.');
+    return button('Share on LAN', () => confirmAction(ws, 'Share this service on the LAN?',
+      'This advertises one name on the approved private network. Visitors must trust the installation certificate and receive your approval. Other services stay local.',
+      'Share on LAN', 'share', { run: ws.run, service: ep.service }, 'LAN sharing requested'),
+    { glyph: 'access', key: 'share-' + ep.hostname });
+  }
+
+  function grantFields(share) {
+    return fields({
+      Service: code(clean(share.service)), Audience: 'Private LAN',
+      Address: code(clean(share.url)), 'Access ends': expiry(share.expires_at)
+    });
+  }
+
+  function requestDetails(visitor) {
+    const values = { Peer: code(clean(visitor.peer)), Status: badge(visitor.state) };
+    if (visitor.code) values['Comparison code'] = code(clean(visitor.code));
+    if (visitor.request_expires_in != null) values['Request ends'] = expiry(Date.now() / 1000 + visitor.request_expires_in);
+    return fields(values);
+  }
+
+  function visitorControls(ws, share, visitor) {
+    const actions = div('actions');
+    const add = (decision, title, message, result) => {
+      const params = { run: ws.run, share: share.id, visitor: visitor.id, decision };
+      actions.append(button(title, () => confirmAction(ws, title + '?', message, title, 'visitor',
+        params, result, decision !== 'approve'),
+      { classes: decision === 'approve' ? 'primary' : 'quiet danger', key: decision + visitor.id }));
+    };
+    if (visitor.state === 'requested') {
+      add('approve', 'Approve browser', 'Compare the code with the person requesting access. Approve only if both codes and the intended service match.', 'Browser approved');
+      add('deny', 'Deny request', 'This browser will need to request access again.', 'Request denied');
+    } else if (['active', 'approved'].includes(visitor.state)) {
+      add('revoke', 'Revoke access', 'This closes the browser’s access to this service, including active connections.', 'Browser access revoked');
+    }
+    return div('visitor', requestDetails(visitor), actions);
+  }
+
+  // Never put visitor codes in the general status, history or browser storage.
+  // A late response cannot replace a different card or a newer decision.
+  async function updateVisitors(card) {
+    if (!card.isConnected || card.loading || saving || !state) return;
+    const { ws, share } = card.grant;
+    const request = revision;
+    card.loading = true;
+    try {
+      const data = await api(workspacePath(ws, 'visitors/' + share.id));
+      if (request !== revision || !card.isConnected || !state) return;
+      if (data.workspace !== ws.workspace || data.share.id !== share.id || data.share.run !== ws.run ||
+          !Array.isArray(data.visitors)) throw new Error('Access changed');
+      const signature = JSON.stringify(data.visitors.map(({ request_expires_in, access_expires_in, ...item }) => item));
+      if (card.signature === signature) return;
+      card.signature = signature;
+      const rows = data.visitors.map(v => visitorControls(ws, share, v));
+      card.replaceChildren(...(rows.length ? rows : [note('Waiting for a browser to request access.')]));
+    } catch {
+      if (request !== revision || !card.isConnected || !state) return;
+      card.signature = null;
+      card.replaceChildren(note('Cannot verify visitors. Refresh to check this share.'));
+    } finally {
+      card.loading = false;
+    }
+  }
+
+  function grantCard(ws, share) {
+    const card = section(clean(ws.name) + ' · ' + clean(share.service),
+      div('actions', badge(share.state), text(clean(ws.project), 'muted')), grantFields(share));
+    if (share.state === 'published') {
+      card.append(note('Send the address privately. Check the app in the visitor’s browser after approval.'));
+      const requests = div('visitors', note('Checking visitors…'));
+      requests.grant = { ws, share };
+      card.append(requests);
+      queueMicrotask(() => updateVisitors(requests));
+    } else if (share.state === 'announcing') {
+      card.append(note('Waiting for the local network to confirm this name.'));
+    } else {
+      card.append(note(share.state === 'mdns_conflict' ? 'This name is already in use on the network. Resolve the conflict before sharing again.'
+        : share.state.startsWith('mdns_') ? 'Check Avahi on the configured network before trying again.'
+        : 'Access has ended. Check the network and local route before sharing again.'));
+    }
+    const end = live(share) ? 'End sharing' : 'Clear notice';
+    card.append(button(end, () => confirmAction(ws, end + '?',
+      'Remove this address and any browser approvals. The local service keeps running.',
+      end, 'unshare', { run: ws.run, share: share.id }, 'Access ended', true),
+    { classes: 'quiet danger', key: 'end-' + share.id }));
+    return card;
+  }
+
   function access() {
-    return div('cards', section('This browser',
+    const entries = state.workspaces.flatMap(ws => (ws.shares || []).map(share => ({ ws, share })));
+    entries.sort((a, b) => Number(b.share.id === expanded) - Number(a.share.id === expanded));
+    const cards = div('cards');
+    if (state.capabilities.lan && !entries.length) {
+      cards.append(section('Share an application', icon('access'),
+        note('Choose a running service under Routes. Each visitor needs your approval, even on the same network.'),
+        button('View routes', () => navigate('routes'), { glyph: 'routes', classes: 'primary' })));
+    }
+    cards.append(section('This browser',
       fields({ Account: state.account.alias, Dashboard: code(location.origin), Access: 'Local management session' }),
       note('Signing out ends this session. Run parcela ui in a terminal to sign in again.'),
       button('Sign out', signOut, { glyph: 'logout' })),
@@ -593,8 +699,10 @@
       note('Other users on this machine can open a published local URL. Applications manage their own sign-in.'),
       note('Opening an application does not grant dashboard access.'),
       button('Inspect routes', () => navigate('routes'), { glyph: 'routes' })),
-    unsupported('Device approval', 'Remote dashboard access and passkey pairing are unavailable in this build.'),
-    unsupported('Private sharing', 'LAN and tailnet publishing are unavailable in this build. Local application URLs stay on this machine.'));
+    unsupported('Device approval', 'Remote dashboard access and passkey pairing are unavailable in this build.'));
+    if (!state.capabilities.lan) cards.append(unsupported('Private sharing', 'This account has no LAN or tailnet publishing permission.'));
+    if (!entries.length) return cards;
+    return div('sections', div('cards', ...entries.map(({ ws, share }) => grantCard(ws, share))), cards);
   }
 
   function pulls() {
@@ -791,6 +899,20 @@
         revision: ws.revision, command: { action, params }
       });
       if (view !== modal || !state) return;
+      if (action === 'share') {
+        if (!review.sharing || review.sharing.service !== params.service) throw new Error('The selected service changed.');
+        panel.append(fields({ Audience: 'Private LAN', Address: code(clean(review.sharing.url)),
+          Duration: String(review.sharing.duration / 60) + ' minutes' }));
+      } else if (action === 'unshare' || action === 'visitor') {
+        const share = action === 'visitor' ? review.sharing?.share : review.sharing;
+        if (!share || share.id !== params.share || share.run !== params.run) throw new Error('This share has changed.');
+        panel.append(grantFields(share));
+        if (action === 'visitor') {
+          const visitor = review.sharing.visitor;
+          if (visitor?.id !== params.visitor || review.sharing.decision !== params.decision) throw new Error('The request changed.');
+          panel.append(requestDetails(visitor));
+        }
+      }
       if (action === 'restore') {
         if (!review.source?.workspace || !review.source.path || !review.source.seal) {
           throw new Error('Cannot verify the source of this snapshot.');

@@ -8,6 +8,7 @@ use crate::machine::{
         inputs::Inputs,
     },
     data::{self, Resolution, SnapshotOrigin},
+    edge::protocol::Decision,
     policy::Account,
 };
 use crate::project::config::Manifest;
@@ -26,6 +27,20 @@ const MAX_AGE: u64 = 120_000;
     rename_all = "snake_case"
 )]
 pub(super) enum Intent {
+    Share {
+        run: Uuid,
+        service: String,
+    },
+    Unshare {
+        run: Uuid,
+        share: Uuid,
+    },
+    Visitor {
+        run: Uuid,
+        share: Uuid,
+        visitor: Uuid,
+        decision: Decision,
+    },
     Up {
         digest: String,
     },
@@ -61,6 +76,9 @@ pub(super) enum Intent {
 impl Intent {
     pub(super) fn name(&self) -> &'static str {
         match self {
+            Self::Share { .. } => "share",
+            Self::Unshare { .. } => "unshare",
+            Self::Visitor { .. } => "visitor",
             Self::Up { .. } => "up",
             Self::Down { .. } => "down",
             Self::Restart { .. } => "restart",
@@ -85,6 +103,7 @@ pub(super) struct Pending {
     pub stamp: Stamp,
     pub command: Intent,
     pub origin: Option<SnapshotOrigin>,
+    pub lan: Option<(Uuid, u64)>,
 }
 
 pub(in crate::machine::account) struct Stamp {
@@ -135,7 +154,7 @@ impl Stamp {
 }
 
 impl Agent {
-    pub(super) fn prepare(&self, id: Uuid, session: String, bytes: &[u8]) -> Result<Value> {
+    pub(super) async fn prepare(&self, id: Uuid, session: String, bytes: &[u8]) -> Result<Value> {
         let Prepare { revision, command } = serde_json::from_slice(bytes)?;
         let item = Catalog::open(&self.account, false)?.get(id)?;
         ensure!(
@@ -145,7 +164,54 @@ impl Agent {
         let mut origin = None;
         let mut commands = Vec::new();
         let mut launch_hash = None;
+        let mut lan = None;
+        let mut sharing = Value::Null;
         match &command {
+            Intent::Share { run, service } => {
+                let plan = self.lan_plan(&item, *run, service)?;
+                launch_hash = Some(plan.digest);
+                lan = Some((plan.handle, plan.revision));
+                sharing =
+                    json!({"url":plan.url,"service":service,"duration":3600,"audience":"lan"});
+            }
+            Intent::Unshare { run, share } => {
+                ensure!(item.lease == Some(*run), "run_changed");
+                let routes = self.routes.read().expect("routes");
+                let matched = routes
+                    .shares
+                    .iter()
+                    .find(|s| s.run == *run && s.id == *share)
+                    .context("share_changed")?;
+                sharing = json!(matched);
+            }
+            Intent::Visitor {
+                run,
+                share,
+                visitor,
+                decision,
+            } => {
+                ensure!(item.lease == Some(*run), "run_changed");
+                let list = self.visitors(&item, *share).await?;
+                if *decision == Decision::Approve {
+                    let service = list["share"]["service"].as_str().context("share_changed")?;
+                    launch_hash = Some(self.lan_plan(&item, *run, service)?.digest);
+                }
+                let request = list["visitors"]
+                    .as_array()
+                    .context("invalid_edge_reply")?
+                    .iter()
+                    .find(|v| v["id"] == json!(visitor))
+                    .context("visitor_changed")?;
+                ensure!(
+                    matches!(
+                        (decision, request["state"].as_str()),
+                        (Decision::Approve | Decision::Deny, Some("requested"))
+                            | (Decision::Revoke, Some("approved" | "active"))
+                    ),
+                    "visitor_changed"
+                );
+                sharing = json!({"share":list["share"],"visitor":request,"decision":decision});
+            }
             Intent::Down { run } | Intent::Restart { run, .. } => {
                 ensure!(item.lease == Some(*run), "run_changed");
                 let record = launch(&self.account, &item)?;
@@ -209,9 +275,10 @@ impl Agent {
             stamp,
             command,
             origin,
+            lan,
         })?;
         Ok(
-            json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source,"environment":environment}),
+            json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source,"environment":environment,"sharing":sharing}),
         )
     }
 }

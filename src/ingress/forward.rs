@@ -197,16 +197,16 @@ pub(super) async fn handle(
     if !op.route.grants.as_ref().is_some_and(Grants::is_preview)
         && req.uri().path().starts_with("/_parcela/")
     {
-        return empty(
-            if !shared
-                && req.method() == Method::HEAD
-                && req.uri().path() == "/_parcela/unavailable"
-            {
-                StatusCode::NO_CONTENT
-            } else {
-                StatusCode::NOT_FOUND
-            },
-        );
+        let lan = op.route.grants.as_ref().is_some_and(Grants::lan_app);
+        if (!shared || lan)
+            && req.method() == Method::HEAD
+            && req.uri().path() == "/_parcela/unavailable"
+        {
+            return empty(StatusCode::NO_CONTENT);
+        }
+        if !lan {
+            return empty(StatusCode::NOT_FOUND);
+        }
     }
     let authority = if conn.port == 443 {
         conn.name.as_str().to_owned()

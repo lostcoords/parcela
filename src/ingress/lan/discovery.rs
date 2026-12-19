@@ -114,6 +114,7 @@ impl Job {
 pub struct Advertisement {
     job: Arc<Job>,
     done: oneshot::Receiver<Result<()>>,
+    worker: std::sync::Weak<()>,
 }
 
 impl Advertisement {
@@ -157,6 +158,10 @@ impl Advertisement {
             *phase = Phase::Pending(Deadline::after(Duration::from_secs(8))?);
         }
         let (tx, done) = oneshot::channel();
+        // The edge can outlive a timed-out withdrawal or a disconnected
+        // agent. Keep the worker observable until its D-Bus client is freed.
+        let running = Arc::new(());
+        let lifetime = Arc::downgrade(&running);
         let worker = job.clone();
         let thread = std::thread::Builder::new()
             .name("parcela-mdns".into())
@@ -170,6 +175,7 @@ impl Advertisement {
                     _ => "mdns_unavailable",
                 };
                 worker.finish(Some(reason));
+                drop(running);
                 let _ = tx.send(result);
             });
         if let Err(e) = thread {
@@ -177,9 +183,16 @@ impl Advertisement {
             return Err(e.into());
         }
         tokio::spawn(job.clone().monitor());
-        Ok(Self { job, done })
+        Ok(Self {
+            job,
+            done,
+            worker: lifetime,
+        })
     }
 
+    pub(crate) fn worker(&self) -> std::sync::Weak<()> {
+        self.worker.clone()
+    }
     pub fn ready(&self) -> bool {
         self.job.live() && self.job.status.ready()
     }

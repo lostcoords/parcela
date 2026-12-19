@@ -237,7 +237,10 @@ dd code { white-space: pre-wrap }
 .cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)) }
 .card { padding: 22px; display: flex; flex-direction: column; align-items: start; min-width: 0; gap: 14px }
 .card > * { max-width: 100% }
-.card dl { width: 100% }
+.card dl, .visitors { width: 100% }
+.visitor { border-top: 1px solid var(--line); padding-block: 14px 4px }
+.visitor .actions { margin-top: 12px }
+.visitor code { font-variant-numeric: tabular-nums }
 .card .options { padding: 3px; background: var(--soft); border-radius: 10px }
 .card .options button { min-height: 30px; padding-block: 5px }
 .card > .icon { color: var(--accent); width: 25px; height: 25px }

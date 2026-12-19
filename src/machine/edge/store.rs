@@ -37,6 +37,18 @@ pub struct Name {
 }
 
 impl Name {
+    pub fn lan(&self) -> Result<Self> {
+        let label = self
+            .hostname
+            .strip_suffix(".localhost")
+            .context("invalid local reservation")?;
+        dns_label(label)?;
+        Ok(Self {
+            binding: self.binding,
+            hostname: format!("{label}.local"),
+        })
+    }
+
     pub fn url(&self, port: u16) -> String {
         if port == 443 {
             format!("https://{}", self.hostname)
@@ -489,6 +501,13 @@ fn assignment<'a>(
     name: &str,
     binding: Uuid,
 ) -> Result<Option<&'a Account>> {
+    // LAN uses the same permanent reservation and a different account
+    // endorsement. The edge cannot authorize its dashboard or a made-up
+    // name by writing a new .local record into its own database.
+    let lan = name
+        .strip_suffix(".local")
+        .map(|stem| format!("{stem}.localhost"));
+    let name = lan.as_deref().unwrap_or(name);
     let conn = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     check_installation(&conn, policy.id)?;
     let record:Option<(String,String,String,i64)>=conn.query_row(
@@ -511,6 +530,7 @@ fn assignment<'a>(
     );
     let workspace = Uuid::parse_str(&workspace)?;
     if workspace.is_nil() != service.is_empty()
+        || (lan.is_some() && (workspace.is_nil() || !owner.allow_lan || policy.lan.is_none()))
         || !valid_assignment(owner.id, binding, name, workspace.is_nil())
     {
         return Ok(None);
@@ -533,7 +553,7 @@ pub fn valid_assignment(account: Uuid, binding: Uuid, name: &str, dashboard: boo
 }
 
 mod endorsement;
-pub use endorsement::endorse;
+pub use endorsement::{endorse, endorse_lan};
 
 fn reserve(
     tx: &Transaction<'_>,

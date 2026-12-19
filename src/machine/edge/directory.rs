@@ -1,5 +1,6 @@
 //! Loaded names outlive the publishing agent. A stopped URL still has its own
 //! certificate and can return a generic 503 without starting any application.
+mod sharing;
 use super::{
     protocol::Open,
     store::{Name, valid_assignment},
@@ -13,6 +14,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use rustls::crypto::CryptoProvider;
+pub(super) use sharing::{Invitation, Share};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
@@ -48,6 +50,7 @@ pub struct Directory {
     tls: Arc<Certificates>,
     provider: Arc<CryptoProvider>,
     issuer: Client,
+    network: sharing::Network,
 }
 
 impl Directory {
@@ -63,6 +66,7 @@ impl Directory {
             tls,
             provider,
             issuer,
+            network: sharing::Network::default(),
         }
     }
 

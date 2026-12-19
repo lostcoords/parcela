@@ -11,6 +11,7 @@ mod operation;
 pub mod owner;
 mod restart;
 mod routes;
+mod sharing;
 
 use super::{
     edge::protocol::{Action, Applied},
@@ -50,6 +51,8 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub enum Command {
     Up(Target),
+    Share(Target, Uuid, String),
+    Unshare(Target, Option<Uuid>),
     Down(Target, Option<Uuid>),
     Status(Option<Target>, bool),
     Logs(Target, Option<String>, usize),
@@ -74,6 +77,7 @@ pub struct Agent {
     link: Link,
     stream_limit: AtomicUsize,
     routes: RwLock<Routes>,
+    publications: tokio::sync::Mutex<()>,
     dashboard_handle: Uuid,
     browser: dashboard::Browser,
 }
@@ -89,6 +93,7 @@ impl Agent {
             installation: policy.id,
             port: policy.local.port,
             routes: RwLock::default(),
+            publications: tokio::sync::Mutex::default(),
             dashboard_handle: Uuid::new_v4(),
             browser: dashboard::Browser::default(),
         }
@@ -257,7 +262,7 @@ impl Agent {
 
     async fn pulse(&self) -> Result<()> {
         let mut retried = false;
-        let (reply, withdrawals, unresolved) = loop {
+        let (reply, withdrawals, unresolved, order) = loop {
             let (observations, unresolved) = self.observations().await?;
             let withdrawals = observations
                 .iter()
@@ -267,6 +272,9 @@ impl Agent {
                         .map(|id| (o.root.join("withdrawn.json"), id))
                 })
                 .collect::<Vec<_>>();
+            // Apply a Pulse and its share snapshot in order with explicit
+            // share changes. Never let an old reply resurrect a grant.
+            let order = self.publications.lock().await;
             let runs = self.routes.write().expect("routes").refresh(observations);
             let reply = self
                 .link
@@ -288,15 +296,19 @@ impl Agent {
                 retried = true;
                 continue;
             }
-            break (reply, withdrawals, unresolved);
+            break (reply, withdrawals, unresolved, order);
         };
         let now = ipc::stamp()?;
         let applied = match reply {
-            Ok(Applied::Pulse { dashboard, states }) => {
+            Ok(Applied::Pulse {
+                dashboard,
+                states,
+                shares,
+            }) => {
                 self.routes
                     .write()
                     .expect("routes")
-                    .applied(now, dashboard, states);
+                    .applied(now, dashboard, states, shares);
                 // Successful Pulse has drained every omitted handle. Only
                 // now may the owner signal an HTTP process being replaced.
                 for (path, id) in withdrawals {
@@ -309,6 +321,7 @@ impl Agent {
             Ok(_) => Err(anyhow::anyhow!("invalid_edge_reply")),
             Err(error) => Err(error),
         };
+        drop(order);
         for (id, run) in unresolved {
             if let Err(error) = self.reconcile(id, run, applied.is_ok()).await {
                 self.routes.write().expect("routes").error = Some(error.to_string());
@@ -349,6 +362,8 @@ impl Agent {
             }
         };
         match cmd {
+            Command::Share(target, run, service) => self.share(&target, run, &service, None).await,
+            Command::Unshare(target, expected) => self.unshare(&target, expected, None).await,
             Command::Up(target) => {
                 let (id, run) = self.start(&target, None).await?;
                 observe_until_ready(id, run).await

@@ -55,6 +55,8 @@ pub struct Launch {
     pub checkout: Checkout,
     pub allocation: Allocation,
     pub local_port: u16,
+    #[serde(default)]
+    pub lan_candidate: bool,
     pub document: String,
     pub inputs: Option<String>,
     pub boot: String,
@@ -181,6 +183,19 @@ impl Checkout {
 }
 
 impl Launch {
+    /// Freeze the candidate list with the approved launch. Recovery never
+    /// adds a host to processes that started before permission was granted.
+    pub fn candidates(&self, inputs: &mut crate::environment::native::Inputs) -> Result<()> {
+        if self.lan_candidate {
+            for (service, (local, _)) in &self.allocation.endpoints {
+                inputs
+                    .candidates
+                    .insert(service.clone(), vec![local.lan()?.url(self.local_port)]);
+            }
+        }
+        Ok(())
+    }
+
     pub fn read(account: &Account, item: &Item) -> Result<Option<Self>> {
         let path = runtime(account, item.checkout.id).join("run.json");
         let Some(launch): Option<Self> = optional(&path)? else {

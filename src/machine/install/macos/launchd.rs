@@ -295,6 +295,7 @@ mod tests {
             service_ids: ServiceIds::new(),
             local: Local { port: 1443 },
             backend: Backend::default(),
+            lan: None,
             accounts: vec![],
         }
     }

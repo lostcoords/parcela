@@ -240,8 +240,9 @@ fn supervise(
         document == launch.document,
         "plan_changed: cannot start or resume with a changed manifest"
     );
-    let inputs = super::inputs::Inputs::load(root)?;
+    let mut inputs = super::inputs::Inputs::load(root)?;
     inputs.check(&launch.inputs)?;
+    launch.candidates(&mut inputs.launch)?;
     let workspace = launch.workspace(&manifest);
     let endpoints = launch.services();
     let make_graph = |setup| {

@@ -35,7 +35,9 @@ done
 if [[ $guest == "$base/scripts/live/native-"* ]]; then
     (
         cd "$base"
-        build=(cargo build --locked --features native --bin parcela)
+        features=native
+        if [[ $guest == "$base/scripts/live/native-lan-installed.sh" ]]; then features=native-lan; fi
+        build=(cargo build --locked --features "$features" --bin parcela)
         profile=debug
         if [[ ${native_release:-0} == 1 ]]; then
             build+=(--release)

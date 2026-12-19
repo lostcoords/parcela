@@ -144,6 +144,9 @@ pub struct Client {
 }
 
 impl Client {
+    pub(crate) fn public_anchor(&self) -> &Anchor {
+        &self.anchor
+    }
     pub fn new(socket: PathBuf, issuer_uid: u32, anchor: Anchor) -> Self {
         Self {
             socket,

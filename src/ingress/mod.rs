@@ -97,6 +97,9 @@ struct Limits {
     dashboard: Arc<Dashboard>,
     streams: Arc<quota::Quota>,
     connections: Arc<Semaphore>,
+    control_connections: Arc<Semaphore>,
+    control_streams: Arc<quota::Quota>,
+    private_connections: Arc<Semaphore>,
 }
 
 enum Binding {
@@ -224,6 +227,11 @@ impl Registry {
                     dashboard: Arc::default(),
                     streams: Arc::new(quota::Quota::new(streams)),
                     connections: Arc::new(Semaphore::new(96)),
+                    // An unapproved visitor must never exhaust the local
+                    // controls needed to deny requests or end a share.
+                    control_connections: Arc::new(Semaphore::new(12)),
+                    control_streams: Arc::new(quota::Quota::new(8)),
+                    private_connections: Arc::new(Semaphore::new(32)),
                 })
             })
             .clone();
@@ -464,7 +472,17 @@ impl Edge {
                 ))]
                 _ => return None,
             };
-            let user = entry.limits.connections.clone().try_acquire_owned().ok()?;
+            let control = matches!(entry.binding, Binding::Loopback(Some(Access::Dashboard)));
+            let private = !matches!(entry.binding, Binding::Loopback(_));
+            let connections = if control {
+                &entry.limits.control_connections
+            } else if private {
+                &entry.limits.private_connections
+            } else {
+                &entry.limits.connections
+            };
+            let user = connections.clone().try_acquire_owned().ok()?;
+            let retired = private.then(|| entry._lifetime.subscribe());
             let stream = hello.into_stream(self.tls.config().clone()).await.ok()?;
             if !self
                 .routes
@@ -481,19 +499,37 @@ impl Edge {
                 dashboard: matches!(entry.binding, Binding::Loopback(Some(Access::Local)))
                     .then(|| entry.limits.dashboard.clone()),
                 reservation: entry.reservation.clone(),
-                streams: entry.limits.streams.clone(),
+                streams: if control {
+                    entry.limits.control_streams.clone()
+                } else {
+                    entry.limits.streams.clone()
+                },
                 _permits: vec![global, user],
                 header_deadline: self.routes.header_deadline,
             });
-            Some((conn, stream))
+            Some((conn, stream, retired))
         };
-        let Ok(Some((conn, stream))) = timeout(Duration::from_secs(5), handshake).await else {
+        let Ok(Some((conn, stream, retired))) = timeout(Duration::from_secs(5), handshake).await
+        else {
             return;
         };
-        if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
-            http2::serve(stream, conn).await
+        let serve = async move {
+            if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
+                http2::serve(stream, conn).await
+            } else {
+                http1::serve(stream, conn).await
+            }
+        };
+        // Cancellation of a lease drains admitted work. Retirement of a
+        // private name must also close idle, unapproved TLS connections.
+        if let Some(mut retired) = retired {
+            tokio::select! {
+                biased;
+                _ = retired.changed() => {},
+                _ = serve => {},
+            }
         } else {
-            http1::serve(stream, conn).await
+            serve.await
         }
     }
 }

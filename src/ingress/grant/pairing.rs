@@ -12,7 +12,7 @@ use crate::ingress::{
 };
 use anyhow::{Context, Result, ensure};
 use hyper::{Method, Request, StatusCode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -28,7 +28,7 @@ const REQUEST_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_VISITORS: usize = 128;
 
 /// The owner API exposes no cookie, cookie digest, path or request headers.
-#[derive(Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum VisitorState {
     Requested,
@@ -36,7 +36,8 @@ pub enum VisitorState {
     Active,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Visitor {
     pub id: Uuid,
     pub peer: String,
@@ -73,6 +74,20 @@ pub struct Pairing {
 }
 
 impl Lease {
+    /// Public certificate material only, scoped to this exact active share.
+    pub(crate) fn pair_lan(
+        self,
+        duration: Duration,
+        anchor: &crate::ingress::issuer::Anchor,
+    ) -> Result<Pairing> {
+        let owner = self.pairing(duration)?;
+        ensure!(
+            owner.lease.live_grants()?.lan.set(anchor.clone()).is_ok(),
+            "LAN trust already selected"
+        );
+        Ok(owner)
+    }
+
     /// Consume the private publication. An owner may not mix manually
     /// issued grants with the visitor approval ceremony.
     pub fn pairing(self, duration: Duration) -> Result<Pairing> {
@@ -197,7 +212,7 @@ impl Visitors {
         Ok(())
     }
 
-    fn offer(&mut self, peer: &str) -> Result<Reply> {
+    fn offer(&mut self, peer: &str, lan: bool) -> Result<Reply> {
         // Bound both state and arrival rate, including abandoned offers.
         if self.browsers.len() >= MAX_VISITORS
             || self.attempts.len() >= 64
@@ -217,7 +232,7 @@ impl Visitors {
                 phase: Phase::Offered,
             },
         );
-        Ok(pages::offer(Some(&secret)))
+        Ok(pages::offer(Some(&secret), lan))
     }
 
     fn visit(
@@ -238,15 +253,16 @@ impl Visitors {
             (b.peer == peer && Some(b.proof) == digest && !matches!(b.phase, Phase::Active(_)))
                 .then_some(id)
         });
-        if req.method() == Method::GET && !req.uri().path().starts_with("/_parcela/") {
+        let lan = grants.lan.get().is_some();
+        if req.method() == Method::GET && (lan || !req.uri().path().starts_with("/_parcela/")) {
             if let Some(id) = found {
                 return Ok(match &self.browsers[&id].phase {
                     Phase::Requested(code) | Phase::Approved(code) => pages::waiting(code),
-                    Phase::Offered => pages::offer(None),
+                    Phase::Offered => pages::offer(None, lan),
                     Phase::Active(_) => unreachable!(),
                 });
             }
-            return self.offer(peer);
+            return self.offer(peer, lan);
         }
         ensure!(
             pages::same_origin_form(req, origin),
@@ -283,6 +299,9 @@ impl Visitors {
 }
 
 impl Grants {
+    pub(in crate::ingress) fn lan_app(&self) -> bool {
+        self.lan.get().is_some()
+    }
     pub(in crate::ingress) fn consent(
         &self,
         req: &Request<Payload>,
@@ -291,6 +310,12 @@ impl Grants {
         port: u16,
     ) -> Option<Reply> {
         let owner = self.pairing.get()?;
+        if let Some(anchor) = self.lan.get()
+            && name.ends_with(".local")
+            && let Some(response) = pages::certificate(req, anchor)
+        {
+            return Some(response);
+        }
         let denied = || Some(forward::empty(StatusCode::FORBIDDEN));
         let Ok(proof) = cookie(req.headers(), OFFER) else {
             return denied();

@@ -1,6 +1,7 @@
 //! A single ordered control stream per enrollment. Disk mutations have stable
 //! IDs. Reconnection requires a new session and a fresh backend observation.
 use super::store::{Allocation, Name, Plan};
+use crate::ingress::grant::Visitor;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -87,10 +88,59 @@ pub enum Action {
     Close(Uuid),
     Finish(Uuid),
     Retire(Uuid),
+    Sharing(Sharing),
     Pulse {
         dashboard: Option<Uuid>,
         runs: Vec<Run>,
     },
+}
+
+/// Only exact live handles can be shared. A visitor decision always
+/// identifies both the sharing session and the individual request.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum Sharing {
+    Lan {
+        run: Uuid,
+        binding: Uuid,
+        handle: Uuid,
+        policy: u64,
+    },
+    End {
+        run: Uuid,
+        id: Option<Uuid>,
+    },
+    Visitors {
+        run: Uuid,
+        id: Uuid,
+    },
+    Decide {
+        run: Uuid,
+        id: Uuid,
+        visitor: Uuid,
+        decision: Decision,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Approve,
+    Deny,
+    Revoke,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    pub id: Uuid,
+    pub run: Uuid,
+    pub generation: u64,
+    pub service: String,
+    pub audience: String,
+    pub url: String,
+    pub state: String,
+    pub expires_at: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -115,6 +165,12 @@ pub enum Applied {
     Pulse {
         dashboard: Option<Name>,
         states: BTreeMap<Uuid, String>,
+        shares: Vec<Shared>,
+    },
+    Shared(Shared),
+    Visitors {
+        share: Shared,
+        visitors: Vec<Visitor>,
     },
     Done,
 }
@@ -182,6 +238,7 @@ mod tests {
                     hostname: "a".repeat(253),
                 }),
                 states,
+                shares: vec![],
             }),
         };
         ipc::send(&mut tokio::io::sink(), &request).await?;

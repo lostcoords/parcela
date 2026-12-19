@@ -21,6 +21,7 @@ pub(super) struct Grants {
     entries: Arc<Mutex<HashMap<[u8; 32], Entry>>>,
     pairing: Arc<OnceLock<Weak<Mutex<pairing::Visitors>>>>,
     preview: Arc<OnceLock<Weak<preview::Admission>>>,
+    lan: Arc<OnceLock<super::issuer::Anchor>>,
 }
 
 struct Entry {
