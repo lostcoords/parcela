@@ -198,6 +198,7 @@ def damaged_workspace(active, runtime, peer):
 
     # A syntactically valid supervisor record can still contain a service
     # list that a dashboard cannot render. Pause writes while checking it.
+    _, pending = request(origin, path + "/prepare", stop, headers=headers)
     owner = restored["owner_pid"]
     os.kill(owner, signal.SIGSTOP)
     try:
@@ -209,11 +210,33 @@ def damaged_workspace(active, runtime, peer):
         try:
             report.write_text(json.dumps(broken))
             check(restored, peer)
+
+            # The supervisor's own uncertain phase must also prevent a stale
+            # dashboard approval or the CLI from recording a stop.
+            uncertain = json.loads(original)
+            uncertain.update(phase="uncertain", error="PRIVATE_SAVED_DETAILS")
+            report.write_text(json.dumps(uncertain))
+            checkout = home("alice")
+            moved = checkout.with_name("hidden-during-inspection")
+            checkout.rename(moved)
+            try:
+                target = ("-w", restored["workspace"])
+                exact = ("--if-run", restored["run"])
+                check_uncertain(cli("alice", *target, "status"), restored)
+                request(origin, path + "/down", {"approval": json.loads(pending)["approval"]},
+                        status=409, headers=headers)
+                error = cli("alice", *target, "down", *exact, success=False)["error"]
+                assert "cleanup_uncertain" in error and not (runtime / "stop.json").exists()
+                check(restored, peer)
+                check_uncertain(cli("alice", *target, "unshare", *exact), restored)
+            finally:
+                moved.rename(checkout)
         finally:
             report.write_bytes(original)
     finally:
         os.kill(owner, signal.SIGCONT)
-    assert cli("alice", "status", "--wait")["owner_pid"] == owner
+    restored = cli("alice", "status", "--wait")
+    assert restored["owner_pid"] == owner
 
     # This installation allows only one live run. Damage the stopped peer's
     # history and restart the healthy run's worker through the dashboard.

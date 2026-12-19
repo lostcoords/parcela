@@ -339,18 +339,21 @@ impl Agent {
                 return self.view(&fresh);
             };
             ensure!(item.lease == Some(run), "run_changed");
+            let phase = evidence.report.map(|r| r.phase);
+            ensure!(
+                phase != Some(Phase::Uncertain),
+                "cleanup_uncertain: inspect the saved process identities"
+            );
+            let retry = phase == Some(Phase::CleanupFailed);
+            ensure!(
+                !retry || expected == Some(run),
+                "cleanup_failed: review the previous stop and retry with --if-run {run}"
+            );
             if let Some(stamp) = approval {
                 stamp.begin(self, &fresh).await?;
             } else {
                 Catalog::open(&self.account, true)?.advance(id, fresh.revision)?;
             }
-            let retry = evidence
-                .report
-                .is_some_and(|r| r.phase == Phase::CleanupFailed);
-            ensure!(
-                !retry || expected == Some(run),
-                "cleanup_failed: review the previous stop and retry with --if-run {run}"
-            );
             // Cancel the private streams before sending the stop to the owner.
             // Persist the intent even when the shared service is offline.
             self.routes.write().expect("routes").close(run);
@@ -476,6 +479,12 @@ impl Agent {
         let launch = evidence.launch.as_ref();
         let report = evidence.report.as_ref();
         let phase = report.map(|r| r.phase);
+        if phase == Some(Phase::Uncertain) {
+            return self.uncertain(
+                item,
+                "cleanup_uncertain: inspect the saved process identities",
+            );
+        }
         let alive = report.is_some_and(|r| r.alive(&root) && ipc::fresh(r.observed));
         let active = item.lease.is_some();
         let mut reason = report.and_then(|r| r.error.clone());
@@ -511,9 +520,7 @@ impl Agent {
                     "lan_candidate":launch.lan_candidate,"tailnet_candidate":launch.tailnet_candidates.get(&endpoint.service),"remote_verified":false}));
             }
         }
-        let state = if phase == Some(Phase::Uncertain) {
-            "uncertain"
-        } else if matches!(phase, Some(Phase::Failed | Phase::CleanupFailed)) {
+        let state = if matches!(phase, Some(Phase::Failed | Phase::CleanupFailed)) {
             "failed"
         } else if !active || phase == Some(Phase::Stopped) {
             "stopped"
