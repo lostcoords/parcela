@@ -367,7 +367,10 @@
 
   function addCheckout() {
     openDialog('Add a checkout');
-    panel.append(note('On the host, open the project folder containing parcela.yaml. Register it without starting any commands.'),
+    panel.append(note('In a terminal on the host, open the project folder. Review the commands, readiness checks and snapshot paths.'),
+      element('pre', 'command', 'parcela init'),
+      note('If parcela.yaml is missing, adapt the example to your server. Use parcela init --prompt for setup guidance.'),
+      note('After reviewing the file, register the checkout without running any commands.'),
       element('pre', 'command', 'parcela init --inputs'),
       note('This prints the location for optional private settings. Refresh the dashboard to review commands before starting.'),
       note('To list sibling Git worktrees or jj workspaces from a terminal, run this in the project folder.'),
@@ -450,7 +453,7 @@
     setFilters(Object.fromEntries(Object.entries(groups).map(([id, items]) => [id, [label(id), items.length]])));
     const body = div('');
     if (project) body.append(button(`Project  ·  ${project}`, () => navigate('environments'), { glyph: 'close', classes: 'chip' }));
-    if (!state.workspaces.length) return empty('No environments yet', 'Run parcela up in a checkout to register your first environment.',
+    if (!state.workspaces.length) return empty('No environments yet', 'Add a checkout to review its commands before the first run.',
       button('View instructions', addCheckout), 'environments');
     const list = groups[filter];
     if (!list.length) body.append(noResults());
@@ -1449,14 +1452,16 @@
     panel.append(fields({
       'Readiness timeout': noun(plan.readiness_timeout_seconds, 'second') + ' excluding hook time',
       'Named ports': names(plan.ports),
-      'Project variables': names(plan.environment_names)
+      'Project variables': names(plan.environment_names),
+      'Referenced variables': names(plan.environment_references || [])
     }));
     for (const [title, commands] of [['Services', plan.services], ['Hooks', plan.hooks]]) {
       panel.append(element('h3', '', title));
       if (!commands.length) panel.append(note('None declared'));
       for (const item of commands) {
         const entry = div('plan', element('strong', '', clean(item.name) + ' · ' + commandRole(item, plan)),
-          element('pre', 'command', clean(literal(item.command))));
+          item.role === 'compose' ? element('p', 'muted', 'Private services · ', names(item.compose_services))
+            : element('pre', 'command', clean(literal(item.command))));
         if (item.working_dir) entry.append(note('Working directory · ' + clean(item.working_dir)));
         if (item.depends_on?.length) entry.append(note('Requires · ' + item.depends_on.map(clean).join(', ')));
         if (item.environment_names?.length) entry.append(element('p', 'muted', 'Service variables · ', names(item.environment_names)));

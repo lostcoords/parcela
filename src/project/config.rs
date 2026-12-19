@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod native;
+
 /// Native review reads the same maximum document from disk and Git.
 pub(crate) const MANIFEST_LIMIT: usize = 1024 * 1024;
 
@@ -493,16 +495,6 @@ impl Manifest {
         Self::parse_document(text, false)
     }
 
-    /// Native CLI and dashboard reviews must agree on what can be registered.
-    pub(crate) fn parse_native(text: &str) -> Result<Self> {
-        let manifest = Self::parse_document(text, true)?;
-        ensure!(
-            manifest.services.values().all(|service| !service.wildcard),
-            "native routes require exact hostnames, wildcard services are unavailable"
-        );
-        Ok(manifest)
-    }
-
     fn parse_document(text: &str, native: bool) -> Result<Self> {
         // A repository controls its manifest. Bound alias work before the
         // expanded tree is materialized, including ignored x-* fields.
@@ -977,14 +969,15 @@ impl Manifest {
     }
 }
 
+pub(crate) fn variable_name(key: &str) -> bool {
+    !key.is_empty()
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !key.as_bytes()[0].is_ascii_digit()
+}
+
 fn check_environment(environment: &BTreeMap<String, String>) -> Result<()> {
     for (key, value) in environment {
-        ensure!(
-            !key.is_empty()
-                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                && !key.as_bytes()[0].is_ascii_digit(),
-            "invalid variable name: {key}"
-        );
+        ensure!(variable_name(key), "invalid variable name: {key}");
         ensure!(
             !key.starts_with("PARCELA_") && key != "PORT" && key != "HOST",
             "{key} is set by Parcela"

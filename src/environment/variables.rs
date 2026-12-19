@@ -218,6 +218,23 @@ pub(super) fn workspace_context(
     ]))
 }
 
+fn placeholder(value: &str) -> Option<(&str, &str, &str)> {
+    let (prefix, reference) = value.split_once("${")?;
+    let (name, rest) = reference.split_once('}')?;
+    Some((prefix, name, rest))
+}
+
+/// Inspect only names in the declared templates. An input value may
+/// contain literal dollar signs and is never itself a template.
+pub(crate) fn referenced_names(mut value: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let (_, name, rest) = placeholder(value)?;
+        value = rest;
+        Some(name)
+    })
+    .filter(|name| crate::project::config::variable_name(name))
+}
+
 /// Insert `${NAME}` placeholders from `context`; an unknown placeholder is an error.
 pub(crate) fn resolve(
     key: &str,
@@ -229,8 +246,7 @@ pub(crate) fn resolve(
     let mut resolved = String::new();
     let mut rest = value;
     let missing = || format!("unresolved placeholder in env {key}");
-    while let Some((prefix, reference)) = rest.split_once("${") {
-        let (name, suffix) = reference.split_once('}').with_context(missing)?;
+    while let Some((prefix, name, suffix)) = placeholder(rest) {
         let input = context.get(name).with_context(missing)?;
         ensure!(
             resolved.len() + prefix.len() + input.len() <= 128 * 1024,
@@ -240,6 +256,7 @@ pub(crate) fn resolve(
         resolved.push_str(input);
         rest = suffix;
     }
+    ensure!(!rest.contains("${"), "unresolved placeholder in env {key}");
     ensure!(
         resolved.len() + rest.len() <= 128 * 1024,
         "expanded env {key} exceeds 128 KiB"

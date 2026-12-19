@@ -246,10 +246,6 @@ impl Agent {
             &manifest,
             &inputs.launch.environment,
         )?;
-        ensure!(
-            manifest.services.values().all(|s| !s.wildcard),
-            "wildcard routes are unavailable"
-        );
         let run = Uuid::new_v4();
         let mut plan = item.checkout.plan(&manifest, run);
         if let Some(review) = &teardown {

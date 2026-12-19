@@ -48,7 +48,7 @@ const PROMPT: &str = r#"Inspect this checkout and propose a local Parcela config
 
 Show me the proposed parcela.yaml and explain what each command would do. Use version 1 and a lowercase project label. Keep commands in the manifest. Specify a foreground command for each service. Each HTTP server must bind 127.0.0.1 on its own $PORT, accept $PARCELA_HOSTNAME and return a 2xx response on its http.healthcheck path. Use $PARCELA_URL for its public origin. Leave http off workers. Identify dependencies, readiness checks, setup hooks, credentials and any external effects. Declare extra listeners as named ports. A port named cache supplies $PARCELA_PORT_CACHE.
 
-The account starts with a clean environment. Identify any tool directories and required variable names. Use ${NAME} in manifest env values. Keep secrets out of the checkout. Once the manifest exists, parcela init --inputs prints the private environment file path without launching the project. Only the owner should fill in the file.
+The account starts with a clean environment. Identify any tool directories and required variable names. Use ${NAME} in manifest env values. Keep secrets out of the checkout. Once the manifest exists, run parcela init to review commands and variable names without starting the project. With the owner's permission, parcela init --inputs registers the checkout and prints the private environment file path. Only the owner should fill in the file.
 
 Explain which storage is shared and which is private to a checkout. Put local persistent files under $PARCELA_DATA_DIR. Isolate external databases, queues, caches and callback URLs explicitly. Do not copy production credentials or add destructive cleanup.
 

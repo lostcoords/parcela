@@ -404,14 +404,20 @@ try {
 
   const docs = '/api/workspaces/' + workspaceId(4) + '/';
   plan.compose_file = 'compose.yaml';
+  plan.environment_references = ['CACHE_INPUT', 'PRIVATE_URL'];
+  plan.services.push({ name: 'storage', role: 'compose', compose_services: ['cache', 'store'] });
   const beforeCompose = sequence;
   await click('Start', env('docs'));
   await dialog.getByText(/Start this checkout from your terminal/).waitFor();
   await dialog.getByText('compose.yaml', {exact:true}).waitFor();
+  await dialog.getByText('cache, store', {exact:true}).waitFor();
+  await dialog.getByText('CACHE_INPUT, PRIVATE_URL', {exact:true}).waitFor();
   assert.equal(await by('Start environment', dialog).count(), 0);
   assert.equal(sequence, beforeCompose);
   await click('Cancel', dialog);
   delete plan.compose_file;
+  delete plan.environment_references;
+  plan.services.pop();
   const approvedInputs = privateInputs;
   privateInputs = null;
   await click('Start', env('docs'));

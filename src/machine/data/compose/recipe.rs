@@ -87,13 +87,6 @@ pub(in crate::machine) struct Project {
     document: Document,
 }
 
-fn variable(name: &str) -> String {
-    format!(
-        "PARCELA_COMPOSE_{}_ID",
-        name.to_ascii_uppercase().replace(['-', '.'], "_")
-    )
-}
-
 impl Engine {
     fn select(value: Option<&str>) -> Result<Self> {
         ensure!(
@@ -123,42 +116,17 @@ impl Project {
         manifest: &Manifest,
         inputs: &BTreeMap<String, Option<String>>,
     ) -> Result<Option<Self>> {
-        let Some((name, process)) = manifest.processes.iter().find(|(_, p)| p.compose.is_some())
-        else {
+        let Some((name, spec)) = manifest.native_compose()? else {
             return Ok(None);
         };
         ensure!(
-            process.depends_on.is_empty() && process.env.is_empty() && manifest.processes.len() > 1,
-            "Compose needs a host command and must be an independent dependency without service env"
-        );
-        let name = name.clone();
-        let spec = process
-            .compose
-            .clone()
-            .context("missing Compose declaration")?;
-        ensure!(
-            spec.routes.is_empty() && spec.ports.is_empty(),
-            "compose_ports: published ports and HTTP forwarding are unavailable"
-        );
-        ensure!(
-            !manifest
-                .environment
-                .keys()
-                .chain(manifest.processes.values().flat_map(|p| p.env.keys()))
-                .any(|k| k.starts_with("DOCKER_")
-                    || k.starts_with("COMPOSE_")
-                    || k.starts_with("PARCELA_COMPOSE_"))
-                && !inputs
-                    .keys()
-                    .any(|k| k.starts_with("COMPOSE_")
-                        || k.starts_with("DOCKER_") && k != "DOCKER_HOST"),
+            !inputs.keys().any(
+                |k| k.starts_with("COMPOSE_") || k.starts_with("DOCKER_") && k != "DOCKER_HOST"
+            ),
             "set only DOCKER_HOST in private inputs, leave Compose identity to Parcela"
         );
         let context = Engine::select(inputs.get("DOCKER_HOST").and_then(Option::as_deref))?;
-        ensure!(
-            Path::new(&spec.file).file_name().and_then(|v| v.to_str()) == Some(&spec.file),
-            "place the Compose file at the checkout root"
-        );
+        let spec = spec.clone();
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -170,6 +138,7 @@ impl Project {
         );
         let mut text = String::new();
         file.take(LIMIT as u64 + 1).read_to_string(&mut text)?;
+        let name = name.to_owned();
         let mut manifest = manifest.clone();
         manifest.processes.remove(&name);
         for service in manifest.processes.values_mut() {
@@ -193,18 +162,14 @@ impl Project {
         };
         let document: Document = serde_saphyr::from_str_with_options(text, options)
             .map_err(|_| anyhow::anyhow!("compose_config: use only image, command arrays, network_mode none and private named volumes, with no ports"))?;
-        let mut keys = BTreeSet::new();
         let mut used = BTreeSet::new();
+        spec.check_native_services()?;
         ensure!(
-            (1..=8).contains(&spec.services.len())
-                && document.services.len() == spec.services.len()
+            document.services.len() == spec.services.len()
                 && spec
                     .services
                     .iter()
-                    .all(|key| document.services.contains_key(key)
-                        && service_name(key)
-                        && key.len() <= 64
-                        && keys.insert(variable(key))),
+                    .all(|key| document.services.contains_key(key)),
             "declare each Compose service exactly once with a unique variable name"
         );
         for item in document.services.values() {
@@ -338,6 +303,6 @@ pub(super) fn export(
     inputs: &mut BTreeMap<String, Option<String>>,
 ) {
     for (service, id) in ids {
-        inputs.insert(variable(service), Some(id.clone()));
+        inputs.insert(Compose::id_variable(service), Some(id.clone()));
     }
 }

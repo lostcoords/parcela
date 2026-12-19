@@ -23,7 +23,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::TcpStream,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
     sync::Arc,
     time::Duration,
@@ -297,20 +297,7 @@ pub(crate) fn plan(
         manifest.compose().is_none(),
         "native Compose support requires verified engine and published-port ownership"
     );
-    ensure!(
-        manifest.services.values().all(|service| !service.wildcard),
-        "native routes require exact hostnames, wildcard services are unavailable"
-    );
-    ensure!(
-        manifest
-            .processes
-            .values()
-            .filter_map(|p| p.working_dir.as_deref())
-            .all(|path| Path::new(path)
-                .components()
-                .all(|part| matches!(part, Component::CurDir | Component::Normal(_)))),
-        "service working directories must be inside the checkout"
-    );
+    manifest.check_native_commands()?;
     let mut base = workspace_environment(approved, runtime, inputs)?;
     let workspace = &approved.context;
     let candidates = &inputs.candidates;
