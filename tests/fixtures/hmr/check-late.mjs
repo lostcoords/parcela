@@ -59,7 +59,7 @@ async function pair({ context }, url, rejected = false) {
     assert.equal((await click('Request access')).status(), 202);
     const code = await tab.locator('output').innerText();
     const request = (await send('visitors')).find(v => v.code === code);
-    assert(request && request.state === 'requested' && request.peer === 'tsnet/test/browser/1');
+    assert(request && request.state === 'requested' && request.peer === 'tsnet/test/browser/1/1');
     assert(request.request_expires_in > 0 && request.request_expires_in <= 120);
     assert(request.access_expires_in <= 120);
     assert.equal(await send('approve ' + request.id), 'approved');

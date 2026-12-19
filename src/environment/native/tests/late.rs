@@ -104,7 +104,7 @@ async fn adapter(front: TcpListener, listener: tailnet::Listener, device: IpAddr
         let serving = listener.accept(
             tls,
             tailnet::Evidence {
-                peer: listener.peer("browser", 1)?,
+                peer: listener.peer("browser", 1, std::num::NonZeroU64::MIN)?,
                 source: SocketAddr::new("100.64.0.11".parse()?, peer.port()),
                 destination: SocketAddr::new(device, 443),
                 service: None,
