@@ -38,6 +38,7 @@ pub fn command() -> Result<bool> {
             let budget = Budget::open(&dir)?;
             let record = budget.pending()?.context("missing audit")?;
             let decision = Approved {
+                confirm_by: parcela::review::boot_time()? + Duration::from_secs(60),
                 run: Uuid::new_v4(),
                 account: Uuid::new_v4(),
                 ..record.approved.clone()

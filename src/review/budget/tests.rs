@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 fn approved() -> Approved {
     Approved {
+        confirm_by: elapsed().unwrap() + CONFIRM,
         run: Uuid::new_v4(),
         account: Uuid::new_v4(),
         repository: 10,
@@ -232,7 +233,7 @@ fn validates_audit_and_consent_deadline() -> Result<()> {
         assert!(budget.reserve(bad).is_err());
     }
     let mut slot = budget.reserve(approved())?.unwrap();
-    slot.record.confirm_by = elapsed()?;
+    slot.record.approved.confirm_by = elapsed()?;
     assert!(slot.starting().unwrap_err().to_string().contains("expired"));
     assert!(matches!(budget.pending()?.unwrap().phase, Phase::Reserved));
     Ok(())
@@ -434,5 +435,24 @@ fn startup_failure_keeps_its_cause_and_only_releases_unstarted_slots() -> Result
     );
     assert!(matches!(budget.pending()?.unwrap().phase, Phase::Starting));
     assert!(budget.reserve(approved())?.is_none());
+    Ok(())
+}
+
+#[test]
+fn reserving_persists_the_remaining_consent_instead_of_starting_a_new_minute() -> Result<()> {
+    let (_dir, budget) = setup()?;
+    let mut decision = approved();
+    decision.confirm_by = elapsed()?;
+    assert!(budget.reserve(decision.clone()).is_err());
+    decision.confirm_by = elapsed()? + Duration::from_secs(90);
+    assert!(budget.reserve(decision.clone()).is_err());
+    assert!(budget.pending()?.is_none());
+    decision.confirm_by = elapsed()? + Duration::from_secs(45);
+    let slot = budget.reserve(decision.clone())?.unwrap();
+    assert_eq!(
+        budget.pending()?.unwrap().approved.confirm_by,
+        decision.confirm_by
+    );
+    slot.cancel()?;
     Ok(())
 }

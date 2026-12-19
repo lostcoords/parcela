@@ -71,6 +71,7 @@ mod tests {
             let account = Uuid::new_v4();
             let slot = budget
                 .reserve(Approved {
+                    confirm_by: parcela::review::boot_time()? + std::time::Duration::from_secs(60),
                     run: id,
                     account,
                     repository: 1,

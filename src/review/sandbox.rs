@@ -149,7 +149,7 @@ impl Runtime {
             signal = &mut cancel => Err(signal.err().unwrap_or_else(||
                 anyhow::anyhow!("review stopped before spawn"))),
             _ = std::future::ready(()) => {
-                if revoked.ended() || decision.boot_remaining().is_none() ||
+                if revoked.ended() || !decision.can_spawn() ||
                     !elapsed().is_ok_and(|now| now < deadline) {
                     Err(anyhow::anyhow!("review boot expired or revoked"))
                 } else {

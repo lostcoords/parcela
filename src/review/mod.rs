@@ -5,3 +5,8 @@ pub mod channel;
 pub mod installation;
 pub mod sandbox;
 pub mod source;
+
+/// Suspend-aware clock for the absolute deadlines exposed to the broker.
+pub fn boot_time() -> std::io::Result<std::time::Duration> {
+    crate::ingress::elapsed()
+}

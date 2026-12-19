@@ -745,3 +745,24 @@ fn stop_authority_uses_only_a_live_bound_control_session() -> Result<()> {
     assert!(auth.control_session(browser.browser()).is_err());
     Ok(())
 }
+
+#[test]
+fn successful_boot_check_cannot_reset_the_consent_clock() -> Result<()> {
+    let mut auth = service();
+    let (b, _) = login(&mut auth, Uuid::new_v4());
+    let offer = auth.inspect(b.browser(), 42, &inputs())?;
+    let start = clock()?;
+    auth.client.delay = 10;
+    let (decision, mut launch) = auth.confirm(b.browser(), offer.operation, true, &inputs())?;
+    assert_eq!(decision.confirm_by, start + CONFIRM);
+    assert_eq!(launch.confirm_by(), decision.confirm_by);
+    auth.client.delay = 0;
+    advance(45);
+    auth.before_boot(&mut launch, b.peer, &inputs())?;
+    assert!(launch.can_spawn());
+    advance(5);
+    assert!(!launch.can_spawn());
+    // A guest actually started within consent still has time to attach.
+    assert!(launch.boot_remaining().is_some());
+    Ok(())
+}

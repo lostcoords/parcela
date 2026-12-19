@@ -102,6 +102,7 @@ pub struct Launch {
     revoked: Revocation,
     stage: Stage,
     checked_at: Duration,
+    confirm_by: Duration,
     valid_until: Duration,
     guest_until: Duration,
     now: Clock,
@@ -136,6 +137,16 @@ impl Launch {
 
     pub fn valid_until(&self) -> Duration {
         self.valid_until
+    }
+
+    /// Original confirmation boundary. A new authorization check can
+    /// extend the attachment window only for a guest that already started.
+    pub(super) fn confirm_by(&self) -> Duration {
+        self.confirm_by
+    }
+
+    pub(super) fn can_spawn(&self) -> bool {
+        self.boot_remaining().is_some() && (self.now)().is_ok_and(|now| now < self.confirm_by)
     }
 
     fn remaining(&self) -> Option<Duration> {
@@ -260,7 +271,9 @@ impl<G: GitHub> Authority<G> {
         self.verify(key, &pin.offer.details, inputs, start, pin.offer.expires_at)?;
         ensure!(!pin.revoked.ended(), "review approval revoked");
         let d = &pin.offer.details;
+        let confirm_by = (start + CONFIRM).min(until);
         let approved = Approved {
+            confirm_by,
             run: operation,
             account: self.policy.account,
             repository: d.repository,
@@ -281,7 +294,8 @@ impl<G: GitHub> Authority<G> {
                 revoked,
                 stage: Stage::Reserved,
                 checked_at: start,
-                valid_until: (start + CONFIRM).min(until),
+                confirm_by,
+                valid_until: confirm_by,
                 guest_until: Duration::ZERO,
                 now: self.now,
             },

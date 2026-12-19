@@ -30,6 +30,8 @@ const IO_TIMEOUT: Duration = Duration::from_millis(250);
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approved {
+    /// Taken before final reviewer checks, never reset at reservation.
+    pub confirm_by: Duration,
     pub run: Uuid,
     pub account: Uuid,
     pub repository: u64,
@@ -89,7 +91,6 @@ pub struct Pending {
     pub approved: Approved,
     pub phase: Phase,
     controller: Identity,
-    confirm_by: Duration,
     guest_until: Option<Duration>,
 }
 
@@ -116,14 +117,15 @@ impl Pending {
             );
         }
         ensure!(
-            self.confirm_by >= CONFIRM
+            self.approved.confirm_by >= CONFIRM
                 && match self.guest_until {
                     None => matches!(self.phase, Phase::Reserved),
                     Some(end) =>
                         !matches!(self.phase, Phase::Reserved)
                             && end
                                 .checked_sub(GUEST)
-                                .is_some_and(|start| (self.confirm_by - CONFIRM..self.confirm_by)
+                                .is_some_and(|start| (self.approved.confirm_by - CONFIRM
+                                    ..self.approved.confirm_by)
                                     .contains(&start)),
                 },
             "invalid review record"
@@ -259,11 +261,15 @@ impl Budget {
     }
 
     fn try_reserve(&self, approved: Approved) -> Result<Option<Reservation>> {
+        let now = elapsed()?;
+        ensure!(
+            now < approved.confirm_by && approved.confirm_by <= now + CONFIRM,
+            "expired or invalid review consent"
+        );
         let record = Pending {
             approved,
             phase: Phase::Reserved,
             controller: Identity::read(std::process::id())?.context("no review controller")?,
-            confirm_by: elapsed()? + CONFIRM,
             guest_until: None,
         };
         record.validate()?;
@@ -375,7 +381,8 @@ impl Reservation {
     pub(super) fn reserved(&self) -> Result<&Approved> {
         self.current()?;
         ensure!(
-            matches!(self.record.phase, Phase::Reserved) && elapsed()? < self.record.confirm_by,
+            matches!(self.record.phase, Phase::Reserved)
+                && elapsed()? < self.record.approved.confirm_by,
             "review reservation changed"
         );
         Ok(&self.record.approved)
@@ -387,6 +394,7 @@ impl Reservation {
         ensure!(
             self.record.approved.run == run
                 && matches!(self.record.phase, Phase::Starting)
+                && elapsed()? < self.record.approved.confirm_by
                 && elapsed()? < self.record.guest_until.context("missing guest deadline")?,
             "review start changed"
         );
@@ -444,10 +452,13 @@ impl Reservation {
             "review already started"
         );
         let now = elapsed()?;
-        ensure!(now < self.record.confirm_by, "review confirmation expired");
+        ensure!(
+            now < self.record.approved.confirm_by,
+            "review confirmation expired"
+        );
         self.save(Phase::Starting, Some(now + GUEST))?;
         ensure!(
-            elapsed()? < self.record.confirm_by,
+            elapsed()? < self.record.approved.confirm_by,
             "review confirmation expired"
         );
         Ok(())

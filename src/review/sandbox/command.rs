@@ -97,7 +97,10 @@ pub(super) fn guest_command(
     // The existing watchdog runs in the private PID namespace. Its boot
     // clock deadline expires even if the driver is stopped or suspended.
     let deadline = decision.checked_at() + runtime.lifetime;
-    let boot_by = decision.valid_until().min(deadline);
+    let boot_by = decision
+        .valid_until()
+        .min(decision.confirm_by())
+        .min(deadline);
     command.args([
         "--remount-ro",
         "/",

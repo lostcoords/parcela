@@ -43,8 +43,9 @@ fn the_manifest_is_pinned_bounded_and_cannot_select_commands_or_unsafe_roots() -
 
 #[test]
 fn unrelated_or_cancelled_decisions_cannot_even_read_source() -> Result<()> {
-    let changes: [fn(&mut Approved); 8] = [
+    let changes: [fn(&mut Approved); 9] = [
         |a| a.run = Uuid::new_v4(),
+        |a| a.confirm_by -= std::time::Duration::from_secs(10),
         |a| a.account = Uuid::new_v4(),
         |a| a.repository += 1,
         |a| a.actor += 1,

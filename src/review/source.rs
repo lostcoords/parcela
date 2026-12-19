@@ -14,7 +14,7 @@ use super::{
     budget::Reservation,
 };
 use crate::project::config::dns_label;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 pub use git::bundle::{MAX_BUNDLE, Record, records};
 pub use git::{Kind, Object, Objects, Request};
 use serde::Deserialize;
@@ -126,6 +126,7 @@ impl Manifest {
                 && self.policy.repository == details.repository
                 && self.policy.slug.eq_ignore_ascii_case(&details.slug)
                 && approved.run == launch.run()
+                && approved.confirm_by == launch.confirm_by()
                 && approved.account == self.policy.account
                 && approved.repository == details.repository
                 && approved.pull == details.pull
@@ -248,9 +249,8 @@ impl Authorized<'_> {
     pub fn start(self) -> Result<Boot> {
         self.slot.reserved()?;
         let active = || {
-            self.launch
-                .boot_remaining()
-                .context("review boot expired or revoked")
+            ensure!(self.launch.can_spawn(), "review boot expired or revoked");
+            anyhow::Ok(())
         };
         active()?;
         self.slot.starting()?;
