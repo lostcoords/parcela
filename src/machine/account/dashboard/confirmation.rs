@@ -155,16 +155,24 @@ impl Stamp {
     }
 
     async fn authorize(self, agent: &Agent, catalog: &mut Catalog) -> Result<()> {
-        self.session.recheck().await?;
-        // A concurrent writer can delay the revision change. Check the
-        // session and confirmation again after obtaining the write lock.
-        catalog.advance_checked(self.workspace(), self.item.revision, || {
-            ensure!(
-                self.fresh(agent.browser.check(&self.session)?),
-                "confirmation expired"
-            );
-            Ok(())
-        })
+        // No network call while holding a SQLite write lock. Never reuse
+        // the earlier peer or session check after backing off for a writer.
+        for delay in [0, 20, 50, 100, 200, 350] {
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            self.session.recheck().await?;
+            if catalog.try_advance_checked(self.workspace(), self.item.revision, || {
+                ensure!(
+                    self.fresh(agent.browser.check(&self.session)?),
+                    "confirmation expired"
+                );
+                Ok(())
+            })? {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("workspace_busy")
     }
 }
 

@@ -182,12 +182,38 @@ fn session_loss_at_the_sqlite_write_rolls_back_the_revision() -> Result<()> {
     let mut f = Fixture::new()?;
     let id = login(&f.agent.browser, None)?;
     let workspace = f.item.checkout.id;
-    let value = f.catalog.advance_checked(workspace, f.item.revision, || {
-        f.agent.browser.logout(&id);
-        f.agent.browser.check_id(&id)?;
-        Ok(())
-    });
+    let value = f
+        .catalog
+        .try_advance_checked(workspace, f.item.revision, || {
+            f.agent.browser.logout(&id);
+            f.agent.browser.check_id(&id)?;
+            Ok(())
+        });
     assert_eq!(value.unwrap_err().to_string(), "session expired");
+    assert_eq!(f.catalog.get(workspace)?.revision, f.item.revision);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_waiting_writer_must_obtain_new_authority_after_contention() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let id = login(&f.agent.browser, None)?;
+    let workspace = f.item.checkout.id;
+    let pending = f.agent.browser.consume(
+        Session::Local(id.clone()),
+        workspace,
+        "retire",
+        &f.retire(&id)?,
+    )?;
+    let writer = rusqlite::Connection::open(f._root.path().join("workspaces.sqlite3"))?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    let cancel = async {
+        tokio::task::yield_now().await;
+        f.agent.browser.logout(&id);
+        writer.execute_batch("ROLLBACK").unwrap();
+    };
+    let (result, ()) = tokio::join!(pending.stamp.authorize(&f.agent, &mut f.catalog), cancel);
+    assert_eq!(result.unwrap_err().to_string(), "session expired");
     assert_eq!(f.catalog.get(workspace)?.revision, f.item.revision);
     Ok(())
 }
