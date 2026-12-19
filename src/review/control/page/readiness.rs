@@ -10,25 +10,19 @@ pub(super) struct Readiness {
 }
 
 impl Readiness {
-    const CONFIGURED: Self = Self {
+    pub const CONFIGURED: Self = Self {
         approval: "Not checked",
         source: "Scope pinned · Files pending verification",
         vm: "Configured · Image pending verification",
         slot: "Awaiting approval check",
     };
 
-    pub fn idle(enabled: bool) -> Self {
-        if enabled {
-            Self::CONFIGURED
-        } else {
-            Self {
-                approval: "Not checked in listing mode",
-                source: "Unavailable for previews",
-                vm: "Unavailable",
-                slot: "Unavailable",
-            }
-        }
-    }
+    pub const LISTING: Self = Self {
+        approval: "Not checked in listing mode",
+        source: "Unavailable for previews",
+        vm: "Unavailable",
+        slot: "Unavailable",
+    };
 
     pub fn unapproved() -> Self {
         Self {
@@ -78,8 +72,7 @@ impl Readiness {
                 vm: "Stopping preview",
                 slot: "Awaiting cleanup",
             },
-            // Stop can finish between finding an active run and rendering.
-            _ => Self::CONFIGURED,
+            _ => unreachable!("only pending runs have an active snapshot"),
         }
     }
 

@@ -175,6 +175,10 @@ async function exercise() {
   await readiness(page, { 'Inbox access': 'Last refresh succeeded · Read only' });
   await waitForState('1 1 false false');
   if (mode === 'listing') {
+    const reason = process.env.PARCELA_TEST_INSTALLED === '1'
+      ? /The VM runtime is unavailable|VM resource limits could not be verified/
+      : /Previews are disabled/;
+    assert.match(await content(page), reason);
     await page.setViewportSize({ width: 320, height: 640 });
     await page.getByRole('link', { name: 'Review readiness' }).click();
     assert.equal(new URL(page.url()).hash, '#readiness');
@@ -183,6 +187,8 @@ async function exercise() {
     assert.equal(await page.getByRole('link', { name: 'Review', exact: true }).count(), 0);
     await page.goto(item);
     assert.match(await content(page), /Listing only/);
+    assert.match(await content(page), reason);
+    assert.match(await content(page), /Ask the operator/);
     await readiness(page, {
       'Inbox access': 'Last refresh succeeded · Read only',
       'Trusted source': 'Unavailable for previews', 'Disposable VM': 'Unavailable'
@@ -226,16 +232,14 @@ async function launch(context, page, retry = false) {
     await button(page, retry ? 'Check approval again' : 'Check approval').click();
   }
   await page.getByRole('heading', { name: 'Review this revision' }).waitFor();
-  const busy = contexts.length > 1;
   await readiness(page, {
-    'Inbox access': busy || racing ? 'Refresh to check' : 'Last refresh succeeded · Read only',
+    'Inbox access': racing ? 'Refresh to check' : 'Last refresh succeeded · Read only',
     'Independent approval': 'Verified for this revision',
     'Trusted source': 'Scope pinned · Files pending verification',
     'Disposable VM': 'Configured · Image pending verification',
-    'Guest slot': busy ? 'Busy at last check' : 'Available at last check · No reservation'
+    'Guest slot': 'Available at last check · No reservation'
   });
-  if (busy) await button(page, 'Check approval again').waitFor();
-  if (mode === 'stop' && !busy) {
+  if (mode === 'stop') {
     const original = page.viewportSize();
     await page.setViewportSize({ width: 320, height: 640 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -256,7 +260,7 @@ async function launch(context, page, retry = false) {
     const operation = await page.locator('#confirm input[name="operation"]').inputValue();
     assert.equal(await line('armed ' + operation), 'launch');
   }
-  if (mode === 'stop' && contexts.length === 1) {
+  if (mode === 'stop') {
     // Cancel a single submission to model a suppressed progress tab.
     await page.locator('#confirm').evaluate(form => {
       form.addEventListener('submit', event => event.preventDefault(), { once: true });
@@ -284,6 +288,7 @@ async function slotBusy(progress) {
   await button(progress, 'Check approval again').waitFor();
   assert.match(await content(progress), /Nothing was queued/);
   assert.equal(await button(progress, 'Launch and open').count(), 0);
+  assert.equal(await progress.locator('input[name="operation"], input[type="checkbox"], form[action="/confirm"]').count(), 0);
 }
 
 async function compete(context, page) {
@@ -433,24 +438,42 @@ async function verifyApp(app, page) {
 }
 
 async function withdraw(context, page, app, preview) {
+  let waiting;
   if (mode === 'stop') {
     const other = await profile('second');
     const copied = await (await other.newPage()).goto(preview.href);
     assert.equal(copied.status(), 403);
     const second = await login(other);
+    await button(second, 'Refresh inbox').click();
+    await second.getByRole('heading', { name: 'Pull requests' }).waitFor();
+    assert.equal(await second.locator('input[name="operation"], input[name="ticket"]').count(), 0);
     assert.equal(await button(second, 'Stop preview').count(), 0);
-    const busy = await launch(other, second);
-    await slotBusy(busy);
-    await waitForState('2 2 true false');
+    assert.equal(await button(second, 'View preview').count(), 0);
+    await readiness(second, { 'Guest slot': 'Awaiting approval check' });
+    await second.getByRole('link', { name: 'Review', exact: true }).click();
+    await button(second, 'Check approval').click();
+    await slotBusy(second);
+    await readiness(second, { 'Guest slot': 'Busy at last check' });
+    waiting = second;
+    await waitForState('3 3 true false');
     const confirmed = await page.locator('dt + dd code').first().innerText();
     await page.goto(host + '/acme/shop/pull/43');
     assert.equal(await page.locator('.tag').innerText(), 'acme/shop · #42');
     assert((await content(page)).includes(confirmed));
     assert((await content(page)).includes('before reviewing #43'));
+    await button(page, 'Refresh inbox').click();
+    await page.getByRole('heading', { name: 'Pull requests' }).waitFor();
+    await page.getByRole('heading', { name: 'Your preview · #42' }).waitFor();
+    assert((await content(page)).includes(confirmed));
+    assert(!(await content(page)).includes('Approval not checked'));
+    assert.equal(await page.locator('input[name="ticket"]').count(), 0);
+    assert.equal(await button(page, 'Stop preview').count(), 1);
     await readiness(page, {
+      'Inbox access': 'Last refresh succeeded · Read only',
       'Trusted source': 'Files verified for this revision',
       'Disposable VM': 'Running', 'Guest slot': 'Reserved for this preview'
     });
+    await waitForState('4 4 true false');
     const [repeat] = await Promise.all([
       context.waitForEvent('page'), button(page, 'View preview').click(),
     ]);
@@ -461,7 +484,7 @@ async function withdraw(context, page, app, preview) {
     await repeat.close();
     assert.equal(postbacks.length, 1);
     assert.equal(await app.evaluate(async () => (await fetch('/api')).ok && window.lost === 0), true);
-    console.log('PASS copied URL denied, second signed-in profile busy without queue, no duplicate handoff');
+    console.log('PASS copied URL denied, active inbox controls private to one session, no duplicate handoff');
   }
   if (mode === 'tabs') {
     await app.close();
@@ -536,9 +559,18 @@ async function withdraw(context, page, app, preview) {
     await waitForState('2 2 false true', 1800);
     assert.equal(await line('release'), 'ok');
   }
-  await waitForState((mode === 'head' ? '3 3' : '2 2') + ' false false');
+  const reads = mode === 'stop' ? 4 : mode === 'head' ? 3 : 2;
+  await waitForState(`${reads} ${reads} false false`);
   if (mode === 'stop') await page.getByRole('heading', { name: 'Preview stopped' }).waitFor();
   console.log('PASS ' + mode + ' closed both streams and verified guest exit in ' + (Date.now() - start) + ' ms');
+  if (waiting) {
+    await button(waiting, 'Check approval again').click();
+    await waiting.getByRole('heading', { name: 'Review this revision' }).waitFor();
+    await readiness(waiting, { 'Guest slot': 'Available at last check · No reservation' });
+    assert.equal(await waiting.getByRole('checkbox').isChecked(), false);
+    await waitForState('4 4 false false');
+    console.log('PASS busy slot offers a fresh approval check without consent or a queued launch');
+  }
   if (mode === 'dismiss') {
     await page.goto(item);
     await button(page, 'Check approval').click();

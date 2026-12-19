@@ -20,13 +20,13 @@ use super::{
     authority::{Authority, Browser, GitHubApp, Policy, Revocation},
     budget::Budget,
     installation::{Installation, TokenIssue},
-    provision::Loaded,
+    provision::{ExecutionIssue, Loaded},
     sandbox::Runtime,
     source::Manifest,
 };
 use anyhow::{Result, ensure};
 use hyper::{Request, body::Bytes};
-use page::Reply;
+use page::{Preview, Reply};
 use request::Action;
 use session::{Inbox, Session};
 use std::{
@@ -82,6 +82,7 @@ struct State {
     enrollment: Box<dyn Fn() -> Result<()> + Send + Sync>,
     maintenance: Option<Budget>,
     execution: Option<Execution>,
+    execution_issue: Option<ExecutionIssue>,
     sessions: Mutex<HashMap<[u8; 32], Arc<Session>>>,
     work: Arc<Semaphore>,
     closed: Revocation,
@@ -183,14 +184,17 @@ impl State {
             .filter(|s| s.peer.id() == browser.peer && s.active())
             .cloned()
     }
+    fn preview(&self, session: &Session) -> Preview {
+        if self.execution.is_none() {
+            return Preview::Listing(self.execution_issue);
+        }
+        session.active_run().map_or(Preview::Idle, Preview::Active)
+    }
     fn home(&self, pull: Option<u64>, session: Option<&Session>) -> Reply {
-        page::home(
-            &self.slug,
-            pull,
-            session.map(Session::inbox),
-            self.execution.is_some(),
-            session.and_then(Session::active_run).as_deref(),
-        )
+        let Some(session) = session else {
+            return page::sign_in(pull);
+        };
+        page::home(&self.slug, pull, session.inbox(), self.preview(session))
     }
 
     // Only these requests may need a provider call. A blocked worker must
@@ -251,7 +255,7 @@ impl State {
                 match list {
                     Ok(items) if session.active() && self.admits(&peer) => {
                         session.record_refresh(Inbox::Refreshed);
-                        page::inbox(&self.slug, items, self.execution.is_some())
+                        page::inbox(&self.slug, items, self.preview(&session))
                     }
                     Err(error) => {
                         session.record_refresh(Inbox::Failed);
@@ -268,8 +272,13 @@ impl State {
                 let Ok(_inspection) = session.inspection.try_lock() else {
                     return page::busy(true);
                 };
-                if session.active_run().is_some() {
-                    return self.home(Some(pull), Some(&session));
+                if let Some(run) = session.active_run() {
+                    return page::home(
+                        &self.slug,
+                        Some(pull),
+                        session.inbox(),
+                        Preview::Active(run),
+                    );
                 }
                 let Ok(offer) = authority.inspect(browser, pull, vm.manifest.inputs()) else {
                     return if session.active() {
@@ -278,13 +287,25 @@ impl State {
                         page::denied()
                     };
                 };
-                let Ok(pending) = vm.budget.pending() else {
-                    return page::denied();
-                };
-                if !self.admits(&peer) || session.offer(&offer).is_err() {
+                let slot = vm.budget.pending();
+                let available = matches!(slot, Ok(None));
+                if !self.admits(&peer)
+                    || session.replace_offer(available.then_some(&offer)).is_err()
+                {
                     return page::denied();
                 }
-                page::offer(&offer, vm, pending.is_some(), session.inbox())
+                match slot {
+                    Ok(None) => page::offer(&offer, vm, session.inbox()),
+                    Ok(Some(_)) => {
+                        page::slot_busy(pull, Some((&offer.details.head, session.inbox())))
+                    }
+                    Err(_) => page::home(
+                        &self.slug,
+                        Some(pull),
+                        session.inbox(),
+                        Preview::Listing(Some(ExecutionIssue::Budget)),
+                    ),
+                }
             }
             _ => page::denied(),
         }
@@ -339,8 +360,12 @@ impl Control {
             app,
             execution,
             maintenance,
-            ..
+            execution_issue,
         } = inputs;
+        ensure!(
+            execution.is_none() || execution_issue.is_none(),
+            "conflicting review runtime status"
+        );
         ensure!(
             execution
                 .as_ref()
@@ -363,6 +388,7 @@ impl Control {
             enrollment: Box::new(enrollment),
             maintenance: maintenance.map(|m| m.budget),
             execution,
+            execution_issue,
             authority,
             sessions: Mutex::new(HashMap::new()),
             work: Arc::new(Semaphore::new(4)),

@@ -21,6 +21,14 @@ pub(super) enum Inbox {
     Failed,
 }
 
+/// A single read of this session's run, without its delivery ticket or address.
+pub(super) struct ActiveRun {
+    pub id: Uuid,
+    pub pull: u64,
+    pub head: String,
+    pub phase: Phase,
+}
+
 pub(super) struct Session {
     pub id: Uuid,
     pub peer: Peer,
@@ -56,13 +64,12 @@ impl Session {
             && !self.revoked.ended()
             && boot_time().is_ok_and(|now| now < self.expires)
     }
-    pub fn active_run(&self) -> Option<Arc<Run>> {
+    pub fn active_run(&self) -> Option<ActiveRun> {
         self.current
             .lock()
             .expect("review session")
             .as_ref()
-            .filter(|r| r.pending())
-            .cloned()
+            .and_then(|run| run.active())
     }
     pub fn lookup(&self, id: Uuid) -> Option<Arc<Run>> {
         self.current
@@ -72,18 +79,21 @@ impl Session {
             .filter(|r| r.id == id)
             .cloned()
     }
-    pub fn offer(&self, offer: &Offer) -> Result<()> {
+    /// A busy check invalidates any earlier form without issuing a new one.
+    pub fn replace_offer(&self, offer: Option<&Offer>) -> Result<()> {
         let mut current = self.current.lock().expect("review session");
         ensure!(
-            self.active() && current.as_ref().is_none_or(|r| !r.pending()),
+            self.active() && current.as_ref().is_none_or(|r| r.pending_phase().is_none()),
             "review in use"
         );
-        *current = Some(Arc::new(Run::new(
-            offer.operation,
-            offer.expires_at,
-            offer.details.pull,
-            offer.details.head.clone(),
-        )));
+        *current = offer.map(|offer| {
+            Arc::new(Run::new(
+                offer.operation,
+                offer.expires_at,
+                offer.details.pull,
+                offer.details.head.clone(),
+            ))
+        });
         Ok(())
     }
     pub fn confirm(&self, id: Uuid) -> Option<Arc<Run>> {
@@ -110,7 +120,7 @@ struct Handoff {
 pub(super) struct Run {
     pub id: Uuid,
     pub pull: u64,
-    pub head: String,
+    head: String,
     until: Duration,
     pub stop: Revocation,
     state: Mutex<Status>,
@@ -131,14 +141,29 @@ impl Run {
             }),
         }
     }
-    pub fn phase(&self) -> Phase {
-        self.state.lock().expect("review state").phase
+    fn pending_phase(&self) -> Option<Phase> {
+        let state = self.state.lock().expect("review state");
+        // Refresh can observe a changed revision before the broker wakes up.
+        if state.decision.as_ref().is_some_and(Revocation::ended) {
+            return Some(Phase::Closing);
+        }
+        match state.phase {
+            Phase::Checking
+            | Phase::Preparing
+            | Phase::Booting
+            | Phase::Running
+            | Phase::Closing => Some(state.phase),
+            _ => None,
+        }
     }
-    fn pending(&self) -> bool {
-        matches!(
-            self.phase(),
-            Phase::Checking | Phase::Preparing | Phase::Booting | Phase::Running | Phase::Closing
-        )
+    fn active(&self) -> Option<ActiveRun> {
+        let phase = self.pending_phase()?;
+        Some(ActiveRun {
+            id: self.id,
+            pull: self.pull,
+            head: self.head.clone(),
+            phase,
+        })
     }
     fn confirm(&self) -> bool {
         let mut guard = self.state.lock().expect("review state");
@@ -227,20 +252,39 @@ mod tests {
             let reply = page::home(
                 "acme/shop",
                 Some(43),
-                Some(Inbox::Unchecked),
-                true,
-                Some(&run),
+                Inbox::Unchecked,
+                page::Preview::Active(run.active().unwrap()),
             );
             String::from_utf8(reply.into_body().to_vec()).unwrap()
         };
+        let refreshed = || {
+            let reply = page::inbox(
+                "acme/shop",
+                Vec::new(),
+                page::Preview::Active(run.active().unwrap()),
+            );
+            let html = String::from_utf8(reply.into_body().to_vec()).unwrap();
+            assert!(html.contains("No open pull requests.") && html.contains("Your preview · #42"));
+            assert!(html.contains(&run.head) && html.contains(&run.id.to_string()));
+            assert!(html.contains("Last refresh succeeded · Read only"));
+            assert!(!html.contains("Awaiting approval check") && !html.contains("/confirm"));
+            assert!(!html.contains("private ticket") && !html.contains("preview.example"));
+            html
+        };
+        let controls = || {
+            let html = refreshed();
+            assert!(html.contains("View preview") && html.contains("Stop preview"));
+            html
+        };
         assert!(run.confirm());
-        assert!(home().contains("Checking availability"));
-        run.bind(Revocation::new()).unwrap();
-        let pending = home();
+        assert!(controls().contains("Checking availability"));
+        let decision = Revocation::new();
+        run.bind(decision.clone()).unwrap();
+        let pending = controls();
         assert!(pending.contains("Files pending verification"));
         assert!(!pending.contains("Reserved for this preview"));
         run.started();
-        let boot = home();
+        let boot = controls();
         assert!(boot.contains("Files verified for this revision"));
         assert!(boot.contains("Reserved for this preview"));
         assert!(run.ready(
@@ -250,17 +294,25 @@ mod tests {
         let running = home();
         assert!(running.contains("Running") && running.contains("before reviewing #43"));
         assert!(!running.contains("private ticket") && !running.contains("preview.example"));
+        assert!(controls().contains("Running"));
         let next = || String::from_utf8(run.progress().into_body().to_vec()).unwrap();
         let first = next();
         assert!(first.contains("private ticket") && first.contains("preview.example"));
+        assert!(controls().contains("Reserved for this preview"));
         let again = next();
         assert!(again.contains("https://preview.example/") && again.contains("Stop preview"));
         assert!(!again.contains("private ticket") && !again.contains("/_parcela/admit"));
         assert!(!again.contains("href=\"https://preview.example"));
-        run.cancel();
+        decision.revoke();
         let stopped = next();
         assert!(!stopped.contains("preview.example") && !stopped.contains("private ticket"));
+        let closing = refreshed();
+        assert!(closing.contains("Awaiting cleanup") && closing.contains("Check again"));
+        assert!(!closing.contains("View preview") && !closing.contains("Stop preview"));
+        run.cancel();
         assert!(home().contains("Awaiting cleanup"));
+        run.finish(Phase::Stopped);
+        assert!(run.active().is_none());
     }
 
     #[test]
@@ -291,9 +343,9 @@ mod tests {
         assert!(late.ended());
         run.started();
         assert!(!run.confirm());
-        assert!(run.pending());
+        assert!(run.pending_phase().is_some());
         run.finish(Phase::Stopped);
-        assert!(!run.pending());
+        assert!(run.pending_phase().is_none());
         assert!(!Run::new(Uuid::new_v4(), Duration::ZERO, 42, "a".repeat(40)).confirm());
     }
 }

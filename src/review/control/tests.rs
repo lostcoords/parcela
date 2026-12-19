@@ -102,10 +102,7 @@ async fn a_stable_link_and_foreign_peer_cannot_trigger_an_operation() -> Result<
     assert!(body.contains("Sign in with GitHub") && !body.contains("Launch and open"));
     assert!(!body.contains("acme/shop"));
     assert!(!body.contains("Review readiness"));
-    assert_eq!(
-        login.body(),
-        page::home("acme/shop", Some(42), None, true, None).body()
-    );
+    assert_eq!(login.body(), page::sign_in(Some(42)).body());
     assert_eq!(site.relay.handle(foreign, visit()).await.status(), 403);
     assert_eq!(provider.counts(), (0, 0));
     site.shutdown().await?;
@@ -119,7 +116,7 @@ fn html(reply: &Reply) -> &str {
 
 #[test]
 fn signing_in_cannot_verify_the_inbox_approval_source_or_slot() {
-    let home = page::home("acme/shop", Some(42), Some(Inbox::Unchecked), true, None);
+    let home = page::home("acme/shop", Some(42), Inbox::Unchecked, Preview::Idle);
     let body = html(&home);
     assert_eq!(body.matches("<dt>").count(), 7);
     for (term, value) in [
@@ -145,16 +142,34 @@ fn signing_in_cannot_verify_the_inbox_approval_source_or_slot() {
 
 #[test]
 fn listing_only_preserves_the_inbox_without_exposing_preview_actions() {
-    let listing = page::inbox("acme/shop", Vec::new(), false);
-    assert!(html(&listing).contains("Last refresh succeeded · Read only"));
-    let failed = page::home("acme/shop", Some(42), Some(Inbox::Failed), false, None);
-    assert!(html(&failed).contains("Last refresh failed"));
-    for reply in [listing, failed] {
-        let body = html(&reply);
-        assert!(body.contains("Listing only") && body.contains("Ask the operator"));
-        assert!(body.contains("<dt>Disposable VM</dt><dd>Unavailable</dd>"));
-        assert!(body.contains(r#"action="/inbox""#));
-        assert!(!body.contains(r#"action="/inspect""#) && !body.contains(r#"action="/confirm""#));
+    let public = page::sign_in(Some(42));
+    for (issue, reason) in [
+        (None, "Previews are disabled"),
+        (Some(ExecutionIssue::Limits), "VM resource limits"),
+        (Some(ExecutionIssue::Budget), "review budget"),
+        (Some(ExecutionIssue::Image), "trusted guest image"),
+        (Some(ExecutionIssue::Runtime), "VM runtime"),
+    ] {
+        assert!(!html(&public).contains(reason));
+        let listing = page::inbox("acme/shop", Vec::new(), Preview::Listing(issue));
+        assert!(html(&listing).contains("Last refresh succeeded · Read only"));
+        let failed = page::home(
+            "acme/shop",
+            Some(42),
+            Inbox::Failed,
+            Preview::Listing(issue),
+        );
+        assert!(html(&failed).contains("Last refresh failed"));
+        for reply in [listing, failed] {
+            let body = html(&reply);
+            assert!(body.contains("Listing only") && body.contains("Ask the operator"));
+            assert!(body.contains(reason));
+            assert!(body.contains("<dt>Disposable VM</dt><dd>Unavailable</dd>"));
+            assert!(body.contains(r#"action="/inbox""#));
+            assert!(
+                !body.contains(r#"action="/inspect""#) && !body.contains(r#"action="/confirm""#)
+            );
+        }
     }
 }
 
@@ -168,12 +183,18 @@ fn blocked_reviews_offer_a_fresh_check_without_replaying_consent() {
     let busy = page::progress(operation, 42, Phase::SlotBusy);
     assert_eq!(busy.status(), 409);
     assert!(html(&busy).contains("Guest slot busy") && html(&busy).contains("Nothing was queued"));
-    for reply in [denied, busy] {
+    let head = "a".repeat(40);
+    let occupied = page::slot_busy(42, Some((&head, Inbox::Refreshed)));
+    assert_eq!(occupied.status(), 409);
+    assert!(html(&occupied).contains("Busy at last check") && html(&occupied).contains(&head));
+    assert!(!html(&busy).contains("Verified for this revision"));
+    for reply in [denied, busy, occupied] {
         let body = html(&reply);
         assert!(
             body.contains(r#"action="/inspect""#) && body.contains(r#"name="pull" value="42""#)
         );
         assert!(!body.contains(&operation.to_string()));
+        assert!(!body.contains("checkbox") && !body.contains("name=\"operation\""));
         assert!(!body.contains("<script") && !body.contains(r#"action="/confirm""#));
         assert_eq!(reply.headers()["cache-control"], "private, no-store");
     }
@@ -190,7 +211,7 @@ fn rendering_private_titles_never_creates_markup_or_a_script() {
         draft: false,
         review: Some(format!("https://{HOST}/acme/shop/pull/42")),
     };
-    let reply = page::inbox("acme/shop", vec![item], true);
+    let reply = page::inbox("acme/shop", vec![item], Preview::Idle);
     let body = std::str::from_utf8(reply.body()).unwrap();
     assert!(!body.contains("<script"));
     assert!(body.contains("&lt;script&gt;"));
