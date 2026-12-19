@@ -348,6 +348,17 @@ try {
   assert.equal(await dialog.getByText('cache_storage').count(), 0);
   assert.equal(writes.length, beforeRetirement);
   await confirm('Retire checkout', docs + 'retire', { digest: retirement.digest });
+  workspaces[3].reason = 'retirement_pending';
+  workspaces[3].revision++;
+  await click('Refresh');
+  await env('docs').getByText('Retirement pending', { exact: true }).waitFor();
+  assert.equal(await by('Start', env('docs')).count(), 0);
+  assert.equal(await by('Commands & data', env('docs')).count(), 0);
+  await click('Finish retirement', env('docs'));
+  await dialog.getByText(/may already have retired/).waitFor();
+  await confirm('Finish retirement', docs + 'retire', { digest: retirement.digest });
+  delete workspaces[3].reason;
+  await click('Refresh');
   const preview = page.locator('article').filter({ hasText: workspaces[6].path });
   await preview.locator('.disclosure').click();
   assert.equal(await by('Start', preview).count(), 0);

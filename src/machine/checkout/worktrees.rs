@@ -168,7 +168,13 @@ fn row(
     let id = item.map(|i| i.checkout.id);
     let run = item.and_then(|i| i.lease);
     let vcs = item.map(|i| i.checkout.vcs.as_str()).or(entry.and(kind));
+    let state = if item.is_some_and(|i| i.retiring) {
+        "retirement_pending"
+    } else {
+        state
+    };
     let next = match (state, id, run) {
+        ("retirement_pending", _, _) => "Finish retirement in the dashboard".into(),
         ("moved", Some(id), Some(run)) => format!("parcela -w {id} down --if-run {run}"),
         ("moved", Some(id), None) => format!("parcela -w {id} reconnect PATH"),
         (_, Some(id), _) => format!("parcela -w {id} status"),

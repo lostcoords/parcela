@@ -186,6 +186,7 @@ impl Agent {
             "workspace_changed: inspect parcela -w {id} status"
         );
         let item = fresh;
+        item.require_live_registration()?;
         let evidence = Evidence::read(&self.account, &item)?;
         if let Some(run) = item.lease {
             ensure!(
@@ -521,7 +522,10 @@ impl Agent {
                     "lan_candidate":launch.lan_candidate,"tailnet_candidate":launch.tailnet_candidates.get(&endpoint.service),"remote_verified":false}));
             }
         }
-        let state = if matches!(phase, Some(Phase::Failed | Phase::CleanupFailed)) {
+        let state = if item.retiring {
+            reason = Some("retirement_pending".into());
+            "stopped"
+        } else if matches!(phase, Some(Phase::Failed | Phase::CleanupFailed)) {
             "failed"
         } else if !active || phase == Some(Phase::Stopped) {
             "stopped"
@@ -577,6 +581,7 @@ impl Agent {
                 format!("{target} down --if-run {id}")
             }
             Some(_) => format!("{target} logs"),
+            None if item.retiring => "Finish retirement in the dashboard".into(),
             None if verified => format!("{target} up"),
             None => format!("If the checkout moved, run {target} reconnect PATH"),
         };

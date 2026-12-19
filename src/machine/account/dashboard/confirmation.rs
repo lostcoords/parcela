@@ -75,7 +75,26 @@ pub(super) enum Intent {
     },
 }
 
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum Effect {
+    Change,
+    Withdraw,
+    Retire,
+}
+
 impl Intent {
+    fn effect(&self) -> Effect {
+        match self {
+            Self::Unshare { .. }
+            | Self::Visitor {
+                decision: Decision::Deny | Decision::Revoke,
+                ..
+            } => Effect::Withdraw,
+            Self::Retire { .. } => Effect::Retire,
+            _ => Effect::Change,
+        }
+    }
+
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Share { .. } => "share",
@@ -112,7 +131,7 @@ pub(in crate::machine::account) struct Stamp {
     issued: u64,
     enrollment: Uuid,
     item: Item,
-    withdrawing: bool,
+    effect: Effect,
     pub(in crate::machine::account) inputs: Option<String>,
 }
 
@@ -155,18 +174,23 @@ impl Stamp {
             }
             self.session.recheck().await?;
             agent.browser.check(&self.session)?;
-            if catalog.try_advance_checked(self.workspace(), self.item.revision, || {
-                // Recheck the pinned allocation and owner after any wait for
-                // the browser or catalog. Failure rolls back the revision.
-                if !self.withdrawing && self.item.lease.is_some() {
-                    Evidence::for_action(&agent.account, &self.item)?;
-                }
-                ensure!(
-                    self.fresh(agent.browser.check(&self.session)?),
-                    "confirmation expired"
-                );
-                Ok(())
-            })? {
+            if catalog.try_advance_checked(
+                self.workspace(),
+                self.item.revision,
+                self.effect == Effect::Retire,
+                || {
+                    // Recheck the pinned allocation and owner after any wait for
+                    // the browser or catalog. Failure rolls back the revision.
+                    if self.effect != Effect::Withdraw && self.item.lease.is_some() {
+                        Evidence::for_action(&agent.account, &self.item)?;
+                    }
+                    ensure!(
+                        self.fresh(agent.browser.check(&self.session)?),
+                        "confirmation expired"
+                    );
+                    Ok(())
+                },
+            )? {
                 return Ok(());
             }
         }
@@ -182,15 +206,11 @@ impl Agent {
             item.revision == revision,
             "workspace_changed: refresh and review again"
         );
-        let withdrawing = matches!(
-            &command,
-            Intent::Unshare { .. }
-                | Intent::Visitor {
-                    decision: Decision::Deny | Decision::Revoke,
-                    ..
-                }
-        );
-        if !withdrawing {
+        let effect = command.effect();
+        if effect != Effect::Retire {
+            item.require_live_registration()?;
+        }
+        if effect != Effect::Withdraw {
             Evidence::for_action(&self.account, &item)?;
         }
         let mut origin = None;
@@ -314,7 +334,7 @@ impl Agent {
             issued: ipc::stamp()?,
             enrollment: self.account.id,
             item,
-            withdrawing,
+            effect,
             inputs,
         };
         let approval = self.browser.offer(Pending {

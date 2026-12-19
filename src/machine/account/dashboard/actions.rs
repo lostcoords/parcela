@@ -203,11 +203,20 @@ impl Agent {
                 let _guard = operation::stopped_locks(&self.account, id)?;
                 let item = Catalog::open(&self.account, false)?.get(id)?;
                 stamp.begin(self, &item).await?;
-                let Applied::Retirement(services) = self.link.request(Action::Retire(id)).await?
+                // The approval and durable retirement intent committed together.
+                // A retry can only retire this registration and its own names.
+                let pending = "retirement_pending: refresh and finish retirement";
+                let Applied::Retirement(services) = self
+                    .link
+                    .request(Action::Retire(id))
+                    .await
+                    .context(pending)?
                 else {
-                    anyhow::bail!("retire_pending")
+                    anyhow::bail!("{pending}")
                 };
-                Catalog::open(&self.account, true)?.retire(id)?;
+                Catalog::open(&self.account, true)?
+                    .retire(id)
+                    .context(pending)?;
                 Ok(json!({"retired":id, "service_definitions":services}))
             }
             command => {

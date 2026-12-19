@@ -107,7 +107,7 @@
   function badge(status) {
     const good = ['ready', 'running', 'published', 'connected', 'completed', 'trusted'];
     const bad = ['failed', 'uncertain', 'unavailable', 'exited', 'owner_unavailable', 'certificate_unavailable', 'edge_unavailable'];
-    const busy = ['starting', 'stopping', 'pending', 'restarting', 'verifying', 'release_pending'];
+    const busy = ['starting', 'stopping', 'pending', 'restarting', 'verifying', 'release_pending', 'retirement_pending'];
     const tone = good.includes(status) ? 'good' : bad.includes(status) ? 'bad' : busy.includes(status) ? 'busy' : '';
     return text(label(status), `badge ${tone}`);
   }
@@ -469,11 +469,16 @@
     return ws.active === false && ['stopped', 'failed'].includes(ws.state);
   }
 
+  function retirementPending(ws) {
+    return ws.reason === 'retirement_pending';
+  }
+
   function canStart(ws) {
-    return canRetire(ws) && ws.checkout_state === 'verified';
+    return canRetire(ws) && !retirementPending(ws) && ws.checkout_state === 'verified';
   }
 
   function workspaceBadge(ws) {
+    if (retirementPending(ws)) return badge('retirement_pending');
     if (ws.release_pending) return badge('release_pending');
     if (canRetire(ws) && ws.checkout_state !== 'verified') return badge(ws.checkout_state);
     return badge(ws.state);
@@ -487,7 +492,9 @@
     if (ws.endpoints.length > 1) urls.append(count('+' + (ws.endpoints.length - 1)));
     const actions = div('actions');
     if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
-    if (preparationPending(ws)) {
+    if (retirementPending(ws)) {
+      actions.append(button('Finish retirement', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + key }));
+    } else if (preparationPending(ws)) {
       actions.append(button('View settings', () => navigate('settings'), { glyph: 'settings', key: 'settings-' + key }));
     } else if (canStart(ws)) {
       actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', key: 'start-' + key }));
@@ -544,10 +551,10 @@
         div('ports', ...Object.entries(ws.ports).map(([name, port]) => code(`${name} ${port}`))));
     }
     const actions = div('actions');
-    if (ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
+    if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
       actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
     }
-    if (canRetire(ws)) actions.append(button('Retire checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
+    if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Retire checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
     body.append(actions);
     return body;
   }
@@ -918,6 +925,7 @@
         ? inspect + ' To withdraw any sharing, run parcela -w ' + ws.workspace + ' unshare --if-run ' + ws.run + ' on the host.'
         : inspect;
     }
+    if (retirementPending(ws)) return 'Retirement was interrupted. The edge may already have retired the URLs. Finish retirement before registering this checkout again.';
     if (preparationPending(ws)) return 'Preparation has not reached the supervisor. Check the HTTPS edge in Settings. The account agent checks the reservation again when it reconnects.';
     if (ws.reason?.startsWith('status_details_omitted')) return 'This report is too large to display. Inspect the workspace logs for service details.';
     if (ws.release_pending) return 'The owner finished, but the account still holds a lease. Check logs before finishing the stop.';
@@ -1314,7 +1322,9 @@
           'Local changes': 'Unknown. Parcela did not inspect edits.'
         })
       }));
-    if (source_state !== 'verified') {
+    if (retirementPending(ws)) {
+      panel.append(note(remedy(ws)));
+    } else if (source_state !== 'verified') {
       panel.append(note('If you moved the checkout, you can keep its URLs by reconnecting the original directory instead.'),
         code('parcela -w ' + ws.workspace + ' reconnect PATH'));
     }
@@ -1379,7 +1389,7 @@
       const { digest } = plan;
       if (retire) {
         retirementReview(ws, plan);
-        await prepare(ws, 'retire', { digest }, 'Retire checkout', 'Checkout retired', { classes: 'destructive' });
+        await prepare(ws, 'retire', { digest }, retirementPending(ws) ? 'Finish retirement' : 'Retire checkout', 'Checkout retired', { classes: 'destructive' });
         return;
       }
       panel.replaceChildren(fields({

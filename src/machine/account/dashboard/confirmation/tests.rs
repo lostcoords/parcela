@@ -39,7 +39,7 @@ impl Fixture {
                 issued: ipc::stamp()?,
                 enrollment: self.agent.account.id,
                 item: self.item.clone(),
-                withdrawing: false,
+                effect: command.effect(),
                 inputs: None,
             },
             command,
@@ -178,6 +178,34 @@ async fn local_confirmation_is_owner_bound_single_use_and_revision_fenced() -> R
     Ok(())
 }
 
+#[tokio::test]
+async fn unfinished_retirement_reserves_the_checkout_until_a_confirmed_retry() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let id = login(&f.agent.browser, None)?;
+    let workspace = f.item.checkout.id;
+    let path = f.item.checkout.source.clone();
+    assert!(f.catalog.retire(workspace).is_err());
+    for retry in [false, true] {
+        let token = f.retire(&id)?;
+        let pending =
+            f.agent
+                .browser
+                .consume(Session::Local(id.clone()), workspace, "retire", &token)?;
+        assert_eq!(pending.stamp.item.retiring, retry);
+        pending.stamp.authorize(&f.agent, &mut f.catalog).await?;
+        f.item = f.catalog.get(workspace)?;
+        assert!(f.item.retiring);
+        assert!(f.catalog.register(&path, None).is_err());
+        assert!(f.catalog.intent(workspace, Uuid::new_v4()).is_err());
+        assert!(f.catalog.advance(workspace, f.item.revision).is_err());
+        assert!(f.catalog.by_path(&path)?.is_some_and(|i| i == f.item));
+    }
+    f.catalog.retire(workspace)?;
+    assert!(f.catalog.by_path(&path)?.is_none());
+    assert_ne!(f.catalog.register(&path, None)?.checkout.id, workspace);
+    Ok(())
+}
+
 #[test]
 fn session_loss_at_the_sqlite_write_rolls_back_the_revision() -> Result<()> {
     let mut f = Fixture::new()?;
@@ -185,13 +213,13 @@ fn session_loss_at_the_sqlite_write_rolls_back_the_revision() -> Result<()> {
     let workspace = f.item.checkout.id;
     let value = f
         .catalog
-        .try_advance_checked(workspace, f.item.revision, || {
+        .try_advance_checked(workspace, f.item.revision, true, || {
             f.agent.browser.logout(&id);
             f.agent.browser.check_id(&id)?;
             Ok(())
         });
     assert_eq!(value.unwrap_err().to_string(), "session expired");
-    assert_eq!(f.catalog.get(workspace)?.revision, f.item.revision);
+    assert!(f.catalog.get(workspace)? == f.item);
     Ok(())
 }
 

@@ -45,7 +45,18 @@ pub struct Item {
     pub lease: Option<Uuid>,
     pub revision: i64,
     pub activated_boot: Option<String>,
+    pub retiring: bool,
     launch_digest: Option<String>,
+}
+
+impl Item {
+    pub fn require_live_registration(&self) -> Result<()> {
+        ensure!(
+            !self.retiring,
+            "retirement_pending: finish retirement in the dashboard"
+        );
+        Ok(())
+    }
 }
 
 /// The original manifest is kept private for recovery. The current copy
@@ -326,7 +337,7 @@ impl Catalog {
                 // A first initialization can be interrupted between the
                 // atomic database publication and this sync.
                 let db = Self::connect(&path, false)?;
-                let first:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE version=2 AND id=?1) AND NOT EXISTS(SELECT 1 FROM checkouts)",[account.to_string()],|r|r.get(0))?;
+                let first:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE version=3 AND id=?1) AND NOT EXISTS(SELECT 1 FROM checkouts)",[account.to_string()],|r|r.get(0))?;
                 ensure!(first, "missing catalog identity");
                 private::write_json(&marker, &account)?;
             }
@@ -341,7 +352,7 @@ impl Catalog {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         ensure!(
-            version == 2,
+            version == 3,
             "unsupported account catalog version {version}"
         );
         ensure!(
@@ -382,18 +393,20 @@ impl Catalog {
     fn initialize(path: &Path, account: Uuid) -> Result<()> {
         let mut c = Self::connect(path, true)?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("CREATE TABLE account(version INTEGER PRIMARY KEY CHECK(version=2), id TEXT NOT NULL) STRICT;
+        tx.execute_batch("CREATE TABLE account(version INTEGER PRIMARY KEY CHECK(version=3), id TEXT NOT NULL) STRICT;
             CREATE TABLE checkouts(
                 id TEXT PRIMARY KEY, source TEXT NOT NULL, identity TEXT NOT NULL,
                 metadata TEXT NOT NULL, lease TEXT, activated_boot TEXT,
                 launch_digest TEXT CHECK(length(launch_digest)=64),
                 revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+                retiring INTEGER NOT NULL DEFAULT 0 CHECK(retiring IN (0,1)),
                 retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
+                CHECK(retiring+retired=0 OR (retiring+retired=1 AND lease IS NULL)),
                 CHECK(activated_boot IS NULL OR (lease IS NOT NULL AND launch_digest IS NOT NULL))
             ) STRICT;
             CREATE UNIQUE INDEX live_path ON checkouts(source) WHERE retired=0;
             CREATE UNIQUE INDEX live_identity ON checkouts(identity) WHERE retired=0;")?;
-        tx.execute("INSERT INTO account VALUES (2,?1)", [account.to_string()])?;
+        tx.execute("INSERT INTO account VALUES (3,?1)", [account.to_string()])?;
         tx.commit()?;
         Ok(())
     }
@@ -403,6 +416,7 @@ impl Catalog {
         let source_text = source.to_str().context("non-UTF-8 checkout path")?;
         let manifest = Manifest::parse(&document(source)?)?;
         if let Some(item) = self.by_path(source)? {
+            item.require_live_registration()?;
             item.checkout.validate()?;
             ensure!(
                 item.checkout.project_id == manifest.project.id,
@@ -452,6 +466,7 @@ impl Catalog {
         )?;
         if inserted == 0 {
             if let Some(item) = self.by_path(source)? {
+                item.require_live_registration()?;
                 item.checkout.validate()?;
                 return Ok(item);
             }
@@ -464,12 +479,13 @@ impl Catalog {
             revision: 0,
             activated_boot: None,
             launch_digest: None,
+            retiring: false,
         })
     }
 
     fn select(&self, column: &str, value: &str) -> Result<Option<Item>> {
         let sql = format!(
-            "SELECT metadata,lease,revision,activated_boot,launch_digest FROM checkouts WHERE retired=0 AND {column}=?1"
+            "SELECT metadata,lease,revision,activated_boot,launch_digest,retiring FROM checkouts WHERE retired=0 AND {column}=?1"
         );
         self.0
             .query_row(&sql, [value], row)
@@ -485,6 +501,9 @@ impl Catalog {
     }
     pub fn check_move(&self, source: &Path) -> Result<()> {
         if let Some(item) = self.select("identity", &checkout_identity(source)?)? {
+            if item.checkout.source != source {
+                item.require_live_registration()?;
+            }
             let id = item.checkout.id;
             let stop = item
                 .lease
@@ -508,6 +527,7 @@ impl Catalog {
         source: &Path,
         update_data: impl FnOnce(&Checkout, &Manifest) -> Result<()>,
     ) -> Result<Checkout> {
+        item.require_live_registration()?;
         let previous = &item.checkout;
         let id = previous.id;
         ensure!(
@@ -527,7 +547,7 @@ impl Catalog {
             .execute(
                 "UPDATE checkouts SET source=?1,metadata=?2,revision=revision+1
              WHERE id=?3 AND source=?4 AND identity=?5 AND revision=?6
-             AND retired=0 AND lease IS NULL AND activated_boot IS NULL",
+             AND retired=0 AND retiring=0 AND lease IS NULL AND activated_boot IS NULL",
                 params![
                     path,
                     serde_json::to_string(&checkout)?,
@@ -556,13 +576,13 @@ impl Catalog {
         Ok(item)
     }
     pub fn all(&self, active: bool) -> Result<Vec<Item>> {
-        let mut stmt=self.0.prepare("SELECT metadata,lease,revision,activated_boot,launch_digest FROM checkouts WHERE retired=0 AND (NOT ?1 OR lease IS NOT NULL) ORDER BY source")?;
+        let mut stmt=self.0.prepare("SELECT metadata,lease,revision,activated_boot,launch_digest,retiring FROM checkouts WHERE retired=0 AND (NOT ?1 OR lease IS NOT NULL) ORDER BY source")?;
         stmt.query_map([active], row)?.map(|r| decode(r?)).collect()
     }
     pub fn intent(&self, id: Uuid, run: Uuid) -> Result<()> {
         ensure!(
             self.0.execute(
-                "UPDATE checkouts SET revision=revision+1,lease=?1,launch_digest=NULL WHERE id=?2 AND retired=0 AND lease IS NULL",
+                "UPDATE checkouts SET revision=revision+1,lease=?1,launch_digest=NULL WHERE id=?2 AND retired=0 AND retiring=0 AND lease IS NULL",
                 params![run.to_string(), id.to_string()]
             )? == 1,
             "workspace_busy"
@@ -572,7 +592,7 @@ impl Catalog {
     /// Called with the operation lock held. Invalidate older browser
     /// confirmations even when the following action exits early.
     pub fn advance(&self, id: Uuid, revision: i64) -> Result<()> {
-        ensure!(self.0.execute("UPDATE checkouts SET revision=revision+1 WHERE id=?1 AND revision=?2 AND retired=0",params![id.to_string(),revision])?==1,"workspace_changed: review the current state");
+        ensure!(self.0.execute("UPDATE checkouts SET revision=revision+1 WHERE id=?1 AND revision=?2 AND retired=0 AND retiring=0",params![id.to_string(),revision])?==1,"workspace_changed: review the current state");
         Ok(())
     }
     /// Never queue a previously authorized dashboard action at SQLite.
@@ -581,6 +601,7 @@ impl Catalog {
         &mut self,
         id: Uuid,
         revision: i64,
+        retiring: bool,
         check: impl FnOnce() -> Result<()>,
     ) -> Result<bool> {
         self.0.busy_timeout(Duration::ZERO)?;
@@ -599,7 +620,20 @@ impl Catalog {
                 }
                 Err(error) => return Err(error.into()),
             };
-        self.advance(id, revision)?;
+        if retiring {
+            // Keep the path and identity reserved across a lost edge reply.
+            // Only a newly confirmed retirement may retry this operation.
+            ensure!(
+                transaction.execute(
+                    "UPDATE checkouts SET revision=revision+1,retiring=1
+                     WHERE id=?1 AND revision=?2 AND retired=0 AND lease IS NULL",
+                    params![id.to_string(), revision]
+                )? == 1,
+                "workspace_changed: review retirement again"
+            );
+        } else {
+            self.advance(id, revision)?;
+        }
         check()?;
         transaction.commit()?;
         Ok(true)
@@ -637,7 +671,7 @@ impl Catalog {
     pub fn retire(&self, id: Uuid) -> Result<()> {
         ensure!(
             self.0.execute(
-                "UPDATE checkouts SET retired=1 WHERE id=?1 AND lease IS NULL",
+                "UPDATE checkouts SET retired=1,retiring=0 WHERE id=?1 AND retiring=1 AND lease IS NULL",
                 [id.to_string()]
             )? == 1,
             "workspace_busy"
@@ -646,17 +680,34 @@ impl Catalog {
     }
 }
 
-type Row = (String, Option<String>, i64, Option<String>, Option<String>);
+type Row = (
+    String,
+    Option<String>,
+    i64,
+    Option<String>,
+    Option<String>,
+    bool,
+);
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+    ))
 }
-fn decode((metadata, lease, revision, activated_boot, launch_digest): Row) -> Result<Item> {
+fn decode(
+    (metadata, lease, revision, activated_boot, launch_digest, retiring): Row,
+) -> Result<Item> {
     Ok(Item {
         checkout: serde_json::from_str(&metadata)?,
         lease: lease.map(|s| s.parse()).transpose()?,
         revision,
         activated_boot,
         launch_digest,
+        retiring,
     })
 }
 
