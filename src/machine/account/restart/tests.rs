@@ -267,15 +267,17 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
     let id = f.launch.checkout.id;
     let item = Catalog::open(&account, false)?.get(id)?;
     let other_owner = f.report.children["web"].identity.clone().unwrap();
-    let publish = |previous_owner: bool| -> Result<()> {
+    let refresh = |previous_owner: bool| -> Result<Uuid> {
         let mut observation = Agent::observe(&account, &item)?.context("missing observation")?;
         if previous_owner {
             observation.report.owner = other_owner.clone();
         }
         let mut routes = agent.routes.write().unwrap();
         let (runs, _) = routes.refresh(vec![observation]);
-        let handle = *runs[0].bindings.values().next().unwrap();
-        routes.applied(
+        Ok(*runs[0].bindings.values().next().unwrap())
+    };
+    let acknowledge = |handle| -> Result<()> {
+        agent.routes.write().unwrap().applied(
             ipc::stamp()?,
             None,
             [(handle, "published".into())].into(),
@@ -284,9 +286,9 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
         Ok(())
     };
 
-    publish(true)?;
+    acknowledge(refresh(true)?)?;
     let stale_owner = agent.view(&item).await?;
-    publish(false)?;
+    acknowledge(refresh(false)?)?;
     assert_eq!(agent.view(&item).await?["ready"], true);
 
     // A live owner can resume and write to disk before the next pulse.
@@ -299,9 +301,9 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
     assert_eq!(stale["endpoints"][0]["route"], "verifying");
     assert_eq!(stale_owner["ready"], false);
 
-    publish(false)?;
-    // An existing, nearly expired observation cannot satisfy a *new*
-    // wait. A second pulse with the same old owner report cannot either.
+    acknowledge(refresh(false)?)?;
+    // A previous observation cannot satisfy a new wait. A second
+    // acknowledgment with the same old owner report cannot either.
     let waiting = agent.wait(id, f.report.run);
     tokio::pin!(waiting);
     assert!(
@@ -309,18 +311,41 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
             .await
             .is_err()
     );
-    publish(false)?;
+    acknowledge(refresh(false)?)?;
     assert!(
         timeout(Duration::from_millis(160), &mut waiting)
             .await
             .is_err()
     );
     f.report.save(&f.root, Some(&f.graph))?;
-    publish(false)?;
+    acknowledge(refresh(false)?)?;
     assert_eq!(
         timeout(Duration::from_secs(2), waiting).await??["ready"],
         true
     );
+    // Conversely, a fresh owner with the same binding does not clear
+    // a subsequent wait until the edge confirms it again.
+    let second = agent.wait(id, f.report.run);
+    tokio::pin!(second);
+    assert!(
+        timeout(Duration::from_millis(60), &mut second)
+            .await
+            .is_err()
+    );
+    f.report.save(&f.root, Some(&f.graph))?;
+    let handle = refresh(false)?;
+    assert_eq!(agent.view(&item).await?["ready"], true);
+    assert!(
+        timeout(Duration::from_millis(160), &mut second)
+            .await
+            .is_err()
+    );
+    acknowledge(handle)?;
+    assert_eq!(
+        timeout(Duration::from_secs(2), second).await??["ready"],
+        true
+    );
+
     f.graph.stop();
     until(|| {
         f.graph.tick(|_| Ok(()))?;
