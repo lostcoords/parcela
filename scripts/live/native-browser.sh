@@ -68,9 +68,32 @@ args=(install --account alice --account bob --streams 64 --port 32443)
 systemctl is-active --quiet parcela-edge
 systemctl is-active --quiet parcela-issuer
 echo
+edge() { systemctl show -P MainPID parcela-edge; }
+if [[ -f /sibling ]]; then
+    # Only Alice touches Git. Both checkouts start at the same commit, with
+    # a lighter web service in the worktree that will restart 100 times.
+    repo() { as_user alice /usr/bin/git -C /home/alice/sample "$@"; }
+    repo init --quiet -b main
+    repo add parcela.yaml
+    repo -c user.name=Alice -c user.email=alice@example.invalid commit --quiet -m fixture
+    repo worktree add --quiet --detach /home/alice/sibling HEAD
+    install -m644 -o alice -g alice /home/bob/sample/parcela.yaml /home/alice/sibling/parcela.yaml
+    for checkout in sample sibling; do
+        cat >>"/home/alice/$checkout/parcela.yaml" <<'YAML'
+hooks:
+  setup:
+    command: 'pwd > "$PARCELA_DATA_DIR/checkout"'
+YAML
+    done
+    original_edge=$(edge)
+    as_user alice /usr/bin/node /suite/check-installed.mjs --sibling
+    [[ $original_edge != 0 && $original_edge == "$(edge)" ]]
+    echo 'PASS N2 systemd edge PID unchanged across 100 sibling cycles'
+    echo PARCELA-BROWSER-COMPLETE
+    exit 0
+fi
 # The browser driver runs as Alice. The guest executes a fixed sequence as
 # Bob and as installer. It never executes a command from the browser driver.
-edge() { systemctl show -P MainPID parcela-edge; }
 coproc PROBE { as_user alice /usr/bin/node /suite/check-installed.mjs 3>&1 >&2; }
 pid=$PROBE_PID
 exec 7<&"${PROBE[0]}" 8>&"${PROBE[1]}"

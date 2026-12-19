@@ -17,7 +17,12 @@ Use the [Arch Linux browser guest prerequisites](native-installation.md#reproduc
 BUNDLE_IGNORE_CONFIG=1 BUNDLE_FROZEN=1 bundle cache --no-install \
   --gemfile "$PWD/tests/fixtures/rails/Gemfile" --cache-path "$PWD/target/rails-cache" --quiet
 scripts/check-native-browser-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
+
+# Repeat N2 under one login with the signed Git package and its runtime dependencies.
+scripts/check-native-browser-vm --sibling "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL" "$GIT_PACKAGE" "$ZLIB_NG"
 ```
+
+The default run cycles Bob's checkout. The separate `--sibling` run creates a Git repository and a detached worktree at the same commit inside the guest. Alice runs both. The test checks their registered Git revisions, distinct workspace IDs and names, and the checkout path each setup hook writes to its own data directory. Each of the 100 stops targets the sibling's ID with `down --if-run` and the run ID from that start. Alice's original run, agent and supervisor must survive every stop. Both modes check the systemd edge PID and use the same browsers, streams and edits.
 
 The signed test inputs were the December Arch bootstrap, Python 3.14.8-1, sudo 1.9.17.p2-7 and OpenSSL 3.6.5-1. The VM builder checks the Arch signatures and stages root-owned compiler and runtime files. It copies only the 44 gem archives named in the [fixture lockfile](../tests/fixtures/rails/Gemfile.lock) and checks their SHA-256 digests before boot. Inside the RAM-only VM, Alice builds the extensions offline. No developer gem installation, browser profile or host trust store enters the guest.
 

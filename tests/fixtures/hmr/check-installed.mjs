@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { web } from './workspace-installed.mjs';
 import { testProfile } from './browser.mjs';
@@ -24,10 +24,11 @@ async function next(step) {
   return JSON.parse(reply.value);
 }
 
-function cli(...args) {
-  return JSON.parse(execFileSync('/usr/local/bin/parcela', ['--json', '-C', project, ...args],
+function parcela(...args) {
+  return JSON.parse(execFileSync('/usr/local/bin/parcela', ['--json', ...args],
     { timeout: 32000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
 }
+const cli = (...args) => parcela('-C', project, ...args);
 
 const browsers = [
   { name: 'Chromium', executable: '/usr/lib/chromium/chromium' },
@@ -46,12 +47,68 @@ async function open(browser, origin, initial = false) {
   browser.context.setDefaultTimeout(10000);
 }
 
+function dataDirectory(state) {
+  const record = '/home/alice/.local/share/parcela/resources/' + state.workspace + '.json';
+  const dir = realpathSync(JSON.parse(readFileSync(record, 'utf8')).data);
+  // The supervised setup hook writes this through its own PARCELA_DATA_DIR.
+  assert.equal(readFileSync(dir + '/checkout', 'utf8'), state.path + '\n');
+  return dir;
+}
+
+async function exerciseSibling(a) {
+  const sibling = '/home/alice/sibling';
+  assert(a.ready && a.owner_pid > 1 && a.agent_pid > 1);
+  assert.equal(a.path, project);
+  const data = dataDirectory(a);
+  for (const browser of browsers) await open(browser, web(a), true);
+  const down = state => parcela('-w', state.workspace, 'down', '--if-run', state.run);
+  let siblingData;
+  await churn(browsers, a, project, ca, {
+    sameAccount: true,
+    start() {
+      const b = parcela('-C', sibling, 'up');
+      assert.equal(b.path, sibling);
+      assert.equal(b.account, a.account);
+      assert.equal(b.agent_pid, a.agent_pid);
+      assert(b.owner_pid > 1 && b.owner_pid !== a.owner_pid);
+      assert.equal(b.project, a.project);
+      assert.notEqual(b.name, a.name);
+      if (!siblingData) {
+        const { worktrees, warning } = cli('status', '--worktrees');
+        assert(!warning);
+        const main = worktrees.find(row => row.workspace === a.workspace);
+        const linked = worktrees.find(row => row.workspace === b.workspace);
+        assert.equal(main.git.branch, 'main');
+        assert.equal(linked.git.branch, null);
+        assert(main.git.head && main.git.head === linked.git.head);
+        siblingData = dataDirectory(b);
+        assert.notEqual(siblingData, data);
+      }
+      assert.equal(dataDirectory(b), siblingData);
+      return b;
+    },
+    stop(b) {
+      const stopped = down(b);
+      assert.equal(stopped.agent_pid, a.agent_pid);
+      const current = cli('status');
+      assert(current.active && current.ready);
+      for (const key of ['workspace', 'run', 'agent_pid', 'owner_pid']) assert.equal(current[key], a[key]);
+      assert.equal(web(current), web(a));
+      assert.equal(dataDirectory(current), data);
+      return stopped;
+    },
+  });
+  assert.equal(down(a).state, 'stopped');
+  console.log('PASS N2 Git siblings kept distinct workspaces, names and data, one agent and the original A supervisor');
+}
+
 async function exercise() {
   writeFileSync(project + '/index.html', '<!doctype html><main></main><script type="module" src="/main.js"></script>');
   writeFileSync(project + '/main.js', source(1));
   const a = cli('up');
   const origin = web(a);
   assert.equal(new URL(origin).port, '32443');
+  if (process.argv[2] === '--sibling') return exerciseSibling(a);
   const b = await next('bob up');
   assert.notEqual(web(b), origin);
   const other = await next('bob ui');
@@ -119,9 +176,13 @@ async function checkOrigins(otherLaunch) {
   assert(!dashboards.has(new URL(launch).origin));
   const bob = await signIn(browsers[0].context, launch, 'bob');
   await chooseFresh(bob);
-  await churn(browsers, before, project, ca, next);
+  await churn(browsers, before, project, ca, {
+    start: () => next('bob up'),
+    stop: () => next('bob down'),
+  });
   const after = await next('alice status --wait');
   assert.equal(after.run, before.run);
+  assert.equal(after.agent_pid, before.agent_pid);
   assert.equal(after.owner_pid, before.owner_pid);
   assert.equal((await next('alice down')).state, 'stopped');
 }

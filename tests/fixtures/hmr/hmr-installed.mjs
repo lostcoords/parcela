@@ -1,5 +1,5 @@
 // N2. Keep Vite HMR, Rails Live, SSE and the original H2 connection through
-// 100 separate supervisor starts and stops in another login.
+// 100 supervisor starts and stops in another checkout.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -61,7 +61,7 @@ export async function observe(context, origin) {
   };
 }
 
-export async function churn(browsers, a, project, ca, next) {
+export async function churn(browsers, a, project, ca, { start, stop, sameAccount = false }) {
   const origin = web(a);
   const samples = await Promise.all(browsers.map(browser => observe(browser.context, origin)));
   const rails = a.endpoints.find(e => e.service === 'rails');
@@ -72,6 +72,18 @@ export async function churn(browsers, a, project, ca, next) {
   assert.equal(session.alpnProtocol, 'h2');
   assert(session.socket.authorized);
   assert.equal(session.socket.getPeerCertificate().subjectaltname, 'DNS:' + new URL(origin).hostname);
+  let vitePid;
+  async function checkVite() {
+    const req = session.request({ ':path': '/who' });
+    const [headers] = await once(req, 'response');
+    assert.equal(headers[':status'], 200);
+    const who = JSON.parse(await text(req));
+    vitePid ??= who.pid;
+    assert.equal(who.pid, vitePid);
+    assert.equal(who.uid, process.getuid());
+    assertOwner(who, a);
+    assert.equal(who.host, new URL(origin).host);
+  }
   let edits = 0;
   async function edit(version) {
     await delay(120); // Let Vite's watcher settle between adjacent saves.
@@ -80,32 +92,37 @@ export async function churn(browsers, a, project, ca, next) {
     await Promise.all(streams.map(s => s.check()));
     edits++;
   }
-  let bob;
+  let first;
   const runs = new Set();
   try {
     await edit(2);
-    const start = performance.now();
+    await checkVite();
+    const started = performance.now();
     for (let i = 1; i <= 100; i++) {
-      const b = await next('bob up');
-      bob ??= b;
+      const b = await start();
+      first ??= b;
       assert(b.active && b.ready);
-      assert.equal(b.workspace, bob.workspace);
+      assert.equal(b.workspace, first.workspace);
       assert.notEqual(b.workspace, a.workspace);
-      assert(!runs.has(b.run));
+      assert(b.run && b.run !== a.run && !runs.has(b.run));
       runs.add(b.run);
       const other = web(b);
-      assert.equal(other, web(bob));
+      assert.equal(other, web(first));
       assert.notEqual(other, origin);
+      await checkVite();
       for (const { peer } of samples) {
         const response = await peer.goto(other + '/?up=' + i);
         assert.equal(response.status(), 200);
         const result = await response.json();
         assertOwner(result, b);
         assert.equal(result.url, other);
-        assert.notEqual(result.uid, process.getuid());
+        assert.equal(result.uid === process.getuid(), sameAccount);
       }
       if (i % 10 === 0) await edit(i + 2);
-      const stopped = await next('bob down');
+      const stopped = await stop(b);
+      assert.equal(stopped.workspace, b.workspace);
+      assert.equal(stopped.run, b.run);
+      assert.equal(stopped.active, false);
       assert.equal(stopped.state, 'stopped');
       for (const { peer } of samples) {
         const response = await peer.evaluate(async cycle => {
@@ -115,19 +132,13 @@ export async function churn(browsers, a, project, ca, next) {
         assert.equal(response.status, 503);
         assert.match(response.cache, /no-store/);
       }
-      const req = session.request({ ':path': '/who' });
-      const [headers] = await once(req, 'response');
-      assert.equal(headers[':status'], 200);
-      const who = JSON.parse(await text(req));
-      assert.equal(who.uid, process.getuid());
-      assertOwner(who, a);
-      assert.equal(who.host, new URL(origin).host);
+      await checkVite();
       if (i % 25 === 0) console.log('B cycles completed', i);
     }
     await edit(103);
     assert.equal(edits, 12);
     for (const stream of streams) assertOwner(stream.app, a, 'rails');
-    const seconds = ((performance.now() - start) / 1000).toFixed(1);
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
     console.log('PASS N2 two uninterrupted Rails Live streams, events per browser:', streams.map(s => s.count).join(', '));
     console.log('PASS N2 100 starts and stops in', seconds, 's. Both browsers applied 12 edits. No reload, WSS, SSE or H2 reconnect');
   } finally {
