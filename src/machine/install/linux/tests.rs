@@ -298,3 +298,64 @@ fn rotation_is_an_explicit_standalone_operator_action() {
     };
     assert!(journal.begin(Some(&combined), &mut ids, SHA256).is_err());
 }
+
+#[test]
+fn maintenance_scope_covers_upgrades_removal_and_replaced_enrollments() -> Result<()> {
+    use crate::machine::edge::maintenance::Scope;
+    use std::collections::BTreeSet;
+    let (mut ids, roles) = fixture();
+    let mut base = Journal::fresh(roles);
+    base.begin(Some(&enroll(&["alice", "bob"])), &mut ids, SHA256)?;
+    assert!(base.fence()?.is_none());
+    base.installed = base.pending.take().unwrap().next;
+    let first = base.installed.as_ref().unwrap().machine.account(1100)?.id;
+    let plan = |opts: Option<&Install>, digest: &str| -> Result<Journal> {
+        let mut current = base.clone();
+        current.begin(opts, &mut fixture().0, digest)?;
+        Ok(current)
+    };
+    let no_change = Install::default();
+    let limits = Install {
+        streams: Some(23),
+        ..enroll(&["alice"])
+    };
+    for options in [&no_change, &limits] {
+        assert!(plan(Some(options), SHA256)?.fence()?.is_none());
+    }
+    let port = Install {
+        port: Some(3444),
+        ..Install::default()
+    };
+    let backend = Install {
+        backend_first: Some(21654),
+        ..Install::default()
+    };
+    let upgrade = plan(Some(&no_change), &"7".repeat(64))?;
+    for change in [
+        plan(None, SHA256)?,
+        plan(Some(&port), SHA256)?,
+        plan(Some(&backend), SHA256)?,
+        upgrade.clone(),
+    ] {
+        let fence = change.fence()?.unwrap();
+        assert_eq!(fence.scope, Scope::Machine);
+        let resumed: Journal = serde_json::from_slice(&serde_json::to_vec(&change)?)?;
+        assert_eq!(resumed.fence()?.unwrap(), fence);
+    }
+    assert_ne!(upgrade.fence()?, plan(None, SHA256)?.fence()?);
+    let mut off = plan(
+        Some(&Install {
+            disable: vec!["alice".to_owned()],
+            ..Install::default()
+        }),
+        SHA256,
+    )?;
+    let affected = Scope::Accounts(BTreeSet::from([first]));
+    assert_eq!(off.fence()?.unwrap().scope, affected);
+    off.installed = off.pending.take().unwrap().next;
+    let mut replacement = Install::default();
+    replacement.reenroll.push("alice".to_owned());
+    off.begin(Some(&replacement), &mut ids, SHA256)?;
+    assert_eq!(off.fence()?.unwrap().scope, affected);
+    Ok(())
+}

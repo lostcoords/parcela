@@ -8,7 +8,10 @@ use super::{
         identities::{self, Identities},
     },
 };
-use crate::machine::edge;
+use crate::machine::edge::{
+    self,
+    maintenance::{self, Fence},
+};
 use crate::{
     ingress::issuer::{self, Anchor},
     machine::policy::*,
@@ -210,7 +213,7 @@ fn preflight(
     })
 }
 
-fn report(journal: &Journal, check: &Preflight, plan: bool) -> Result<Value> {
+fn report(journal: &Journal, changed: bool, resuming: bool, plan: bool) -> Result<Value> {
     let change = journal.pending.as_ref().unwrap();
     let removing = change.next.is_none();
     let item = change.next.as_ref().or(journal.installed.as_ref()).unwrap();
@@ -228,7 +231,7 @@ fn report(journal: &Journal, check: &Preflight, plan: bool) -> Result<Value> {
     Ok(json!({
         "schema": 1, "operation": if removing { "uninstall" } else { "install" },
         "rotate_intermediate": change.rotate_from.is_some(),
-        "plan": plan, "changed": check.changes, "resuming": check.resume, "revision": machine.revision,
+        "plan": plan, "changed": changed, "resuming": resuming, "revision": machine.revision,
         "executable": EXECUTABLE, "sha256": item.sha256, "services": JOBS,
         "edge_uid": machine.edge_uid, "issuer_uid": machine.issuer_uid,
         "files": files, "state": STATE, "runtime": RUNTIME, "accounts": accounts,
@@ -270,6 +273,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
             Journal::read()?.as_ref() == Some(state),
             "installation changed before recovery"
         );
+        let _maintenance = acquire(state, true)?;
         rollback(state)?;
         previous = Journal::read()?;
     }
@@ -289,40 +293,115 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     let owned = journal.owned().cloned().collect::<Vec<_>>();
     let resume = journal.pending.is_some();
     journal.begin(opts, &mut ids, &artifact.sha256)?;
-    let check = preflight(&journal, &owned, &ids, resume)?;
-    let reassignment = journal.reassigning_ports().filter(|_| !resume);
-    if plan || !check.changes {
-        if let Some(active) = reassignment {
-            edge::check_quiescent(active)?;
+    if journal
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.stage == Stage::Applied)
+    {
+        let result = report(&journal, true, true, plan)?;
+        validate_marker(&journal, true)?;
+        if !plan {
+            let _lock = installer_lock()?;
+            ensure!(
+                Journal::read()? == previous,
+                "installation changed during completion"
+            );
+            commit(&mut journal)?;
         }
-        return report(&journal, &check, plan);
+        return Ok(result);
+    }
+    let check = preflight(&journal, &owned, &ids, resume)?;
+    if plan || !check.changes {
+        check_activity(&journal, resume)?;
+        return report(&journal, check.changes, check.resume, plan);
     }
     eprintln!(
         "{}",
-        serde_json::to_string_pretty(&report(&journal, &check, true)?)?
+        serde_json::to_string_pretty(&report(&journal, check.changes, check.resume, true)?)?
     );
     let _lock = installer_lock()?;
     ensure!(
         Journal::read()? == previous,
         "installation changed during preflight; rerun the plan"
     );
-    // Keep the exclusive machine reservation through policy publication
-    // and confirmation. An old run must never inherit a different port map.
-    let _maintenance = reassignment.map(edge::quiescent).transpose()?;
+    let _maintenance = acquire(&journal, resume)?;
     if opts.is_some() && !check.reserved && !resume {
         journal.pending.as_mut().unwrap().original_units = platform::snapshot()?;
     }
     journal.save()?;
+    if let Some(fence) = journal.fence()? {
+        // No protected mutation precedes this write. The marker remains
+        // effective if this process dies and the OS releases the flock.
+        files::write(&Fence::path(), &serde_json::to_string(&fence)?, 0o644, 0)?;
+    }
     if opts.is_some() {
         prepare(&mut journal, &check)?;
         apply(&mut journal, &check, &mut artifact)?;
     } else {
         remove(&journal, &check.jobs)?;
     }
-    let result = report(&journal, &check, false)?;
-    journal.installed = journal.pending.take().unwrap().next;
-    journal.save()?;
+    let result = report(&journal, check.changes, check.resume, false)?;
+    commit(&mut journal)?;
     Ok(result)
+}
+
+fn validate_marker(journal: &Journal, resume: bool) -> Result<bool> {
+    let marker = Fence::read()?;
+    ensure!(
+        marker.is_none() || resume && marker == journal.fence()?,
+        "unrecognized installation maintenance marker"
+    );
+    Ok(marker.is_some())
+}
+
+fn check_activity(journal: &Journal, resume: bool) -> Result<()> {
+    let fenced = validate_marker(journal, resume)?;
+    let Some(fence) = journal.fence()? else {
+        return Ok(());
+    };
+    let previous = &journal.installed.as_ref().unwrap().machine;
+    let active = if fenced {
+        // An upgrade may have already replaced the executable and uninstall
+        // may have stopped both services. The matched marker records the
+        // earlier successful check and has denied Prepare ever since.
+        if files::inspect(Path::new(POLICY))?.is_none() {
+            return Ok(());
+        }
+        let current = Machine::load()?;
+        ensure!(
+            journal.owned().any(|item| item.machine == current),
+            "policy changed during maintenance"
+        );
+        let original = &journal.installed.as_ref().unwrap().sha256;
+        if !platform::Jobs::load(true)?.ready(&current) || !files::installed_artifact(original)? {
+            return Ok(());
+        }
+        edge::active_accounts(&current)?
+    } else {
+        edge::active_accounts(previous)?
+    };
+    fence.scope.require_idle(&active)
+}
+
+fn acquire(journal: &Journal, resume: bool) -> Result<Option<File>> {
+    let guard = journal
+        .fence()?
+        .map(|_| maintenance::exclusive())
+        .transpose()?;
+    check_activity(journal, resume)?;
+    Ok(guard)
+}
+
+fn commit(journal: &mut Journal) -> Result<()> {
+    if journal.fence()?.is_some() {
+        journal.pending.as_mut().unwrap().stage = Stage::Applied;
+        journal.save()?;
+        if validate_marker(journal, true)? {
+            files::remove(&Fence::path())?;
+        }
+    }
+    journal.installed = journal.pending.take().unwrap().next;
+    journal.save()
 }
 
 fn installer_lock() -> Result<File> {
@@ -350,6 +429,9 @@ fn rollback(journal: &mut Journal) -> Result<()> {
         journal.installed.as_ref().map(|d| &d.machine),
         &pending.original_units,
     )?;
+    if validate_marker(journal, true)? {
+        files::remove(&Fence::path())?;
+    }
     journal.pending = None;
     if journal.roles_created {
         journal.save()

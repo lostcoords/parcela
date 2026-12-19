@@ -184,12 +184,12 @@ fn administrative_maintenance_blocks_prepare_and_boot_clears_only_leases() -> Re
     assert!(s.prepare(&m, a, &p).is_err());
     drop(guard);
     s.prepare(&m, a, &p)?;
-    assert!(!s.idle()?);
+    assert_eq!(s.active_accounts()?, BTreeSet::from([a.id]));
     let conn = Connection::open(&s.path)?;
     conn.execute("UPDATE machine SET boot=?1", [Uuid::new_v4().to_string()])?;
     drop(conn);
     let reopened = Store::at(s.path.clone(), &m)?;
-    assert!(reopened.idle()?);
+    assert!(reopened.active_accounts()?.is_empty());
     assert_eq!(reopened.names()?.len(), 1);
     assert!(reopened.prepare(&m, a, &p).is_err());
     Ok(())
@@ -231,5 +231,24 @@ fn signer_excludes_other_listeners_bad_suffixes_and_stale_policy() -> Result<()>
         c.execute("UPDATE names SET hostname=?1", [bad])?;
         assert!(!lookup(&s.path, &m, bad, name.binding)?);
     }
+    Ok(())
+}
+
+#[test]
+fn preparation_fence_never_blocks_down_or_forgets_a_closing_run() -> Result<()> {
+    let (root, m, s, mut p) = fixture();
+    p.services.clear();
+    let (alice, bob) = (&m.accounts[0], &m.accounts[1]);
+    s.prepare(&m, alice, &p)?;
+    let guard = File::open(root.path())?;
+    guard.try_lock()?;
+    assert!(s.prepare(&m, bob, &p).is_err());
+    s.close(alice.id, p.run)?;
+    assert_eq!(s.active_accounts()?, BTreeSet::from([alice.id]));
+    s.finish(alice.id, p.run)?;
+    assert!(s.active_accounts()?.is_empty());
+    drop(guard);
+    s.prepare(&m, bob, &p)?;
+    assert_eq!(s.active_accounts()?, BTreeSet::from([bob.id]));
     Ok(())
 }

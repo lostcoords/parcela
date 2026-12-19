@@ -230,6 +230,7 @@ fn public_error(error: &anyhow::Error) -> String {
     match error.to_string().as_str() {
         code @ ("account_changed"
         | "account_disabled"
+        | "maintenance_in_progress"
         | "policy_changed"
         | "run_quota_exceeded"
         | "port_quota_exceeded"

@@ -10,7 +10,7 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
     net::{Ipv4Addr, Ipv6Addr, TcpListener},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -207,12 +207,21 @@ impl Store {
         })
     }
 
-    pub fn idle(&self) -> Result<bool> {
+    /// Closing and worker-only runs both hold live reservations until Finish.
+    pub(super) fn active_accounts(&self) -> Result<BTreeSet<Uuid>> {
         let conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         check_installation(&conn, self.installation)?;
-        Ok(!conn
-            .prepare("SELECT 1 FROM runs WHERE plan IS NOT NULL")?
-            .exists([])?)
+        let mut query =
+            conn.prepare("SELECT DISTINCT account FROM runs WHERE plan IS NOT NULL LIMIT 1025")?;
+        let mut ids = BTreeSet::new();
+        for id in query.query_map([], |row| row.get::<_, String>(0))? {
+            let id = Uuid::parse_str(&id?)?;
+            ensure!(
+                !id.is_nil() && ids.insert(id) && ids.len() <= 1024,
+                "invalid active accounts"
+            );
+        }
+        Ok(ids)
     }
 
     fn change<T>(&self, apply: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -224,15 +233,13 @@ impl Store {
         Ok(result)
     }
 
-    fn maintenance_guard(&self) -> Result<File> {
+    fn maintenance_guard(&self, account: Uuid) -> Result<File> {
         let dir = if self.path == database() {
             Path::new(STATE)
         } else {
             self.path.parent().context("registry directory")?
         };
-        let file = File::open(dir)?;
-        file.try_lock_shared().context("maintenance_in_progress")?;
-        Ok(file)
+        super::maintenance::guard(dir, self.installation, account)
     }
 
     pub fn sync_policy(&self, policy: &Machine) -> Result<()> {
@@ -262,7 +269,7 @@ impl Store {
     }
 
     pub fn prepare(&self, policy: &Machine, owner: &Account, plan: &Plan) -> Result<Allocation> {
-        let _maintenance = self.maintenance_guard()?;
+        let _maintenance = self.maintenance_guard(owner.id)?;
         ensure!(
             owner.enabled && policy.account(owner.uid)? == owner,
             "account_disabled"

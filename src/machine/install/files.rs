@@ -153,6 +153,11 @@ impl Artifact {
     }
 }
 
+pub fn installed_artifact(sha256: &str) -> Result<bool> {
+    let path = Path::new(EXECUTABLE);
+    Ok(inspect(path)?.is_some() && hash(&admin_file(path)?)? == sha256)
+}
+
 pub fn check_binary(allowed: &[&str]) -> Result<bool> {
     let path = Path::new(EXECUTABLE);
     let Some(m) = inspect(path)? else {

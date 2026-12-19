@@ -7,7 +7,10 @@ use super::{
     plan::Request,
     platform::identities::{Identities, Roles},
 };
-use crate::machine::policy::*;
+use crate::machine::{
+    edge::maintenance::{Fence, Scope},
+    policy::*,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -37,6 +40,9 @@ pub enum Stage {
     Provisioning,
     /// Every subsequent attempt must validate the existing registry.
     Ready,
+    /// The postcondition has been verified. Only marker retirement and
+    /// publication of the new receipt remain, both idempotent.
+    Applied,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -118,10 +124,48 @@ impl Journal {
             .chain(self.pending.iter().filter_map(|p| p.next.as_ref()))
     }
 
-    pub fn reassigning_ports(&self) -> Option<&Machine> {
-        let previous = &self.installed.as_ref()?.machine;
-        let next = &self.pending.as_ref()?.next.as_ref()?.machine;
-        (previous.local != next.local || previous.backend != next.backend).then_some(previous)
+    pub fn fence(&self) -> Result<Option<Fence>> {
+        let (Some(previous), Some(pending)) = (&self.installed, &self.pending) else {
+            return Ok(None);
+        };
+        let old = &previous.machine;
+        let next = pending.next.as_ref();
+        let scope = match next {
+            Some(new)
+                if new.machine.local == old.local
+                    && new.machine.backend == old.backend
+                    && new.sha256 == previous.sha256 =>
+            {
+                // A replacement gets a new enrollment ID. Check the retired
+                // ID, including a previously disabled enrollment, for leases.
+                let affected: BTreeSet<_> = old
+                    .accounts
+                    .iter()
+                    .filter(|account| {
+                        !new.machine
+                            .accounts
+                            .iter()
+                            .any(|a| a.id == account.id && (!account.enabled || a.enabled))
+                    })
+                    .map(|a| a.id)
+                    .collect();
+                if affected.is_empty() {
+                    return Ok(None);
+                }
+                Scope::Accounts(affected)
+            }
+            _ => Scope::Machine,
+        };
+        let transition = digest(&serde_json::to_vec(&(
+            old,
+            &previous.sha256,
+            next.map(|d| (&d.machine, &d.sha256)),
+        ))?);
+        Ok(Some(Fence {
+            installation: old.id,
+            transition,
+            scope,
+        }))
     }
 
     pub fn save(&self) -> Result<()> {
