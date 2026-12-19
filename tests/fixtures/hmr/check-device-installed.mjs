@@ -138,8 +138,9 @@ async function step(op) {
       throw new Error('Unknown test step');
   }
 }
+const input = createInterface({input:process.stdin});
 try {
-  for await (const op of createInterface({input:process.stdin})) {
+  for await (const op of input) {
     console.log(JSON.stringify(await step(op)));
   }
 } catch (error) {
@@ -148,5 +149,7 @@ try {
     JSON.stringify(trace.slice(-12)));
   process.exitCode = 1;
 } finally {
+  input.close();
+  process.stdin.destroy();
   await context.close();
 }

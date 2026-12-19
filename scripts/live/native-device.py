@@ -319,9 +319,14 @@ def reopen(host):
         alice.step("reject")
         bob.step("state")
         assert not devices("alice") and devices("bob")
-        marker("identity-2")
+        removed = marker("identity-2")
         poll(lambda: not devices("bob"))
+        # The transport refuses all sockets while the identity is absent.
+        # Bring it back before testing the old session and credential.
+        removed.unlink()
+        poll(lambda: leaf(host, 2))
         bob.step("denied")
+        bob.step("reject")
         print("PASS new authentication after reboot, stale cookies rejected and revocation isolated to the owner")
 
 
