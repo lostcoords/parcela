@@ -1,9 +1,9 @@
 # Source and image verification for a private preview
 
 **B11 · Gate E stays closed.** The [Linux x86-64 broker library](../src/review/source.rs)
-can stage one approved source tree and two verified boot files. Neither CLI
-launches a preview. The [KVM browser proof](native-review-channel.md)
-still boots its fixed test fixture. It has no connection to this exporter.
+stages an approved source tree and two verified boot files. The
+[KVM proofs](native-review-channel.md) use this path with two synthetic
+revisions and a fixed offline recipe. Neither CLI launches a preview.
 
 ## Trust and consent
 
@@ -99,7 +99,8 @@ The trusted installation-token adapter must authenticate repository ID and
 private visibility for every response. Never reconstruct missing commit
 bytes from normalized JSON or silently omit signature headers. Enforce each
 request's byte limit while receiving and decompressing the data. Honor the
-absolute `CLOCK_BOOTTIME` deadline and stop on cancellation. A blocked reader cannot extend consent.
+absolute `CLOCK_BOOTTIME` deadline and stop on cancellation. A blocked
+reader cannot extend consent.
 The verifier checks returned lengths, identity, visibility and time again.
 It cannot interrupt a synchronous adapter that ignores those requirements.
 No source reader receives a user OAuth credential from the authority.
@@ -121,8 +122,50 @@ trusted `/proc/self/fd`. Set owner-read mode before copying any bytes.
 Reopen read-only, verify the inode, mode, seals and length, discard the
 writable handle, then hash the sealed bytes through the read-only one.
 All three descriptors are close-on-exec. There is no temporary-file fallback.
-The source is a byte stream. A future block-device adapter must preserve the
-exact framed length and handle sector padding separately.
+The source is a byte stream. Its SHA-256 travels separately from its bytes.
+
+## Executing the offline fixture
+
+The [host test driver](../examples/native_review/vm.rs) resolves the emulator
+and opens a private socket pair while the slot is still reserved. A blocking
+worker stages the three sealed files. Stop can revoke approval while the
+worker copies inputs. The worker waits for permission to perform the last
+approval check and persist the start record. Only then may the driver clear
+close-on-exec for those three files in the Bubblewrap child. The private
+channel uses stdin. Bubblewrap consumes the explicit file descriptors with
+`--ro-bind-data` and gives QEMU read-only copies at fixed paths. Replacing
+the original files cannot redirect a boot. No source directory is mounted.
+
+QEMU loads the pinned kernel and initrd. It supplies the source bytes as
+the firmware item `opt/parcela/source` and the digest as a kernel argument.
+The [init script](../scripts/live/native-review-channel-init.sh) opens
+the firmware file read-only as descriptor 3, drops groups and capabilities
+and enters a clean environment under UID and GID 1501 with no new
+privileges. Only the [unprivileged launcher](../examples/native-review-guest.rs)
+reads and parses the bytes. It checks for empty, private scratch in the
+RAM-backed guest, verifies the descriptor target and bounds the read. It
+closes that descriptor before launching any application process.
+
+The [record parser](../src/review/source/git/bundle.rs) verifies the digest
+and the entire record sequence before returning any file. It independently
+checks path safety, order, modes, lengths, limits, case aliases and conflicts
+between directories and regular files. The single `python-http-v1` recipe
+accepts only two non-executable regular files, `app.py` and `data/seed.bin`.
+The launcher exclusively creates private directories and files under
+`/app/source`, refuses links, and starts `/usr/bin/python3 -ISB /app/source/app.py`
+from `/app` under the supervisor. The image contains the interpreter,
+libraries and launcher. The application comes only from the source transfer.
+The guest has loopback, one serial channel and no disk or network adapter.
+
+The [synthetic repository](../examples/native_review/repository.rs) is
+compiled into the trusted test driver as data. Its two PRs share a base
+commit and differ in their script and binary seed. The exporter selects
+`web`. Neither the sibling blob nor the base tree is available. The
+[browser test](../tests/fixtures/hmr/check-review.mjs) independently
+computes the raw Git object IDs for the offered revision and compares the
+script SHA-256, seed identity, UID and initial application state over HTTPS.
+These reports are evidence from a known test fixture. Never authorize a
+launch or accept a guest's identity based on a response from the application.
 
 ## Verification and remaining work
 
@@ -130,7 +173,7 @@ exact framed length and handle sector padding separately.
 cargo test --offline --locked --features native --lib -- review::source
 ```
 
-On 19 December 2026 all 11 source tests passed on Linux x86-64 with the
+On 19 December 2026 all 12 source tests passed on Linux x86-64 with the
 native build. The [fixtures](../src/review/source/tests.rs) use synthetic raw objects,
 a disposable SQLite reservation, an offline reviewer client and actual
 Linux seals. They check exact binary output, subtree exclusion and replacing
@@ -138,9 +181,19 @@ both original boot files after staging. [Negative cases](../src/review/source/te
 exercise changed approvals, identity, hashes, images and peers, session
 loss, dismissal, malformed objects, unsupported paths and size limits.
 
-Still required are independently protected provisioning, a bounded live
-source adapter, guest-side validation and extraction, an approved offline
-recipe under the guest supervisor, end-to-end boot with a consented private
-fixture, and proof that separate launches cannot share files or data.
+The [four-guest check](native-review-channel.md#evidence-and-limits) ran
+both revisions in separate KVM guests with fresh file, database and process
+state. A deliberately mismatched digest produced an explicit guest refusal
+before any files appeared in scratch. The [browser test](native-review-authority.md#browser-authorization-and-guest-together)
+also checks a fresh PR 43 after killing the PR 42 controller and recovering
+its slot.
+
+The preparation script verifies three signed package archives but uses
+a local kernel, modules and test launcher. It computes the manifest pin
+locally for that run. It cannot establish independent operator approval or
+protect against the same OS account replacing the runner. GitHub data,
+repository contents, reviewer and peer are synthetic. Still required are
+protected provisioning and broker identity, a bounded live source adapter,
+a consented private repository, independent accounts and real device tests.
 The [B11 release checks](native-ingress-contract.md#one-execution-path-for-pull-requests)
 remain mandatory.
