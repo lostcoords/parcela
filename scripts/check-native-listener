@@ -1,0 +1,48 @@
+#!/bin/sh
+# Linux only. No host accounts, host wildcard binds or shared network state.
+set -eu
+cd "$(dirname "$0")/.."
+build=$(mktemp)
+trap 'rm -- "$build"' EXIT
+cargo test --locked --no-run --test native_listener --message-format=json > "$build"
+binary=$(python3 - "$build" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    (path,) = [item["executable"] for item in map(json.loads, source)
+               if item.get("target", {}).get("name") == "native_listener" and item.get("executable")]
+print(path)
+PY
+)
+export PARCELA_NO_TRUST=1
+PARCELA_TEST_NODE=$(command -v node)
+export PARCELA_TEST_NODE
+export PARCELA_HOST_NETNS="$(readlink /proc/self/ns/net)"
+# The fixture executable is the only host file copied to private tmpfs.
+unshare --user --map-root-user --map-auto --net --mount --pid --mount-proc --fork --kill-child sh -ec '
+    ip link set lo up
+    mount -t tmpfs -o size=128M,mode=1777 tmpfs /tmp
+    cat <&3 > /tmp/fixture
+    exec 3<&-
+    chmod 755 /tmp/fixture
+    cd /tmp
+    unset TMPDIR
+    require_case() {
+        case_name=$1
+        shift
+        if ! output=$("$@" env PATH=/nonexistent ./fixture --ignored --nocapture --test-threads=1 --exact "$case_name"); then
+            echo "$output" >&2
+            return 1
+        fi
+        printf "%s\n" "$output" | grep -F "test $case_name ... ok"
+    }
+    require_case reject_real_wildcards_in_a_disposable_network_namespace
+    require_case accept_handoff_to_a_node_cluster_worker
+    run() {
+        require_case concurrent_accounts_in_a_disposable_network_namespace \
+            setpriv --reuid="$1" --regid="$1" --clear-groups --
+    }
+    run 1001 & first=$!
+    run 1002 & second=$!
+    wait "$first"
+    wait "$second"
+' 3<"$binary"

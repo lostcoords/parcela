@@ -1,5 +1,6 @@
 //! Process identity, ownership and signals: birth identities that survive PID reuse, process
-//! groups, listener ownership through `ps` and `lsof`, and signal handling.
+//! groups, native TCP admission for the account agent and signal handling.
+mod verified;
 use anyhow::{Context, Result, ensure};
 use signal_hook::{
     consts::{SIGHUP, SIGINT, SIGTERM},
@@ -16,6 +17,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+pub use verified::VerifiedListener;
 
 /// Re-exec the exact CLI that prepared the launch snapshot. On Linux an
 /// atomic upgrade can unlink the pathname while this process is running.
@@ -539,26 +541,51 @@ fn boot_id() -> Result<String> {
 }
 #[cfg(target_os = "linux")]
 fn birth(pid: u32) -> Result<Option<u64>> {
-    let text = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let fields: Vec<_> = text
-        .rsplit_once(')')
-        .context("invalid process stat")?
-        .1
-        .split_whitespace()
-        .collect();
-    if fields
-        .first()
-        .is_none_or(|state| ["Z", "X"].contains(state))
-    {
-        return Ok(None);
+    Ok(LinuxProcess::read(pid)?.map(|process| process.birth))
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Eq, PartialEq)]
+struct LinuxProcess {
+    parent: u32,
+    group: u32,
+    birth: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxProcess {
+    fn read(pid: u32) -> Result<Option<Self>> {
+        let bytes = match std::fs::read(format!("/proc/{pid}/stat")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        Self::parse(&bytes)
     }
-    Ok(Some(
-        fields.get(19).context("missing process birth")?.parse()?,
-    ))
+
+    fn parse(bytes: &[u8]) -> Result<Option<Self>> {
+        // comm can contain spaces, right parentheses, newlines and non-UTF8.
+        let last = bytes
+            .iter()
+            .rposition(|b| *b == b')')
+            .context("invalid process stat")?;
+        let mut fields = std::str::from_utf8(&bytes[last + 1..])?.split_ascii_whitespace();
+        if matches!(
+            fields.next().context("missing process state")?,
+            "Z" | "X" | "x"
+        ) {
+            return Ok(None);
+        }
+        let parent = fields.next().context("missing process parent")?.parse()?;
+        let group = fields.next().context("missing process group")?.parse()?;
+        // Field 22 (starttime), after consuming fields 3 through 5.
+        let birth = fields.nth(16).context("missing process birth")?.parse()?;
+        Ok(Some(Self {
+            parent,
+            group,
+            birth,
+        }))
+    }
 }
 #[cfg(target_os = "macos")]
 fn boot_id() -> Result<String> {
@@ -686,6 +713,21 @@ mod tests {
             .into_iter()
             .map(|(pid, loopback)| (pid, loopback.to_string()))
             .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_identity_ignores_parentheses_and_raw_bytes_in_process_names() {
+        let stat = std::fs::read("/proc/self/stat").unwrap();
+        let end = stat.iter().rposition(|b| *b == b')').unwrap();
+        let mut renamed = b"123 (a)\xff\n)".to_vec();
+        renamed.extend_from_slice(&stat[end + 1..]);
+        let process = LinuxProcess::parse(&renamed).unwrap().unwrap();
+        assert_eq!(process, LinuxProcess::parse(&stat).unwrap().unwrap());
+        // SAFETY: getpgrp takes no parameters.
+        assert_eq!(process.group, unsafe { libc::getpgrp() } as u32);
+        assert!(LinuxProcess::parse(b"123 (test) S 1 2").is_err());
+        assert!(LinuxProcess::parse(b"123 (test) Z 1 2").unwrap().is_none());
     }
 
     #[test]
