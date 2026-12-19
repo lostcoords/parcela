@@ -1,0 +1,303 @@
+//! Durable data belongs to an enrollment and a workspace UUID. The inventory
+//! stays in the developer's actual home even when machine state is retired.
+//! It contains no project command text, hook environments or login material.
+//!
+//! The account agent holds the workspace operation and owner locks and checks
+//! that no processes remain for snapshot, restore and retention decisions.
+//! A snapshot cannot confer ownership of an existing data directory.
+
+mod inventory;
+
+use super::policy::Account;
+use crate::{
+    environment::data::{Usage, usage},
+    project::{
+        config::{Data, Manifest},
+        snapshots::{self, Info, Snapshot},
+    },
+    state::{
+        private,
+        registry::{Workspace, checkout_identity},
+    },
+};
+use anyhow::{Context, Result, ensure};
+use inventory::Inventory;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", tag = "status")]
+pub enum Setup {
+    Fresh,
+    Pending { generation: i64 },
+    Complete { generation: i64 },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resource {
+    pub id: Uuid,
+    pub enrollment: Uuid,
+    pub project: String,
+    pub source: PathBuf,
+    pub data: PathBuf,
+    pub declared: Data,
+    pub setup: Setup,
+    pub snapshots: BTreeMap<String, String>,
+    pub restored_from: Option<String>,
+    pub generation: i64,
+    checkout_identity: String,
+    data_identity: String,
+    runtime_identity: String,
+}
+
+impl Resource {
+    /// Reserved for this resource across starts, branch changes and aliases.
+    pub fn compose_project(&self) -> String {
+        format!("parcela-{}", self.id.simple())
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    pub resource: Option<Resource>,
+    pub retained: Vec<Resource>,
+    pub usage: Option<Usage>,
+    pub teardown_declared: bool,
+}
+
+/// A setup decision is saved before the first command can run. A crash
+/// after this point remains uncertain until the original graph records
+/// successful completion or its owner explicitly resolves the interruption.
+pub struct Start {
+    inventory: Inventory,
+    id: Uuid,
+    generation: i64,
+    setup: bool,
+}
+
+impl Start {
+    pub fn setup(&self) -> bool {
+        self.setup
+    }
+
+    /// Invoke only for a durably recorded exit status of zero, including
+    /// when adopting that child's record after a supervisor crash.
+    pub fn setup_completed(&self) -> Result<()> {
+        if !self.setup {
+            return Ok(());
+        }
+        let _lock = self.inventory.lock()?;
+        let mut record = self
+            .inventory
+            .get(self.id)?
+            .context("missing data inventory")?;
+        let generation = self.generation;
+        ensure!(
+            record.generation == generation
+                && record.enrollment == self.inventory.enrollment
+                && (record.setup == Setup::Pending { generation }
+                    || record.setup == Setup::Complete { generation }),
+            "setup completion belongs to an earlier run"
+        );
+        self.inventory.check_paths(&record)?;
+        record.setup = Setup::Complete { generation };
+        self.inventory.save(&record)
+    }
+}
+
+pub fn inventory(account: &Account) -> Result<Vec<Resource>> {
+    Inventory::open(account)?.list()
+}
+
+/// A read-only check, repeated under the inventory lock by begin().
+pub fn preflight(account: &Account, workspace: &Workspace, manifest: &Manifest) -> Result<()> {
+    Inventory::open(account)?
+        .inspect(workspace, manifest)?
+        .allow_start()
+}
+
+/// Call exactly once on a fresh run after port assignment and configuration
+/// validation, before Supervisor::new creates directories or starts hooks.
+pub fn begin(account: &Account, workspace: &Workspace, manifest: &Manifest) -> Result<Start> {
+    Inventory::open(account)?.begin(workspace, manifest)
+}
+
+/// Recover the original graph without starting a missing setup child.
+/// Recovery never creates a new claim or changes a setup decision.
+pub fn recover(account: &Account, workspace: &Workspace, manifest: &Manifest) -> Result<Start> {
+    Inventory::open(account)?.recover(workspace, manifest)
+}
+
+pub fn preview(account: &Account, workspace: &Workspace, manifest: &Manifest) -> Result<Preview> {
+    let view = Inventory::open(account)?.inspect(workspace, manifest)?;
+    let usage = view.resource.as_ref().map(|r| usage(&r.data));
+    Ok(Preview {
+        resource: view.resource,
+        retained: view.retained,
+        usage,
+        teardown_declared: manifest.hooks.teardown.is_some(),
+    })
+}
+
+/// After showing every retained UUID to the owner, reserve a new, empty data
+/// directory on explicit confirmation. Never move or consume the old record.
+pub fn choose_fresh(
+    account: &Account,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    retained: &[Uuid],
+) -> Result<()> {
+    Inventory::open(account)?.choose_fresh(workspace, manifest, retained)
+}
+
+pub fn snapshot(
+    account: &Account,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    name: &str,
+) -> Result<Info> {
+    Inventory::open(account)?.snapshot(workspace, manifest, name)
+}
+
+pub fn restore(
+    account: &Account,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    name: &str,
+) -> Result<()> {
+    Inventory::open(account)?.restore(workspace, manifest, name)
+}
+
+impl Inventory {
+    fn begin(self, workspace: &Workspace, manifest: &Manifest) -> Result<Start> {
+        let _lock = self.lock()?;
+        let view = self.inspect(workspace, manifest)?;
+        view.allow_start()?;
+        let mut record = match view.resource {
+            Some(record) => record,
+            None => self.claim(workspace, manifest, None)?,
+        };
+        let generation = workspace.generation;
+        ensure!(generation > record.generation, "stale workspace generation");
+        let setup = manifest.hooks.setup.is_some() && record.setup == Setup::Fresh;
+        if setup {
+            record.setup = Setup::Pending { generation };
+        }
+        record.generation = generation;
+        record.declared = manifest.data.clone();
+        self.save(&record)?;
+        Ok(Start {
+            inventory: self,
+            id: record.id,
+            generation,
+            setup,
+        })
+    }
+
+    fn recover(self, workspace: &Workspace, manifest: &Manifest) -> Result<Start> {
+        let _lock = self.lock()?;
+        let record = self
+            .inspect(workspace, manifest)?
+            .resource
+            .context("missing data inventory")?;
+        let generation = workspace.generation;
+        ensure!(
+            generation > 0 && generation == record.generation,
+            "stale workspace generation"
+        );
+        let setup = record.setup == Setup::Pending { generation }
+            || record.setup == Setup::Complete { generation };
+        ensure!(
+            !setup || manifest.hooks.setup.is_some(),
+            "missing recorded setup hook"
+        );
+        Ok(Start {
+            inventory: self,
+            id: record.id,
+            generation,
+            setup,
+        })
+    }
+
+    fn choose_fresh(
+        &self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+        expected: &[Uuid],
+    ) -> Result<()> {
+        let _lock = self.lock()?;
+        let view = self.inspect(workspace, manifest)?;
+        ensure!(
+            view.resource.is_none()
+                && !view.retained.is_empty()
+                && view
+                    .retained
+                    .iter()
+                    .map(|r| r.id)
+                    .eq(expected.iter().copied()),
+            "retained data changed, inspect it again before choosing a fresh workspace"
+        );
+        let record = self.claim(workspace, manifest, None)?;
+        self.save(&record)
+    }
+
+    fn snapshot(&self, workspace: &Workspace, manifest: &Manifest, name: &str) -> Result<Info> {
+        let record = self
+            .inspect(workspace, manifest)?
+            .resource
+            .context("no workspace data to save")?;
+        let runtime = self.runtime(record.id);
+        let info = snapshots::save_stopped(&self.state, &runtime, manifest, workspace, name)?;
+        let snapshot = Snapshot::open(&self.state, manifest, name)?;
+        let (origin, seal) = snapshot.provenance()?;
+        ensure!(origin == workspace.id, "snapshot source changed");
+        let _lock = self.lock()?;
+        let mut current = self
+            .inspect(workspace, manifest)?
+            .resource
+            .context("ownership changed")?;
+        ensure!(
+            current.generation == record.generation,
+            "workspace changed during capture"
+        );
+        current.snapshots.insert(name.to_owned(), seal);
+        self.save(&current)?;
+        Ok(info)
+    }
+
+    fn restore(&self, workspace: &Workspace, manifest: &Manifest, name: &str) -> Result<()> {
+        let view = self.inspect(workspace, manifest)?;
+        view.allow_start()?;
+        ensure!(
+            view.resource.is_none(),
+            "restore requires a fresh workspace without data"
+        );
+        let snapshot = Snapshot::open(&self.state, manifest, name)?;
+        let (origin, seal) = snapshot.provenance()?;
+        let source = self
+            .get(Uuid::parse_str(origin)?)?
+            .context("unknown snapshot owner")?;
+        ensure!(
+            source.enrollment == self.enrollment
+                && source.project == workspace.project_id
+                && source.snapshots.get(name) == Some(&seal),
+            "snapshot does not belong to this account and project"
+        );
+        let runtime = self.runtime(view.id);
+        private::existing_directory(&runtime)?;
+        let pinned = checkout_identity(&runtime)?;
+        snapshot.restore_stopped(&runtime, manifest)?;
+        let _lock = self.lock()?;
+        ensure!(
+            checkout_identity(&runtime)? == pinned && self.get(view.id)?.is_none(),
+            "workspace changed during restore, inspect data before using it"
+        );
+        let record = self.claim(workspace, manifest, Some(name))?;
+        self.save(&record)
+    }
+}
+
+#[cfg(test)]
+mod tests;

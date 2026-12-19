@@ -1,0 +1,288 @@
+use super::{Account, Manifest, Resource, Setup, Workspace, checkout_identity, private};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs::{self, DirBuilder, File},
+    io,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub(super) struct Inventory {
+    pub(super) enrollment: Uuid,
+    pub(super) state: PathBuf,
+    pub(super) home: PathBuf,
+}
+
+pub(super) struct View {
+    pub id: Uuid,
+    pub resource: Option<Resource>,
+    pub retained: Vec<Resource>,
+}
+
+impl View {
+    pub fn allow_start(&self) -> Result<()> {
+        if let Some(resource) = &self.resource {
+            ensure!(
+                !matches!(resource.setup, Setup::Pending { .. }),
+                "setup_uncertain: inspect the saved setup result and data for {} before retrying",
+                self.id
+            );
+        } else if let Some(first) = self.retained.first() {
+            anyhow::bail!(
+                "retained_data: inspect ~/.local/share/parcela/resources/{}.json and confirm a new empty workspace before setup",
+                first.id
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Inventory {
+    pub fn open(account: &Account) -> Result<Self> {
+        // Never honor HOME, XDG settings or a project-supplied data root.
+        account.proof()?;
+        let home = account.home()?;
+        ensure!(
+            home.is_absolute() && home.canonicalize()? == home,
+            "unsafe account home"
+        );
+        let state = account.state();
+        private::existing_directory(&state)?;
+        let inventory = Self {
+            enrollment: account.id,
+            home,
+            state,
+        };
+        inventory.directory(false)?;
+        Ok(inventory)
+    }
+
+    /// Check every path component before walking into it. Existing .local
+    /// and share directories can be public but only this UID can edit them.
+    fn directory(&self, create: bool) -> Result<Option<PathBuf>> {
+        let mut dir = self.home.clone();
+        for part in ["", ".local", "share", "parcela", "resources"] {
+            if !part.is_empty() {
+                dir.push(part);
+            }
+            if !exists(&dir)? {
+                ensure!(!part.is_empty(), "missing account home");
+                if !create {
+                    return Ok(None);
+                }
+                match DirBuilder::new().mode(0o700).create(&dir) {
+                    Ok(()) => File::open(dir.parent().context("missing parent")?)?.sync_all()?,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let m = fs::symlink_metadata(&dir)?;
+            // SAFETY: geteuid has no preconditions.
+            ensure!(
+                m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0,
+                "insecure account data directory {}",
+                dir.display()
+            );
+        }
+        private::existing_directory(&dir)?;
+        Ok(Some(dir))
+    }
+
+    pub fn lock(&self) -> Result<private::Lock> {
+        let dir = self.directory(true)?.context("missing data inventory")?;
+        private::Lock::wait(&dir.join("inventory.lock"))
+    }
+
+    pub fn runtime(&self, id: Uuid) -> PathBuf {
+        self.state.join("workspaces").join(id.to_string())
+    }
+
+    pub fn list(&self) -> Result<Vec<Resource>> {
+        let Some(dir) = self.directory(false)? else {
+            return Ok(Vec::new());
+        };
+        let mut list = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                let resource = read(&path)?;
+                ensure!(
+                    path.file_name().unwrap() == format!("{}.json", resource.id).as_str(),
+                    "invalid data record {}",
+                    path.display()
+                );
+                list.push(resource);
+            }
+        }
+        list.sort_by_key(|r| r.id);
+        Ok(list)
+    }
+
+    pub fn get(&self, id: Uuid) -> Result<Option<Resource>> {
+        let Some(dir) = self.directory(false)? else {
+            return Ok(None);
+        };
+        let path = dir.join(format!("{id}.json"));
+        if !exists(&path)? {
+            return Ok(None);
+        }
+        let resource = read(&path)?;
+        ensure!(resource.id == id, "data inventory ID mismatch");
+        Ok(Some(resource))
+    }
+
+    pub fn save(&self, resource: &Resource) -> Result<()> {
+        let dir = self.directory(false)?.context("missing data inventory")?;
+        ensure!(
+            resource.enrollment == self.enrollment && !resource.id.is_nil(),
+            "cannot assign a different account's data"
+        );
+        let path = dir.join(format!("{}.json", resource.id));
+        let encoded = serde_json::to_vec_pretty(resource)?;
+        ensure!(
+            encoded.len() < 4_000_000,
+            "data inventory entry exceeds 4 MB"
+        );
+        private::write_bytes(&path, &encoded)
+    }
+
+    pub fn check_paths(&self, record: &Resource) -> Result<()> {
+        let runtime = self.runtime(record.id);
+        ensure!(
+            runtime.join("data") == record.data,
+            "workspace data path changed"
+        );
+        for path in [
+            &self.state,
+            &self.state.join("workspaces"),
+            &runtime,
+            &record.data,
+        ] {
+            private::existing_directory(path)?;
+        }
+        ensure!(
+            record.runtime_identity == checkout_identity(&runtime)?
+                && record.data_identity == checkout_identity(&record.data)?,
+            "workspace data was replaced, inspect {} before proceeding",
+            record.data.display()
+        );
+        Ok(())
+    }
+
+    pub fn inspect(&self, workspace: &Workspace, manifest: &Manifest) -> Result<View> {
+        let id = resource_id(workspace)?;
+        ensure!(
+            workspace.project_id == manifest.project.id,
+            "project identity changed"
+        );
+        let checkout = checkout_identity(&workspace.source)?;
+        let mut view = View {
+            id,
+            resource: None,
+            retained: Vec::new(),
+        };
+        for record in self.list()? {
+            if record.id == id {
+                ensure!(
+                    record.enrollment == self.enrollment && record.project == workspace.project_id,
+                    "resource belongs to another enrollment or project"
+                );
+                ensure!(
+                    record.checkout_identity == checkout && record.source == workspace.source,
+                    "the checkout was moved or replaced, inspect its data before proceeding"
+                );
+                self.check_paths(&record)?;
+                view.resource = Some(record);
+            } else if record.source == workspace.source
+                || record.checkout_identity == checkout
+                || (record.enrollment != self.enrollment && record.project == workspace.project_id)
+            {
+                view.retained.push(record);
+            }
+        }
+        if view.resource.is_none() {
+            let runtime = self.runtime(id);
+            let parent = self.state.join("workspaces");
+            if exists(&parent)? {
+                private::existing_directory(&parent)?;
+                if exists(&runtime)? {
+                    private::existing_directory(&runtime)?;
+                    ensure!(
+                        !exists(&runtime.join("data"))?,
+                        "retained_data: {} lacks a matching inventory record, inspect before setup",
+                        runtime.join("data").display()
+                    );
+                }
+            }
+        }
+        Ok(view)
+    }
+
+    /// A crash after the new directory was created but before publication of
+    /// the record leaves unclaimed data. The next inspection refuses adoption.
+    pub fn claim(
+        &self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+        restored: Option<&str>,
+    ) -> Result<Resource> {
+        let id = resource_id(workspace)?;
+        let runtime = self.runtime(id);
+        private::existing_directory(&self.state.join("workspaces"))?;
+        private::existing_directory(&runtime)?;
+        let data = runtime.join("data");
+        if restored.is_none() {
+            DirBuilder::new().mode(0o700).create(&data)?;
+            File::open(&runtime)?.sync_all()?;
+        }
+        private::existing_directory(&data)?;
+        let record = Resource {
+            id,
+            enrollment: self.enrollment,
+            project: workspace.project_id.clone(),
+            source: workspace.source.clone(),
+            checkout_identity: checkout_identity(&workspace.source)?,
+            runtime_identity: checkout_identity(&runtime)?,
+            data_identity: checkout_identity(&data)?,
+            data,
+            declared: manifest.data.clone(),
+            setup: Setup::Fresh,
+            generation: 0,
+            snapshots: Default::default(),
+            restored_from: restored.map(str::to_owned),
+        };
+        Ok(record)
+    }
+}
+
+fn read(path: &Path) -> Result<Resource> {
+    ensure!(
+        fs::symlink_metadata(path)?.nlink() == 1,
+        "linked data inventory"
+    );
+    let record: Resource = private::read_json(path)?;
+    ensure!(
+        !record.id.is_nil() && !record.enrollment.is_nil(),
+        "invalid inventory ownership"
+    );
+    Ok(record)
+}
+
+fn resource_id(workspace: &Workspace) -> Result<Uuid> {
+    let id = Uuid::parse_str(&workspace.id)?;
+    ensure!(
+        !id.is_nil() && id.to_string() == workspace.id,
+        "invalid workspace identity"
+    );
+    Ok(id)
+}
+
+fn exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}

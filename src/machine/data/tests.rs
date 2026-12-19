@@ -1,0 +1,276 @@
+use super::*;
+use crate::state::registry::Role;
+use rusqlite::Connection;
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    path::Path,
+};
+
+const MANIFEST: &str = "version: 1
+project: shop
+services:
+  web: {command: 'exit 1'}
+hooks:
+  setup: {command: 'do-not-print-me'}
+  teardown: {command: 'never-delete-my-files'}
+data:
+  files: [uploads]
+  sqlite: [shop.sqlite]
+";
+
+struct Fixture {
+    root: tempfile::TempDir,
+    inventory: Inventory,
+    manifest: Manifest,
+}
+
+impl Fixture {
+    fn new() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let base = root.path().canonicalize()?;
+        let home = base.join("home");
+        private::directory(&home)?;
+        let state = base.join("state");
+        private::directory(&state)?;
+        let inventory = Inventory {
+            enrollment: Uuid::new_v4(),
+            home,
+            state,
+        };
+        Ok(Self {
+            root,
+            inventory,
+            manifest: Manifest::parse(MANIFEST)?,
+        })
+    }
+
+    fn workspace(&self, name: &str) -> Result<Workspace> {
+        let source = self.root.path().canonicalize()?.join(name);
+        private::directory(&source)?;
+        let id = Uuid::new_v4();
+        private::directory(&self.inventory.runtime(id))?;
+        Ok(Workspace {
+            id: id.to_string(),
+            project_id: self.manifest.project.id.clone(),
+            source,
+            role: Role::Preview,
+            label: "signup".into(),
+            hostname: "shop-aa.localhost".into(),
+            generation: 1,
+            vcs: "none".into(),
+        })
+    }
+
+    fn seeded(&self, workspace: &Workspace) -> Result<(Connection, PathBuf)> {
+        let start = self.inventory.clone().begin(workspace, &self.manifest)?;
+        let data = self
+            .inventory
+            .runtime(Uuid::parse_str(&workspace.id)?)
+            .join("data");
+        private::directory(&data.join("uploads"))?;
+        fs::write(data.join("uploads/file.txt"), "original")?;
+        fs::write(data.join(".env"), "do-not-copy")?;
+        let database = Connection::open(data.join("shop.sqlite"))?;
+        database.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE items(label TEXT); INSERT INTO items VALUES ('wal record');",
+        )?;
+        start.setup_completed()?;
+        Ok((database, data))
+    }
+}
+
+#[test]
+fn generation_and_enrollment_bind_initial_setup_across_crash_and_rename() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let mut a = f.workspace("a")?;
+    inv.inspect(&a, &f.manifest)?.allow_start()?;
+    assert!(!inv.home.join(".local").exists());
+    let start = inv.clone().begin(&a, &f.manifest)?;
+    assert!(start.setup());
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
+    assert!(inv.inspect(&a, &f.manifest)?.allow_start().is_err());
+    let interrupted = inv.clone().recover(&a, &f.manifest)?;
+    assert!(interrupted.setup());
+    interrupted.setup_completed()?;
+    interrupted.setup_completed()?;
+    let mut successor = a.clone();
+    successor.generation += 1;
+    successor.label = "renamed".into();
+    successor.hostname = "new-name.localhost".into();
+    assert!(!inv.clone().begin(&successor, &f.manifest)?.setup());
+    assert!(start.setup_completed().is_err());
+    assert!(inv.clone().recover(&a, &f.manifest).is_err());
+    assert!(!inv.clone().recover(&successor, &f.manifest)?.setup());
+    let record = inv.list()?.pop().unwrap();
+    assert_eq!(record.generation, 2);
+    assert_eq!(record.id.to_string(), a.id);
+    assert!(record.data.is_dir());
+    let encoded = serde_json::to_string(&record)?;
+    assert!(
+        !encoded.contains("signup")
+            && !encoded.contains("shop-aa")
+            && !encoded.contains("do-not-print-me")
+    );
+    a.id = "../other".into();
+    assert!(inv.inspect(&a, &f.manifest).is_err());
+    Ok(())
+}
+
+#[test]
+fn independent_workspaces_with_identical_labels_get_private_data() -> Result<()> {
+    let f = Fixture::new()?;
+    let a = f.workspace("a")?;
+    let b = f.workspace("b")?;
+    let inventory = &f.inventory;
+    assert_eq!(a.label, b.label);
+    let (first, second) = std::thread::scope(|s| {
+        let start = |ws: &Workspace| inventory.clone().begin(ws, &f.manifest);
+        let a = s.spawn(move || start(&a));
+        let b = s.spawn(move || start(&b));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    first?.setup_completed()?;
+    second?.setup_completed()?;
+    let items = inventory.list()?;
+    assert_eq!(items.len(), 2);
+    assert_ne!(items[0].data, items[1].data);
+    assert_ne!(items[0].compose_project(), items[1].compose_project());
+    for record in &items {
+        let path = inventory
+            .home
+            .join(format!(".local/share/parcela/resources/{}.json", record.id));
+        assert_eq!(path.metadata()?.mode() & 0o777, 0o600);
+        assert_eq!(record.data.metadata()?.mode() & 0o777, 0o700);
+    }
+    Ok(())
+}
+
+#[test]
+fn replacement_stops_before_setup_until_owner_selects_empty_data() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let a = f.workspace("a")?;
+    let (db, data) = f.seeded(&a)?;
+    let saved = f.inventory.snapshot(&a, &f.manifest, "backup")?;
+    let old = f.inventory.list()?.pop().unwrap();
+    let old_state = f.inventory.state.clone();
+    f.inventory.state = f.root.path().canonicalize()?.join("new-state");
+    private::directory(&f.inventory.state)?;
+    f.inventory.enrollment = Uuid::new_v4();
+    let new = f.workspace("a")?;
+    let inv = &f.inventory;
+    assert_eq!(inv.list()?.len(), 1);
+    assert!(inv.inspect(&a, &f.manifest).is_err());
+    assert!(inv.inspect(&new, &f.manifest)?.allow_start().is_err());
+    assert!(inv.clone().begin(&new, &f.manifest).is_err());
+    assert!(inv.restore(&new, &f.manifest, "backup").is_err());
+    assert!(
+        inv.choose_fresh(&new, &f.manifest, &[Uuid::new_v4()])
+            .is_err()
+    );
+    let fresh = inv.runtime(Uuid::parse_str(&new.id)?).join("data");
+    assert!(!fresh.exists());
+    inv.choose_fresh(&new, &f.manifest, &[old.id])?;
+    assert!(inv.clone().begin(&new, &f.manifest)?.setup());
+    assert_eq!(fs::read_dir(&fresh)?.count(), 0);
+    assert!(inv.choose_fresh(&new, &f.manifest, &[old.id]).is_err());
+    assert!(saved.path.starts_with(old_state) && saved.path.is_dir());
+    assert_eq!(
+        fs::read_to_string(data.join("uploads/file.txt"))?,
+        "original"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_contains_declared_files_and_wal_and_cannot_overwrite() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("first")?;
+    let (_db, data) = f.seeded(&a)?;
+    assert!(data.join("shop.sqlite-wal").is_file());
+    let info = inv.snapshot(&a, &f.manifest, "baseline")?;
+    assert_eq!(info.entries, 3);
+    assert!(inv.snapshot(&a, &f.manifest, "baseline").is_err());
+    assert!(!info.path.join("data/.env").exists());
+    let b = f.workspace("second")?;
+    inv.restore(&b, &f.manifest, "baseline")?;
+    let target = inv.runtime(Uuid::parse_str(&b.id)?).join("data");
+    assert!(!target.join(".env").exists());
+    assert_eq!(
+        fs::read_to_string(target.join("uploads/file.txt"))?,
+        "original"
+    );
+    let db = Connection::open(target.join("shop.sqlite"))?;
+    assert_eq!(
+        db.query_row("SELECT label FROM items", [], |row| row.get::<_, String>(0))?,
+        "wal record"
+    );
+    db.execute_batch("UPDATE items SET label='new'")?;
+    assert!(inv.restore(&b, &f.manifest, "baseline").is_err());
+    assert_eq!(
+        db.query_row("SELECT label FROM items", [], |row| row.get::<_, String>(0))?,
+        "new"
+    );
+    assert!(inv.clone().begin(&b, &f.manifest)?.setup());
+    Ok(())
+}
+
+#[test]
+fn tampered_snapshot_cannot_replace_manifest_or_publish_partial_data() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("first")?;
+    let (_db, _data) = f.seeded(&a)?;
+    let info = inv.snapshot(&a, &f.manifest, "baseline")?;
+    let b = f.workspace("next")?;
+    let restored = inv.runtime(Uuid::parse_str(&b.id)?).join("data");
+    let path = info.path.join("manifest.json");
+    let original = fs::read(&path)?;
+    let mut altered: serde_json::Value = serde_json::from_slice(&original)?;
+    altered["source"] = "/different/checkout".into();
+    fs::write(&path, serde_json::to_vec(&altered)?)?;
+    assert!(inv.restore(&b, &f.manifest, "baseline").is_err());
+    assert!(!restored.exists());
+    fs::write(path, original)?;
+    fs::write(info.path.join("data/uploads/file.txt"), "changed")?;
+    assert!(inv.restore(&b, &f.manifest, "baseline").is_err());
+    assert!(!restored.exists());
+    assert_eq!(inv.list()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn unclaimed_or_replaced_data_sources_and_private_roots_are_never_adopted() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("first")?;
+    let b = f.workspace("second")?;
+    let data = inv.runtime(Uuid::parse_str(&a.id)?).join("data");
+    private::directory(&data)?;
+    fs::write(data.join("kept"), "keep this file")?;
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
+    let (_db, data_b) = f.seeded(&b)?;
+    fs::rename(&data_b, data_b.with_file_name("old"))?;
+    private::directory(&data_b)?;
+    assert!(inv.inspect(&b, &f.manifest).is_err());
+    let c = f.workspace("third")?;
+    inv.clone().begin(&c, &f.manifest)?.setup_completed()?;
+    fs::rename(&c.source, c.source.with_file_name("prev"))?;
+    private::directory(&c.source)?;
+    assert!(inv.inspect(&c, &f.manifest).is_err());
+    let bad = inv.home.join(".local");
+    fs::set_permissions(&bad, fs::Permissions::from_mode(0o777))?;
+    assert!(inv.list().is_err());
+    fs::rename(&bad, inv.home.join("moved"))?;
+    symlink(Path::new("moved"), bad)?;
+    assert!(inv.list().is_err());
+    assert_eq!(fs::read_to_string(data.join("kept"))?, "keep this file");
+    Ok(())
+}

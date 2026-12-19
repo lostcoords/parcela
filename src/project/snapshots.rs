@@ -112,26 +112,38 @@ impl Snapshot {
         Ok(Self { path, metadata })
     }
 
+    /// Bind both the captured resource and the complete list of checksums
+    /// to the owner inventory. Verify the same in-memory metadata on restore.
+    pub(crate) fn provenance(&self) -> Result<(&str, String)> {
+        let hash = Sha256::digest(serde_json::to_vec(&self.metadata)?);
+        Ok((&self.metadata.environment, hex(&hash)))
+    }
+
     pub fn restore(
         &self,
         registry: &Registry,
         manifest: &Manifest,
         workspace: &Workspace,
     ) -> Result<()> {
+        let _locks = registry.lock_stopped(workspace)?;
+        registry.check_source(workspace)?;
+        self.restore_stopped(&registry.runtime_path(workspace), manifest)
+    }
+
+    /// The caller holds the target's lifecycle locks and has verified its
+    /// checkout, stopped state and ownership of this runtime.
+    pub(crate) fn restore_stopped(&self, runtime: &Path, manifest: &Manifest) -> Result<()> {
         ensure!(
             self.metadata.project == manifest.project.id && self.metadata.data == manifest.data,
             "snapshot project or data policy differs from the new checkout"
         );
-        let _locks = registry.lock_stopped(workspace)?;
-        registry.check_source(workspace)?;
-        let runtime = registry.runtime_path(workspace);
         let destination = runtime.join("data");
         absent(&destination)
             .context("restore only fills a fresh environment; existing data is never replaced")?;
         let staging = tempfile::Builder::new()
             .prefix(".restore-")
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(&runtime)?;
+            .tempdir_in(runtime)?;
         for entry in &self.metadata.entries {
             let relative = config::data_path(entry.path())?;
             let source = checked(&self.path.join("data"), relative)?;
@@ -167,17 +179,35 @@ pub fn save(
     workspace: &Workspace,
     name: &str,
 ) -> Result<Info> {
+    let _locks = registry.lock_stopped(workspace)?;
+    registry.check_source(workspace)?;
+    save_stopped(
+        registry.state_path(),
+        &registry.runtime_path(workspace),
+        manifest,
+        workspace,
+        name,
+    )
+}
+
+/// The caller holds the source's lifecycle locks and has verified its
+/// checkout, stopped state and ownership of this runtime.
+pub(crate) fn save_stopped(
+    state: &Path,
+    runtime: &Path,
+    manifest: &Manifest,
+    workspace: &Workspace,
+    name: &str,
+) -> Result<Info> {
     config::dns_label(name)?;
     manifest.data.validate()?;
     ensure!(
         !manifest.data.files.is_empty() || !manifest.data.sqlite.is_empty(),
         "declare data.files or data.sqlite in parcela.yaml; snapshots include nothing by default"
     );
-    let _locks = registry.lock_stopped(workspace)?;
-    registry.check_source(workspace)?;
-    let source = registry.runtime_path(workspace).join("data");
+    let source = runtime.join("data");
     private::existing_directory(&source)?;
-    let parent = parent(registry.state_path(), &manifest.project.id, true)?;
+    let parent = parent(state, &manifest.project.id, true)?;
     let destination = parent.join(name);
     absent(&destination).context("snapshot names are immutable; choose a new name")?;
     let staging = tempfile::Builder::new()
