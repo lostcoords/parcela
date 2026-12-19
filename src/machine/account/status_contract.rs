@@ -52,6 +52,7 @@ async fn samples() -> Result<Value> {
             ports: BTreeMap::new(),
         },
         local_port: 32443,
+        default_service: None,
         lan_candidate: false,
         tailnet_candidates: BTreeMap::new(),
         document: document.into(),
@@ -86,6 +87,25 @@ async fn samples() -> Result<Value> {
             31001,
         ),
     );
+    launch.document = "version: 1
+project: demo
+services:
+  api: {command: PRIVATE_API, http: {subdomain: api, healthcheck: /}}
+  web: {command: PRIVATE_WEB, http: {healthcheck: /}}
+"
+    .into();
+    launch.allocation.endpoints.insert(
+        "api".into(),
+        (
+            Name {
+                binding: Uuid::new_v4(),
+                hostname: "api-demo-abcdefghij.localhost".into(),
+            },
+            31002,
+        ),
+    );
+    launch.default_service =
+        crate::project::config::Manifest::parse_native(&launch.document)?.default_service;
     launch.lan_candidate = true;
     launch.save(account)?;
     let grant = Shared {
@@ -110,7 +130,23 @@ async fn samples() -> Result<Value> {
     db.activate(workspace, next, &launch.boot, false)?;
     owner.run = next;
     owner.save(&root, None)?;
+    // Edits to the checkout cannot swap the main URL of this run.
+    let edited = "version: 1
+project: demo
+services:
+  web: {command: PRIVATE_WEB, http: {subdomain: web, healthcheck: /}}
+  api: {command: PRIVATE_API, http: {healthcheck: /}}
+";
+    assert_eq!(
+        crate::project::config::Manifest::parse_native(edited)?
+            .default_service
+            .as_deref(),
+        Some("api")
+    );
+    fs::write(state.join("parcela.yaml"), edited)?;
     let unpublished = agent.view(&db.get(workspace)?).await?;
+    assert_eq!(unpublished["endpoints"][0]["service"], "web");
+    assert_eq!(unpublished["endpoints"][1]["service"], "api");
     let mut report = serde_json::to_value(owner)?;
     report["processes"] = json!({"services": [
         {"name":"worker","status":"exited","pid":null,"restartable":true,"exit_code":7}

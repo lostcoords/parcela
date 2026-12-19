@@ -184,6 +184,7 @@ async function checkSurvivingRoute(page, project, cli, before) {
   assert.equal(guard(current, 'rails'), guard(before, 'rails'));
   const link = row(page).getByRole('link', { name: 'Open', exact: true });
   assert.equal(await link.getAttribute('href'), rails.url);
+  assert.equal(await row(page).locator('.row.environment a.url').getAttribute('href'), rails.url);
   assert.equal(await control(row(page), 'Copy URL').getAttribute('aria-describedby'), 'local-' + rails.hostname);
   assert.equal(await row(page).locator('a[href="' + web(before) + '"]').count(), 0);
   const [tab] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
@@ -196,12 +197,19 @@ async function checkSurvivingRoute(page, project, cli, before) {
   assert.equal(recovered.run, before.run);
   assert.equal(guard(recovered, 'rails'), guard(before, 'rails'));
   assert.equal(web(recovered), web(before));
+  await row(page).locator('.row.environment a[href="' + web(recovered) + '"]').waitFor();
   console.log('PASS installed dashboard opens Rails while Vite has failed and restarts only Vite');
 }
 
 export async function exerciseControls([chrome, brave], a, project, cli, otherLaunch) {
   const alice = chrome.dashboard;
   const other = brave.dashboard;
+  // web owns the checkout URL, even though rails sorts first by name.
+  assert.equal(a.endpoints[0].service, 'web');
+  for (const page of [alice, other]) {
+    const main = row(page).locator('.row.environment a.url');
+    assert.equal(await main.getAttribute('href'), web(a));
+  }
   const bob = await signIn(chrome.context, otherLaunch, 'bob');
   assert.equal((await api(bob, 'workspaces/' + a.workspace + '/logs')).status, 409);
   assert.equal((await api(bob, 'workspaces/' + a.workspace + '/logs/web')).status, 409);

@@ -348,6 +348,10 @@ impl Agent {
                 checkout: item.checkout,
                 allocation,
                 local_port: self.port,
+                default_service: manifest
+                    .default_service
+                    .clone()
+                    .filter(|_| teardown.is_none()),
                 lan_candidate: enrolled.allow_lan,
                 tailnet_candidates,
                 document,

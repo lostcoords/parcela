@@ -59,6 +59,9 @@ pub struct Launch {
     pub checkout: Checkout,
     pub allocation: Allocation,
     pub local_port: u16,
+    /// Present the environment URL first without reparsing a project on every status poll.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_service: Option<String>,
     #[serde(default)]
     pub lan_candidate: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -320,7 +323,8 @@ impl Launch {
     }
 
     pub(super) fn services_at(&self, local_port: u16) -> Vec<Endpoint> {
-        self.allocation
+        let mut services: Vec<_> = self
+            .allocation
             .endpoints
             .iter()
             .map(|(service, (name, port))| Endpoint {
@@ -329,7 +333,11 @@ impl Launch {
                 backend_port: *port,
                 public_url: name.url(local_port),
             })
-            .collect()
+            .collect();
+        if let Some(primary) = &self.default_service {
+            services.sort_by_key(|endpoint| &endpoint.service != primary);
+        }
+        services
     }
     pub fn workspace(&self) -> Workspace {
         Workspace {
@@ -864,6 +872,7 @@ mod tests {
                 ports: Default::default(),
             },
             local_port: 1443,
+            default_service: None,
             lan_candidate: false,
             tailnet_candidates: Default::default(),
             document: document.into(),

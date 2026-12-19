@@ -12,13 +12,13 @@ In an existing project, `parcela init` reads the nearest configuration within th
 
 The account agent reserves names and ports with the edge and records the exact launch in its private catalog before starting setup. A supervisor runs the project's commands under the developer's identity. The agent checks which process owns each backend socket before sending a request. Starting another worktree changes only its own routes. The dashboard uses a separate origin and asks for confirmation before starting a stopped checkout. A bookmark alone cannot run a command.
 
-Use `parcela status --wait` to wait for a fresh report from the supervisor and confirmation of the current HTTP routes. The local dashboard offers **Open** and **Copy URL** for published local addresses. On a paired device those addresses would lead to the wrong computer. They appear as **Host only** there.
+Use `parcela status --wait` to wait for a fresh report from the supervisor and confirmation of the current HTTP routes. The HTTP service without a subdomain owns the main workspace URL. The local dashboard offers **Open** and **Copy URL** for each published address, even while a sibling restarts. On a paired device those addresses would lead to the wrong computer. They appear as **Host only** there.
 
 The owner can set a lower run limit in `~/.config/parcela/config.yaml` and choose home-directory storage for new checkouts. The agent counts pending starts and closing runs in the same transaction that reserves the next run. The edge also enforces the administrator's limit. Each workspace keeps its original data location across a move or a change to the account defaults.
 
 Owners can inspect Git worktrees or jj workspaces on demand in the dashboard. The local dashboard can register a verified sibling or create a Git worktree at a reviewed commit. New worktrees stay stopped. Creating a jj workspace can record uncommitted edits, so use `parcela create NAME` in the terminal.
 
-In **Routes**, inactive names from earlier launches still count toward the account limit. Retirement shows every reserved local URL, including services dropped from the current project. The edge checks that list again when the owner confirms. If a reply is lost, the owner can review the same registration and finish retirement. Source and data stay in place.
+When an administrator changes the HTTPS port, stopped reservations use the new port. In **Routes**, inactive names from earlier launches still count toward the account limit. Retirement shows every reserved local URL, including services dropped from the current project. The edge checks that list again when the owner confirms. If a reply is lost, the owner can review the same registration and finish retirement. Source and data stay in place.
 
 An optional final teardown hook requires a separate local confirmation. It can delete data with the owner's authority. The supervisor reserves a run slot without ports or routes. Once that run is activated the registration can only stop and retire. Recovery never replays a final hook.
 

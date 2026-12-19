@@ -2,6 +2,16 @@
 
 Each checkout has its own workspace ID. Starting a sibling gives it its own service URLs and data directory. A branch rename, a new commit, or an edit in the existing checkout keeps that identity. Use the exact URL printed by `up`. Stopping leaves the reservation, data and source in place.
 
+For several HTTP services, the one without a subdomain owns the main URL.
+`up` and `status` list it first. Editing `parcela.yaml` does not change a
+running workspace’s main URL. If that service goes down, the dashboard
+still links to each sibling the edge confirms is published. A failed
+service keeps the workspace unready for new sharing.
+
+If an administrator changes the HTTPS port while the workspace is stopped,
+`status` and **Routes** show the reserved hostname on the new port. Update
+the bookmark before starting again. Port 443 has no explicit port suffix.
+
 Registration and launch require a filesystem that reports directory creation times for the project and its VCS directories. Parcela checks the saved identities before claiming data, recovering a run, and releasing each command, including readiness probes and stop hooks. If the checkout moves or its repository changes while running, the agent withdraws its routes on the next check. Inspect and stop the run by ID.
 
 Status keeps its suggested action tied to the selected workspace. For

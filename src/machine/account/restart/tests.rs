@@ -81,6 +81,7 @@ impl Fixture {
             )?,
             checkout,
             local_port: machine.local.port,
+            default_service: manifest.default_service.clone(),
             lan_candidate: false,
             tailnet_candidates: Default::default(),
             document: PLAN.into(),
