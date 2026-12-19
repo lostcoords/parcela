@@ -214,8 +214,7 @@ async fn service(uid: u32) -> Result<()> {
     assert!(Signer::open(Path::new("/issuer")).is_err());
     let anchor = Anchor::read(Path::new("/ca.pem"), 0)?;
     let client = Client::new(SOCKET.into(), SIGNER, anchor);
-    #[allow(deprecated, reason = "fixture uses the configured TLS provider")]
-    let provider = rustls::ServerConfig::builder().crypto_provider().clone();
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     match uid {
         EDGE => {
             let certificate = client.issue(NAME, BINDING, &provider).await?;

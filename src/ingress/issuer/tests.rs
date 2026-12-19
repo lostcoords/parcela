@@ -24,9 +24,8 @@ use uuid::Uuid;
 const BINDING: Uuid = Uuid::from_u128(42);
 const NAME: &str = "project-k4h7nv2q5z.localhost";
 
-#[allow(deprecated, reason = "fixture selects the configured TLS provider")]
 fn provider() -> Arc<CryptoProvider> {
-    ServerConfig::builder().crypto_provider().clone()
+    std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 struct Fixture {

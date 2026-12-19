@@ -72,8 +72,7 @@ async fn main() -> Result<()> {
             let client = Client::new(socket, uid, Anchor::read(&public, uid)?);
             let certs = Arc::new(Certificates::default());
             let slot = certs.reserve(NAME, BINDING)?;
-            #[allow(deprecated, reason = "fixture uses the configured TLS provider")]
-            let provider = rustls::ServerConfig::builder().crypto_provider().clone();
+            let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             slot.renew(&client, &provider).await?;
             let config = rustls::ServerConfig::builder_with_provider(provider.clone())
                 .with_safe_default_protocol_versions()?
