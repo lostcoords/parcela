@@ -28,6 +28,7 @@ type request struct {
 	Device      uint64           `json:"device"`
 	Service     serviceRequest   `json:"service"`
 	Publication uint64           `json:"publication"`
+	Peer        peerIdentity     `json:"peer"`
 	Authority   authority        `json:"authority"`
 	Binding     controlBinding   `json:"binding"`
 	Ticket      uint64           `json:"ticket"`
@@ -97,6 +98,8 @@ func dispatch(req request, fd int) (result, error) {
 	}
 	runtimeNode.Unlock()
 	switch req.Op {
+	case "review_peer":
+		return result{}, n.reviewPeer(req.Peer)
 	case "recheck", "restore_control":
 		return result{}, n.recheck(req)
 	case "loss", "acknowledge", "forget_control":

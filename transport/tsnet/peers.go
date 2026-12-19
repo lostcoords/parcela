@@ -39,8 +39,26 @@ func (s *peerSession) expired() bool {
 }
 
 func (s *peerSession) matches(p *tailcfg.Node) bool {
-	return !s.expired() && eligiblePeer(p) && s.identity.Node == p.StableID &&
+	// An offline interval can begin and end between review checks. Retire
+	// the online incarnation on either a lookup or a subscription update.
+	return !s.expired() && eligiblePeer(p) && (!s.online || online(p)) && s.identity.Node == p.StableID &&
 		s.identity.User == p.User && s.key == p.Key && slices.Equal(s.addrs, p.Addresses)
+}
+
+// The subscription already watches idle peers. Scan at most maxPeers under
+// its lock without performing SDK I/O or extending the last activity time.
+func (n *node) reviewPeer(peer peerIdentity) error {
+	n.peers.Lock()
+	defer n.peers.Unlock()
+	if n.peerDone == nil || n.ctx.Err() != nil {
+		return errClosed
+	}
+	for _, s := range n.peers.current {
+		if s.identity == peer && s.online && !s.expired() {
+			return nil
+		}
+	}
+	return errPeer
 }
 
 func (b *peerBook) remove(id tailcfg.NodeID) {

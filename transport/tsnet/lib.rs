@@ -63,7 +63,7 @@ impl Publication {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Peer {
     pub node: String,
     pub user: u64,
@@ -192,6 +192,10 @@ enum Request<'a> {
     },
     Accept {
         device: u64,
+    },
+    ReviewPeer {
+        device: u64,
+        peer: &'a Peer,
     },
     Recheck {
         device: u64,
@@ -429,6 +433,20 @@ impl Device {
             destination: meta.destination,
             listener,
         }))
+    }
+
+    /// Check that this exact transport peer is still monitored and online.
+    /// Uses local SDK observations, including between browser connections.
+    /// This neither renews the peer's lifetime nor grants review access.
+    pub fn review_peer(&self, peer: &Peer) -> Result<()> {
+        call(
+            Request::ReviewPeer {
+                device: self.generation.get(),
+                peer,
+            },
+            None,
+        )
+        .map(drop)
     }
 
     /// Recheck the exact dashboard incarnation against the embedded SDK.

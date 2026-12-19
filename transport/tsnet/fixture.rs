@@ -97,6 +97,10 @@ enum Command {
     Control {
         same: bool,
     },
+    ReviewPeer {
+        peer: Peer,
+        live: bool,
+    },
     Recheck {
         live: bool,
     },
@@ -239,6 +243,14 @@ impl Fixture {
                 ensure!((self.control.as_ref() == Some(&authority)) == same);
                 self.device.recheck(&authority)?;
                 self.control = Some(authority);
+            }
+            Command::ReviewPeer { peer, live } => {
+                let checked = self.device.review_peer(&peer);
+                if live {
+                    checked?;
+                } else {
+                    ensure!(checked.unwrap_err().code() == "peer_denied");
+                }
             }
             Command::Recheck { live } => {
                 let a = self.control.as_ref().context("missing proof")?;

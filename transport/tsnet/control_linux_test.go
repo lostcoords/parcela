@@ -11,27 +11,59 @@ import (
 	"tailscale.com/tailcfg"
 )
 
+func (f testNetwork) updatePeer(t *testing.T, ctx context.Context, user tailcfg.UserID, online bool) {
+	t.Helper()
+	key := f.peer.Self.PublicKey
+	p := f.control.Node(key)
+	p.User, p.Online = user, &online
+	f.control.UpdateNode(p)
+	for {
+		seen, err := f.n.client.PeerByID(ctx, p.ID)
+		check(t, err)
+		if seen.Online != nil && *seen.Online == online && seen.User == user {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRustReviewPeerWithoutDashboard(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	f := domainNetwork(t, ctx)
+	f.startEdge(t, wildcard(t, "review.example"))
+	user := f.peer.Self.UserID
+	f.updatePeer(t, ctx, user, true)
+	stream := through(t, ctx, f.n, f.client, f.peer, f.n.identity.IPs[0], 0, "")
+	stream.echo(t, "initial stream")
+	before := f.session(t).identity
+	rust(t, "review_peer", "peer", before, "live", true)
+	if _, err := dispatch(request{Op: "review_peer", Device: f.n.generation + 1, Peer: before}, -1); err != errClosed {
+		t.Fatal("wrong device generation checked a peer")
+	}
+
+	// No review check between losing and regaining online status.
+	f.updatePeer(t, ctx, user, false)
+	f.updatePeer(t, ctx, user, true)
+	stream.closed(t)
+	rust(t, "review_peer", "peer", before, "live", false)
+	stream = through(t, ctx, f.n, f.client, f.peer, f.n.identity.IPs[1], 0, "")
+	stream.echo(t, "new stream")
+	after := f.session(t).identity
+	if after.Incarnation <= before.Incarnation {
+		t.Fatal("rejoined reviewer inherited the previous incarnation")
+	}
+	rust(t, "review_peer", "peer", before, "live", false)
+	rust(t, "review_peer", "peer", after, "live", true)
+}
+
 func TestRustControlAuthority(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	f, service, _ := serviceNetwork(t, ctx)
 	f.startEdge(t, []edgeRoute{}...)
-	key := f.peer.Self.PublicKey
-	id := f.control.Node(key).ID
-	update := func(user tailcfg.UserID, online bool) {
-		t.Helper()
-		p := f.control.Node(key)
-		p.User, p.Online = user, &online
-		f.control.UpdateNode(p)
-		for {
-			seen, err := f.n.client.PeerByID(ctx, id)
-			check(t, err)
-			if seen.Online != nil && *seen.Online == online && seen.User == user {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
+	id := f.control.Node(f.peer.Self.PublicKey).ID
+	update := func(user tailcfg.UserID, online bool) { f.updatePeer(t, ctx, user, online) }
 	accept := func(ip netip.Addr, same bool) {
 		t.Helper()
 		c, err := f.client.Dial(ctx, "tcp", netip.AddrPortFrom(ip, 443).String())

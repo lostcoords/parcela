@@ -94,17 +94,35 @@ func TestPeerIncarnationNeverSurvivesEvidenceLoss(t *testing.T) {
 	v4 := netip.MustParseAddr("100.64.1.4")
 	v6 := netip.MustParseAddr("fd7a:115c:a1e0::44")
 	p := tailcfg.Node{ID: 13, Key: key.NewNode().Public(), User: 3, StableID: "user-node",
-		MachineAuthorized: true, Hostinfo: (&tailcfg.Hostinfo{}).View(),
+		MachineAuthorized: true, Hostinfo: (&tailcfg.Hostinfo{}).View(), Online: new(true),
 		Addresses: []netip.Prefix{netip.PrefixFrom(v4, 32), netip.PrefixFrom(v6, 128)}}
 	who := &apitype.WhoIsResponse{Node: &p, UserProfile: &tailcfg.UserProfile{ID: p.User}}
-	var peers peerBook
+	n := node{ctx: t.Context(), peerDone: make(chan struct{})}
+	peers := &n.peers
+	changed := func(mutate func(*tailcfg.Node)) func() {
+		return func() {
+			other := p
+			mutate(&other)
+			peers.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&other}})
+			peers.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&p}})
+		}
+	}
 	for _, loss := range []func(){
 		func() { peers.observe(ipn.Notify{PeersRemoved: []tailcfg.NodeID{p.ID}}) },
+		changed(func(p *tailcfg.Node) { p.Tags = []string{"tag:changed"} }),
+		changed(func(p *tailcfg.Node) { p.User++ }),
+		changed(func(p *tailcfg.Node) { p.Key = key.NewNode().Public() }),
+		changed(func(p *tailcfg.Node) { p.Addresses = p.Addresses[:1] }),
+		changed(func(p *tailcfg.Node) { p.Online = nil }),
+		changed(func(p *tailcfg.Node) { p.Online = new(false) }),
 		func() {
-			tagged := p
-			tagged.Tags = []string{"tag:changed"}
-			peers.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&tagged}})
-			peers.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&p}})
+			offline := p
+			offline.Online = new(false)
+			s, err := peers.verify(&apitype.WhoIsResponse{Node: &offline, UserProfile: who.UserProfile}, v4)
+			check(t, err)
+			if n.reviewPeer(s.identity) != errPeer {
+				t.Fatal("offline lookup qualified for review")
+			}
 		},
 		func() {
 			replacement := p
@@ -127,6 +145,7 @@ func TestPeerIncarnationNeverSurvivesEvidenceLoss(t *testing.T) {
 		if before != dual || before.identity.Incarnation == 0 {
 			t.Fatal("valid dual-stack peer changed identity")
 		}
+		check(t, n.reviewPeer(before.identity))
 		loss()
 		select {
 		case <-before.lost:
@@ -135,9 +154,63 @@ func TestPeerIncarnationNeverSurvivesEvidenceLoss(t *testing.T) {
 		}
 		after, err := peers.verify(who, v4)
 		check(t, err)
-		if after.identity == before.identity {
+		if after.identity.Incarnation <= before.identity.Incarnation || n.reviewPeer(before.identity) != errPeer {
 			t.Fatal("rejoined peer inherited its prior incarnation")
 		}
+		check(t, n.reviewPeer(after.identity))
+	}
+}
+
+func TestReviewPeerRequiresCurrentOnlineEvidence(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	n := node{ctx: ctx, peerDone: make(chan struct{})}
+	src := netip.MustParseAddr("100.64.1.4")
+	p := tailcfg.Node{ID: 13, Key: key.NewNode().Public(), User: 3, StableID: "user-node",
+		MachineAuthorized: true, Hostinfo: (&tailcfg.Hostinfo{}).View(),
+		Addresses: []netip.Prefix{netip.PrefixFrom(src, 32)}}
+	who := &apitype.WhoIsResponse{Node: &p, UserProfile: &tailcfg.UserProfile{ID: p.User}}
+	for _, status := range []*bool{nil, new(false)} {
+		p.Online = status
+		s, err := n.peers.verify(who, src)
+		check(t, err)
+		if n.reviewPeer(s.identity) != errPeer {
+			t.Fatal("unconfirmed online status qualified for review")
+		}
+	}
+	p.Online = new(true)
+	s, err := n.peers.verify(who, src)
+	check(t, err)
+	for _, wrong := range []peerIdentity{
+		{"other", p.User, s.identity.Incarnation},
+		{p.StableID, p.User + 1, s.identity.Incarnation},
+		{p.StableID, p.User, s.identity.Incarnation + 1},
+	} {
+		if n.reviewPeer(wrong) != errPeer {
+			t.Fatal("mismatched review peer accepted")
+		}
+	}
+	seen := time.Now().Add(-time.Hour)
+	s.lastSeen = seen
+	check(t, n.reviewPeer(s.identity))
+	if s.lastSeen != seen || len(n.peers.control.peers) != 0 {
+		t.Fatal("review check extended activity or armed dashboard monitoring")
+	}
+	s.lastSeen = time.Now().Add(-13 * time.Hour)
+	if n.reviewPeer(s.identity) != errPeer {
+		t.Fatal("expired idle peer still qualified for review")
+	}
+	s, err = n.peers.verify(who, src)
+	check(t, err)
+	s.expires = time.Now().Add(-time.Minute)
+	if n.reviewPeer(s.identity) != errPeer {
+		t.Fatal("expired key still qualified for review")
+	}
+	s, err = n.peers.verify(who, src)
+	check(t, err)
+	cancel()
+	if n.reviewPeer(s.identity) != errClosed {
+		t.Fatal("lost provider still qualified for review")
 	}
 }
 
