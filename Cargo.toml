@@ -52,6 +52,9 @@ clap_complete = "4.6"
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8.9"
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util", "io-std"] }
 schemars = "1.2"
