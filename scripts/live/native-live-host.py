@@ -1,6 +1,7 @@
 """Opt-in disposable dashboard proof. Never retries an enrollment or a lost acknowledgement."""
 import argparse
 from contextlib import contextmanager, nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import re
 import resource
 import select
 import shlex
+import signal
 import socket
 import stat
 import subprocess
@@ -40,9 +42,33 @@ def read_key(path):
     return data.rstrip(b'\n').decode('ascii')
 
 
+def pin(path, data, create):
+    # The task's 0700 state directory is private to one test operator.
+    # A digest on disk protects later runs from accidental substitution.
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    if create:
+        with path.open("x") as f:
+            f.write(digest)
+            f.flush()
+            os.fsync(f.fileno())
+    assert private(path).st_size == 64 and path.read_text() == digest
+    return digest
+
+
+def check_disk(opts, disk, fd, fresh):
+    root = private(disk.parent, True)
+    image = private(disk)
+    assert image.st_size == DISK and os.path.samestat(image, os.fstat(fd))
+    sealed = pin(disk.with_name("identity"),
+                 [root.st_dev, root.st_ino, image.st_dev, image.st_ino], fresh)
+    if fresh:
+        opts.identity = sealed
+    assert sealed == getattr(opts, 'identity', sealed)
+
+
 @contextmanager
 def boot(opts, mode):
-    assert mode in ('install', 'reboot')
+    assert mode in ('install', 'reboot', 'retire')
     build = opts.build.absolute()
     private(build, True)
     for item in ('kernel', 'initrd'):
@@ -53,24 +79,35 @@ def boot(opts, mode):
         state.mkdir(mode=0o700)
         with disk.open('xb') as f:
             f.truncate(DISK)
-    private(state, True)
-    assert private(disk).st_size == DISK
+    with os.fdopen(os.open(disk, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), "r+b") as image:
+        check_disk(opts, disk, image.fileno(), mode == 'install')
+        with machine(build, state, mode, image.fileno()) as controller:
+            yield controller
+
+
+@contextmanager
+def machine(build, state, mode, disk):
     parent, child = socket.socketpair()
     parent.settimeout(195)
     kernel = ('console=ttyS0 quiet panic=1 parcelavm parcelalive systemd.firstboot=no '
               'systemd.condition_first_boot=no systemd.unit=parcela-check.service systemd.show_status=no')
+    # Reuse the original private disk. Retirement must be able to
+    # reach a pending uninstall without requesting enrollment first.
+    if mode == 'retire':
+        kernel += ' parcelaretire'
+    serial = 'install' if mode == 'install' else 'reboot'
     args = [
         'qemu-system-x86_64', '-nodefaults', '-display', 'none', '-serial', 'stdio', '-no-reboot',
         '-machine', 'accel=kvm', '-cpu', 'host', '-m', '3072', '-smp', '3',
         '-kernel', str(build / 'kernel'), '-initrd', str(build / 'initrd'), '-append', kernel,
-        '-drive', 'file=disk,format=raw,if=none,id=vd',
-        '-device', 'virtio-blk-pci,drive=vd,serial=device-' + mode,
+        '-drive', f'file=/proc/self/fd/{disk},format=raw,if=none,id=vd',
+        '-device', 'virtio-blk-pci,drive=vd,serial=device-' + serial,
         '-netdev', 'user,id=net,ipv6=off', '-device', 'virtio-net-pci,netdev=net,mac=52:54:00:97:00:11',
         '-chardev', 'socket,id=rpc,fd=' + str(child.fileno()), '-device', 'virtio-serial-pci',
         '-device', 'virtserialport,chardev=rpc,name=parcela.test-control',
     ]
     with parent, child, tempfile.TemporaryFile(dir=state) as log:
-        proc = subprocess.Popen(args, pass_fds=(child.fileno(),), cwd=state,
+        proc = subprocess.Popen(args, pass_fds=(child.fileno(), disk), cwd=state,
                                 env={'PATH': os.environ['PATH'], 'HOME': str(state)},
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         child.close()
@@ -209,7 +246,11 @@ def exercise(opts, step, me):
                     send('install', key=key)
                     del key
                 current = receive('receipt')['receipt']
-                assert receipt is None or receipt == current
+                if receipt is not None and receipt != current:
+                    # A different device must never be signed out, either.
+                    submitted = False
+                    raise RuntimeError("device changed")
+                pin(opts.state / 'receipt', current, mode == 'install')
                 # Never enable HTTPS for an unconfirmed device.
                 verify_receipt(opts, me, current)
                 receipt = current
@@ -247,10 +288,15 @@ def exercise(opts, step, me):
 
 
 def retire(opts):
-    with boot(opts, 'reboot') as (send, receive):
-        receipt = receive('receipt')['receipt']
-        send('policy')
-        receive('unenrolled' if receipt['name'] is None else 'signed_out')
+    with boot(opts, 'retire') as (send, receive):
+        receipt = receive('retirement')['receipt']
+        expected = opts.state / 'receipt'
+        if expected.exists():
+            pin(expected, receipt, False)
+        send('retire')
+        result = receive('retired')
+        assert result['outcome'] in ('unenrolled', 'signed_out')
+        print('PASS guest', result['outcome'], flush=True)
 
 
 def main():
@@ -266,8 +312,12 @@ def main():
     parser.add_argument('--client-dir')
     parser.add_argument('--tailnet')
     parser.add_argument('--tag')
-    parser.add_argument('--key-file', type=Path)
+    parser.add_argument('--key-file', type=Path, help="one-off, restricted, non-ephemeral test auth key")
+    parser.add_argument('--acknowledge-public-name', action='store_true',
+                        help="allow issuance of a publicly logged random HTTPS name for this test VM")
     opts = parser.parse_args()
+    if opts.acknowledge_public_name != (opts.action == 'enroll'):
+        parser.error("only enroll requires --acknowledge-public-name")
     if opts.action == 'retire':
         assert not any((opts.key_file, opts.client, opts.client_dir, opts.tag, opts.tailnet))
         return retire(opts)
@@ -289,7 +339,14 @@ def main():
         retire(opts)
 
 
+def interrupt(signum, _frame):
+    signal.signal(signum, signal.SIG_IGN)
+    raise InterruptedError()
+
+
 if __name__ == '__main__':
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, interrupt)
     try:
         main()
     except Exception as error:

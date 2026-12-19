@@ -1,7 +1,9 @@
 """Offline checks for the opt-in live dashboard fixture. No key or network required."""
 from contextlib import contextmanager
 import importlib.util
+import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -11,6 +13,19 @@ spec = importlib.util.spec_from_file_location(
     "live_host", Path(__file__).resolve().parents[1] / "scripts/live/native-live-host.py")
 host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
+
+
+def guest_module():
+    # Load only the test helpers normally copied to the guest's initrd.
+    directory = Path(host.__file__).parent
+    with patch.dict(sys.modules):
+        for name in ("accounts", "device", "live-device"):
+            spec = importlib.util.spec_from_file_location(name, directory / f"native-{name}.py")
+            module = sys.modules[name] = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+    module.send = lambda *args, **values: None
+    module.wait = lambda *args: {}
+    return module
 
 
 class DeviceProofTest(unittest.TestCase):
@@ -55,6 +70,55 @@ class DeviceProofTest(unittest.TestCase):
                      dict(me, match=dict(match, host="another.test.ts.net"))]:
             with patch.object(host, "status", return_value=seen), self.assertRaises(AssertionError):
                 host.verify_receipt(opts, me, receipt)
+
+    def test_changed_disk_and_receipt_block_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            opts = SimpleNamespace(state=Path(tmp))
+            disk = opts.state / "disk"
+            with patch.object(host, "DISK", 24):
+                umask = os.umask(0o077)
+                try:
+                    for i in range(2):
+                        with disk.open("xb") as f:
+                            f.truncate(24)
+                            if i == 0:
+                                host.check_disk(opts, disk, f.fileno(), True)
+                                disk.rename(opts.state / "original")
+                            else:
+                                with self.assertRaises(AssertionError):
+                                    host.check_disk(opts, disk, f.fileno(), False)
+                    record = opts.state / "receipt"
+                    host.pin(record, {"name": "first"}, True)
+                    with self.assertRaises(AssertionError):
+                        host.pin(record, {"name": "second"}, False)
+                finally:
+                    os.umask(umask)
+
+    def test_retry_pending_removal_never_enters_enrollment(self):
+        guest = guest_module()
+        pending = dict(name="pinned", device={"node": "guest"}, logout="unconfirmed")
+        for outcome in ("logged_out", "unconfirmed", "operator_confirmed"):
+            with (patch.object(guest, "operator") as enroll,
+                  patch.object(guest, "uninstall", side_effect=[pending, dict(pending, logout=outcome)])):
+                if outcome == "logged_out":
+                    self.assertEqual(guest.retire(), "signed_out")
+                else:
+                    with self.assertRaises(AssertionError):
+                        guest.retire()
+                enroll.assert_not_called()
+
+    def test_retirement_recovers_only_the_pinned_record_without_input(self):
+        guest = guest_module()
+        attempt = dict(name="pinned", device=None)
+        recovered = dict(name="pinned", device={"node": "guest"})
+        with (patch.object(guest, "operator", return_value=recovered) as enroll,
+              patch.object(guest, "uninstall", side_effect=[attempt, recovered, dict(recovered, logout="logged_out")])):
+            self.assertEqual(guest.retire(), "signed_out")
+            enroll.assert_called_once_with("--enroll-tailnet")
+        with (patch.object(guest, "operator", return_value=dict(recovered, name="another")),
+              patch.object(guest, "uninstall", return_value=attempt) as remove, self.assertRaises(AssertionError)):
+            guest.retire()
+        remove.assert_called_once_with("--plan")
 
     def test_lost_receipt_retires_same_disk_without_retrying_key(self):
         opts = SimpleNamespace(key_file="unused")

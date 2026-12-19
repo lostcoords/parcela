@@ -137,14 +137,48 @@ def session(host, peer):
             raise ValueError("invalid action")
 
 
-def logout(receipt):
-    plan = subprocess.run([CURRENT, "--json", "uninstall", "--plan"], capture_output=True, timeout=60)
-    assert plan.returncode == 0 and receipt["name"] in plan.stdout.decode()
-    result = subprocess.run([CURRENT, "--json", "uninstall"], capture_output=True, timeout=90)
-    assert result.returncode == 0 and "logged_out" in result.stdout.decode()
+def uninstall(*args):
+    result = subprocess.run([STAGE, "--json", "uninstall", *args], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=90)
+    assert result.returncode == 0
+    return json.loads(result.stdout).get("tailnet")
+
+
+def retire(receipt=None):
+    # Both the installer and the device helper may be fenced during
+    # interrupted removal. Resume that exact uninstall with the same build.
+    plan = uninstall("--plan")
+    if receipt:
+        assert plan and all(plan[k] == receipt[k] for k in ("name", "device"))
+    else:
+        send("retirement", receipt={k: plan[k] for k in ("name", "device")} if plan else None)
+        assert not wait("retire")
+    if plan and plan["device"] is None:
+        # Read the existing SDK record without stdin. Never supply another
+        # key, attest to removal or delete an unresolved device.
+        previous = plan["name"]
+        recovered = operator("--enroll-tailnet")
+        assert recovered["name"] == previous and recovered["device"]
+        plan = uninstall("--plan")
+        assert plan["name"] == previous and plan["device"] == recovered["device"]
+    result = uninstall()
+    if plan:
+        assert result["name"] == plan["name"] and result["device"] == plan["device"]
+        assert result["logout"] == "logged_out"
+    else:
+        assert result is None
+    return "signed_out" if plan else "unenrolled"
+
+
+def logout(receipt=None):
+    outcome = retire(receipt)
     assert not Path(CURRENT).exists() and not Path("/usr/local/bin/parcela").is_symlink()
     assert (home("alice") / "parcela.yaml").is_file()
-    send("signed_out")
+    if receipt:
+        assert outcome == "signed_out"
+        send(outcome)
+    else:
+        send("retired", outcome=outcome)
 
 
 def main():
@@ -152,6 +186,11 @@ def main():
     assert {"parcelavm", "parcelalive"} <= set(Path("/proc/cmdline").read_text().split())
     assert len(os.listdir("/sys/class/net")) == 2
     fresh = Path("/sys/block/vda/serial").read_text().strip() == "device-install"
+    if "parcelaretire" in Path("/proc/cmdline").read_text().split():
+        assert not fresh
+        send("preflight")
+        logout()
+        return
     internet()
     send("preflight")
     receipt = start() if fresh else identity()
@@ -159,14 +198,7 @@ def main():
         return
     send("receipt", receipt=receipt)
     peer = wait("policy")
-    if receipt["name"] is None:
-        assert not peer and receipt["device"] is None
-        result = subprocess.run([CURRENT, "--json", "uninstall"], capture_output=True, timeout=90)
-        assert result.returncode == 0 and not Path(CURRENT).exists()
-        assert not Path("/usr/local/bin/parcela").is_symlink()
-        assert (home("alice") / "parcela.yaml").is_file()
-        send("unenrolled")
-        return
+    assert receipt["name"] and receipt["device"]
     if peer:
         host = authorize(receipt, peer)
         if session(host, peer) == "reboot":

@@ -32,15 +32,29 @@ async function fresh() {
 async function visit(path) {
   const response = await page.goto(origin + path);
   assert.equal(response.status(), 200);
-  assert.equal(page.url(), origin + path);
+  assert.equal(response.url(), origin + path);
+  assert.equal(new URL(page.url()).origin, origin);
   assert.match(response.headers()['cache-control'], /no-store/);
   assert(await page.evaluate(() => isSecureContext && !!window.PublicKeyCredential));
   assert.equal(await page.locator('#host').innerText(), new URL(origin).host);
 }
 
+async function sessionCookie() {
+  return (await context.cookies(origin)).some(c =>
+    c.name === '__Host-parcela-dashboard' && c.path === '/' && c.sameSite === 'Strict' &&
+    c.httpOnly && c.secure && c.domain === new URL(origin).host);
+}
+
 async function check(signedIn) {
   const state = await page.evaluate(async () => {
-    const response = await fetch('/api/state', { cache: 'no-store' });
+    const request = () => fetch('/api/state', { cache: 'no-store' });
+    let response;
+    try {
+      response = await request();
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      response = await request();
+    }
     return { status: response.status, body: response.ok ? await response.json() : null };
   });
   if (!signedIn) {
@@ -54,9 +68,7 @@ async function check(signedIn) {
   assert.equal(workspaces.length, 1);
   assert(workspaces[0].path.startsWith('/home/alice/'));
   assert(!await page.evaluate(() => document.cookie));
-  assert((await context.cookies(origin)).some(c =>
-    c.name.startsWith('__Host-') && c.path === '/' && c.sameSite === 'Strict' && c.httpOnly &&
-    c.secure && c.domain === new URL(origin).host));
+  assert(await sessionCookie());
   return workspaces[0];
 }
 
@@ -78,19 +90,27 @@ async function step({ action, host }) {
     case 'rejected':
     case 'login':
       await visit('/sign-in');
-      await page.locator('#login').click();
       if (action === 'rejected') {
+        const [response] = await Promise.all([
+          page.waitForResponse(r => r.url() === origin + '/api/device/login' &&
+            r.request().method() === 'POST'),
+          page.locator('#login').click(),
+        ]);
+        assert([401, 403].includes(response.status()));
         await page.locator('#connection').filter({ hasText: 'Sign-in did not finish' }).waitFor();
         await check(false);
         await fresh();
       } else {
+        await page.locator('#login').click();
         await page.waitForURL(origin + '/');
         await page.locator('[aria-label="Sign out"]').first().waitFor();
         await check(true);
       }
       return;
     case 'denied':
+      assert(await sessionCookie());
       await visit('/sign-in');
+      assert(await sessionCookie());
       await check(false);
       return;
     case 'up':
