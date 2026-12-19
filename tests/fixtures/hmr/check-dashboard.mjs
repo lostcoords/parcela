@@ -68,7 +68,7 @@ const plan = {
   services: [{ name: 'web', command: 'bin/serve --port $PORT', working_dir: 'web', stop: 'bin/stop',
     depends_on: ['cache'], healthcheck: 'curl localhost:$PORT' }],
   hooks: [{ name: 'setup', command: 'bin/setup' }], ports: ['cache'],
-  data: { resource: null, directory: '/home/ari/new-workspace/data', retained: [], usage: null, teardown_declared: false }
+  data: { resource: null, directory: '/home/ari/new-workspace/data', retained: [], usage: null, teardown: null }
 };
 const resource = { id: workspaceId(50), project: 'docs', external: false, source: workspaces[3].path, data: '/home/ari/.local/share/parcela/data/' + workspaceId(50),
   declared: { files: ['old-uploads'], sqlite: [] }, snapshots: {}, setup: { status: 'pending', generation: 7 } };
@@ -160,7 +160,8 @@ async function respond(route) {
       const { action: intent, params } = data.command;
       const sharing = intent === 'visitor' ? { share: exampleShare, visitor: exampleVisitors.find(v => v.id === params.visitor), decision: params.decision } :
         intent === 'share' ? { ...exampleShare, duration: 3600 } : intent === 'unshare' ? exampleShare : null;
-      return ok({ approval, sharing, commands: [], source: data.command.action === 'restore' ?
+      return ok({ approval, sharing, commands: intent === 'teardown' ?
+        [{ name: 'hooks.teardown', command: plan.data.teardown.command }] : [], source: data.command.action === 'restore' ?
         { workspace: workspaceId(44), path: '/home/ari/original', seal: '019283' } : null });
     }
     if (ws) {
@@ -346,6 +347,22 @@ try {
   await click('Review', dialog);
   await confirm('Save snapshot', docs + 'snapshot', { digest: plan.digest, name: 'next' });
   await env('docs').locator('.disclosure').click();
+  plan.data.teardown = { command: 'bin/cleanup-workspace', review: 'retention-3' };
+  const beforeTeardown = writes.length;
+  await click('Start', env('docs'));
+  await dialog.getByText('bin/cleanup-workspace', { exact: true }).waitFor();
+  assert.equal(await by('Review teardown', dialog).count(), 0);
+  await click('Cancel', dialog);
+  await click('Commands & data', env('docs'));
+  await click('Review teardown', dialog);
+  await dialog.getByText('bin/cleanup-workspace', { exact: true }).waitFor();
+  await dialog.getByText(/permanently delete data/).waitFor();
+  await dialog.getByText(plan.data.directory, { exact: true }).waitFor();
+  await dialog.getByText(resource.id, { exact: true }).waitFor();
+  assert.equal(await by('Start environment', dialog).count(), 0);
+  assert.equal(writes.length, beforeTeardown);
+  await confirm('Run teardown', docs + 'teardown', { digest: plan.digest, review: 'retention-3' });
+  plan.data.teardown = null;
   const beforeRetirement = writes.length;
   await click('Retire checkout', env('docs'));
   for (const name of [workspaces[3].path, workspaces[3].workspace, 'Git worktree', 'Verified at last status check',

@@ -166,6 +166,11 @@ fn summary(value: &Value) -> String {
         field("state"),
         field("path").escape_debug()
     )];
+    if let Some(outcome) = value["teardown"].as_str() {
+        lines.push(format!(
+            "  Teardown {outcome}. Inspect the log and any external effects."
+        ));
+    }
     for key in ["reason", "warning"] {
         if !field(key).is_empty() {
             lines.push(format!("  {}", field(key)));

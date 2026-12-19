@@ -7,6 +7,7 @@ use super::super::{
     policy::{Account, digest},
 };
 use crate::{
+    environment::{native, supervisor::Node},
     project::config::{self, Manifest},
     state::{
         private,
@@ -55,6 +56,10 @@ pub struct Item {
 impl Item {
     pub fn require_live_registration(&self) -> Result<()> {
         ensure!(
+            !(self.retiring && self.lease.is_some()),
+            "teardown_active: inspect the final run or stop it by ID"
+        );
+        ensure!(
             !self.retiring,
             "retirement_pending: finish retirement in the dashboard"
         );
@@ -78,6 +83,9 @@ pub struct Launch {
     pub inputs: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_digest: Option<String>,
+    /// Owner-approved inventory for a one-shot final run. Never set by CLI up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teardown: Option<String>,
     pub boot: String,
 }
 
@@ -205,7 +213,36 @@ impl Checkout {
 impl Launch {
     /// Freeze the candidate list with the approved launch. Recovery never
     /// adds a host to processes that started before permission was granted.
-    pub fn candidates(&self, inputs: &mut crate::environment::native::Inputs) -> Result<()> {
+    pub(super) fn graph(
+        &self,
+        manifest: &Manifest,
+        root: &Path,
+        inputs: &native::Inputs,
+        setup: bool,
+    ) -> Result<Vec<Node>> {
+        let workspace = self.workspace(manifest);
+        if self.teardown.is_some() {
+            ensure!(
+                !setup
+                    && self.allocation.ports.is_empty()
+                    && self.allocation.endpoints.is_empty()
+                    && self.compose_digest.is_none(),
+                "invalid final hook allocation"
+            );
+            return native::teardown(manifest, &workspace, root, inputs);
+        }
+        native::plan(
+            manifest,
+            &workspace,
+            root,
+            &self.services(),
+            &self.allocation.ports,
+            inputs,
+            setup,
+        )
+    }
+
+    pub fn candidates(&self, inputs: &mut native::Inputs) -> Result<()> {
         for (service, (local, _)) in &self.allocation.endpoints {
             let mut origins = Vec::new();
             if self.lan_candidate {
@@ -266,6 +303,7 @@ impl Launch {
         let item = Catalog::open(account, false)?.get(self.checkout.id)?;
         ensure!(
             item.lease == Some(self.allocation.run)
+                && item.retiring == self.teardown.is_some()
                 && item.activated_boot.as_ref() == Some(&self.boot)
                 && Self::read(account, &item).ok().flatten().as_ref() == Some(self),
             "cleanup_uncertain: active launch evidence changed"
@@ -362,7 +400,7 @@ impl Catalog {
                 // A first initialization can be interrupted between the
                 // atomic database publication and this sync.
                 let db = Self::connect(&path, false)?;
-                let first:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE version=3 AND id=?1) AND NOT EXISTS(SELECT 1 FROM checkouts)",[account.to_string()],|r|r.get(0))?;
+                let first:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE version=4 AND id=?1) AND NOT EXISTS(SELECT 1 FROM checkouts)",[account.to_string()],|r|r.get(0))?;
                 ensure!(first, "missing catalog identity");
                 private::write_json(&marker, &account)?;
             }
@@ -377,7 +415,7 @@ impl Catalog {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         ensure!(
-            version == 3,
+            version == 4,
             "unsupported account catalog version {version}"
         );
         ensure!(
@@ -418,7 +456,7 @@ impl Catalog {
     fn initialize(path: &Path, account: Uuid) -> Result<()> {
         let mut c = Self::connect(path, true)?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("CREATE TABLE account(version INTEGER PRIMARY KEY CHECK(version=3), id TEXT NOT NULL) STRICT;
+        tx.execute_batch("CREATE TABLE account(version INTEGER PRIMARY KEY CHECK(version=4), id TEXT NOT NULL) STRICT;
             CREATE TABLE checkouts(
                 id TEXT PRIMARY KEY, source TEXT NOT NULL, identity TEXT NOT NULL,
                 metadata TEXT NOT NULL, lease TEXT, activated_boot TEXT,
@@ -426,12 +464,13 @@ impl Catalog {
                 revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
                 retiring INTEGER NOT NULL DEFAULT 0 CHECK(retiring IN (0,1)),
                 retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
-                CHECK(retiring+retired=0 OR (retiring+retired=1 AND lease IS NULL)),
+                CHECK(retired=0 OR (retiring=0 AND lease IS NULL)),
+                CHECK(retiring=0 OR lease IS NULL OR activated_boot IS NOT NULL),
                 CHECK(activated_boot IS NULL OR (lease IS NOT NULL AND launch_digest IS NOT NULL))
             ) STRICT;
             CREATE UNIQUE INDEX live_path ON checkouts(source) WHERE retired=0;
             CREATE UNIQUE INDEX live_identity ON checkouts(identity) WHERE retired=0;")?;
-        tx.execute("INSERT INTO account VALUES (3,?1)", [account.to_string()])?;
+        tx.execute("INSERT INTO account VALUES (4,?1)", [account.to_string()])?;
         tx.commit()?;
         Ok(())
     }
@@ -655,7 +694,7 @@ impl Catalog {
     /// Called with the operation lock held. Invalidate older browser
     /// confirmations even when the following action exits early.
     pub fn advance(&self, id: Uuid, revision: i64) -> Result<()> {
-        ensure!(self.0.execute("UPDATE checkouts SET revision=revision+1 WHERE id=?1 AND revision=?2 AND retired=0 AND retiring=0",params![id.to_string(),revision])?==1,"workspace_changed: review the current state");
+        ensure!(self.0.execute("UPDATE checkouts SET revision=revision+1 WHERE id=?1 AND revision=?2 AND retired=0 AND (retiring=0 OR lease IS NOT NULL)",params![id.to_string(),revision])?==1,"workspace_changed: review the current state");
         Ok(())
     }
     /// Never queue a previously authorized dashboard action at SQLite.
@@ -713,12 +752,14 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn activate(&self, id: Uuid, run: Uuid, boot: &str) -> Result<()> {
+    /// Once the owner can run the final hook, this registration can never
+    /// start again. Release clears its lease but keeps retirement pending.
+    pub fn activate(&self, id: Uuid, run: Uuid, boot: &str, terminal: bool) -> Result<()> {
         ensure!(
             self.0.execute(
-                "UPDATE checkouts SET activated_boot=?3 WHERE id=?1 AND lease=?2 AND retired=0
+                "UPDATE checkouts SET activated_boot=?3,retiring=?4 WHERE id=?1 AND lease=?2 AND retired=0
              AND activated_boot IS NULL AND launch_digest IS NOT NULL",
-                params![id.to_string(), run.to_string(), boot],
+                params![id.to_string(), run.to_string(), boot, terminal],
             )? == 1,
             "run_changed"
         );
@@ -827,6 +868,7 @@ mod tests {
             document: document.into(),
             inputs: None,
             compose_digest: None,
+            teardown: None,
             boot: "boot".into(),
         };
         let path = runtime(account, workspace).join("run.json");
@@ -834,10 +876,10 @@ mod tests {
         db.intent(workspace, run)?;
         private::write_json(&path, &launch)?;
         assert!(Launch::read(account, &db.get(workspace)?)?.is_none());
-        assert!(db.activate(workspace, run, &launch.boot).is_err());
+        assert!(db.activate(workspace, run, &launch.boot, false).is_err());
         launch.save(account)?;
         assert!(Launch::read(account, &db.get(workspace)?)?.is_some());
-        db.activate(workspace, run, &launch.boot)?;
+        db.activate(workspace, run, &launch.boot, false)?;
         let saved = fs::read(&path)?;
         launch.lan_candidate = true;
         private::write_json(&path, &launch)?;
@@ -849,6 +891,43 @@ mod tests {
         assert!(Launch::read(account, &db.get(workspace)?)?.is_some());
         db.intent(workspace, Uuid::new_v4())?;
         assert!(Launch::read(account, &db.get(workspace)?)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn final_activation_is_irreversible_even_if_the_owner_never_replies() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let state = root.path().canonicalize()?;
+        let account = Uuid::new_v4();
+        let mut db = Catalog::at(&state, account, true)?;
+        fs::write(
+            state.join("parcela.yaml"),
+            "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo hello'}\n",
+        )?;
+        let item = db.register(&state, None)?;
+        let id = item.checkout.id;
+        let run = Uuid::new_v4();
+        db.reserve(id, run, Some(1))?;
+        assert!(db.activate(id, run, "boot", true).is_err());
+        assert!(!db.get(id)?.retiring);
+        db.pin(id, run, b"final")?;
+        db.activate(id, run, "boot", true)?;
+        let fresh = Catalog::at(&state, account, true)?;
+        let active = fresh.get(id)?;
+        assert!(active.retiring && active.lease == Some(run));
+        assert!(active.require_live_registration().is_err());
+        assert!(fresh.retire(id).is_err());
+        fresh.advance(id, active.revision)?;
+        fresh.release(id, run)?;
+        let stopped = db.get(id)?;
+        assert!(stopped.retiring && stopped.lease.is_none());
+        assert!(db.reserve(id, Uuid::new_v4(), None).is_err());
+        assert!(db.advance(id, stopped.revision).is_err());
+        assert!(db.register(&state, None).is_err());
+        db.retire(id)?;
+        assert_ne!(db.register(&state, None)?.checkout.id, id);
         Ok(())
     }
 
@@ -872,14 +951,14 @@ mod tests {
         assert_eq!(db.reservations()?, 0);
         db.reserve(id, run, Some(1))?;
         assert_eq!(db.reservations()?, 1);
-        assert!(db.activate(id, run, "boot").is_err());
+        assert!(db.activate(id, run, "boot", false).is_err());
         assert!(db.pin(id, Uuid::new_v4(), b"wrong").is_err());
         db.pin(id, run, b"approved")?;
         assert!(db.pin(id, run, b"replacement").is_err());
         assert_eq!(db.get(id)?.launch_digest, Some(digest(b"approved")));
-        assert!(db.activate(id, Uuid::new_v4(), "boot").is_err());
-        db.activate(id, run, "boot")?;
-        assert!(db.activate(id, run, "boot").is_err());
+        assert!(db.activate(id, Uuid::new_v4(), "boot", false).is_err());
+        db.activate(id, run, "boot", false)?;
+        assert!(db.activate(id, run, "boot", false).is_err());
         db.release(id, Uuid::new_v4())?;
         assert_eq!(db.get(id)?.activated_boot.as_deref(), Some("boot"));
         // Opening the account after a reboot still counts the lease until

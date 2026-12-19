@@ -84,11 +84,12 @@ impl Fixture {
             document: PLAN.into(),
             inputs: inputs.fingerprint,
             compose_digest: None,
+            teardown: None,
             boot: crate::process::boot_id()?,
         };
         catalog.intent(launch.checkout.id, run)?;
         launch.save(&machine.accounts[0])?;
-        catalog.activate(launch.checkout.id, run, &launch.boot)?;
+        catalog.activate(launch.checkout.id, run, &launch.boot, false)?;
         let nodes = native::plan(
             &manifest,
             &launch.workspace(&manifest),

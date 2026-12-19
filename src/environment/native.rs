@@ -156,6 +156,123 @@ pub(crate) struct Inputs {
     pub environment: BTreeMap<String, Option<String>>,
 }
 
+fn workspace_environment(
+    approved: &Workspace,
+    runtime: &Path,
+    inputs: &Inputs,
+) -> Result<BTreeMap<String, String>> {
+    let workspace = approved.verified()?;
+    ensure!(
+        workspace.source.is_absolute() && runtime.is_absolute(),
+        "absolute checkout and runtime paths required"
+    );
+    let resource = uuid::Uuid::parse_str(&workspace.id).context("invalid workspace ID")?;
+    ensure!(
+        !resource.is_nil() && workspace.id == resource.to_string(),
+        "expected a canonical workspace UUID"
+    );
+    ensure!(
+        runtime.file_name().and_then(|name| name.to_str()) == Some(&workspace.id),
+        "runtime path must be keyed by the workspace UUID"
+    );
+    let mut base = variables::workspace_context(workspace, runtime)?;
+    if let Some(home) = &approved.data_home {
+        let data = crate::machine::data::home_workspace(home, resource).join("data");
+        base.insert(
+            "PARCELA_DATA_DIR".into(),
+            data.to_str().context("non-UTF-8 data path")?.into(),
+        );
+    }
+    base.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
+    for (key, directory) in [
+        ("HOME", "home"),
+        ("TMPDIR", "tmp"),
+        ("XDG_CACHE_HOME", "cache"),
+    ] {
+        base.insert(
+            key.into(),
+            runtime
+                .join(directory)
+                .to_str()
+                .context("non-UTF-8 runtime path")?
+                .into(),
+        );
+    }
+    // Even a project-defined docker compose command must not derive this
+    // resource name from the branch, checkout path or mutable display name.
+    base.insert(
+        "COMPOSE_PROJECT_NAME".into(),
+        format!("parcela-{}", resource.simple()),
+    );
+    for (key, value) in &inputs.environment {
+        if let Some(value) = value {
+            base.insert(key.clone(), value.clone());
+        } else {
+            base.remove(key);
+        }
+    }
+    Ok(base)
+}
+
+fn project_environment<'a>(
+    env: &mut BTreeMap<String, String>,
+    variables: impl Iterator<Item = (&'a String, &'a String)>,
+    inputs: &Inputs,
+) -> Result<()> {
+    for (key, value) in variables {
+        ensure!(
+            key != "COMPOSE_PROJECT_NAME",
+            "COMPOSE_PROJECT_NAME is bound to the workspace UUID"
+        );
+        // An explicit account value (including an unset) applies
+        // to every command, even over a service-specific default.
+        if !inputs.environment.contains_key(key) {
+            env.insert(key.clone(), variables::resolve(key, value, env)?);
+        }
+    }
+    Ok(())
+}
+
+/// A final hook has its own quota-counted lease, never a port, service or
+/// private address from a previous run. No setup or service can be scheduled.
+pub(crate) fn teardown(
+    manifest: &Manifest,
+    approved: &Workspace,
+    runtime: &Path,
+    inputs: &Inputs,
+) -> Result<Vec<Node>> {
+    manifest.validate()?;
+    ensure!(
+        !manifest.has_project_sharing()
+            && manifest.compose().is_none()
+            && inputs.candidates.is_empty(),
+        "teardown requires a local project without Compose"
+    );
+    let hook = manifest
+        .hooks
+        .teardown
+        .as_ref()
+        .context("no teardown hook")?;
+    let mut env = workspace_environment(approved, runtime, inputs)?;
+    project_environment(&mut env, manifest.environment.iter(), inputs)?;
+    Ok(vec![Node {
+        launch: Some(Arc::new(Launch {
+            workspace: approved.clone(),
+            runtime: runtime.to_owned(),
+            ports: BTreeMap::new(),
+        })),
+        name: "teardown".into(),
+        kind: supervisor::Kind::Hook,
+        program: supervisor::Program::Shell(hook.command.clone()),
+        working_dir: approved.context.source.clone(),
+        env,
+        depends_on: Vec::new(),
+        probe: None,
+        max_restarts: 0,
+        stop: None,
+    }])
+}
+
 /// Plan a trusted local run without running any project code. `runtime` is
 /// the private directory for the immutable workspace ID, never its label.
 pub(crate) fn plan(
@@ -194,20 +311,8 @@ pub(crate) fn plan(
                 .all(|part| matches!(part, Component::CurDir | Component::Normal(_)))),
         "service working directories must be inside the checkout"
     );
-    let workspace = approved.verified()?;
-    ensure!(
-        workspace.source.is_absolute() && runtime.is_absolute(),
-        "absolute checkout and runtime paths required"
-    );
-    let resource = uuid::Uuid::parse_str(&workspace.id).context("invalid workspace ID")?;
-    ensure!(
-        !resource.is_nil() && workspace.id == resource.to_string(),
-        "expected a canonical workspace UUID"
-    );
-    ensure!(
-        runtime.file_name().and_then(|name| name.to_str()) == Some(&workspace.id),
-        "runtime path must be keyed by the workspace UUID"
-    );
+    let mut base = workspace_environment(approved, runtime, inputs)?;
+    let workspace = &approved.context;
     let candidates = &inputs.candidates;
     validate_bindings(endpoints, ports)?;
     ensure!(
@@ -235,42 +340,6 @@ pub(crate) fn plan(
         runtime: runtime.to_owned(),
         ports: ports.clone(),
     });
-    let mut base = variables::workspace_context(workspace, runtime)?;
-    if let Some(home) = &approved.data_home {
-        let data = crate::machine::data::home_workspace(home, resource).join("data");
-        base.insert(
-            "PARCELA_DATA_DIR".into(),
-            data.to_str().context("non-UTF-8 data path")?.into(),
-        );
-    }
-    base.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
-    for (key, directory) in [
-        ("HOME", "home"),
-        ("TMPDIR", "tmp"),
-        ("XDG_CACHE_HOME", "cache"),
-    ] {
-        base.insert(
-            key.into(),
-            runtime
-                .join(directory)
-                .to_str()
-                .context("non-UTF-8 runtime path")?
-                .into(),
-        );
-    }
-    // Even a project-defined docker compose command must not derive this
-    // resource name from the branch, checkout path or mutable display name.
-    base.insert(
-        "COMPOSE_PROJECT_NAME".into(),
-        format!("parcela-{}", resource.simple()),
-    );
-    for (key, value) in &inputs.environment {
-        if let Some(value) = value {
-            base.insert(key.clone(), value.clone());
-        } else {
-            base.remove(key);
-        }
-    }
     let mut default = None;
     for endpoint in endpoints {
         if manifest.default_service.as_deref() == Some(endpoint.service.as_str()) {
@@ -319,17 +388,7 @@ pub(crate) fn plan(
                 .get(name)
                 .into_iter()
                 .flat_map(|p| &p.env);
-            for (key, value) in manifest.environment.iter().chain(local) {
-                ensure!(
-                    key != "COMPOSE_PROJECT_NAME",
-                    "COMPOSE_PROJECT_NAME is bound to the workspace UUID"
-                );
-                // An explicit account value (including an unset) applies
-                // to every command, even over a service-specific default.
-                if !inputs.environment.contains_key(key) {
-                    env.insert(key.clone(), variables::resolve(key, value, &env)?);
-                }
-            }
+            project_environment(&mut env, manifest.environment.iter().chain(local), inputs)?;
             Ok(env)
         },
     )?;

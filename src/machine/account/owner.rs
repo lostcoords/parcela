@@ -275,7 +275,12 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
     if !recover {
         // Publish evidence before granting even one command permission.
         // A lost preparation can later be released without guessing.
-        Catalog::open(&account, true)?.activate(workspace, run, &launch.boot)?;
+        Catalog::open(&account, true)?.activate(
+            workspace,
+            run,
+            &launch.boot,
+            launch.teardown.is_some(),
+        )?;
     }
     let result = supervise(&account, &root, &launch, &mut report, recover, retry);
     if let Err(error) = result {
@@ -314,6 +319,11 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
 }
 
 pub(super) fn stop_owed(launch: &Launch, report: &Report) -> bool {
+    if launch.teardown.is_some() {
+        // A service may also be called teardown. Its stop command has no
+        // relationship to the one-shot hook.
+        return false;
+    }
     crate::project::config::Manifest::parse(&launch.document).map_or(true, |m| {
         report.children.iter().any(|(key, child)| {
             !child.stopped && m.processes.get(key).is_some_and(|p| p.stop.is_some())
@@ -338,6 +348,12 @@ fn supervise(
     recover: bool,
     retry: bool,
 ) -> Result<()> {
+    // A replacement owner may drain a recorded hook but must never
+    // create a second one, even if the original died before registration.
+    ensure!(
+        !(recover && launch.teardown.is_some()),
+        "teardown_interrupted: check the log and external effects before retiring"
+    );
     let signals = Signals::new()?;
     let authorize = |run, allow_stop: bool| -> Result<()> {
         launch.verify_active(account)?;
@@ -360,14 +376,10 @@ fn supervise(
     };
     let (manifest, workspace, mut inputs, project) = checked_plan()?;
     launch.candidates(&mut inputs.launch)?;
-    let endpoints = launch.services();
     let make_graph = |setup, env: &native::Inputs| {
-        native::plan(
+        launch.graph(
             project.as_ref().map_or(&manifest, |p| &p.host),
-            &workspace,
             root,
-            &endpoints,
-            &launch.allocation.ports,
             env,
             setup,
         )
@@ -403,14 +415,16 @@ fn supervise(
         active.export(&mut inputs.launch.environment)?;
         dependencies = Some(active);
     }
-    let start = if recover {
-        data::recover(account, &workspace, &manifest)?
+    let start = if launch.teardown.is_some() {
+        None
+    } else if recover {
+        Some(data::recover(account, &workspace, &manifest)?)
     } else {
-        data::begin(account, &workspace, &manifest, || {
+        Some(data::begin(account, &workspace, &manifest, || {
             authorize(report.run, false)
-        })?
+        })?)
     };
-    let setup = start.setup();
+    let setup = start.as_ref().is_some_and(data::Start::setup);
     if recover && setup && !report.children.contains_key("setup") {
         // A missing setup registration never authorizes replay. A proven
         // stop can still adopt recorded children and run their stop hooks.
@@ -422,7 +436,14 @@ fn supervise(
         report.phase = Phase::Stopping;
     }
     let nodes = make_graph(setup, &inputs.launch)?;
-    let mut graph = if recover {
+    let mut graph = if launch.teardown.is_some() {
+        // Preserve the preceding app logs and never create a missing data
+        // directory on a cleanup path. This is a fresh, empty process graph.
+        for dir in ["home", "tmp", "cache", "log", "log/processes"] {
+            private::existing_directory(&root.join(dir))?;
+        }
+        Supervisor::adopt(nodes, root, &BTreeMap::new())
+    } else if recover {
         Supervisor::adopt(nodes, root, &report.children)
     } else {
         Supervisor::new(nodes, root)?
@@ -489,8 +510,18 @@ fn supervise(
             // The command is still gated. Recheck after every blocking
             // verification and durable write before releasing the job.
             let releasing_setup = !setup_permitted && report.children.contains_key("setup");
-            if releasing_setup {
-                setup_lock = Some(start.authorize_setup(&workspace, &manifest)?);
+            if let Some(review) = &launch.teardown {
+                setup_lock = Some(data::authorize_teardown(
+                    account, &workspace, &manifest, review,
+                )?);
+                approved_commands(root, launch)?;
+            } else if releasing_setup {
+                setup_lock = Some(
+                    start
+                        .as_ref()
+                        .context("missing setup decision")?
+                        .authorize_setup(&workspace, &manifest)?,
+                );
             }
             authorize(report.run, report.phase == Phase::Stopping)?;
             if report.phase != Phase::Stopping && dependencies.is_some() {
@@ -530,7 +561,10 @@ fn supervise(
                 .is_some_and(|c| c.exit == Some(0))
         {
             report.save_at(root, Some(&graph), observed)?;
-            start.setup_completed()?;
+            start
+                .as_ref()
+                .context("missing setup decision")?
+                .setup_completed()?;
             setup_pending = false;
         }
         if report.phase == Phase::Stopping {

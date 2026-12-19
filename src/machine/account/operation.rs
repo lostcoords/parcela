@@ -7,7 +7,7 @@ use super::{
     owner::{self, Phase, Report},
 };
 use crate::{
-    environment::{logs, native},
+    environment::logs,
     machine::{
         data,
         edge::{
@@ -226,6 +226,9 @@ impl Agent {
         }
         let guard = Lock::acquire(&root.join("owner.lock"))?;
         let mut inputs = super::inputs::Inputs::load(&root)?;
+        let teardown = approved
+            .as_ref()
+            .and_then(|(stamp, _)| stamp.teardown.clone());
         let digest = if let Some((stamp, digest)) = approved {
             inputs.check(&stamp.inputs)?;
             stamp.begin(self, &item).await?;
@@ -247,9 +250,20 @@ impl Agent {
             manifest.services.values().all(|s| !s.wildcard),
             "wildcard routes are unavailable"
         );
-        data::preflight(&self.account, &item.checkout.resource(), &manifest)?;
         let run = Uuid::new_v4();
-        let plan = item.checkout.plan(&manifest, run);
+        let mut plan = item.checkout.plan(&manifest, run);
+        if let Some(review) = &teardown {
+            let _lock = data::authorize_teardown(
+                &self.account,
+                &item.checkout.resource(),
+                &manifest,
+                review,
+            )?;
+            plan.services.clear();
+            plan.ports.clear();
+        } else {
+            data::preflight(&self.account, &item.checkout.resource(), &manifest)?;
+        }
         let (policy, _) = self.enrolled()?;
         let current = policy.account(self.account.uid)?;
         let settings = super::Settings::load(current)?;
@@ -293,25 +307,24 @@ impl Agent {
                 tailnet_candidates,
                 document,
                 inputs: inputs.fingerprint,
+                teardown,
                 compose_digest: project.as_ref().map(|p| p.digest.clone()),
                 boot: process::boot_id()?,
             };
             launch.candidates(&mut inputs.launch)?;
-            native::plan(
-                project.as_ref().map_or(&manifest, |p| &p.host),
-                &launch.workspace(&manifest),
-                &root,
-                &launch.services(),
-                &launch.allocation.ports,
-                &inputs.launch,
-                false,
-            )
-            .with_context(|| {
-                format!(
-                    "review project settings and private inputs at {}",
-                    super::inputs::path(&root).display()
+            launch
+                .graph(
+                    project.as_ref().map_or(&manifest, |p| &p.host),
+                    &root,
+                    &inputs.launch,
+                    false,
                 )
-            })?;
+                .with_context(|| {
+                    format!(
+                        "review project settings and private inputs at {}",
+                        super::inputs::path(&root).display()
+                    )
+                })?;
             for (name, _) in launch.allocation.endpoints.values() {
                 store::endorse(&self.account, self.issuer_uid, name, false)?;
             }
@@ -602,7 +615,7 @@ impl Agent {
                     "lan_candidate":launch.lan_candidate,"tailnet_candidate":launch.tailnet_candidates.get(&endpoint.service),"remote_verified":false}));
             }
         }
-        let state = if item.retiring {
+        let state = if item.retiring && !active {
             reason = Some("retirement_pending".into());
             "stopped"
         } else if matches!(phase, Some(Phase::Failed | Phase::CleanupFailed)) {
@@ -644,6 +657,18 @@ impl Agent {
         if reason.is_none() && report.is_some() && details.is_none() {
             reason = Some("status_details_omitted: inspect the workspace logs".into());
         }
+        let teardown = launch.filter(|l| l.teardown.is_some()).map(|_| {
+            let exit = report
+                .and_then(|r| r.children.get("teardown"))
+                .and_then(|c| c.exit);
+            match (phase, exit) {
+                (Some(Phase::Stopped), Some(0)) if !stop => "completed",
+                (Some(Phase::Failed), Some(_)) => "failed",
+                (Some(Phase::Starting), _) if active && alive => "running",
+                (Some(Phase::Stopping), _) if active => "stopping",
+                _ => "unconfirmed",
+            }
+        });
         let processes = details.and_then(Report::services);
         let last_ack = routes.last_ack;
         drop(routes);
@@ -656,7 +681,12 @@ impl Agent {
             Some(_) if phase.is_none() => {
                 format!("Run parcela doctor, then {target} status after the edge reconnects")
             }
-            Some(id) if ready || !verified || phase == Some(Phase::CleanupFailed) => {
+            Some(id)
+                if teardown.is_some()
+                    || ready
+                    || !verified
+                    || phase == Some(Phase::CleanupFailed) =>
+            {
                 format!("{target} down --if-run {id}")
             }
             Some(_) => format!("{target} logs"),
@@ -668,6 +698,7 @@ impl Agent {
             json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
                 "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
                 "data_location": if checkout.data_home.is_some() {"home"} else {"installation"},
+                "teardown":teardown,
                 "active":active,"application_ready":application_ready,"revision":item.revision,"cleanup_failed":phase==Some(Phase::CleanupFailed),
                 "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
                 "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,

@@ -79,6 +79,39 @@ impl Fixture {
 }
 
 #[test]
+fn teardown_requires_the_original_claim_and_an_exact_current_review() -> Result<()> {
+    let f = Fixture::new()?;
+    let workspace = f.workspace("checkout")?;
+    let inv = &f.inventory;
+    let review = || -> Result<Option<String>> {
+        let plan = inv
+            .inspect(&workspace, &f.manifest)?
+            .teardown(&f.manifest)?
+            .unwrap();
+        assert_eq!(plan.command, "never-delete-my-files");
+        Ok(plan.review)
+    };
+    assert!(review()?.is_none());
+    let start = inv.clone().begin(&workspace, &f.manifest)?;
+    assert!(review()?.is_none());
+    start.setup_completed()?;
+    let original = review()?.unwrap();
+    let mut record = inv.get(start.id)?.unwrap();
+    record.generation += 1;
+    inv.save(&record)?;
+    assert_ne!(review()?.unwrap(), original);
+    record.declared.files.clear();
+    inv.save(&record)?;
+    assert!(review()?.is_none());
+    record.declared = f.manifest.data.clone();
+    inv.save(&record)?;
+    fs::rename(&record.data, record.data.with_file_name("saved"))?;
+    private::directory(&record.data)?;
+    assert!(review().is_err());
+    Ok(())
+}
+
+#[test]
 fn home_data_and_runtime_stay_bound_through_setup_recovery_and_retirement() -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;

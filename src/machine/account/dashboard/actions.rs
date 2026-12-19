@@ -223,7 +223,7 @@ impl Agent {
                 visitor,
                 decision,
             } => self.decide(id, run, share, visitor, decision, stamp).await,
-            Intent::Up { digest } => {
+            Intent::Up { digest } | Intent::Teardown { digest, .. } => {
                 let run = self.start(&target, Some((stamp, &digest))).await?.run;
                 Ok(json!({"run":run}))
             }

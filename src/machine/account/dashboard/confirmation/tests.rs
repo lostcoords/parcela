@@ -41,6 +41,7 @@ impl Fixture {
                 item: self.item.clone(),
                 effect: command.effect(),
                 inputs: None,
+                teardown: None,
             },
             command,
             origin: None,

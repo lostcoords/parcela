@@ -46,6 +46,10 @@ pub(super) enum Intent {
     Up {
         digest: String,
     },
+    Teardown {
+        digest: String,
+        review: String,
+    },
     Down {
         run: Uuid,
     },
@@ -101,6 +105,7 @@ impl Intent {
             Self::Unshare { .. } => "unshare",
             Self::Visitor { .. } => "visitor",
             Self::Up { .. } => "up",
+            Self::Teardown { .. } => "teardown",
             Self::Down { .. } => "down",
             Self::Restart { .. } => "restart",
             Self::Retire { .. } => "retire",
@@ -133,6 +138,7 @@ pub(in crate::machine::account) struct Stamp {
     item: Item,
     effect: Effect,
     pub(in crate::machine::account) inputs: Option<String>,
+    pub(in crate::machine::account) teardown: Option<String>,
 }
 
 fn launch(account: &Account, item: &Item) -> Result<Launch> {
@@ -207,7 +213,7 @@ impl Agent {
             "workspace_changed: refresh and review again"
         );
         let effect = command.effect();
-        if effect != Effect::Retire {
+        if effect != Effect::Retire && !matches!(command, Intent::Down { .. }) {
             item.require_live_registration()?;
         }
         if effect != Effect::Withdraw {
@@ -215,6 +221,7 @@ impl Agent {
         }
         let mut origin = None;
         let mut commands = Vec::new();
+        let mut teardown = None;
         let mut publication = None;
         let mut sharing = Value::Null;
         match &command {
@@ -290,6 +297,23 @@ impl Agent {
                     }
                 }
             }
+            Intent::Teardown { digest, review } => {
+                ensure!(
+                    matches!(session, Session::Local(_)),
+                    "local_confirmation_required"
+                );
+                ensure!(item.lease.is_none(), "stop the workspace first");
+                let (_, manifest) = item.checkout.confirmed(Some(digest))?;
+                let _lock = data::authorize_teardown(
+                    &self.account,
+                    &item.checkout.resource(),
+                    &manifest,
+                    review,
+                )?;
+                let hook = manifest.hooks.teardown.context("no teardown hook")?;
+                commands.push(json!({"name":"hooks.teardown","command":hook.command}));
+                teardown = Some(review.clone());
+            }
             Intent::Retire { digest } => {
                 ensure!(
                     item.lease.is_none() && retirement_digest(&item.checkout)? == *digest,
@@ -320,7 +344,10 @@ impl Agent {
         let source = json!(origin);
         let mut inputs = None;
         let mut environment = Value::Null;
-        if matches!(&command, Intent::Up { .. } | Intent::Restart { .. }) {
+        if matches!(
+            &command,
+            Intent::Up { .. } | Intent::Restart { .. } | Intent::Teardown { .. }
+        ) {
             let approved = Inputs::load(&catalog::runtime(&self.account, id))?;
             if matches!(&command, Intent::Restart { .. }) {
                 approved.check(&launch(&self.account, &item)?.inputs)?;
@@ -336,6 +363,7 @@ impl Agent {
             item,
             effect,
             inputs,
+            teardown,
         };
         let approval = self.browser.offer(Pending {
             stamp,

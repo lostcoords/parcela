@@ -86,7 +86,13 @@ pub struct Preview {
     pub retained: Vec<Retained>,
     pub retention_review: Option<String>,
     pub usage: Option<Usage>,
-    pub teardown_declared: bool,
+    pub teardown: Option<Teardown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Teardown {
+    pub command: String,
+    pub review: Option<String>,
 }
 
 /// A setup decision is saved before the first command can run. A crash
@@ -255,12 +261,58 @@ pub fn preview(account: &Account, workspace: &Workspace, manifest: &Manifest) ->
     let usage = view.resource.as_ref().map(|r| usage(&r.data));
     Ok(Preview {
         directory: view.directory(),
+        teardown: view.teardown(manifest)?,
         retention_review: view.review()?.map(|r| r.token),
         resource: view.resource,
         retained: view.retained,
         usage,
-        teardown_declared: manifest.hooks.teardown.is_some(),
     })
+}
+
+impl inventory::View {
+    fn teardown(&self, manifest: &Manifest) -> Result<Option<Teardown>> {
+        let Some(hook) = &manifest.hooks.teardown else {
+            return Ok(None);
+        };
+        // Never hand a retained or unclaimed directory to a cleanup hook.
+        // The project owns external effects. Inventory records no secrets.
+        let review = if let Some(record) = self.resource.as_ref()
+            && record.generation > 0
+            && record.declared == manifest.data
+            && (manifest.hooks.setup.is_none() || matches!(record.setup, Setup::Complete { .. }))
+            && manifest.compose().is_none()
+            && record.compose.is_none()
+            && self.allow_start().is_ok()
+        {
+            Some(super::policy::digest(&serde_json::to_vec(&(
+                record,
+                &self.retained,
+            ))?))
+        } else {
+            None
+        };
+        Ok(Some(Teardown {
+            command: hook.command.clone(),
+            review,
+        }))
+    }
+}
+
+/// Hold the same inventory lock used for setup across the final command gate.
+pub(super) fn authorize_teardown(
+    account: &Account,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    expected: &str,
+) -> Result<private::Lock> {
+    let inventory = Inventory::open(account)?;
+    let lock = inventory.lock()?;
+    let review = inventory.inspect(workspace, manifest)?.teardown(manifest)?;
+    ensure!(
+        review.and_then(|plan| plan.review).as_deref() == Some(expected),
+        "teardown_changed: review the registered data and project again"
+    );
+    Ok(lock)
 }
 
 /// Record the owner's review of all matching storage. Reserve a new directory

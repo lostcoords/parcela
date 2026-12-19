@@ -139,6 +139,7 @@ python -u /native-inputs.py
 as_user alice python -u /native-worktrees.py
 parcela install --account alice --max-runs 2 >/run/personal-policy
 as_user alice python -u /native-settings.py
+python -u /native-teardown.py
 first=$(sha256sum /etc/parcela/root.crt)
 as_user alice touch /home/alice/kept
 parcela uninstall --plan | check_change yes

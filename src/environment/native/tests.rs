@@ -169,6 +169,47 @@ fn shutdown(supervisor: &mut Supervisor) {
 }
 
 #[test]
+fn a_final_hook_gets_only_the_reviewed_workspace_and_account_environment() -> anyhow::Result<()> {
+    let mut f =
+        Fixture::new(&APP.replace("hooks:", "hooks:\n  teardown: {command: 'echo reviewed'}"));
+    let mut inputs = native::Inputs::default();
+    inputs
+        .environment
+        .insert("OWNER_OPTION".into(), Some("one".into()));
+    f.workspace.data_home = Some(f.runtime.parent().unwrap().join("owner"));
+    let nodes = native::teardown(&f.manifest, &f.workspace, &f.runtime, &inputs)?;
+    assert_eq!(nodes.len(), 1);
+    let node = &nodes[0];
+    assert_eq!(node.name, "teardown");
+    assert_eq!(node.kind, crate::environment::supervisor::Kind::Hook);
+    assert!(node.stop.is_none() && node.probe.is_none() && node.depends_on.is_empty());
+    assert_eq!(node.env["OWNER_OPTION"], "one");
+    assert!(
+        node.env["PARCELA_DATA_DIR"]
+            .ends_with(&format!("/workspaces/{}/data", f.workspace.context.id))
+    );
+    for key in [
+        "PORT",
+        "PARCELA_URL",
+        "PARCELA_HOSTNAME",
+        "PARCELA_PORT_CACHE",
+        "PARCELA_CANDIDATE_HOSTS",
+        "PARCELA_SERVICE_WEB_PORT",
+    ] {
+        assert!(!node.env.contains_key(key));
+    }
+    assert!(!f.runtime.exists());
+    inputs
+        .candidates
+        .insert("web".into(), vec!["https://unused.invalid".into()]);
+    assert!(native::teardown(&f.manifest, &f.workspace, &f.runtime, &inputs).is_err());
+    inputs.candidates.clear();
+    f.manifest.hooks.teardown = None;
+    assert!(native::teardown(&f.manifest, &f.workspace, &f.runtime, &inputs).is_err());
+    Ok(())
+}
+
+#[test]
 fn home_data_is_separate_from_the_runtime_for_hooks_and_services() -> anyhow::Result<()> {
     let mut fixture = Fixture::new(
         r#"

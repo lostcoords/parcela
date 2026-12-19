@@ -480,6 +480,7 @@
   function workspaceBadge(ws) {
     if (retirementPending(ws)) return badge('retirement_pending');
     if (ws.release_pending) return badge('release_pending');
+    if (ws.teardown === 'running') return badge('teardown');
     if (canRetire(ws) && ws.checkout_state !== 'verified') return badge(ws.checkout_state);
     return badge(ws.state);
   }
@@ -526,6 +527,7 @@
       Type: checkoutType(ws),
       'Workspace ID': code(ws.workspace),
       'Run owner': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live owner reported',
+      ...(ws.teardown ? { 'Final teardown': label(ws.teardown) } : {}),
       'Run ID': ws.run ? code(ws.run) : ws.state === 'uncertain' ? 'Unknown' : 'Never started'
     }));
     if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
@@ -938,6 +940,9 @@
         ? inspect + ' To withdraw any sharing, run parcela -w ' + ws.workspace + ' unshare --if-run ' + ws.run + ' on the host.'
         : inspect;
     }
+    if (retirementPending(ws) && ws.teardown) {
+      return 'Teardown ' + clean(ws.teardown) + '. Inspect the log and external data before finishing retirement. This checkout cannot start again under this registration.';
+    }
     if (retirementPending(ws)) return 'Retirement was interrupted. The edge may already have retired the URLs. Finish retirement before registering this checkout again.';
     if (preparationPending(ws)) return 'Preparation has not reached the supervisor. Check the HTTPS edge in Settings. The account agent checks the reservation again when it reconnects.';
     if (ws.reason?.startsWith('status_details_omitted')) return 'This report is too large to display. Inspect the workspace logs for service details.';
@@ -1264,8 +1269,31 @@
     return fields({ 'Data directory': code(clean(plan.data.directory)) });
   }
 
+  function teardownReview(ws, plan, inspect) {
+    const { teardown, resource } = plan.data;
+    if (!teardown) return;
+    panel.append(element('h3', '', 'Optional final teardown'),
+      element('pre', 'command', clean(teardown.command)),
+      note('Stopping and retiring skip this hook. It runs only after a separate confirmation.'));
+    if (!inspect) {
+      panel.append(note('To review teardown, expand the stopped checkout and choose Commands & data.'));
+    } else if (privateDevice) {
+      panel.append(note('Teardown requires the local dashboard on the host.'));
+    } else if (!canStart(ws) || !teardown.review || !resource) {
+      panel.append(note('Teardown needs a stopped checkout, a matching data record, no unfinished setup and no Compose dependencies.'));
+    } else {
+      panel.append(button('Review teardown', () => {
+        confirmAction(ws, 'Run the final teardown hook?',
+          'This command runs as ' + state.account.login + ' and can permanently delete data, including external databases. Back up what you need first. Once the final run starts, this registration cannot start again. Check the result and retire the registration separately.',
+          'Run teardown', 'teardown', { digest: plan.digest, review: teardown.review }, 'Teardown requested', true);
+        panel.append(dataDirectory(plan), fields({ 'Resource ID': code(resource.id) }),
+          note('No services, ports or URLs are allocated. The hook cannot be retried from Parcela.'));
+      }, { classes: 'quiet danger' }));
+    }
+  }
+
   function dataReview(ws, plan) {
-    const { resource, retained, usage, teardown_declared } = plan.data;
+    const { resource, retained, usage } = plan.data;
     const pending = resource?.setup.status === 'pending';
     const review = plan.data.retention_review;
     const digest = plan.digest;
@@ -1286,7 +1314,6 @@
       panel.append(dataDirectory(plan));
       if (!review) panel.append(note('The first start will create a new data directory for this checkout.'));
     }
-    if (teardown_declared) panel.append(note('This project declares a teardown hook.'));
     if (retained.length) {
       panel.append(element('h3', '', 'Retained resources'));
       for (const item of retained) {
@@ -1417,6 +1444,10 @@
     } else {
       panel.append(note(last_urls ? 'This run had no local URLs.' : 'Unknown. No verified run record is available.'));
     }
+    if (ws.teardown) {
+      panel.append(fields({ 'Final teardown': label(ws.teardown) }),
+        note('Inspect the log and verify any external effects. Retirement will never retry the hook.'));
+    }
     if (plan.service_definitions?.length) {
       panel.append(element('h3', '', 'Reserved Tailscale Services'),
         note('After retirement, ask the administrator to verify and remove these definitions from the installation policy and tailnet. Parcela never deletes a Service from the control plane.'));
@@ -1485,6 +1516,7 @@
           note('Optional. Save a JSON object here with permissions 600. Strings set variables and null removes them. Trusted commands can read every value. Stop and start to apply edits.'));
       }
       const ready = dataReview(ws, plan);
+      teardownReview(ws, plan, action === 'inspect');
       if (plan.compose_file) {
         panel.append(div('warning', icon('issues'),
           'Start this checkout from your terminal. Docker access is privileged. Review ',
