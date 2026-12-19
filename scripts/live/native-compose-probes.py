@@ -118,6 +118,40 @@ def interrupted_setup(guest):
     print("PASS missing setup registration permits one exact cleanup and leaves setup for explicit resolution", flush=True)
 
 
+def resume_after_withdrawal(guest, source):
+    accounts = guest.guest
+    for in_flight in (False, True):
+        active = guest.cli(source, "up")
+        origin = active["endpoints"][0]["url"]
+        owner = os.pidfd_open(active["owner_pid"])
+        reader = guest.inventory(active["workspace"])["observed"]["containers"]["reader"]
+        try:
+            with delayed_probe():
+                if in_flight:
+                    # Let the CLI finish while the owner cannot consume its result.
+                    signal.pidfd_send_signal(owner, signal.SIGSTOP)
+            time.sleep(.45)
+            if not in_flight:
+                signal.pidfd_send_signal(owner, signal.SIGSTOP)
+            guest.docker("container", "stop", "--timeout", "1", reader)
+            accounts.poll(lambda: accounts.request(origin, status=None)[0].status == 503)
+            assert not guest.cli(source, "status")["application_ready"]
+        finally:
+            signal.pidfd_send_signal(owner, signal.SIGCONT)
+            os.close(owner)
+        with delayed_probe():
+            end = time.monotonic() + 1
+            while time.monotonic() < end:
+                status = guest.cli(source, "status")
+                assert not status["application_ready"] and not status["ready"], status
+                accounts.request(origin, status=503)
+                time.sleep(.04)
+        accounts.poll(lambda: not guest.cli(source, "status")["active"], seconds=24)
+        final = guest.cli(source, "status")
+        assert final["state"] == "failed" and not final["cleanup_failed"] and not guest.docker("ps", "-q"), final
+    print("PASS paused owners cannot republish while the first post-withdrawal inspection is pending", flush=True)
+
+
 def exercise(guest):
     assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
     late_retention(guest)
@@ -172,3 +206,4 @@ def exercise(guest):
     final = status()
     assert final["state"] == "failed" and not final["cleanup_failed"] and not guest.docker("ps", "-q"), final
     print("PASS a delayed eight-ID inspection preserves live SSE and missing its deadline withdraws the graph", flush=True)
+    resume_after_withdrawal(guest, source)

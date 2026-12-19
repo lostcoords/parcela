@@ -2,7 +2,7 @@
 //! obligation before contacting the daemon. Recovery never repeats a start.
 
 use super::{Account, Binding, Client, Inventory, Manifest, Project, Resource, Workspace, recipe};
-use crate::process;
+use crate::{ingress::elapsed, machine::ipc, process};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -232,7 +232,7 @@ const PROBE_INTERVAL: Duration = Duration::from_secs(2);
 pub(in crate::machine) struct Session {
     binding: Binding,
     recovered_healthy: bool,
-    probe_at: Instant,
+    probe_at: Duration,
     probe: Option<thread::JoinHandle<Result<bool>>>,
 }
 
@@ -363,7 +363,7 @@ impl Session {
         Ok(Self {
             binding,
             recovered_healthy,
-            probe_at: Instant::now() + PROBE_INTERVAL,
+            probe_at: elapsed()? + PROBE_INTERVAL,
             probe: None,
         })
     }
@@ -381,13 +381,29 @@ impl Session {
             .map(|_| ())
     }
 
-    pub fn tick(&mut self) -> Result<()> {
+    /// Return the observation time to publish with this tick. A delayed
+    /// write must never make a pre-suspend health decision look current.
+    pub fn tick(&mut self, observed: u64) -> Result<u64> {
         ensure!(self.recovered_healthy, "Compose dependency is unhealthy");
-        let now = Instant::now();
+        let checked = ipc::stamp()?;
+        if !ipc::fresh(observed) {
+            // The route lease has lapsed. Discard even a completed result
+            // and require a new full inspection before advancing the graph.
+            if let Some(probe) = self.probe.take() {
+                let _ = probe.join();
+            }
+            self.probe_at = elapsed()? + PROBE_INTERVAL;
+            let ready = self.binding.probe(true, Instant::now() + PROBE_INTERVAL)?;
+            let checked = ipc::stamp()?;
+            ensure!(elapsed()? < self.probe_at, "Compose health check timed out");
+            ensure!(ready, "Compose dependency is unhealthy");
+            return Ok(checked);
+        }
+        let now = elapsed()?;
         if let Some(probe) = &self.probe {
+            ensure!(now < self.probe_at, "Compose health check timed out");
             if !probe.is_finished() {
-                ensure!(now < self.probe_at, "Compose health check timed out");
-                return Ok(());
+                return Ok(checked);
             }
             let ready = self
                 .probe
@@ -397,20 +413,16 @@ impl Session {
                 .map_err(|_| anyhow::anyhow!("Compose health check failed"))??;
             ensure!(ready, "Compose dependency is unhealthy");
         }
-        // Keep serving the account heartbeat during slow inspections. At
-        // most one read-only probe runs, with a hard deadline for the
-        // entire batch. A late result cannot extend the evidence window.
+        // Keep serving the account heartbeat during slow inspections.
+        // The suspend-aware deadline also bounds consumption of a result
+        // that completed before the owner was paused.
         if now >= self.probe_at {
             let binding = self.binding.clone();
-            let deadline = now + PROBE_INTERVAL;
-            self.probe_at = deadline;
-            self.probe = Some(thread::Builder::new().spawn(move || {
-                let ready = binding.probe(true, deadline)?;
-                ensure!(Instant::now() < deadline, "Compose health check timed out");
-                Ok(ready)
-            })?);
+            let deadline = Instant::now() + PROBE_INTERVAL;
+            self.probe_at = now + PROBE_INTERVAL;
+            self.probe = Some(thread::Builder::new().spawn(move || binding.probe(true, deadline))?);
         }
-        Ok(())
+        Ok(checked)
     }
 }
 

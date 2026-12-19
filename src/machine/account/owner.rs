@@ -91,6 +91,10 @@ impl Report {
             && matches!(stopping(root, self.run), Ok(false))
     }
     pub(super) fn save(&mut self, root: &Path, graph: Option<&Supervisor>) -> Result<()> {
+        self.save_at(root, graph, ipc::stamp()?)
+    }
+
+    fn save_at(&mut self, root: &Path, graph: Option<&Supervisor>, observed: u64) -> Result<()> {
         if let Some(graph) = graph {
             self.children = graph.children();
             self.processes = graph.list();
@@ -103,7 +107,7 @@ impl Report {
             }
             self.waiting = graph.waiting();
         }
-        self.observed = ipc::stamp()?;
+        self.observed = observed;
         private::write_json(&root.join("owner.json"), self)
     }
 }
@@ -412,14 +416,19 @@ fn supervise(
                 report.save(root, Some(&graph))?;
             }
         }
+        let mut observed = ipc::stamp()?;
         if report.phase != Phase::Stopping
             && let Some(session) = &mut dependencies
-            && let Err(error) = session.tick()
         {
-            graph.stop();
-            report.phase = Phase::Stopping;
-            report.error = Some(format!("{error:#}"));
-            report.save(root, Some(&graph))?;
+            match session.tick(report.observed) {
+                Ok(checked) => observed = checked,
+                Err(error) => {
+                    graph.stop();
+                    report.phase = Phase::Stopping;
+                    report.error = Some(format!("{error:#}"));
+                    report.save(root, Some(&graph))?;
+                }
+            }
         }
         let mut setup_lock = None;
         let mut changed = match graph.tick(|state| {
@@ -437,7 +446,7 @@ fn supervise(
                     "restore the original project files and private inputs to run the stop command",
                 )?;
             }
-            report.save(root, Some(state))?;
+            report.save_at(root, Some(state), observed)?;
             // The command is still gated. Recheck after every blocking
             // verification and durable write before releasing the job.
             let releasing_setup = !setup_permitted && report.children.contains_key("setup");
@@ -445,6 +454,12 @@ fn supervise(
                 setup_lock = Some(start.authorize_setup(&workspace, &manifest)?);
             }
             authorize(report.run, report.phase == Phase::Stopping)?;
+            if report.phase != Phase::Stopping && dependencies.is_some() {
+                ensure!(
+                    ipc::fresh(observed),
+                    "Compose check expired before command release"
+                );
+            }
             setup_permitted |= releasing_setup;
             Ok(())
         }) {
@@ -458,7 +473,7 @@ fn supervise(
             Err(error) => return Err(error),
         };
         drop(setup_lock);
-        if report.phase != Phase::Stopping && ready_once {
+        if report.phase != Phase::Stopping && ready_once && dependencies.is_none() {
             changed |= super::restart::Replacement::tick(
                 &mut replacement,
                 root,
@@ -474,7 +489,7 @@ fn supervise(
                 .get("setup")
                 .is_some_and(|c| c.exit == Some(0))
         {
-            report.save(root, Some(&graph))?;
+            report.save_at(root, Some(&graph), observed)?;
             start.setup_completed()?;
             setup_pending = false;
         }
@@ -546,7 +561,7 @@ fn supervise(
             report.phase = phase;
         }
         if changed || now >= heartbeat {
-            report.save(root, Some(&graph))?;
+            report.save_at(root, Some(&graph), observed)?;
             heartbeat = now + Duration::from_millis(350);
         }
         last = now;
