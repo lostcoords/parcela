@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import socketserver
 import threading
 import time
@@ -11,6 +12,16 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
+        if self.path == "/upstream-failure":
+            self.close_connection = True
+            return
+        if self.path == "/pending-headers":
+            self.connection.settimeout(10)
+            Path("request-pending").touch()
+            if not self.rfile.read(1):
+                Path("upstream-closed").touch()
+            self.close_connection = True
+            return
         if self.path == "/events":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

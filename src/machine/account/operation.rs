@@ -266,6 +266,7 @@ impl Agent {
         let root = catalog::runtime(&self.account, id);
         let run = {
             let _op = stop_lock(&root.join("operation.lock")).await?;
+            let order = self.publications.lock().await;
             let fresh = Catalog::open(&self.account, false)?.get(id)?;
             ensure!(
                 item.checkout == fresh.checkout,
@@ -303,6 +304,7 @@ impl Agent {
             {
                 return Err(error);
             }
+            drop(order);
             if retry {
                 drop(stop_lock(&root.join("owner.lock")).await?);
                 self.spawn_owner(id, run, true).await?;

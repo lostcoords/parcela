@@ -197,31 +197,54 @@ async fn dispatch(agent: Arc<Agent>, mut stream: UnixStream) -> Result<()> {
     );
     tokio::select! {
         biased;
-        _=current.changed()=>Ok(()),
-        result=async{
-            if open.handle==agent.dashboard_handle {
-                ensure!(open.run.is_nil() && open.generation==1, "wrong_dashboard_run");
+        _ = current.changed() => Ok(()),
+        result = async {
+            if open.handle == agent.dashboard_handle {
+                ensure!(open.run.is_nil() && open.generation == 1, "wrong_dashboard_run");
                 stream.write_all(peer.proof.as_bytes()).await?;
-                return super::dashboard::connection(agent,stream).await;
+                return super::dashboard::connection(agent, stream).await;
             }
-            let (listener,root,report,mut ended)={
-                let routes=agent.routes.read().expect("routes");
-                let t=routes.targets.get(&open.handle).context("binding_changed")?;
-                ensure!(t.report.run==open.run && t.generation==open.generation,"wrong_run");
-                (t.listener.clone(),t.root.clone(),t.report.clone(),t.lifetime.subscribe())
-            };
-            tokio::select! {
-                biased;
-                _=ended.changed()=>Ok(()),
-                result=async{
-                    ensure!(report.publishable(&root),"owner_unavailable");
-                    let mut app=listener.connect().await?;
-                    ensure!(report.publishable(&root),"owner_changed");
-                    stream.write_all(peer.proof.as_bytes()).await?;
-                    tokio::io::copy_bidirectional(&mut stream,&mut app).await?;
-                    Ok(())
-                }=>result,
+            let result = forward(&agent, &mut stream, &open, peer.proof).await;
+            let retired = !agent.routes.read().expect("routes").targets.contains_key(&open.handle);
+            if retired {
+                // The application socket is already gone. Keep this private
+                // channel silent until the edge processes the withdrawal so
+                // it sees cancellation (503) before upstream EOF (502).
+                drop(agent.publications.lock().await);
             }
-        }=>result,
+            result
+        } => result,
+    }
+}
+
+async fn forward(agent: &Agent, stream: &mut UnixStream, open: &Open, proof: Uuid) -> Result<()> {
+    let (listener, root, report, mut ended) = {
+        let routes = agent.routes.read().expect("routes");
+        let t = routes
+            .targets
+            .get(&open.handle)
+            .context("binding_changed")?;
+        ensure!(
+            t.report.run == open.run && t.generation == open.generation,
+            "wrong_run"
+        );
+        (
+            t.listener.clone(),
+            t.root.clone(),
+            t.report.clone(),
+            t.lifetime.subscribe(),
+        )
+    };
+    tokio::select! {
+        biased;
+        _ = ended.changed() => Ok(()),
+        result = async {
+            ensure!(report.publishable(&root), "owner_unavailable");
+            let mut app = listener.connect().await?;
+            ensure!(report.publishable(&root), "owner_changed");
+            stream.write_all(proof.as_bytes()).await?;
+            tokio::io::copy_bidirectional(stream, &mut app).await?;
+            Ok(())
+        } => result,
     }
 }

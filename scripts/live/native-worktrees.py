@@ -1,4 +1,5 @@
 """Exercise checkout continuity only under native-guest.sh, as the enrolled user."""
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
@@ -35,13 +36,13 @@ def cli(*args, failure=None, no_tools=False):
     return json.loads(result.stdout)
 
 
-def read_https(origin):
+def read_https(origin, path="/after-move"):
     url = urlsplit(origin)
     assert url.scheme == "https" and url.hostname.endswith(".localhost") and url.port == 32443
     context = ssl.create_default_context(cafile="/etc/parcela/root.crt")
     with socket.create_connection(("127.0.0.1", url.port), timeout=4) as raw:
         with context.wrap_socket(raw, server_hostname=url.hostname) as stream:
-            stream.sendall(f"GET /after-move HTTP/1.1\r\nHost: {url.netloc}\r\nConnection: close\r\n\r\n".encode())
+            stream.sendall(f"GET {path} HTTP/1.1\r\nHost: {url.netloc}\r\nConnection: close\r\n\r\n".encode())
             response = http.client.HTTPResponse(stream)
             response.begin()
             return response.status, response.read()
@@ -66,20 +67,35 @@ def exercise(path, move):
     count = Path(record["data"]) / "count"
     assert count.read_text() == "started\n"
     (path / "my changes").write_text("uncommitted")
-    dest = move()
-    assert not path.exists()
-    assert cli("-w", workspace, "status", no_tools=True)["checkout_state"] == "missing"
-    deadline = time.monotonic() + 6
-    while True:
-        try:
-            status, _ = read_https(origin)
-            if status == 503:
-                break
-            assert status == 200
-        except (ConnectionResetError, http.client.RemoteDisconnected):
-            pass  # Withdrawal can cancel an in-flight request.
-        assert time.monotonic() < deadline, "the missing checkout kept its publication"
-        time.sleep(.05)
+    assert read_https(origin, "/upstream-failure") == (502, b"")
+    # Make the account drop a real upstream with its response still pending.
+    # A withdrawn route must send 503 even if the private socket closes first.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(read_https, origin, "/pending-headers")
+        deadline = time.monotonic() + 3
+        while not (path / "request-pending").exists():
+            assert not pending.done() and time.monotonic() < deadline, "request never reached the application"
+            time.sleep(.01)
+        dest = move()
+        assert not path.exists()
+        assert cli("-w", workspace, "status", no_tools=True)["checkout_state"] == "missing"
+        deadline = time.monotonic() + 6
+        while True:
+            try:
+                status, body = read_https(origin)
+                if status == 503:
+                    break
+                assert status == 200, (status, body[:128], path)
+            except (ConnectionResetError, http.client.RemoteDisconnected):
+                pass  # Withdrawal can cancel an in-flight request.
+            assert time.monotonic() < deadline, "the missing checkout kept its publication"
+            time.sleep(.05)
+        response = pending.result()
+        assert response == (503, b""), (response, path)
+        deadline = time.monotonic() + 2
+        while not (dest / "upstream-closed").exists():
+            assert time.monotonic() < deadline, "withdrawal did not close the application socket"
+            time.sleep(.01)
     cli("-w", workspace, "reconnect", dest, failure="workspace_busy")
     assert cli("-w", workspace, "down", "--if-run", first["run"], no_tools=True)["state"] == "stopped"
     assert not cli("-w", workspace, "status")["active"]
