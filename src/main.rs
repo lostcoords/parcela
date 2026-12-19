@@ -28,7 +28,7 @@ fn main() {
         parcela::paint::Paint::note(&format!("cannot release inherited descriptors: {error}"));
         std::process::exit(1);
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     if std::env::args_os().skip(1).eq(["__native-command"]) {
         parcela::environment::native::run_command();
     }
