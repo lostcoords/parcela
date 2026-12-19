@@ -1,4 +1,4 @@
-//! Private app ingress. Compiled only for the isolated transport check.
+//! Private device ingress. No socket or external name is bound on the host.
 //! The trusted adapter supplies the enrolled device and the original,
 //! verified stream metadata. No account, project or HTTP input reaches here.
 use super::{
@@ -250,6 +250,18 @@ impl Listener {
         tls: UnixStream,
         evidence: Evidence,
     ) -> Result<impl Future<Output = ()> + Send + 'static + use<>> {
+        let (stream, global) = self.stream(tls, &evidence)?;
+        Ok(self
+            .edge
+            .clone()
+            .serve(stream, Source::Tailnet(evidence), global))
+    }
+
+    fn stream(
+        &self,
+        tls: UnixStream,
+        evidence: &Evidence,
+    ) -> Result<(tokio::net::UnixStream, tokio::sync::OwnedSemaphorePermit)> {
         ensure!(
             evidence.peer.tailnet == self.device.tailnet
                 && evidence.source.port() != 0
@@ -261,10 +273,64 @@ impl Listener {
         let global = self.edge.capacity.clone().try_acquire_owned()?;
         tls.set_nonblocking(true)?;
         let stream = tokio::net::UnixStream::from_std(tls)?;
-        Ok(self
-            .edge
-            .clone()
-            .serve(stream, Source::Tailnet(evidence), global))
+        Ok((stream, global))
+    }
+
+    /// The dashboard shares the device listener with operator zones. Its
+    /// encrypted bytes must never enter the application forwarding path.
+    /// The trusted callback captures the independently verified peer and
+    /// checks authority and enrollment on each HTTP request. A Service can
+    /// never reach this callback, even using the device SNI.
+    pub fn accept_device<F, R>(
+        &self,
+        tls: UnixStream,
+        evidence: Evidence,
+        dashboard: F,
+    ) -> Result<impl Future<Output = ()> + Send + 'static + use<F, R>>
+    where
+        F: FnOnce(super::Channel, bool) -> R + Send + 'static,
+        R: Future<Output = ()> + Send + 'static,
+    {
+        use tokio::time::{Duration, Instant, timeout_at};
+        ensure!(
+            evidence.service.is_none() && self.device.ips.contains(&evidence.destination.ip()),
+            "not a verified device listener"
+        );
+        let (stream, global) = self.stream(tls, &evidence)?;
+        let edge = self.edge.clone();
+        let control = self.device.fqdn.clone();
+        Ok(async move {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let hello =
+                tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream);
+            let Ok(Ok(hello)) = timeout_at(deadline, hello).await else {
+                return;
+            };
+            let client = hello.client_hello();
+            let Some(name) = client.server_name() else {
+                return;
+            };
+            if !name.eq_ignore_ascii_case(&control) {
+                return edge
+                    .serve_app(hello, Source::Tailnet(evidence), global, deadline)
+                    .await;
+            }
+            if client.alpn().and_then(|mut a| a.next()).is_none() {
+                return;
+            }
+            let tls = hello.into_stream(edge.tls.config().clone());
+            let Ok(Ok(stream)) = timeout_at(deadline, tls).await else {
+                return;
+            };
+            let http2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
+            let mut stopped = edge.routes.stopped.clone();
+            tokio::select! {
+                biased;
+                _ = stopped.changed() => {},
+                _ = dashboard(Box::new(stream), http2) => {},
+            }
+            drop(global);
+        })
     }
 }
 
@@ -341,6 +407,109 @@ mod tests {
             publication: NonZeroU64::new(id).unwrap(),
             ips: vec![ip.parse().unwrap()],
         })
+    }
+
+    #[tokio::test]
+    async fn dashboard_requires_exact_device_destination_sni_and_alpn() -> Result<()> {
+        use rustls::{
+            ClientConfig, RootCertStore,
+            pki_types::{PrivatePkcs8KeyDer, ServerName},
+            server::ResolvesServerCertUsingSni,
+            sign::CertifiedKey,
+        };
+        use tokio::{io::AsyncWriteExt, sync::oneshot};
+        use tokio_rustls::TlsConnector;
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let bundle = rcgen::generate_simple_self_signed(vec![DEVICE.into()])?;
+        let mut roots = RootCertStore::empty();
+        roots.add(bundle.cert.der().clone())?;
+        let mut certs = ResolvesServerCertUsingSni::new();
+        certs.add(
+            DEVICE,
+            CertifiedKey::from_der(
+                vec![bundle.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(bundle.signing_key.serialize_der()).into(),
+                &provider,
+            )?,
+        )?;
+        let listener = Listener::new(
+            Device {
+                tailnet: "private".into(),
+                fqdn: DEVICE.into(),
+                ips: vec!["100.64.0.1".parse()?],
+            },
+            Naming::Domains(HashMap::from([(Uuid::new_v4(), "dev.example".into())])),
+            Arc::new(certs),
+            provider.clone(),
+        )?;
+        let proof = || Evidence {
+            peer: listener.peer("client", 45, NonZeroU64::MIN).unwrap(),
+            source: "100.64.0.2:41237".parse().unwrap(),
+            destination: "100.64.0.1:443".parse().unwrap(),
+            service: None,
+        };
+        for wrong in [
+            Evidence {
+                service: Some((NonZeroU64::MIN, DEVICE.into())),
+                ..proof()
+            },
+            Evidence {
+                destination: "100.64.0.3:443".parse()?,
+                ..proof()
+            },
+            Evidence {
+                destination: "100.64.0.1:444".parse()?,
+                ..proof()
+            },
+            Evidence {
+                source: "127.0.0.1:12345".parse()?,
+                ..proof()
+            },
+        ] {
+            assert!(
+                listener
+                    .accept_device(UnixStream::pair()?.0, wrong, |_, _| async {})
+                    .is_err()
+            );
+        }
+        for (host, alpn, expected) in [
+            (DEVICE, "h2", Some(true)),
+            (DEVICE, "http/1.1", Some(false)),
+            (DEVICE, "unrelated", None),
+            (DEVICE, "", None),
+            ("alias.dev.example", "h2", None),
+            (FIRST, "h2", None),
+        ] {
+            let (edge, browser) = UnixStream::pair()?;
+            let (sent, received) = oneshot::channel();
+            let job = tokio::spawn(listener.accept_device(
+                edge,
+                proof(),
+                |mut channel, h2| async move {
+                    let _ = sent.send(h2);
+                    let _ = channel.shutdown().await;
+                },
+            )?);
+            browser.set_nonblocking(true)?;
+            let mut client = ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots.clone())
+                .with_no_client_auth();
+            if !alpn.is_empty() {
+                client.alpn_protocols.push(alpn.as_bytes().to_vec());
+            }
+            let browser = TlsConnector::from(Arc::new(client))
+                .connect(
+                    ServerName::try_from(host)?,
+                    tokio::net::UnixStream::from_std(browser)?,
+                )
+                .await;
+            assert_eq!(browser.is_ok(), expected.is_some());
+            assert_eq!(received.await.ok(), expected);
+            job.await?;
+        }
+        Ok(())
     }
 
     #[test]

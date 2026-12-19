@@ -38,7 +38,6 @@ use tokio::{
     net::TcpListener,
     sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
-    time::timeout,
 };
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
@@ -446,11 +445,23 @@ impl Edge {
         source: Source,
         global: OwnedSemaphorePermit,
     ) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let hello = tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), io);
+        if let Ok(Ok(hello)) = tokio::time::timeout_at(deadline, hello).await {
+            self.serve_app(hello, source, global, deadline).await;
+        }
+    }
+
+    /// The device listener also has an exact, non-application control name.
+    /// Dispatch that name before looking anything up in the app directory.
+    async fn serve_app(
+        self,
+        hello: tokio_rustls::StartHandshake<impl Transport + 'static>,
+        source: Source,
+        global: OwnedSemaphorePermit,
+        deadline: tokio::time::Instant,
+    ) {
         let handshake = async {
-            let hello =
-                tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), io)
-                    .await
-                    .ok()?;
             let name = hello.client_hello().server_name()?.to_ascii_lowercase();
             let entry = self.routes.entry(&name)?;
             let (name, peer, identity) = match (&entry.binding, source) {
@@ -512,7 +523,7 @@ impl Edge {
             });
             Some((conn, stream, retired))
         };
-        let Ok(Some((conn, stream, retired))) = timeout(Duration::from_secs(5), handshake).await
+        let Ok(Some((conn, stream, retired))) = tokio::time::timeout_at(deadline, handshake).await
         else {
             return;
         };
