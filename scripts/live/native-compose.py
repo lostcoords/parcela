@@ -145,6 +145,31 @@ def rejected_start():
     print("PASS a rejected start stops its running sibling without setup or a stranded lease", flush=True)
 
 
+def changed_before_stop(source, ids, private):
+    marker = source / "stop-count"
+    for file, code in [(source / "compose.yaml", "compose_changed"),
+                       (source / "parcela.yaml", "plan_changed"),
+                       (private, "environment_changed")]:
+        current = cli(source, "up")
+        assert verify(source, current) == ids
+        before = marker.read_text()
+        original = file.read_text()
+        owned(file, context(other=True) if file == private else original + "# drift\n")
+        error = cli(source, "down", "--if-run", current["run"], success=False)["error"]
+        assert "cleanup_failed" in error and code in error, error
+        status = cli(source, "status")
+        assert status["active"] and status["cleanup_failed"] and not status["ready"], status
+        assert marker.read_text() == before
+        assert inventory(current["workspace"])["program"]["active"]["run"] == current["run"]
+        assert all(item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
+        owned(file, original)
+        stopped = cli(source, "down", "--if-run", current["run"])
+        assert not stopped["active"] and stopped["state"] == "stopped", stopped
+        assert marker.read_text() == before + "attempt\n"
+        assert all(not item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
+    print("PASS first stop checks the live manifest, Compose file and private inputs before releasing a hook", flush=True)
+
+
 def exercise():
     rejected_start()
     compose_probes.exercise(sys.modules[__name__])
@@ -238,6 +263,7 @@ def exercise():
     assert (a / "stop-count").read_text().splitlines() == ["attempt", "attempt"]
     assert all(not item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
     print("PASS failed host stop retries against the same verified containers before shutdown", flush=True)
+    changed_before_stop(a, ids, private)
     owned(a / "parcela.yaml", MANIFEST)
     assert verify(a, cli(a, "up")) == ids
     docker("container", "stop", "--timeout", "1", ids["reader"])

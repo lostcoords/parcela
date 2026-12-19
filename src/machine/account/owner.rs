@@ -298,21 +298,26 @@ fn supervise(
         );
         Ok(())
     };
-    let (document, manifest) = launch.checkout.confirmed(None)?;
-    ensure!(
-        document == launch.document,
-        "plan_changed: cannot start or resume with a changed manifest"
-    );
-    let mut inputs = super::inputs::Inputs::load(root)?;
-    inputs.check(&launch.inputs)?;
+    let checked_plan = || -> Result<_> {
+        let (document, manifest) = launch.checkout.confirmed(None)?;
+        ensure!(
+            document == launch.document,
+            "plan_changed: cannot start or resume with a changed manifest"
+        );
+        let inputs = super::inputs::Inputs::load(root)?;
+        inputs.check(&launch.inputs)?;
+        let workspace = launch.workspace(&manifest);
+        let project =
+            data::compose::Project::read(&workspace, &manifest, &inputs.launch.environment)?;
+        ensure!(
+            project.as_ref().map(|p| &p.digest) == launch.compose_digest.as_ref(),
+            "compose_changed: review the Compose file and start a new run"
+        );
+        Ok((manifest, workspace, inputs, project))
+    };
+    let (manifest, workspace, mut inputs, project) = checked_plan()?;
     launch.candidates(&mut inputs.launch)?;
-    let workspace = launch.workspace(&manifest);
     let endpoints = launch.services();
-    let project = data::compose::Project::read(&workspace, &manifest, &inputs.launch.environment)?;
-    ensure!(
-        project.as_ref().map(|p| &p.digest) == launch.compose_digest.as_ref(),
-        "compose_changed: review the Compose file and start a new run"
-    );
     let make_graph = |setup, env: &native::Inputs| {
         native::plan(
             project.as_ref().map_or(&manifest, |p| &p.host),
@@ -411,13 +416,19 @@ fn supervise(
         }
         let mut setup_lock = None;
         let mut changed = match graph.tick(|state| {
-            // In a stopping graph only a pending stop command can reach
-            // this gate. Never release one against a replacement daemon.
-            if report.phase == Phase::Stopping && report.compose_owed {
-                dependencies
-                    .as_ref()
-                    .context("missing Compose assignment for stop")?
-                    .verify_stop()?;
+            // Only a new custom stop can reach the gate while stopping.
+            // Scripts may read project files even on the first down. Check
+            // them after any blocking daemon inspection, including retries.
+            if report.phase == Phase::Stopping {
+                if report.compose_owed {
+                    dependencies
+                        .as_ref()
+                        .context("missing Compose assignment for stop")?
+                        .verify_stop()?;
+                }
+                checked_plan().context(
+                    "restore the original project files and private inputs to run the stop command",
+                )?;
             }
             report.save(root, Some(state))?;
             // The command is still gated. Recheck after every blocking
