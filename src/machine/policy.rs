@@ -21,6 +21,7 @@ pub const ISSUER_SOCKET: &str = "/run/parcela/issuer/sign.sock";
 pub const SIGNER: &str = "/var/lib/parcela/signer";
 pub const MAINTENANCE: &str = "/var/lib/parcela/maintenance";
 pub const ANCHOR: &str = "/etc/parcela/root.crt";
+pub const ARCHIVE: &str = "/etc/parcela/anchors";
 pub const RUNTIME: &str = "/run/parcela";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -102,7 +103,10 @@ impl Machine {
 
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
-            self.schema == 1 && !self.id.is_nil() && self.revision > 0,
+            self.schema == 1
+                && !self.id.is_nil()
+                && self.revision > 0
+                && i64::try_from(self.revision).is_ok(),
             "invalid machine schema, id or revision"
         );
         ensure!(
@@ -110,6 +114,8 @@ impl Machine {
             "edge and issuer require distinct service identities"
         );
         validate_ports(self.local.port, self.backend)?;
+        ensure!(self.accounts.len() <= 1024, "too many account enrollments");
+        let mut names = 0;
         let mut aliases = HashSet::new();
         let mut logins = HashSet::new();
         let mut ids = HashSet::from([self.id]);
@@ -142,13 +148,20 @@ impl Machine {
                 a.login
             );
             ensure!(
-                (1..=65_536).contains(&a.streams)
+                (1..=4096).contains(&a.streams)
                     && (1..=4096).contains(&a.max_runs)
-                    && (1..=1_000_000).contains(&a.max_names),
+                    && (1..=65_535).contains(&a.max_names),
                 "invalid streams, max_runs or max_names for {}",
                 a.login
             );
+            if a.enabled {
+                names += a.max_names + 1; // Include the account dashboard.
+            }
         }
+        ensure!(
+            names <= 65_536,
+            "requested names exceed the installation limit"
+        );
         ensure!(
             self.accounts.iter().all(|a| !groups.contains(&a.gid)),
             "a proof group cannot be an account's primary group"
@@ -302,7 +315,7 @@ pub(super) fn local_user(login: &str) -> Result<User> {
     parse_user(&read_admin(Path::new("/etc/passwd"))?, login)
 }
 
-fn parse_user(passwd: &str, login: &str) -> Result<User> {
+pub(super) fn parse_user(passwd: &str, login: &str) -> Result<User> {
     let mut users = passwd
         .lines()
         .map(|line| line.split(':'))

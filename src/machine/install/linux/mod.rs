@@ -1,0 +1,481 @@
+mod files;
+mod identities;
+mod journal;
+mod plan;
+mod systemd;
+
+use super::{Install, activation};
+use crate::machine::policy::{self, *};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{os::unix::fs::MetadataExt, path::PathBuf, process::Command};
+
+fn tool(name: &str) -> Result<PathBuf> {
+    for base in ["/usr/bin", "/usr/sbin"] {
+        let path = PathBuf::from(base).join(name);
+        if files::inspect(&path)?.is_some() {
+            ensure!(
+                admin_file(&path)?.metadata()?.mode() & 0o100 != 0,
+                "{} is not executable",
+                path.display()
+            );
+            return Ok(path);
+        }
+    }
+    anyhow::bail!("system tool {name} is required")
+}
+
+fn command(name: &str, args: &[&str]) -> Result<String> {
+    let output = Command::new(tool(name)?)
+        .args(args)
+        .current_dir("/")
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin")
+        .env("LC_ALL", "C")
+        .env("SYSTEMD_COLORS", "0")
+        .env("SYSTEMD_PAGER", "cat")
+        .output()
+        .with_context(|| format!("execute {name}"))?;
+    ensure!(
+        output.status.success(),
+        "{name} {} failed: {}",
+        args[0],
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+use crate::ingress::issuer::{self, Anchor};
+use files::{Artifact, Directory, Documents};
+use identities::Identities;
+use journal::{Deployment, Journal};
+use serde_json::json;
+use std::{fs::File, path::Path};
+use systemd::{EDGE_JOB, ISSUER_JOB, JOBS, Jobs};
+
+fn documents(machine: &Machine) -> Result<Documents> {
+    let mut docs = systemd::units(machine.local.port);
+    docs.insert(systemd::TMPFILES.into(), systemd::runtime(machine));
+    docs.insert(POLICY.into(), serde_json::to_string_pretty(machine)?);
+    Ok(docs)
+}
+
+fn directories(machine: &Machine) -> Vec<Directory> {
+    let (edge, issuer) = (machine.edge_uid, machine.issuer_uid);
+    let mut dirs = vec![
+        Directory::new(MAINTENANCE, 0, 0, 0o700),
+        Directory::new(SIGNER, 0, issuer, 0o750),
+        Directory::new(EDGE_STATE, edge, issuer, 0o2750),
+        Directory::new(RUNTIME, 0, 0, 0o755),
+        Directory::new(format!("{RUNTIME}/edge"), edge, edge, 0o755),
+        Directory::new(format!("{RUNTIME}/issuer"), issuer, edge, 0o2750),
+    ];
+    for a in machine.accounts.iter().filter(|a| a.enabled) {
+        dirs.push(Directory::new(a.directory(), 0, a.proof_gid, 0o710));
+        dirs.push(Directory::new(a.state(), a.uid, a.gid, 0o700));
+        dirs.push(Directory::new(a.runtime(), a.uid, edge, 0o2750));
+    }
+    dirs
+}
+
+fn check_paths(owned: &[Deployment], machine: &Machine) -> Result<bool> {
+    let managed = !owned.is_empty();
+    let old: Vec<_> = owned
+        .iter()
+        .map(|i| documents(&i.machine))
+        .collect::<Result<_>>()?;
+    let allowed: Vec<_> = owned.iter().map(|i| i.sha256.as_str()).collect();
+    let mut complete = files::check_binary(&allowed)?;
+    for path in documents(machine)?.keys() {
+        let versions: Vec<_> = old
+            .iter()
+            .filter_map(|docs| docs.get(path).map(String::as_str))
+            .collect();
+        complete &= files::matches(Path::new(path), &versions)?;
+    }
+    for (path, target) in systemd::links() {
+        let exists = files::linked(Path::new(&path), &target)?;
+        ensure!(
+            !exists || managed,
+            "existing link at {path} is not owned by this installation"
+        );
+        complete &= exists;
+    }
+    for dir in directories(machine) {
+        let exists = dir.present()?;
+        ensure!(
+            !exists
+                || managed
+                || dir.path == Path::new(MAINTENANCE)
+                || dir.path == Path::new(SIGNER)
+                || dir.path == Path::new(RUNTIME),
+            "cannot adopt existing state at {}",
+            dir.path.display()
+        );
+        complete &= exists;
+    }
+    for file in [
+        format!("{MAINTENANCE}/root.pem"),
+        format!("{SIGNER}/issuer.pem"),
+        ANCHOR.into(),
+    ] {
+        let path = Path::new(&file);
+        if files::inspect(path)?.is_some() {
+            ensure!(managed, "unrecognized key material at {file}");
+            admin_file(path)?;
+        } else {
+            complete = false;
+        }
+    }
+    if files::inspect(Path::new(ANCHOR))?.is_some() {
+        let fingerprint = Anchor::read(Path::new(ANCHOR), 0)?.fingerprint();
+        ensure!(
+            owned
+                .iter()
+                .all(|item| item.fingerprint.is_empty() || item.fingerprint == fingerprint),
+            "CA fingerprint changed"
+        );
+    }
+    if files::inspect(Path::new(systemd::SWITCH))?.is_some() {
+        ensure!(
+            managed && read_admin(Path::new(systemd::SWITCH))? == "listener handover\n",
+            "unrecognized handover marker"
+        );
+        complete = false;
+    }
+    Ok(complete)
+}
+
+struct Preflight {
+    changes: bool,
+    identities: Vec<String>,
+    reserved: bool,
+    resume: bool,
+    jobs: Jobs,
+}
+
+fn preflight(
+    journal: &Journal,
+    owned: &[Deployment],
+    ids: &Identities,
+    resume: bool,
+) -> Result<Preflight> {
+    let change = journal.pending.as_ref().unwrap();
+    let next = change.next.as_ref().map(|target| &target.machine);
+    let machine = next
+        .or_else(|| journal.installed.as_ref().map(|i| &i.machine))
+        .unwrap();
+    let mut complete = check_paths(owned, machine)?;
+    let identities = ids.prepare(
+        journal.roles,
+        next,
+        journal.installed.is_none(),
+        &change.proofs,
+    )?;
+    let jobs = Jobs::load(!owned.is_empty())?;
+    let owned_ports: Vec<_> = owned.iter().map(|i| i.machine.local.port).collect();
+    let reserved = next.is_some() && jobs.check_port(machine.local.port, &owned_ports)?;
+    if let Some(next) = next {
+        for a in next.accounts.iter().filter(|a| a.enabled) {
+            if let Some(proof) = change.proofs.get(&a.id) {
+                ensure!(
+                    digest(proof.as_bytes()) == a.proof_sha256,
+                    "pending enrollment proof mismatch"
+                );
+                if files::inspect(&a.proof_file())?.is_some() {
+                    ensure!(
+                        resume && *proof == a.read_proof()?,
+                        "unexpected existing proof for {}",
+                        a.login
+                    );
+                }
+            } else {
+                a.verify(&a.read_proof()?)
+                    .with_context(|| format!("disable {} before re-enrolling it", a.login))?;
+                ensure!(
+                    files::inspect(&a.state())?.is_some(),
+                    "private state missing for {}; do not recreate it implicitly",
+                    a.login
+                );
+            }
+        }
+        complete &= reserved && jobs.ready(machine);
+    }
+    if let Some(previous) = &journal.installed {
+        ensure!(
+            resume || files::inspect(Path::new(ANCHOR))?.is_some(),
+            "CA root missing; inspect before recovery"
+        );
+        if next.is_some() {
+            for path in [
+                format!("{MAINTENANCE}/root.pem"),
+                format!("{SIGNER}/issuer.pem"),
+                EDGE_STATE.into(),
+            ] {
+                ensure!(
+                    files::inspect(Path::new(&path))?.is_some(),
+                    "required state missing at {path}"
+                );
+            }
+        }
+        ensure!(
+            next.is_none_or(|m| m.id == previous.machine.id),
+            "cannot change installation identity"
+        );
+    }
+    Ok(Preflight {
+        changes: resume || !complete || !identities.is_empty() || change.next != journal.installed,
+        identities,
+        reserved,
+        resume,
+        jobs,
+    })
+}
+
+fn report(journal: &Journal, check: &Preflight, plan: bool) -> Result<Value> {
+    let change = journal.pending.as_ref().unwrap();
+    let removing = change.next.is_none();
+    let item = change.next.as_ref().or(journal.installed.as_ref()).unwrap();
+    let machine = &item.machine;
+    let accounts: Vec<_> = machine.accounts.iter().map(|a| json!({
+        "login": a.login, "uid": a.uid, "alias": a.alias, "enabled": a.enabled && !removing,
+        "streams": a.streams, "max_runs": a.max_runs, "max_names": a.max_names,
+        "fresh": change.proofs.contains_key(&a.id), "state": a.state(), "runtime": a.runtime()
+    })).collect();
+    let files: Vec<_> = documents(machine)?
+        .into_keys()
+        .chain(systemd::links().into_keys())
+        .collect();
+    let old_port = journal.installed.as_ref().map(|i| i.machine.local.port);
+    Ok(json!({
+        "schema": 1, "operation": if removing { "uninstall" } else { "install" },
+        "plan": plan, "changed": check.changes, "resuming": check.resume, "revision": machine.revision,
+        "executable": EXECUTABLE, "sha256": item.sha256, "services": JOBS,
+        "edge_uid": machine.edge_uid, "issuer_uid": machine.issuer_uid,
+        "files": files, "state": STATE, "runtime": RUNTIME, "accounts": accounts,
+        "local": {"protocol": "tcp", "addresses": activation::addresses(machine.local.port)},
+        "previous_port": old_port, "backend": machine.backend, "audiences": ["loopback"],
+        "port_change": old_port.filter(|port| *port != machine.local.port).map(|_| "Existing HTTPS URLs, bookmarks, browser origins and callback allowlists will change."),
+        "trust": {"fingerprint": (!item.fingerprint.is_empty()).then_some(&item.fingerprint),
+            "certificate": if removing { format!("{ARCHIVE}/{}.crt", item.fingerprint) } else { ANCHOR.to_owned() },
+            "changed": false,
+            "action": if removing { "Review and remove the exact CA separately on each client. No external DNS or network grants were configured." }
+                else { "Sign in again after enrollment. Run parcela doctor, then use parcela trust in a terminal for optional OS trust." }},
+        "retained": if removing { vec!["source", "application data", "retired account state", "disabled service identities", "system trust"] } else { vec![] },
+    }))
+}
+
+pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
+    // SAFETY: integer-only process identity queries.
+    ensure!(
+        unsafe { libc::geteuid() == 0 && libc::getuid() == 0 },
+        "administrator privileges are required, including for an exact plan"
+    );
+    let mut artifact = Artifact::inspect()?;
+    admin_directory(Path::new("/run/systemd/system"))
+        .context("native setup requires a running systemd Linux host")?;
+    for name in ["systemctl", "systemd-sysusers", "groupdel"] {
+        tool(name)?;
+    }
+    ensure!(
+        files::inspect(Path::new("/usr/bin/parcela"))?.is_none(),
+        "an existing /usr/bin/parcela would shadow this installation"
+    );
+    let previous = Journal::read()?;
+    if opts.is_none()
+        && previous
+            .as_ref()
+            .is_none_or(|j| j.installed.is_none() && j.pending.is_none())
+    {
+        Jobs::load(false)?;
+        return Ok(json!({"schema": 1, "operation":"uninstall", "plan":plan, "changed":false}));
+    }
+    let mut ids = Identities::load()?;
+    let mut journal = match Journal::read()? {
+        Some(state) => state,
+        None => Journal {
+            schema: 1,
+            roles: ids.roles()?,
+            installed: None,
+            pending: None,
+        },
+    };
+    let owned = journal.owned().cloned().collect::<Vec<_>>();
+    let resume = journal.pending.is_some();
+    journal.begin(opts, &mut ids, &artifact.sha256)?;
+    let check = preflight(&journal, &owned, &ids, resume)?;
+    let preview = report(&journal, &check, true)?;
+    if plan || !check.changes {
+        return report(&journal, &check, plan);
+    }
+    eprintln!("{}", serde_json::to_string_pretty(&preview)?);
+    files::parents(Path::new(STATE))?;
+    let lock = File::open(STATE)?;
+    lock.try_lock()
+        .context("another installer owns the machine")?;
+    ensure!(
+        Journal::read()? == previous,
+        "installation changed during preflight; rerun the plan"
+    );
+    journal.save()?;
+    if opts.is_some() {
+        apply(&mut journal, &check, &mut artifact)?;
+    } else {
+        remove(&journal, &check.jobs)?;
+    }
+    let result = report(&journal, &check, false)?;
+    journal.installed = journal.pending.take().unwrap().next;
+    journal.save()?;
+    Ok(result)
+}
+
+fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> Result<()> {
+    let change = journal.pending.as_mut().unwrap();
+    let target = change.next.as_mut().unwrap();
+    let machine = &target.machine;
+    let old = journal.installed.as_ref();
+    identities::provision(&check.identities)?;
+    Identities::load()?.prepare(journal.roles, Some(machine), false, &Default::default())?;
+    for path in [
+        files::CONFIG,
+        "/opt/parcela/bin",
+        "/etc/tmpfiles.d",
+        "/etc/systemd/system",
+    ] {
+        files::parents(Path::new(path))?;
+    }
+    for dir in directories(machine) {
+        dir.create()?;
+    }
+    for account in &machine.accounts {
+        if let Some(proof) = change.proofs.get(&account.id) {
+            files::write(&account.proof_file(), proof, 0o440, account.proof_gid)?;
+            account.verify(&account.read_proof()?)?;
+        }
+    }
+    let anchor = issuer::provision(
+        Path::new(MAINTENANCE),
+        Path::new(SIGNER),
+        machine.issuer_uid,
+    )?;
+    ensure!(
+        target.fingerprint.is_empty() || target.fingerprint == anchor.fingerprint(),
+        "CA root changed"
+    );
+    anchor.write(Path::new(ANCHOR))?;
+    target.fingerprint = anchor.fingerprint();
+
+    if !check.reserved {
+        systemd::reserve(machine, old.map(|d| &d.machine))?;
+    }
+    artifact.install()?;
+    for (path, text) in systemd::units(machine.local.port) {
+        files::write(Path::new(&path), &text, 0o644, 0)?;
+    }
+    files::write(
+        Path::new(systemd::TMPFILES),
+        &systemd::runtime(machine),
+        0o644,
+        0,
+    )?;
+    for (path, target) in systemd::links() {
+        files::link(Path::new(&path), &target)?;
+    }
+    // Last durable commit point: PID 1 must already own both addresses.
+    files::write(
+        Path::new(POLICY),
+        &serde_json::to_string_pretty(machine)?,
+        0o644,
+        0,
+    )?;
+    if let Some(previous) = old {
+        for account in previous.machine.accounts.iter().filter(|a| a.enabled) {
+            if !machine
+                .accounts
+                .iter()
+                .any(|a| a.enabled && a.id == account.id)
+            {
+                revoke(account)?;
+            }
+        }
+    }
+    files::remove(Path::new(systemd::SWITCH))?;
+    if !check.reserved || !check.jobs.ready(machine) || check.resume {
+        systemd::control(&["daemon-reload"])?;
+    }
+    if old.is_some_and(|d| d.sha256 != target.sha256) {
+        systemd::control(&["restart", ISSUER_JOB, EDGE_JOB])?;
+    } else if !check.reserved || !check.jobs.ready(machine) || check.resume {
+        systemd::control(&["start", ISSUER_JOB, EDGE_JOB])?;
+    }
+    systemd::wait_ready(machine)
+}
+
+fn revoke(account: &Account) -> Result<()> {
+    files::remove(&account.proof_file())?;
+    files::retire(
+        &account.directory(),
+        &Path::new(files::RETIRED).join(account.id.to_string()),
+    )?;
+    files::retire(
+        &account.runtime(),
+        &Path::new(RUNTIME)
+            .join("retired")
+            .join(account.id.to_string()),
+    )?;
+    Identities::load()?.release_group(account)
+}
+
+fn remove(journal: &Journal, jobs: &Jobs) -> Result<()> {
+    let previous = journal
+        .installed
+        .as_ref()
+        .context("no deployment to remove")?;
+    let machine = &previous.machine;
+    let archived = Path::new(ARCHIVE).join(format!("{}.crt", previous.fingerprint));
+    if files::inspect(Path::new(ANCHOR))?.is_some() {
+        files::parents(Path::new(ARCHIVE))?;
+        Anchor::read(Path::new(ANCHOR), 0)?.write(&archived)?;
+    }
+    ensure!(
+        Anchor::read(&archived, 0)?.fingerprint() == previous.fingerprint,
+        "CA archive mismatch"
+    );
+    let mut stop = vec!["stop"];
+    stop.extend(JOBS.into_iter().filter(|unit| jobs.active(unit)));
+    if stop.len() > 1 {
+        systemd::control(&stop)?;
+    }
+    for path in systemd::links().keys() {
+        files::remove(Path::new(path))?;
+    }
+    for path in documents(machine)?.keys() {
+        files::remove(Path::new(path))?;
+    }
+    systemd::control(&["daemon-reload"])?;
+    for account in machine.accounts.iter().filter(|a| a.enabled) {
+        revoke(account)?;
+    }
+    for role in ["issuer", "edge"] {
+        files::retire(
+            &Path::new(RUNTIME).join(role),
+            &Path::new(RUNTIME)
+                .join("retired")
+                .join(format!("{role}-{}", machine.id)),
+        )?;
+    }
+    files::retire(
+        Path::new(EDGE_STATE),
+        &Path::new(files::RETIRED).join(format!("edge-{}", machine.id)),
+    )?;
+    for path in [
+        format!("{SIGNER}/issuer.pem"),
+        format!("{MAINTENANCE}/root.pem"),
+        ANCHOR.into(),
+        EXECUTABLE.into(),
+        systemd::SWITCH.into(),
+    ] {
+        files::remove(Path::new(&path))?;
+    }
+    Ok(())
+}

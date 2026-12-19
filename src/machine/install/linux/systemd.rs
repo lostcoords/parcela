@@ -1,0 +1,376 @@
+//! Ask PID 1 to own the listeners, including on the default high port. The
+//! same boot path is used for explicit 443. No executable gains capabilities.
+use super::{
+    activation::addresses,
+    command,
+    files::{self, Documents, Links},
+    identities::{EDGE, ISSUER},
+    policy::*,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    net::{IpAddr, SocketAddr},
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const SOCKET: &str = "parcela-https.socket";
+pub const EDGE_JOB: &str = "parcela-edge.service";
+pub const ISSUER_JOB: &str = "parcela-issuer.service";
+pub const JOBS: [&str; 3] = [SOCKET, EDGE_JOB, ISSUER_JOB];
+const UNITS: &str = "/etc/systemd/system";
+pub const SWITCH: &str = "/var/lib/parcela/switching";
+pub const TMPFILES: &str = "/etc/tmpfiles.d/parcela.conf";
+
+pub fn units(port: u16) -> Documents {
+    let socket = format!(
+        "[Unit]
+Description=Parcela loopback HTTPS
+
+[Socket]
+ListenStream=127.0.0.1:{port}
+ListenStream=[::1]:{port}
+BindIPv6Only=ipv6-only
+ReusePort=no
+Service={EDGE_JOB}
+
+[Install]
+WantedBy=sockets.target
+"
+    );
+    let edge = service(
+        EDGE,
+        "__edge",
+        &format!("Requires={SOCKET}\nWants={ISSUER_JOB}\nAfter={SOCKET} {ISSUER_JOB}\n"),
+        &format!("{EDGE_STATE} {RUNTIME}/edge"),
+    );
+    let issuer = service(ISSUER, "__issuer", "", &format!("{RUNTIME}/issuer"));
+    BTreeMap::from([
+        (format!("{UNITS}/{SOCKET}"), socket),
+        (format!("{UNITS}/{EDGE_JOB}"), edge),
+        (format!("{UNITS}/{ISSUER_JOB}"), issuer),
+    ])
+}
+
+fn service(role: &str, action: &str, dependencies: &str, writable: &str) -> String {
+    format!(
+        "[Unit]
+Description=Parcela {role}
+After=systemd-tmpfiles-setup.service
+ConditionPathExists={POLICY}
+ConditionPathExists=!{SWITCH}
+{dependencies}
+[Service]
+Type=exec
+User={role}
+Group={role}
+UMask=0027
+ExecStart={EXECUTABLE} {action}
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths={writable}
+
+[Install]
+WantedBy=multi-user.target
+"
+    )
+}
+
+pub fn links() -> Links {
+    let mut links = BTreeMap::from([(files::LINK.into(), EXECUTABLE.into())]);
+    for name in JOBS {
+        let target = if name == SOCKET {
+            "sockets"
+        } else {
+            "multi-user"
+        };
+        links.insert(
+            format!("{UNITS}/{target}.target.wants/{name}"),
+            format!("{UNITS}/{name}"),
+        );
+    }
+    links
+}
+
+pub fn runtime(machine: &Machine) -> String {
+    let mut text = format!(
+        "d {RUNTIME} 0755 root root -\nd {RUNTIME}/edge 0755 {EDGE} {EDGE} -\nd {RUNTIME}/issuer 2750 {ISSUER} {EDGE} -\n"
+    );
+    for a in machine.accounts.iter().filter(|a| a.enabled) {
+        text.push_str(&format!(
+            "d {} 2750 {} {EDGE} -\n",
+            a.runtime().display(),
+            a.uid
+        ));
+    }
+    text
+}
+
+pub fn control(args: &[&str]) -> Result<()> {
+    command("systemctl", args)?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Unit {
+    active: bool,
+    path: String,
+    overrides: bool,
+    listen: Vec<SocketAddr>,
+}
+
+fn network_stream(value: &str) -> Option<SocketAddr> {
+    let address = value.strip_suffix(" (Stream)")?;
+    if let Some(port) = address
+        .strip_prefix("*:")
+        .and_then(|s| s.parse().ok())
+        .or_else(|| address.parse::<u16>().ok())
+    {
+        return Some(([0; 4], port).into());
+    }
+    address.parse().ok()
+}
+
+fn parse_units(output: &str) -> BTreeMap<String, Unit> {
+    let mut units = BTreeMap::new();
+    for block in output.split("\n\n") {
+        let mut unit = Unit::default();
+        let mut name = "";
+        for (key, value) in block.lines().filter_map(|line| line.split_once('=')) {
+            match key {
+                "Id" => name = value,
+                "ActiveState" => {
+                    unit.active = matches!(value, "active" | "activating" | "reloading")
+                }
+                "FragmentPath" => unit.path = value.into(),
+                "DropInPaths" => unit.overrides = !value.is_empty(),
+                "Listen" => unit.listen.extend(network_stream(value)),
+                _ => {}
+            }
+        }
+        if !name.is_empty() {
+            units.insert(name.to_owned(), unit);
+        }
+    }
+    units
+}
+
+pub struct Jobs {
+    units: BTreeMap<String, Unit>,
+}
+
+impl Jobs {
+    pub fn load(managed: bool) -> Result<Self> {
+        let files = command(
+            "systemctl",
+            &[
+                "list-unit-files",
+                "--no-legend",
+                "--plain",
+                "parcela-*.service",
+                "parcela-*.socket",
+            ],
+        )?;
+        let units = parse_units(&command(
+            "systemctl",
+            &[
+                "show",
+                "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths",
+                "*.socket",
+                "parcela-*.service",
+            ],
+        )?);
+        for name in files
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .chain(units.keys().map(String::as_str))
+        {
+            if JOBS.contains(&name) {
+                ensure!(
+                    managed,
+                    "pre-existing systemd job {name}; inspect and retire it separately"
+                );
+                if let Some(unit) = units.get(name) {
+                    ensure!(
+                        !unit.overrides
+                            && (unit.path == format!("{UNITS}/{name}")
+                                || !unit.active && unit.path.is_empty()),
+                        "unexpected unit path or override for {name}"
+                    );
+                }
+            }
+            ensure!(
+                !matches!(
+                    name,
+                    "parcela-https.service"
+                        | "parcela-http.service"
+                        | "parcela-http.socket"
+                        | "parcela-lan.service"
+                        | "parcela-lan.socket"
+                ),
+                "legacy job {name} requires separate removal"
+            );
+        }
+        Ok(Self { units })
+    }
+
+    pub fn active(&self, job: &str) -> bool {
+        self.units.get(job).is_some_and(|unit| unit.active)
+    }
+
+    pub fn check_port(&self, port: u16, owned: &[u16]) -> Result<bool> {
+        let pair = addresses(port);
+        let existing = owned.contains(&port)
+            && self.active(SOCKET)
+            && self.units[SOCKET].listen.len() == 2
+            && pair
+                .iter()
+                .all(|address| self.units[SOCKET].listen.contains(address));
+        for (name, unit) in self.units.iter().filter(|(_, u)| u.active) {
+            if name == SOCKET && existing {
+                continue;
+            }
+            for addr in &unit.listen {
+                if overlaps(*addr, port) {
+                    occupied(*addr, name)?;
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            let table = fs::read_to_string(file)
+                .with_context(|| format!("inspect Linux TCP sockets in {file}"))?;
+            for line in table.lines().skip(1) {
+                let Some((address, uid)) = tcp_listener(line)? else {
+                    continue;
+                };
+                if overlaps(address, port)
+                    && !(existing && pair.contains(&address) && uid == 0 && seen.insert(address))
+                {
+                    occupied(address, &format!("UID {uid}"))?;
+                }
+            }
+        }
+        ensure!(
+            !existing || seen.len() == 2,
+            "cannot verify both systemd loopback listeners"
+        );
+        Ok(existing)
+    }
+
+    pub fn ready(&self, machine: &Machine) -> bool {
+        JOBS.iter().all(|name| self.active(name)) && sockets_ready(machine)
+    }
+}
+
+fn sockets_ready(machine: &Machine) -> bool {
+    [
+        (ISSUER_SOCKET, machine.issuer_uid),
+        (EDGE_SOCKET, machine.edge_uid),
+    ]
+    .into_iter()
+    .all(|(path, uid)| {
+        fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid)
+    })
+}
+
+pub fn wait_ready(machine: &Machine) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if sockets_ready(machine) {
+            let jobs = Jobs::load(true)?;
+            if jobs.ready(machine) && jobs.check_port(machine.local.port, &[machine.local.port])? {
+                return Ok(());
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    bail!("service startup incomplete; inspect {EDGE_JOB} and {ISSUER_JOB}, then rerun install")
+}
+
+fn occupied(address: SocketAddr, owner: &str) -> Result<()> {
+    bail!(
+        "TCP {address} is already held by {owner}; leave it in place and explicitly choose --port 1443 or another free high port"
+    )
+}
+
+fn overlaps(address: SocketAddr, port: u16) -> bool {
+    let ip = address.ip().to_canonical();
+    address.port() == port && (ip.is_unspecified() || addresses(port).iter().any(|a| a.ip() == ip))
+}
+
+fn tcp_listener(row: &str) -> Result<Option<(SocketAddr, u32)>> {
+    let fields: Vec<_> = row.split_whitespace().collect();
+    ensure!(fields.len() >= 8, "truncated Linux socket table");
+    if fields[3] != "0A" {
+        return Ok(None);
+    }
+    let (ip, port) = fields[1]
+        .split_once(':')
+        .context("invalid Linux socket address")?;
+    let mut bytes = [0u8; 16];
+    ensure!(
+        matches!(ip.len(), 8 | 32) && ip.is_ascii(),
+        "invalid Linux address length"
+    );
+    for (word, encoded) in bytes.chunks_exact_mut(4).zip(ip.as_bytes().chunks_exact(8)) {
+        word.copy_from_slice(
+            &u32::from_str_radix(std::str::from_utf8(encoded)?, 16)?.to_ne_bytes(),
+        );
+    }
+    let ip = if ip.len() == 8 {
+        IpAddr::from(<[u8; 4]>::try_from(&bytes[..4])?)
+    } else {
+        IpAddr::from(bytes)
+    };
+    Ok(Some((
+        SocketAddr::new(ip, u16::from_str_radix(port, 16)?),
+        fields[7].parse()?,
+    )))
+}
+
+/// A failed full-pair bind must leave the previous policy and listening job
+/// intact. Never enable one family or silently choose a second port.
+pub fn reserve(next: &Machine, old: Option<&Machine>) -> Result<()> {
+    files::write(Path::new(SWITCH), "listener handover\n", 0o600, 0)?;
+    if old.is_some() {
+        control(&["stop", SOCKET, EDGE_JOB])?;
+    }
+    let result = start_socket(next.local.port);
+    if let (Err(error), Some(previous)) = (&result, old) {
+        control(&["stop", SOCKET, EDGE_JOB])?;
+        start_socket(previous.local.port).with_context(|| {
+            format!("new listener failed ({error}); previous listener restoration also failed")
+        })?;
+        files::remove(Path::new(SWITCH))?;
+        control(&["start", EDGE_JOB])?;
+    }
+    result
+}
+
+fn start_socket(port: u16) -> Result<()> {
+    for (path, text) in units(port) {
+        files::write(Path::new(&path), &text, 0o644, 0)?;
+    }
+    control(&["daemon-reload"])?;
+    control(&["start", SOCKET])?;
+    ensure!(
+        Jobs::load(true)?.check_port(port, &[port])?,
+        "systemd did not reserve both listeners"
+    );
+    Ok(())
+}
