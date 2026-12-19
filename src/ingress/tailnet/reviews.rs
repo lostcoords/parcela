@@ -1,7 +1,11 @@
 //! One optional review service on the embedded device. The adapter alone
 //! approves transport incarnations. No app or account receives a Claim.
 mod control;
+mod coverage;
 pub(super) use control::Control;
+#[cfg(test)]
+pub(crate) use coverage::TestOperator;
+pub use coverage::{Coverage, CoverageLease};
 
 use super::{Binding, Claim, Destination, Listener, Naming, Occupant, Peer, Pool, Target, issuer};
 use crate::ingress::{Registry, grant::preview::Launch};
@@ -12,7 +16,7 @@ use std::{
     net::IpAddr,
     num::NonZeroU64,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -28,6 +32,8 @@ struct Namespace {
     control: String,
     zone: String,
     ips: Vec<IpAddr>,
+    tls: Arc<rustls::ServerConfig>,
+    coverage: OnceLock<coverage::Bindings>,
     generation: Arc<AtomicU64>,
     routes: Registry,
     // The review service owns its own limits, even if the same OS account
@@ -44,6 +50,7 @@ struct Namespace {
 pub struct Reviewer {
     reviews: Reviews,
     approval: Arc<Approval>,
+    control: Option<Arc<coverage::Binding>>,
 }
 
 struct Approval {
@@ -64,6 +71,7 @@ pub(in crate::ingress) struct PrivateClaim {
 impl PrivateClaim {
     pub(in crate::ingress) fn admission(&self) -> Result<(String, String)> {
         ensure!(self.reviewer.active(), "review peer revoked");
+        self.reviewer.reviews.covered(&self.claim.name)?;
         Ok((
             self.reviewer.approval.peer.clone(),
             format!("https://{}", self.reviewer.control()),
@@ -112,6 +120,8 @@ impl Listener {
             control: control.into(),
             zone: zone.into(),
             ips: self.device.ips.clone(),
+            tls: self.edge.tls.config().clone(),
+            coverage: OnceLock::new(),
             generation: self.generation.clone(),
             routes: self.edge.routes.clone(),
             service: Uuid::new_v4(),
@@ -161,12 +171,15 @@ impl Reviews {
         Ok(Reviewer {
             reviews: self.clone(),
             approval,
+            control: None,
         })
     }
 
     pub(super) fn admit(&self, peer: &Peer) -> Option<(Reviewer, Arc<Occupant>)> {
         let approval = self.0.approvals.lock().ok()?.get(&peer.node)?.clone();
+        let control = self.covered(self.control()).ok()?;
         if peer.generation < approval.generation
+            || peer.generation < control.generation
             || peer.identity() != approval.peer
             || *approval.revoked.borrow()
         {
@@ -175,6 +188,7 @@ impl Reviews {
         let reviewer = Reviewer {
             reviews: self.clone(),
             approval,
+            control: Some(control),
         };
         Some((reviewer, self.0.connections.take(peer).ok()?))
     }
@@ -194,7 +208,9 @@ impl Reviewer {
     }
 
     pub fn active(&self) -> bool {
-        !*self.approval.revoked.borrow() && self.reviews.0.routes.stopped.has_changed().is_ok()
+        !*self.approval.revoked.borrow()
+            && self.reviews.0.routes.stopped.has_changed().is_ok()
+            && self.control.as_ref().is_none_or(|site| site.active())
     }
 
     pub async fn revoked(&self) {
@@ -203,6 +219,7 @@ impl Reviewer {
         tokio::select! {
             _ = revoked.wait_for(|ended| *ended) => {},
             _ = stopped.changed() => {},
+            _ = coverage::lost(self.control.as_deref()) => {},
         }
     }
 

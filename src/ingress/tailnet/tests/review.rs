@@ -81,7 +81,7 @@ async fn listener_approval_and_run_id_cannot_be_replayed_or_reassigned() -> Resu
     assert!(site.approve(&peer, Uuid::new_v4()).is_err());
     assert!(site.admit(&peer).is_none(), "accepted before approval");
     let live = first.peer("device", 12, NonZeroU64::MIN)?;
-    assert_eq!(site.admit(&live).unwrap().0.id(), reviewer.id());
+    assert!(site.admit(&live).is_none(), "missing operator coverage");
     let wrong = first.peer("device", 13, NonZeroU64::MIN)?;
     assert!(site.admit(&wrong).is_none());
     let foreign = next.peer("device", 12, NonZeroU64::MIN)?;

@@ -202,7 +202,7 @@ impl Slot {
 
     /// Swap key and complete chain as one unit, including when just the
     /// issuer has changed. A late response cannot revive a removed slot.
-    pub(super) fn install(&self, certificate: Certificate) -> Result<()> {
+    pub(in crate::ingress) fn install(&self, certificate: Certificate) -> Result<()> {
         ensure!(
             certificate.hostname() == &*self.name && certificate.binding == self.binding,
             "certificate binding mismatch"

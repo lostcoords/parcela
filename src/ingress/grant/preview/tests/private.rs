@@ -3,19 +3,18 @@
 use super::*;
 use crate::ingress::{
     Channel, Opening,
-    tailnet::{Device, Evidence, Listener, Naming, Reviewer, Reviews},
+    issuer::Certificates,
+    tailnet::{
+        Coverage, CoverageLease, Device, Evidence, Listener, Naming, Reviewer, Reviews,
+        TestOperator,
+    },
 };
 use hyper::{
     Response,
     client::conn::{http1, http2},
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use rustls::{
-    ClientConfig, RootCertStore,
-    pki_types::{PrivatePkcs8KeyDer, ServerName},
-    server::{ClientHello, ResolvesServerCert},
-    sign::CertifiedKey,
-};
+use rustls::{ClientConfig, pki_types::ServerName};
 use std::{
     collections::HashMap,
     num::NonZeroU64,
@@ -29,52 +28,30 @@ use tokio::{
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 const DEVICE: &str = "parcela-abcdefghij234567.tail-test.ts.net";
-const CONTROL: &str = "review.control.example";
-const ZONE: &str = "apps.preview.example";
+const CONTROL: &str = "review.control.test";
+const ZONE: &str = "apps.preview.test";
 const APP: &str = "one.dev.example";
-
-#[derive(Debug)]
-struct Certs(HashMap<String, Arc<CertifiedKey>>);
-
-impl ResolvesServerCert for Certs {
-    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let name = hello.server_name()?;
-        let slot = if name.split_once('.')?.1 == ZONE {
-            ZONE
-        } else {
-            name
-        };
-        self.0.get(slot).cloned()
-    }
-}
 
 struct DeviceFixture {
     device: Listener,
     site: Reviews,
     reviewer: Reviewer,
     tls: ClientConfig,
+    coverage: Coverage,
+    _control: CoverageLease,
+    _operator: TestOperator,
     calls: Arc<AtomicUsize>,
 }
 
 impl DeviceFixture {
-    fn new() -> Result<Self> {
+    async fn new() -> Result<Self> {
         let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut roots = RootCertStore::empty();
-        let mut certs = Certs(HashMap::default());
-        for name in [DEVICE, CONTROL, ZONE, APP] {
-            let san = if name == ZONE {
-                format!("*.{ZONE}")
-            } else {
-                name.into()
-            };
-            let issued = rcgen::generate_simple_self_signed(vec![san])?;
-            roots.add(issued.cert.der().clone())?;
-            let key = CertifiedKey::from_der(
-                vec![issued.cert.der().clone()],
-                PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()).into(),
-                &crypto,
-            )?;
-            certs.0.insert(name.into(), Arc::new(key));
+        let operator = TestOperator::new(CONTROL, ZONE)?;
+        let certs = Arc::new(Certificates::operator());
+        for name in [DEVICE, APP] {
+            let slot = certs.reserve(name, Uuid::new_v4())?;
+            slot.load_operator(&operator.exact(name)?, &operator.roots, &crypto)
+                .await?;
         }
         let account = Uuid::new_v4();
         let mut device = Listener::new(
@@ -84,14 +61,18 @@ impl DeviceFixture {
                 ips: vec!["100.64.0.1".parse()?],
             },
             Naming::Domains(HashMap::from([(account, "dev.example".into())])),
-            Arc::new(certs),
+            certs.clone(),
             crypto.clone(),
         )?;
         let site = device.reviews(CONTROL, ZONE)?;
+        let coverage = operator
+            .coverage(&site, certs)?
+            .with_test_dns(|_| vec!["100.64.0.1".parse().unwrap()])?;
+        let control = coverage.control().await?;
         let reviewer = site.approve(&device.peer("visitor", 12, NonZeroU64::MIN)?, account)?;
         let tls = ClientConfig::builder_with_provider(crypto)
             .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
+            .with_root_certificates(operator.roots.clone())
             .with_no_client_auth();
         Ok(Self {
             device,
@@ -99,6 +80,9 @@ impl DeviceFixture {
             reviewer,
             tls,
             calls: Arc::default(),
+            coverage,
+            _operator: operator,
+            _control: control,
         })
     }
 
@@ -229,7 +213,7 @@ fn admit(host: &str, origin: &str, ticket: &str) -> Request<Bytes> {
 
 #[tokio::test]
 async fn only_the_approved_peer_on_the_control_authority_reaches_the_handler() -> Result<()> {
-    let f = DeviceFixture::new()?;
+    let f = DeviceFixture::new().await?;
     let mut reserved = f.proof();
     reserved.peer.control_only();
     for invalid in [
@@ -262,7 +246,7 @@ async fn only_the_approved_peer_on_the_control_authority_reaches_the_handler() -
     let mut text = String::new();
     dashboard.read_to_string(&mut text).await?;
     assert_eq!(text, "dashboard");
-    for wrong in [APP, DEVICE, "review.control.example:444"] {
+    for wrong in [APP, DEVICE, "review.control.test:444"] {
         let denied = f.request(CONTROL, get(wrong, "/", "")).await?;
         assert_eq!(denied.status(), StatusCode::MISDIRECTED_REQUEST);
     }
@@ -317,11 +301,12 @@ async fn only_the_approved_peer_on_the_control_authority_reaches_the_handler() -
 
 #[tokio::test]
 async fn only_a_matching_private_check_and_guest_can_publish() -> Result<()> {
-    let f = DeviceFixture::new()?;
+    let f = DeviceFixture::new().await?;
     let session = Uuid::new_v4();
     let run = Uuid::new_v4();
     let mut launch = f.reviewer.launch(run, session)?;
     let host = launch.name();
+    let _coverage = f.coverage.launch(&f.reviewer, &host, run).await?;
     let _check = launch.start_check()?;
     let mut fixture = Launch::local_fixture(run, session, 23456)?;
     assert!(
@@ -330,11 +315,18 @@ async fn only_a_matching_private_check_and_guest_can_publish() -> Result<()> {
             .is_err()
     );
     assert!(f.tls(&host, f.proof(), b"http/1.1").await.is_err());
-    let mut other = f.reviewer.launch(Uuid::new_v4(), session)?;
+    let id = Uuid::new_v4();
+    let mut uncovered = f.reviewer.launch(id, session)?;
+    let check = uncovered.start_check()?;
+    assert!(uncovered.ready_private(Arc::new(App(id)), check).is_err());
+    let id = Uuid::new_v4();
+    let mut other = f.reviewer.launch(id, session)?;
+    let _other = f.coverage.launch(&f.reviewer, &other.name(), id).await?;
     let check = other.start_check()?;
     assert!(other.ready_private(Arc::new(App(run)), check).is_err());
     let id = Uuid::new_v4();
     let mut pending = f.reviewer.launch(id, session)?;
+    let _pending = f.coverage.launch(&f.reviewer, &pending.name(), id).await?;
     let current = pending.start_check()?;
     f.reviewer.revoke();
     assert!(pending.ready_private(Arc::new(App(id)), current).is_err());
@@ -343,7 +335,7 @@ async fn only_a_matching_private_check_and_guest_can_publish() -> Result<()> {
 
 #[tokio::test]
 async fn ticket_handoff_and_peer_loss_affect_only_one_run_on_the_device() -> Result<()> {
-    let f = DeviceFixture::new()?;
+    let f = DeviceFixture::new().await?;
     let (events, mut received) = mpsc::unbounded_channel();
     let share = f
         .device
@@ -366,6 +358,7 @@ async fn ticket_handoff_and_peer_loss_affect_only_one_run_on_the_device() -> Res
     let run = Uuid::new_v4();
     let mut launch = f.reviewer.launch(run, Uuid::new_v4())?;
     let name = launch.name();
+    let _coverage = f.coverage.launch(&f.reviewer, &name, run).await?;
     let suffix = name
         .strip_prefix("pr-")
         .unwrap()

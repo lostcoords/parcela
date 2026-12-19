@@ -3,7 +3,9 @@
 //! verified stream metadata. No account, project or HTTP input reaches here.
 mod reviews;
 pub(in crate::ingress) use reviews::PrivateClaim;
-pub use reviews::{Reviewer, Reviews};
+#[cfg(test)]
+pub(crate) use reviews::TestOperator;
+pub use reviews::{Coverage, CoverageLease, Reviewer, Reviews};
 
 use super::{
     Binding, Claim, Edge, Entry, Names, Reservation, ServerLifetime, Source, issuer, policy,

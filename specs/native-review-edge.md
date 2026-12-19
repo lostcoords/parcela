@@ -17,14 +17,13 @@ There is no additional listening socket, Service registration or public URL.
    `ts.net` name. Only mutually trusted frontend code and disposable data
    can share a preview site. A fresh host does not prevent sibling-domain
    cookie writes or browser code from sending data elsewhere.
-2. Before boot, verify that private DNS for the control host and the actual
-   launch name reaches only the enrolled embedded device. Provision independent
-   operator certificate scopes for the exact control name and preview children.
-   Verify the key, chain, name, trust roots and expiry before use. Load a slot
-   for each exact SNI in the listener resolver. Renew it off the request path,
-   withdraw on lost coverage and remove each retired slot by its binding.
-   The routing library accepts the listener's resolver. It cannot establish
-   DNS ownership, perform this preflight or renew operator certificates.
+2. Provision private DNS for the exact control host and preview wildcard.
+   Supply `Reviews::coverage` with the device listener's `Certificates::operator`
+   cache, two operator assignments and the pinned trust store. The control
+   assignment uses `Scope::Exact`. The preview assignment uses
+   `Scope::Children` with only the dedicated wildcard in the certificate.
+   Keep the lease returned by `Coverage::control().await` for the lifetime
+   of this control service. Missing coverage blocks dispatch.
 3. Call `Reviews::approve` only for a monitored private node, user, current
    incarnation and authorized account. The approval has a fresh peer UUID.
    Check `Reviewer::account()` and `Reviewer::control()` against the trusted
@@ -41,11 +40,35 @@ There is no additional listening socket, Service registration or public URL.
    account selection and explicit consent. Never pass guest bytes to this
    callback. An ordinary app grant confers no review privilege.
 
+## Coverage checks
+
+The edge looks up the absolute control name or exact allocated preview
+name through the operator's resolver. It requires one to sixteen answers,
+all enrolled device addresses. The issuer checks file ownership and mode,
+the key, the entire chain, validity, trust and the requested name. The edge
+publishes only the verified result in the matching SNI slot. It performs
+the lookup and reads on at most eight blocking workers. Each check gets
+three seconds. Cancellation or timeout discards late results.
+
+The worker repeats both checks five seconds after each success. Failure,
+expiry or evidence older than twelve seconds ends access. Explicit
+withdrawal signals the workers. They also check for lost coverage every
+200 ms. A fresh control slot cannot revive an old connection or grant.
+Keep the operator's certificate issuance and renewal job separate. The
+edge reloads the configured files and never contacts a public CA. The
+operator must establish DNS ownership and verify resolution from the
+reviewer's network. The edge observes the device's resolver only.
+
 ## One launch
 
 Reserve the durable [machine slot](native-review-budget.md) first. Use the
-confirmed operation and session UUIDs with `Reviewer::launch`. Supply the
-resulting HTTPS origin to the [guest](native-review-channel.md). The opaque
+confirmed operation and session UUIDs with `Reviewer::launch`. Before boot,
+obtain `Coverage::launch(&reviewer, &launch.name(), operation).await`.
+This checks the exact allocation and the live control lease on the same
+listener. Hold both leases and watch `revoked()` independently of any
+provider work. Losing preview coverage retires that route. Losing control
+coverage also closes dependent previews. Supply the resulting HTTPS
+origin to the [guest](native-review-channel.md). The opaque
 name has a fresh 16-character Base32 suffix. The listener consumes the
 operation ID once and retires the name even if preparation fails. These
 tombstones live in memory. The trusted service must enforce durable operation
@@ -69,11 +92,14 @@ releasing capacity. Previously delivered browser code can keep running.
 
 Run `cargo test --locked --features private-ingress --lib ingress::` with
 isolated state. The tests use real TLS over connected Unix sockets, synthetic
-private stream metadata, in-memory certificate roots and a synthetic guest.
+private stream metadata, synthetic DNS for reserved `.test` names,
+temporary operator certificates, in-memory roots and a synthetic guest.
 They cover separate site assignment, stale peer rejection, HTTP/1.1 and
 HTTP/2 control authority, concurrent ticket redemption, strict origin and
 cookie checks, revocation of an event stream and an upgraded WebSocket,
-and an unaffected ordinary app.
+and an unaffected ordinary app. Coverage tests exercise mixed DNS answers,
+untrusted chains, certificate rotation and expiry, cancelled and overdue
+lookups, and replacement of a control slot.
 
 This does not verify operator DNS, certificate rotation on a deployed
 device, SDK peer monitoring, GitHub, KVM, physical browsers or installation.
