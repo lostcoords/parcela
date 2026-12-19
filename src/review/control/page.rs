@@ -1,9 +1,9 @@
 //! Server-rendered documents on the trusted control origin only. Executable
 //! script and CSS bytes are constant. Neither the PR nor the provider supplies
 //! a URL, a form destination or HTML.
-use super::{Execution, Phase};
+use super::{Execution, Phase, Ticket};
 use crate::{
-    ingress::grant::preview::{PATH, Ticket},
+    ingress::grant::preview::PATH,
     review::{
         authority::{Login, Offer, Redirect},
         boot_time,
@@ -305,7 +305,7 @@ pub(super) fn progress(id: Uuid, phase: Phase) -> Reply {
 
 pub(super) fn handoff(name: &str, ticket: Ticket) -> Reply {
     let action = format!("https://{name}{PATH}");
-    let secret = ticket.into_form_value();
+    let secret = ticket.as_str();
     let body = format!(
         r#"<p>Continue to the disposable app in this browser.</p>
 <form method="post" action="{action}" id="open"><input type="hidden" name="ticket" value="{secret}"><button>Open preview</button></form>"#

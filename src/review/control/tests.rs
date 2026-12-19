@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     ingress::{
         issuer::Certificates,
-        tailnet::{Device, Evidence, Listener, Naming, TestOperator},
+        tailnet::{Coverage, Device, Evidence, Listener, Naming, Reviewer, TestOperator},
     },
     review::fixture,
 };
@@ -24,9 +24,23 @@ use tokio::{
 const HOST: &str = "review.parcela.test";
 const ZONE: &str = "apps.preview.test";
 
+struct Site {
+    control: Control,
+    gateway: Gateway,
+    relay: Relay,
+    coverage: Coverage,
+    _sockets: tempfile::TempDir,
+}
+impl Site {
+    async fn shutdown(&self) -> Result<()> {
+        self.control.shutdown().await?;
+        self.gateway.shutdown().await
+    }
+}
+
 async fn device(
     execution: Option<Execution>,
-) -> Result<(Control, Listener, Reviewer, TestOperator, fixture::Provider)> {
+) -> Result<(Site, Listener, Reviewer, TestOperator, fixture::Provider)> {
     let (policy, github, installation, provider) = fixture::provider(HOST)?;
     let account = policy.account;
     let certs = Arc::new(Certificates::operator());
@@ -46,7 +60,18 @@ async fn device(
         .coverage(&reviews, certs)?
         .with_test_dns(|_| vec!["100.64.0.1".parse().unwrap()])?;
     let peer = reviews.approve(&listener.peer("test", 12, NonZeroU64::MIN)?, account)?;
-    let site = Control::open(policy, github, installation, coverage, execution).await?;
+    let sockets = tempfile::tempdir()?;
+    let endpoint = Endpoint::fixture(HOST, account, sockets.path().join("review.sock"));
+    let control = Control::open(policy, github, installation, endpoint.clone(), execution).await?;
+    let gateway = Gateway::open(endpoint, coverage.clone()).await?;
+    let relay = gateway.attach(peer.clone()).await?;
+    let site = Site {
+        control,
+        gateway,
+        relay,
+        coverage,
+        _sockets: sockets,
+    };
     Ok((site, listener, peer, operator, provider))
 }
 
@@ -62,15 +87,15 @@ fn visit() -> Request<Bytes> {
 async fn a_stable_link_and_foreign_peer_cannot_trigger_an_operation() -> Result<()> {
     let (site, _listener, peer, _operator, provider) = device(None).await?;
     let (_other, _listener2, foreign, _operator2, _provider2) = device(None).await?;
-    let login = site.handle(peer.clone(), visit()).await;
+    let login = site.relay.handle(peer.clone(), visit()).await;
     assert_eq!(login.status(), 200);
     assert_eq!(login.headers()["cache-control"], "private, no-store");
     let body = std::str::from_utf8(login.body())?;
     assert!(body.contains("Sign in with GitHub") && !body.contains("Launch and open"));
-    assert_eq!(site.handle(foreign, visit()).await.status(), 403);
+    assert_eq!(site.relay.handle(foreign, visit()).await.status(), 403);
     assert_eq!(provider.counts(), (0, 0));
     site.shutdown().await?;
-    assert_eq!(site.handle(peer, visit()).await.status(), 403);
+    assert_eq!(site.relay.handle(peer, visit()).await.status(), 403);
     Ok(())
 }
 
@@ -122,7 +147,7 @@ fn machine(budget: Budget) -> Result<Execution> {
     })
 }
 
-async fn serve(socket: TcpListener, listener: Listener, control: Control) -> Result<()> {
+async fn serve(socket: TcpListener, listener: Listener, control: Relay) -> Result<()> {
     loop {
         let (mut tcp, remote) = socket.accept().await?;
         ensure!(remote.ip().is_loopback(), "expected isolated browser");
@@ -177,7 +202,7 @@ async fn browser() -> Result<()> {
     };
     let (site, listener, peer, operator, provider) = device(execution).await?;
     File::create_new("operator.pem")?.write_all(operator.pem.as_bytes())?;
-    let server = tokio::spawn(serve(socket, listener, site.clone()));
+    let server = tokio::spawn(serve(socket, listener, site.relay.clone()));
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     report("ready");
     loop {
@@ -219,17 +244,17 @@ async fn browser() -> Result<()> {
 #[tokio::test]
 async fn cancelling_a_shutdown_waiter_cannot_release_a_worker_or_keep_tls_alive() -> Result<()> {
     let (site, _listener, _peer, _operator, _provider) = device(None).await?;
-    let coverage = site.0.state.coverage.clone();
+    let coverage = site.coverage.clone();
     let (release, gate) = std::sync::mpsc::channel::<()>();
-    drop(site.0.state.tasks.blocking(move || gate.recv())?);
-    let retained = site.clone();
+    drop(site.control.0.state.tasks.blocking(move || gate.recv())?);
+    let retained = site.control.clone();
     let timeout = Duration::from_millis(15);
     assert!(
-        tokio::time::timeout(timeout, site.shutdown())
+        tokio::time::timeout(timeout, site.control.shutdown())
             .await
             .is_err()
     );
-    assert!(!retained.0.state.site.active());
+    site.gateway.shutdown().await?;
     let replacement = coverage.control().await?;
     assert!(
         tokio::time::timeout(timeout, retained.shutdown())

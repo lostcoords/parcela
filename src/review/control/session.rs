@@ -1,12 +1,9 @@
 //! The control path keeps only credential digests, deadlines and cancellation
 //! handles. Stop and logout never wait for provider I/O or the VM broker.
-use super::{Phase, page};
-use crate::{
-    ingress::{grant::preview::Ticket, tailnet::Reviewer},
-    review::{
-        authority::{Login, Offer, Revocation},
-        boot_time,
-    },
+use super::{Peer, Phase, Ticket, page};
+use crate::review::{
+    authority::{Login, Offer, Revocation},
+    boot_time,
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -17,14 +14,14 @@ use uuid::Uuid;
 
 pub(super) struct Session {
     pub id: Uuid,
-    pub peer: Reviewer,
+    pub peer: Peer,
     pub revoked: Revocation,
     expires: Duration,
     current: Mutex<Option<Arc<Run>>>,
 }
 
 impl Session {
-    pub fn new(login: &Login, peer: Reviewer) -> Self {
+    pub fn new(login: &Login, peer: Peer) -> Self {
         Self {
             id: login.session,
             peer,

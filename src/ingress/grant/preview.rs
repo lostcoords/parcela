@@ -51,6 +51,23 @@ impl Guest for crate::review::channel::ReviewChannel {
     }
 }
 
+#[cfg(all(
+    feature = "private-ingress",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+impl sealed::Guest for crate::review::control::GuestBackend {}
+#[cfg(all(
+    feature = "private-ingress",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+impl Guest for crate::review::control::GuestBackend {
+    fn launch_id(&self) -> Uuid {
+        self.run()
+    }
+}
+
 /// Create immediately before boot. The absolute clock cannot slide with
 /// polling, a delayed attachment or a subsequent authorization check.
 pub struct Launch {

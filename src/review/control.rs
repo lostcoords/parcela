@@ -1,4 +1,4 @@
-//! Dedicated private control site. Only the device adapter supplies a Reviewer.
+//! Dedicated private control service. Only the edge can attach a reviewer.
 //! The GitHub clients, authority, operator policy and broker stay on the
 //! trusted side of the guest boundary. No project or CLI config enables this.
 mod broker;
@@ -6,6 +6,11 @@ mod page;
 mod request;
 mod session;
 mod tasks;
+mod transport;
+pub(crate) use transport::GuestBackend;
+pub use transport::{Assignment, Endpoint, Gateway, Relay};
+use transport::{Peer, Portal, Registry};
+type Ticket = zeroize::Zeroizing<String>;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +21,6 @@ use super::{
     sandbox::Runtime,
     source::Manifest,
 };
-use crate::ingress::tailnet::{Coverage, CoverageLease, Reviewer};
 use anyhow::{Result, ensure};
 use hyper::{Request, body::Bytes};
 use page::Reply;
@@ -58,8 +62,7 @@ enum Phase {
 struct State {
     account: Uuid,
     slug: String,
-    coverage: Coverage,
-    site: CoverageLease,
+    links: Registry,
     authority: RwLock<Authority<GitHubApp>>,
     app: Installation,
     execution: Option<Execution>,
@@ -70,11 +73,8 @@ struct State {
 }
 
 impl State {
-    fn admits(&self, peer: &Reviewer) -> bool {
-        self.tasks.healthy()
-            && !self.closed.ended()
-            && peer.account() == self.account
-            && self.site.admits(peer)
+    fn admits(&self, peer: &Peer) -> bool {
+        self.tasks.healthy() && !self.closed.ended() && self.links.admits(peer)
     }
     fn expire(&self) {
         self.sessions
@@ -99,7 +99,6 @@ impl State {
             tokio::select! {
                 biased;
                 _=self.closed.revoked()=>return Ok(()),
-                _=self.site.revoked()=>{self.close();return Ok(())},
                 _=tokio::time::sleep(Duration::from_secs(1))=>self.expire(),
             }
             if !self.tasks.healthy() {
@@ -126,7 +125,6 @@ impl State {
     fn close(&self) {
         self.tasks.close();
         self.closed.revoke();
-        self.site.close();
         for (_, session) in self.sessions.lock().expect("review logins").drain() {
             session.revoked.revoke();
         }
@@ -155,7 +153,7 @@ impl State {
     fn provider(
         &self,
         action: Action,
-        peer: Reviewer,
+        peer: Peer,
         req: Request<Bytes>,
         session: Option<Arc<Session>>,
     ) -> Reply {
@@ -184,7 +182,7 @@ impl State {
                 };
                 let url = format!(
                     "https://{}/github/callback?{}",
-                    self.site.name(),
+                    self.links.host(),
                     req.uri().query().unwrap_or_default()
                 );
                 let Ok(login) = authority.callback(browser, &url) else {
@@ -259,7 +257,7 @@ impl Control {
         policy: Policy,
         github: GitHubApp,
         app: Installation,
-        coverage: Coverage,
+        endpoint: Endpoint,
         execution: Option<Execution>,
     ) -> Result<Self> {
         ensure!(
@@ -272,16 +270,12 @@ impl Control {
         let slug = policy.slug.clone();
         let authority = Authority::new(policy, github)?;
         app.bind(&authority)?;
-        let site = coverage.control().await?;
-        ensure!(
-            site.name() == authority.policy().control && site.active(),
-            "invalid review control site"
-        );
+        let (links, listener) =
+            Registry::listen(endpoint, account, &authority.policy().control).await?;
         let state = Arc::new(State {
             account,
             slug,
-            coverage,
-            site,
+            links,
             app,
             execution,
             authority: RwLock::new(authority),
@@ -290,18 +284,31 @@ impl Control {
             closed: Revocation::new(),
             tasks: tasks::Tasks::new(),
         });
+        state.tasks.start(state.clone().accept(listener))?;
         state.tasks.start(state.clone().monitor())?;
         Ok(Self(Arc::new(Owner { state })))
     }
 
+    pub async fn shutdown(&self) -> Result<()> {
+        self.0.state.close();
+        self.0.state.tasks.drained().await
+    }
+}
+
+impl State {
     /// The device adapter has checked SNI, exact authority and the approved
     /// private peer. No dashboard session or app grant is meaningful here.
-    pub async fn handle(&self, peer: Reviewer, req: Request<Bytes>) -> hyper::Response<Bytes> {
-        let state = &self.0.state;
+    async fn handle(
+        self: &Arc<Self>,
+        peer: Peer,
+        req: Request<Bytes>,
+        continuation: tokio::sync::oneshot::Receiver<tokio::net::UnixStream>,
+    ) -> hyper::Response<Bytes> {
+        let state = self;
         if !state.admits(&peer) {
             return page::denied();
         }
-        let Some(action) = request::parse(&req, state.site.name(), &state.slug) else {
+        let Some(action) = request::parse(&req, state.links.host(), &state.slug) else {
             return page::denied();
         };
         let session = state.lookup(Browser {
@@ -349,6 +356,7 @@ impl Control {
                         run,
                         req.into_parts().0.headers,
                         permit,
+                        continuation,
                     ))
                     .is_err()
                 {
@@ -376,10 +384,5 @@ impl Control {
         } else {
             page::denied()
         }
-    }
-
-    pub async fn shutdown(&self) -> Result<()> {
-        self.0.state.close();
-        self.0.state.tasks.drained().await
     }
 }
