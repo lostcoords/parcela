@@ -2,7 +2,7 @@
 //! contacting the edge. Only a confirmed release clears it. Names, labels,
 //! checkout paths and branch names are never resource identifiers.
 use super::super::{
-    checkout::{Repository, RepositoryId},
+    checkout::{Repository, RepositoryId, Workspace},
     edge::store::{Allocation, Plan},
     policy::{Account, digest},
 };
@@ -10,7 +10,7 @@ use crate::{
     project::config::{self, Manifest},
     state::{
         private,
-        registry::{Endpoint, Role, Workspace, checkout_identity},
+        registry::{self, Endpoint, Role, checkout_identity},
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -92,22 +92,7 @@ pub fn document(source: &Path) -> Result<String> {
 
 impl Checkout {
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            checkout_identity(&self.source).with_context(|| format!(
-                "checkout_unavailable: inspect parcela -w {} status",
-                self.id
-            ))? == self.identity,
-            "checkout_replaced: inspect parcela -w {} status before using this path",
-            self.id
-        );
-        let repo = Repository::locate(&self.source)?;
-        ensure!(
-            self.vcs == repo.vcs && self.repository == repo.identity,
-            "repository_changed: cannot verify the original {} checkout for {}",
-            self.vcs,
-            self.id
-        );
-        Ok(())
+        self.resource().verified().map(|_| ())
     }
 
     pub fn state(&self) -> &'static str {
@@ -120,14 +105,6 @@ impl Checkout {
     }
 
     pub fn moved(&self, source: &Path) -> Result<(Self, Manifest)> {
-        ensure!(
-            self.identity.starts_with("born:")
-                && self
-                    .repository
-                    .as_ref()
-                    .is_none_or(RepositoryId::verifiable),
-            "move_unverifiable: a move requires directory creation times"
-        );
         ensure!(
             checkout_identity(&self.source).ok().as_ref() != Some(&self.identity),
             "already_registered: the original checkout is still at {:?}",
@@ -187,14 +164,18 @@ impl Checkout {
 
     pub fn resource(&self) -> Workspace {
         Workspace {
-            id: self.id.to_string(),
-            project_id: self.project_id.clone(),
-            source: self.source.clone(),
-            role: self.role,
-            label: self.label.clone(),
-            hostname: String::new(),
-            generation: 0,
-            vcs: self.vcs.clone(),
+            context: registry::Workspace {
+                id: self.id.to_string(),
+                project_id: self.project_id.clone(),
+                source: self.source.clone(),
+                role: self.role,
+                label: self.label.clone(),
+                hostname: String::new(),
+                generation: 0,
+                vcs: self.vcs.clone(),
+            },
+            identity: self.identity.clone(),
+            repository: self.repository.clone(),
         }
     }
 }
@@ -233,13 +214,13 @@ impl Launch {
     }
     pub fn workspace(&self, manifest: &Manifest) -> Workspace {
         let mut w = self.checkout.resource();
-        w.generation = self.allocation.generation;
+        w.context.generation = self.allocation.generation;
         if let Some((name, _)) = manifest
             .default_service
             .as_ref()
             .and_then(|key| self.allocation.endpoints.get(key))
         {
-            w.hostname = name.hostname.clone();
+            w.context.hostname = name.hostname.clone();
         }
         w
     }
@@ -408,6 +389,7 @@ impl Catalog {
                 Role::Primary
             },
         };
+        checkout.validate()?;
         let inserted = self.0.execute(
             "INSERT OR IGNORE INTO checkouts(id,source,identity,metadata) VALUES (?1,?2,?3,?4)",
             params![

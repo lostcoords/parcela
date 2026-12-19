@@ -13,7 +13,9 @@ use std::{
         fd::OwnedFd,
         unix::{net::UnixStream, process::CommandExt},
     },
+    path::PathBuf,
     process::Stdio,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -141,16 +143,21 @@ pub fn rescue(children: &BTreeMap<String, Child>) -> Result<()> {
 struct Job {
     script: String,
     env: BTreeMap<String, String>,
+    directory: PathBuf,
 }
 
 /// Dropping an unopened gate closes stdin and denies permission.
 pub(in crate::environment) struct Gate {
     socket: UnixStream,
     job: Vec<u8>,
+    launch: Arc<super::Launch>,
 }
 
 impl Gate {
     pub fn release(mut self) -> Result<()> {
+        // The durable registration callback can block after the leader
+        // starts. Revalidate before sending it any command or private input.
+        self.launch.workspace.verified()?;
         self.socket
             .write_all(&self.job)
             .context("authorize recorded command")
@@ -164,14 +171,6 @@ pub(in crate::environment) struct Task {
 
 impl Task {
     pub fn launch(node: &Node, script: &str, log: Option<std::fs::File>) -> Result<(Self, Gate)> {
-        let job = serde_json::to_vec(&Job {
-            script: script.to_owned(),
-            env: node.env.clone(),
-        })?;
-        ensure!(
-            job.len() <= MAX_JOB,
-            "native command and environment too large"
-        );
         let token = Uuid::new_v4();
         let (mut socket, input) = UnixStream::pair()?;
         socket.set_read_timeout(Some(DRAIN))?;
@@ -194,10 +193,17 @@ impl Task {
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
-        node.launch
-            .as_ref()
-            .context("missing native launch")?
-            .configure(&mut command, &node.working_dir)?;
+        let launch = node.launch.as_ref().context("missing native launch")?;
+        let directory = launch.configure(&mut command, &node.working_dir)?;
+        let job = serde_json::to_vec(&Job {
+            script: script.to_owned(),
+            env: node.env.clone(),
+            directory,
+        })?;
+        ensure!(
+            job.len() <= MAX_JOB,
+            "native command and environment too large"
+        );
         let mut child = command.spawn().context("launch native session leader")?;
         drop(command);
         let mut register = || -> Result<Guard> {
@@ -234,7 +240,11 @@ impl Task {
                 guard,
                 child: Some(child),
             },
-            Gate { socket, job },
+            Gate {
+                socket,
+                job,
+                launch: launch.clone(),
+            },
         ))
     }
 
@@ -340,6 +350,10 @@ fn supervise() -> Result<i32> {
     }
     ensure!(body.len() <= MAX_JOB, "oversized command");
     let job: Job = serde_json::from_slice(&body)?;
+    ensure!(
+        std::env::current_dir()? == job.directory,
+        "service working directory changed during registration"
+    );
     if signals.pending().any(|sig| sig != libc::SIGCHLD) {
         return Ok(125);
     }

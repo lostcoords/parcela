@@ -123,6 +123,9 @@ impl Agent {
             launch.allocation.run == run && launch.boot == process::boot_id()?,
             "run_changed"
         );
+        // Withdraw this run if its registered checkout loses its identity.
+        // Status and generation-checked stop still use the private run record.
+        launch.checkout.validate()?;
         let mut endpoints = launch.services();
         // While a replacement is pending, retain independent service
         // bindings, but never publish the old or unready replacement.

@@ -1,6 +1,6 @@
 //! Pin directories that survive branch changes and VCS-managed moves.
 //! Routine checks must work without a Git or jj executable in the agent.
-use crate::state::registry::checkout_identity;
+use crate::state::registry::{self, checkout_identity};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,6 +23,55 @@ impl RepositoryId {
         [&self.root, &self.control, &self.store]
             .iter()
             .all(|id| id.starts_with("born:"))
+    }
+}
+
+/// A native workspace always carries the original catalog proof. Never
+/// infer it from the path when planning, claiming data or starting commands.
+#[derive(Clone, Debug)]
+pub struct Workspace {
+    pub(crate) context: registry::Workspace,
+    pub(crate) identity: String,
+    pub(crate) repository: Option<RepositoryId>,
+}
+
+impl Workspace {
+    pub(crate) fn verified(&self) -> Result<&registry::Workspace> {
+        let workspace = &self.context;
+        let id = &workspace.id;
+        ensure!(
+            self.identity.starts_with("born:")
+                && self
+                    .repository
+                    .as_ref()
+                    .is_none_or(RepositoryId::verifiable),
+            "checkout_unverifiable: workspace {id} requires directory creation times for the checkout and repository"
+        );
+        ensure!(
+            checkout_identity(&workspace.source)
+                .with_context(|| format!("checkout_unavailable: inspect parcela -w {id} status"))?
+                == self.identity,
+            "checkout_replaced: inspect parcela -w {id} status before using this path"
+        );
+        let repo = Repository::locate(&workspace.source)?;
+        ensure!(
+            workspace.vcs == repo.vcs && self.repository == repo.identity,
+            "repository_changed: cannot verify the original {} checkout for {id}",
+            workspace.vcs
+        );
+        Ok(workspace)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(mut context: registry::Workspace) -> Result<Self> {
+        context.source = context.source.canonicalize()?;
+        let repo = Repository::locate(&context.source)?;
+        context.vcs = repo.vcs.to_owned();
+        Ok(Self {
+            identity: checkout_identity(&context.source)?,
+            repository: repo.identity,
+            context,
+        })
     }
 }
 

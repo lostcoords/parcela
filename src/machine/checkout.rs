@@ -7,6 +7,7 @@ use crate::project::{
 };
 use anyhow::{Context, Result, ensure};
 use clap::Args;
+pub use repository::Workspace;
 pub(super) use repository::{Repository, RepositoryId};
 use serde_json::{Value, json};
 use std::{

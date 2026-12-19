@@ -2,6 +2,8 @@
 
 Each checkout has its own workspace ID. Starting a sibling gives it its own service URLs and data directory. A branch rename, a new commit, or an edit in the existing checkout keeps that identity. Use the exact URL printed by `up`. Stopping leaves the reservation, data and source in place.
 
+Registration and launch require a filesystem that reports directory creation times for the project and its VCS directories. Parcela checks the saved identities before claiming data, recovering a run, and releasing each command, including readiness probes and stop hooks. If the checkout moves or its repository changes while running, the agent withdraws its routes on the next check. Inspect and stop the run by ID.
+
 ## Find and create checkouts
 
 From a trusted project, list the checkouts known to Git or jj and their Parcela registrations.

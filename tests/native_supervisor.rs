@@ -15,11 +15,12 @@ use std::{
 fn private_command_requires_an_isolated_session_and_a_complete_job() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("ran");
-    let job = serde_json::to_vec(&serde_json::json!({
+    let mut approved = serde_json::json!({
         "script": r#"test -z "${PARENT_ONLY-}" && test ! -t 0 && echo "$VALUE" >ran"#,
         "env": {"VALUE": "authorized"},
-    }))
-    .unwrap();
+        "directory": dir.path().canonicalize().unwrap(),
+    });
+    let job = serde_json::to_vec(&approved).unwrap();
     let invoke = |isolated: bool, input: &[u8]| {
         let (mut socket, gate) = UnixStream::pair().unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_parcela"));
@@ -61,6 +62,11 @@ fn private_command_requires_an_isolated_session_and_a_complete_job() {
     assert_eq!(invoke(false, &job), Some(125));
     assert_eq!(invoke(true, &[]), Some(125));
     assert_eq!(invoke(true, &job[..job.len() - 1]), Some(125));
+    approved["directory"] = "/".into();
+    assert_eq!(
+        invoke(true, &serde_json::to_vec(&approved).unwrap()),
+        Some(125)
+    );
     assert!(!marker.exists());
     // SAFETY: getuid takes no arguments.
     if unsafe { libc::getuid() } == 0 {

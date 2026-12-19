@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::registry::Role;
+use crate::state::registry::{self, Role};
 use rusqlite::Connection;
 use std::{
     fs,
@@ -50,7 +50,7 @@ impl Fixture {
         private::directory(&source)?;
         let id = Uuid::new_v4();
         private::directory(&self.inventory.runtime(id))?;
-        Ok(Workspace {
+        Workspace::fixture(registry::Workspace {
             id: id.to_string(),
             project_id: self.manifest.project.id.clone(),
             source,
@@ -66,7 +66,7 @@ impl Fixture {
         let start = self.inventory.clone().begin(workspace, &self.manifest)?;
         let data = self
             .inventory
-            .runtime(Uuid::parse_str(&workspace.id)?)
+            .runtime(Uuid::parse_str(&workspace.context.id)?)
             .join("data");
         private::directory(&data.join("uploads"))?;
         fs::write(data.join("uploads/file.txt"), "original")?;
@@ -97,16 +97,16 @@ fn generation_and_enrollment_bind_initial_setup_across_crash_and_rename() -> Res
     interrupted.setup_completed()?;
     interrupted.setup_completed()?;
     let mut successor = a.clone();
-    successor.generation += 1;
-    successor.label = "renamed".into();
-    successor.hostname = "new-name.localhost".into();
+    successor.context.generation += 1;
+    successor.context.label = "renamed".into();
+    successor.context.hostname = "new-name.localhost".into();
     assert!(!inv.clone().begin(&successor, &f.manifest)?.setup());
     assert!(start.setup_completed().is_err());
     assert!(inv.clone().recover(&a, &f.manifest).is_err());
     assert!(!inv.clone().recover(&successor, &f.manifest)?.setup());
     let record = inv.list()?.pop().unwrap();
     assert_eq!(record.generation, 2);
-    assert_eq!(record.id.to_string(), a.id);
+    assert_eq!(record.id.to_string(), a.context.id);
     assert!(record.data.is_dir());
     let encoded = serde_json::to_string(&record)?;
     assert!(
@@ -114,7 +114,7 @@ fn generation_and_enrollment_bind_initial_setup_across_crash_and_rename() -> Res
             && !encoded.contains("shop-aa")
             && !encoded.contains("do-not-print-me")
     );
-    a.id = "../other".into();
+    a.context.id = "../other".into();
     assert!(inv.inspect(&a, &f.manifest).is_err());
     Ok(())
 }
@@ -124,10 +124,14 @@ fn interrupted_setup_only_allows_the_exact_reviewed_decision() -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let mut ws = f.workspace("review")?;
-    ws.generation = 0;
+    ws.context.generation = 0;
     assert!(inv.clone().begin(&ws, &f.manifest).is_err());
-    assert!(!inv.runtime(Uuid::parse_str(&ws.id)?).join("data").exists());
-    ws.generation = 1;
+    assert!(
+        !inv.runtime(Uuid::parse_str(&ws.context.id)?)
+            .join("data")
+            .exists()
+    );
+    ws.context.generation = 1;
     let lost = inv.clone().begin(&ws, &f.manifest)?;
     assert!(lost.setup());
     assert!(
@@ -138,7 +142,7 @@ fn interrupted_setup_only_allows_the_exact_reviewed_decision() -> Result<()> {
     inv.resolve_setup(&ws, &f.manifest, 1, Resolution::Retry)?;
     assert!(lost.setup_completed().is_err());
     assert!(inv.clone().begin(&ws, &f.manifest).is_err());
-    ws.generation = 2;
+    ws.context.generation = 2;
     assert!(inv.clone().begin(&ws, &f.manifest)?.setup());
     assert!(
         inv.resolve_setup(&ws, &f.manifest, 1, Resolution::Retry)
@@ -150,7 +154,7 @@ fn interrupted_setup_only_allows_the_exact_reviewed_decision() -> Result<()> {
         inv.resolve_setup(&ws, &f.manifest, 2, Resolution::Retry)
             .is_err()
     );
-    ws.generation = 3;
+    ws.context.generation = 3;
     assert!(!inv.clone().begin(&ws, &f.manifest)?.setup());
     Ok(())
 }
@@ -161,7 +165,7 @@ fn independent_workspaces_with_identical_labels_get_private_data() -> Result<()>
     let a = f.workspace("a")?;
     let b = f.workspace("b")?;
     let inventory = &f.inventory;
-    assert_eq!(a.label, b.label);
+    assert_eq!(a.context.label, b.context.label);
     let (first, second) = std::thread::scope(|s| {
         let start = |ws: &Workspace| inventory.clone().begin(ws, &f.manifest);
         let a = s.spawn(move || start(&a));
@@ -206,7 +210,7 @@ fn replacement_stops_before_setup_until_owner_selects_empty_data() -> Result<()>
         inv.choose_fresh(&new, &f.manifest, &[Uuid::new_v4()])
             .is_err()
     );
-    let fresh = inv.runtime(Uuid::parse_str(&new.id)?).join("data");
+    let fresh = inv.runtime(Uuid::parse_str(&new.context.id)?).join("data");
     assert!(!fresh.exists());
     inv.choose_fresh(&new, &f.manifest, &[old.id])?;
     assert!(inv.clone().begin(&new, &f.manifest)?.setup());
@@ -237,7 +241,7 @@ fn snapshot_contains_declared_files_and_wal_and_cannot_overwrite() -> Result<()>
     assert!(!info.path.join("data/.env").exists());
     let b = f.workspace("second")?;
     inv.review_and_restore(&b, &f.manifest, "baseline")?;
-    let target = inv.runtime(Uuid::parse_str(&b.id)?).join("data");
+    let target = inv.runtime(Uuid::parse_str(&b.context.id)?).join("data");
     assert!(!target.join(".env").exists());
     assert_eq!(
         fs::read_to_string(target.join("uploads/file.txt"))?,
@@ -266,7 +270,7 @@ fn tampered_snapshot_cannot_replace_manifest_or_publish_partial_data() -> Result
     let (_db, _data) = f.seeded(&a)?;
     let info = inv.snapshot(&a, &f.manifest, "baseline")?;
     let b = f.workspace("next")?;
-    let restored = inv.runtime(Uuid::parse_str(&b.id)?).join("data");
+    let restored = inv.runtime(Uuid::parse_str(&b.context.id)?).join("data");
     let path = info.path.join("manifest.json");
     let original = fs::read(&path)?;
     let mut altered: serde_json::Value = serde_json::from_slice(&original)?;
@@ -292,7 +296,7 @@ fn checkout_replaced_during_copy_never_receives_data() -> Result<()> {
     let (_db, _data) = f.seeded(&a)?;
     inv.snapshot(&a, &f.manifest, "baseline")?;
     let b = f.workspace("target")?;
-    let runtime = inv.runtime(Uuid::parse_str(&b.id)?);
+    let runtime = inv.runtime(Uuid::parse_str(&b.context.id)?);
     let guard = inv.lock()?;
     std::thread::scope(|scope| -> Result<()> {
         let restoring = scope.spawn(|| inv.review_and_restore(&b, &f.manifest, "baseline"));
@@ -305,18 +309,48 @@ fn checkout_replaced_during_copy_never_receives_data() -> Result<()> {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        fs::rename(&b.source, b.source.with_file_name("moved"))?;
-        private::directory(&b.source)?;
+        fs::rename(&b.context.source, b.context.source.with_file_name("moved"))?;
+        private::directory(&b.context.source)?;
         drop(guard);
         let err = restoring.join().unwrap().unwrap_err();
-        assert!(
-            err.to_string().contains("workspace changed during restore"),
-            "{err:#}"
-        );
+        assert!(err.to_string().contains("checkout_replaced"), "{err:#}");
         Ok(())
     })?;
     assert_eq!(fs::read_dir(&runtime)?.count(), 0);
-    assert!(inv.get(Uuid::parse_str(&b.id)?)?.is_none());
+    assert!(inv.get(Uuid::parse_str(&b.context.id)?)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn data_claim_and_recovery_require_the_original_checkout_and_repository() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let fresh = f.workspace("first")?;
+    inv.inspect(&fresh, &f.manifest)?.allow_start()?;
+    let original = &fresh.context.source;
+    fs::rename(original, original.with_file_name("saved"))?;
+    private::directory(original)?;
+    assert!(inv.clone().begin(&fresh, &f.manifest).is_err());
+    assert!(inv.list()?.is_empty());
+    assert!(!inv.runtime(fresh.context.id.parse()?).join("data").exists());
+
+    let plain = f.workspace("second")?;
+    let control = plain.context.source.join(".git");
+    private::directory(&control)?;
+    let git = Workspace::fixture(plain.context)?;
+    inv.inspect(&git, &f.manifest)?.allow_start()?;
+    let moved = control.with_file_name("original");
+    fs::rename(&control, &moved)?;
+    private::directory(&control)?;
+    assert!(inv.claim(&git, &f.manifest, None).is_err());
+    assert!(inv.list()?.is_empty());
+    assert!(!inv.runtime(git.context.id.parse()?).join("data").exists());
+    fs::remove_dir(&control)?;
+    fs::rename(&moved, &control)?;
+    inv.clone().begin(&git, &f.manifest)?;
+    fs::rename(&control, &moved)?;
+    private::directory(&control)?;
+    assert!(inv.clone().recover(&git, &f.manifest).is_err());
     Ok(())
 }
 
@@ -327,7 +361,7 @@ fn malformed_setup_and_linked_inventory_entries_block_reuse() -> Result<()> {
     let ws = f.workspace("target")?;
     let start = inv.clone().begin(&ws, &f.manifest)?;
     let dir = inv.home.join(".local/share/parcela/resources");
-    let path = dir.join(format!("{}.json", ws.id));
+    let path = dir.join(format!("{}.json", ws.context.id));
     let mut record = inv.list()?.pop().unwrap();
     record.generation += 1;
     private::write_json(&path, &record)?;
@@ -347,7 +381,7 @@ fn unclaimed_or_replaced_data_sources_and_private_roots_are_never_adopted() -> R
     let inv = &f.inventory;
     let a = f.workspace("first")?;
     let b = f.workspace("second")?;
-    let data = inv.runtime(Uuid::parse_str(&a.id)?).join("data");
+    let data = inv.runtime(Uuid::parse_str(&a.context.id)?).join("data");
     private::directory(&data)?;
     fs::write(data.join("kept"), "keep this file")?;
     assert!(inv.clone().begin(&a, &f.manifest).is_err());
@@ -357,8 +391,8 @@ fn unclaimed_or_replaced_data_sources_and_private_roots_are_never_adopted() -> R
     assert!(inv.inspect(&b, &f.manifest).is_err());
     let c = f.workspace("third")?;
     inv.clone().begin(&c, &f.manifest)?.setup_completed()?;
-    fs::rename(&c.source, c.source.with_file_name("prev"))?;
-    private::directory(&c.source)?;
+    fs::rename(&c.context.source, c.context.source.with_file_name("prev"))?;
+    private::directory(&c.context.source)?;
     assert!(inv.inspect(&c, &f.manifest).is_err());
     let bad = inv.home.join(".local");
     fs::set_permissions(&bad, fs::Permissions::from_mode(0o777))?;
@@ -416,7 +450,7 @@ fn retained_postgres() -> Result<()> {
     let create = |workspace: &Workspace, marker: &str| -> Result<String> {
         let launch = f.inventory.clone().begin(workspace, &f.manifest)?;
         assert!(launch.setup());
-        let id = format!("shop_{}", Uuid::parse_str(&workspace.id)?.simple());
+        let id = format!("shop_{}", Uuid::parse_str(&workspace.context.id)?.simple());
         admin(&format!("CREATE ROLE {id} LOGIN"))?;
         admin(&format!("CREATE DATABASE {id} OWNER {id}"))?;
         admin(&format!("REVOKE ALL ON DATABASE {id} FROM PUBLIC"))?;
@@ -435,11 +469,11 @@ fn retained_postgres() -> Result<()> {
     assert_eq!(sql(&first, &first, read)?, "first");
     assert_eq!(sql(&second, &second, read)?, "second");
     assert!(sql(&first, &second, read).is_err() && sql(&second, &first, read).is_err());
-    let original = a.source.clone();
-    a.source = original.with_file_name("renamed");
-    fs::rename(&original, &a.source)?;
+    let original = a.context.source.clone();
+    a.context.source = original.with_file_name("renamed");
+    fs::rename(&original, &a.context.source)?;
     f.inventory.reconnect(&original, &a, &f.manifest)?;
-    a.generation += 1;
+    a.context.generation += 1;
     assert!(!f.inventory.clone().begin(&a, &f.manifest)?.setup());
     assert_eq!(sql(&first, &first, read)?, "first");
     f.inventory.enrollment = Uuid::new_v4();
@@ -475,11 +509,11 @@ fn same_label_cannot_substitute_an_unreviewed_source() -> Result<()> {
     inv.snapshot(&a, &f.manifest, "baseline")?;
     let snap = Snapshot::open(&inv.state, &f.manifest, "baseline")?;
     let source = inv.source(&b, &snap, "baseline")?;
-    assert_eq!(source.path, a.source);
-    assert_eq!(source.workspace.to_string(), a.id);
+    assert_eq!(source.path, a.context.source);
+    assert_eq!(source.workspace.to_string(), a.context.id);
     let mut other = source.clone();
-    other.path = c.source;
-    other.workspace = c.id.parse()?;
+    other.path = c.context.source;
+    other.workspace = c.context.id.parse()?;
     assert!(inv.restore(&b, &f.manifest, "baseline", &other).is_err());
     other = source.clone();
     other.seal.clear();
@@ -495,9 +529,9 @@ fn reconnect_updates_only_the_recorded_path_and_retries_after_interruption() -> 
     let (_conn, data) = f.seeded(&workspace)?;
     inventory.snapshot(&workspace, &f.manifest, "saved")?;
     let mut original = inventory.list()?.pop().unwrap();
-    let previous = workspace.source.clone();
-    workspace.source = previous.with_file_name("new");
-    fs::rename(&previous, &workspace.source)?;
+    let previous = workspace.context.source.clone();
+    workspace.context.source = previous.with_file_name("new");
+    fs::rename(&previous, &workspace.context.source)?;
     assert!(inventory.inspect(&workspace, &f.manifest).is_err());
     assert!(inventory.reconnect(&data, &workspace, &f.manifest).is_err());
     // The process can die after the new inventory file is durable but
@@ -509,7 +543,7 @@ fn reconnect_updates_only_the_recorded_path_and_retries_after_interruption() -> 
         .inspect(&workspace, &f.manifest)?
         .resource
         .unwrap();
-    original.source = workspace.source.clone();
+    original.source = workspace.context.source.clone();
     assert_eq!(
         serde_json::to_value(record)?,
         serde_json::to_value(original)?
@@ -518,7 +552,7 @@ fn reconnect_updates_only_the_recorded_path_and_retries_after_interruption() -> 
         fs::read_to_string(data.join("uploads/file.txt"))?,
         "original"
     );
-    workspace.generation += 1;
+    workspace.context.generation += 1;
     assert!(!inventory.clone().begin(&workspace, &f.manifest)?.setup());
     Ok(())
 }
@@ -530,18 +564,21 @@ fn reconnect_cannot_adopt_retained_or_replaced_data() -> Result<()> {
     let a = f.workspace("first")?;
     let (_conn, data) = f.seeded(&a)?;
     let mut new = f.workspace("next")?;
-    let prev = new.source.clone();
-    fs::rename(&a.source, a.source.with_file_name("saved"))?;
-    fs::rename(&prev, &a.source)?;
-    new.source = a.source.clone();
+    let prev = new.context.source.clone();
+    fs::rename(&a.context.source, a.context.source.with_file_name("saved"))?;
+    fs::rename(&prev, &a.context.source)?;
+    new.context.source = a.context.source.clone();
     let err = inv.reconnect(&prev, &new, &f.manifest).unwrap_err();
     assert!(err.to_string().contains("retained_data"));
     assert_eq!(inv.list()?.len(), 1);
     let mut moved = a.clone();
-    moved.source = a.source.with_file_name("saved");
+    moved.context.source = a.context.source.with_file_name("saved");
     fs::rename(&data, data.with_file_name("retained"))?;
     private::directory(&data)?;
-    assert!(inv.reconnect(&a.source, &moved, &f.manifest).is_err());
-    assert_eq!(inv.list()?[0].source, a.source);
+    assert!(
+        inv.reconnect(&a.context.source, &moved, &f.manifest)
+            .is_err()
+    );
+    assert_eq!(inv.list()?[0].source, a.context.source);
     Ok(())
 }

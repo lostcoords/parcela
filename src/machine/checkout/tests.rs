@@ -483,6 +483,25 @@ fn jj_inventory_does_not_snapshot_or_discard_edits_and_pins_the_repository() -> 
 }
 
 #[test]
+fn weak_registration_cannot_authorize_a_native_launch() -> Result<()> {
+    let repo = Repo::new(false);
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let checkout = db.register(&repo.project, None)?.checkout;
+    for replace_store in [false, true] {
+        let mut weak = checkout.clone();
+        if replace_store {
+            weak.repository.as_mut().unwrap().store = "device:123:456".into();
+        } else {
+            weak.identity = "device:123:456".into();
+        }
+        let err = weak.validate().unwrap_err();
+        assert!(err.to_string().contains("checkout_unverifiable"), "{err}");
+        assert!(weak.confirmed(None).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn reconnect_requires_stopped_original_project_and_free_path() -> Result<()> {
     let repo = Repo::new(false);
     let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;

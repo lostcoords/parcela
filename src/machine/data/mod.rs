@@ -9,17 +9,14 @@
 pub mod compose;
 mod inventory;
 
-use super::policy::Account;
+use super::{checkout::Workspace, policy::Account};
 use crate::{
     environment::data::{Usage, usage},
     project::{
         config::{Data, Manifest},
         snapshots::{self, Info, Snapshot},
     },
-    state::{
-        private,
-        registry::{Workspace, checkout_identity},
-    },
+    state::{private, registry::checkout_identity},
 };
 use anyhow::{Context, Result, ensure};
 use inventory::Inventory;
@@ -231,13 +228,13 @@ pub fn restore(
 impl Inventory {
     fn begin(self, workspace: &Workspace, manifest: &Manifest) -> Result<Start> {
         let _lock = self.lock()?;
-        let generation = workspace.generation;
+        let generation = workspace.context.generation;
         ensure!(generation > 0, "missing workspace generation");
         let view = self.inspect(workspace, manifest)?;
         view.allow_start()?;
         let mut record = match view.resource {
             Some(record) => record,
-            None => self.claim(workspace, manifest, &view.checkout, None)?,
+            None => self.claim(workspace, manifest, None)?,
         };
         ensure!(generation > record.generation, "stale workspace generation");
         let setup = manifest.hooks.setup.is_some() && record.setup == Setup::Fresh;
@@ -261,7 +258,7 @@ impl Inventory {
             .inspect(workspace, manifest)?
             .resource
             .context("missing data inventory")?;
-        let generation = workspace.generation;
+        let generation = workspace.context.generation;
         ensure!(
             generation > 0 && generation == record.generation,
             "stale workspace generation"
@@ -323,7 +320,7 @@ impl Inventory {
                     .eq(expected.iter().copied()),
             "retained data changed, inspect it again before choosing a fresh workspace"
         );
-        let record = self.claim(workspace, manifest, &view.checkout, None)?;
+        let record = self.claim(workspace, manifest, None)?;
         self.save(&record)
     }
 
@@ -333,10 +330,11 @@ impl Inventory {
             .resource
             .context("no workspace data to save")?;
         let runtime = self.runtime(record.id);
-        let info = snapshots::save_stopped(&self.state, &runtime, manifest, workspace, name)?;
+        let info =
+            snapshots::save_stopped(&self.state, &runtime, manifest, workspace.verified()?, name)?;
         let snapshot = Snapshot::open(&self.state, manifest, name)?;
         let (origin, seal) = snapshot.provenance()?;
-        ensure!(origin == workspace.id, "snapshot source changed");
+        ensure!(origin == workspace.context.id, "snapshot source changed");
         let _lock = self.lock()?;
         let mut current = self
             .inspect(workspace, manifest)?
@@ -363,7 +361,7 @@ impl Inventory {
             .context("unknown snapshot owner")?;
         ensure!(
             source.enrollment == self.enrollment
-                && source.project == workspace.project_id
+                && source.project == workspace.context.project_id
                 && source.snapshots.get(name) == Some(&seal),
             "snapshot does not belong to this account and project"
         );
@@ -402,9 +400,7 @@ impl Inventory {
         let current = self.inspect(workspace, manifest)?;
         current.allow_start()?;
         ensure!(
-            current.resource.is_none()
-                && current.checkout == view.checkout
-                && checkout_identity(&runtime)? == pinned,
+            current.resource.is_none() && checkout_identity(&runtime)? == pinned,
             "workspace changed during restore, no data restored"
         );
         ensure!(
@@ -412,7 +408,7 @@ impl Inventory {
             "snapshot ownership changed during restore"
         );
         staged.publish()?;
-        let record = self.claim(workspace, manifest, &view.checkout, Some(name))?;
+        let record = self.claim(workspace, manifest, Some(name))?;
         self.save(&record)
     }
 }

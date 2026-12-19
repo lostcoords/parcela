@@ -8,6 +8,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import time
 from urllib.parse import urlsplit
 
 MANIFEST = """version: 1
@@ -34,8 +35,7 @@ def cli(*args, failure=None, no_tools=False):
     return json.loads(result.stdout)
 
 
-def check_https(status):
-    origin = status["endpoints"][0]["url"]
+def read_https(origin):
     url = urlsplit(origin)
     assert url.scheme == "https" and url.hostname.endswith(".localhost") and url.port == 32443
     context = ssl.create_default_context(cafile="/etc/parcela/root.crt")
@@ -44,8 +44,14 @@ def check_https(status):
             stream.sendall(f"GET /after-move HTTP/1.1\r\nHost: {url.netloc}\r\nConnection: close\r\n\r\n".encode())
             response = http.client.HTTPResponse(stream)
             response.begin()
-            assert response.status == 200
-            payload = json.loads(response.read())
+            return response.status, response.read()
+
+
+def check_https(status):
+    origin = status["endpoints"][0]["url"]
+    code, body = read_https(origin)
+    assert code == 200
+    payload = json.loads(body)
     assert payload["url"] == origin and payload["path"] == "/after-move"
     assert payload["uid"] == os.getuid()
     return origin
@@ -63,6 +69,17 @@ def exercise(path, move):
     dest = move()
     assert not path.exists()
     assert cli("-w", workspace, "status", no_tools=True)["checkout_state"] == "missing"
+    deadline = time.monotonic() + 6
+    while True:
+        try:
+            status, _ = read_https(origin)
+            if status == 503:
+                break
+            assert status == 200
+        except (ConnectionResetError, http.client.RemoteDisconnected):
+            pass  # Withdrawal can cancel an in-flight request.
+        assert time.monotonic() < deadline, "the missing checkout kept its publication"
+        time.sleep(.05)
     cli("-w", workspace, "reconnect", dest, failure="workspace_busy")
     assert cli("-w", workspace, "down", "--if-run", first["run"], no_tools=True)["state"] == "stopped"
     assert not cli("-w", workspace, "status")["active"]

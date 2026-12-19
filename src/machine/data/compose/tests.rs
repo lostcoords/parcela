@@ -109,18 +109,22 @@ fn isolated_engine() -> Result<()> {
         .unwrap();
     compose.started = compose.services.clone();
     compose.volumes = vec!["items".into()];
-    let workspace = |n: u128| Workspace {
-        id: Uuid::from_u128(n).to_string(),
-        project_id: manifest.project.id.clone(),
-        source: inv.home.join(format!("checkout-{n}")),
-        label: "identical-label".into(),
-        role: Role::Preview,
-        hostname: "shop.example".into(),
-        generation: 1,
-        vcs: "none".into(),
+    let workspace = |n: u128| -> Result<Workspace> {
+        let source = inv.home.join(format!("checkout-{n}"));
+        private::directory(&source)?;
+        Workspace::fixture(crate::state::registry::Workspace {
+            id: Uuid::from_u128(n).to_string(),
+            project_id: manifest.project.id.clone(),
+            source,
+            label: "identical-label".into(),
+            role: Role::Preview,
+            hostname: "shop.example".into(),
+            generation: 1,
+            vcs: "none".into(),
+        })
     };
-    let a = workspace(2);
-    let b = workspace(3);
+    let a = workspace(2)?;
+    let b = workspace(3)?;
     let docker = |args: &[&str]| -> Result<()> {
         let status = Command::new("/usr/bin/docker")
             .current_dir("/")
@@ -134,13 +138,12 @@ fn isolated_engine() -> Result<()> {
         Ok(())
     };
     let create = |ws: &Workspace| -> Result<Cleanup> {
-        let id = Uuid::parse_str(&ws.id)?;
-        private::directory(&ws.source)?;
+        let id = Uuid::parse_str(&ws.context.id)?;
         private::directory(&inv.runtime(id))?;
         inv.clone().begin(ws, &manifest)?;
         let assignment = inv.bind(ws, &manifest, Engine::Machine)?;
-        let file = ws.source.join("compose.yaml");
-        let overlay = ws.source.join("ownership.json");
+        let file = ws.context.source.join("compose.yaml");
+        let overlay = ws.context.source.join("ownership.json");
         let service = json!({"image":"parcela-fixture:offline","command":["never-start"],"network_mode":"none","volumes":["items:/data"]});
         private::write_json(
             &file,
@@ -193,8 +196,7 @@ fn isolated_engine() -> Result<()> {
             );
             let record = inv.get(Uuid::from_u128(2))?.unwrap();
             assert!(Binding::reserve(&record, &manifest, Engine::Machine).is_err());
-            let other = workspace(4);
-            private::directory(&other.source)?;
+            let other = workspace(4)?;
             private::directory(&inv.runtime(Uuid::from_u128(4)))?;
             inv.clone().begin(&other, &manifest)?;
             let project = inv.get(Uuid::from_u128(4))?.unwrap().compose_project();
@@ -223,9 +225,13 @@ fn isolated_engine() -> Result<()> {
                     "stopped and private",
                 ),
             ] {
-                let owner = inv.get(Uuid::parse_str(&ws.id)?)?.unwrap().compose.unwrap();
+                let owner = inv
+                    .get(Uuid::parse_str(&ws.context.id)?)?
+                    .unwrap()
+                    .compose
+                    .unwrap();
                 let mut labels = owner.labels();
-                if ws.id == a.id {
+                if ws.context.id == a.context.id {
                     labels.insert("run.parcela.claim", Uuid::new_v4().to_string());
                 }
                 labels.insert("com.docker.compose.service", "worker".into());

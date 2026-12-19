@@ -14,12 +14,10 @@ use super::{
     variables,
 };
 use crate::{
+    machine::checkout::Workspace,
     process::{Identity, VerifiedListener},
     project::config::{self, Manifest},
-    state::{
-        private,
-        registry::{Endpoint, Workspace},
-    },
+    state::{private, registry::Endpoint},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -33,9 +31,8 @@ use std::{
 
 #[derive(Debug)]
 pub(super) struct Launch {
-    checkout: PathBuf,
+    workspace: Workspace,
     runtime: PathBuf,
-    directory: private::Identity,
     pub ports: BTreeMap<String, u16>,
 }
 
@@ -58,19 +55,16 @@ impl Launch {
     }
 
     /// Applied to hooks, services, execution probes and stop commands alike.
-    pub(super) fn configure(&self, command: &mut Command, path: &Path) -> Result<()> {
-        ensure!(
-            self.directory.matches(&self.checkout),
-            "the approved checkout was replaced"
-        );
+    fn configure(&self, command: &mut Command, path: &Path) -> Result<PathBuf> {
+        let checkout = &self.workspace.verified()?.source;
         let path = path
             .canonicalize()
             .context("resolve service working directory")?;
         ensure!(
-            path.starts_with(&self.checkout) && path.is_dir(),
+            path.starts_with(checkout) && path.is_dir(),
             "service working directory must stay inside the approved checkout"
         );
-        command.current_dir(path);
+        command.current_dir(&path);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::unix::process::CommandExt;
@@ -116,7 +110,7 @@ impl Launch {
                     Ok(())
                 });
             }
-            Ok(())
+            Ok(path)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         bail!("native process launch is unavailable on this platform")
@@ -159,7 +153,7 @@ pub(crate) struct Inputs {
 /// the private directory for the immutable workspace ID, never its label.
 pub(crate) fn plan(
     manifest: &Manifest,
-    workspace: &Workspace,
+    approved: &Workspace,
     runtime: &Path,
     endpoints: &[Endpoint],
     ports: &BTreeMap<String, u16>,
@@ -193,6 +187,7 @@ pub(crate) fn plan(
                 .all(|part| matches!(part, Component::CurDir | Component::Normal(_)))),
         "service working directories must be inside the checkout"
     );
+    let workspace = approved.verified()?;
     ensure!(
         workspace.source.is_absolute() && runtime.is_absolute(),
         "absolute checkout and runtime paths required"
@@ -228,14 +223,9 @@ pub(crate) fn plan(
         "candidate origins require an HTTP service"
     );
 
-    let checkout = workspace
-        .source
-        .canonicalize()
-        .context("resolve approved checkout")?;
     let launch = Arc::new(Launch {
-        directory: private::Identity::read(&workspace.source)?,
+        workspace: approved.clone(),
         runtime: runtime.to_owned(),
-        checkout,
         ports: ports.clone(),
     });
     let mut base = variables::workspace_context(workspace, runtime)?;
@@ -291,7 +281,7 @@ pub(crate) fn plan(
     let mut nodes = supervisor::graph(
         manifest,
         endpoints,
-        &launch.checkout,
+        &workspace.source,
         runtime,
         setup,
         |name, public| {

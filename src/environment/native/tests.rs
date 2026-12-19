@@ -3,8 +3,9 @@ use crate::{
         native,
         supervisor::{Child, Node, Supervisor},
     },
+    machine::checkout::Workspace,
     project::config::Manifest,
-    state::registry::{Endpoint, Role, Workspace},
+    state::registry::{self, Endpoint, Role},
 };
 use std::{
     collections::BTreeMap,
@@ -57,7 +58,7 @@ impl Fixture {
         fs::create_dir(&source).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let runtime = dir.path().join(&id);
-        let workspace = Workspace {
+        let workspace = Workspace::fixture(registry::Workspace {
             id,
             project_id: "shop".into(),
             source,
@@ -66,7 +67,8 @@ impl Fixture {
             hostname: "obsolete.localhost".into(),
             generation: 8,
             vcs: "git".into(),
-        };
+        })
+        .unwrap();
         let mut manifest = Manifest::parse(yaml).unwrap();
         manifest.environment.insert(
             "TEST_SERVER".into(),
@@ -274,7 +276,10 @@ services:
     assert!(!env("jobs").contains_key("PORT"));
     let other = Fixture::new(APP);
     let other_plan = other.plan().unwrap();
-    assert_eq!(fixture.workspace.label, other.workspace.label);
+    assert_eq!(
+        fixture.workspace.context.label,
+        other.workspace.context.label
+    );
     for key in [
         "PARCELA_ENVIRONMENT_ID",
         "PARCELA_DATA_DIR",
@@ -624,7 +629,7 @@ services:
     stop: 'check stop'
 "#,
     );
-    let bin = fixture.workspace.source.join("bin");
+    let bin = fixture.workspace.context.source.join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(
         bin.join("check"),
@@ -667,12 +672,12 @@ services:
     working_dir: service
 "#,
     );
-    let inside = fixture.workspace.source.join("service");
+    let inside = fixture.workspace.context.source.join("service");
     let other = fixture._dir.path().join("other");
     fs::create_dir(&inside).unwrap();
     fs::create_dir(&other).unwrap();
     let mut supervisor = fixture.start();
-    fs::rename(&inside, fixture.workspace.source.join("old")).unwrap();
+    fs::rename(&inside, fixture.workspace.context.source.join("old")).unwrap();
     std::os::unix::fs::symlink(&other, inside).unwrap();
     let err = supervisor.tick(|_| Ok(())).unwrap_err();
     assert!(err.to_string().contains("working directory"), "{err}");
@@ -804,7 +809,55 @@ services:
 "#;
 
 #[test]
+fn a_repository_replaced_during_setup_cannot_start_a_service() {
+    let mut fixture = Fixture::new(
+        r#"
+version: 1
+project: shop
+hooks:
+  setup:
+    command: |
+      touch "$PARCELA_DATA_DIR/setup"
+      while ! test -f "$PARCELA_DATA_DIR/resume"; do /bin/sleep .01; done
+services:
+  worker:
+    command: 'touch "$PARCELA_DATA_DIR/service"'
+"#,
+    );
+    let control = fixture.workspace.context.source.join(".git");
+    fs::create_dir(&control).unwrap();
+    fixture.workspace = Workspace::fixture(fixture.workspace.context).unwrap();
+    let mut supervisor = fixture.start();
+    supervisor.tick(|_| Ok(())).unwrap();
+    until(|| fixture.file("setup").exists());
+    fs::rename(&control, control.with_file_name("old")).unwrap();
+    fs::create_dir(&control).unwrap();
+    assert!(
+        fixture.plan().is_err(),
+        "replanning accepted a new repository"
+    );
+    fs::write(fixture.file("resume"), "").unwrap();
+    until(|| match supervisor.tick(|_| Ok(())) {
+        Ok(_) => false,
+        Err(error) => {
+            assert!(error.to_string().contains("repository_changed"), "{error}");
+            true
+        }
+    });
+    assert!(!fixture.file("service").exists());
+}
+
+#[test]
 fn every_native_command_waits_for_its_durable_record() {
+    interrupted_registration(false);
+}
+
+#[test]
+fn every_native_command_rechecks_the_checkout_after_registration() {
+    interrupted_registration(true);
+}
+
+fn interrupted_registration(replace: bool) {
     for fail in ["setup", "service", "probe", "stop"] {
         let fixture = Fixture::new(RECOVERY);
         let mut supervisor = fixture.start();
@@ -833,6 +886,12 @@ fn every_native_command_waits_for_its_durable_record() {
                 );
                 saved.push(id.clone());
                 if key == fail {
+                    if replace {
+                        // The parent still has the ability to withhold the
+                        // command and inputs from the idle session leader.
+                        fs::create_dir(fixture.workspace.context.source.join(".git"))?;
+                        return Ok(());
+                    }
                     std::thread::sleep(Duration::from_millis(50));
                     assert!(!fixture.file(key).exists());
                     anyhow::bail!("simulated durable write failure");
@@ -840,10 +899,12 @@ fn every_native_command_waits_for_its_durable_record() {
                 Ok(())
             });
             if let Err(error) = result {
-                assert!(
-                    error.to_string().contains("durable write failure"),
-                    "{error}"
-                );
+                let expected = if replace {
+                    "repository_changed"
+                } else {
+                    "durable write failure"
+                };
+                assert!(error.to_string().contains(expected), "{error}");
                 return true;
             }
             if !stopping && supervisor.waiting().is_empty() {
@@ -939,14 +1000,15 @@ fn crash_owner(phase: &str) {
     (fixture.endpoints, fixture.ports) =
         serde_json::from_str(&std::env::var("FIXTURE_RESERVATIONS").unwrap()).unwrap();
     fixture.runtime = std::env::var_os("FIXTURE_RUNTIME").unwrap().into();
-    fixture.workspace.source = fixture.runtime.parent().unwrap().join("checkout");
-    fixture.workspace.id = fixture
+    fixture.workspace.context.source = fixture.runtime.parent().unwrap().join("checkout");
+    fixture.workspace.context.id = fixture
         .runtime
         .file_name()
         .unwrap()
         .to_str()
         .unwrap()
         .into();
+    fixture.workspace = Workspace::fixture(fixture.workspace.context).unwrap();
     let mut supervisor = fixture.start();
     if phase == "http" {
         fs::write(fixture.file("allow"), "yes").unwrap();
@@ -1024,8 +1086,12 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
             "probe" => {
                 assert_eq!(ids().count(), 2);
                 assert!(ids().all(|id| id.alive()));
-                fs::rename(&fixture.workspace.source, fixture._dir.path().join("moved")).unwrap();
-                fs::create_dir(&fixture.workspace.source).unwrap();
+                fs::rename(
+                    &fixture.workspace.context.source,
+                    fixture._dir.path().join("moved"),
+                )
+                .unwrap();
+                fs::create_dir(&fixture.workspace.context.source).unwrap();
                 native::rescue(&children).unwrap();
                 assert!(!fixture.file("stop").exists());
             }

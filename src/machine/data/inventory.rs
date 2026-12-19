@@ -17,7 +17,6 @@ pub(super) struct Inventory {
 
 pub(super) struct View {
     pub id: Uuid,
-    pub checkout: String,
     pub resource: Option<Resource>,
     pub retained: Vec<Resource>,
 }
@@ -192,8 +191,8 @@ impl Inventory {
         let Some(mut record) = view.resource else {
             return view.allow_start();
         };
-        if record.source != workspace.source {
-            record.source.clone_from(&workspace.source);
+        if record.source != workspace.context.source {
+            record.source.clone_from(&workspace.verified()?.source);
             self.save(&record)?;
         }
         Ok(())
@@ -205,34 +204,34 @@ impl Inventory {
         manifest: &Manifest,
         previous: Option<&Path>,
     ) -> Result<View> {
-        let id = resource_id(workspace)?;
+        let context = workspace.verified()?;
+        let id = resource_id(&context.id)?;
         ensure!(
-            workspace.project_id == manifest.project.id,
+            context.project_id == manifest.project.id,
             "project identity changed"
         );
         let mut view = View {
             id,
-            checkout: checkout_identity(&workspace.source)?,
             resource: None,
             retained: Vec::new(),
         };
         for record in self.list()? {
             if record.id == id {
                 ensure!(
-                    record.enrollment == self.enrollment && record.project == workspace.project_id,
+                    record.enrollment == self.enrollment && record.project == context.project_id,
                     "resource belongs to another enrollment or project"
                 );
                 ensure!(
-                    record.checkout_identity == view.checkout
-                        && (record.source == workspace.source
+                    record.checkout_identity == workspace.identity
+                        && (record.source == context.source
                             || Some(record.source.as_path()) == previous),
                     "the checkout was moved or replaced, inspect its data before proceeding"
                 );
                 self.check_paths(&record)?;
                 view.resource = Some(record);
-            } else if record.source == workspace.source
-                || record.checkout_identity == view.checkout
-                || (record.enrollment != self.enrollment && record.project == workspace.project_id)
+            } else if record.source == context.source
+                || record.checkout_identity == workspace.identity
+                || (record.enrollment != self.enrollment && record.project == context.project_id)
             {
                 view.retained.push(record);
             }
@@ -261,14 +260,10 @@ impl Inventory {
         &self,
         workspace: &Workspace,
         manifest: &Manifest,
-        checkout: &str,
         restored: Option<&str>,
     ) -> Result<Resource> {
-        let id = resource_id(workspace)?;
-        ensure!(
-            checkout_identity(&workspace.source)? == checkout,
-            "checkout changed while claiming data"
-        );
+        let context = workspace.verified()?;
+        let id = resource_id(&context.id)?;
         let runtime = self.runtime(id);
         private::existing_directory(&self.state.join("workspaces"))?;
         private::existing_directory(&runtime)?;
@@ -281,9 +276,9 @@ impl Inventory {
         let record = Resource {
             id,
             enrollment: self.enrollment,
-            project: workspace.project_id.clone(),
-            source: workspace.source.clone(),
-            checkout_identity: checkout.to_owned(),
+            project: context.project_id.clone(),
+            source: context.source.clone(),
+            checkout_identity: workspace.identity.clone(),
             runtime_identity: checkout_identity(&runtime)?,
             data_identity: checkout_identity(&data)?,
             data,
@@ -320,10 +315,10 @@ fn read(path: &Path) -> Result<Resource> {
     Ok(record)
 }
 
-fn resource_id(workspace: &Workspace) -> Result<Uuid> {
-    let id = Uuid::parse_str(&workspace.id)?;
+fn resource_id(value: &str) -> Result<Uuid> {
+    let id = Uuid::parse_str(value)?;
     ensure!(
-        !id.is_nil() && id.to_string() == workspace.id,
+        !id.is_nil() && id.to_string() == value,
         "invalid workspace identity"
     );
     Ok(id)
