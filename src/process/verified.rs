@@ -10,6 +10,20 @@ use tokio::{net::TcpStream, task::spawn_blocking, time::timeout};
 mod diag;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+use {
+    super::AuditToken as Leader,
+    macos::{Socket, listeners, locate, verify_leader},
+};
+#[cfg(target_os = "linux")]
+use {
+    diag::{Socket, listeners},
+    linux::{locate, verify_leader},
+    std::os::fd::OwnedFd as Leader,
+};
 
 /// Persisted evidence of the TCP sockets that answered readiness. A fresh
 /// pin must match this record before publication, even after agent recovery.
@@ -18,6 +32,10 @@ mod linux;
 #[serde(deny_unknown_fields)]
 pub struct ListenerStamp {
     root: Identity,
+    // Darwin can also distinguish an exec retaining the same PID,
+    // process start time and inherited listener.
+    #[cfg(target_os = "macos")]
+    leader: Leader,
     sockets: Vec<(SocketAddr, u64)>,
 }
 
@@ -26,15 +44,110 @@ impl ListenerStamp {
     /// removes the socket. This weaker check can only delay a failure
     /// after withdrawal. A new socket, even at the same address, fails.
     pub(crate) fn closing(&self, port: u16) -> Result<bool> {
-        #[cfg(target_os = "linux")]
-        return Ok(diag::listeners(port)?
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return Ok(listeners(port)?
             .iter()
             .all(|s| self.sockets.contains(&(s.address, s.cookie))));
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = port;
             anyhow::bail!("native TCP listener verification is unavailable on this platform")
         }
+    }
+}
+
+/// Pin the live leader separately from the durable birth and boot record.
+/// Every declaration shares the same binding and revalidation rules.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug)]
+struct Proof {
+    root: Identity,
+    leader: Leader,
+    bindings: Vec<(Socket, Holder)>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug)]
+struct Holder {
+    pid: u32,
+    birth: u64,
+    fd: i32,
+    #[cfg(target_os = "macos")]
+    task: Leader,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Proof {
+    fn pin(root: &Identity, port: u16) -> Result<Option<Self>> {
+        ensure!(
+            root.pid > 1 && root.birth > 0 && !uuid::Uuid::parse_str(&root.boot)?.is_nil(),
+            "invalid supervised identity"
+        );
+        #[cfg(target_os = "linux")]
+        let leader = super::open_pidfd(root.pid)?;
+        #[cfg(target_os = "macos")]
+        let leader = Leader::pin(root.pid)?;
+        verify_leader(root, &leader)?;
+        let sockets = listeners(port)?;
+        if sockets.is_empty() {
+            verify_leader(root, &leader)?;
+            return Ok(None);
+        }
+        let mut bindings = Vec::new();
+        for socket in sockets {
+            let owner = locate(root, &socket, root.pid)?.with_context(|| {
+                format!(
+                    "no supervised file descriptor owns {}, refusing TCP access",
+                    socket.address
+                )
+            })?;
+            bindings.push((socket, owner));
+        }
+        let proof = Self {
+            root: root.clone(),
+            leader,
+            bindings,
+        };
+        proof.revalidate()?;
+        Ok(Some(proof))
+    }
+
+    fn stamp(&self) -> ListenerStamp {
+        ListenerStamp {
+            root: self.root.clone(),
+            #[cfg(target_os = "macos")]
+            leader: self.leader,
+            sockets: self
+                .bindings
+                .iter()
+                .map(|(s, _)| (s.address, s.cookie))
+                .collect(),
+        }
+    }
+
+    fn address(&self) -> SocketAddr {
+        // The native adapters return at most one socket per family, IPv4 first.
+        self.bindings[0].0.address
+    }
+
+    fn revalidate(&self) -> Result<()> {
+        self.check(&listeners(self.address().port())?)
+    }
+
+    fn check(&self, current: &[Socket]) -> Result<()> {
+        ensure!(
+            current.iter().eq(self.bindings.iter().map(|(s, _)| s)),
+            "listener changed on port {}, withdraw the route and check readiness again",
+            self.address().port()
+        );
+        for (socket, holder) in &self.bindings {
+            ensure!(
+                holder.matches(&self.root, socket)?,
+                "socket ownership changed at {}",
+                socket.address
+            );
+        }
+        verify_leader(&self.root, &self.leader)
     }
 }
 
@@ -44,8 +157,8 @@ impl ListenerStamp {
 #[derive(Debug, Clone)]
 pub struct VerifiedListener {
     stamp: ListenerStamp,
-    #[cfg(target_os = "linux")]
-    proof: std::sync::Arc<linux::Proof>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    proof: std::sync::Arc<Proof>,
 }
 
 impl PartialEq for VerifiedListener {
@@ -68,9 +181,9 @@ impl VerifiedListener {
     /// Check a mandatory port before there is a process to pin.
     pub(crate) fn bound(port: u16) -> Result<bool> {
         ensure!(port != 0, "a leased TCP port is required");
-        #[cfg(target_os = "linux")]
-        return Ok(!diag::listeners(port)?.is_empty());
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return Ok(!listeners(port)?.is_empty());
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         anyhow::bail!("native TCP listener verification is unavailable on this platform")
     }
 
@@ -79,14 +192,14 @@ impl VerifiedListener {
     /// Returns None only while there are no listeners on either family.
     pub fn pin(root: &Identity, port: u16) -> Result<Option<Self>> {
         ensure!(port != 0, "a leased TCP port is required");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            Ok(linux::Proof::pin(root, port)?.map(|proof| Self {
+            Ok(Proof::pin(root, port)?.map(|proof| Self {
                 stamp: proof.stamp(),
                 proof: std::sync::Arc::new(proof),
             }))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = root;
             anyhow::bail!("native TCP listener verification is unavailable on this platform")
@@ -100,9 +213,9 @@ impl VerifiedListener {
 
     /// Repeat before lease renewal. An error invalidates the publication.
     pub fn revalidate(&self) -> Result<()> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         return self.proof.revalidate();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         anyhow::bail!("native TCP listener verification is unavailable on this platform")
     }
 
@@ -115,12 +228,9 @@ impl VerifiedListener {
             stream.peer_addr()? == self.address() && client.ip().is_loopback(),
             "connection does not reach the verified loopback listener"
         );
-        #[cfg(target_os = "linux")]
-        {
-            diag::verify_client(&stream, client, self.address())?;
-            self.proof.verify_connected(client)
-        }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.proof.verify_connected(&stream, client);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         anyhow::bail!("native TCP listener verification is unavailable on this platform")
     }
 

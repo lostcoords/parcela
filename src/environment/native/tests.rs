@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 use crate::{
     environment::{
         native,
@@ -13,14 +11,16 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
-    os::{
-        linux::net::SocketAddrExt,
-        unix::{fs::PermissionsExt, net::UnixDatagram, process::CommandExt},
-    },
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::PathBuf,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[cfg(target_os = "macos")]
+use std::net::UdpSocket as Lease;
+#[cfg(target_os = "linux")]
+use std::os::{linux::net::SocketAddrExt, unix::net::UnixDatagram as Lease};
 
 const APP: &str = r#"
 version: 1
@@ -46,7 +46,7 @@ struct Fixture {
     endpoints: Vec<Endpoint>,
     ports: BTreeMap<String, u16>,
     manifest: Manifest,
-    _leases: Vec<UnixDatagram>,
+    _leases: Vec<Lease>,
     _dir: tempfile::TempDir,
 }
 
@@ -79,10 +79,17 @@ impl Fixture {
             .map(|_| {
                 loop {
                     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-                    let name =
-                        format!("parcela-graph-test-{}", socket.local_addr().unwrap().port());
-                    let address = std::os::unix::net::SocketAddr::from_abstract_name(name).unwrap();
-                    match UnixDatagram::bind_addr(&address) {
+                    let addr = socket.local_addr().unwrap();
+                    #[cfg(target_os = "linux")]
+                    let lease = {
+                        let name = format!("parcela-graph-test-{}", addr.port());
+                        let address =
+                            std::os::unix::net::SocketAddr::from_abstract_name(name).unwrap();
+                        Lease::bind_addr(&address)
+                    };
+                    #[cfg(target_os = "macos")]
+                    let lease = Lease::bind(addr);
+                    match lease {
                         Ok(lease) => {
                             leases.push(lease);
                             break socket;
@@ -325,6 +332,7 @@ fn reject_existing_listeners_before_any_hook_or_service() {
 fn child_server(role: &str) {
     let env = |name| std::env::var(name).unwrap();
     let path = PathBuf::from(env("PARCELA_DATA_DIR"));
+    #[cfg(target_os = "linux")]
     if role == "unsafe-web" || role == "unsafe-worker" {
         require_private_network(&env("FIXTURE_HOST_NETNS"));
         let port = if role == "unsafe-worker" {
@@ -376,6 +384,8 @@ fn child_server(role: &str) {
             }
             Err(err) => panic!("{err}"),
         };
+        // On Darwin accept inherits the listener's nonblocking mode.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -433,6 +443,11 @@ fn supervisor_revalidates_the_ready_socket() {
     let proofs = listeners(&children).unwrap().unwrap();
     assert!(proofs["web"].same_binding(&listeners(&children).unwrap().unwrap()["web"]));
     assert_eq!(proofs.len(), 1);
+    for name in ["worker", "web"] {
+        let mut unregistered = children.clone();
+        unregistered.get_mut(name).unwrap().native.command = None;
+        assert!(listeners(&unregistered).is_err());
+    }
     fs::write(fixture.file("rebind"), b"ok").unwrap();
     until(|| fixture.file("rebound").exists());
     assert!(
@@ -530,7 +545,7 @@ fn launch_scrubs_inherited_descriptors_and_environment_for_every_command() {
         assert!(command.status().unwrap().success());
         return;
     }
-    assert!(std::path::Path::new("/proc/self/fd/191").exists());
+    assert!(std::path::Path::new("/dev/fd/191").exists());
     let fixture = Fixture::new(
         r#"
 version: 1
@@ -557,7 +572,7 @@ test -z "${PARCELA_PARENT_MARKER-}${SSH_AUTH_SOCK-}${GITHUB_TOKEN-}${DOCKER_CONT
 test -z "${PARCELA_CONFIG-}${PARCELA_LAN-}${PARCELA_URL-}${PORT-}${BROWSER-}"
 test "$HOME" = "$PARCELA_RUNTIME_DIR/home"
 test "$TMPDIR" = "$PARCELA_RUNTIME_DIR/tmp"
-test ! -e /proc/self/fd/191
+test ! -e /dev/fd/191
 test "$PATH" = "$PARCELA_PRIMARY_DIR/bin:/usr/local/bin:/usr/bin:/bin"
 echo "$1" >> "$PARCELA_DATA_DIR/order"
 echo ok > "$PARCELA_DATA_DIR/$1"
@@ -619,6 +634,7 @@ fn refuse_mixed_graphs_and_wrong_or_unprotected_data_roots() {
     assert!(a.plan().is_err());
 }
 
+#[cfg(target_os = "linux")]
 fn require_private_network(host: &str) {
     let interfaces = fs::read_to_string("/proc/net/dev").unwrap();
     let names: Vec<_> = interfaces
@@ -636,6 +652,7 @@ fn require_private_network(host: &str) {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "wildcard tests require scripts/check-native-listener namespaces"]
 fn reject_wildcards_at_readiness_and_after_publication() {
@@ -746,6 +763,7 @@ fn every_native_command_waits_for_its_durable_record() {
                     ("setup", children["setup"].identity.as_ref().unwrap())
                 };
                 assert!(id.alive());
+                #[cfg(target_os = "linux")]
                 assert!(
                     fs::read(format!("/proc/{}/environ", id.pid))
                         .unwrap()
@@ -779,6 +797,7 @@ fn every_native_command_waits_for_its_durable_record() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn descendant_cleanup_includes_background_jobs_and_detached_sessions() {
     let fixture = Fixture::new(
@@ -854,7 +873,9 @@ fn rescue_rejects_unrelated_sessions_even_with_matching_birth_identity() {
 }
 
 fn crash_owner(phase: &str) {
-    let mut fixture = Fixture::new(RECOVERY);
+    let mut fixture = Fixture::new(if phase == "http" { APP } else { RECOVERY });
+    (fixture.endpoints, fixture.ports) =
+        serde_json::from_str(&std::env::var("FIXTURE_RESERVATIONS").unwrap()).unwrap();
     fixture.runtime = std::env::var_os("FIXTURE_RUNTIME").unwrap().into();
     fixture.workspace.source = fixture.runtime.parent().unwrap().join("checkout");
     fixture.workspace.id = fixture
@@ -865,6 +886,9 @@ fn crash_owner(phase: &str) {
         .unwrap()
         .into();
     let mut supervisor = fixture.start();
+    if phase == "http" {
+        fs::write(fixture.file("allow"), "yes").unwrap();
+    }
     fs::write(fixture.file(&format!("hold-{phase}")), "hold").unwrap();
     let block = || {
         fs::write(fixture.file("paused"), "paused").unwrap();
@@ -891,27 +915,30 @@ fn crash_owner(phase: &str) {
         }
         match phase {
             "stop" | "probe" => fixture.file(phase).exists(),
-            "service" => supervisor.waiting().is_empty(),
+            "service" | "http" => supervisor.waiting().is_empty(),
             _ => false,
         }
     });
+    save(&supervisor).unwrap();
     block();
 }
 
 #[test]
-#[ignore = "owner SIGKILL and orphan adoption require scripts/check-native-listener namespaces"]
+#[ignore = "owner SIGKILL and orphan adoption require scripts/check-native-listener"]
 fn recover_from_owner_death_before_authorization_and_mid_command() {
     if let Ok(phase) = std::env::var("FIXTURE_CRASH_PHASE") {
         crash_owner(&phase);
         return;
     }
+    #[cfg(target_os = "linux")]
     require_private_network(&std::env::var("PARCELA_HOST_NETNS").unwrap());
-    for phase in ["gate", "service", "probe", "stop"] {
-        let fixture = Fixture::new(RECOVERY);
+    for phase in ["gate", "service", "probe", "stop", "http"] {
+        let fixture = Fixture::new(if phase == "http" { APP } else { RECOVERY });
         let mut owner = Command::new(std::env::current_exe().unwrap())
             .env_clear()
             .env("TMPDIR", fixture._dir.path())
             .env("FIXTURE_RUNTIME", &fixture.runtime)
+            .env("FIXTURE_RESERVATIONS", serde_json::to_string(&(&fixture.endpoints, &fixture.ports)).unwrap())
             .env("FIXTURE_CRASH_PHASE", phase)
             .args(["--exact", "environment::native::tests::recover_from_owner_death_before_authorization_and_mid_command", "--ignored", "--nocapture"])
             .spawn().unwrap();
@@ -939,6 +966,32 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
                 fs::create_dir(&fixture.workspace.source).unwrap();
                 native::rescue(&children).unwrap();
                 assert!(!fixture.file("stop").exists());
+            }
+            "http" => {
+                // Exercise an orphaned but healthy service and named port.
+                // Always rescue the live fixtures, including on assertion failure.
+                let checks = std::panic::catch_unwind(|| {
+                    let restore =
+                        || native::listeners(&children, &fixture.endpoints, &fixture.ports);
+                    let recovered = restore().unwrap().unwrap();
+                    let host = format!("{}:34567", fixture.endpoints[0].hostname);
+                    assert!(
+                        native::ready(&recovered["web"], &host, "/health/status?pass=1").unwrap()
+                    );
+                    fs::write(fixture.file("rebind"), "swap").unwrap();
+                    until(|| fixture.file("rebound").exists());
+                    assert!(recovered["web"].revalidate().is_err());
+                    assert!(
+                        restore()
+                            .unwrap_err()
+                            .to_string()
+                            .contains("since readiness")
+                    );
+                });
+                native::rescue(&children).unwrap();
+                if let Err(error) = checks {
+                    std::panic::resume_unwind(error);
+                }
             }
             phase => {
                 let mut successor =
@@ -989,4 +1042,72 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
         }
         assert!(ids().all(|id| !id.alive()));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_drains_background_groups_and_a_detached_direct_child() {
+    if let Ok(role) = std::env::var("PARC_TEST_GROUP") {
+        // SAFETY: each call affects only this disposable helper.
+        if role == "group" {
+            assert_eq!(unsafe { libc::setpgid(0, 0) }, 0);
+        } else {
+            assert_eq!(role, "session");
+            assert!(unsafe { libc::setsid() } > 0);
+        }
+        let data = PathBuf::from(std::env::var_os("PARCELA_DATA_DIR").unwrap());
+        fs::write(data.join(role), std::process::id().to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(12));
+        return;
+    }
+    let fixture = Fixture::new(
+        r#"
+version: 1
+project: shop
+services:
+  worker:
+    command: |
+      /bin/sleep 12 &
+      echo $! > "$PARCELA_DATA_DIR/background"
+      PARC_TEST_GROUP=group "$TEST_SERVER" --exact environment::native::tests::macos_drains_background_groups_and_a_detached_direct_child --nocapture &
+      until test -s "$PARCELA_DATA_DIR/group"; do /bin/sleep .01; done
+      exit 0
+"#,
+    );
+    let mut supervisor = fixture.start();
+    until(|| {
+        supervisor.tick(|_| Ok(())).unwrap();
+        supervisor.finished().is_some()
+    });
+    assert_eq!(supervisor.children()["worker"].exit, Some(0));
+    let gone = |file: PathBuf| {
+        let pid = fs::read_to_string(file).unwrap().trim().parse().unwrap();
+        assert!(crate::process::Identity::read(pid).unwrap().is_none());
+    };
+    gone(fixture.file("background"));
+    gone(fixture.file("group"));
+
+    let fixture = Fixture::new(
+        r#"
+version: 1
+project: shop
+services:
+  worker:
+    command: 'exec "$TEST_SERVER" --exact environment::native::tests::macos_drains_background_groups_and_a_detached_direct_child --nocapture'
+    env: {PARC_TEST_GROUP: session}
+"#,
+    );
+    let mut supervisor = fixture.start();
+    until(|| {
+        supervisor.tick(|_| Ok(())).unwrap();
+        fixture.file("session").exists()
+    });
+    let children = supervisor.children();
+    let mut forged = serde_json::to_value(&children).unwrap();
+    forged["worker"]["native"]["command"]["task"] = serde_json::json!([0, 0, 0, 0, 0, 0, 0, 0]);
+    let forged = serde_json::from_value(forged).unwrap();
+    assert!(native::rescue(&forged).is_err());
+    assert!(children["worker"].identity.as_ref().unwrap().alive());
+    native::rescue(&children).unwrap();
+    gone(fixture.file("session"));
 }

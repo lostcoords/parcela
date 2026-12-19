@@ -1,10 +1,12 @@
 #!/bin/sh
-# Linux only. No host accounts, host wildcard binds or shared network state.
+# No host account changes or host wildcard binds. Linux runs the extra
+# wildcard and two-account cases in disposable namespaces.
 set -eu
 cd "$(dirname "$0")/.."
 build=$(mktemp)
 trap 'rm -- "$build"' EXIT
-cargo test --locked --no-run --test native_listener --lib --message-format=json > "$build"
+export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+cargo test --locked --no-run --test native_listener --test native_supervisor --lib --message-format=json > "$build"
 artifact() {
     python3 - "$build" "$1" <<'PY'
 import json, sys
@@ -17,9 +19,32 @@ PY
 }
 binary=$(artifact native_listener)
 supervisor=$(artifact parcela)
-export PARCELA_NO_TRUST=1
 PARCELA_TEST_NODE=$(command -v node)
 export PARCELA_TEST_NODE
+if [ "$(uname -s)" = Darwin ]; then
+    [ "$(id -u)" != 0 ] || { echo "Run the listener checks as a developer account" >&2; exit 1; }
+    command_test=$(artifact native_supervisor)
+    # No external ps, lsof or shell tools in the inspector. Only the Node
+    # fixture receives a pre-resolved executable. All listeners are loopback.
+    run_suite() {
+        required=$1
+        shift
+        if ! output=$(env PATH=/nonexistent "$@" 2>&1); then
+            printf '%s\n' "$output" >&2
+            return 1
+        fi
+        printf '%s\n' "$output"
+        printf '%s\n' "$output" | grep -Fq "test $required ..."
+        printf '%s\n' "$output" | grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;'
+    }
+    run_suite accept_handoff_to_a_node_cluster_worker "$binary" --include-ignored --test-threads=1 --nocapture
+    run_suite private_command_requires_an_isolated_session_and_a_complete_job "$command_test" --test-threads=1
+    run_suite process::darwin::tests::same_pid_exec_invalidates_signal_authority_and_inherited_listener \
+        "$supervisor" --test-threads=1 process::darwin::tests:: process::verified::macos::
+    run_suite environment::native::tests::recover_from_owner_death_before_authorization_and_mid_command \
+        "$supervisor" --include-ignored --test-threads=1 environment::native::tests::
+    exit 0
+fi
 PARCELA_HOST_NETNS=$(readlink /proc/self/ns/net)
 export PARCELA_HOST_NETNS
 # Only the two test executables are copied to the private tmpfs.

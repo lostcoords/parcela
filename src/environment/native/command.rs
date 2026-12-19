@@ -1,7 +1,7 @@
 //! One small, unprivileged session leader per command. Re-exec with an
 //! empty environment. The owner holds a private socket to the leader and only
 //! writes the job after durable registration. If it dies earlier, EOF
-//! cannot authorize a job. The leader stays until all descendants are gone.
+//! cannot authorize a job. The leader drains its children before exit.
 use super::supervisor::{Child, Node};
 use crate::process::{self, Identity};
 use anyhow::{Context, Result, ensure};
@@ -25,7 +25,7 @@ const DRAIN: Duration = Duration::from_secs(5);
 #[serde(deny_unknown_fields)]
 pub struct Activity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::environment) command: Option<Uuid>,
+    pub(in crate::environment) command: Option<Registration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::environment) probe: Option<Guard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,7 +48,16 @@ impl Activity {
 #[serde(deny_unknown_fields)]
 pub(in crate::environment) struct Guard {
     pub identity: Identity,
-    pub token: Uuid,
+    pub token: Registration,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(not(target_os = "macos"), serde(transparent))]
+#[cfg_attr(target_os = "macos", serde(deny_unknown_fields))]
+pub(in crate::environment) struct Registration {
+    nonce: Uuid,
+    #[cfg(target_os = "macos")]
+    task: process::AuditToken,
 }
 
 fn name(token: Uuid) -> String {
@@ -56,10 +65,34 @@ fn name(token: Uuid) -> String {
 }
 
 impl Guard {
-    fn signal(&self, signal: i32) -> Result<bool> {
-        ensure!(!self.token.is_nil(), "missing native command registration");
-        process::signal_session(&self.identity, &name(self.token), signal)
+    fn service(child: &Child) -> Option<Self> {
+        Some(Self {
+            identity: child.identity.clone()?,
+            token: child.native.command.unwrap_or_default(),
+        })
     }
+
+    fn signal(&self, signal: i32) -> Result<bool> {
+        ensure!(
+            !self.token.nonce.is_nil(),
+            "missing native command registration"
+        );
+        process::signal_session(
+            &self.identity,
+            &name(self.token.nonce),
+            #[cfg(target_os = "macos")]
+            self.token.task,
+            signal,
+        )
+    }
+}
+
+/// A durable readiness stamp is useful only while the same registered
+/// leader still owns the command. Check this on recovery and renewal.
+pub(super) fn verify(child: &Child) -> Result<()> {
+    let guard = Guard::service(child).context("missing registered service leader")?;
+    ensure!(guard.signal(0)?, "registered service leader exited");
+    Ok(())
 }
 
 /// Clean up only verified native sessions from a private record. Never
@@ -67,12 +100,7 @@ impl Guard {
 pub fn rescue(children: &BTreeMap<String, Child>) -> Result<()> {
     let mut pending = Vec::new();
     for child in children.values() {
-        if let Some(identity) = &child.identity {
-            pending.push(Guard {
-                identity: identity.clone(),
-                token: child.native.command.unwrap_or_default(),
-            });
-        }
+        pending.extend(Guard::service(child));
         pending.extend(child.native.probe.iter().chain(&child.native.stop).cloned());
     }
     // A corrupt or stale registration cannot authorize a signal. Still
@@ -182,6 +210,11 @@ impl Task {
             ensure!(&ready == b"R", "invalid native session acknowledgement");
             let identity =
                 Identity::read(child.id())?.context("session leader exited before registration")?;
+            let token = Registration {
+                nonce: token,
+                #[cfg(target_os = "macos")]
+                task: process::AuditToken::pin(identity.pid)?,
+            };
             let guard = Guard { identity, token };
             ensure!(guard.signal(0)?, "session leader exited at registration");
             Ok(guard)
@@ -252,7 +285,7 @@ impl Drop for Task {
 }
 
 /// Private re-exec entrypoint, reached before the CLI or account setup.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn run() -> ! {
     match supervise() {
         Ok(code) => std::process::exit(code),
@@ -263,7 +296,7 @@ pub fn run() -> ! {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn entry() {
     if std::env::args()
@@ -274,19 +307,25 @@ fn entry() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn supervise() -> Result<i32> {
     use signal_hook::iterator::Signals;
     use std::{os::fd::AsFd, process::Command};
     // SAFETY: process-local operations with scalar arguments only. The
-    // session and no-new-privileges flag were established before exec.
+    // isolated session was established before exec on both platforms.
     ensure!(
         unsafe {
             libc::getuid() != 0
                 && libc::getuid() == libc::geteuid()
                 && libc::getgid() == libc::getegid()
                 && libc::getsid(0) == libc::getpid()
-                && libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1
+        },
+        "native session requires an unprivileged isolated account"
+    );
+    #[cfg(target_os = "linux")]
+    ensure!(
+        unsafe {
+            libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1
                 && libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
         },
         "native session requires an unprivileged isolated account"
@@ -335,14 +374,18 @@ fn supervise() -> Result<i32> {
     Ok(code)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn reap() -> std::io::Result<Option<(u32, std::process::ExitStatus)>> {
     use std::os::unix::process::ExitStatusExt;
     let mut status = 0;
     // SAFETY: waitpid initializes status on a positive result. This
-    // single-purpose subreaper is the only waiter for its children.
+    // session leader is the only waiter for its children.
     loop {
-        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG | libc::__WALL) };
+        #[cfg(target_os = "linux")]
+        let options = libc::WNOHANG | libc::__WALL;
+        #[cfg(target_os = "macos")]
+        let options = libc::WNOHANG;
+        let pid = unsafe { libc::waitpid(-1, &mut status, options) };
         if pid >= 0 {
             return Ok(
                 (pid > 0).then_some((pid as u32, std::process::ExitStatus::from_raw(status)))
@@ -378,6 +421,26 @@ fn drain() -> Result<()> {
                 // cannot be reused until our next waitpid call.
                 unsafe { libc::kill(pid, libc::SIGKILL) };
             }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Darwin reparents orphans to launchd. The leader stays live while
+/// draining all groups in its private session, so its SID cannot be reused.
+#[cfg(target_os = "macos")]
+fn drain() -> Result<()> {
+    loop {
+        let reaped = loop {
+            match reap() {
+                Ok(Some(_)) => {}
+                Ok(None) => break false,
+                Err(e) if e.raw_os_error() == Some(libc::ECHILD) => break true,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if process::drain_session()? && reaped {
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(2));
     }

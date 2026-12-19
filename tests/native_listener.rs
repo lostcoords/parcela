@@ -1,6 +1,6 @@
 //! The fixture re-executes this test binary as a supervised service with an
 //! empty environment. No shell, lsof, ps or external server is needed.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use parcela::process::{Identity, OwnedChild, VerifiedListener, tree};
 use std::{
@@ -31,12 +31,24 @@ fn fixture(role: &str) {
         return;
     }
     let mut sockets: Vec<TcpListener> = Vec::new();
+    let mut held = None;
     println!("reply ready");
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         if line == "close" {
             sockets.clear();
             println!("reply closed");
+        } else if line == "hold" {
+            println!("reply accepting");
+            held = Some(sockets.last().unwrap().accept().unwrap().0);
+            println!("reply held");
+        } else if line == "release" {
+            let mut stream = held.take().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+            println!("reply empty");
         } else if line == "serve" {
             println!("reply accepting");
             let (mut stream, _) = sockets.last().unwrap().accept().unwrap();
@@ -65,7 +77,7 @@ struct Server {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     _child: OwnedChild,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Server {
@@ -89,7 +101,7 @@ impl Server {
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
             _child: OwnedChild::from_child(child),
-            _dir: dir,
+            dir,
         };
         assert_eq!(server.read(), "ready");
         server
@@ -174,6 +186,60 @@ fn every_listener_must_belong_to_the_saved_group() {
     assert!(VerifiedListener::pin(&Server::new("worker").root, port).is_err());
 }
 
+#[test]
+fn a_sibling_in_the_service_group_is_not_a_descendant() {
+    let mut service = Server::new("worker");
+    let original = service.bind("127.0.0.1:0");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut sibling = fixture_command()
+        .current_dir(service.dir.path())
+        .process_group(service.root.pid as i32)
+        .stderr(std::os::fd::OwnedFd::from(listener))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(sibling.stdout.take().unwrap());
+    assert!(
+        (&mut output)
+            .lines()
+            .any(|line| line.unwrap().contains("reply ready"))
+    );
+    let result = VerifiedListener::pin(&service.root, port);
+    drop(sibling.stdin.take());
+    assert!(sibling.wait().unwrap().success());
+    assert!(result.is_err(), "{result:?}");
+    service.pin(original).revalidate().unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn reject_an_ipv4_mapped_ipv6_listener() {
+    let mut service = Server::new("worker");
+    let port = service.bind("[::ffff:127.0.0.1]:0");
+    let error = VerifiedListener::pin(&service.root, port).unwrap_err();
+    assert!(error.to_string().contains("unsafe listener"), "{error}");
+}
+
+#[test]
+fn replacing_a_listener_invalidates_an_already_accepted_stream() {
+    let mut service = Server::new("worker");
+    let port = service.bind("127.0.0.1:0");
+    let proof = service.pin(port);
+    assert_eq!(service.request("hold"), "accepting");
+    let stream = TcpStream::connect(proof.address()).unwrap();
+    assert_eq!(service.read(), "held");
+    proof.verify_connected(&stream).unwrap();
+    assert_eq!(service.request("close"), "closed");
+    assert_eq!(service.bind(&proof.address().to_string()), port);
+    assert!(proof.verify_connected(&stream).is_err());
+    #[cfg(target_os = "macos")]
+    assert!(service.pin(port).verify_connected(&stream).is_err());
+    drop(stream);
+    assert_eq!(service.request("release"), "empty");
+}
+
 #[tokio::test]
 async fn distinct_sockets_sharing_one_address_are_ambiguous() {
     let service = Server::new("worker");
@@ -195,6 +261,9 @@ fn pid_or_port_alone_never_restores_an_old_publication() {
     let mut service = Server::new("worker");
     let port = service.bind("127.0.0.1:0");
     let original = service.pin(port);
+    let saved = serde_json::to_vec(original.stamp()).unwrap();
+    let durable: parcela::process::ListenerStamp = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(service.pin(port).stamp(), &durable);
     for (key, wrong) in [
         ("birth", serde_json::json!(1)),
         ("boot", serde_json::json!("old")),
@@ -213,7 +282,9 @@ fn pid_or_port_alone_never_restores_an_old_publication() {
     );
     assert_eq!(service.bind(&format!("127.0.0.1:{port}")), port);
     assert!(original.revalidate().is_err());
-    service.pin(port).revalidate().unwrap();
+    let replacement = service.pin(port);
+    assert_ne!(replacement.stamp(), &durable);
+    replacement.revalidate().unwrap();
 }
 
 #[tokio::test]
@@ -279,6 +350,7 @@ async fn a_queued_connection_is_not_an_owned_file_descriptor() {
 
 // This test must be run explicitly inside a private network namespace.
 // Never bind wildcard addresses in the host's network namespace.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires unshare -Urn with only the test loopback interface"]
 fn reject_real_wildcards_in_a_disposable_network_namespace() {
@@ -297,6 +369,7 @@ fn reject_real_wildcards_in_a_disposable_network_namespace() {
     assert!(VerifiedListener::pin(&service.root, port).is_err());
 }
 
+#[cfg(target_os = "linux")]
 fn require_private_network() {
     let interfaces = std::fs::read_to_string("/proc/net/dev").unwrap();
     let names: Vec<_> = interfaces
@@ -316,6 +389,7 @@ fn require_private_network() {
 
 // Launched twice concurrently by scripts/check-native-listener. The private
 // tmpfs is shared by two unprivileged UIDs only within the test namespaces.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires two subordinate UIDs in scripts/check-native-listener"]
 async fn concurrent_accounts_in_a_disposable_network_namespace() {
@@ -358,6 +432,7 @@ async fn concurrent_accounts_in_a_disposable_network_namespace() {
 #[ignore = "requires Node in scripts/check-native-listener"]
 async fn accept_handoff_to_a_node_cluster_worker() {
     use std::{collections::BTreeSet, fs, time::Instant};
+    #[cfg(target_os = "linux")]
     require_private_network();
     let dir = tempfile::tempdir().unwrap();
     fs::write(
@@ -400,7 +475,7 @@ async fn accept_handoff_to_a_node_cluster_worker() {
     let proof = VerifiedListener::pin(&root, port).unwrap().unwrap();
     let mut workers = BTreeSet::new();
     let mut times = Vec::new();
-    let descriptors = || fs::read_dir("/proc/self/fd").unwrap().count();
+    let descriptors = || fs::read_dir("/dev/fd").unwrap().count();
     let request = || async {
         let start = Instant::now();
         let mut stream = proof.connect().await.unwrap();
@@ -432,6 +507,13 @@ async fn accept_handoff_to_a_node_cluster_worker() {
         workers.insert(pid);
         times.push(elapsed);
     }
+    for _ in 0..16 {
+        // Exercise descriptor churn while other handoffs are being checked.
+        let (a, b, c, d) = tokio::join!(request(), request(), request(), request());
+        for (pid, _) in [a, b, c, d] {
+            assert!(workers.contains(&pid), "unexpected cluster worker");
+        }
+    }
     let after = descriptors();
     assert_eq!(workers.len(), 2);
     assert!(after <= before, "FD count grew from {before} to {after}");
@@ -440,4 +522,18 @@ async fn accept_handoff_to_a_node_cluster_worker() {
         "1,000 verified Node HTTP connections, p95 {} µs, {before} → {after} descriptors",
         times[949]
     );
+    let members = tree(&[root]).unwrap();
+    assert!(
+        workers
+            .iter()
+            .all(|pid| members.iter().any(|member| member.pid == *pid))
+    );
+    drop(child);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while members.iter().any(Identity::alive) {
+        assert!(Instant::now() < deadline, "Node fixture survived shutdown");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(proof.revalidate().is_err());
+    TcpListener::bind(proof.address()).unwrap();
 }

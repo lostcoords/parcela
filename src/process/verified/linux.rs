@@ -1,5 +1,6 @@
 use super::diag::{self, Socket};
-use crate::process::{Identity, LinuxProcess, open_pidfd};
+use super::{Holder, Proof};
+use crate::process::{Identity, LinuxProcess};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
@@ -12,91 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The supervisor saves the group leader's birth and boot identities at
-/// spawn. A pidfd subsequently pins that exact process across checks.
-#[derive(Debug)]
-pub(super) struct Proof {
-    root: Identity,
-    pidfd: OwnedFd,
-    bindings: Vec<(Socket, Holder)>,
-}
-
 impl Proof {
-    pub fn pin(root: &Identity, port: u16) -> Result<Option<Self>> {
-        ensure!(
-            root.pid > 1 && root.birth > 0,
-            "invalid supervised identity"
-        );
-        ensure!(
-            !uuid::Uuid::parse_str(&root.boot)?.is_nil(),
-            "invalid service boot identity"
-        );
-        let pidfd = open_pidfd(root.pid)?;
-        verify_leader(root, &pidfd)?;
-        let sockets = diag::listeners(port)?;
-        if sockets.is_empty() {
-            verify_leader(root, &pidfd)?;
-            return Ok(None);
-        }
-        let bindings = sockets
-            .into_iter()
-            .map(|socket| {
-                let holder = locate(root, &socket, root.pid)?.with_context(|| {
-                    format!(
-                        "no supervised file descriptor owns {}, refusing TCP access",
-                        socket.address
-                    )
-                })?;
-                Ok((socket, holder))
-            })
-            .collect::<Result<_>>()?;
-        let proof = Self {
-            root: root.clone(),
-            pidfd,
-            bindings,
-        };
-        proof.revalidate()?;
-        Ok(Some(proof))
-    }
-
-    pub fn stamp(&self) -> super::ListenerStamp {
-        super::ListenerStamp {
-            root: self.root.clone(),
-            sockets: self
-                .bindings
-                .iter()
-                .map(|(socket, _)| (socket.address, socket.cookie))
-                .collect(),
-        }
-    }
-
-    pub fn address(&self) -> SocketAddr {
-        // The dump visits IPv4 first, with at most one socket per family.
-        self.bindings[0].0.address
-    }
-
-    pub fn revalidate(&self) -> Result<()> {
-        let address = self.address();
-        let current = diag::listeners(address.port())?;
-        ensure!(
-            current
-                .iter()
-                .eq(self.bindings.iter().map(|(socket, _)| socket)),
-            "listener changed on port {}, withdraw the route and check readiness again",
-            address.port()
-        );
-        for (socket, holder) in &self.bindings {
-            ensure!(
-                holder.matches(&self.root, socket)?,
-                "socket ownership changed at {}",
-                socket.address
-            );
-        }
-        verify_leader(&self.root, &self.pidfd)
-    }
-
-    pub fn verify_connected(&self, client: SocketAddr) -> Result<()> {
+    pub(super) fn verify_connected(
+        &self,
+        stream: &std::net::TcpStream,
+        client: SocketAddr,
+    ) -> Result<()> {
         let server = self.address();
+        diag::verify_client(stream, client, server)?;
         let deadline = Instant::now() + Duration::from_millis(500);
         let mut accepted = diag::connected(server, client)?;
         // TCP connect can succeed while the connection is still queued.
@@ -135,7 +59,7 @@ impl Proof {
     }
 }
 
-fn verify_leader(root: &Identity, pidfd: &OwnedFd) -> Result<()> {
+pub(super) fn verify_leader(root: &Identity, pidfd: &OwnedFd) -> Result<()> {
     ensure!(
         Identity::read(root.pid)?.as_ref() == Some(root),
         "service birth or boot identity changed"
@@ -180,15 +104,8 @@ fn member(root: &Identity, mut pid: u32) -> Result<()> {
     bail!("cannot prove TCP ownership through a deep process tree")
 }
 
-#[derive(Debug)]
-struct Holder {
-    pid: u32,
-    birth: u64,
-    fd: u32,
-}
-
 impl Holder {
-    fn matches(&self, root: &Identity, socket: &Socket) -> Result<bool> {
+    pub(super) fn matches(&self, root: &Identity, socket: &Socket) -> Result<bool> {
         member(root, self.pid)?;
         let path = format!("/proc/{}/fd/{}", self.pid, self.fd);
         let link = match fs::read_link(path) {
@@ -210,7 +127,7 @@ fn inode_name(inode: u32) -> String {
 /// Search only the supervised subtree. Most connections are accepted by the
 /// known listener holder. Forking servers may instead hand off to workers.
 /// Cap work even for a process that is continuously creating descriptors.
-fn locate(root: &Identity, socket: &Socket, preferred: u32) -> Result<Option<Holder>> {
+pub(super) fn locate(root: &Identity, socket: &Socket, preferred: u32) -> Result<Option<Holder>> {
     ensure!(
         socket.uid == uid() && socket.inode != 0,
         "unverified owner at {}",

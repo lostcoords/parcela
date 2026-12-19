@@ -2,11 +2,11 @@
 //! leased ports and exact origins. A project never chooses a route or grant.
 
 mod command;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use command::run as run_command;
 pub use command::{Activity, rescue};
 pub(super) use command::{Gate, Guard, Task};
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
 use super::{
@@ -71,7 +71,7 @@ impl Launch {
             "service working directory must stay inside the approved checkout"
         );
         command.current_dir(path);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::unix::process::CommandExt;
             // SAFETY: no pointer arguments or failure cases.
@@ -83,12 +83,26 @@ impl Launch {
                 },
                 "native commands require an unprivileged account"
             );
+            #[cfg(target_os = "macos")]
+            let descriptors = crate::process::launch_fds()?;
             // SAFETY: in the forked child only async-signal-safe calls are
             // made. Mark, rather than close, the runtime's exec error pipe.
             unsafe {
-                command.pre_exec(|| {
-                    if libc::setsid() < 0
-                        || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
+                command.pre_exec(move || {
+                    if libc::setsid() < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    #[cfg(target_os = "macos")]
+                    for &fd in &descriptors {
+                        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+                            let error = std::io::Error::last_os_error();
+                            if error.raw_os_error() != Some(libc::EBADF) {
+                                return Err(error);
+                            }
+                        }
+                    }
+                    #[cfg(target_os = "linux")]
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
                         || libc::syscall(
                             libc::SYS_close_range,
                             3_u32,
@@ -104,7 +118,7 @@ impl Launch {
             }
             Ok(())
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         bail!("native process launch is unavailable on this platform")
     }
 }
@@ -146,7 +160,7 @@ pub fn plan(
     setup: bool,
 ) -> Result<Vec<Node>> {
     ensure!(
-        cfg!(target_os = "linux"),
+        cfg!(any(target_os = "linux", target_os = "macos")),
         "native process launch is unavailable on this platform"
     );
     manifest.validate()?;
@@ -392,9 +406,11 @@ pub fn listeners(
         let Some(proof) = pin(&endpoint.service, endpoint.backend_port, root)? else {
             continue;
         };
-        let Some(ready) = child.and_then(|child| child.listener.as_ref()) else {
+        let child = child.context("missing owner of a verified HTTP listener")?;
+        let Some(ready) = child.listener.as_ref() else {
             continue;
         };
+        command::verify(child)?;
         ensure!(
             proof.stamp() == ready,
             "service {} listener changed since readiness",
@@ -435,13 +451,16 @@ pub(super) fn verify_named(
         }
         let mut failure = None;
         let mut owned = false;
-        for root in children
+        for child in children
             .values()
             .filter(|child| child.exit.is_none() && !child.stopped)
-            .filter_map(|child| child.identity.as_ref())
         {
+            let Some(root) = child.identity.as_ref() else {
+                continue;
+            };
             match VerifiedListener::pin(root, *port) {
                 Ok(Some(_)) => {
+                    command::verify(child)?;
                     owned = true;
                     break;
                 }

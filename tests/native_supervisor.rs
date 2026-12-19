@@ -1,6 +1,6 @@
 //! Exercise the actual binary's private entrypoint as well as the native
 //! graph tests in the library. No project or machine setup is required.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::{
     io::{Read, Write},
@@ -37,8 +37,11 @@ fn private_command_requires_an_isolated_session_and_a_complete_job() {
             // scalar arguments. No locks or allocations occur before exec.
             unsafe {
                 command.pre_exec(|| {
-                    if libc::setsid() < 0 || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
-                    {
+                    if libc::setsid() < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    #[cfg(target_os = "linux")]
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
                         return Err(std::io::Error::last_os_error());
                     }
                     Ok(())

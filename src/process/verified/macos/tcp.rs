@@ -1,0 +1,256 @@
+//! Match the XNU TCP table to real descriptors. The table sees conflicting
+//! listeners system-wide. Only libproc can prove acceptance by a worker.
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    time::{Duration, Instant},
+};
+
+#[repr(C)]
+#[derive(Default, Debug, Clone, Copy, Eq, PartialEq)]
+struct Raw {
+    generation: u64,
+    family: i32,
+    local: [u8; 16],
+    remote: [u8; 16],
+    port: u16,
+    peer: u16,
+    versions: u8,
+    listening: u8,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Entry {
+    socket: Raw,
+    uid: u32,
+}
+
+unsafe extern "C" {
+    fn parcela_tcp_records(
+        bytes: *const u8,
+        size: usize,
+        port: u16,
+        peer: u16,
+        out: *mut Entry,
+        capacity: usize,
+    ) -> i32;
+    fn parcela_fd_socket(pid: i32, fd: i32, out: *mut Raw) -> i32;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::process::verified) struct Socket {
+    pub address: SocketAddr,
+    pub cookie: u64,
+    raw: Raw,
+}
+
+impl Socket {
+    fn new(Entry { socket: raw, uid }: Entry) -> Result<Self> {
+        let address = SocketAddr::new(raw.ip(raw.local)?, raw.port);
+        ensure!(
+            matches!(
+                address.ip(),
+                IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V6(Ipv6Addr::LOCALHOST)
+            ) && raw.versions == if address.is_ipv4() { 1 } else { 2 },
+            "unsafe listener at {address}, bind every declared TCP port to 127.0.0.1 or ::1"
+        );
+        ensure!(
+            raw.generation != 0,
+            "missing TCP socket identity at {address}"
+        );
+        // SAFETY: geteuid takes no arguments.
+        ensure!(
+            uid == unsafe { libc::geteuid() },
+            "TCP socket at {address} belongs to another account"
+        );
+        Ok(Self {
+            address,
+            cookie: raw.generation,
+            raw,
+        })
+    }
+
+    pub fn matches(&self, pid: u32, fd: i32) -> Result<bool> {
+        let mut raw = Raw::default();
+        // SAFETY: the SDK adapter writes one initialized Raw on success.
+        let n = unsafe { parcela_fd_socket(pid as i32, fd, &mut raw) };
+        if n < 0 {
+            return Err(io::Error::from_raw_os_error(-n))
+                .context("cannot inspect macOS TCP descriptor");
+        }
+        Ok(n == 1 && raw == self.raw)
+    }
+}
+
+impl Raw {
+    fn ip(self, bytes: [u8; 16]) -> Result<IpAddr> {
+        // Both inpcb and in_sockinfo store IPv4 in the last four bytes.
+        match self.family {
+            libc::AF_INET => Ok(IpAddr::from(<[u8; 4]>::try_from(&bytes[12..]).unwrap())),
+            libc::AF_INET6 => Ok(IpAddr::from(bytes)),
+            _ => bail!("unknown TCP socket family"),
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    pub listeners: Vec<Socket>,
+    pub client: Option<Socket>,
+    pub accepted: Option<Socket>,
+}
+
+impl Snapshot {
+    pub fn read(port: u16, connection: Option<(SocketAddr, SocketAddr)>) -> Result<Self> {
+        let peer = connection.map_or(0, |(_, client)| client.port());
+        let mut result = Self::default();
+        for entry in records(port, peer)? {
+            let socket = Socket::new(entry)?;
+            let raw = entry.socket;
+            let local = socket.address;
+            if raw.listening != 0 {
+                ensure!(
+                    raw.port == port && raw.peer == 0,
+                    "invalid TCP listener at {local}"
+                );
+                ensure!(
+                    result.listeners.iter().all(|s| s.address != local),
+                    "multiple TCP sockets on {local}, disable port reuse"
+                );
+                result.listeners.push(socket);
+            } else {
+                let (server, client) = connection.context("unexpected established socket")?;
+                let remote = SocketAddr::new(raw.ip(raw.remote)?, raw.peer);
+                let slot = if local == client && remote == server {
+                    &mut result.client
+                } else if local == server && remote == client {
+                    &mut result.accepted
+                } else {
+                    bail!("ambiguous TCP connection at {server}");
+                };
+                ensure!(
+                    slot.replace(socket).is_none(),
+                    "multiple TCP sockets on {local}"
+                );
+            }
+        }
+        result.listeners.sort_by_key(|s| s.address.is_ipv6());
+        Ok(result)
+    }
+}
+
+fn records(port: u16, peer: u16) -> Result<Vec<Entry>> {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let fetch = |ptr, size: &mut usize| {
+        // SAFETY: a null pointer queries the size. For a read, the caller
+        // supplies a buffer of exactly *size bytes. No kernel writes.
+        unsafe {
+            libc::sysctlbyname(
+                c"net.inet.tcp.pcblist64".as_ptr(),
+                ptr,
+                size,
+                std::ptr::null_mut(),
+                0,
+            )
+        }
+    };
+    // A burst of concurrent connects can change the table several times
+    // during copies. Give writers a chance to finish, then insist on a
+    // complete, stable snapshot within a bounded part of the dial budget.
+    let deadline = Instant::now() + Duration::from_millis(125);
+    let mut bytes = Vec::<u8>::new();
+    for attempt in 0..16 {
+        if attempt != 0 {
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(attempt.min(4)));
+        }
+        let mut size = 0;
+        if fetch(std::ptr::null_mut(), &mut size) != 0 {
+            return Err(io::Error::last_os_error()).context("macOS TCP inspection unavailable");
+        }
+        ensure!(
+            (1..=LIMIT).contains(&size),
+            "macOS TCP table outside inspection limits"
+        );
+        size = (size + 32 * 1024).min(LIMIT);
+        bytes.resize(size, 0);
+        if fetch(bytes.as_mut_ptr().cast(), &mut size) != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENOMEM) {
+                continue;
+            }
+            return Err(error).context("macOS TCP inspection failed");
+        }
+        ensure!(size <= bytes.len(), "truncated macOS TCP table");
+        // Two listeners and one established socket per direction. Allow
+        // extra entries to diagnose duplicate or ambiguous bindings.
+        let mut out = [Entry::default(); 8];
+        // SAFETY: both slices have the advertised capacity for the call.
+        let n = unsafe {
+            parcela_tcp_records(
+                bytes.as_ptr(),
+                size,
+                port,
+                peer,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        if n == -libc::EAGAIN {
+            continue;
+        }
+        if n < 0 {
+            return Err(io::Error::from_raw_os_error(-n))
+                .context("incomplete or unsupported macOS TCP table");
+        }
+        return Ok(out[..n as usize].to_vec());
+    }
+    bail!("macOS TCP table changed repeatedly during verification")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_wildcard_dual_stack_and_foreign_socket_records() {
+        // Never create a host wildcard bind for a test.
+        let mut entry = Entry {
+            // SAFETY: geteuid takes no arguments.
+            uid: unsafe { libc::geteuid() },
+            socket: Raw {
+                family: libc::AF_INET,
+                versions: 1,
+                port: 23456,
+                listening: 1,
+                generation: 1,
+                ..Raw::default()
+            },
+        };
+        assert!(
+            Socket::new(entry)
+                .unwrap_err()
+                .to_string()
+                .contains("0.0.0.0:23456")
+        );
+        entry.socket.family = libc::AF_INET6;
+        entry.socket.versions = 2;
+        assert!(
+            Socket::new(entry)
+                .unwrap_err()
+                .to_string()
+                .contains("[::]:23456")
+        );
+        entry.socket.local = Ipv6Addr::LOCALHOST.octets();
+        assert!(Socket::new(entry).is_ok());
+        entry.socket.versions = 3;
+        assert!(Socket::new(entry).is_err());
+        entry.socket.versions = 2;
+        entry.uid = entry.uid.wrapping_add(1);
+        assert!(Socket::new(entry).is_err());
+    }
+}

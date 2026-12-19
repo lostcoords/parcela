@@ -67,6 +67,10 @@ int parcela_tcp_records(const uint8_t *bytes, size_t size, uint16_t port, uint16
         uint16_t local = ntohs(ip->inp_lport), remote = ntohs(ip->inp_fport);
         if (tcp.t_state == TCPS_LISTEN) {
             if (local != port) continue;
+            // During accept XNU briefly marks the new connection LISTEN
+            // before assigning its peer, even in a stable generation.
+            // Retry the full table until listener state and flags agree.
+            if (!(so->so_options & SO_ACCEPTCONN)) return -EAGAIN;
         } else if (!peer || (tcp.t_state != TCPS_ESTABLISHED && tcp.t_state != TCPS_SYN_RECEIVED) ||
                    !((local == port && remote == peer) || (local == peer && remote == port))) {
             continue;

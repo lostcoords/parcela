@@ -6,12 +6,14 @@ use parcela::machine::cli;
 fn main() {
     // Only the installed edge accepts two sockets from systemd. It verifies
     // their ownership, address, type, count and mode before the first accept.
-    let activated = cfg!(feature = "native") && std::env::args_os().skip(1).eq(["__edge"]);
+    // launchd supplies its sockets later through launch_activate_socket.
+    let activated = cfg!(all(target_os = "linux", feature = "native"))
+        && std::env::args_os().skip(1).eq(["__edge"]);
     if let Err(error) = close_inherited_descriptors(if activated { 4 } else { 2 }) {
         parcela::paint::Paint::note(&format!("cannot release inherited descriptors: {error}"));
         std::process::exit(1);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if std::env::args_os().skip(1).eq(["__native-command"]) {
         parcela::environment::native::run_command();
     }

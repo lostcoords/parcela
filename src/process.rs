@@ -1,5 +1,7 @@
 //! Process identity, ownership and signals: birth identities that survive PID reuse, process
 //! groups, native TCP admission for the account agent and signal handling.
+#[cfg(target_os = "macos")]
+mod darwin;
 mod verified;
 use anyhow::{Context, Result, ensure};
 use signal_hook::{
@@ -477,7 +479,24 @@ fn parent_of(pid: u32) -> Result<Option<u32>> {
     Ok(LinuxProcess::read(pid)?.map(|process| process.parent))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn parent_of(pid: u32) -> Result<Option<u32>> {
+    // The released listener check can walk up to a protected ancestor
+    // (e.g. sshd). Stop there and classify the listener as foreign.
+    match darwin::Process::read(pid) {
+        Ok(process) => Ok(process.map(|p| p.parent)),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn parent_of(pid: u32) -> Result<Option<u32>> {
     let output = Command::new("ps")
         .args(["-o", "ppid=", "-p", &pid.to_string()])
@@ -581,9 +600,12 @@ fn group_active(pid: u32) -> Result<bool> {
     Ok(false)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub(crate) use darwin::{AuditToken, drain_session, launch_fds, signal_session};
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn signal_session(_: &Identity, _: &str, _: i32) -> Result<bool> {
-    anyhow::bail!("native session control requires Linux")
+    anyhow::bail!("native session control requires macOS or Linux")
 }
 
 /// Signals the process, or with `group` its process group, only while `identity` still names
@@ -726,23 +748,7 @@ pub(crate) fn boot_id() -> Result<String> {
 }
 #[cfg(target_os = "macos")]
 fn birth(pid: u32) -> Result<Option<u64>> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>();
-    // SAFETY: PROC_PIDTBSDINFO (3) fills the supplied proc_bsdinfo buffer.
-    let result =
-        unsafe { libc::proc_pidinfo(pid as i32, 3, 0, info.as_mut_ptr().cast(), size as i32) };
-    if result == 0 {
-        return Ok(None);
-    }
-    ensure!(result as usize == size, "incomplete process birth identity");
-    // SAFETY: proc_pidinfo reported that it initialized the entire buffer.
-    let info = unsafe { info.assume_init() };
-    if info.pbi_status == 5 {
-        return Ok(None);
-    }
-    Ok(Some(
-        info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
-    ))
+    Ok(darwin::Process::read(pid)?.map(|p| p.birth))
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn boot_id() -> Result<String> {
@@ -770,12 +776,12 @@ pub fn tree(roots: &[Identity]) -> Result<Vec<Identity>> {
     if root_pids.is_empty() {
         return Ok(Vec::new());
     }
-    let pids = descendants(&parents()?, &root_pids);
+    let pids = descendants(&parents(&root_pids)?, &root_pids);
     let identities: Vec<Identity> = pids
         .iter()
         .filter_map(|pid| Identity::read(*pid).transpose())
         .collect::<Result<_>>()?;
-    let confirmed = parents()?;
+    let confirmed = parents(&root_pids)?;
     // A reused root PID must never authorize descendants of its successor.
     let members = descendants(&confirmed, &live_roots()?);
     Ok(identities
@@ -787,7 +793,7 @@ pub fn tree(roots: &[Identity]) -> Result<Vec<Identity>> {
 /// Snapshot the same kernel parent records used for birth checks. Walking
 /// task/*/children alone can miss surviving siblings when a child exits.
 #[cfg(target_os = "linux")]
-fn parents() -> Result<Vec<(u32, u32)>> {
+fn parents(_: &std::collections::BTreeSet<u32>) -> Result<Vec<(u32, u32)>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut parents = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
@@ -806,8 +812,11 @@ fn parents() -> Result<Vec<(u32, u32)>> {
     Ok(parents)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn parents() -> Result<Vec<(u32, u32)>> {
+#[cfg(target_os = "macos")]
+use darwin::parents;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn parents(_: &std::collections::BTreeSet<u32>) -> Result<Vec<(u32, u32)>> {
     let output = capture(
         Command::new("ps").args(["-A", "-o", "pid=,ppid="]),
         Duration::from_secs(5),
