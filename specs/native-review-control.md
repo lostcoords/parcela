@@ -269,6 +269,23 @@ installation with Alice as the configured owner. The dedicated review
 account runs the service. Multi-owner installations and live GitHub or
 tailnet identities remain outside this check.
 
+At `6765aebe9d05` the installed Linux debug fixture measured the
+review service cgroup across both requests. The first trial intentionally
+held the simulated provider while the two reviewers contended for a slot.
+The second started after the first guest exited. Readiness here means the
+browser verified the page. Each peak covers its own launch through teardown.
+
+| Trial | Time to page | CPU seconds to page / stop | Peak memory | MiB before / ready / stopped | Tasks before / ready / stopped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Contention with hold | 11.668 s | 10.602 / 10.676 | 998.3 MiB | 7.9 / 997.9 / 8.8 | 12 / 18 / 11 |
+| Fresh retry | 10.642 s | 9.599 / 9.668 | 998.8 MiB | 8.8 / 998.5 / 9.1 | 11 / 18 / 11 |
+
+Both trials went from one process to five and back to the original
+controller. No CPU period was throttled. Neither trial hit the task or
+memory limits or triggered an out-of-memory event. The measurements
+exclude the edge, browsers and host overhead. Two runs of a small offline
+fixture cannot predict capacity for a real repository.
+
 Keep B10–B12 and N10 open for actual private DNS and device coverage,
 independent GitHub approval, browser consent, representative resource
 measurements and physical reboot and suspend. Optional GitHub Checks
@@ -297,6 +314,11 @@ scripts/check-native-device-vm --review-vm --suspend "$BOOTSTRAP" "$PYTHON" "$OP
   sleeps for 78 seconds. Both streams must close and both recorded
   processes must exit while the controller remains paused. The slot must
   remain occupied until the controller resumes and confirms cleanup.
+
+At `6765aebe9d05` the guest measured 23.035 seconds asleep in Chromium
+and 78.082 seconds in Brave. After wake both open streams closed within
+14 ms and 12 ms respectively. The watchdog stopped the paused controller’s
+guest and the durable slot remained occupied until cleanup was confirmed.
 
 Each cycle requires denial of a fetch from the original tab immediately
 after wake and again after the trusted site recovers. The driver checks
