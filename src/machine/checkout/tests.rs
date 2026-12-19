@@ -225,6 +225,59 @@ impl Repo {
 }
 
 #[test]
+fn dashboard_git_review_pins_the_commit_and_never_runs_hooks_or_filters() -> Result<()> {
+    let repo = Repo::new(false);
+    repo.run(
+        "git",
+        &["config", "filter.fixture.smudge", "touch filter-ran && cat"],
+    );
+    let hook = repo.root.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap())?;
+    fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n")?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    let review = |name| checkout::GitSibling::review(&repo.project, name, &[]);
+    let folder = repo.destination("signup");
+    assert!(
+        checkout::GitSibling::review(&repo.project, "signup", &[folder.join("apps/web")]).is_err()
+    );
+    assert!(review("../elsewhere").is_err());
+    let pinned = review("signup")?;
+    assert_eq!(pinned.directory, folder);
+    assert!(!folder.exists());
+    fs::write(repo.project.join("src/readme"), "next commit")?;
+    repo.run(
+        "git",
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-a",
+            "-m",
+            "next",
+        ],
+    );
+    assert_ne!(pinned, review("signup")?);
+    let made = pinned.create(&repo.project, "signup")?;
+    assert_eq!(made.revision, pinned.commit);
+    assert_eq!(made.source, folder.join("apps/web"));
+    assert!(!folder.join("hook-ran").exists() && !folder.join("filter-ran").exists());
+    assert_eq!(
+        fs::read_to_string(made.source.join("src/readme"))?,
+        "original"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.project.join("src/readme"))?,
+        "next commit"
+    );
+    assert!(review("signup").is_err());
+    Ok(())
+}
+
+#[test]
 fn detached_git_uses_the_local_commit_and_preserves_the_nested_manifest() {
     let repo = Repo::new(false);
     let before = repo.run("git", &["show-ref"]);

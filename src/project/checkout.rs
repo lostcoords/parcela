@@ -116,19 +116,88 @@ pub(crate) fn create_sibling(
     );
     let source = native_project_root(&path)?
         .context("no parcela.yaml in this checkout. Preview a project with parcela init")?;
-    let root = repository(&source)?;
-    let main = config::main_checkout(&source).context("cannot identify the main checkout")?;
-    let sibling = root.with_file_name(checkout_leaf(&main, name)?);
-    ensure!(
-        !registered.iter().any(|path| path.starts_with(&sibling)),
-        "path_conflict: a registered workspace still owns a path in {sibling:?}. Inspect parcela status --worktrees before creating a new checkout"
-    );
+    let sibling = sibling_directory(&source, name, registered)?;
     create_at(
         &source,
         Placement::Sibling(&sibling),
         name,
         StartPoint::Revision(None),
     )
+}
+
+fn sibling_directory(source: &Path, name: &str, registered: &[PathBuf]) -> Result<PathBuf> {
+    config::dns_label(name).context("choose a checkout name like signup")?;
+    let root = repository(source)?;
+    let main = config::main_checkout(source).context("cannot identify the main checkout")?;
+    let sibling = root.with_file_name(checkout_leaf(&main, name)?);
+    ensure!(
+        !registered.iter().any(|path| path.starts_with(&sibling)),
+        "path_conflict: a registered workspace still owns a path in {sibling:?}. Inspect parcela status --worktrees before creating a new checkout"
+    );
+    destination(source, root, Placement::Sibling(&sibling), name)
+}
+
+/// The owner browser can request a name, never a path, branch or revset.
+/// Use exactly this commit again after the one-use approval is consumed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitSibling {
+    pub directory: PathBuf,
+    pub commit: String,
+}
+
+impl GitSibling {
+    pub fn review(source: &Path, name: &str, registered: &[PathBuf]) -> Result<Self> {
+        let directory = sibling_directory(source, name, registered)?;
+        let root = repository(source)?;
+        ensure!(
+            root.join(".jj")
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "use parcela create for jj"
+        );
+        let commit = capture(checkout_git(root, true).args([
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            "HEAD^{commit}",
+        ]))
+        .context("Commit parcela.yaml in a local Git revision first.")?;
+        let commit = commit.trim().to_owned();
+        ensure!(
+            matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid Git commit"
+        );
+        require_git_manifest(root, source, &commit, true)?;
+        Ok(Self { directory, commit })
+    }
+
+    pub fn create(&self, source: &Path, name: &str) -> Result<CreatedCheckout> {
+        let created = create_at(
+            source,
+            Placement::Reviewed(self),
+            name,
+            StartPoint::Revision(Some(&self.commit)),
+        )?;
+        ensure!(
+            created.revision == self.commit && created.root == self.directory,
+            "checkout changed"
+        );
+        Ok(created)
+    }
+}
+
+fn checkout_git(root: &Path, agent: bool) -> Command {
+    let mut command = git(root);
+    if agent {
+        discovery::isolate_agent_tool(&mut command);
+        command
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .arg("--git-dir")
+            .arg(root.join(".git"))
+            .arg("--work-tree")
+            .arg(root);
+    }
+    command
 }
 
 fn regular_manifest(source: &Path) -> Result<bool> {
@@ -151,6 +220,7 @@ fn regular_manifest(source: &Path) -> Result<bool> {
 enum Placement<'a> {
     Configured(Option<&'a Path>),
     Sibling(&'a Path),
+    Reviewed(&'a GitSibling),
 }
 
 fn create_at(
@@ -160,10 +230,12 @@ fn create_at(
     start: StartPoint<'_>,
 ) -> Result<CreatedCheckout> {
     config::dns_label(name)?;
-    let sibling = matches!(placement, Placement::Sibling(_));
+    let sibling = !matches!(placement, Placement::Configured(_));
+    let reviewed = matches!(placement, Placement::Reviewed(_));
     let source = source.canonicalize()?;
     let repository = repository(&source)?;
     let jj = repository.join(".jj").symlink_metadata().is_ok();
+    ensure!(!reviewed || !jj, "repository_changed");
     if sibling {
         let metadata = repository
             .join(if jj { ".jj" } else { ".git" })
@@ -201,15 +273,18 @@ fn create_at(
         }
         (command, None, None)
     } else {
-        let mut command = git(repository);
+        let mut command = checkout_git(repository, reviewed);
         if sibling {
-            disable_checkout_filters(repository, &mut command)?;
+            disable_checkout_filters(repository, &mut command, reviewed)?;
         }
         command.args(["worktree", "add", "--no-guess-remote"]);
         let (target, branch) = match start {
             StartPoint::Revision(revision) => {
                 command.arg("--detach");
-                let pinned = git_commit(repository, revision);
+                let pinned = match placement {
+                    Placement::Reviewed(plan) => Ok(plan.commit.clone()),
+                    _ => git_commit(repository, revision),
+                };
                 let commit = if sibling {
                     pinned.context(
                         "Git needs a local commit containing parcela.yaml before parcela create",
@@ -243,7 +318,7 @@ fn create_at(
     let destination = destination(&source, repository, placement, name)?;
     if sibling {
         if let Some(commit) = &revision {
-            require_git_manifest(repository, &source, commit)?;
+            require_git_manifest(repository, &source, commit, reviewed)?;
         }
         // Both VCS tools accept pre-existing empty directories. Claim the
         // name exclusively so a concurrent creator cannot enter this tree.
@@ -298,7 +373,7 @@ fn create_at(
             "commit_id",
         ]))?
     } else {
-        capture(git(&root).args(["rev-parse", "HEAD"]))?
+        capture(checkout_git(&root, reviewed).args(["rev-parse", "HEAD"]))?
     };
     Ok(CreatedCheckout {
         root,
@@ -367,8 +442,9 @@ fn git_commit(repository: &Path, revision: Option<&str>) -> Result<String> {
 /// A tracked .gitattributes file can select an external command even when
 /// hooks are disabled. Suppress optional drivers for this checkout only.
 /// A required driver still fails closed. Use Git directly for that workflow.
-fn disable_checkout_filters(root: &Path, command: &mut Command) -> Result<()> {
-    let keys = capture(git(root).args(["config", "--null", "--name-only", "--list"]))?;
+fn disable_checkout_filters(root: &Path, command: &mut Command, agent: bool) -> Result<()> {
+    let keys =
+        capture(checkout_git(root, agent).args(["config", "--null", "--name-only", "--list"]))?;
     for key in keys.split_terminator('\0') {
         if key.starts_with("filter.")
             && [".clean", ".smudge", ".process"]
@@ -389,10 +465,17 @@ fn disable_checkout_filters(root: &Path, command: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn require_git_manifest(root: &Path, source: &Path, commit: &str) -> Result<()> {
+fn require_git_manifest(root: &Path, source: &Path, commit: &str, agent: bool) -> Result<()> {
     let relative = source.strip_prefix(root)?.join("parcela.yaml");
     let literal = format!(":(literal){}", relative.display());
-    let entry = capture(git(root).args(["ls-tree", "--full-tree", "-z", commit, "--", &literal]))?;
+    let entry = capture(checkout_git(root, agent).args([
+        "ls-tree",
+        "--full-tree",
+        "-z",
+        commit,
+        "--",
+        &literal,
+    ]))?;
     ensure!(
         entry.starts_with("100644 blob ") || entry.starts_with("100755 blob "),
         "commit {} as a regular file before using parcela create. Git uses local HEAD",
@@ -409,6 +492,7 @@ fn destination(
 ) -> Result<PathBuf> {
     let path = match placement {
         Placement::Sibling(path) => path.to_owned(),
+        Placement::Reviewed(plan) => plan.directory.clone(),
         Placement::Configured(directory) => {
             let default = default_destination(source, name)?;
             let path = directory.unwrap_or(&default);
@@ -442,6 +526,9 @@ fn destination(
         "checkout destination already exists or cannot be inspected: {}",
         destination.display()
     );
+    if let Placement::Reviewed(plan) = placement {
+        ensure!(destination == plan.directory, "checkout parent changed");
+    }
     ensure!(
         !destination.starts_with(repository),
         "create the checkout outside the source repository"

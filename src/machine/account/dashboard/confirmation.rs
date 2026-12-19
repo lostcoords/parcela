@@ -1,7 +1,7 @@
 //! An approval names exactly one operation in one reviewed workspace state.
 //! The browser receives a short-lived opaque ID. It cannot change an argument
 //! at confirmation time. A later state transition fences every previous tab.
-use super::{Agent, browser::Session, ipc, policy};
+use super::{Agent, browser::Session, ipc, policy, worktree};
 use crate::machine::{
     account::{
         catalog::{self, Catalog, Item, Launch},
@@ -28,6 +28,7 @@ const MAX_AGE: u64 = 120_000;
     rename_all = "snake_case"
 )]
 pub(super) enum Intent {
+    Worktree(worktree::Request),
     Share {
         audience: Audience,
         run: Uuid,
@@ -101,6 +102,7 @@ impl Intent {
 
     pub(super) fn name(&self) -> &'static str {
         match self {
+            Self::Worktree(_) => "worktree",
             Self::Share { .. } => "share",
             Self::Unshare { .. } => "unshare",
             Self::Visitor { .. } => "visitor",
@@ -129,6 +131,7 @@ pub(super) struct Pending {
     pub command: Intent,
     pub origin: Option<SnapshotOrigin>,
     pub publication: Option<(Uuid, u64)>,
+    pub worktree_proof: Option<String>,
 }
 
 pub(in crate::machine::account) struct Stamp {
@@ -220,7 +223,19 @@ impl Agent {
         let mut teardown = None;
         let mut publication = None;
         let mut sharing = Value::Null;
+        let mut worktree = None;
         match &command {
+            Intent::Worktree(request) => {
+                worktree = Some(
+                    worktree::prepare(
+                        self.account.clone(),
+                        item.clone(),
+                        &session,
+                        request.clone(),
+                    )
+                    .await?,
+                );
+            }
             Intent::Share {
                 run,
                 service,
@@ -363,9 +378,10 @@ impl Agent {
             command,
             origin,
             publication,
+            worktree_proof: worktree.as_ref().map(|p| p.proof.clone()),
         })?;
         Ok(
-            json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source,"environment":environment,"sharing":sharing}),
+            json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source,"environment":environment,"sharing":sharing,"worktree":worktree.map(|p|p.view)}),
         )
     }
 }

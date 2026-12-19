@@ -105,6 +105,52 @@ def inspect_checkout(path, selected, sibling):
 
     _, refreshed = fixture.request(origin, "/api/state", headers=headers)
     assert registrations(state) == registrations(refreshed)
+
+    def prepare(params, status=200):
+        version = cli("-w", selected["workspace"], "status")["revision"]
+        command = {"revision": version, "command": {"action": "worktree", "params": params}}
+        _, body = fixture.request(origin, base + "prepare", command, headers=headers, status=status)
+        if status == 200:
+            response = json.loads(body)
+            assert response["commands"] == [] and "my changes" not in str(response)
+            return response["worktree"], {"approval": response["approval"]}
+
+    def confirm(permit, destination):
+        _, body = fixture.request(origin, base + "worktree", permit, headers=headers)
+        fixture.request(origin, base + "worktree", permit, headers=headers, status=409)
+        created = json.loads(body)
+        assert created["path"] == str(destination)
+        stopped = cli("-w", created["workspace"], "status")
+        assert not stopped["active"] and not stopped["run"] and not stopped["endpoints"]
+        assert not (Path.home() / ".local/share/parcela/resources" / (created["workspace"] + ".json")).exists()
+
+    prepare({"register": str(sibling)}, 409)
+    choice = {"register": other["selection"]}
+    assert len(other["selection"]) == 64
+    plan, permit = prepare(choice)
+    assert plan["path"] == str(sibling) and not plan["create"]
+    document = sibling / "parcela.yaml"
+    document.write_text(MANIFEST + "# edited after approval\n")
+    fixture.request(origin, base + "worktree", permit, headers=headers, status=409)
+    document.write_text(MANIFEST)
+    confirm(prepare(choice)[1], sibling)
+    prepare(choice, 409)
+    prepare({"create": "../outside"}, 409)
+    if result["vcs"] == "git":
+        destination = sibling.with_name(sibling.name + "-signup")
+        plan, permit = prepare({"create": "signup"})
+        assert plan["commit"] == result["commit"] and plan["path"] == str(destination), plan
+        assert not destination.exists()
+        destination.mkdir()
+        fixture.request(origin, base + "worktree", permit, headers=headers, status=409)
+        assert not list(destination.iterdir())
+        destination.rmdir()
+        confirm(prepare({"create": "signup"})[1], destination)
+        assert (destination / "parcela.yaml").read_text() == MANIFEST
+        assert not (destination / "my changes").exists()
+    else:
+        prepare({"create": "signup"}, 409)
+    assert cli("-w", selected["workspace"], "status")["run"] == selected["run"]
     fixture.request(origin, "/api/logout", {}, headers=headers)
 
 

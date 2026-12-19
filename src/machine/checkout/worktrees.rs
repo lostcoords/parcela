@@ -210,6 +210,19 @@ fn collect(target: Target, items: &[Item], dashboard: bool) -> Result<Value> {
         let mut row = row(&path, state, item, entry.as_ref(), kind);
         if dashboard {
             row["revision"] = json!(item.map(|i| i.revision));
+            // Select only a verified row from this listing. A browser can
+            // return this opaque choice, never an arbitrary checkout path.
+            if state == "unregistered"
+                && let Some(entry) = entry.as_ref()
+            {
+                row["selection"] = json!(crate::machine::policy::digest(&serde_json::to_vec(&(
+                    &path,
+                    checkout_identity(&path)?,
+                    &entry.git,
+                    &entry.name,
+                    &entry.jj_commit,
+                ))?));
+            }
             row["jj_commit"] = json!(entry.and_then(|e| e.jj_commit));
             if !matches!(
                 row["state"].as_str(),

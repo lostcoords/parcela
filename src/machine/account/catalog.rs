@@ -120,6 +120,46 @@ pub fn document(source: &Path) -> Result<String> {
 }
 
 impl Checkout {
+    pub(super) fn candidate(
+        source: &Path,
+        label: Option<&str>,
+        data_home: Option<PathBuf>,
+        manifest: &Manifest,
+    ) -> Result<Self> {
+        let repo = Repository::locate(source)?;
+        let preview = label.is_some() || repo.linked;
+        let label = if preview {
+            label
+                .map(str::to_owned)
+                .or_else(|| {
+                    repo.root
+                        .file_name()?
+                        .to_str()
+                        .and_then(config::sanitize_label)
+                })
+                .context("invalid checkout label")?
+        } else {
+            manifest.project.name.clone()
+        };
+        config::dns_label(&label)?;
+        let checkout = Checkout {
+            id: Uuid::new_v4(),
+            source: source.to_path_buf(),
+            identity: checkout_identity(source)?,
+            label,
+            project_id: manifest.project.id.clone(),
+            vcs: repo.vcs.to_owned(),
+            repository: repo.identity,
+            data_home,
+            role: if preview {
+                Role::Preview
+            } else {
+                Role::Primary
+            },
+        };
+        Ok(checkout)
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.resource().verified().map(|_| ())
     }
@@ -486,8 +526,6 @@ impl Catalog {
         label: Option<&str>,
         data_home: Option<PathBuf>,
     ) -> Result<Item> {
-        let identity = checkout_identity(source)?;
-        let source_text = source.to_str().context("non-UTF-8 checkout path")?;
         let manifest = Manifest::parse(&document(source)?)?;
         if let Some(item) = self.by_path(source)? {
             item.require_live_registration()?;
@@ -498,51 +536,15 @@ impl Catalog {
             );
             return Ok(item);
         }
-        let repo = Repository::locate(source)?;
-        let preview = label.is_some() || repo.linked;
-        let label = if preview {
-            label
-                .map(str::to_owned)
-                .or_else(|| {
-                    repo.root
-                        .file_name()?
-                        .to_str()
-                        .and_then(config::sanitize_label)
-                })
-                .context("invalid checkout label")?
-        } else {
-            manifest.project.name.clone()
-        };
-        config::dns_label(&label)?;
-        let checkout = Checkout {
-            id: Uuid::new_v4(),
-            source: source.to_path_buf(),
-            identity,
-            label,
-            project_id: manifest.project.id.clone(),
-            vcs: repo.vcs.to_owned(),
-            repository: repo.identity,
-            data_home,
-            role: if preview {
-                Role::Preview
-            } else {
-                Role::Primary
-            },
-        };
-        checkout.validate()?;
-        let inserted = self.0.execute(
-            "INSERT OR IGNORE INTO checkouts(id,source,identity,metadata) VALUES (?1,?2,?3,?4)",
-            params![
-                checkout.id.to_string(),
-                source_text,
-                checkout.identity,
-                serde_json::to_string(&checkout)?
-            ],
-        )?;
-        if inserted == 0 {
+        let checkout = Checkout::candidate(source, label, data_home, &manifest)?;
+        if !self.insert_new(&checkout)? {
             if let Some(item) = self.by_path(source)? {
                 item.require_live_registration()?;
                 item.checkout.validate()?;
+                ensure!(
+                    item.checkout.project_id == manifest.project.id,
+                    "project_changed"
+                );
                 return Ok(item);
             }
             self.check_move(source)?;
@@ -556,6 +558,25 @@ impl Catalog {
             launch_digest: None,
             retiring: false,
         })
+    }
+
+    /// A dashboard confirmation must never select a concurrent registration.
+    pub(super) fn insert_new(&self, checkout: &Checkout) -> Result<bool> {
+        checkout.validate()?;
+        let source_text = checkout
+            .source
+            .to_str()
+            .context("non-UTF-8 checkout path")?;
+        let inserted = self.0.execute(
+            "INSERT OR IGNORE INTO checkouts(id,source,identity,metadata) VALUES (?1,?2,?3,?4)",
+            params![
+                checkout.id.to_string(),
+                source_text,
+                checkout.identity,
+                serde_json::to_string(&checkout)?
+            ],
+        )?;
+        Ok(inserted == 1)
     }
 
     fn select(&self, column: &str, value: &str) -> Result<Option<Item>> {

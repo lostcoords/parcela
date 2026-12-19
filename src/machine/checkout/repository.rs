@@ -88,7 +88,7 @@ pub struct Repository<'a> {
 impl<'a> Repository<'a> {
     /// Two different roots may share a repository only as VCS-linked
     /// workspaces. The selected root must still have its original control.
-    pub(super) fn includes(&self, other: &Repository<'_>) -> bool {
+    pub(in crate::machine) fn includes(&self, other: &Repository<'_>) -> bool {
         if self.vcs != other.vcs {
             return false;
         }

@@ -46,6 +46,7 @@ impl Fixture {
             command,
             origin: None,
             publication: None,
+            worktree_proof: None,
         })
     }
 

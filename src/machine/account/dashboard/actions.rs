@@ -4,7 +4,7 @@ use super::{
     Agent,
     browser::Session,
     confirmation::{Intent, Pending},
-    policy, retirement,
+    policy, retirement, worktree,
 };
 use crate::{
     machine::{
@@ -198,10 +198,19 @@ impl Agent {
             command,
             origin,
             publication,
-            ..
+            worktree_proof,
         } = self.browser.consume(session, id, action, &approval)?;
         let target = Target::Id(id);
         match command {
+            Intent::Worktree(request) => {
+                worktree::apply(
+                    self.clone(),
+                    stamp,
+                    request,
+                    worktree_proof.context("review worktree first")?,
+                )
+                .await
+            }
             Intent::Share {
                 run,
                 service,

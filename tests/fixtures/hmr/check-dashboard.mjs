@@ -167,7 +167,7 @@ async function respond(route) {
         warning: jj ? 'Showing a partial list.' : null,
         worktrees: jj ? [{ ...row(ws), git: null, jj_workspace: 'signup', jj_commit: 'a'.repeat(40) }] : [
           row(ws, 'main'), row(workspaces[1], bad), row(workspaces[3], null),
-          { path: '/tmp/waiting', state: 'unregistered', next: 'Review the checkout, then run parcela up there.' },
+          { path: '/tmp/waiting', state: 'unregistered', selection: 'f'.repeat(64), next: 'Review the checkout, then run parcela up there.' },
           { path: '/tmp/missing', state: 'missing', workspace: workspaceId(32), active: false },
           { path: '/tmp/' + 'long'.repeat(40), state: 'conflict', next: 'Unsafe instruction' }
         ] });
@@ -179,6 +179,12 @@ async function respond(route) {
       const { action: intent, params } = data.command;
       const sharing = intent === 'visitor' ? { share: exampleShare, visitor: exampleVisitors.find(v => v.id === params.visitor), decision: params.decision } :
         intent === 'share' ? { ...exampleShare, duration: 3600 } : intent === 'unshare' ? exampleShare : null;
+      if (intent === 'worktree') {
+        assert.deepEqual(params, params.create ? { create: 'signup' } : { register: 'f'.repeat(64) });
+        const path = params.create ? '/tmp/project-signup' : '/tmp/waiting';
+        return ok({ approval, commands: [], worktree: { create: !!params.create, name: params.create || 'waiting',
+          commit: 'b'.repeat(40), vcs: 'git', path, root: path, data_location: 'home' } });
+      }
       return ok({ approval, sharing, commands: intent === 'teardown' ?
         [{ name: 'hooks.teardown', command: plan.data.teardown.command }] : [], source: data.command.action === 'restore' ?
         { workspace: workspaceId(44), path: '/home/ari/original', seal: '019283' } : null });
@@ -293,7 +299,7 @@ try {
   assert.equal(await dialog.locator('img, a, .warning').count(), 0);
   assert(!/Unsafe instruction|false|null/.test(await dialog.innerText()));
   for (const title of ['Selected', 'main', bad, 'Detached HEAD', 'Unregistered', 'Missing', 'Conflict',
-    'Review the checkout, then run parcela up there.', workspaceId(2), workspaceId(102)]) {
+    'Register checkout', workspaceId(2), workspaceId(102)]) {
     await dialog.getByText(title, { exact: true }).waitFor();
   }
   assert.equal(await dialog.getByText('Verified', { exact: true }).count(), 3);
@@ -309,9 +315,15 @@ try {
     await find.fill(term);
     await dialog.getByText('1 path', { exact: true }).waitFor();
   }
+  await click('Register checkout', dialog);
+  await dialog.getByText('/tmp/waiting', { exact: true }).waitFor();
+  await dialog.getByText('b'.repeat(40)).waitFor();
+  assert.equal(writes.length, 1);
+  await click('Cancel', dialog);
+  await click('Browse Git worktrees', env('storefront'));
   await find.fill('not-a-match');
   await dialog.getByText('No matching checkouts.').waitFor();
-  assert.equal(inventories, 1);
+  assert.equal(inventories, 2);
   stale = true;
   await click('Refresh list', dialog);
   await dialog.getByText(/Checkout changed/).waitFor();
@@ -321,7 +333,7 @@ try {
   await find.fill(workspaceId(2));
   await click('View environment', dialog);
   await env('payments').getByText(workspaceId(2), { exact: true }).waitFor();
-  assert.equal(inventories, 3);
+  assert.equal(inventories, 4);
   assert.equal(writes.length, 1);
   await page.setViewportSize({ width: 1366, height: 900 });
   await env('storefront').locator('.disclosure').click();
@@ -500,7 +512,7 @@ try {
   await dialog.getByText('a'.repeat(40), { exact: true }).waitFor();
   await dialog.locator('.warning').getByText(/partial list/).waitFor();
   await dialog.getByText('parcela -w ' + workspaceId(7) + ' status --worktrees', { exact: true }).waitFor();
-  assert.equal(inventories, 4);
+  assert.equal(inventories, 5);
   await click('Done', dialog);
   workspaces[6].checkout_state = 'replaced';
   await click('Refresh');
@@ -541,6 +553,21 @@ try {
 
   await nav('Projects');
   await page.getByRole('heading', { name: 'storefront', exact: true }).waitFor();
+  await page.setViewportSize({ width: 360, height: 810 });
+  const projectCard = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'storefront', exact: true }) });
+  await click('New worktree', projectCard);
+  await dialog.getByRole('combobox').selectOption({ index: 1 });
+  await dialog.getByLabel('Worktree name').fill('../escape');
+  assert.equal(await by('Review worktree', dialog).isDisabled(), true);
+  await dialog.getByLabel('Worktree name').fill('signup');
+  assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
+  await click('Review worktree', dialog);
+  await dialog.getByText('/tmp/project-signup', { exact: true }).waitFor();
+  await dialog.getByText('b'.repeat(40)).waitFor();
+  await dialog.getByText('Home directory', { exact: true }).waitFor();
+  await noOverflow();
+  await confirm('Create worktree', '/api/workspaces/' + workspaceId(2) + '/worktree', { create: 'signup' });
+  await page.setViewportSize({ width: 1366, height: 900 });
   await search.fill(workspaceId(102));
   const match = page.locator('button.checkout');
   assert.equal(await match.count(), 1);
@@ -800,12 +827,14 @@ try {
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(await page.locator('a[href*=".example.test"]').count(), 0);
   await env('storefront').locator('.disclosure').click();
-  assert.equal(inventories, 4);
+  assert.equal(inventories, 5);
   await click('Browse Git worktrees', env('storefront'));
   await dialog.getByText(/terminal commands refer to the host/).waitFor();
   await dialog.getByText('payments', { exact: true }).waitFor();
   assert.equal(await dialog.locator('a').count(), 0);
-  assert.equal(inventories, 5);
+  assert.equal(inventories, 6);
+  assert.equal(await by('Register checkout', dialog).count(), 0);
+  assert.equal(await by('New worktree', dialog).count(), 0);
   await click('Done', dialog);
   await nav('Routes');
   await env('storefront').locator('.disclosure').click();
