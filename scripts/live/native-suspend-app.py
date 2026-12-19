@@ -29,7 +29,15 @@ class SuspendHandler(Handler):
 
     def do_GET(self):
         path, _, role = self.path.partition("?")
-        if role not in ("owner", "agent") or path not in ("/sleep-events", "/sleep-websocket"):
+        if path.startswith("/wake/"):
+            # A 503 on the wire cannot prove that the app saw no request.
+            actor = path.split("/", 3)[2]
+            if actor not in ("agent", "owner", "control"):
+                actor = "unknown"
+            with Path(f"{actor}-wake-requests").open("a") as log:
+                print(self.path, file=log)
+        if role not in ("owner", "agent") or path not in (
+                "/sleep-events", "/sleep-h2-events", "/sleep-websocket"):
             return super().do_GET()
         websocket = path == "/sleep-websocket"
         if websocket:
@@ -64,9 +72,8 @@ class SuspendHandler(Handler):
         # returns from S3 must never arrive at this backend.
         self.connection.settimeout(6)
         try:
-            if self.rfile.read(2) == b"\x81\x81" and websocket:
+            if self.rfile.read(1) and websocket:
                 Path(f"{role}-expired-client-frame").touch()
-                self.rfile.read(6)
         except ConnectionResetError:
             pass
         Path(f"{role}-{path.removeprefix('/sleep-')}-closed").touch()

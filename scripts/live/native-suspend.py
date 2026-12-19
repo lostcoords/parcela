@@ -121,8 +121,44 @@ def finish_websocket(sock, channel):
     return tail(channel)
 
 
-def reused_request(kept):
-    kept.request("GET", "/")
+def curl_h2(origin):
+    # curl and nghttp2 come from the signed bootstrap. Require HTTP/2 on
+    # the wire because --http2 alone permits a downgrade during ALPN.
+    return ["curl", "--disable", "--silent", "--show-error", "--http2", "--noproxy", "*",
+            "--max-time", "18", "--cacert", "/etc/parcela/root.crt",
+            "--resolve", f"{urlsplit(origin).netloc}:127.0.0.1"]
+
+
+@contextmanager
+def h2_events(origin, role):
+    command = [*curl_h2(origin), "--no-buffer", "--include", f"{origin}/sleep-h2-events?{role}"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
+        try:
+            assert client.stdout.readline().split() == [b"HTTP/2", b"200"]
+            assert http.client.parse_headers(client.stdout)["Content-Type"] == "text/event-stream"
+            assert client.stdout.readline() == b"data: live\n" and client.stdout.readline() == b"\n"
+            yield client
+        finally:
+            if client.poll() is None:
+                client.kill()
+
+
+def finish_h2_events(client):
+    data, error = client.communicate(timeout=4)
+    # Require a stream reset (CURLE_HTTP2_STREAM) with the expected reason.
+    assert client.returncode == 92 and b"CANCEL" in error, (client.returncode, data, error)
+    return data
+
+
+def fresh_h2(origin, role):
+    command = [*curl_h2(origin), "--output", "/dev/null", "--write-out",
+               "%{http_version} %{response_code}", f"{origin}/wake/{role}/h2"]
+    status = subprocess.check_output(command, timeout=4)
+    assert status == b"2 503", status
+
+
+def reused_request(kept, role):
+    kept.request("GET", f"/wake/{role}/reused")
     refused = kept.getresponse()
     assert refused.status == 503 and not refused.read(), refused.status
 
@@ -139,7 +175,7 @@ def cycle(run, app_pid, role):
     start = time.monotonic()
     with (closing(accounts.connect(origin)) as kept, closing(accounts.connect(origin)) as stream,
           closing(accounts.connect(origin)) as upload, websocket(origin, role) as (sock, channel),
-          ThreadPoolExecutor(max_workers=5) as clients):
+          h2_events(origin, role) as h2, ThreadPoolExecutor(max_workers=7) as clients):
         kept.request("GET", "/")
         response = kept.getresponse()
         assert response.status == 200 and json.loads(response.read())["pid"] == app_pid
@@ -158,14 +194,18 @@ def cycle(run, app_pid, role):
             ws = clients.submit(finish_websocket, sock, channel)
             post = clients.submit(finish_upload, upload)
             sse = clients.submit(tail, events)
-            reused = clients.submit(reused_request, kept)
-            fresh = clients.submit(accounts.request, origin, status=503, ipv6=True)
+            h2_stream = clients.submit(finish_h2_events, h2)
+            reused = clients.submit(reused_request, kept, role)
+            fresh = clients.submit(accounts.request, origin, f"/wake/{role}/ipv6", status=503, ipv6=True)
+            h2_request = clients.submit(fresh_h2, origin, role)
             reused.result()
             fresh.result()
+            h2_request.result()
+            h2_tail = h2_stream.result()
             sse_tail, ws_tail, upload_status = sse.result(), ws.result(), post.result()
             drain = time.monotonic() - resumed
             assert drain < 1.5 and time.monotonic() - start < 4 and stopped(), drain
-            accounts.request(origin, status=503)
+            accounts.request(origin, f"/wake/{role}/final", status=503)
         finally:
             os.kill(pid, signal.SIGCONT)
     current = accounts.cli("alice", "status", "--wait")
@@ -173,15 +213,18 @@ def cycle(run, app_pid, role):
         assert current[key] == run[key], (key, current[key], run[key])
     assert current["endpoints"][0]["url"] == origin
     assert accounts.check_app("alice", current) == app_pid
-    for kind in ("events", "websocket", "upload"):
+    for kind in ("events", "h2-events", "websocket", "upload"):
         accounts.poll((project / f"{role}-{kind}-closed").exists, seconds=3)
     upstream = [kind for kind in ("client-frame", "upload")
                 if (project / f"{role}-expired-{kind}").exists()]
-    if sse_tail or ws_tail or upstream or upload_status not in (None, 503):
-        print(f"FAIL {role} S3 {slept:.3f}s, SSE {sse_tail!r}, WSS {ws_tail!r}, "
+    leaked = project / f"{role}-wake-requests"
+    assert not leaked.exists(), leaked.read_text()
+    if sse_tail or h2_tail or ws_tail or upstream or upload_status not in (None, 503):
+        print(f"FAIL {role} S3 {slept:.3f}s, SSE {sse_tail!r}, H2 {h2_tail!r}, WSS {ws_tail!r}, "
               f"upload status {upload_status}, upstream {upstream} in {drain:.3f}s")
         return False
-    print(f"PASS {role} stalled, S3 {slept:.3f}s, first requests 503, SSE, WSS and upload closed "
+    print(f"PASS {role} stalled, S3 {slept:.3f}s, HTTP/1.1 and HTTP/2 GETs 503 with no app request, "
+          "SSE on both protocols, WSS and upload closed "
           f"in {drain:.3f}s without expired bytes, same run and app recovered")
     return True
 
@@ -197,9 +240,14 @@ if __name__ == "__main__":
     original = int(subprocess.check_output(edge))
     assert original > 1
     app_pid = accounts.check_app("alice", run)
+    project = accounts.home("alice")
+    accounts.request(run["endpoints"][0]["url"], "/wake/control/check")
+    assert (project / "control-wake-requests").read_text().splitlines() == ["/wake/control/check"]
     checks = [cycle(run, app_pid, role) for role in ("agent", "owner")]
     assert accounts.cli("alice", "down", "--if-run", run["run"])["state"] == "stopped"
     accounts.request(run["endpoints"][0]["url"], status=503)
+    # Recheck after down to catch any delivery delayed until a later renewal.
+    assert set(project.glob("*-wake-requests")) == {project / "control-wake-requests"}
     assert int(subprocess.check_output(edge)) == original
     assert all(checks), "expired stream bytes crossed the edge"
     print("PARCELA-NATIVE-SUSPEND-COMPLETE")
