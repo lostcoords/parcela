@@ -17,6 +17,28 @@ pub(crate) struct TestOperator {
     pub(crate) previews: Operator,
 }
 
+impl Coverage {
+    // End just the allocated wildcard lease. Keep the control origin and
+    // reviewer live to exercise a lost reservation during the first check.
+    pub(crate) fn withdraw_test_preview(&self) -> Result<()> {
+        let preview = self
+            .0
+            .reviews
+            .0
+            .coverage
+            .get()
+            .context("no coverage")?
+            .lock()
+            .expect("test coverage")
+            .values()
+            .filter_map(Weak::upgrade)
+            .find(|b| b.preview.is_some())
+            .context("no preview lease")?;
+        CoverageLease(preview).close();
+        Ok(())
+    }
+}
+
 impl TestOperator {
     pub(crate) fn new(control: &str, zone: &str) -> Result<Self> {
         let dir = tempfile::tempdir()?;

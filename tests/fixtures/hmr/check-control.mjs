@@ -164,7 +164,24 @@ async function deliver(context, page) {
   await page.waitForURL(item);
   await waitForState('1 1 false false');
   if (mode === 'hold') assert.equal(await line('hold'), 'ok');
+  const beforeDelivery = ['withdraw', 'changed'].includes(mode);
+  if (beforeDelivery) assert.equal(await line('postboot'), 'ok');
   const app = await launch(context, page);
+  if (beforeDelivery) {
+    await waitForState('2 2 true true', 38000);
+    if (mode === 'withdraw') {
+      assert.equal(await line('withdraw'), 'ok');
+      await waitForState('2 2 false true', 2400);
+    } else {
+      assert.equal(await line('head'), 'ok');
+    }
+    assert.equal(await line('release'), 'ok');
+    await waitForState('2 2 false false');
+    await app.getByRole('heading', { name: 'Preview unavailable' }).waitFor();
+    assert.equal(postbacks.length, 0);
+    console.log('PASS ' + mode + ' at first guest check released the slot without issuing a ticket');
+    return;
+  }
   if (mode === 'hold') {
     await waitForState('2 1 true true', 25000);
     await button(page, 'Stop preview').click();

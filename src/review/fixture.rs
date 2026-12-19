@@ -45,7 +45,7 @@ struct State {
     issued: usize,
     active: BTreeMap<String, &'static str>,
     hold: bool,
-    hold_user: bool,
+    hold_user: Option<Box<dyn Fn() -> bool + Send>>,
     held: Option<Reply>,
 }
 
@@ -119,7 +119,8 @@ impl Provider {
                 // able to DELETE its contents token while this read is stalled.
                 if state.held.is_none()
                     && ((state.hold && request.line.starts_with("GET /repos/acme/shop/git/"))
-                        || (state.hold_user && request.line == "GET /user HTTP/1.1"))
+                        || (request.line == "GET /user HTTP/1.1"
+                            && state.hold_user.as_ref().is_some_and(|hold| hold())))
                     && let Ok(reply) = result
                 {
                     state.held = Some((stream, reply));
@@ -145,13 +146,23 @@ impl Provider {
 
     #[cfg(feature = "private-ingress")]
     pub(crate) fn hold_user(&self) {
-        self.state.lock().unwrap().hold_user = true;
+        self.state.lock().unwrap().hold_user = Some(Box::new(|| true));
+    }
+
+    #[cfg(feature = "private-ingress")]
+    pub(crate) fn hold_after_boot(&self, budget: super::budget::Budget) {
+        self.state.lock().unwrap().hold_user = Some(Box::new(move || {
+            budget
+                .pending()
+                .unwrap()
+                .is_some_and(|p| matches!(p.phase, super::budget::Phase::Running { .. }))
+        }));
     }
 
     pub(crate) fn hold_contents(&self, hold: bool) {
         let mut state = self.state.lock().unwrap();
         state.hold = hold;
-        state.hold_user = false;
+        state.hold_user = None;
         if !hold && let Some(reply) = state.held.take() {
             drop(state);
             respond(reply);

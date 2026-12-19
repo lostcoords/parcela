@@ -217,7 +217,7 @@ async fn drive(
     control: &Control,
     provider: &fixture::Provider,
     budget: &Budget,
-    peer: Option<&Reviewer>,
+    edge: Option<(&Reviewer, &Coverage)>,
 ) -> Result<()> {
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     report("ready");
@@ -236,12 +236,17 @@ async fn drive(
             }
             "hold" => provider.hold_contents(true),
             "renewal" => provider.hold_user(),
+            "postboot" => provider.hold_after_boot(budget.clone()),
             "shutdown" => control.shutdown().await?,
             "release" => provider.hold_contents(false),
             "head" => provider.change_head(),
             "dismiss" => provider.dismiss(),
             "access" => provider.lose_access(),
-            "peer" => peer.context("wrong peer driver")?.revoke(),
+            "peer" => edge.context("wrong peer driver")?.0.revoke(),
+            "withdraw" => edge
+                .context("wrong coverage driver")?
+                .1
+                .withdraw_test_preview()?,
             "exit" => break,
             _ => anyhow::bail!("unknown control test command"),
         }
@@ -262,7 +267,13 @@ async fn browser() -> Result<()> {
     let (site, listener, peer, operator, provider) = device(execution).await?;
     File::create_new("operator.pem")?.write_all(operator.pem.as_bytes())?;
     let server = tokio::spawn(serve(socket, listener, site.relay.clone()));
-    drive(&site.control, &provider, &budget, Some(&peer)).await?;
+    drive(
+        &site.control,
+        &provider,
+        &budget,
+        Some((&peer, &site.coverage)),
+    )
+    .await?;
     site.gateway.shutdown().await?;
     ensure!(!server.is_finished(), "control adapter stopped");
     server.abort();
@@ -312,7 +323,7 @@ async fn service_process() -> Result<()> {
 async fn edge_process() -> Result<()> {
     let endpoint = assigned(EDGE)?;
     let socket = socket().await?;
-    let (gateway, relay, _coverage, listener, peer, operator) = edge(endpoint, ACCOUNT).await?;
+    let (gateway, relay, coverage, listener, peer, operator) = edge(endpoint, ACCOUNT).await?;
     File::create_new("operator.pem")?.write_all(operator.pem.as_bytes())?;
     let server = tokio::spawn(serve(socket, listener, relay));
     let mut input = BufReader::new(tokio::io::stdin()).lines();
@@ -323,6 +334,7 @@ async fn edge_process() -> Result<()> {
             .context("driver ended")?;
         match line.as_str() {
             "peer" => peer.revoke(),
+            "withdraw" => coverage.withdraw_test_preview()?,
             "exit" => break,
             _ => anyhow::bail!("unknown edge test command"),
         }
