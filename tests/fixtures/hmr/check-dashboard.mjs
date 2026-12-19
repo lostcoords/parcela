@@ -275,6 +275,16 @@ try {
     failures.push(error);
     return route.abort();
   }));
+  // Never touch the system clipboard, including on reload and paired pages.
+  await context.addInitScript(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(url) {
+        if (window.denyCopy) throw new DOMException('Write blocked', 'NotAllowedError');
+        window.copied.push(url);
+      }
+    } });
+  });
   const page = context.pages()[0];
   page.setDefaultTimeout(4000);
   page.on('pageerror', error => failures.push(error));
@@ -288,6 +298,7 @@ try {
   const dialog = page.locator('dialog');
   const env = name => page.locator('article').filter({ hasText: name }).first();
   const nav = name => click(name, page.locator('nav'));
+  const copied = () => page.evaluate(() => window.copied);
   const noOverflow = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
   async function holdLog(name, start) {
     const held = Promise.withResolvers();
@@ -343,6 +354,7 @@ try {
   assert(![ticket, csrf].some(secret => secret && page.url().includes(secret)));
   const html = await page.content();
   assert(!html.includes(ticket) && !html.includes(csrf));
+  assert.equal(await by('Copy URL').count(), 0);
   await noOverflow();
   await page.keyboard.press('/');
   await page.keyboard.type('49341');
@@ -358,6 +370,65 @@ try {
   await env('storefront').getByText('Home directory', { exact: true }).waitFor();
   await env('storefront').getByText(workspaceId(1), { exact: true }).waitFor();
   await env('storefront').getByText('parcela -w ' + workspaceId(1) + ' status --worktrees', { exact: true }).waitFor();
+  const storefront = workspaces[0];
+  const [web] = storefront.endpoints;
+  const copy = by('Copy URL');
+  const openLocal = page.getByRole('link', { name: 'Open', exact: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await env('storefront').getByText(web.url, { exact: true }).waitFor();
+  assert.equal(await openLocal.getAttribute('href'), web.url);
+  assert.equal(await openLocal.getAttribute('rel'), 'noopener noreferrer');
+  assert.deepEqual(await copied(), []);
+  await copy.press('Enter');
+  await page.getByRole('status').filter({ hasText: 'Local URL copied' }).waitFor();
+  assert.deepEqual(await copied(), [web.url]);
+  await page.evaluate(() => { window.denyCopy = true; });
+  await copy.click();
+  await page.getByRole('status').filter({ hasText: /Select the URL and copy it manually/ }).waitFor();
+  assert.deepEqual(await copied(), [web.url]);
+  await page.evaluate(() => { window.denyCopy = false; });
+  await page.setViewportSize({ width: 1366, height: 900 });
+
+  // A lost state read invalidates both actions, even if recovery returns
+  // identical data. Stale buttons cannot write after the view is replaced.
+  const oldCopy = await copy.elementHandle();
+  await page.route('**/api/state', route => route.abort(), { times: 1 });
+  await click('Refresh');
+  await page.getByText(/Connection interrupted/).waitFor();
+  assert.equal(await copy.count(), 0);
+  assert.equal(await openLocal.count(), 0);
+  await oldCopy.evaluate(button => button.click());
+  await click('Refresh');
+  await copy.waitFor();
+  assert.deepEqual(await copied(), [web.url]);
+
+  // No actions on unpublished, nonlocal or credential-bearing addresses.
+  storefront.endpoints = [
+    { route: 'verifying' }, { route: 'stopped' }, { admission: 'paired' }, { transport: 'lan' },
+    { url: web.url + '/#login=' + ticket }, { url: web.url + '?token=' + csrf },
+    { url: web.url.replace('https://', 'https://user@') }, { hostname: new URL(origin).hostname, url: origin }
+  ].map(overrides => ({ ...web, ...overrides }));
+  await click('Refresh');
+  await copy.waitFor({ state: 'detached' });
+  assert.equal(await env('storefront').getByRole('link').count(), 0);
+  storefront.endpoints = [web];
+  storefront.checkout_state = 'missing';
+  await click('Refresh');
+  await by('Check Git status', env('storefront')).waitFor({ state: 'detached' });
+  assert.equal(await copy.count(), 0);
+  storefront.checkout_state = 'verified';
+  storefront.ready = false;
+  storefront.state = 'unavailable';
+  storefront.endpoints.push({ ...checkout(8, 'other', 'storefront', 'starting').endpoints[0], service: 'other' });
+  await click('Refresh');
+  await copy.waitFor();
+  assert.equal(await openLocal.getAttribute('href'), web.url);
+  storefront.endpoints.pop();
+  storefront.ready = true;
+  storefront.state = 'ready';
+  await click('Refresh');
+  await env('storefront').getByText('Ready', { exact: true }).waitFor();
   await click('Check Git status', env('storefront'));
   await dialog.getByText('3 tracked, 2 untracked', { exact: true }).waitFor();
   await dialog.getByText(bad, { exact: true }).waitFor();
@@ -923,6 +994,14 @@ try {
   await page.locator('article .disclosure').click();
   await page.getByText(exampleShare.url, { exact: true }).waitFor();
   await page.getByText('Not verified', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  assert.equal(await openLocal.getAttribute('href'), web.url);
+  assert.deepEqual(await copied(), [web.url]);
+  await copy.click();
+  await page.getByRole('status').filter({ hasText: 'Local URL copied' }).waitFor();
+  assert.deepEqual(await copied(), [web.url, web.url]);
+  await page.setViewportSize({ width: 1366, height: 900 });
   await click('Manage access');
   await page.getByText('237-761', { exact: true }).waitFor();
   await page.getByText('HTTP 403', { exact: true }).waitFor();
@@ -1055,6 +1134,7 @@ try {
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(await page.locator('a[href*=".example.test"]').count(), 0);
   await env('storefront').locator('.disclosure').click();
+  assert.equal(await copy.count(), 0);
   assert.equal(inventories, 5);
   await click('Browse Git worktrees', env('storefront'));
   await dialog.getByText(/terminal commands refer to the host/).waitFor();
@@ -1068,6 +1148,7 @@ try {
   await env(oldStore).getByText('Host only').waitFor();
   await env('storefront').locator('.disclosure').click();
   await page.getByText(/opens only on the host/).waitFor();
+  assert.equal(await copy.count(), 0);
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
@@ -1078,6 +1159,8 @@ try {
   await page.getByText('HTTP 200', { exact: true }).waitFor();
   const open = page.getByRole('link', { name: 'Open shared app', exact: true });
   await open.waitFor();
+  assert.equal(await copy.count(), 0);
+  assert.deepEqual(await copied(), []);
   assert.equal(await open.getAttribute('href'), url);
   assert.equal(await open.getAttribute('rel'), 'noopener noreferrer');
   await noOverflow();

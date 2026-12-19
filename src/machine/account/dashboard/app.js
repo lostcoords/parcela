@@ -40,6 +40,7 @@
   const dialog = $('dialog');
   const panel = $('#panel');
   const footer = $('footer');
+  const network = $('#network');
   const session = new AbortController();
   let state = null;
   let view = 'environments';
@@ -196,12 +197,12 @@
         throw new Error('Incomplete response from the account agent.');
       }
       const first = !state;
-      const render = first || changed(state, data);
+      const render = first || !network.hidden || changed(state, data);
       if (view === 'routes' && (reason === 'manual' || state?.health.usage?.names !== data.health.usage?.names)) {
         readReservations();
       }
       state = data;
-      $('#network').hidden = true;
+      network.hidden = true;
       $('#gate').hidden = true;
       $('#dashboard').hidden = false;
       if (render) {
@@ -219,9 +220,10 @@
     } catch (error) {
       if (session.signal.aborted || request !== revision) return;
       if (!state) end(error.message);
-      else {
-        $('#network').replaceChildren(icon('issues'), 'Connection interrupted. Showing the last received state.');
-        $('#network').hidden = false;
+      else if (network.hidden) {
+        network.replaceChildren(icon('issues'), 'Connection interrupted. Showing the last received state.');
+        network.hidden = false;
+        if (view === 'environments' || view === 'routes') renderContent();
       }
     } finally {
       if (polling === request) polling = null;
@@ -423,31 +425,51 @@
   }
 
   // On a paired device localhost would open a different machine.
-  function address(endpoint) {
-    if (privateDevice) return null;
+  function address(ws, endpoint) {
+    if (privateDevice || !network.hidden || state.health.edge !== 'connected') return null;
+    // A different unpublished endpoint can make the whole workspace unready.
+    if (ws.account !== state.account.alias || ws.checkout_state !== 'verified' ||
+        !ws.active || !ws.run || !ws.application_ready) return null;
     const { hostname, url, route, transport, admission } = endpoint;
     if (route !== 'published' || transport !== 'loopback' || admission !== 'local') return null;
     const expected = localUrl(hostname);
     return expected && (url === expected || url === expected + '/') ? expected : null;
   }
 
-  function urlLabel(endpoint, full = false) {
+  function urlLabel(ws, endpoint, full = false) {
     if (!endpoint) return text('No routes', 'muted');
-    const href = address(endpoint);
+    const href = address(ws, endpoint);
     const title = clean(endpoint.url);
     const value = text(full ? title : clean(endpoint.hostname));
-    const node = href ? element('a', 'url', value, icon('open')) : text(value, 'url muted');
-    node.title = title;
-    if (privateDevice && endpoint.transport === 'loopback') {
-      node.prepend(text('Host only', 'count'));
-      node.title = title + ' opens only on ' + location.hostname;
+    if (!href) {
+      const node = text(value, 'url muted');
+      node.title = title;
+      if (privateDevice && endpoint.transport === 'loopback') {
+        node.prepend(text('Host only', 'count'));
+        node.title = title + ' opens only on ' + location.hostname;
+      }
+      return node;
     }
-    if (href) {
-      node.href = href;
-      node.target = '_blank';
-      node.rel = 'noopener noreferrer';
-    }
-    return node;
+    const link = element('a', 'url', full ? 'Open' : value, icon('open'));
+    link.title = link.href = href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    if (!full) return link;
+
+    const url = code(href);
+    url.id = 'local-' + endpoint.hostname;
+    const copy = button('Copy URL', async event => {
+      if (!event.currentTarget.isConnected) return;
+      try {
+        await navigator.clipboard.writeText(href);
+        if (!session.signal.aborted) notify('Local URL copied');
+      } catch {
+        if (!session.signal.aborted) notify('Could not copy. Select the URL and copy it manually.');
+      }
+    }, { key: 'copy-' + endpoint.hostname });
+    link.setAttribute('aria-describedby', url.id);
+    copy.setAttribute('aria-describedby', url.id);
+    return div('local-url', url, div('urls', link, copy));
   }
 
   function checkoutType(ws) {
@@ -519,8 +541,8 @@
   function environmentRow(ws) {
     const key = ws.workspace;
     const open = expanded === key;
-    const primary = ws.endpoints.find(e => address(e)) || ws.endpoints[0];
-    const urls = div('urls', urlLabel(primary));
+    const primary = ws.endpoints.find(e => address(ws, e)) || ws.endpoints[0];
+    const urls = div('urls', urlLabel(ws, primary));
     if (ws.endpoints.length > 1) urls.append(count('+' + (ws.endpoints.length - 1)));
     const actions = div('actions');
     if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
@@ -583,7 +605,7 @@
     if (ws.endpoints.length) {
       body.append(element('h3', '', 'Local routes'));
       for (const ep of ws.endpoints) {
-        body.append(div('service', code(ep.service), badge(ep.route), urlLabel(ep, true), shareButton(ws, ep),
+        body.append(div('service', code(ep.service), badge(ep.route), urlLabel(ws, ep, true), shareButton(ws, ep),
           button('Route details', () => navigate('routes', null, ep.hostname), { classes: 'quiet', key: 'route-' + ep.hostname })));
       }
     }
@@ -651,7 +673,7 @@
         : 'Open this URL in a browser on the host. Tailnet sharing is unavailable for this account.';
     }
     switch (ep.route) {
-      case 'published': return address(ep) ? 'Open the local URL on this machine.' : 'Inspect this URL in the terminal.';
+      case 'published': return address(ws, ep) ? 'Open the local URL on this machine.' : 'Inspect this URL in the terminal.';
       case 'stopped': return 'Review the checkout and start its environment.';
       case 'verifying': return 'Waiting for the edge to confirm this route.';
       case 'certificate_unavailable': return 'Ask the administrator to check the local issuer and certificate.';
@@ -721,19 +743,19 @@
       const open = expanded === key;
       const item = element('article', open ? 'expanded' : '', div('row route',
         disclosure(key, row.reserved ? 'Reserved name' : ep.service, clean(ws.name), projectMark(ws)), badge(ep.route),
-        div('urls', urlLabel(ep)), code(ep.backend_port ?? '—')));
+        div('urls', urlLabel(ws, ep)), code(ep.backend_port ?? '—')));
       if (open && row.reserved) {
         item.append(div('details', fields({
           Owner: `${ws.account} · ${clean(ws.path)}`,
           Workspace: code(ws.workspace),
-          URL: urlLabel(ep, true),
+          URL: urlLabel(ws, ep, true),
           Reservation: 'No current endpoint uses this name. It counts toward your quota until you retire the checkout.'
         })));
       } else if (open) {
         item.append(div('details', fields({
           Owner: `${ws.account} · ${clean(ws.path)}`,
           Service: ep.service,
-          URL: urlLabel(ep, true),
+          URL: urlLabel(ws, ep, true),
           Transport: ep.transport === 'loopback' ? 'HTTPS · Loopback only' : 'Unsupported',
           Authentication: ep.admission === 'local' ? 'Local access · No Parcela sign-in' : 'Unknown',
           Application: ws.application_ready ? 'Ready' : 'Readiness unconfirmed',

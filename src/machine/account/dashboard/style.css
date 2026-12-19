@@ -215,8 +215,11 @@ article.expanded, article:hover { background: color-mix(in srgb, var(--soft) 44%
 .tone-2 { color: light-dark(#8059aa, #c7a6f9) }
 .tone-3 { color: light-dark(#99601e, #ffca8c) }
 .tone-4 { color: light-dark(#aa5269, #f997bd) }
-.urls, .url { display: flex; align-items: center; min-width: 0; gap: 7px }
+.urls, .url, .local-url { display: flex; align-items: center; min-width: 0; gap: 7px }
 .url { min-width: 0; width: fit-content; max-width: 100%; gap: 3px }
+.local-url { flex-wrap: wrap; gap: 6px 12px }
+.local-url .url { font: inherit; font-weight: 540; min-height: 29px }
+.local-url .urls { flex: none }
 a { color: var(--accent); text-decoration: none }
 a:hover { text-decoration: underline; text-underline-offset: 3px }
 .details {
@@ -228,7 +231,8 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
 .details .actions { margin-top: 10px }
 .service { gap: 12px; padding-bottom: 9px; border-bottom: 1px solid var(--line) }
 .service > code { min-width: 100px; font-weight: 600 }
-.service button { margin-left: auto; font-size: 12px; min-height: 29px; padding: 4px 7px }
+.service > button { margin-left: auto }
+.service button, .local-url button { font-size: 12px; min-height: 29px; padding: 4px 7px }
 dl { display: grid; grid-template-columns: minmax(94px, .36fr) 1fr; gap: 10px 16px; font-size: 13px }
 dt { color: var(--muted) }
 dd { min-width: 0 }
@@ -348,7 +352,7 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   .details { padding: 5px 16px 20px }
   .service { gap: 9px }
   .service > code { min-width: 65px }
-  .service > .url { order: 1; width: 100% }
+  .service > .url, .service > .local-url { order: 1; width: 100% }
   .card { padding: 18px }
   .dialog-head, #panel, footer { padding-inline: 16px }
   #failure { margin-inline: 16px }
