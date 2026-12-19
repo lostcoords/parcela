@@ -44,6 +44,18 @@ impl Agent {
             .context("unknown HTTP service")?
             .0
             .clone();
+        if let Some(current) = self
+            .routes
+            .read()
+            .expect("routes")
+            .shares
+            .iter()
+            .find(|s| s.run == run && s.service == service)
+        {
+            current.check_audience(audience).context(
+                "unshare_required: end sharing for this service before changing its audience",
+            )?;
+        }
         let url = match audience {
             Audience::Lan => {
                 ensure!(
@@ -162,7 +174,7 @@ impl Agent {
             let mut routes = self.routes.write().expect("routes");
             routes
                 .shares
-                .retain(|s| s.run != run || s.service != service || s.audience != audience);
+                .retain(|s| s.run != run || s.service != service);
             routes.shares.push(shared);
         }
         self.view(&Catalog::open(&self.account, false)?.get(id)?)

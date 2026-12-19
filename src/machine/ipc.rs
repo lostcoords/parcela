@@ -15,9 +15,9 @@ use tokio::{
     time::timeout,
 };
 
-// v3 renews the edge's issued binding IDs. Reject earlier writers before
-// dispatch, including mutations that otherwise share the same JSON shape.
-pub const VERSION: u32 = 4;
+// v5 makes the publication audience explicit and reports route drains.
+// Reject old mutation envelopes before accepting an account or edge command.
+pub const VERSION: u32 = 5;
 pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
 const LIMIT: usize = 256 * 1024;
 

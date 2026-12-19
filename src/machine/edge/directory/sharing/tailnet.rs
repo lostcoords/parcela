@@ -75,6 +75,7 @@ impl Directory {
     ) -> Result<Share> {
         let network = machine.tailnet.as_ref().context("tailnet_not_permitted")?;
         let host = invite.name.tailnet(owner, network)?;
+        self.network.require_idle(|w| w.binding == host.binding)?;
         let entry = self.get(owner, invite.name.binding)?;
         ensure!(invite.local.live(), "binding_changed");
         let id = Uuid::new_v4();

@@ -402,6 +402,14 @@ impl Worker {
 }
 
 impl Service {
+    pub(in crate::machine::edge) fn require_idle(&self, binding: Uuid) -> Result<()> {
+        let entries = self.apps.0.lock().expect("tailnet publications");
+        if let Some(entry) = entries.get(&binding) {
+            bail!(if entry.failed { FAILED } else { PENDING });
+        }
+        Ok(())
+    }
+
     pub(in crate::machine::edge) fn drained(
         &self,
         owner: Uuid,
@@ -576,6 +584,11 @@ mod tests {
         let other = Uuid::new_v4();
         let binding = Uuid::new_v4();
         let ticket = service.apps.acquire(grant(owner), binding, HOST).unwrap();
+        assert_eq!(
+            service.require_idle(binding).unwrap_err().to_string(),
+            PENDING
+        );
+        service.require_idle(Uuid::new_v4()).unwrap();
         assert!(
             service
                 .apps
@@ -606,10 +619,15 @@ mod tests {
                 .is_err()
         );
         drop(ticket);
+        service.require_idle(binding).unwrap();
         service.drained(owner, grant(owner).run, None).unwrap();
         let mut ticket = service.apps.acquire(grant(owner), binding, HOST).unwrap();
         ticket.uncertain = true;
         drop(ticket);
+        assert_eq!(
+            service.require_idle(binding).unwrap_err().to_string(),
+            FAILED
+        );
         assert_eq!(
             service
                 .drained(owner, grant(owner).run, None)

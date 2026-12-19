@@ -599,14 +599,14 @@
   function shareButton(ws, ep) {
     const grants = grantsFor(ws, ep);
     const controls = div('actions');
-    for (const grant of grants) {
-      const name = grants.length > 1 ? 'Manage ' + grant.audience + ' access' : 'Manage access';
-      controls.append(button(name, () => navigate('access', null, grant.id),
-        { glyph: 'access', key: 'access-' + grant.id }));
+    if (grants.length) {
+      const [grant] = grants;
+      return button('Manage access', () => navigate('access', null, grant.id),
+        { glyph: 'access', key: 'access-' + grant.id });
     }
     if (ws.ready && ep.route === 'published') {
       for (const network of ['lan', 'tailnet']) {
-        if (!state.capabilities[network] || grants.some(g => g.audience === network)) continue;
+        if (!state.capabilities[network]) continue;
         const lan = network === 'lan';
         const name = lan ? 'LAN' : 'tailnet';
         const title = 'Share on ' + name;

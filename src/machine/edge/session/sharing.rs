@@ -20,7 +20,7 @@ impl Agent {
     pub(super) fn shares(&mut self) -> Vec<Shared> {
         self.live
             .values_mut()
-            .flat_map(|p| p.shares.iter_mut().map(|s| s.observe(true)))
+            .filter_map(|p| p.share.as_mut().map(|s| s.observe(true)))
             .collect()
     }
 
@@ -29,7 +29,7 @@ impl Agent {
         self.live
             .values_mut()
             .filter(|p| p.run == run)
-            .flat_map(|p| p.shares.iter_mut())
+            .filter_map(|p| p.share.as_deref_mut())
             .find(|s| s.status.id == id)
             .context("share_unavailable")
     }
@@ -68,7 +68,7 @@ impl Agent {
                     .iter()
                     .find(|(_, (name, _))| name.binding == binding)
                     .context("service_not_reserved")?;
-                let count = self.live.values().map(|p| p.shares.len()).sum::<usize>();
+                let count = self.live.values().filter(|p| p.share.is_some()).count();
                 let current = self
                     .live
                     .get_mut(&binding)
@@ -76,17 +76,13 @@ impl Agent {
                     .context("binding_changed")?;
                 // Idempotent requests never extend a deadline. A new explicit
                 // request can replace a failed or expired advertisement.
-                if let Some(index) = current
-                    .shares
-                    .iter()
-                    .position(|s| s.status.audience == audience)
-                {
-                    let share = &mut current.shares[index];
+                if let Some(share) = &mut current.share {
+                    share.status.check_audience(audience)?;
                     let status = share.observe(false);
                     if share.live() {
                         return Ok(Applied::Shared(status));
                     }
-                    current.shares.swap_remove(index);
+                    current.share = None;
                 } else {
                     ensure!(count < MAX_SHARES, "share_quota_exceeded");
                 }
@@ -103,6 +99,10 @@ impl Agent {
                 };
                 let mut share = match audience {
                     Audience::Lan => {
+                        // A previous tailnet worker may still be withdrawing,
+                        // even if the original account session has ended.
+                        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+                        self.edge.device.require_idle(binding)?;
                         self.edge
                             .directory
                             .invite(&self.edge.policy, machine, account.id, invite)
@@ -123,16 +123,18 @@ impl Agent {
                     "policy_changed"
                 );
                 let status = share.observe(false);
-                current.shares.push(share);
+                current.share = Some(Box::new(share));
                 Ok(Applied::Shared(status))
             }
             Sharing::End { run, id } => {
                 ensure!(!run.is_nil(), "run_not_reserved");
                 let mut drains = JoinSet::new();
                 for publication in self.live.values_mut().filter(|p| p.run == run) {
-                    for share in publication
-                        .shares
-                        .extract_if(.., |s| id.is_none_or(|id| id == s.status.id))
+                    if publication
+                        .share
+                        .as_ref()
+                        .is_some_and(|s| id.is_none_or(|id| id == s.status.id))
+                        && let Some(share) = publication.share.take()
                     {
                         drains.spawn(share.withdraw());
                     }

@@ -172,6 +172,15 @@ pub struct Shared {
     pub expires_at: u64,
 }
 
+impl Shared {
+    // A failed or verifying publication can still have a live advertisement.
+    // Never infer consent to replace its audience from an SDK status.
+    pub fn check_audience(&self, requested: Audience) -> anyhow::Result<()> {
+        anyhow::ensure!(self.audience == requested, "unshare_required");
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
@@ -221,6 +230,38 @@ mod tests {
         ipc,
         policy::{MAX_NAMES, MAX_RUNS},
     };
+
+    #[test]
+    fn an_unfinished_audience_must_be_withdrawn_before_switching() {
+        for (audience, other) in [
+            (Audience::Lan, Audience::Tailnet),
+            (Audience::Tailnet, Audience::Lan),
+        ] {
+            for state in [
+                "verifying",
+                "announcing",
+                "published",
+                "drain_pending",
+                "ended",
+            ] {
+                let grant = Shared {
+                    id: Uuid::new_v4(),
+                    run: Uuid::new_v4(),
+                    generation: 1,
+                    service: "web".into(),
+                    audience,
+                    url: "https://app.example".into(),
+                    state: state.into(),
+                    expires_at: 70,
+                };
+                assert!(grant.check_audience(audience).is_ok());
+                assert_eq!(
+                    grant.check_audience(other).unwrap_err().to_string(),
+                    "unshare_required"
+                );
+            }
+        }
+    }
 
     #[tokio::test]
     async fn a_full_account_can_renew_every_route_in_one_frame() -> anyhow::Result<()> {

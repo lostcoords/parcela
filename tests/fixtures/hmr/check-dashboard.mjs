@@ -396,7 +396,11 @@ try {
   await dialog.getByText(exampleShare.url).waitFor();
   await confirm('Share on LAN', manage + 'share', { run, service: 'web', audience: 'lan' });
   workspaces[0].shares = [exampleShare];
+  state.capabilities.tailnet = true;
+  workspaces[0].endpoints[0].tailnet_candidate = 'https://storefront.private.example';
   await click('Refresh');
+  await by('Manage access', target).waitFor();
+  assert.equal(await by('Share on tailnet', target).count(), 0);
   await click('Manage access', target);
   await page.getByText('237-761', { exact: true }).waitFor();
   assert.equal(await page.locator('a[href*=".local:"]').count(), 0);
@@ -418,6 +422,7 @@ try {
   workspaces[0].shares = [];
   workspaces[0].endpoints[0].share = null;
   state.capabilities.lan = false;
+  state.capabilities.tailnet = false;
   workspaces[0].name = bad;
   workspaces[0].path = '/home/ari/' + bad;
   workspaces[0].endpoints[0].url = 'https://example.org/';

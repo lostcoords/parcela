@@ -35,7 +35,7 @@ struct Published {
     handle: Uuid,
     lease: Lease,
     backend: Arc<PrivateStream>,
-    shares: Vec<Share>,
+    share: Option<Box<Share>>,
 }
 
 pub(super) struct Online {
@@ -114,7 +114,7 @@ impl Agent {
         for id in ids {
             if let Some(p) = self.live.remove(&id) {
                 drains.spawn(async move { p.lease.withdraw().await.context("drain_pending") });
-                for share in p.shares {
+                if let Some(share) = p.share {
                     drains.spawn(share.withdraw());
                 }
             }
@@ -272,7 +272,7 @@ impl Agent {
                                 handle,
                                 lease,
                                 backend,
-                                shares: Vec::new(),
+                                share: None,
                             },
                         );
                     }
@@ -325,6 +325,7 @@ fn public_error(error: &anyhow::Error) -> String {
         | "mdns_unavailable"
         | "mdns_withdrawal_pending"
         | "share_quota_exceeded"
+        | "unshare_required"
         | "share_unavailable"
         | "visitor_changed"
         | "name_conflict") => code.to_string(),
