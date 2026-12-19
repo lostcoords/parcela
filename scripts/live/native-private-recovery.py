@@ -131,11 +131,16 @@ def main():
     same, pid, next_run = app("alice")
     assert same == name and next_run != run and closed(1)
     pending(["share", "tailnet"], "tailnet_withdrawal_failed")
-    assert not diagnosis("bob").get("private_withdrawals")
+    # A failed advertisement closes the whole embedded device. Bob may
+    # have his own unconfirmed withdrawal, never a record of Alice's.
+    bob = diagnosis("bob").get("private_withdrawals", {})
+    assert set(bob) <= {assignments["bob"][0]}, bob
+    assert status("bob")["run"] == assignments["bob"][2]
     assert fresh(sibling)["ready"]
     failed.unlink()
     wait_ready("alice", host)
     assert not diagnosis("alice").get("private_withdrawals")
+    assert not diagnosis("bob").get("private_withdrawals")
     assert closed(1) and closed(2)
     assert not status("alice")["shares"]
     share("alice")
