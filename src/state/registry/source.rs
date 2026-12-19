@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{fs, os::unix::fs::MetadataExt, path::Path, time::UNIX_EPOCH};
 
-fn identity(path: &Path) -> Result<String> {
+pub(crate) fn identity(path: &Path) -> Result<String> {
     ensure!(path.canonicalize()? == path, "checkout path was redirected");
     let metadata = fs::symlink_metadata(path)?;
     ensure!(metadata.is_dir(), "checkout must be a directory");

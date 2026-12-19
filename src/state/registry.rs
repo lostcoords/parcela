@@ -6,6 +6,7 @@ use super::{
 };
 use crate::project::config::Manifest;
 mod source;
+pub(crate) use source::identity as checkout_identity;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
