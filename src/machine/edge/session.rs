@@ -22,6 +22,7 @@ use std::{
 };
 use tokio::{
     net::UnixStream,
+    sync::{OwnedSemaphorePermit, Semaphore},
     task::{JoinSet, spawn_blocking},
     time::{MissedTickBehavior, interval, timeout},
 };
@@ -251,18 +252,45 @@ fn public_error(error: &anyhow::Error) -> String {
     }
 }
 
-async fn verify(account: &Account, proof: &str) -> Result<()> {
-    let (account, proof) = (account.clone(), proof.to_owned());
-    // Open Directory and local account files can both stall. Keep identity
-    // resolution off the forwarding workers and fail closed on a timeout.
-    timeout(
-        Duration::from_millis(750),
-        spawn_blocking(move || account.verify(&proof)),
-    )
-    .await??
+/// A timeout cannot cancel an OS directory lookup. Keep its enrollment
+/// slot and global budget charged until the blocking worker really returns.
+pub(super) struct Verification {
+    account: Arc<OwnedSemaphorePermit>,
+    workers: Arc<Semaphore>,
+}
+impl Verification {
+    pub(super) fn new(account: OwnedSemaphorePermit, workers: Arc<Semaphore>) -> Self {
+        Self {
+            account: Arc::new(account),
+            workers,
+        }
+    }
+
+    async fn verify(&self, account: &Account, proof: &str) -> Result<()> {
+        let (account, proof) = (account.clone(), proof.to_owned());
+        self.lookup(move || account.verify(&proof)).await
+    }
+
+    async fn lookup(&self, work: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
+        let account = self.account.clone();
+        timeout(Duration::from_millis(750), async {
+            let permit = self.workers.clone().acquire_owned().await?;
+            spawn_blocking(move || {
+                let _held = (permit, account);
+                work()
+            })
+            .await?
+        })
+        .await?
+    }
 }
 
-pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) -> Result<()> {
+pub(super) async fn serve(
+    mut stream: UnixStream,
+    edge: Arc<Edge>,
+    account: Account,
+    identity: Verification,
+) -> Result<()> {
     let peer = ipc::peer(&stream)?;
     ensure!(peer.uid == account.uid, "wrong_peer");
     let hello: Hello = timeout(Duration::from_secs(2), ipc::read(&mut stream)).await??;
@@ -274,7 +302,7 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
             && policy.account(account.uid)? == &account,
         "incompatible_agent"
     );
-    verify(&account, &hello.proof).await?;
+    identity.verify(&account, &hello.proof).await?;
     let data_proof = match hello.purpose {
         Purpose::Check { challenge } => {
             // This is a read-only probe. In particular it must not displace
@@ -334,7 +362,7 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
                 tokio::select! {
                     result=&mut frame=>break result??,
                     _=checks.tick()=> {
-                        verify(&agent.account, &hello.proof).await?;
+                        identity.verify(&agent.account, &hello.proof).await?;
                         agent.live.retain(|id,_|edge.directory.get(agent.account.id,*id).is_ok_and(|entry|entry.slot.current().is_some()));
                     },
                     result=policy.changed()=>{result?;agent.current()?;}
@@ -385,5 +413,43 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
             ),
         )
         .await??;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[tokio::test]
+    async fn a_timed_out_lookup_cannot_recycle_its_slot_or_starve_other_accounts() -> Result<()> {
+        let slots = Arc::new(Semaphore::new(1));
+        let other = Arc::new(Semaphore::new(1));
+        let workers = Arc::new(Semaphore::new(2));
+        let alice = Verification::new(slots.clone().try_acquire_owned()?, workers.clone());
+        let (release, block) = mpsc::channel();
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            alice
+                .lookup(move || {
+                    let _ = started.send(());
+                    block.recv_timeout(Duration::from_secs(5))?;
+                    Ok(())
+                })
+                .await
+        });
+        entered.await?;
+        assert!(task.await?.is_err());
+        for _ in 0..100 {
+            assert!(slots.clone().try_acquire_owned().is_err());
+        }
+        assert_eq!(workers.available_permits(), 1);
+        let bob = Verification::new(other.try_acquire_owned()?, workers.clone());
+        bob.lookup(|| Ok(())).await?;
+        timeout(Duration::from_secs(1), spawn_blocking(|| ())).await??;
+        release.send(())?;
+        let _slot = timeout(Duration::from_secs(1), slots.acquire()).await??;
+        assert_eq!(workers.available_permits(), 2);
+        Ok(())
     }
 }

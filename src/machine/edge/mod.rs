@@ -107,6 +107,9 @@ impl Edge {
 
     async fn serve(self: Arc<Self>, socket: UnixListener) -> Result<()> {
         let mut handshakes = HashMap::<u32, Arc<Semaphore>>::new();
+        // Leave blocking workers available for policy, health and store
+        // operations even when the account directory stops responding.
+        let lookups = Arc::new(Semaphore::new(12));
         let mut tasks = JoinSet::new();
         loop {
             while tasks.try_join_next().is_some() {}
@@ -122,9 +125,9 @@ impl Edge {
                 continue;
             };
             let server = self.clone();
+            let identity = session::Verification::new(permit, lookups.clone());
             tasks.spawn(async move {
-                let _permit = permit;
-                let _ = session::serve(peer, server, account).await;
+                let _ = session::serve(peer, server, account, identity).await;
             });
         }
     }

@@ -226,7 +226,27 @@ def exercise():
         a = updated
     request(origin, "/api/state", headers=headers, status=401)
     print("PASS agent and owner replacement retained verified running services and dropped the old dashboard session", flush=True)
-    enrollment=cli("alice","doctor")["enrollment"]
+    current=cli("alice","doctor")
+    assert current["protocol"]==2
+    enrollment=current["enrollment"]
+    # Protocol 1 used the same mutation envelope but no heartbeat frames.
+    # Reject a perfectly valid, run-pinned stop from an old writer.
+    run("alice","python","-c", """
+import json, socket, struct, sys
+enrollment, workspace, run = sys.argv[1:]
+frame = json.dumps({"protocol":1,"enrollment":enrollment,
+                    "command":{"Down":[{"id":workspace},run]}}).encode()
+with socket.socket(socket.AF_UNIX) as control:
+    control.settimeout(3)
+    control.connect(f"/run/parcela/{enrollment}/cli.sock")
+    control.sendall(struct.pack("!I",len(frame))+frame)
+    with control.makefile("rb") as reader:
+        size, = struct.unpack("!I",reader.read(4))
+        reply = json.loads(reader.read(size))
+        assert "incompatible_agent" in reply["Err"],reply
+""",enrollment,a["workspace"],a["run"])
+    assert check_app("alice",cli("alice","status"))==apid
+    print("PASS previous IPC protocol cannot submit an otherwise valid stop",flush=True)
     account = Path("/var/lib/parcela/accounts") / enrollment / "state"
     runtime = account / "workspaces" / a["workspace"]
     run("bob", "cat", str(account / "workspaces.sqlite3"), success=False)
