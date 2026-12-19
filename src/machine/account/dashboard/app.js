@@ -690,6 +690,76 @@
     return card;
   }
 
+  function deviceStatus(device) {
+    return device.active ? text('Active', 'badge good') : text('Suspended', 'badge busy');
+  }
+
+  async function reviewDevice(device) {
+    const view = openDialog('Revoke device access?');
+    panel.append(fields({
+      Device: code(clean(device.node)),
+      'Tailscale user': code(clean(device.user)),
+      Approval: deviceStatus(device)
+    }), note('This ends access to your dashboard on that device. To reconnect, pair it again from your terminal.'));
+    try {
+      const review = await api('/devices/prepare', { device: device.id });
+      if (view !== modal || !state) return;
+      if (!review.approval || review.device?.id !== device.id) {
+        throw new Error('Device approval changed. Refresh and review again.');
+      }
+      if (review.current) {
+        panel.append(div('warning', icon('issues'), 'You are using this device. Revoking it will sign you out.'));
+      }
+      footer.append(button('Revoke device', () => save('/devices/revoke',
+        { approval: review.approval }, 'Device access revoked'), { classes: 'destructive' }));
+    } catch (error) {
+      if (view === modal && state) fail(error);
+    }
+  }
+
+  function privateDashboard(remote) {
+    const certificate = remote.certificate;
+    const status = badge(certificate?.state || 'unavailable');
+    if (certificate?.state === 'renewal_pending') status.classList.add('busy');
+    const dashboard = section('Private dashboard', fields({
+      Hostname: code(clean(remote.hostname)),
+      Connection: badge(remote.ready ? 'ready' : 'unavailable'),
+      Certificate: status,
+      ...(certificate?.expires_at ? { Expires: expiry(certificate.expires_at) } : {})
+    }));
+    if (remote.ready) {
+      dashboard.append(element('h3', '', 'Pair a device'),
+        note('Run this command in your terminal on the host. Compare the code on both devices before approving.'),
+        code('parcela ui --pair'));
+    } else {
+      dashboard.append(note({
+        edge_unavailable: 'The HTTPS edge is unavailable. Run parcela doctor on the host.',
+        private_device_unavailable: 'The embedded Tailscale device is offline. Check its connection.',
+        private_agent_unavailable: 'Your account agent is waiting for a private connection.',
+        certificate_unavailable: 'The certificate cannot be verified. Check its renewal on the host.'
+      }[remote.reason] || 'Check private access with parcela doctor on the host.'));
+    }
+
+    const devices = section('Paired devices');
+    if (!Array.isArray(remote.devices)) {
+      devices.append(note('Device records are unavailable. Refresh after the account reconnects.'));
+    } else if (!remote.devices.length) {
+      devices.append(note('No devices are paired with your account.'));
+    } else {
+      devices.append(note('Only devices paired with your account appear here.'));
+      for (const device of remote.devices) {
+        const row = div('paired-device',
+          div('device-name', code(clean(device.node)), text('Tailscale user ' + clean(device.user), 'muted')),
+          div('actions', deviceStatus(device), button('Revoke', () => reviewDevice(device),
+            { classes: 'quiet danger', key: 'revoke-' + device.node })));
+        row.setAttribute('role', 'group');
+        row.setAttribute('aria-label', 'Device ' + clean(device.node));
+        devices.append(row);
+      }
+    }
+    return div('cards', dashboard, devices);
+  }
+
   function access() {
     const entries = state.workspaces.flatMap(ws => (ws.shares || []).map(share => ({ ws, share })));
     entries.sort((a, b) => Number(b.share.id === expanded) - Number(a.share.id === expanded));
@@ -706,12 +776,13 @@
     section('Local applications', icon('monitor'),
       note('Other users on this machine can open a published local URL. Applications manage their own sign-in.'),
       note('Opening an application does not grant dashboard access.'),
-      button('Inspect routes', () => navigate('routes'), { glyph: 'routes' })),
-    privateDevice ? section('Device approval', note('Pair or revoke a device in your owner terminal.'), code('parcela ui --devices'))
-      : unsupported('Device approval', 'Remote dashboard access and passkey pairing are unavailable in this build.'));
+      button('Inspect routes', () => navigate('routes'), { glyph: 'routes' })));
     if (!state.capabilities.lan) cards.append(unsupported('Private sharing', 'This account has no LAN or tailnet publishing permission.'));
-    if (!entries.length) return cards;
-    return div('sections', div('cards', ...entries.map(({ ws, share }) => grantCard(ws, share))), cards);
+    const remote = state.health.remote_dashboard;
+    if (!entries.length && !remote) return cards;
+    return div('sections',
+      entries.length ? div('cards', ...entries.map(({ ws, share }) => grantCard(ws, share))) : null,
+      remote ? privateDashboard(remote) : null, cards);
   }
 
   function pulls() {
@@ -805,7 +876,7 @@
         Listener: `Loopback · HTTPS ${health.port}`,
         'Backend ports': health.backend ? `${health.backend.first}–${health.backend.last}` : null,
         Sharing: health.lan ? 'Private LAN · ' + clean(health.lan.interface) + ' · ' + clean(health.lan.address) : 'Unavailable',
-        'Remote dashboard': 'Unavailable'
+        'Remote dashboard': health.remote_dashboard?.ready ? badge('ready') : 'Unavailable'
       }), note('Only the installation administrator can change machine policy.')),
       section('Account quotas', fields({
         'Active runs': quota('runs', health.max_runs),

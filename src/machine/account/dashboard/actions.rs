@@ -60,6 +60,12 @@ fn workspace(path: &str) -> Result<(Uuid, &str)> {
 
 impl Agent {
     fn state(&self, csrf: &str, health: Value) -> Result<Value> {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        let health = {
+            let mut health = health;
+            self.device_view(&mut health)?;
+            health
+        };
         let account = &self.account;
         let preferences =
             catalog::optional::<Preferences>(&account.state().join("preferences.json"))?
@@ -125,6 +131,10 @@ impl Agent {
         session: Session,
     ) -> Result<Value> {
         self.enrolled()?;
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        if path.starts_with("/api/devices/") {
+            return self.device_action(path, bytes, session).await;
+        }
         if path == "/api/preferences" {
             let prefs: Preferences = serde_json::from_slice(bytes)?;
             session.recheck().await?;

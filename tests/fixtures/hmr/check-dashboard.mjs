@@ -76,6 +76,7 @@ const dir = await mkdtemp(join(tmpdir(), 'parcela-dashboard-browser-'));
 const failures = [];
 const writes = [];
 const approvals = new Map();
+const deviceReviews = new Map();
 let sequence = 0;
 let polls = 0;
 const exampleShare = {
@@ -109,6 +110,30 @@ async function respond(route) {
     assert.equal(headers['content-type'], 'application/json');
     assert.equal(headers.origin, origin);
     assert.equal(headers['x-csrf-token'], action === 'login' ? 'login' : csrf);
+    if (path.startsWith('/api/devices/')) {
+      assert(authenticated);
+      const remote = state.health.remote_dashboard;
+      if (path === '/api/devices/prepare') {
+        assert.deepEqual(Object.keys(data), ['device']);
+        const device = remote.devices.find(row => row.id === data.device);
+        assert(device);
+        const approval = 'private-review-' + (++sequence);
+        deviceReviews.set(approval, device.id);
+        return ok({ approval, device, current: device.node === 'mac-device' });
+      }
+      assert.equal(path, '/api/devices/revoke');
+      assert.deepEqual(Object.keys(data), ['approval']);
+      const id = deviceReviews.get(data.approval);
+      assert(id);
+      deviceReviews.delete(data.approval);
+      writes.push([path, data]);
+      const index = remote.devices.findIndex(device => device.id === id);
+      if (index === -1) {
+        return route.fulfill({ status: 409, json: { error: 'Device approval changed. Refresh and review again.' } });
+      }
+      remote.devices.splice(index, 1);
+      return ok({ revoked: true });
+    }
     if (ws && action === 'prepare') {
       assert.equal(data.revision, ws.revision);
       const approval = 'action-' + (++sequence);
@@ -279,6 +304,69 @@ try {
   await page.getByText('4 / 3', { exact: true }).waitFor();
   await page.getByText(/check the issuer/).waitFor();
   assert.equal(writes.length, settingsWrites);
+  await nav('Browser access');
+  assert.equal(await page.getByText('Private dashboard', { exact: true }).count(), 0);
+  assert.equal(await by('Revoke').count(), 0);
+  const pairing = page.getByText('parcela ui --pair', { exact: true });
+  assert.equal(await pairing.count(), 0);
+  const remote = state.health.remote_dashboard = {
+    hostname: 'parcela-aaaaaaaaaaaaaaaa-2.team.ts.net', ready: false,
+    certificate: null, devices: null, reason: 'private_device_unavailable'
+  };
+  await click('Refresh');
+  await page.getByText(remote.hostname, { exact: true }).waitFor();
+  await page.getByText(/embedded Tailscale device is offline/).waitFor();
+  assert.equal(await pairing.count(), 0);
+  const desktop = { id: 'first-binding', node: 'mac-device', user: '18446744073709551615', active: true };
+  const tablet = { id: 'second-binding', node: 'tablet-device', user: '1234', active: false };
+  Object.assign(remote, {
+    ready: true, reason: null,
+    certificate: { state: 'renewal_pending', expires_at: 1893456000 }, devices: [desktop, tablet]
+  });
+  await click('Refresh');
+  await pairing.waitFor();
+  await page.getByText('Renewal pending', { exact: true }).waitFor();
+  await page.getByText('Tailscale user ' + desktop.user, { exact: true }).waitFor();
+  const control = item => page.getByRole('group', { name: 'Device ' + item.node, exact: true });
+  await control(desktop).getByText('Active', { exact: true }).waitFor();
+  await control(tablet).getByText('Suspended', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /pair|invite|approve/i }).count(), 0);
+  assert.equal(writes.length, settingsWrites);
+  await noOverflow();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await click('Revoke', control(desktop));
+  await dialog.getByText(/will sign you out/).waitFor();
+  assert(!(await page.content()).includes('private-review-'));
+  assert(!(await page.content()).includes(desktop.id));
+  await noOverflow();
+  await click('Cancel', dialog);
+  assert.equal(writes.length, settingsWrites);
+  await click('Revoke', control(desktop));
+  await by('Revoke device', dialog).waitFor();
+  // Re-pair the same peer while the old confirmation dialog remains open.
+  remote.devices[0] = { ...desktop, id: 'new-binding' };
+  await click('Revoke device', dialog);
+  await dialog.getByText(/Device approval changed/).waitFor();
+  assert.equal(await by('Revoke device', dialog).count(), 0);
+  assert.equal(remote.devices.length, 2);
+  await click('Cancel', dialog);
+  await click('Revoke', control(tablet));
+  await by('Revoke device', dialog).waitFor();
+  assert.equal(await dialog.getByText(/will sign you out/).count(), 0);
+  await confirm('Revoke device', '/api/devices/revoke', { approval: 'private-review-' + sequence });
+  await control(tablet).waitFor({ state: 'detached' });
+  assert.deepEqual(remote.devices.map(d => d.id), ['new-binding']);
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await click('Revoke', control(desktop));
+  await by('Revoke device', dialog).waitFor();
+  await confirm('Revoke device', '/api/devices/revoke', { approval: 'private-review-' + sequence });
+  await page.getByText('No devices are paired with your account.').waitFor();
+  assert.equal(await by('Revoke').count(), 0);
+  delete state.health.remote_dashboard;
+  await click('Refresh');
+  await pairing.waitFor({ state: 'detached' });
+  await nav('Settings');
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });

@@ -241,6 +241,12 @@ dd code { white-space: pre-wrap }
 .visitor { border-top: 1px solid var(--line); padding-block: 14px 4px }
 .visitor .actions { margin-top: 12px }
 .visitor code { font-variant-numeric: tabular-nums }
+.paired-device {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  width: 100%; gap: 8px 14px; border-top: 1px solid var(--line); padding-top: 14px;
+}
+.device-name { display: grid; gap: 4px; min-width: 0; font-size: 13px }
+.device-name code { font-weight: 600; white-space: normal }
 .card .options { padding: 3px; background: var(--soft); border-radius: 10px }
 .card .options button { min-height: 30px; padding-block: 5px }
 .card > .icon { color: var(--accent); width: 25px; height: 25px }

@@ -29,6 +29,7 @@ async fn a_queued_private_action_needs_both_the_live_channel_and_account_credent
         credentials: Mutex::new(Credentials {
             account,
             comparison: None,
+            reviews: devices::Reviews::default(),
             sessions: HashMap::new(),
         }),
     });

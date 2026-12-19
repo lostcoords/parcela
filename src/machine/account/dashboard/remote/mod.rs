@@ -1,6 +1,7 @@
 //! Only this enrolled account stores passkeys and browser sessions. An
 //! independent authenticated socket carries remote work. Closing it drops
 //! the verifier channel before waiting for any in-progress disk operation.
+mod devices;
 mod terminal;
 pub(in crate::machine) use terminal::pair;
 
@@ -35,6 +36,7 @@ struct SessionKey {
 struct Credentials {
     account: Account,
     comparison: Option<Visitor>,
+    reviews: devices::Reviews,
     sessions: HashMap<String, SessionKey>,
 }
 
@@ -147,6 +149,7 @@ impl Access {
                 credentials: Mutex::new(Credentials {
                     account,
                     comparison: None,
+                    reviews: devices::Reviews::default(),
                     sessions: HashMap::new(),
                 }),
             },
@@ -218,8 +221,12 @@ impl Access {
 
     fn revoke(&self, binding: &Binding) -> Result<()> {
         let mut state = self.credentials()?;
+        self.revoke_locked(&mut state, binding)
+    }
+
+    fn revoke_locked(&self, state: &mut Credentials, binding: &Binding) -> Result<()> {
         state.account.suspend(binding)?;
-        self.prune(&mut state)?;
+        self.prune(state)?;
         // A crash on either side of the acknowledgement leaves a local
         // suspended record. It can still be enumerated and removed on the
         // next attachment, without locking out other approved devices.
