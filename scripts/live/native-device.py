@@ -290,7 +290,13 @@ def reopen(host):
         print("PASS agent loss and peer key rotation close only Alice's session")
         offline = marker("offline-1")
         time.sleep(0.6)
-        subprocess.run(["systemctl", "restart", "parcela-edge"], check=True, timeout=35)
+        with Browser("alice", host, 3) as pending, Terminal("alice") as prompt:
+            prompt.read("invitation expires")
+            code = pending.step("pair")
+            assert code in prompt.read("Enter cancels")
+            subprocess.run(["systemctl", "restart", "parcela-edge"], check=True, timeout=35)
+            assert prompt.proc.wait(timeout=6) != 0
+        print("PASS interrupted comparison releases the credential store without terminal input")
         wait_ready("bob", host)
         bob.step("denied")
         bob.step("login")

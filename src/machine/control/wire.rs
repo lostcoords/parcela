@@ -52,6 +52,10 @@ impl<Q, A> Client<Q, A> {
             .context("control_disconnected")
     }
 
+    pub async fn closed(&self) {
+        self.0.closed().await;
+    }
+
     pub fn live(&self) -> bool {
         !self.0.is_closed()
     }

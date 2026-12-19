@@ -5,7 +5,10 @@ use super::*;
 use crate::machine::account::{Command, Request, connect, link};
 use parcela_passkey::Window;
 use serde::{Deserialize, Serialize};
-use std::io::{IsTerminal, Write};
+use std::{
+    io::{IsTerminal, Read, Write},
+    os::fd::AsRawFd,
+};
 use tokio::io::AsyncReadExt;
 
 #[derive(Serialize, Deserialize)]
@@ -61,9 +64,26 @@ pub(in crate::machine) async fn pair() -> Result<()> {
     eprintln!("Approve {node} (user {user}) for {account} on {host}?\nComparison code  {code}");
     eprint!("If the identity and code both match, enter the code to approve. Enter cancels. ");
     std::io::stderr().flush()?;
-    let mut input = String::new();
-    std::io::stdin().read_line(&mut input)?;
-    ensure!(input.trim() == code, "pairing cancelled");
+    // The account owns the deadline. Stop waiting for a human as soon
+    // as it cancels this prompt, including on a control-channel reset.
+    let mut input = std::io::stdin();
+    let mut fds = [input.as_raw_fd(), stream.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    // SAFETY: both descriptors remain open and the pollfd array is writable.
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, 300_000) };
+    ensure!(
+        ready == 1 && fds[0].revents == libc::POLLIN && fds[1].revents == 0,
+        "pairing expired or cancelled"
+    );
+    let mut line = [0; 128];
+    let n = input.read(&mut line)?;
+    ensure!(
+        line[..n].ends_with(b"\n") && line[..n].trim_ascii() == code.as_bytes(),
+        "pairing cancelled"
+    );
     ipc::send(&mut stream, &code).await?;
     ensure!(
         matches!(
@@ -203,7 +223,11 @@ impl Agent {
             return ipc::send(&mut stream, &Prompt::Closed).await;
         };
         let id = Uuid::new_v4();
-        let result = timeout(Duration::from_secs(300), access.clone().invite(stream, id)).await;
+        let result = tokio::select! {
+            biased;
+            _ = access.edge.closed() => bail!("private_dashboard_disconnected"),
+            reply = timeout(Duration::from_secs(300), access.clone().invite(stream, id)) => reply,
+        };
         let _ = access.edge.call(Check::Cancel(id), CHECK).await;
         result?
     }
