@@ -40,6 +40,12 @@ pub struct GitHubUser {
 }
 
 impl GitHubApp {
+    #[cfg(test)]
+    pub(in crate::review) fn with_fixture(mut self, client: https::Client) -> Self {
+        self.client = client;
+        self
+    }
+
     pub fn new(policy: &Policy, client_secret: String) -> Result<Self> {
         let secret = Zeroizing::new(client_secret);
         policy.validate(false)?;

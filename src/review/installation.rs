@@ -79,6 +79,12 @@ impl Installation {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::review) fn with_fixture(mut self, client: Client) -> Self {
+        self.client = client;
+        self
+    }
+
     pub fn new(policy: &Reviewer, id: u64, key: PrivateKeyDer<'static>) -> Result<Self> {
         let key = Zeroizing::new(key);
         policy.validate(false)?;

@@ -2,6 +2,8 @@
 pub mod authority;
 pub mod budget;
 pub mod channel;
+#[cfg(test)]
+pub(crate) mod fixture;
 pub mod installation;
 pub mod sandbox;
 pub mod source;
