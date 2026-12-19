@@ -103,6 +103,10 @@ func TestServiceProof(t *testing.T) {
 		st.Self.CapMap = tailcfg.NodeCapMap{nodecap.ServiceHost: {tailcfg.RawMessage(serialized)}}
 	}
 	caps()
+	if s.approved(st) != errCertificate {
+		t.Fatal("approved Service without HTTPS eligibility")
+	}
+	st.CertDomains = []string{s.FQDN}
 	check(t, s.approved(st))
 	for _, name := range []string{id.FQDN, "app-abcdefghij.another.ts.net", "app-abcdefghij.tail-test.ts.net.", "app-shop.tail-test.ts.net"} {
 		other := s

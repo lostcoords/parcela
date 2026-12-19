@@ -323,11 +323,12 @@ func TestOriginalDestination(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
 	const firstName = "app-abcdef2345.tail-test.ts.net"
-	control := newTestNetwork(t, firstName)
+	const secondName = "app-uvwxyz4567.tail-test.ts.net"
+	control := newTestNetwork(t, firstName, secondName)
 	host, h := startTestNode(t, ctx, control, fixtureName, 32479)
 	client, c := startTestNode(t, ctx, control, "fixture-client", 32480)
 	first := serviceRequest{firstName, []netip.Addr{netip.MustParseAddr("100.93.14.13")}, h.Self.ID}
-	second := serviceRequest{"app-uvwxyz4567." + control.MagicDNSDomain, []netip.Addr{netip.MustParseAddr("100.93.14.14")}, h.Self.ID}
+	second := serviceRequest{secondName, []netip.Addr{netip.MustParseAddr("100.93.14.14")}, h.Self.ID}
 	second.IPs = append(second.IPs, tsaddr.Tailscale4To6(second.IPs[0]))
 	hostKey := h.Self.PublicKey
 	control.SetNodeCapMap(hostKey, serviceCaps(t, first, second))
@@ -372,11 +373,9 @@ func TestOriginalDestination(t *testing.T) {
 	assertAds(t, n, first, second)
 	cachedCertificate(t, n, a, first.FQDN)
 	rotated := cachedCertificate(t, n, a, first.FQDN)
-	if _, err := n.certificate(b); err != errCertificate {
-		t.Fatal("requested a certificate without eligibility")
-	}
+	secondPair := cachedCertificate(t, n, b, second.FQDN)
 	one := through(t, ctx, n, client, c, first.IPs[0], a, first.FQDN).tlsWith(t, ctx, first.FQDN, rotated)
-	two := through(t, ctx, n, client, c, second.IPs[1], b, second.FQDN).tls(t, ctx, second.FQDN)
+	two := through(t, ctx, n, client, c, second.IPs[1], b, second.FQDN).tlsWith(t, ctx, second.FQDN, secondPair)
 	one.echo(t, "first\r\n\x00link")
 	two.echo(t, "second")
 	duplicate, err := n.publish(first)
@@ -499,6 +498,21 @@ func TestOriginalDestination(t *testing.T) {
 	assertAds(t, successor, second)
 	resumed := through(t, ctx, successor, client, c, second.IPs[0], fresh, second.FQDN).tls(t, ctx, second.FQDN)
 	resumed.echo(t, "new invitation after recovery")
+	management := through(t, ctx, successor, client, c, id.IPs[0], 0, "").tls(t, ctx, id.FQDN)
+	control.SetDNSConfig(&tailcfg.DNSConfig{Proxied: true, CertDomains: []string{first.FQDN}})
+	resumed.closed(t)
+	assertAds(t, successor)
+	if _, err = successor.publish(second); err != errCertificate {
+		t.Fatalf("allowed publication after HTTPS eligibility loss: %v", err)
+	}
+	management.echo(t, "unrelated dashboard remains reachable")
+	control.SetDNSConfig(&tailcfg.DNSConfig{})
+	management.closed(t)
+	select {
+	case <-successor.stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("dashboard retained after loss of MagicDNS")
+	}
 }
 
 func TestDomainStreamsWithoutServices(t *testing.T) {

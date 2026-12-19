@@ -104,6 +104,9 @@ func attach(srv *tsnet.Server, c config, st *ipnstate.Status, expected *machineI
 	if err != nil || expected != nil && !id.matches(*expected) {
 		return nil, errIdentity
 	}
+	if expected != nil && c.Dashboard && !eligible(st, id.FQDN) {
+		return nil, errCertificate
+	}
 	lc, err := srv.LocalClient()
 	if err != nil {
 		return nil, errIdentity
@@ -136,6 +139,12 @@ func (n *node) status(ctx context.Context) (*ipnstate.Status, error) {
 	if err != nil || !n.identity.matches(id) {
 		n.cancel()
 		return nil, errIdentity
+	}
+	// A previously cached certificate is not authority to keep serving.
+	// The dashboard and optional domain routes share one encrypted listener.
+	if n.policy.Dashboard && !eligible(st, id.FQDN) {
+		n.cancel()
+		return nil, errCertificate
 	}
 	return st, nil
 }

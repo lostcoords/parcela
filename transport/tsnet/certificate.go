@@ -54,9 +54,13 @@ func (n *node) certificate(id uint64) (certificate, error) {
 	return certificate{string(chain), string(key)}, nil
 }
 
+func eligible(st *ipnstate.Status, name string) bool {
+	return st != nil && st.CurrentTailnet != nil && st.CurrentTailnet.MagicDNSEnabled &&
+		slices.Contains(st.CertDomains, name)
+}
+
 func (e *endpoint) issueAllowed(st *ipnstate.Status, name string) bool {
-	return e.ctx.Err() == nil && st.CurrentTailnet.MagicDNSEnabled &&
-		slices.Contains(st.CertDomains, name) && (e.service == nil || e.service.approved(st) == nil)
+	return e.ctx.Err() == nil && eligible(st, name) && (e.service == nil || e.service.approved(st) == nil)
 }
 
 func validChain(chain, key []byte, name string, roots *x509.CertPool) bool {

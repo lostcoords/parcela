@@ -201,5 +201,8 @@ func (s serviceRequest) approved(st *ipnstate.Status) error {
 			}
 		}
 	}
+	if !eligible(st, s.FQDN) {
+		return errCertificate
+	}
 	return s.checkDefinition(st)
 }
