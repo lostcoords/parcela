@@ -4,7 +4,7 @@
 use super::{
     Edge,
     directory::PrivateStream,
-    protocol::{Action, Applied, Hello, Open, Request, Response, Session, Welcome},
+    protocol::{Action, Applied, Hello, Open, Purpose, Request, Response, Session, Welcome},
     store::{Allocation, Name},
 };
 use crate::{
@@ -264,7 +264,21 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
     );
     account.verify(&hello.proof)?;
     let pid = stream.peer_cred()?.pid().context("missing_agent_pid")?;
-    ensure!(!hello.data_proof.is_nil() && pid > 0, "missing_agent_proof");
+    let data_proof = match hello.purpose {
+        Purpose::Check { challenge } => {
+            // This is a read-only probe. In particular it must not displace
+            // the current agent or allocate a dashboard for a new account.
+            ensure!(!challenge.is_nil(), "empty_challenge");
+            timeout(
+                Duration::from_secs(1),
+                ipc::send(&mut stream, &(challenge, policy.revision)),
+            )
+            .await??;
+            return Ok(());
+        }
+        Purpose::Serve { data_proof } => data_proof,
+    };
+    ensure!(!data_proof.is_nil() && pid > 0, "missing_agent_proof");
     let session = Session {
         epoch: edge.epoch,
         id: Uuid::new_v4(),
@@ -281,7 +295,7 @@ pub async fn serve(mut stream: UnixStream, edge: Arc<Edge>, account: Account) ->
         account,
         session,
         pid,
-        data_proof: hello.data_proof,
+        data_proof,
         dashboard,
         runs: HashMap::new(),
         live: HashMap::new(),

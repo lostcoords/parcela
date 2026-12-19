@@ -71,7 +71,10 @@ pub async fn connect(path: &Path, expected: u32) -> Result<UnixStream> {
     Ok(stream)
 }
 
-pub async fn send(stream: &mut UnixStream, value: &impl Serialize) -> Result<()> {
+pub async fn send(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    value: &impl Serialize,
+) -> Result<()> {
     let encoded = serde_json::to_vec(value)?;
     ensure!(encoded.len() <= LIMIT, "oversized_frame");
     stream.write_u32(encoded.len() as u32).await?;

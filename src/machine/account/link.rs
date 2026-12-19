@@ -3,7 +3,7 @@
 //! new epoch-bound data capability and never replays a launch automatically.
 use crate::machine::{
     edge::{
-        protocol::{Action, Applied, Hello, Request, Response, Session, Welcome},
+        protocol::{Action, Applied, Hello, Purpose, Request, Response, Session, Welcome},
         store,
     },
     ipc,
@@ -46,6 +46,28 @@ pub struct Link {
     active: watch::Sender<Option<Peer>>,
 }
 
+pub(super) async fn check(machine: &Machine, account: &Account) -> Result<()> {
+    let mut stream = ipc::connect(Path::new(EDGE_SOCKET), machine.edge_uid).await?;
+    let challenge = Uuid::new_v4();
+    ipc::send(
+        &mut stream,
+        &Hello {
+            protocol: ipc::VERSION,
+            installation: machine.id,
+            account: account.id,
+            proof: account.proof()?,
+            purpose: Purpose::Check { challenge },
+        },
+    )
+    .await?;
+    let response: (Uuid, u64) = ipc::read(&mut stream).await?;
+    ensure!(
+        response == (challenge, machine.revision),
+        "edge_policy_changed"
+    );
+    Ok(())
+}
+
 impl Link {
     pub fn new(account: &Account, installation: Uuid) -> Self {
         Self {
@@ -78,7 +100,7 @@ impl Link {
                 installation: m.id,
                 account: self.account.id,
                 proof: self.account.proof()?,
-                data_proof,
+                purpose: Purpose::Serve { data_proof },
             },
         )
         .await?;

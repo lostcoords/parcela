@@ -48,6 +48,7 @@ pub enum Command {
     Status(Option<Target>, bool),
     Logs(Target, Option<String>, usize),
     Ui,
+    Check(Uuid),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -279,7 +280,11 @@ impl Agent {
         }
     }
 
-    async fn command(&self, cmd: Command, stream: &mut UnixStream) -> Result<Value> {
+    async fn command(
+        &self,
+        cmd: Command,
+        stream: &mut tokio::net::unix::ReadHalf<'_>,
+    ) -> Result<Value> {
         self.enrolled()?;
         // The caller sends exactly one frame. EOF is cancellation of the
         // passive wait, never cancellation of an already recorded launch.
@@ -318,6 +323,7 @@ impl Agent {
                 operation::tail(&self.account, item.checkout.id, name.as_deref(), lines)
             }
             Command::Ui => self.launch_dashboard().await,
+            Command::Check(nonce) => Ok(serde_json::json!(nonce)),
         }
     }
 
@@ -364,10 +370,24 @@ impl Agent {
                 } else if matches!(_slot, Some(Err(_))) {
                     Err("too_many_waiters: retry shortly".to_string())
                 } else {
-                    agent
-                        .command(req.command, &mut stream)
-                        .await
-                        .map_err(|e| format!("{e:#}"))
+                    let (mut reader, mut writer) = stream.split();
+                    let operation = agent.command(req.command, &mut reader);
+                    tokio::pin!(operation);
+                    // A long setup may be perfectly healthy. The client must
+                    // still distinguish it from a suspended or dead agent.
+                    loop {
+                        tokio::select! {
+                            result = &mut operation => break result.map_err(|e|format!("{e:#}")),
+                            _=sleep(Duration::from_secs(1)) => {
+                                if !matches!(timeout(Duration::from_secs(1),ipc::send(&mut writer,&())).await, Ok(Ok(()))) {
+                                    // Deliver a committed mutation even after its reader
+                                    // has gone. Passive waits observe EOF themselves.
+                                    let _=operation.await;
+                                    return;
+                                }
+                            }
+                        }
+                    }
                 };
                 let _ = timeout(Duration::from_secs(3), ipc::respond(&mut stream, response)).await;
             });
@@ -425,16 +445,68 @@ pub async fn call(command: Command) -> Result<Value> {
     policy::require_installed_executable()?;
     let account = ipc::account()?;
     let mut cli = connect(&account).await?;
+    request(&mut cli, &account, command).await
+}
+
+async fn request(cli: &mut UnixStream, account: &Account, command: Command) -> Result<Value> {
     let request = Request {
         protocol: ipc::VERSION,
         enrollment: account.id,
         command,
     };
-    ipc::send(&mut cli, &request).await?;
-    let result: Result<Value, String> = ipc::read(&mut cli)
+    timeout(Duration::from_secs(2), ipc::send(cli, &request))
         .await
-        .context("agent_disconnected: inspect parcela status")?;
-    result.map_err(anyhow::Error::msg)
+        .context("agent_send_timeout")??;
+    loop {
+        let response: Option<Result<Value, String>> =
+            timeout(Duration::from_secs(4), ipc::read(cli))
+                .await
+                .context("agent_unresponsive: run parcela doctor, verify status before retrying")?
+                .context("agent_disconnected: inspect parcela status")?;
+        if let Some(answer) = response {
+            return answer.map_err(anyhow::Error::msg);
+        }
+    }
+}
+
+/// Query both roles without starting an agent or reserving an origin.
+pub(super) async fn diagnose(machine: &Machine, account: &Account) -> (&'static str, &'static str) {
+    let probe_agent = async {
+        let path = account.runtime().join("cli.sock");
+        let mut cli = ipc::connect(&path, account.uid).await?;
+        let challenge = Uuid::new_v4();
+        let reply = request(&mut cli, account, Command::Check(challenge)).await?;
+        ensure!(
+            reply == serde_json::json!(challenge),
+            "wrong_agent_response"
+        );
+        Ok::<(), anyhow::Error>(())
+    };
+    let budget = Duration::from_millis(1500);
+    let (edge, agent) = tokio::join!(
+        timeout(budget, link::check(machine, account)),
+        timeout(budget, probe_agent)
+    );
+    let edge = if matches!(edge, Ok(Ok(()))) {
+        "reachable"
+    } else {
+        "unavailable"
+    };
+    let agent = match agent {
+        Ok(Ok(())) => "reachable",
+        Ok(Err(e))
+            if e.downcast_ref::<io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                )
+            }) =>
+        {
+            "not_running"
+        }
+        _ => "unresponsive",
+    };
+    (edge, agent)
 }
 
 pub fn register(account: &Account, path: &std::path::Path, label: Option<&str>) -> Result<()> {

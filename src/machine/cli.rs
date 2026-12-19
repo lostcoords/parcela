@@ -192,22 +192,13 @@ fn doctor() -> Result<Value> {
     let account = policy.account(ipc::uid())?;
     account.proof()?;
     let root = Anchor::read(Path::new(policy::ANCHOR), 0)?;
-    let edge = service(async {
-        ipc::connect(Path::new(policy::EDGE_SOCKET), policy.edge_uid)
-            .await
-            .map(|_| ())
-    });
-    let agent = service(async {
-        ipc::connect(&account.runtime().join("cli.sock"), account.uid)
-            .await
-            .map(|_| ())
-    });
+    let (edge, agent) = service(async { Ok(account::diagnose(&policy, account).await) })?;
     Ok(
         json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"protocol":ipc::VERSION,"account":account.alias,
         "enrollment":account.id,"revision":policy.revision,"https_port":policy.local.port,
-        "edge":if edge.is_ok(){"reachable"}else{"unavailable"},"agent":if agent.is_ok(){"reachable"}else{"not_running"},
+        "edge":edge,"agent":agent,
         "trust":{"certificate":policy::ANCHOR,"sha256":root.fingerprint(),"expires_at":root.expires_at(),"system_trusted":trust::trusted(&root.fingerprint()).ok()},
-        "next":if edge.is_err(){"Ask the administrator to reconcile the installation."}else{"Run parcela up in a checkout."},
+        "next":if edge!="reachable"{"Ask the administrator to reconcile the installation."}else if agent=="unresponsive"{"Agent did not answer. Check the enrolled account before retrying."}else{"Run parcela up in a checkout."},
         "capabilities":{"sharing":false,"remote_dashboard":false,"review_guests":false}}),
     )
 }

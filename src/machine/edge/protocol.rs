@@ -12,7 +12,14 @@ pub struct Hello {
     pub installation: Uuid,
     pub account: Uuid,
     pub proof: String,
-    pub data_proof: Uuid,
+    pub purpose: Purpose,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum Purpose {
+    Serve { data_proof: Uuid },
+    Check { challenge: Uuid },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

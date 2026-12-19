@@ -234,7 +234,15 @@ impl Agent {
                 ensure!(item.lease.is_none(), "run_changed");
                 return self.view(&item);
             }
-            if let Some(report) = Report::load(&root, run)? {
+            let report = Report::load(&root, run)?;
+            if item.activated_boot.is_some()
+                && (report.is_none() || Launch::read(&self.account, &item)?.is_none())
+            {
+                bail!(
+                    "cleanup_uncertain: stop requested but missing saved supervisor or launch, inspect the workspace"
+                );
+            }
+            if let Some(report) = report {
                 ensure!(
                     report.phase != Phase::Uncertain,
                     "cleanup_uncertain: inspect the saved process identities"
