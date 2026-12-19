@@ -654,7 +654,9 @@ impl Agent {
             .cloned()
             .collect();
         if let Some(launch) = launch {
-            for endpoint in launch.services() {
+            // Commands keep their approved launch inputs. The reserved host
+            // in status always uses the current installation's listener.
+            for endpoint in launch.services_at(self.port) {
                 let route = if let Some(live) = report.filter(|_| active && !stop && alive) {
                     let (state, observed) = routes.state(
                         live,

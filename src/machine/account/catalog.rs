@@ -316,6 +316,10 @@ impl Launch {
     }
 
     pub fn services(&self) -> Vec<Endpoint> {
+        self.services_at(self.local_port)
+    }
+
+    pub(super) fn services_at(&self, local_port: u16) -> Vec<Endpoint> {
         self.allocation
             .endpoints
             .iter()
@@ -323,7 +327,7 @@ impl Launch {
                 service: service.clone(),
                 hostname: name.hostname.clone(),
                 backend_port: *port,
-                public_url: name.url(self.local_port),
+                public_url: name.url(local_port),
             })
             .collect()
     }

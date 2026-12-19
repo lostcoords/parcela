@@ -20,7 +20,8 @@ async fn samples() -> Result<Value> {
     let state = home.path().canonicalize()?;
     let mut machine = policy::tests::fixture();
     machine.accounts[0].fixture_state = Some(state.clone());
-    let agent = Agent::new(machine.accounts[0].clone(), machine);
+    machine.local.port = 32443;
+    let mut agent = Agent::new(machine.accounts[0].clone(), machine);
     let account = &agent.account;
     let document = "version: 1\nproject: demo\nservices:\n  worker: {command: PRIVATE_COMMAND}\n";
     fs::write(state.join("parcela.yaml"), document)?;
@@ -122,6 +123,19 @@ async fn samples() -> Result<Value> {
     owner.save(&root, None)?;
     let closing = agent.view(&db.get(workspace)?).await?;
     db.release(workspace, next)?;
+    // A port change applies to reserved origins without rewriting the launch.
+    let saved = fs::read(root.join("run.json"))?;
+    for (port, suffix) in [(443, ""), (1443, ":1443")] {
+        agent.port = port;
+        let current = agent.view(&db.get(workspace)?).await?;
+        let ep = &current["endpoints"][0];
+        assert_eq!(ep["route"], "stopped");
+        assert_eq!(
+            ep["url"],
+            format!("https://demo-abcdefghij.localhost{suffix}")
+        );
+        assert_eq!(fs::read(root.join("run.json"))?, saved);
+    }
     let history = agent.view(&db.get(workspace)?).await?;
     private::write_json(&root.join("owner.json"), &json!({"PRIVATE_FIELD": true}))?;
     let uncertain = agent.view(&db.get(workspace)?).await?;
