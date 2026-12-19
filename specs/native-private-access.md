@@ -135,3 +135,71 @@ actual private DNS, live issuance and renewal, logout, a host with its own
 network identity, and a fresh approved Mac browser on a separate machine.
 No administrator action on a personal host is required to run these
 isolated checks.
+
+## Optional Mac client and disposable device
+
+This operator test is separate from the networkless suite. It boots an
+x86-64 Linux guest with a private task disk, user-mode networking and no
+forwarded ports. Its initial check connects to the public SDK control
+endpoint over TLS. Routes to the host gateway, common private networks,
+metadata and the host's tailnet are blocked inside the test VM. Use only
+with trusted fixtures on an authorized network. This VM is never a
+boundary for untrusted PR code.
+
+Build an inert image from a [verified Linux archive](native-package.md)
+with `native-lan,native-tailnet`. Supply matching signed Arch packages and
+a readable running kernel. Use new paths under a private temporary root.
+Keep the image and disk together for the duration of the check.
+
+```sh
+umask 077
+proof=$(mktemp -d)
+scripts/check-native-live-device-vm "$proof/build" "$ARCHIVE" "$BOOTSTRAP" "$PYTHON" "$OPENSSL"
+python3 -I -S scripts/live/native-live-host.py preflight "$proof/build" "$proof/preflight"
+```
+
+The preflight installs locally, starts and stops the synthetic project,
+boots a second time and removes the installation. It passes no key and
+creates no device. To include a client, prepare a dedicated temporary
+directory matching `/private/tmp/parcela-*/private-browser` on an authorized
+Mac with Brave, the Tailscale app, Python and Node already available.
+Place [the browser driver](../scripts/live/native-live-browser.mjs) and
+`tests/fixtures/hmr/package{,-lock}.json` there. Install those locked test
+dependencies in that directory with `npm ci --ignore-scripts --no-audit`.
+Use a verified SSH alias and add `--client ALIAS --client-dir DIRECTORY
+--tailnet EXACT_NAME` to the preflight command. This reads client status
+and starts headless Brave in a fresh profile with a virtual authenticator.
+It cannot verify actual dashboard access without an enrolled device.
+
+### Before using a key
+
+Get explicit permission for one test device and a publicly logged random
+HTTPS name. Confirm an isolated test tag with network policy limited to
+the intended client and device on TCP 443. Verify HTTPS support, tailnet
+identity and DNS independently. Use one single-use, non-reusable,
+non-ephemeral key for that tag, in a private owner-only file outside any
+checkout. Its contents cannot prove the tag or policy. Do not send it
+through chat, environment variables or arguments. Never use a personal
+Tailscale login as the installation's identity.
+
+With those prerequisites, run `python3 -I -S scripts/live/native-live-host.py
+enroll --help` to review the options. Use the same build, **a new disk
+directory**, the client options, `--tag`, `--key-file` with the path only,
+and `--acknowledge-public-name`. Enrollment is explicit. The driver
+compares the receipt with the client's independent view of the device
+before granting any dashboard access.
+
+The test uses the guest's terminal to compare the code, node and user.
+It attempts a rejection, enrollment, dashboard start and stop, a cold boot,
+fresh login and revocation, then requires a logout receipt on uninstall.
+A guest pseudo-terminal and a virtual passkey do not prove the physical SSH
+or hardware authenticator experience. The test never changes host trust,
+host services, tailnet policy or existing Serve rules.
+
+On interruption preserve the exact build and private disk. Use
+`python3 -I -S scripts/live/native-live-host.py retire BUILD STATE` to
+resume cleanup of that pinned device. The driver never supplies a second
+key or attests to external removal. If retirement cannot be confirmed,
+keep the receipt and reconcile it with the tailnet administrator. Verify
+the external device record separately before disposing of test state.
+Certificate Transparency records persist after logout.

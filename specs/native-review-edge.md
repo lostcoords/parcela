@@ -3,7 +3,9 @@
 The optional `private-ingress` library can route an approved browser through the
 existing embedded device. This is an isolated candidate. The installed device,
 dashboard, released CLI and project configuration do not enable review routes.
-There is no additional listening socket, Service registration or public URL.
+No additional TCP listener, Service registration or public URL is required.
+The [control service](native-review-control.md) receives authenticated Unix
+connections from the edge. It keeps GitHub access outside the edge account.
 
 ## Operator and adapter responsibilities
 
@@ -101,7 +103,10 @@ and an unaffected ordinary app. Coverage tests exercise mixed DNS answers,
 untrusted chains, certificate rotation and expiry, cancelled and overdue
 lookups, and replacement of a control slot.
 
-This does not verify operator DNS, certificate rotation on a deployed
-device, SDK peer monitoring, GitHub, KVM, physical browsers or installation.
+A separate SDK test exercises `Device::review_peer` with isolated peers.
+It requires affirmative online evidence for the exact node, user and
+incarnation. Losing that evidence between polls ends the old incarnation.
+Neither check proves live operator DNS, certificate rotation on a deployed
+device, a real GitHub review or installation.
 The [B10–B12 release checks](native-ingress-contract.md#one-execution-path-for-pull-requests)
 remain separate.

@@ -89,7 +89,7 @@ and the absolute deadline. Another PR remains independent.
 
 The private transport monitor can call `revocation.revoke()` during a blocked
 check. Observe `revocation.revoked()` independently, expire the peer's
-pending challenges and sessions with `expire_peer`, close admission and
+outstanding challenges and sessions with `expire_peer`, close admission and
 drain active streams before teardown. Treat any failed recheck or authority
 loss the same way. External changes are visible only after detection.
 Withdrawal cannot erase content already delivered to the reviewer.
@@ -176,5 +176,7 @@ one unprivileged OS user. The browser test uses synthetic GitHub and peer
 identities. The [live App check](native-review-github.md#private-repository-check)
 covers a separate unapproved private PR. Still required are the deployed
 private callback, reviewer sign-in, real approval and loss of permission,
-observed revocation delays, separate OS accounts and the Mac browser path. Keep
-B10 through B12 closed until those independently pass.
+observed revocation delays and the Mac browser path. The separate
+[control integration](native-review-control.md) tests real process and OS
+account boundaries with simulated network and GitHub evidence. Keep B10
+through B12 closed until the deployment checks independently pass.

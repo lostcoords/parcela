@@ -72,8 +72,12 @@ repository and actor IDs, PR number, exact head and base Git IDs, trusted
 manifest SHA-256, process identities, deadlines, phase, outcome and completion
 time. Keep credentials, source, headers, URLs, query strings and logs out of
 this file. Remove completed records after seven days using wall time on
-startup, reservation, completion and service maintenance. An idle service
-must invoke `prune` periodically. Pending records never expire.
+startup, reservation, completion and service maintenance. The
+[controller](native-review-control.md) prunes every hour. Pending records
+never expire. Schema 2 distinguishes a cancelled reservation from an
+unconfirmed token issue or revocation. A failed preflight that never
+crossed the spawn boundary can release the slot while retaining the
+credential warning. An unreadable or old database disables execution.
 
 ## Reproduce
 

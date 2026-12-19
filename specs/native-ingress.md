@@ -116,11 +116,10 @@ flowchart TB
   Edge -->|"Registered app or authenticated dashboard"| Check["Authority, audience and lease"]
   Check -->|"Private channel"| Agent["davafons agent"]
   Check -->|"Private channel"| Other["xyaman agent"]
-  Edge -->|"Exact review origin"| Review["Review service"]
+  Edge <-->|"Control requests and admitted app streams"| Review["Review service"]
   Agent -->|"Verified backend"| A["davafons app"]
   Other -->|"Verified backend"| B["xyaman app"]
-  Review -->|"Approve and manage"| VM["Disposable PR guest"]
-  Edge -->|"Authorized preview over private channel"| VM
+  Review <-->|"Start, relay private streams and destroy"| VM["Disposable PR guest"]
   Review -->|"HTTPS 443"| GitHub["GitHub"]
 ```
 
@@ -275,26 +274,35 @@ Keep trusted development native in this release. A worktree has one supervisor a
 ```mermaid
 sequenceDiagram
     participant R as Reviewer in Brave
+    participant B as Private edge
     participant C as Review service
     participant G as GitHub
-    participant B as Private edge and broker
     participant A as Guest app
-    R->>C: Open PR details
+    R->>B: Open trusted review site
+    B->>C: Relay review request for verified peer
     C->>G: Check identity, policy and exact approval
-    C-->>R: Show revision and browser risk
-    R->>C: Confirm Launch and open
-    C->>G: Revalidate and fetch pinned source
-    C->>B: Reserve slot and unique preview name
-    B->>A: Start fresh VM with verified files
-    A-->>B: App ready on guest loopback
-    B-->>C: Ready for admission
-    C-->>R: One-use browser handoff
+    C-->>B: Revision and browser risk
+    B-->>R: Display confirmation
+    R->>B: Confirm Launch and open
+    B->>C: Submit one-use operation
+    C->>G: Revalidate approval
+    C->>C: Reserve machine slot
+    C->>B: Verify fresh host, private DNS and certificate
+    C->>G: Fetch pinned source and recheck approval
+    C->>A: Start fresh VM with verified files
+    A-->>C: App ready on guest loopback
+    C->>G: Verify again before publication
+    C->>B: Bind run and allow handoff
+    B-->>R: One-use browser handoff
     R->>B: HTTPS at preview origin
-    B->>A: Authorized request over private channel
-    A-->>B: App response over private channel
+    B->>C: Open authorized run stream
+    C->>A: Forward over private channel
+    A-->>C: App response
+    C-->>B: Response stream
     B-->>R: HTTPS response
     C->>B: Stop, expiry or revoked approval
-    B->>A: Withdraw route then destroy VM
+    B-->>C: Confirm withdrawal and drain
+    C->>A: Destroy and verify VM exit
 ```
 
 **One deployment, separate runs.** A shared review service owns the machine budget and trusted image. Give each confirmed launch its own disposable VM, writable disk, app origin and browser grant. The repository identifies the policy. The PR identifies the discussion. Neither is an isolation boundary. A commit change ends the old run. Reloading or opening another tab in the authorized browser keeps the same run. A second person can request an independently authorized launch under their own identity. Sharing one live app would also share mutable test data and actions, so omit shared sessions and observers in the first release.

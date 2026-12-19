@@ -275,8 +275,8 @@ Start account agents with a clean environment. Resolve project tools, declared s
 ```mermaid
 sequenceDiagram
     participant R as Reviewer browser
-    participant C as Control site
-    participant E as Preview edge
+    participant C as Control site and review service
+    participant E as Private HTTPS edge
     participant M as Guest app
     R->>C: Sign in and confirm exact revision
     C->>E: Bind fresh host and pending grant
@@ -284,11 +284,14 @@ sequenceDiagram
     R->>E: POST to unused preview origin
     E-->>R: Host-only session and launch page
     R->>E: GET /
-    E->>M: GET / via private channel
-    M-->>E: App response
+    E->>C: Open stream for this grant
+    C->>M: GET / via private channel
+    M-->>C: App response
+    C-->>E: Response stream
     E-->>R: Filtered app HTML
     C->>E: Authority lost or deadline reached
-    E->>M: Close channels then destroy guest
+    E-->>C: Confirm closed channels
+    C->>M: Destroy guest and verify exit
     E-->>R: Reject further requests
 ```
 

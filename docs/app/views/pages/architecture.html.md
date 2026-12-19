@@ -16,11 +16,13 @@ The candidate is for disposable test machines. The ordinary build stays on loopb
 
 An approved account agent can start at boot. Its dashboard uses the device name. A trusted terminal opens a short pairing window. The owner compares the browser code and network identity there. Later sign-ins require the passkey and the same approved peer. An app gets a separate Service name or an operator-managed domain. The proxy removes its own credentials before forwarding to the app.
 
-The [review service](https://github.com/lostcoords/parcela/blob/main/specs/native-review-authority.md) is under development. A read-only GitHub App inbox links to a separate control site. A maintainer must approve the exact revision and agree to run its scripts in the browser. The service checks the private repository, verifies the selected Git objects and revokes the source token before the guest can boot.
+The [review service](https://github.com/lostcoords/parcela/blob/main/specs/native-review-control.md) runs under its own OS account in an isolated VM test. The edge checks the private peer and serves the control site over HTTPS. The review service keeps the GitHub App credentials. A read-only inbox links to the review page. An independent maintainer must approve the exact revision on GitHub and agree to run its scripts in the browser. The service verifies the selected Git objects and revokes the source token before booting the VM.
 
 ![The review service checks consent and GitHub approval. The private edge sends only approved browser requests to an isolated guest.](../diagrams/native-review.mmd)
 
-The [browser test](https://github.com/lostcoords/parcela/blob/main/specs/native-review-channel.md) uses a real VM with simulated GitHub and network identities. A [separate private repository test](https://github.com/lostcoords/parcela/blob/main/specs/native-review-github.md) verifies read-only access and rejects an unapproved PR. The installed dashboard cannot launch a PR.
+The app opens on a fresh preview site. Keep the review tab open to stop the VM. Closing the app tab leaves the VM running. Stopping the VM ends network access. Code already delivered can still run in the browser.
+
+The [browser test](https://github.com/lostcoords/parcela/blob/main/specs/native-review-control.md#reproduce) uses real VMs with simulated GitHub and network identities. A [separate private repository test](https://github.com/lostcoords/parcela/blob/main/specs/native-review-github.md) verifies read-only access and rejects an unapproved PR. The installed dashboard cannot launch a PR.
 
 See the [installation test guide](https://github.com/lostcoords/parcela/blob/main/specs/native-installation.md) and [release checks](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) for current coverage. The remaining sections describe the released CLI.
 

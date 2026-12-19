@@ -63,6 +63,21 @@ invalidates every session. A fork head affects only the named pull request.
 An unconfirmed membership check ends the calling session. The authority still enforces author,
 default-branch, reviewer, consent and launch restrictions.
 
+## Cancellation and token warnings
+
+The [control service](native-review-control.md) passes an absolute deadline
+and the applicable session, decision and Stop signals into reviewer reads.
+It releases the authority lock before calling GitHub. Cancelling one review
+interrupts its TLS read without treating the interruption as evidence that
+another browser lost its approval. A peer disconnect removes outstanding
+challenges and sessions. Completion of an older callback cannot restore them.
+
+`TokenIssue` distinguishes an unknown issuance from an unknown revocation.
+The service journal records a fixed diagnostic. It never includes provider
+payloads. An uncertain reply discards the result even during Stop. Source
+preparation retains the outcome in the [launch audit](native-review-budget.md).
+An inbox failure needs no launch record.
+
 ## Limits and verification
 
 The [HTTPS adapter](../src/review/authority/https.rs) uses Rustls with the
