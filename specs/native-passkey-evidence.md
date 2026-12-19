@@ -20,9 +20,17 @@ The account agent keeps one-use ceremony state in memory.
 The private edge must verify the exact listener, destination, TLS name,
 authority and allowed user-owned peer before dispatch. It supplies the
 tailnet, stable node ID, user ID and live peer incarnation through an
-authenticated channel. These fields are absent from the browser protocol.
+authenticated channel. Each new channel also carries a fresh session UUID
+as its epoch. These fields are absent from the browser protocol.
 Reject tagged, shared, unknown and disallowed peers at the edge. A passkey may
 sync, so possession on another device is insufficient.
+
+The channel task holds the handle from `Agent::attach`. Drop it immediately
+on loss to deny access even if a storage operation holds the agent lock.
+Call `disconnect_edge(epoch)` to discard all sessions, outstanding challenges
+and open invitations for that channel. Replacing the channel does the same
+even if the new transport reuses a peer incarnation number. Neither the
+epoch nor the incarnation is stored in the device credential.
 
 1. An authenticated interactive owner terminal holds one five-minute
    invitation. Closing that terminal drops its handle. The edge must keep a
@@ -48,9 +56,17 @@ storage callback must verify uniqueness of both the stable peer and credential
 ID across enrollments. Reserve a protected dispatch binding and persist the
 matching account-private record before publication. On sign-in the callback
 must check that the binding is still active and persist any WebAuthn counter
-and backup updates. Fail closed on an uncertain outcome. Restore only records
-whose dispatch binding, scope and credential digest still match. Keep
-credentials, browser sessions and all challenge state out of edge storage.
+and backup updates.
+
+For both writes the agent checks fresh transport evidence and the deadline
+before staging and after the callback returns. The callback must also use
+`CommitGuard::check` inside the storage transaction at its commit point.
+Each check needs an independent live peer lookup. Keep staged data private
+until the agent confirms success. A timeout, loss of authority, omitted
+guard or uncertain outcome must leave the binding closed. Reconcile both
+stores before restoring any record. Its dispatch binding, scope and
+credential digest must still match. Keep credentials, browser sessions and
+all challenge state out of edge storage.
 On removal, close admission and streams before reporting success. Keep
 incomplete removals closed until reconciled.
 
@@ -79,12 +95,14 @@ durable machine storage or headless startup across a cold boot.
 
 ## Results on 19 December 2026
 
-Seven Rust tests passed on Linux x86-64 with Rust 1.95.0, including
-terminal ownership, bounded issuance, expiry, stale agent and private peer
-checks. Formatting, all-target Clippy and ShellCheck passed. The root Cargo
-dependency tree contains neither this crate nor WebAuthn.
+Ten Rust tests passed on Linux x86-64 with Rust 1.95.0. They cover
+terminal ownership, bounded issuance, expiry, stale agents, private peers,
+channel replacement and a storage callback that finishes after the deadline
+or loses the channel after its commit check. Formatting, all-target Clippy
+and ShellCheck passed. The root Cargo dependency tree contains neither this
+crate nor WebAuthn.
 
-Chromium 155.0.8059.84 and Brave 156.1.98.60 each passed the same four
+Chromium 155.0.8059.84 and Brave 156.1.98.60 each passed the same six
 browser groups with Playwright 1.66.0. The test inspected the authenticator
 data to verify that the negative registration and assertion had their user
 verification flag clear. The browser still received the required verification
@@ -93,6 +111,8 @@ policy in both cases.
 | Exercise | Observation |
 | --- | --- |
 | Invitation | An unsolicited registration, terminal disconnect, unverified registration, wrong code and repeated completion were denied. |
-| Approval | A changed user, changed incarnation and conflicting storage reservation failed. Restoring the record under a different installation, account or device name failed. Approval alone gave no session. |
+| Approval | Changes to the user, peer incarnation or channel epoch prevented approval. A storage conflict, missing commit check or loss of the peer before or after staging left no record after agent reconstruction. A different installation, account or device name could not restore a record. Approval alone gave no session. |
 | Sign-in | An assertion from the same hostname on port 31443, an unverified assertion and a replay were denied. Replacing the TLS leaf under the same root preserved access. Reconstructing the agent from the record required a fresh sign-in. An uncertain record update closed existing sessions until reconciliation. |
-| Loss and revocation | A session cookie on the wrong peer, user or network gave no access. A disconnect invalidated pending assertions and sessions. A fresh sign-in survived stale disconnect and revocation events. Removing the current credential denied access before and after reconstructing the agent. |
+| Peer disconnect | A cookie on the wrong peer, user or network gave no access. Immediately after disconnect the original peer lost its session and its pending signed assertion failed. A delayed disconnect left its successor signed in. |
+| Channel loss | A different epoch could neither use the session nor consume a pending assertion. Replacing the channel with the same peer incarnation or disconnecting the channel explicitly invalidated sessions and signed assertions. The stored credential still worked for a fresh login. |
+| Revocation | Removing a credential denied access before and after reconstructing the agent. Revoking again with that retired credential’s digest left the replacement signed in. |

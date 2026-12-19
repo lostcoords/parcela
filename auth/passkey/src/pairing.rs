@@ -71,7 +71,11 @@ impl Agent {
     /// Only the owner socket may invoke this. The machine edge must reserve
     /// one unambiguous pairing destination before forwarding any ceremony.
     pub fn invite(&mut self) -> Result<Window> {
-        require(self.devices.len() < LIMIT && !self.pairing.as_ref().is_some_and(Pairing::live))?;
+        require(
+            self.edge.live()
+                && self.devices.len() < LIMIT
+                && !self.pairing.as_ref().is_some_and(Pairing::live),
+        )?;
         let terminal = Window(Arc::new(()));
         self.pairing = Some(Pairing {
             terminal: Arc::downgrade(&terminal.0),
@@ -111,6 +115,7 @@ impl Agent {
         cookie: &[u8],
         body: &[u8],
     ) -> Result<String> {
+        require(self.connected(peer))?;
         let p = self.pairing.as_mut().ok_or(Denied)?;
         require(
             p.live()
@@ -133,7 +138,10 @@ impl Agent {
             .finish_passkey_registration(&response, &state)
             .map_err(|_| Denied)?;
         require(
-            p.live() && browser.accepts(peer, cookie) && passkey.cred_id() == &response.raw_id,
+            self.edge.live()
+                && p.live()
+                && browser.accepts(peer, cookie)
+                && passkey.cred_id() == &response.raw_id,
         )?;
         let record = Record {
             scope: self.scope.clone(),
@@ -155,7 +163,7 @@ impl Agent {
 
     pub fn review(&self, window: &Window) -> Result<Option<Review<'_>>> {
         let p = self.pairing.as_ref().ok_or(Denied)?;
-        require(p.owns(window))?;
+        require(self.edge.live() && p.owns(window))?;
         Ok(match &p.step {
             Step::Compare { browser, code, .. } => Some(Review {
                 scope: &self.scope,
@@ -167,16 +175,17 @@ impl Agent {
         })
     }
 
-    /// Called on the owner socket with freshly verified transport evidence.
+    /// Called on the owner socket. Each call to current must independently
+    /// query live transport evidence and return None on an unknown outcome.
     /// The commit callback must atomically reserve the unique peer and
     /// credential digest across enrollments and persist the account record.
     /// Refusal, timeout, a race or an uncertain outcome must return Denied.
     pub fn confirm(
         &mut self,
         window: Window,
-        peer: &Peer,
         code: &str,
-        commit: impl FnOnce(&Record) -> Result<()>,
+        current: impl Fn() -> Option<Peer>,
+        commit: impl FnOnce(&Record, &mut CommitGuard<'_>) -> Result<()>,
     ) -> Result<()> {
         require(self.pairing.as_ref().is_some_and(|p| p.owns(&window)))?;
         let p = self.pairing.take().ok_or(Denied)?;
@@ -188,9 +197,11 @@ impl Agent {
         else {
             return Err(Denied);
         };
-        require(peer == &browser.peer && code == shown && now() < p.end)?;
+        require(code == shown)?;
         self.check_new(&record)?;
-        commit(&record)?;
+        CommitGuard::run(&self.edge, &browser.peer, p.end, &current, |guard| {
+            commit(&record, guard)
+        })?;
         self.install(*record);
         Ok(())
     }
@@ -213,8 +224,9 @@ mod tests {
             [],
         )
         .unwrap();
+        let channel = agent.attach(Uuid::new_v4()).unwrap();
         let owner = agent.invite().unwrap();
-        let p = Peer::verified("test", "node", 17, 4).unwrap();
+        let p = Peer::verified(channel.epoch(), "test", "node", 17, 4).unwrap();
         let _ = agent.begin_registration(&p).unwrap();
         let pending = agent.pairing.as_mut().unwrap();
         let Step::Register { browser, .. } = &mut pending.step else {
@@ -230,7 +242,12 @@ mod tests {
         assert!(agent.review(&owner).is_err());
         assert!(
             agent
-                .confirm(owner, &p, "1234-1234", |_| panic!("expired"))
+                .confirm(
+                    owner,
+                    "1234-1234",
+                    || Some(p.clone()),
+                    |_, _| panic!("expired")
+                )
                 .is_err()
         );
         let _replacement = agent.invite().unwrap();

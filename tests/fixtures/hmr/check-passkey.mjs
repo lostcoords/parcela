@@ -174,10 +174,15 @@ async function proof() {
   console.log('PASS private TLS, terminal loss, required registration verification, wrong code and replay');
 
   await owner('restart');
-  for (const refusal of [{peer:'changed-user'}, {peer:'rejoined'}, {conflict:true}]) {
+  for (const refusal of [
+    {peer:'changed-user'}, {peer:'rejoined'}, {peer:'other-epoch'}, {conflict:true},
+    {loss:'before'}, {loss:'after'}, {unchecked:true},
+  ]) {
     await owner('invite');
     const { code } = await post('bind', await challenge('register'));
     await owner('confirm', { code, ...refusal }, false);
+    await post('login', null, false);
+    await owner('restart');
     await post('login', null, false);
   }
   await owner('restart');
@@ -191,7 +196,7 @@ async function proof() {
   await owner('confirm', { code });
   await post('state', null, false);
   for (const action of ['wrong-account', 'wrong-installation', 'wrong-origin', 'duplicate']) await owner(action, {}, false);
-  console.log('PASS independent terminal confirmation, changed peer and conflicting binding denied, account isolation');
+  console.log('PASS confirmation denied on identity loss before or after the write, skipped guard or conflict, no restore');
 
   await post('assert', await challenge('login', {presenceOnly:true}), false);
   await post('assert', await challenge('login', {wrongOrigin:true}), false);
@@ -229,19 +234,57 @@ async function proof() {
   peer = 'mac';
   const stale = await challenge('login');
   await owner('disconnect');
-  peer = 'rejoined';
-  await post('assert', stale, false);
+  // First use exactly the old peer, cookie and signed assertion. Testing a
+  // changed identity alone would also pass if disconnect were a no-op.
   await post('state', null, false);
+  await post('assert', stale, false);
+  peer = 'rejoined';
+  await post('assert', await challenge('login'));
+  await owner('disconnect', {peer:'mac'});
+  await post('state');
+  console.log('PASS peer disconnect closed the original session and pending assertion, delayed event left its successor alone');
+
+  await owner('restart');
+  peer = 'mac';
+  await post('assert', await challenge('login'));
+  const protectedLogin = await challenge('login');
+  peer = 'other-epoch';
+  await post('state', null, false);
+  await post('assert', protectedLogin, false);
+  peer = 'mac';
+  await post('state');
+  await post('assert', protectedLogin);
+  const sameNumber = await challenge('login');
+  await owner('edge-restart');
+  // The replacement edge reports the same node, user and incarnation 1.
+  await post('state', null, false);
+  await post('assert', sameNumber, false);
+  await post('assert', await challenge('login'));
+  const inFlight = await challenge('login');
+  await owner('invite');
+  await owner('edge-disconnect');
+  await post('state', null, false);
+  await post('assert', inFlight, false);
+  await post('login', null, false);
+  await owner('invite', {}, false);
+  await owner('edge-restart');
   await post('assert', await challenge('login'));
   await post('state');
-  await owner('disconnect', {peer:'mac'});
-  await owner('stale-revoke', {peer}, false);
-  await post('state');
+  console.log('PASS edge replacement with repeated peer number and explicit channel loss require fresh sign-in');
+
   await owner('revoke', {peer});
   await post('state', null, false);
   await owner('restart');
   await post('login', null, false);
-  console.log('PASS copied cookie on a different peer denied, connection loss and revocation close access');
+  await owner('invite');
+  const replacement = await post('bind', await challenge('register'));
+  await owner('confirm', {code:replacement.code});
+  await post('assert', await challenge('login'));
+  assert.deepEqual(await owner('stale-revoke', {peer}), {distinct:true, denied:true});
+  await post('state');
+  await owner('revoke', {peer});
+  await post('state', null, false);
+  console.log('PASS revocation persisted across a simulated restart, retired credential digest cannot remove the new one');
 }
 
 try {

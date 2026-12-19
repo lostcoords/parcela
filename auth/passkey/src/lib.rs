@@ -7,11 +7,13 @@
 //! This crate is independent of both shipped binaries.
 #![forbid(unsafe_code)]
 
+mod channel;
 mod login;
 mod pairing;
 #[cfg(test)]
 mod tests;
 
+pub use channel::{Channel, CommitGuard};
 pub use login::Session;
 use pairing::Pairing;
 pub use pairing::{Review, Window};
@@ -127,6 +129,7 @@ impl Scope {
 /// authority and permitted untagged, unshared user-owned peer. No Deserialize.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Peer {
+    epoch: Uuid,
     tailnet: String,
     node: String,
     user: u64,
@@ -134,9 +137,22 @@ pub struct Peer {
 }
 
 impl Peer {
-    pub fn verified(tailnet: &str, node: &str, user: u64, incarnation: u64) -> Result<Self> {
-        require(identifier(tailnet) && identifier(node) && user != 0 && incarnation != 0)?;
+    pub fn verified(
+        epoch: Uuid,
+        tailnet: &str,
+        node: &str,
+        user: u64,
+        incarnation: u64,
+    ) -> Result<Self> {
+        require(
+            !epoch.is_nil()
+                && identifier(tailnet)
+                && identifier(node)
+                && user != 0
+                && incarnation != 0,
+        )?;
         Ok(Self {
+            epoch,
             tailnet: tailnet.into(),
             node: node.into(),
             user,
@@ -151,6 +167,9 @@ impl Peer {
     }
     pub fn tailnet(&self) -> &str {
         &self.tailnet
+    }
+    pub fn epoch(&self) -> Uuid {
+        self.epoch
     }
     pub fn incarnation(&self) -> u64 {
         self.incarnation
@@ -234,6 +253,7 @@ struct Device {
 }
 
 pub struct Agent {
+    edge: channel::Edge,
     scope: Scope,
     origin: String,
     verifier: Webauthn,
@@ -258,6 +278,7 @@ impl Agent {
             .build()
             .map_err(|_| Denied)?;
         let mut agent = Self {
+            edge: channel::Edge::default(),
             scope,
             origin,
             verifier,
@@ -299,7 +320,7 @@ impl Agent {
     }
 
     fn attempt(&mut self, peer: &Peer) -> Result<()> {
-        require(self.scope.tailnet == peer.tailnet)?;
+        require(self.connected(peer))?;
         let t = now();
         self.attempts.retain(|(_, until)| t < *until);
         require(

@@ -52,13 +52,16 @@ impl Agent {
     /// Update the account-private counter and backup flags durably before
     /// accepting a login. The callback must recheck the protected binding
     /// and refuse a retired record, even when the counter did not change.
+    /// Query live transport evidence on each call to current.
     pub fn finish_login(
         &mut self,
         peer: &Peer,
         cookie: &[u8],
         body: &[u8],
-        commit: impl FnOnce(&Record) -> Result<()>,
+        current: impl Fn() -> Option<Peer>,
+        commit: impl FnOnce(&Record, &mut CommitGuard<'_>) -> Result<()>,
     ) -> Result<Session> {
+        require(self.connected(peer))?;
         let device = self.devices.get_mut(&peer.node).ok_or(Denied)?;
         let pending = device
             .challenge
@@ -77,18 +80,29 @@ impl Agent {
             .finish_passkey_authentication(&response, &pending.state)
             .map_err(|_| Denied)?;
         require(verified.user_verified() && pending.browser.accepts(peer, cookie))?;
-        device
-            .record
-            .passkey
-            .update_credential(&verified)
-            .ok_or(Denied)?;
-        if commit(&device.record).is_err() {
+        let mut writing = false;
+        let result = CommitGuard::run(
+            &self.edge,
+            peer,
+            pending.browser.expires,
+            &current,
+            |guard| {
+                device
+                    .record
+                    .passkey
+                    .update_credential(&verified)
+                    .ok_or(Denied)?;
+                writing = true;
+                commit(&device.record, guard)
+            },
+        );
+        if result.is_err() && writing {
             // An uncertain binding or uncommitted counter also closes existing
             // sessions. Recover only from a reconciled pair of stores.
             self.devices.remove(&peer.node);
             return Err(Denied);
         }
-        require(pending.browser.accepts(peer, cookie))?;
+        result?;
         // A fresh incarnation requires its own sign-in. Even if a transport
         // loss signal arrives late, never carry a previous session over.
         let generation = match device.active {
@@ -101,10 +115,12 @@ impl Agent {
     /// Recheck on every request and during active work. Removing the device,
     /// invalidating its transport or restarting the agent ends this session.
     pub fn permits(&self, session: &Session, peer: &Peer) -> bool {
-        self.devices
-            .get(&peer.node)
-            .and_then(|device| device.active.as_ref())
-            .is_some_and(|current| session.matches(peer, current))
+        self.connected(peer)
+            && self
+                .devices
+                .get(&peer.node)
+                .and_then(|device| device.active.as_ref())
+                .is_some_and(|current| session.matches(peer, current))
     }
 }
 
@@ -114,7 +130,7 @@ mod tests {
 
     #[test]
     fn login_does_not_outlive_twelve_hours_or_its_exact_agent_binding() {
-        let peer = Peer::verified("test", "mac", 7, 10).unwrap();
+        let peer = Peer::verified(Uuid::from_u128(1), "test", "mac", 7, 10).unwrap();
         let active = Arc::new(peer.clone());
         let mut session = Session::issue(&active);
         let deadline = session.expires;
@@ -123,7 +139,7 @@ mod tests {
         assert!(deadline <= now() + Duration::from_secs(43_200));
         let restarted = Arc::new(peer.clone());
         assert!(!session.matches(&peer, &restarted));
-        let other = Peer::verified("test", "mac", 7, 11).unwrap();
+        let other = Peer::verified(Uuid::from_u128(1), "test", "mac", 7, 11).unwrap();
         assert!(!session.matches(&other, &active));
         session.expires = now();
         assert!(!session.matches(&peer, &active));
