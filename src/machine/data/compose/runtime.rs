@@ -88,6 +88,31 @@ impl Binding {
         self.program.as_mut().context("unverified Compose recipe")
     }
 
+    fn probe(&self, require_running: bool) -> Result<bool> {
+        let client = self.client()?;
+        let ids = self.ids()?;
+        let mut args = vec!["container", "inspect", "--"];
+        args.extend(ids.values().map(String::as_str));
+        let containers: Vec<Value> = serde_json::from_str(&client.query(&args)?)?;
+        ensure!(containers.len() == ids.len(), "missing Compose container");
+        let mut ready = true;
+        for ((key, id), data) in ids.iter().zip(containers) {
+            ensure!(
+                data["Id"] == *id
+                    && self.key(&data["Config"]["Labels"], "service")? == *key
+                    && self.private_network(&data, &BTreeMap::new()),
+                "Compose identity or isolation changed"
+            );
+            let state = self.program()?.state(key, &data)?;
+            ensure!(
+                !require_running || state.running,
+                "Compose dependency {key} stopped"
+            );
+            ready &= state.ready;
+        }
+        Ok(ready)
+    }
+
     fn clear_pending(&mut self) -> Result<()> {
         self.program_mut()?
             .active
@@ -314,7 +339,7 @@ impl Session {
             Instant::now() + Duration::from_secs(manifest.readiness_timeout_seconds.min(30));
         // A recovered graph may already be stopping. Its first supervisor
         // tick checks stop intent and health before any process advances.
-        while !recover && !session.healthy()? {
+        while !recover && !session.binding.probe(true)? {
             arm()?;
             ensure!(Instant::now() < deadline, "Compose health check timed out");
             thread::sleep(Duration::from_millis(250));
@@ -327,27 +352,15 @@ impl Session {
         Ok(())
     }
 
-    fn healthy(&self) -> Result<bool> {
-        let client = self.binding.client()?;
-        let mut ready = true;
-        for (key, id) in self.binding.ids()? {
-            let data = client.inspect("container", id)?;
-            ensure!(
-                data["Id"] == *id
-                    && self.binding.key(&data["Config"]["Labels"], "service")? == *key
-                    && self.binding.private_network(&data, &BTreeMap::new()),
-                "Compose identity or isolation changed"
-            );
-            let state = self.binding.program()?.state(key, &data)?;
-            ensure!(state.running, "Compose dependency {key} stopped");
-            ready &= state.ready;
-        }
-        Ok(ready)
+    pub fn verify_stop(&self) -> Result<()> {
+        // The original daemon may have restarted. An exact, stopped
+        // container can still be inspected by a cleanup hook.
+        self.binding.probe(false).map(|_| ())
     }
 
     pub fn tick(&mut self) -> Result<()> {
         if Instant::now() >= self.probe_at {
-            ensure!(self.healthy()?, "Compose dependency is unhealthy");
+            ensure!(self.binding.probe(true)?, "Compose dependency is unhealthy");
             self.probe_at = Instant::now() + Duration::from_secs(2);
         }
         Ok(())

@@ -8,6 +8,8 @@ import signal
 import ssl
 import sys
 
+import compose_controls
+
 guest = importlib.import_module("native-accounts")
 MANIFEST = """version: 1
 project: samples
@@ -176,6 +178,7 @@ def exercise():
         print("PASS idle rootless daemon cannot start containers without the account manager bus", flush=True)
     first = cli(a, "up")
     ids = verify(a, first)
+    compose_controls.exercise(sys.modules[__name__], origin, headers, first)
     second = cli(b, "up")
     other = verify(b, second)
     assert first["name"] == second["name"] and first["workspace"] != second["workspace"]
@@ -215,6 +218,14 @@ def exercise():
     error = cli(a, "down", "--if-run", again["run"], success=False)["error"]
     assert "cleanup_failed" in error and "Compose dependencies" in error, error
     assert all(item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
+    for file, changed, original in [(settings, COMPOSE + "# drift\n", COMPOSE), (private, context(other=True), context())]:
+        owned(file, changed)
+        error = cli(a, "down", "--if-run", again["run"], success=False)["error"]
+        assert "cleanup_failed" in error and "unfinished stop" in error, error
+        assert inventory(first["workspace"])["program"]["active"]["run"] == again["run"]
+        assert all(item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
+        owned(file, original)
+    assert (a / "stop-count").read_text().splitlines() == ["attempt"]
     owned(a / "permit-stop", "yes")
     stopped = cli(a, "down", "--if-run", again["run"])
     assert not stopped["active"] and stopped["state"] == "stopped", stopped
@@ -235,10 +246,23 @@ def exercise():
 
 def recover(phase):
     a = Path("/home/alice/left")
+    marker = a / "checked-stop"
     if phase == "activate":
+        check = '''    stop: |
+      set -eu
+      echo invoked >> checked-stop
+      test "$(docker info --format '{{.ID}}')" = "$(cat expected-daemon)"
+      docker inspect "$PARCELA_COMPOSE_READER_ID" >/dev/null
+'''
+        owned(a / "expected-daemon", docker("info", "--format", "{{.ID}}"))
+        owned(a / "parcela.yaml", MANIFEST.replace("    http:", check + "    http:"))
         active = cli(a, "up")
         verify(a, active)
         return
+    if phase == "denied":
+        run = cli(a, "status")["run"]
+        error = cli(a, "down", "--if-run", run, success=False)["error"]
+        assert "cleanup_failed" in error and not marker.exists(), error
     guest.poll(lambda: cli(a, "status")["cleanup_failed"], seconds=20)
     active = cli(a, "status")
     assert active["active"] and not active["ready"]
@@ -247,7 +271,7 @@ def recover(phase):
         for _ in range(5):
             response = cli(a, "down", "--if-run", active["run"], success=False)
             assert "cleanup_failed" in response["error"] and "Docker engine changed" in response["error"], response
-        assert not docker("ps", "-aq")
+        assert not docker("ps", "-aq") and not marker.exists()
         assert inventory(active["workspace"])["program"]["active"]["run"] == active["run"]
         print("PASS five consecutive exact stop retries retain the lease after a daemon swap", flush=True)
         return
@@ -255,6 +279,7 @@ def recover(phase):
     stopped = cli(a, "down", "--if-run", active["run"])
     assert not stopped["active"] and not stopped["cleanup_failed"] and not docker("ps", "-q")
     assert inventory(active["workspace"])["program"]["active"] is None
+    assert marker.read_text().splitlines() == ["invoked"]
     assert "run_changed" in cli(a, "down", "--if-run", active["run"], success=False)["error"]
     assert (a / "setup-count").read_text() == "setup\n"
     print("PASS only the original daemon and reviewed run release interrupted cleanup", flush=True)

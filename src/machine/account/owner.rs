@@ -226,15 +226,25 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
         // disabled mid-run. A signal requires a matching session identity.
         let rescue = native::rescue(&report.children);
         let uncertain = rescue.is_err();
-        let cleanup = rescue.and_then(|()| report.stop_dependencies(&account, workspace));
+        let hooks = stop_owed(&launch, &report);
+        // A bad manifest, changed inputs or a different daemon must not
+        // discard the dependencies needed by an unfinished custom stop.
+        let cleanup = if hooks {
+            rescue
+        } else {
+            rescue.and_then(|()| report.stop_dependencies(&account, workspace))
+        };
         report.phase = if uncertain {
             Phase::Uncertain
-        } else if cleanup.is_err() || stop_owed(&launch, &report) {
+        } else if cleanup.is_err() || hooks {
             Phase::CleanupFailed
         } else {
             Phase::Failed
         };
         report.error = Some(match cleanup {
+            Ok(()) if report.compose_owed => format!(
+                "{error:#}. Private Compose dependencies remain assigned for the unfinished stop"
+            ),
             Ok(()) => format!("{error:#}"),
             Err(cleanup) => format!("{error:#}. Cleanup needs inspection. {cleanup:#}"),
         });
@@ -378,7 +388,17 @@ fn supervise(
             report.error = Some(format!("{error:#}"));
             report.save(root, Some(&graph))?;
         }
-        let mut changed = match graph.tick(|state| report.save(root, Some(state))) {
+        let mut changed = match graph.tick(|state| {
+            // In a stopping graph only a pending stop command can reach
+            // this gate. Never release one against a replacement daemon.
+            if report.phase == Phase::Stopping && report.compose_owed {
+                dependencies
+                    .as_ref()
+                    .context("missing Compose assignment for stop")?
+                    .verify_stop()?;
+            }
+            report.save(root, Some(state))
+        }) {
             Ok(changed) => changed,
             Err(error) if report.phase != Phase::Stopping => {
                 graph.stop();

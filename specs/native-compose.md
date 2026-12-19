@@ -130,9 +130,11 @@ If a custom host stop fails, private dependencies can still be running.
 Inspect the failure and retry the exact run. The retry verifies the saved
 engine and container IDs before supplying them to the unfinished hook.
 The supervisor checks the engine and IDs again before stopping containers.
-Emergency cleanup after loss of the checkout can stop the containers
-before a custom hook completes. Recovery never restarts containers to
-retry a hook.
+If a stop hook is still owed, restore the reviewed checkout, private
+inputs and daemon before retrying. The containers remain assigned even
+if a retry finds a changed file. Recovery never starts containers again
+to retry a hook. Without an outstanding hook the owner can stop the
+recorded containers even if the checkout went missing.
 
 Containers and named volumes stay on the daemon between runs. Parcela
 never runs `compose down` or removes volumes. Parcela data snapshots only
@@ -158,8 +160,9 @@ runc, libpathrs, Python and any required shared-library packages in that
 order. Their detached signatures must be adjacent.
 
 The installed test exercises two same-label HTTPS checkouts, setup through
-exact writer and reader IDs, agent-side refusal of dashboard start, a
-killed workspace owner, immediate stop during owner recovery, a failed
+exact writer and reader IDs, refusal of dashboard start and restart,
+confirmed stop with a second account, stale credentials and preserved
+containers, a killed workspace owner, immediate stop during owner recovery, a failed
 host stop hook that needs an active container on retry, a changed
 file and context, stale stop, withdrawal after a dependency exits and stop
 with a missing checkout. Five consecutive run-checked retries against a

@@ -12,9 +12,9 @@ for module in /inet_diag.ko /tcp_diag.ko; do
     if [[ -f $module ]]; then insmod "$module"; fi
 done
 getent group docker >/dev/null || groupadd -r docker
+useradd -m bob
 if [[ -f /test-rootless ]]; then
     useradd -m alice
-    useradd -m bob
     # The cpio fixture does not carry the Arch package's capability xattrs.
     setcap cap_setuid=ep /usr/bin/newuidmap
     setcap cap_setgid=ep /usr/bin/newgidmap
@@ -40,10 +40,10 @@ start_engine() {
     local engine=(dockerd --data-root "/var/lib/daemon-$id" --exec-root "/run/daemon-$id"
                   --pidfile /run/dockerd.pid --host unix:///run/docker.sock)
     if [[ -f /test-rootless ]]; then
-        engine=("${runner[@]}" systemd-run --user --scope --unit=parcela-test-rootless.scope
+        engine=("${runner[@]}" systemd-run --user --scope --unit="parcela-test-rootless-$id.scope"
                 --property=Delegate=yes -- rootlesskit --net=none --copy-up=/etc --copy-up=/run
-                --state-dir="$runtime/kit" --propagation=rslave
-                dockerd --rootless --data-root /home/alice/engine --exec-root "$runtime/daemon"
+                --state-dir="$runtime/kit-$id" --propagation=rslave
+                dockerd --rootless --data-root "/home/alice/engine-$id" --exec-root "$runtime/daemon-$id"
                 --pidfile "$runtime/docker.pid" --host "$DOCKER_HOST")
     fi
     "${engine[@]}" \
@@ -59,9 +59,15 @@ start_engine() {
     return 1
 }
 stop_engine() {
-    kill "$pid"
-    wait "$pid"
-    [[ ! -e /run/docker.sock ]]
+    if [[ -f /test-rootless ]]; then
+        kill "$(cat "$runtime/docker.pid")"
+        wait "$pid"
+        [[ ! -e "$runtime/docker.sock" ]]
+    else
+        kill "$pid"
+        wait "$pid"
+        [[ ! -e /run/docker.sock ]]
+    fi
 }
 phase() {
     local name=machine::data::compose::tests::isolated_engine
@@ -79,7 +85,7 @@ start_engine first
 tools=(/usr/bin/bash /usr/bin/cat /usr/bin/sleep)
 mapfile -t libraries < <(ldd "${tools[@]}" | awk '/=> \// {print $3} $1 ~ /^\// && $1 !~ /:$/ {print $1}' | sort -u)
 tar --dereference -cf - "${tools[@]}" "${libraries[@]}" | "${runner[@]}" docker import - parcela-fixture:offline
-/opt/parcela/staging/parcela install --account alice --port 32443 >/run/install.json
+/opt/parcela/staging/parcela install --account alice --account bob --port 32443 >/run/install.json
 echo
 echo 'PASS offline Docker and Compose running in disposable KVM guest'
 if [[ -f /test-rootless ]]; then
@@ -92,8 +98,14 @@ if [[ -f /test-rootless ]]; then
 fi
 python -u /native-compose.py
 if [[ -f /test-rootless ]]; then
-    kill "$pid"
-    wait "$pid"
+    python -u /native-compose.py activate
+    stop_engine
+    start_engine replacement
+    python -u /native-compose.py denied
+    stop_engine
+    start_engine first
+    python -u /native-compose.py settle
+    stop_engine
     echo PARCELA-COMPOSE-COMPLETE
     exit 0
 fi

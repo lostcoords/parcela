@@ -10,15 +10,17 @@ if [[ ${1:-} == --rootless ]]; then rootless=1; shift; fi
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
 guest="$base/scripts/live/native-compose-guest.sh"
+# The RAM-backed guest keeps every dependency volume and stopped container.
+guest_memory_mb=4096
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"
 cd "$base"
 if (( rootless )); then
-    groups=11
+    groups=14
     [[ -x "$root/usr/bin/rootlesskit" ]] || { echo "Supply signed RootlessKit package" >&2; exit 2; }
     touch "$root/test-rootless"
 else
-    groups=15
+    groups=16
     cargo test --no-run --lib --locked --message-format=json >"$tmp/artifact"
     binary=$(python3 - "$tmp/artifact" <<'PY'
 import json, sys
@@ -31,13 +33,14 @@ PY
     install -m755 "$binary" "$root/fixture"
 fi
 install -m644 "$base"/scripts/live/native-{app,accounts,compose}.py "$root/"
+install -m644 "$base/scripts/live/native-compose-controls.py" "$root/compose_controls.py"
 for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
     if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
 done
-sed -i '/^Type=oneshot$/a TimeoutStartSec=180' "$root/etc/systemd/system/parcela-check.service"
+sed -i '/^Type=oneshot$/a TimeoutStartSec=320' "$root/etc/systemd/system/parcela-check.service"
 pack_guest
-if ! run_guest 190 3 || ! grep -q '^PARCELA-COMPOSE-COMPLETE' "$tmp/log"; then
+if ! run_guest 330 3 || ! grep -q '^PARCELA-COMPOSE-COMPLETE' "$tmp/log"; then
     tail -n 50 "$tmp/log" >&2
     exit 1
 fi
