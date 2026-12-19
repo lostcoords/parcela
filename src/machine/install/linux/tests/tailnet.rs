@@ -48,6 +48,121 @@ fn apply(doc: Value, current: Option<&Machine>) -> Result<Machine> {
     Ok(req.apply(roles, &mut ids, current)?.0)
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+#[test]
+fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory() -> Result<()> {
+    use super::systemd::review;
+    use crate::machine::install::provision::directories;
+    use std::path::Path;
+
+    let original = apply(services(), None)?;
+    let mut machine = original.clone();
+    let grant = Uuid::from_u128(1);
+    let assignment = Review {
+        uid: 888,
+        grant,
+        account: machine.account(1100)?.id,
+        control: "review.example".into(),
+        zone: "preview.example".into(),
+        peers_sha256: SHA256.into(),
+        settings_sha256: SHA256.into(),
+    };
+    machine.tailnet.as_mut().unwrap().review = Some(assignment);
+    let job = review::JOB;
+    let fragment = format!("/etc/systemd/system/{job}");
+    let link = format!("/etc/systemd/system/multi-user.target.wants/{job}");
+    assert!(boot::is_job(job) && !JOBS.contains(&job));
+    assert_eq!(units(&original), units(&machine));
+    assert!(!documents(&original).contains_key(&fragment));
+    assert!(!links(&original).contains_key(&link));
+    assert_eq!(links(&machine)[&link], fragment);
+    let docs = documents(&machine);
+    let service = &docs[&fragment];
+    for line in [
+        "Type=exec",
+        "User=888",
+        "Group=888",
+        "ExecStart=/opt/parcela/bin/parcela __review",
+        "After=parcela-edge.service",
+        "KillMode=control-group",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        "PrivateTmp=yes",
+        "PrivateDevices=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        "ReadWritePaths=/run/parcela/review",
+    ] {
+        assert!(service.lines().any(|s| s == line), "missing {line}");
+    }
+    for path in [
+        MAINTENANCE,
+        SIGNER,
+        EDGE_STATE,
+        APPROVALS,
+        "/run/parcela/edge",
+        "/run/parcela/issuer",
+    ] {
+        assert!(service.contains(&format!("-{path}")));
+    }
+    for a in &machine.accounts {
+        assert!(service.contains(&format!("InaccessiblePaths=-{}", a.runtime().display())));
+    }
+    for forbidden in [
+        "Listen",
+        "EnvironmentFile",
+        "SupplementaryGroups",
+        "KVM",
+        "DeviceAllow",
+        SHA256,
+    ] {
+        assert!(!service.contains(forbidden));
+    }
+    assert_eq!(service.matches("ReadWritePaths=").count(), 1);
+    assert!(!runtime(&original).contains(review::RUNTIME));
+    assert!(
+        docs[TMPFILES]
+            .lines()
+            .any(|s| s == "d /run/parcela/review 2750 888 parcela-edge -")
+    );
+    let extra = directories(&machine)
+        .into_iter()
+        .filter(|d| !directories(&original).iter().any(|old| old.path == d.path))
+        .collect::<Vec<_>>();
+    assert_eq!(extra.len(), 1);
+    let dir = &extra[0];
+    assert_eq!(dir.path, Path::new(review::RUNTIME));
+    assert_eq!(
+        (dir.uid, dir.gid, dir.mode),
+        (888, machine.edge_uid, 0o2750)
+    );
+
+    let mut updated = machine.clone();
+    updated
+        .tailnet
+        .as_mut()
+        .unwrap()
+        .review
+        .as_mut()
+        .unwrap()
+        .grant = Uuid::from_u128(2);
+    assert_eq!(review::retirement(&machine, Some(&updated)), None);
+    assert_eq!(
+        review::retirement(&machine, Some(&original)),
+        Some(format!("review-{grant}"))
+    );
+    assert_eq!(
+        review::retirement(&machine, None),
+        review::retirement(&machine, Some(&original))
+    );
+    assert_ne!(
+        review::retirement(&machine, None),
+        review::retirement(&updated, None)
+    );
+    Ok(())
+}
+
 #[test]
 fn enrollment_pin_and_per_account_authority_survive_only_matching_identity() -> Result<()> {
     let machine = apply(services(), None)?;

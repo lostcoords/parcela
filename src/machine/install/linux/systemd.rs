@@ -1,6 +1,9 @@
 //! Ask PID 1 to own the listeners, including on the default high port. The
 //! same boot path is used for explicit 443. No executable gains capabilities.
 pub mod agents;
+pub mod boot;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+pub mod review;
 
 use super::{
     activation::addresses,
@@ -47,12 +50,20 @@ WantedBy=sockets.target
     );
     let edge = service(
         EDGE,
+        EDGE,
         "__edge",
         &format!("Requires={SOCKET}\nWants={ISSUER_JOB}\nAfter={SOCKET} {ISSUER_JOB}\n"),
         &format!("{EDGE_STATE} {RUNTIME}/edge"),
-        Some(machine),
+        &edge_network(machine),
     );
-    let issuer = service(ISSUER, "__issuer", "", &format!("{RUNTIME}/issuer"), None);
+    let issuer = service(
+        ISSUER,
+        ISSUER,
+        "__issuer",
+        "",
+        &format!("{RUNTIME}/issuer"),
+        "RestrictAddressFamilies=AF_UNIX",
+    );
     BTreeMap::from([
         (format!("{UNITS}/{SOCKET}"), socket),
         (format!("{UNITS}/{EDGE_JOB}"), edge),
@@ -83,12 +94,12 @@ fn edge_network(machine: &Machine) -> String {
 
 fn service(
     role: &str,
+    user: &str,
     action: &str,
     dependencies: &str,
     writable: &str,
-    edge: Option<&Machine>,
+    restrictions: &str,
 ) -> String {
-    let network = edge.map_or_else(|| "RestrictAddressFamilies=AF_UNIX".into(), edge_network);
     format!(
         "[Unit]
 Description=Parcela {role}
@@ -98,8 +109,8 @@ ConditionPathExists=!{SWITCH}
 {dependencies}
 [Service]
 Type=exec
-User={role}
-Group={role}
+User={user}
+Group={user}
 UMask=0027
 ExecStart={EXECUTABLE} {action}
 Restart=on-failure
@@ -113,7 +124,7 @@ ProtectHome=yes
 ProtectControlGroups=yes
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
-{network}
+{restrictions}
 ReadWritePaths={writable}
 
 [Install]
@@ -135,7 +146,7 @@ pub fn links(machine: &Machine) -> Links {
             format!("{UNITS}/{name}"),
         );
     }
-    links.extend(agents::links(machine));
+    links.extend(boot::links(machine));
     links
 }
 
@@ -143,6 +154,14 @@ pub fn runtime(machine: &Machine) -> String {
     let mut text = format!(
         "d {RUNTIME} 0755 root root -\nd {RUNTIME}/edge 0755 {EDGE} {EDGE} -\nd {RUNTIME}/issuer 2750 {ISSUER} {EDGE} -\n"
     );
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    if let Some(review) = machine.review() {
+        text.push_str(&format!(
+            "d {} 2750 {} {EDGE} -\n",
+            review::RUNTIME,
+            review.uid
+        ));
+    }
     for a in machine.accounts.iter().filter(|a| a.enabled) {
         text.push_str(&format!(
             "d {} 2750 {} {EDGE} -\n",
@@ -164,6 +183,7 @@ struct Unit {
     running: bool,
     main_pid: Option<u32>,
     user: String,
+    group: String,
     enabled: bool,
     path: String,
     overrides: bool,
@@ -191,6 +211,7 @@ fn parse_units(output: &str) -> BTreeMap<String, Unit> {
             match key {
                 "Id" => name = value,
                 "User" => unit.user = value.into(),
+                "Group" => unit.group = value.into(),
                 "MainPID" => unit.main_pid = value.parse().ok().filter(|pid| *pid > 0),
                 "ActiveState" => {
                     unit.running = value == "active";
@@ -262,6 +283,14 @@ fn verify_paths(extra: &BTreeSet<String>) -> Result<()> {
                 "another systemd unit occupies {}",
                 fragment.display()
             );
+            if root != UNITS && extra.contains(name) {
+                let link = directory.join("multi-user.target.wants").join(name);
+                ensure!(
+                    files::inspect(&link)?.is_none(),
+                    "unmanaged boot service link at {}",
+                    link.display()
+                );
+            }
             for suffix in ["wants", "requires", "upholds"] {
                 let dependency = directory.join(format!("{name}.{suffix}"));
                 ensure!(
@@ -273,7 +302,12 @@ fn verify_paths(extra: &BTreeSet<String>) -> Result<()> {
         }
         for name in names()
             .chain(["parcela-.service", "parcela-.socket", "service", "socket"])
-            .chain((!extra.is_empty()).then_some("parcela-agent-.service"))
+            .chain(
+                extra
+                    .iter()
+                    .any(|s| s.starts_with("parcela-agent-"))
+                    .then_some("parcela-agent-.service"),
+            )
         {
             let overrides = directory.join(format!("{name}.d"));
             if files::inspect(&overrides)?.is_some() {
@@ -326,7 +360,7 @@ impl Jobs {
         )?;
         let mut query = vec![
             "show",
-            "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths,MainPID,User",
+            "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths,MainPID,User,Group",
             "--",
         ];
         let enabled = enabled_sockets(&files);
@@ -341,7 +375,7 @@ impl Jobs {
             files
                 .lines()
                 .filter_map(|line| line.split_whitespace().next())
-                .filter(|name| JOBS.contains(name) || name.starts_with("parcela-agent-")),
+                .filter(|name| JOBS.contains(name) || boot::is_job(name)),
         );
         let mut units = if names.is_empty() {
             BTreeMap::new()

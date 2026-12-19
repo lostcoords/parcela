@@ -41,6 +41,15 @@ pub(super) fn directories(machine: &Machine) -> Vec<Directory> {
         Directory::new(format!("{RUNTIME}/edge"), edge, edge, 0o755),
         Directory::new(format!("{RUNTIME}/issuer"), issuer, edge, 0o2750),
     ];
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+    if let Some(review) = machine.review() {
+        dirs.push(Directory::new(
+            platform::review::RUNTIME,
+            review.uid,
+            edge,
+            0o2750,
+        ));
+    }
     for a in machine.accounts.iter().filter(|a| a.enabled) {
         #[cfg(target_os = "linux")]
         dirs.push(Directory::new(a.directory(), 0, a.proof_gid, 0o710));
@@ -92,6 +101,14 @@ fn check_paths(owned: &[Deployment], machine: &Machine) -> Result<bool> {
     }
     for dir in directories(machine) {
         let exists = dir.present()?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+        if exists && dir.path == Path::new(platform::review::RUNTIME) {
+            ensure!(
+                owned.iter().any(|d| d.machine.review().is_some()),
+                "cannot adopt existing review runtime at {}",
+                dir.path.display()
+            );
+        }
         ensure!(
             !exists
                 || managed
@@ -186,7 +203,7 @@ fn preflight(
         if let Some(target) = next {
             platform::agents::require_hierarchy(target)?;
         }
-        complete &= platform::agents::preflight(&jobs, owned, machine)?;
+        complete &= platform::boot::preflight(&jobs, owned, machine)?;
     }
     let owned_ports: Vec<_> = owned.iter().map(|i| i.machine.local.port).collect();
     let reserved = next.is_some() && jobs.check_port(machine.local.port, &owned_ports)?;
@@ -295,7 +312,7 @@ fn report(
     let old_port = journal.installed.as_ref().map(|i| i.machine.local.port);
     let services = JOBS.into_iter().map(String::from);
     #[cfg(target_os = "linux")]
-    let services = services.chain(platform::agents::names(machine));
+    let services = services.chain(platform::boot::names(machine));
     let services = services.collect::<Vec<_>>();
     let mut audiences = vec!["loopback"];
     if !removing && machine.accounts.iter().any(|a| a.allow_lan) {
@@ -794,7 +811,7 @@ fn apply(
 
     #[cfg(target_os = "linux")]
     if let Some(previous) = old {
-        platform::agents::deactivate(previous, Some(target), &check.jobs)?;
+        platform::boot::deactivate(previous, Some(target), &check.jobs)?;
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
     super::review::apply(
@@ -843,7 +860,7 @@ fn remove(journal: &mut Journal, jobs: &Jobs, retirement: &retirement::Plan) -> 
         "CA archive mismatch"
     );
     #[cfg(target_os = "linux")]
-    platform::agents::deactivate(previous, None, jobs)?;
+    platform::boot::deactivate(previous, None, jobs)?;
     platform::stop(jobs)?;
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     super::enrollment::sign_out(journal)?;

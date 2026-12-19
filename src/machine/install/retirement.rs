@@ -194,6 +194,17 @@ impl Plan {
                 ],
             ));
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
+        if let Some(name) = super::platform::review::retirement(
+            &old.machine,
+            change.next.as_ref().map(|d| &d.machine),
+        ) {
+            plan.services.push(pin(
+                super::platform::review::RUNTIME.into(),
+                &runtime,
+                name,
+            )?);
+        }
         if change.next.is_none() {
             let id = old.machine.id;
             for role in ["issuer", "edge"] {

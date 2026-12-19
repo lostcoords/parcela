@@ -1,5 +1,6 @@
 use super::super::{Install, journal::Journal, plan::Request};
 use super::*;
+use crate::machine::policy::*;
 use identities::{Identities, Roles};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -446,7 +447,7 @@ fn headless_is_an_explicit_account_capability_without_a_listener() -> Result<()>
     let (mut ids, roles) = fixture();
     let (local, _) = plan(enroll(&["alice", "bob"]), roles, &mut ids, None)?;
     assert!(local.accounts.iter().all(|a| !a.headless));
-    assert!(agents::names(&local).next().is_none());
+    assert!(boot::names(&local).next().is_none());
     let selection = |options: &str| -> Result<Request> {
         Ok(serde_saphyr::from_str(&format!(
             "schema: 1\naccounts: [{{login: alice, {options}}}]\n"
@@ -475,7 +476,7 @@ fn headless_is_an_explicit_account_capability_without_a_listener() -> Result<()>
     assert_eq!(machine.account(1101)?, local.account(1101)?);
     assert_eq!(units(&machine), units(&local));
     assert_eq!(runtime(&machine), runtime(&local));
-    let services = agents::documents(&machine);
+    let services = boot::documents(&machine);
     let name = alice.boot_service();
     assert_eq!(services.len(), 1);
     let (fragment, contents) = services.first_key_value().unwrap();
@@ -504,7 +505,7 @@ fn headless_is_an_explicit_account_capability_without_a_listener() -> Result<()>
     assert_eq!(same, machine);
     let (off, _) = selection("headless: false")?.apply(roles, &mut ids, Some(&machine))?;
     assert!(off.account(1100)?.enabled && !off.account(1100)?.headless);
-    assert_eq!(agents::links(&off), agents::links(&local));
+    assert_eq!(boot::links(&off), boot::links(&local));
     let (off, _) = selection("enabled: false")?.apply(roles, &mut ids, Some(&machine))?;
     assert!(!off.accounts[0].headless);
     let (fresh, _) = selection("reenroll: true")?.apply(roles, &mut ids, Some(&off))?;

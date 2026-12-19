@@ -1,43 +1,18 @@
 //! A boot agent belongs to one enrollment, even when a UID is later reused.
-//! Its unit files and enablement links follow the same journal as the edge.
-use super::{Jobs, UNITS, control, files, socket_ready, verify_paths};
-use crate::machine::{
-    install::journal::Deployment,
-    policy::{Account, EXECUTABLE, Machine, POLICY},
-};
+use super::{Jobs, control, socket_ready};
+use crate::machine::policy::{Account, EXECUTABLE, Machine, POLICY};
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{fs, path::Path};
 
-fn accounts(machine: &Machine) -> impl Iterator<Item = &Account> {
+pub(super) fn accounts(machine: &Machine) -> impl Iterator<Item = &Account> {
     machine.accounts.iter().filter(|a| a.enabled && a.headless)
 }
 
-pub fn names(machine: &Machine) -> impl Iterator<Item = String> {
+pub(super) fn names(machine: &Machine) -> impl Iterator<Item = String> {
     accounts(machine).map(Account::boot_service)
 }
 
-fn link(name: &str) -> String {
-    format!("{UNITS}/multi-user.target.wants/{name}")
-}
-
-pub fn links(machine: &Machine) -> files::Links {
-    names(machine)
-        .map(|name| (link(&name), format!("{UNITS}/{name}")))
-        .collect()
-}
-
-pub fn documents(machine: &Machine) -> files::Documents {
-    accounts(machine)
-        .map(|account| {
-            (
-                format!("{UNITS}/{}", account.boot_service()),
-                service(account),
-            )
-        })
-        .collect()
-}
-
-fn service(a: &Account) -> String {
+pub(super) fn service(a: &Account) -> String {
     // The supervisor owns project shutdown. Restarting only the agent
     // must leave a registered supervisor and its children available for
     // reattachment. Administrative changes first fence active runs.
@@ -96,47 +71,7 @@ pub fn require_hierarchy(machine: &Machine) -> Result<()> {
     Ok(())
 }
 
-/// Check all old and new names before stopping, claiming, or deleting any
-/// of them. A stale loaded unit can outlive its fragment on disk.
-pub fn preflight(jobs: &Jobs, owned: &[Deployment], machine: &Machine) -> Result<bool> {
-    let mut units = names(machine).collect::<BTreeSet<_>>();
-    units.extend(owned.iter().flat_map(|d| names(&d.machine)));
-    if units.is_empty() {
-        return Ok(true);
-    }
-    verify_paths(&units)?;
-    for name in units {
-        let Some(unit) = jobs.units.get(&name) else {
-            continue;
-        };
-        let path = format!("{UNITS}/{name}");
-        let owner = owned
-            .iter()
-            .find_map(|d| accounts(&d.machine).find(|account| account.boot_service() == name));
-        ensure!(
-            !unit.overrides
-                && (unit.path.is_empty() && !unit.active || owner.is_some() && unit.path == path),
-            "unmanaged account service or override for {name}"
-        );
-        if unit.active {
-            let a = owner.context("active account service has no enrollment")?;
-            ensure!(
-                unit.user == a.uid.to_string(),
-                "unexpected login for {name}"
-            );
-            if let Some(pid) = unit.main_pid {
-                let command = fs::read(format!("/proc/{pid}/cmdline"))?;
-                ensure!(
-                    command == format!("{EXECUTABLE}\0__agent\0--boot\0{}\0", a.id).as_bytes(),
-                    "unexpected running process for {name}"
-                );
-            }
-        }
-    }
-    Ok(ready(jobs, machine))
-}
-
-fn ready(jobs: &Jobs, machine: &Machine) -> bool {
+pub(super) fn ready(jobs: &Jobs, machine: &Machine) -> bool {
     accounts(machine).all(|a| {
         jobs.units
             .get(&a.boot_service())
@@ -147,44 +82,13 @@ fn ready(jobs: &Jobs, machine: &Machine) -> bool {
     })
 }
 
-/// Disable boot activation before stopping a retired account. A retry
-/// accepts missing files only after checking every surviving byte.
-pub fn deactivate(previous: &Deployment, next: Option<&Deployment>, jobs: &Jobs) -> Result<()> {
-    let mut removed = false;
-    for name in names(&previous.machine) {
-        let path = format!("{UNITS}/{name}");
-        let retire = next.is_none_or(|n| !n.documents.contains_key(&path));
-        let replace = next.is_some_and(|n| {
-            n.sha256 != previous.sha256
-                || n.machine.local != previous.machine.local
-                || n.documents.get(&path) != previous.documents.get(&path)
-        });
-        if retire {
-            files::remove(Path::new(&link(&name)))?;
-        }
-        if (retire || replace) && jobs.active(&name) {
-            control(&["stop", &name])?;
-        }
-        // Full uninstall removes every fragment after stopping the edge.
-        if retire && next.is_some() {
-            files::remove(Path::new(&path))?;
-            removed = true;
-        }
-    }
-    if removed {
-        control(&["daemon-reload"])?;
-    }
-    Ok(())
-}
-
-pub fn start(machine: &Machine) -> Result<()> {
-    let units = names(machine).collect::<BTreeSet<_>>();
-    if units.is_empty() {
+pub(super) fn start(machine: &Machine) -> Result<()> {
+    let agents = names(machine).collect::<Vec<_>>();
+    if agents.is_empty() {
         return Ok(());
     }
-    verify_paths(&units)?;
     let mut start = vec!["start"];
-    start.extend(units.iter().map(String::as_str));
+    start.extend(agents.iter().map(String::as_str));
     control(&start).context("start account boot services, inspect systemd and rerun install")?;
     ensure!(
         ready(&Jobs::load(true)?, machine),

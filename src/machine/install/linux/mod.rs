@@ -4,7 +4,7 @@ mod systemd;
 pub(super) use systemd::*;
 
 use super::{activation, files};
-use crate::machine::policy::{self, *};
+use crate::machine::policy::{self, Machine, admin_directory, admin_file};
 use anyhow::{Context, Result, ensure};
 use files::Documents;
 use std::{
@@ -60,7 +60,7 @@ pub(super) fn check_host() -> Result<()> {
 pub(super) fn documents(machine: &Machine) -> Documents {
     let mut docs = units(machine);
     docs.insert(TMPFILES.into(), runtime(machine));
-    docs.extend(agents::documents(machine));
+    docs.extend(boot::documents(machine));
     docs
 }
 
@@ -94,7 +94,7 @@ pub(super) fn activate(
     #[cfg(not(feature = "native-tailnet"))]
     let restart_edge = false;
     finish_switch(machine)?;
-    if restart || restart_edge || start || agents::names(machine).next().is_some() {
+    if restart || restart_edge || start || boot::names(machine).next().is_some() {
         verify_unit_paths()?;
         control(&["daemon-reload"])?;
         Jobs::load(true)?;
@@ -112,7 +112,7 @@ pub(super) fn activate(
         control(&["start", ISSUER_JOB, EDGE_JOB])?;
     }
     wait_ready(machine)?;
-    agents::start(machine)
+    boot::start(machine)
 }
 
 pub(super) fn stop(jobs: &Jobs) -> Result<()> {
