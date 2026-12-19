@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub const EXECUTABLE: &str = "/opt/parcela/bin/parcela";
 pub const POLICY: &str = "/etc/parcela/machine.yaml";
 pub const STATE: &str = "/var/lib/parcela";
+pub const APPROVALS: &str = "/var/lib/parcela/approvals";
 pub const EDGE_STATE: &str = "/var/lib/parcela/edge";
 pub const EDGE_SOCKET: &str = "/run/parcela/edge/control.sock";
 pub const ISSUER_SOCKET: &str = "/run/parcela/issuer/sign.sock";
@@ -230,6 +231,12 @@ impl Account {
 
     pub fn state(&self) -> PathBuf {
         self.directory().join("state")
+    }
+
+    /// Only this account can endorse names. The issuer reads these files
+    /// through its own group; the edge has no filesystem access.
+    pub fn approvals(&self) -> PathBuf {
+        Path::new(APPROVALS).join(self.id.to_string())
     }
 
     pub(super) fn proof_group(&self) -> String {

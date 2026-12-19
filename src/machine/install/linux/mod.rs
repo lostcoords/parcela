@@ -70,6 +70,7 @@ fn directories(machine: &Machine) -> Vec<Directory> {
         Directory::new(MAINTENANCE, 0, 0, 0o700),
         Directory::new(SIGNER, 0, issuer, 0o750),
         Directory::new(EDGE_STATE, edge, issuer, 0o2750),
+        Directory::new(APPROVALS, 0, 0, 0o711),
         Directory::new(RUNTIME, 0, 0, 0o755),
         Directory::new(format!("{RUNTIME}/edge"), edge, edge, 0o755),
         Directory::new(format!("{RUNTIME}/issuer"), issuer, edge, 0o2750),
@@ -77,6 +78,7 @@ fn directories(machine: &Machine) -> Vec<Directory> {
     for a in machine.accounts.iter().filter(|a| a.enabled) {
         dirs.push(Directory::new(a.directory(), 0, a.proof_gid, 0o710));
         dirs.push(Directory::new(a.state(), a.uid, a.gid, 0o700));
+        dirs.push(Directory::new(a.approvals(), a.uid, issuer, 0o2750));
         dirs.push(Directory::new(a.runtime(), a.uid, edge, 0o2750));
     }
     dirs
@@ -108,6 +110,7 @@ fn check_paths(owned: &[Deployment], machine: &Machine) -> Result<bool> {
                 || managed
                 || dir.path == Path::new(MAINTENANCE)
                 || dir.path == Path::new(SIGNER)
+                || dir.path == Path::new(APPROVALS)
                 || dir.path == Path::new(RUNTIME),
             "cannot adopt existing state at {}",
             dir.path.display()
@@ -434,6 +437,10 @@ fn revoke(account: &Account) -> Result<()> {
     files::retire(
         &account.directory(),
         &Path::new(files::RETIRED).join(account.id.to_string()),
+    )?;
+    files::retire(
+        &account.approvals(),
+        &Path::new(files::RETIRED).join(format!("approvals-{}", account.id)),
     )?;
     files::retire(
         &account.runtime(),
