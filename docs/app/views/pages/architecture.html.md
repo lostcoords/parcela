@@ -8,15 +8,19 @@ The replacement has one administrator-provisioned HTTPS listener for the machine
 
 ![The machine proxy handles HTTPS. Each enrolled account runs its own agent, dashboard and project processes.](../diagrams/native-ownership.mmd)
 
+In an existing project, `parcela init` reads the nearest configuration within the checkout. It shows the declared commands, readiness checks, variable names and snapshot paths offline. Use `parcela init --inputs` to register a stopped checkout and locate its private settings. An owner who needs no private settings can start directly with `parcela up`.
+
 The account agent reserves names and ports with the edge and records the exact launch in its private catalog before starting setup. A supervisor runs the project's commands under the developer's identity. The agent checks which process owns each backend socket before sending a request. Starting another worktree changes only its own routes. The dashboard uses a separate origin and asks for confirmation before starting a stopped checkout. A bookmark alone cannot run a command.
 
 The owner can set a lower run limit in `~/.config/parcela/config.yaml` and choose home-directory storage for new checkouts. The agent counts pending starts and closing runs in the same transaction that reserves the next run. The edge also enforces the administrator's limit. Each workspace keeps its original data location across a move or a change to the account defaults.
 
-Owners can inspect Git worktrees or jj workspaces on demand in the dashboard. Retirement shows every reserved local URL, including services dropped from the current project. The edge checks that list again when the owner confirms. If a reply is lost, the owner can review the same registration and finish retirement. Source and data stay in place.
+Owners can inspect Git worktrees or jj workspaces on demand in the dashboard. The local dashboard can register a verified sibling or create a Git worktree at a reviewed commit. New worktrees stay stopped. Creating a jj workspace can record uncommitted edits, so use `parcela create NAME` in the terminal.
+
+Retirement shows every reserved local URL, including services dropped from the current project. The edge checks that list again when the owner confirms. If a reply is lost, the owner can review the same registration and finish retirement. Source and data stay in place.
 
 An optional final teardown hook requires a separate local confirmation. It can delete data with the owner's authority. The supervisor reserves a run slot without ports or routes. Once that run is activated the registration can only stop and retire. Recovery never replays a final hook.
 
-The candidate is for disposable test machines. The ordinary build stays on loopback. Optional Linux builds support an [administrator-selected private link](https://github.com/lostcoords/parcela/blob/main/specs/native-lan.md) and a [single embedded device](https://github.com/lostcoords/parcela/blob/main/specs/native-private-access.md). Each app starts locally. The owner can grant one service a private address on one network, approve each browser and revoke access while the app keeps running.
+The candidate is for disposable test machines. The ordinary build stays on loopback. Optional Linux builds support an [administrator-selected private link](https://github.com/lostcoords/parcela/blob/main/specs/native-lan.md) and a [single embedded device](https://github.com/lostcoords/parcela/blob/main/specs/native-private-access.md). Each app starts locally. The owner can grant one service a private address on one network, approve each browser and revoke access while the app keeps running. The owner's visitor list shows the last HTTP status the edge received from the app for that browser. Only the visitor can confirm the page worked on their device.
 
 ![The private dashboard requires terminal approval and a passkey. A separate owner decision admits each app visitor.](../diagrams/native-private.mmd)
 

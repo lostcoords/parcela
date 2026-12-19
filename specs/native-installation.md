@@ -61,16 +61,21 @@ Start a fresh login to pick up the enrollment group. Run `parcela doctor` and co
 
 Closing runs count until the edge releases them. Stopped workspaces retain their names. Application streams count against the account quota. Dashboard requests have a separate allowance. Lower limits apply to new admissions, so usage can temporarily exceed the displayed limit. Stop an existing run or wait for a stream to close to make room.
 
-In a trusted checkout, preview the configuration before writing. Replace the example with the project's foreground server and use an appropriate health check. The account runs commands with a clean environment. Declare inputs explicitly and use absolute tool paths when needed. Leave HTTP off workers.
+If `parcela.yaml` already exists, use `parcela init` to review the project offline. This reads the nearest regular manifest within the current checkout. Nested Git or jj markers stop the search. It does not write files, contact an agent or read private settings. The plan lists services, command text, dependencies, readiness checks, hook timing, named ports, environment names and declared snapshot paths. Keep secrets out of commands. The review cannot verify external effects or runtime readiness.
+
+For a new project, preview the configuration before writing. Replace the example with the project's foreground server and use an appropriate health check. The account runs commands with a clean environment. Declare inputs explicitly and use absolute tool paths when needed. Leave HTTP off workers.
 
 ```sh
 parcela init --command './dev --host 127.0.0.1 --port "$PORT"'
 parcela init --command './dev --host 127.0.0.1 --port "$PORT"' --write
+parcela init
 parcela up
 parcela --json status --wait
 parcela logs web
 parcela ui
 ```
+
+For a multi-service project, `parcela init --prompt` prints instructions to adapt the file. To inspect a stopped project in the dashboard first, run `parcela init --inputs` and then `parcela ui`. The private file is optional. The terminal remains the only launch path for [private Compose dependencies](native-compose.md). These require Linux and an explicit `DOCKER_HOST` in that file.
 
 The first successful run reserves a unique URL for each HTTP endpoint. Use the full returned name and port. A local URL and its backend are reachable by trusted peers on this machine. Application authentication is still the project's responsibility. Each account's dashboard has its own origin and private login. Open the short-lived link yourself. Never send a launch URL, credential or raw log to another person or a chat transcript.
 
@@ -80,6 +85,8 @@ Use `parcela status --worktrees` to find siblings and their registration IDs wit
 parcela -w "$WORKSPACE" status
 parcela -w "$WORKSPACE" down --if-run "$RUN"
 ```
+
+For a slow start, check `parcela status` or the dashboard. A missing listener, a readiness request that returns HTTP 403 and a failed worker check have different remedies. Inspect the reported service and its log. The readiness report omits response bodies. Once a check succeeds, the previous failure clears.
 
 Use the workspace and run IDs returned in JSON. A later run invalidates an earlier stop. A failed cleanup holds its lease until an explicit retry for that run. If a stop is pending while the edge is down, check status again when service returns. Missing ownership evidence requires inspection. Never delete the registry, ownership logs or data to force a fresh start.
 
@@ -117,7 +124,10 @@ The unshipped account catalog uses version 4. It pins the exact launch
 record before starting a supervisor. Activating an optional final hook
 prevents another start on that registration. A separate retirement
 decision commits before the account asks the edge to retire the names.
-Protocol 6 binds that request to all reviewed reservations. Earlier experimental catalogs are rejected.
+The current IPC protocol is 7. Retirement still binds the request to every
+reviewed reservation. Version 7 adds a per-browser application response to
+the owner's visitor list. Older agents cannot control a newer installation.
+Earlier experimental catalogs are rejected.
 The installer does not migrate or discard them. Use a fresh disposable
 guest for this candidate.
 

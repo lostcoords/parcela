@@ -3,7 +3,9 @@ flowchart TD
     Admin -->|"provisions keys"| Issuer["Restricted issuer"]
     Browser["Local browser"] -->|"HTTPS on loopback"| Edge
     Edge -->|"exact name and binding"| Issuer
-    CLI["Developer CLI"] -->|"private socket"| Agent["Account agent"]
+    CLI["Developer CLI"] -->|"init reads declarations offline"| File["parcela.yaml"]
+    CLI -->|"private socket"| Agent["Account agent"]
+    Agent -->|"verifies before launch"| File
     Agent -->|"reserves names and ports"| Edge
     Edge -->|"account channel"| Agent
     Agent -->|"records launches and retirements"| Catalog["Account catalog"]

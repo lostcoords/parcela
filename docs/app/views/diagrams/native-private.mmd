@@ -6,4 +6,5 @@ flowchart TD
     Visitor["App visitor"] -->|"Service or operator domain"| Edge
     Edge -->|"exact app destination"| Gate
     Gate -->|"approved browser only"| Service["Verified app connection"]
+    Gate -.->|"last app status for this browser"| Agent
     Agent -.->|"withdraw one grant"| Gate

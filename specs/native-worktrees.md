@@ -14,6 +14,8 @@ The [account storage choice](native-installation.md#set-personal-limits-and-stor
 
 ## Find and create checkouts
 
+Run `parcela init` in a configured checkout to inspect the declared commands and data policy offline. To register the checkout without starting anything, use `parcela init --inputs`. The printed path is for the owner's optional private settings. Registration has no effect on files in the checkout.
+
 From a trusted project, list the checkouts known to Git or jj and their Parcela registrations.
 
 ```sh
@@ -38,7 +40,13 @@ Expand a verified checkout under **Environments**. Choose **Browse Git worktrees
 
 **Active** means a run holds the registration, including during startup and shutdown. **Stopped** means the registration has no active run. Compare the full path and workspace ID when names repeat. Unregistered checkouts have no Parcela ID. A missing, replaced or conflicting checkout needs inspection on the host before it can be used.
 
-Only opening the list or choosing **Refresh list** asks the account agent to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
+On the local dashboard, choose **Register checkout** for an existing unregistered sibling. Review the physical folder, project path, revision and data location. A fresh one-use confirmation selects that exact checkout. If the repository, checkout or manifest changes, refresh the list and review it again. The dashboard never accepts a destination path from a browser.
+
+Use **New worktree** under **Projects** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
+
+For jj, use `parcela create NAME` from the host terminal. A new workspace can record edits in the working copy, so keep that decision with the developer looking at those files. A paired dashboard can browse verified siblings and open a registered environment. Registration and creation require the local dashboard or terminal.
+
+Opening the list or choosing **Refresh list** asks the account agent to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
 
 The agent ignores your interactive shell path and global Git configuration. On Linux it searches `/usr/local/bin`, `/usr/bin` and `/bin`. On macOS it uses system Git and checks the ownership and permissions of jj installed by an administrator at `/usr/local/bin/jj` or through Homebrew under `/opt/homebrew` or `/usr/local`. A Homebrew installation owned by a different login is unavailable.
 

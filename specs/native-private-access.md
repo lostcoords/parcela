@@ -94,6 +94,10 @@ separate tab. This does not enroll a visitor or send a sign-in token.
 Each visitor can be revoked separately. An operator policy, a domain name
 or a network login alone cannot authorize the browser.
 
+Find a published endpoint in **Routes** with **Shared** or search for its private address. Choose **Manage access**. Each active browser has a **Last app response**. It records the most recent final HTTP status received from the app and when the edge saw it. Responses to background requests count too. The observation stays in memory for that browser grant and leaves with it. It contains no path, request headers, cookies or content. It never marks a second device verified.
+
+An initial request for access can receive HTTP 403 before reaching the app. This creates no app response. If an approved browser reports HTTP 403 under **Last app response**, check the app's sign-in and its allowed hosts for the exact origin. Test the local URL separately. Ask the visitor to confirm that the page works.
+
 Use **End sharing** for one grant or `parcela unshare --if-run RUN` to end
 all grants of that run. Local processes continue. Admission closes before
 stream or network cleanup completes. An unconfirmed advertisement blocks

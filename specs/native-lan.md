@@ -102,6 +102,8 @@ route. The visitor still needs to verify the app.
    its own user login. Never give untrusted people access to a development
    server that can execute project commands.
 
+In **Routes**, choose **Shared** or search for the exact shared address. **Manage access** shows the [latest app response for each active browser](native-private-access.md). An app-side 403 after approval can indicate that the host or user needs permission in the app. Check the exact hostname and the app's log before changing any settings.
+
 ## End access
 
 Each share lasts up to one hour. Repeating `up` or `share` keeps the same
@@ -117,7 +119,7 @@ parcela unshare --if-run "$RUN"
 A stale run ID cannot stop a replacement. Stopping the run, losing the
 exact verified service, changing the authorized network, losing the
 agent, or rebooting ends access. A restored service requires a new share.
-When discovery withdrawal is pending, admission has closed but the
+A policy edit revokes admission first. The discovery worker checks its registration on a separate loop. When discovery withdrawal is pending, admission has closed but the
 previous name can still be visible. Check Avahi and retry the same
 withdrawal. Parcela will not reuse that name while the worker is active.
 
