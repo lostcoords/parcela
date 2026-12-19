@@ -180,8 +180,8 @@ pub(super) fn validate_ports(port: u16, backend: Backend) -> Result<()> {
         "invalid backend.first or backend.last"
     );
     ensure!(
-        !(backend.first..=backend.last).contains(&port),
-        "local.port overlaps the backend port range"
+        backend.first != port || backend.last != port,
+        "backend must leave a port free after excluding local.port"
     );
     Ok(())
 }
@@ -405,6 +405,37 @@ pub(super) fn admin_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// Compare the open administrator-owned file with the kernel's reference to
+/// this process. A shadow copy, hard link, or process left behind by an
+/// upgrade cannot act on behalf of the installed executable.
+pub fn require_installed_executable() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let path = Path::new(EXECUTABLE);
+        ensure!(
+            std::env::current_exe()? == path,
+            "run the installed {EXECUTABLE}"
+        );
+        running_file(path)?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    anyhow::bail!("no verified native installation for this platform")
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn running_file(path: &Path) -> Result<File> {
+    let source =
+        admin_file(path).context("stage the executable under a protected root-owned path")?;
+    let executable = fs::metadata("/proc/self/exe")?;
+    let m = source.metadata()?;
+    ensure!(
+        executable.dev() == m.dev() && executable.ino() == m.ino() && m.mode() & 0o100 != 0,
+        "running executable differs from administrator-owned artifact"
+    );
+    Ok(source)
+}
+
 pub(super) fn read_admin(path: &Path) -> Result<String> {
     let file = admin_file(path)?;
     let mut text = String::new();
@@ -495,10 +526,10 @@ mod tests {
         assert!(admin_directory(Path::new("relative")).is_err());
         assert!(admin_directory(Path::new("/etc/../etc")).is_err());
         assert!(admin_file(Path::new("/tmp/anything")).is_err());
-        for port in [0, 80, 1023, 20_000, 29_999] {
+        for port in [0, 80, 1023] {
             assert!(validate_ports(port, Backend::default()).is_err());
         }
-        for port in [443, 1443, 30_000] {
+        for port in [443, 1443, 20_000, 29_999, 30_000] {
             assert!(validate_ports(port, Backend::default()).is_ok());
         }
     }

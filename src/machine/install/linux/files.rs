@@ -127,15 +127,7 @@ pub struct Artifact {
 
 impl Artifact {
     pub fn inspect() -> Result<Self> {
-        let path = std::env::current_exe()?;
-        let source =
-            admin_file(&path).context("stage the executable under a protected root-owned path")?;
-        let executable = fs::metadata("/proc/self/exe")?;
-        let m = source.metadata()?;
-        ensure!(
-            executable.dev() == m.dev() && executable.ino() == m.ino() && m.mode() & 0o100 != 0,
-            "running executable differs from administrator-owned artifact"
-        );
+        let source = running_file(&std::env::current_exe()?)?;
         let sha256 = hash(&source)?;
         Ok(Self { source, sha256 })
     }
