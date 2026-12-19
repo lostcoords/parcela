@@ -1,74 +1,73 @@
 # URL and listener decisions
 
-**Design review · 19 December 2026 · open product decision**
+**Product decision · 19 December 2026 · proposed replacement**
 
-[Product requirements](native-ingress.md#sharing-and-identity) · [Browser contract](native-ingress-contract.md#browser-and-http-behavior) · [Name options](#name-options) · [Listener options](#listener-options) · [Proof before release](#proof-before-release)
-
-The existing PRD gives every reservation a random hostname suffix. The cost is visible on every link. Keep this as the comparison baseline while deciding whether a trusted project's name should identify a permanent browser profile. No deployed address changes follow from this review.
+[Product requirements](native-ingress.md#sharing-and-identity) · [Browser contract](native-ingress-contract.md#browser-and-http-behavior) · [Name decision](#the-name-decision) · [Listener options](#listener-options) · [Proof before release](#proof-before-release)
 
 ## What the link opens
 
 | Intent | Example | What handles the request |
 | --- | --- | --- |
-| Work on the current machine | `https://shop.localhost` | Local HTTPS listener at loopback 443. This illustrates the short-name option. |
-| Open the same project on a machine with a high port | `https://shop.localhost:1443` | Same routing rules, different browser origin. This is the current default port. |
-| Inspect a trusted second worktree | `https://signup-shop.localhost` | Its own endpoint and backend after selection by exact authority. |
-| Visit Tower from the Mac | `https://shop.dev-a.example` | Private address of Tower's proposed embedded device on TCP 443, then browser admission. Requires preconfigured DNS and TLS. |
-| Review an untrusted PR | `https://review.example.org/acme/shop/pull/42` | One trusted viewer. The path locates the review. A fresh guest renders the app after approval. |
-| Operate Tower | Local dashboard on Tower | The Mac's `.localhost` resolves on the Mac. A remote dashboard needs a separately verified administrative path. |
+| Work locally on the default port | `https://shop-k4h7nv2q5zt6.localhost:1443` | One HTTPS listener bound to loopback. |
+| Use the selected portless configuration | `https://shop-k4h7nv2q5zt6.localhost` | Same naming policy on loopback 443. Changing ports changes origin storage. |
+| Inspect a second trusted checkout | `https://signup-shop-p3v6wc4m7h2q.localhost` | Its own service reservation. |
+| Visit Tower from the Mac | `https://shop-k4h7nv2q5zt6.dev-a.example` | The private device on TCP 443 and app pairing. |
+| Inspect PR 42 before launch | `https://review.example.org/acme/shop/pull/42` | Trusted sign-in, review and launch page. Stable across commits and launches. |
+| Use the approved PR app | `https://shop-pr42-b7mt4dw6nq3p2x5k.preview.example/` | Fresh private origin for one launch. The app receives `/` and serves normal web responses. |
+| Operate Tower | Local dashboard on Tower | The Mac's `.localhost` resolves on the Mac. Remote administration needs a separately verified path. |
 
-These are deliberately readable illustrations. Substitute the effective hostname from the reservation policy. The review hostname is the **trusted viewer's** name for this installation. It does not vary by PR. Example domains are placeholders.
+Example domains are placeholders. The preview wildcard points to the same private device as the review control site, with different hostnames, certificates and authorization. Never route a preview under a developer's personal or organizational login domain. A PR run belongs to the review service.
 
-### A pull request has no app route
+### Two links, one ordinary browser
 
-Keep the existing [repository-qualified link](../examples/pr-review/team-previews.md) implemented in [the team viewer](../src/proxy/dashboard/pulls/team.rs). Resolve the permitted slug to the pinned immutable repository ID. Respect a repository rename only after revalidating the binding. Show the current head and base before confirmation. A link to a PR may outlive a force push. An approval or guest never transfers to the new revision. A check referring to an older revision must show it as superseded.
+Keep a repository-qualified link in GitHub. Resolve the permitted slug to its pinned repository ID. Recheck a renamed repository, the current base and head before any action. An old check must mark stale revisions as superseded. Opening a link never executes the branch.
 
-| Format | Advantage | Cost or limit |
+| Choice | Benefit | Decision |
 | --- | --- | --- |
-| `review.example.org/acme/shop/pull/42` | Works across repositories. One callback, certificate, DNS entry and viewer session. No guest name allocation. | Repository names can appear in browser history. Redact access logs, set no-referrer, avoid third-party resources and authorize before disclosing any PR details. |
-| `review.example.org/42` | Shortest path | Ambiguous as soon as the viewer has two repositories. Even a machine pinned to one repo can change assignments. |
-| `review.example.org/shop/42` | Compact if there are many teams | Requires a permanent alias table, collision handling and alias retirement. |
-| `review.example.org/r/<opaque-id>` | Does not disclose the repo slug in the path | Requires a durable lookup, expiry, revocation and stale-link UI. Possession is never authorization. |
-| `42.tower.lostcoords.com` | Looks like a deployed site | PR numbers collide across repositories. Reintroduces the retired wildcard, needs host routing, complicates sign-in, shares a cookie parent with organizational sites and suggests direct app access. |
-| One random hostname per launch | Can separate browser origins for a future direct-preview product | New TLS, origin, session, cleanup and trust obligations. Exposing guest HTML to the everyday browser breaks the chosen frame-only model. |
-
-Keep the registered OAuth callback exact, for example `https://review.example.org/callback`. If the installation rotates its viewer name, updating DNS, TLS and the callback is one installation operation. A deliberately persistent viewer host reduces that work but must stay under the same trusted operator and never become an app host. The current viewer is pinned to one repository. A qualified path does not itself implement a multi-repository inbox.
+| Control path `/<owner>/<repo>/pull/42` | Stable check link and OAuth callback, unambiguous across repositories | Keep. Redact repository paths in access logs. No guest bytes at this origin. |
+| `42.tower.lostcoords.com` | Short and looks deployable | Reject. Repositories repeat PR numbers. Reruns would share prior browser state. It also uses the organization's cookie parent. |
+| `shop-pr42.preview.example` | Recognizable and rooted at `/` | Reject. A new push would inherit the same URL and browser state. |
+| New app subdomain per launch | Preserves the real app root and browser features | Select. Pay the DNS and TLS cost once for the wildcard and the URL length cost once per launch. |
+| Share a guest desktop or send captured frames | Keeps PR scripts off the reviewer device | Existing experiment only. Loses native browser behavior. Do not offer it as a second mode in this release. |
 
 ### Where the app actually starts
 
-**There are two browsers.** The developer's browser opens the viewer path. The VM's browser opens the app at its own root. No prefix is stripped. No app HTML, cookies, JavaScript or application WebSocket is proxied to the developer's browser. The path does not select an upstream server.
+**Target.** Brave runs the frontend on the Mac. The VM runs the branch's build, HTTP server and disposable dependencies. The broker can reach exactly one service through a private channel. The reviewer has no direct network, filesystem or terminal access to the guest.
 
 ```mermaid
 sequenceDiagram
-    participant D as Mac browser
-    participant V as Trusted viewer
-    participant B as Guest Chromium
-    participant A as Guest app
-    D->>V: GET /acme/shop/pull/42
-    V-->>D: Viewer shell only
-    D->>V: Sign in and confirm revision
-    V->>B: Start approved offline session
-    B->>A: GET / on guest loopback
-    A-->>B: App HTML
-    B->>A: GET /assets/main.js and /api
-    A-->>B: App resources
-    B-->>V: Rendered frame
-    V-->>D: Recheck and return pixels
-    D->>V: Permitted click
-    V->>B: Forward typed input event
-    B->>A: Navigate to /login
+    participant D as Brave on Mac
+    participant C as Review control
+    participant E as Private edge
+    participant A as App in VM
+    D->>C: GET /acme/shop/pull/42
+    C-->>D: Trusted review page
+    D->>C: Approve launch and browser use
+    C->>A: Broker starts disposable VM
+    C-->>D: Open fresh preview host
+    D->>E: Redeem one-use grant
+    D->>E: GET / on preview host
+    E->>A: GET / via private stream
+    A-->>E: HTML and app headers
+    E-->>D: App response
+    D->>E: GET /assets/main.js and /api
+    E->>A: Preserve paths
+    A-->>E: App resources
+    E-->>D: HTTPS responses
 ```
 
-The [viewer route](../src/proxy/dashboard/pulls/team.rs) serves the same trusted shell. The [current guest launcher](../scripts/live/review_guest.py) navigates headless Chromium to `http://127.0.0.1:32500/`. This port belongs to the guest network namespace. It is an implementation detail. The viewer draws a frame into a canvas and forwards permitted input. Do not embed the branch in an iframe, add a catch-all app path to the viewer, or make the guest port a host listener.
+**Today.** The [experimental team handler](../src/proxy/dashboard/pulls/team.rs) serves a viewer shell. [Guest Chromium](../scripts/live/review_guest.py) opens `http://127.0.0.1:32500/` in the VM. The current canvas and frame protocol are evidence of the old approach only. The numeric port is an internal implementation detail. A PRD change does not enable direct guest traffic on Tower.
 
-| Application behavior | Consequence of the guest boundary |
+| App behavior | Requirement or limit |
 | --- | --- |
-| Root-relative assets, same-origin `fetch('/api')`, redirects to `/login`, `Path=/` cookies and SPA routes | Resolved by guest Chromium at the application's origin. No project base path change. |
-| Absolute production URLs, strict host or scheme checks, secure callbacks, remote identity providers, CDN fonts, online services | A loopback HTTP origin and offline guest may not satisfy these. Supply offline fixtures or report the incompatibility. Do not give the guest live credentials or egress. |
-| HMR or application WebSockets | Only a reachable in-guest endpoint can work. The current viewer updates frames on interactions or refresh. It is not a transparent WebSocket proxy, streaming desktop or filesystem sync. |
-| Bookmarks, devtools, password managers, file chooser, accessibility tree and native browser automation | The outer browser sees the viewer. Its address bar does not track the guest's internal route. Frames lose native app semantics. Treat direct browser review of trusted code as a separate workflow. |
-| Directly mounting arbitrary app HTML below `/owner/repo/pull/42` | Many apps would need base-path, asset, API, redirect, cookie, router and WebSocket changes. Apps on paths also share an origin. Excluded. |
-| Unique subdomain serving the untrusted app directly | Preserves app root and native browser features. Also sends untrusted code to the normal browser and changes the threat model. Excluded from PR review. |
+| Absolute paths, `fetch('/api')`, forms, root cookies, assets, redirects and SPA navigation | Preserve the exact public HTTPS origin and the path. No rewriting into a PR subdirectory, iframe or secondary browser. |
+| WebSockets and SSE | Validate public authority and Origin. Keep bidirectional streams until withdrawal. No blanket guarantee for HMR servers that advertise another host or port. |
+| Separate API host, data stores or dependent services | Seed only approved synthetic data inside the guest. Expose one root. Keep extra ports private. A project must serve its dependencies through that origin or adapt its recipe. |
+| External APIs, OAuth and callbacks | Guest code has no outbound network. Browser code can still reach other sites. Do not send personal credentials or real data. Live provider sign-in and production callback allowlists are outside v1. |
+| Access after stop | Withdraw the hostname and grant, close streams and destroy guest state. Already received JavaScript, storage, downloads and screenshots cannot be recalled. |
+| Untrusted frontend | Decline launch unless the revision is acceptable for execution in the reviewer's browser. A VM is not a confidentiality boundary for files the app can return to the browser. |
+
+**Choice of execution unit.** [GitLab review apps](https://docs.gitlab.com/ci/review_apps/) illustrate temporary environments associated with a code change. Parcela uses the PR as the durable locator and one approved launch as the resource boundary. A VM shared between unrelated PRs could retain processes, stale builds, mutated data or access to a sibling worktree. A VM per HTTP request wastes startup time and loses state. A fresh VM per launch keeps state across refreshes and ends it when review ends.
 
 ## Name options
 
@@ -83,33 +82,42 @@ The [viewer route](../src/proxy/dashboard/pulls/team.rs) serves the same trusted
 | Durable ownership and retired names | `shop` | Transactional reservation, never reassign a retired origin | Safe while the historical record is intact. After complete erasure there is no proof. | High. Adds durable state, deletion policy, disaster recovery, administration and cross-machine coordination. |
 | Fresh installation namespace | `shop-<installation>` | Still needs allocation and retirement within the installation | Separates resets. Deleting a workspace inside the same installation still needs history. | Medium to high. All links change together. A nested label also changes wildcard certificate requirements. |
 | Stable trusted project slot, unique disposable worktrees | `shop` and `signup-shop-<id>` | Pin the primary owner. Give disposable endpoints fresh names. | Explicitly accept browser continuity when reusing a trusted slot, or rotate it when ownership is uncertain. | Medium to high. Readable callbacks but two lifecycles, policy for promotion and an operator decision after identity loss. |
-| Fresh ID per endpoint reservation, current B3 | `shop-<id>` | Unique index and retry. Keep the ID through stop and restart. | A new reservation gets a fresh origin without old state | Low operational state. Long URLs, new OAuth allowlists and broken bookmarks after recreation. |
+| Fresh ID per endpoint reservation, selected | `shop-<id>` | Unique index and retry. Keep the ID through stop and restart. | A new reservation gets a fresh origin without old state | Low operational state. Long URLs, new OAuth allowlists and broken bookmarks after recreation. |
 
-### The decision to make
+### The name decision
 
-**If clean reset must also mean a fresh browser identity**, retain one random suffix per endpoint. Keep a short display name, Open and Copy URL actions and machine-readable status. Do not add a second short alias as a shortcut. An old service worker can intercept that alias before a redirect reaches the edge.
+**Keep the readable part. Do not recycle the browser identity.** Use `shop` or `signup-shop` in the CLI and dashboard. Show the full address next to **Open** and **Copy URL**. The edge uses a random suffix for every new reservation. A trusted app keeps that URL across stops, reboots, restarts and branch renames. The old data is expected when it is still the same workspace. A different checkout, deleted and recreated workspace, clean installation or new PR launch gets a new name. Never publish a bare alias for the same app. A previous service worker could handle the alias before the redirect reaches the edge.
 
-**If the primary goal is `shop.localhost`**, the best alternative is a deliberately persistent trusted project slot. The slot belongs to the same app and owner across checkouts. Keep its browser data by design. A worktree, PR or different project never automatically takes over that slot. Once its identity is lost, require either a fresh generated name or an explicit acceptance that the old browser state may return. A simple conflict counter alone cannot make this decision.
+**Observed failure.** Two synthetic apps used the same fresh Chromium 156 profile. App A wrote a Secure host-only cookie, a localStorage sort preference, a Cache Storage label and a service worker that supplied a banner. The browser and HTTPS server both stopped. App B started with no worker and its own defaults. All network responses used `Cache-Control: no-store`.
 
-These are competing product contracts. Do not add a CLI switch per project to bypass the selected contract. For now leave B3 as the release gate and test both experiences before changing it. The reviewer favors B3 under the clean-reset constraint. An operator who can accept retained state for trusted projects has a genuine reason to prefer the slot model.
+| First visit to B | Cookie theme | Sort order | Cached label | Banner | Old worker controlled page |
+| --- | --- | --- | --- | --- | --- |
+| Same hostname and port | Dark from A | Oldest from A | A | A | Yes |
+| Same hostname, different port | Dark from A | Recent | B | B | No |
+| Fresh hostname, original port | Light | Recent | B | B | No |
+
+Run `node scripts/check-origin-reuse.cjs` with the docs Playwright package, its Chromium browser and OpenSSL. The test limits trust to a disposable certificate key in the test browser. It uses test ports 32471–32472, cleans its temporary profile and never changes the OS trust store. These observations cover first visits in Chromium. They do not establish all browsers' behavior, a real Parcela upgrade, expiry of stale workers, or isolation of parent-domain cookies.
+
+An app can still have stale state after changing code inside **one existing workspace**. That is the same app identity. Offer a clear explanation of site data when diagnosing surprising behavior and use a new workspace for an independent comparison. Never erase browser data from the proxy.
 
 ### Cost of the suffix
 
-B3 currently budgets 80 random bits. That needs **16 Base32 characters**. A full-length example is `shop-b7mt4dw6nq3p2x5k.localhost`. Eight Base32 characters give 40 bits. The ID is public and is never a password. Its purpose is to avoid accidental historical reuse when old assignments no longer exist.
+Use 12 lowercase Base32 characters (60 random bits) on trusted app endpoints, and 16 characters (80 bits) on PR launches and reserved dashboard origins. The 12-character compromise saves four characters on everyday links while keeping accidental repeats rare. Recheck the full name transactionally while history is available. Keep all internal resource IDs and security credentials independent of the public name.
 
 | Bits | Base32 characters | Approximate chance of at least one repeated suffix over 10,000 independent allocations of the same label |
 | --- | --- | --- |
 | 40 | 8 | 1 in 22,000 |
 | 50 | 10 | 1 in 22.5 million |
+| 60 | 12 | About 1 in 23 billion |
 | 80 | 16 | 1 in 24 quadrillion |
 
 The illustrative estimate is `1 − exp(−n(n−1)/(2 × 2^bits))` with uniform independent IDs. It is a stress comparison, not observed incident frequency. Active duplicates are rejected regardless of length. Shorter suffixes trade historical collision probability for typing and readability. Human word pairs have the same limitation unless the vocabulary and word count supply enough combinations.
 
 ### Minimum allocator under any policy
 
-1. Keep the immutable owner, workspace and service identities separate from the label and revision. Reject overlapping account zones. Reserve the entire dashboard and viewer namespaces first. Never grant project configuration the power to select a user's identity, suffix or listener.
+1. Keep the immutable owner, workspace and service identities separate from the label and revision. Reject overlapping account zones. Reserve the dashboard, control site and preview wildcard first. Never grant project configuration the power to select a user's identity, suffix or listener.
 2. Allocate the final canonical hostname transactionally. Normalize ASCII case and separators. Bound [DNS labels](https://www.rfc-editor.org/rfc/rfc1035.html#section-2.3.4) to 63 bytes and the hostname to 253 printable bytes without a trailing dot. Budget room for service, suffix and collision marker before truncation. Reject invalid or ambiguous explicit names. Handle collisions after normalization, including `feature/a` versus `feature-a` and a service name that matches another project's label.
-3. An idempotent retry returns the same assignment. For a readable policy an inferred conflict gets the next available ordinal atomically. For an opaque policy retry with a fresh ID. Reject a conflicting explicit claim with a remedy. Never transfer an existing claim, disclose another account's inventory or renumber existing names when the winner stops.
+3. An idempotent retry returns the same assignment. If generated hostnames conflict, retry with a fresh suffix. When display names repeat, show repository and checkout context for selection. Reject a conflicting explicit claim with a remedy. Never transfer an existing claim, disclose another account's inventory or renumber existing names when the winner stops.
 4. Keep stopped bookmarks, service restarts and branch renames stable. Deletion retires the origin under the chosen policy. Do not derive data ownership, database identity, Compose names or authorization from a URL.
 5. Generate the exact public origin for each transport. Check redirect and OAuth allowlists, host checks, WebSocket Origin, mDNS conflicts and TLS coverage before announcing it. [Wildcard certificates match one DNS label](https://www.rfc-editor.org/rfc/rfc9525.html#section-6.3). Do not introduce nested workspace names under an existing wildcard without new coverage.
 
@@ -117,7 +125,7 @@ The illustrative estimate is `1 − exp(−n(n−1)/(2 × 2^bits))` with uniform
 
 [Origins include scheme, host and port](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.3.1). A different port separates origin storage and [service worker scope](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API), but [cookies can cross ports](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5). Replacing a CA, signing out or deleting a checkout does not erase another device's browser profile. A locally running app is trusted developer code and loopback is reachable by other OS users.
 
-Separate trust groups by registrable domain for external sharing. `shop.davafons.lostcoords.com` and `shop.xyaman.lostcoords.com` can both receive cookies scoped to `lostcoords.com`. A random leftmost label does not repair that. A proxy can reject Domain on response cookies but cannot determine the original scope of incoming cookies or control every [script cookie write](https://developer.mozilla.org/en-US/docs/Web/API/Document/cookie). Keep control and review sites out of app zones. Preserve application login checks and pair private visitors separately.
+Separate trust groups by registrable domain for external sharing. `shop.davafons.lostcoords.com` and `shop.xyaman.lostcoords.com` can both receive cookies scoped to `lostcoords.com`. A random leftmost label does not repair that. A proxy can reject Domain on response cookies but cannot determine the original scope of incoming cookies or control every [script cookie write](https://developer.mozilla.org/en-US/docs/Web/API/Document/cookie). Keep review controls, dashboards and trusted app sites separate from preview zones. Assume all sibling preview hosts on one registrable domain share a site. Use one zone per mutually trusted group and provide only synthetic, disposable data. Preserve application login checks and pair private visitors separately.
 
 ## Listener options
 
@@ -156,7 +164,8 @@ flowchart TB
     Peer["Mac on tailnet"] -->|"Virtual device IP, TCP 443"| Net["Embedded private network"]
     Net -->|"Private TLS stream"| Edge
     Edge -->|"Verified app route"| Agent["Developer agent"]
-    Edge -->|"Reserved viewer origin"| Review["Trusted review service"]
+    Edge -->|"Review control host"| Review["Trusted review service"]
+    Edge -->|"Fresh preview host"| App["App inside PR guest"]
 ```
 
 The second diagram is a target. The embedded device has a separate userspace network stack, following the [tsnet model](https://tailscale.com/docs/features/tsnet). This is not proof of a packaged Rust implementation. It does not magically provide custom DNS or wildcard certificates. DNS ownership, advertised addresses, port policy and visitor grants must still agree. Do not point a new wildcard at the old host IP. Retire only obsolete Parcela routes during a separately approved cutover. Keep unrelated sites and the host node untouched.
@@ -190,7 +199,7 @@ A simple TLS tunnel from 443 to 1443 is insufficient. The native fixture uses it
 
 **Still required.**
 
-- Run a guest fixture with root-relative JS, a redirect to `/login`, `fetch('/api')`, a root cookie and local WebSocket. Verify guest requests start at `/` and never include the viewer prefix. Prove the Mac receives only trusted viewer assets, permitted frames and control responses. Two repositories both using PR 42 must never share authorization.
-- Run two OS accounts racing for the same canonical label. Retry an operation after the reply is lost. Reopen a stopped bookmark, rename the branch, remove it, then reinstall with a populated browser profile. Inspect the actual host, cookie and worker state under the selected policy.
+- Open an approved preview with an actual browser on a second device. Require the app's DOM in that browser, root-relative JavaScript, a redirect to `/login`, `fetch('/api')`, a host-only root cookie, SPA deep-link reload and a local WebSocket. Verify paths start at `/` and never include the review path. Prove no guest HTML reaches the control host. Two repositories with PR 42 and two launches of the same SHA must have separate grants and state.
+- Run two OS accounts racing for the same canonical label. Retry an operation after the reply is lost. Reopen a stopped bookmark, rename the branch, remove it, then reinstall with a populated browser profile. Inspect the actual host, cookie and worker state on the replacement service.
 - Exercise both platforms with local, address-specific, wildcard, dual-stack and socket-activated incumbents. Start the other proxy first and last. Verify explicit refusal, restart stability, authority and certificate selection, and unchanged staging through an independent client. Test 80 busy with 443 free and both candidate HTTPS ports busy.
 - Check that identical wildcard DNS, stale DNS, mismatched SNI, rejected browser grants and a lost embedded device cannot route to another site. Repeat on LAN and tailnet with authorized disposable fixtures. Do not infer success from host socket inventory alone.

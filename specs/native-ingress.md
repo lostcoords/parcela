@@ -12,7 +12,7 @@ Replace Caddy for Parcela traffic. Use maintained HTTP, TLS and certificate libr
 
 **What changes for the user.** An administrator installs Parcela once. The developer runs `parcela up` in a checkout and receives a local URL. The same command on a second checkout gives it a distinct origin and leaves the first browser session connected. Publishing is a separate choice. Ordinary users never configure the proxy.
 
-**One way to share.** Every run starts local. Select the running app and share it with a LAN or tailnet audience. Tailnet access uses one embedded Parcela device per installation. All accounts, worktrees and review links use that same device. No Tailscale software, login, domain or internet access is required for local development.
+**One way to share a trusted workspace.** Every trusted workspace starts local. Select the running app and share it with a LAN or tailnet audience. Tailnet access uses one embedded Parcela device per installation. All accounts, worktrees and review links use that same device. No Tailscale software, login, domain or internet access is required for local development.
 
 The [v0.14 architecture](../docs/app/views/pages/architecture.html.md) and [sharing specification](sharing.md) document the current system. No installation, trust, route or credential changes follow from accepting this document. Commands below describe the target CLI.
 
@@ -22,7 +22,7 @@ The [v0.14 architecture](../docs/app/views/pages/architecture.html.md) and [shar
 
 - One trusted dashboard per account handles all privileged actions. The widget only shows context and links to the dashboard. The app never receives a control credential.
 - A workspace owns stable origins and data. Its services can restart independently. A browser grant can end while the app stays up. A browser can retain data after the grant ends.
-- One review service owns all untrusted execution. The dashboard lists PRs and hands off to the viewer. One person and a team use the same approval, resource and frame-delivery checks.
+- One review service coordinates disposable PR guests. The reviewer opens the app directly in a browser after an explicit decision to trust the frontend. Branch commands run inside the VM.
 - No Parcela account, password service or hosted control plane. OS enrollment identifies developers. Pairing admits browsers to shared applications. GitHub identifies reviewers. These decisions are independent.
 
 See the [boundary review and release tests](native-ingress-contract.md#boundary-review) for the evidence behind these choices and remaining gaps.
@@ -41,7 +41,7 @@ A static Caddy configuration with a dynamic upstream also preserved the connecti
 | Developer with several agents | Keep multiple independent tasks alive | A second checkout can start, stop, restart or crash without interrupting the first. Data policy is visible before launch. |
 | Machine operator | Set access policy in one place | One installer, service status, enrollment list and network policy. Operators can disable an audience without editing checkouts. |
 | Teammate | Open exactly the intended app | A browser sees the app or a clear admission state. A shared link conveys no dashboard or shell authority. |
-| Reviewer | Inspect a specific change without starting branch code on the host | GitHub sign-in, exact-revision approval and explicit launch lead to a bounded offline guest. |
+| Reviewer | Inspect a specific change without starting branch code on the host | GitHub sign-in, exact-revision approval and explicit launch lead to a private app URL backed by a disposable VM. |
 | Maintainer | Diagnose a broken URL from one report | Identify its owner, current run, route state, failed check and next action without exposing secrets. |
 
 **Scope.** The replacement covers local development and the dashboard on supported Linux and macOS hosts. Sharing and the review service are separately gated. VM execution requires Linux x86-64 and KVM. Design the data model now for later cold handoff and trusted project VMs. Defer hosted accounts, a cloud control plane, automatic PR execution, public tunnels, arbitrary proxy configuration, HTTP/3, a second rootless setup and memory snapshots. A developer without administrator approval cannot install this release. Record that tradeoff in onboarding.
@@ -108,7 +108,7 @@ flowchart TB
   Local["Local browser"] -->|"Loopback 1443 or assigned 443"| Edge["Parcela edge · TLS and listener policy"]
   Phone["LAN browser"] -->|"LAN IP 1443 or 443"| Edge
   Peer["Teammate"] -->|"HTTPS to app hostname"| Node["One embedded Parcela device · TCP 443"]
-  Reviewer["Reviewer"] -->|"HTTPS to review hostname"| Node
+  Reviewer["Reviewer"] -->|"Review and app HTTPS origins"| Node
   Node -->|"Private TLS stream and peer identity"| Edge
   Issuer["Local issuer"] -->|"Local leaves"| Edge
   Edge -->|"Registered app or dashboard"| Check["Authority, audience and lease"]
@@ -117,11 +117,12 @@ flowchart TB
   Edge -->|"Exact review origin"| Review["Review service"]
   Agent -->|"Verified backend"| A["davafons app"]
   Other -->|"Verified backend"| B["xyaman app"]
-  Review -->|"Private channel"| VM["Offline PR guest"]
+  Review -->|"Approve and manage"| VM["Disposable PR guest"]
+  Edge -->|"Authorized preview over private channel"| VM
   Review -->|"HTTPS 443"| GitHub["GitHub"]
 ```
 
-The machine service terminates all TLS. Only the loopback listener accepts dashboard names. A single embedded device accepts private TCP 443 independently of the host's own listeners. DNS points to the device IP. The edge validates the listener, exact hostname, owner and access grant before handing a request to the appropriate account. The guest has no public route or network adapter. See the [listener matrix](native-ingress-contract.md#listeners-and-authorities).
+The machine service terminates all TLS. Only the loopback listener accepts dashboard names. A single embedded device accepts private TCP 443 independently of the host's own listeners. DNS points to the device IP. The edge validates the listener, exact hostname, owner and access grant before handing a request to the appropriate account. Only the selected app is reachable through a private edge-to-guest channel. The guest has no host port mapping, independent public route or network adapter. See the [listener matrix](native-ingress-contract.md#listeners-and-authorities).
 
 **How a checkout goes live**
 
@@ -162,18 +163,19 @@ Ship one typed schema per file with examples, validation, field-level errors and
 
 ## Sharing and identity
 
-**Open decision on readability.** These examples illustrate the current B3 baseline. Before freezing the name format, compare [eight allocation policies](native-ingress-urls.md#name-options), including readable trusted project names. The deciding question is whether reusing a trusted label means consenting to the same browser state after a reset. A collision check cannot answer that.
+**Decision on readability.** Keep `shop` and `signup-shop` as the human names. Append a stable 12-character random suffix to trusted app hosts and a 16-character suffix to disposable preview hosts. The [origin reuse experiment](native-ingress-urls.md#the-name-decision) reproduced stale UI on the same hostname after restart. No short alias or bare-name redirects. Provide Open and Copy URL directly in CLI results and the dashboard.
 
 | Example | Who sets it up | Admission |
 | --- | --- | --- |
-| `https://shop-k4h7nv9q.localhost:1443` | Parcela allocates a readable name and permanent random suffix for this reservation | Local machine. Other local users may reach native app ports. |
-| `https://shop-p3v6wc8m.localhost:1443` | Second account or another checkout has a separate reservation | Distinct browser origin. |
-| `https://shop-k4h7nv9q.local:1443` | Operator permits a private interface and the owner chooses `share lan` | Browser approval and independent trust in the local CA. |
-| `https://shop-k4h7nv9q.dev-a.example` | Owner chooses `share tailnet` | Private device, network grant and browser approval for the endpoint and run. |
-| `https://shop-p3v6wc8m.dev-b.example` | Same device, separate user and cookie boundary | The second owner approves browsers independently. |
-| `https://review-r8wp3j6n.example.org` | Operator reserves a viewer origin outside both app sites | GitHub identity, repository policy and a viewer session. |
+| `https://shop-k4h7nv2q5zt6.localhost:1443` | Parcela allocates a readable name and permanent random suffix for this reservation | Local machine. Other local users may reach native app ports. |
+| `https://shop-p3v6wc4m7h2q.localhost:1443` | Second account or another checkout has a separate reservation | Distinct browser origin. |
+| `https://shop-k4h7nv2q5zt6.local:1443` | Operator permits a private interface and the owner chooses `share lan` | Browser approval and independent trust in the local CA. |
+| `https://shop-k4h7nv2q5zt6.dev-a.example` | Owner chooses `share tailnet` | Private device, network grant and browser approval for the endpoint and run. |
+| `https://shop-p3v6wc4m7h2q.dev-b.example` | Same device, separate user and cookie boundary | The second owner approves browsers independently. |
+| `https://review.example.org/acme/shop/pull/42` | Operator reserves a trusted control site outside the app and preview domains | GitHub sign-in, policy and approval. No app code here. |
+| `https://shop-pr42-b7mt4dw6nq3p2x5k.preview.example/` | Broker allocates a fresh name for the approved launch | Private network, dedicated run and admitted browser. No general-purpose sharing. |
 
-Keep labels short and human-readable in the dashboard and CLI. The generated suffix belongs to the reservation, survives restarts and branch changes and changes after deletion or a clean install. The examples abbreviate opaque IDs. This trades perfectly short URLs for safe reuse of common project names without importing browser state. The same rule applies to the dashboard and viewer.
+A worktree's reservation survives stops, service restarts and branch renames. Deletion, replacement by a different checkout or clean installation assigns a new origin. Previews get a new origin on every launch, including relaunch of the same commit. Names have no authority. The dashboard has its own reserved, installation-bound origin. The review control site's exact DNS name and GitHub callback are operator-managed and never allocated to projects.
 
 ### One device for the installation
 
@@ -181,11 +183,13 @@ The operator connects Parcela to a tailnet once, only if remote sharing is neede
 
 This follows [Rex's built-in remote access](https://www.superlogical.com/rex/docs/linux/remote-access). An operator can grant private access to Parcela independently of Tower's SSH and staging services. A single IP and port give one network audience. They cannot express different permissions for each app. Parcela enforces those at the browser and route level. An account label identifies the publisher, never the visitor. Applications keep their own authentication.
 
-**One-time cost for tailnet URLs.** Unlike a single server UI, separate apps need separate hosts. [Cookies cross port boundaries](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5). Use one operator-provided wildcard per permitted account zone pointing at the same private device address, with matching certificate coverage. The installer prints and verifies records, certificate status and device identity. It never asks for broad DNS or tailnet administration credentials. No new DNS records, certificates, network devices or ACL edits when worktrees change. Keep unrelated apps, the viewer and production logins on separate registrable domains. The current Tower suffixes under `lostcoords.com` share a parent cookie scope. Do not cut over to those suffixes without a domain review. If the operator has no suitable DNS and certificate, tailnet sharing stays unavailable. LAN and local HTTPS remain usable.
+**One-time cost for tailnet URLs.** Unlike a single server UI, separate apps need separate hosts. [Cookies cross port boundaries](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5). Use one operator-provided wildcard per permitted account zone pointing at the same private device address, with matching certificate coverage. The installer prints and verifies records, certificate status and device identity. It never asks for broad DNS or tailnet administration credentials. No new DNS records, certificates, network devices or ACL edits when worktrees change. Reserve a separate preview wildcard. Keep apps in different trust groups, review controls, previews and production logins on separate registrable domains. The current Tower suffixes under `lostcoords.com` share a parent cookie scope. Do not cut over to those suffixes without a domain review. If the operator has no suitable DNS and certificate, tailnet sharing stays unavailable. LAN and local HTTPS remain usable.
 
 **Share after launch.** At `up`, reserve the exact eligible origins and pass them to the developer process for host, redirect and CSRF configuration. Reservation publishes nothing. At `share`, validate the selected audience and endpoint against the running configuration. If it lacks that origin, report `restart_required` and ask for an explicit local restart. Never widen a host allowlist, change an existing PID, expose a sibling API or switch audiences silently. Report a verified route and a working application separately.
 
-### Consent rules
+### Consent rules for trusted workspaces
+
+These rules cover developer apps. [GitHub previews](#github-previews) have separate authorization. Pairing a device with a developer app grants no access to a preview.
 
 1. No project, environment variable or saved preference can publish an app. Sharing requires an explicit action on a healthy run. A new run always starts local.
 2. A grant records workspace, service, run generation, audience, hostname and deadline. Permit one external audience per endpoint. Require withdrawal before switching audiences. A service restart can retain the grant within the same run and deadline. A reboot, stop, policy change removing access or loss of identity ends it.
@@ -210,7 +214,7 @@ Make the widget read-only. Local views can show service status and an ordinary l
 | Endpoint publication | Workspace run, service, listener and monotonically increasing publication revision | A service replacement withdraws only its own streams. Reattach after fresh verification with a higher revision. |
 | Share | Endpoint, generation, audience, approved browser if applicable, deadline | Cancel new and existing access for that grant. A new run requires an explicit share. |
 | Agent session | Workspace, writer generation and permitted operations | Stop owned jobs and invalidate tools before handing off the writer. |
-| Review | Repository ID, PR number, exact head and base, reviewer, browser, guest and expiry | Destroy guest and invalidate frames, input and observer permissions. Keep a minimal audit record. |
+| Review | Repository ID, PR, head and base, reviewer, browser grant, launch ID, guest and expiry | Close the route and streams, revoke credentials, destroy writable state and retain only the audit record. Already delivered code may keep running. |
 
 ### Trusted changes
 
@@ -222,38 +226,47 @@ Native execution remains the default for trusted code. A later trusted project g
 
 ### GitHub previews
 
-**Two browsers, two roots.** `https://review.example.org/acme/shop/pull/42` opens Parcela's own viewer on the reviewer's machine. The application runs at `/` in a separate browser inside an offline guest. The viewer path is never prepended to assets, API routes, redirects or WebSocket requests. Share an approved view of the rendered result, never a direct route to branch code. See [the request flow and compatibility limits](native-ingress-urls.md#where-the-app-actually-starts).
+**Open the app in the reviewer's browser.** The PR check links to a trusted review page such as `https://review.example.org/acme/shop/pull/42`. It shows the repository, exact commit, base, requested resources, expiration and risks. The authenticated reviewer chooses **Launch and open**. A new tab opens the app itself at `https://shop-pr42-b7mt4dw6nq3p2x5k.preview.example/`. The reviewer gets normal navigation, browser developer tools, forms, static assets and WebSockets. No shell, desktop, screen stream or VM management is exposed.
+
+**The VM contains branch processes.** JavaScript returned by the app runs in Brave on the reviewer's computer. It can make requests from that device or transmit information the guest supplies. Only admit revisions a maintainer has reviewed for browser use. If that decision cannot be made, leave the PR as source and metadata only. Never run a PR automatically. A GitHub comment, check, link, bot or agent request is not a launch decision.
 
 ```mermaid
 sequenceDiagram
-    participant GH as GitHub
-    participant Viewer as Private review viewer
-    participant R as Reviewer
-    participant VM as Disposable guest
-    participant O as Observer
-    Viewer->>GH: Read allowed repository and current revision
-    R->>GH: Approve the exact commit independently
-    R->>Viewer: Sign in and inspect revision
-    Viewer->>GH: Verify identity, authority, approval and source
-    Viewer-->>R: Present head, base, image and expiry
-    R->>Viewer: Confirm one launch
-    Viewer->>VM: Supply verified files and trusted image
-    VM-->>R: Browser frames through viewer
-    O->>Viewer: Request view-only access
-    R->>Viewer: Approve this pending browser for this run
-    Viewer-->>O: Frames while authorized
-    GH-->>Viewer: Changed head or revoked approval on recheck
-    Viewer->>VM: Cancel input and destroy guest
-    Viewer-->>GH: Optional check completion
+    participant R as Reviewer in Brave
+    participant C as Review service
+    participant G as GitHub
+    participant B as Private edge and broker
+    participant A as Guest app
+    R->>C: Open PR details
+    C->>G: Check identity, policy and exact approval
+    C-->>R: Show revision and browser risk
+    R->>C: Confirm Launch and open
+    C->>G: Revalidate and fetch pinned source
+    C->>B: Reserve slot and unique preview name
+    B->>A: Start fresh VM with verified files
+    A-->>B: App ready on guest loopback
+    B-->>C: Ready for admission
+    C-->>R: One-use browser handoff
+    R->>B: HTTPS at preview origin
+    B->>A: Authorized request over private channel
+    A-->>B: App response over private channel
+    B-->>R: HTTPS response
+    C->>B: Stop, expiry or revoked approval
+    B->>A: Withdraw route then destroy VM
 ```
 
-Replace the two execution paths with one private review service. The dashboard can show a read-only inbox without any launch or Checks permission. For execution, a personal reviewer uses exactly the same GitHub sign-in, approval and viewer as a team. The dedicated non-login review identity owns the credentials and guest queue. Every launch gets a fresh offline guest. The optional GitHub check writer is separate from read permission. No automatic launch on webhook, link or poll. Keep personal credentials out of the machine edge.
+**One deployment, separate runs.** A shared review service owns the queue, machine budget and trusted image. Give each confirmed launch its own disposable VM, writable disk, app origin and browser grant. The repository identifies the policy. The PR identifies the discussion. Neither is an isolation boundary. A commit change ends the old run. Reloading or opening another tab in the authorized browser keeps the same run. A second person can request an independently authorized launch under their own identity. Sharing one live app would also share mutable test data and actions, so omit shared sessions and observers in the first release.
 
-The [current dashboard capture](../docs/app/views/pages/worktrees.html.md#capture-an-offline-pr-preview) and [current team viewer](../examples/pr-review/team-previews.md) are evidence for the new flow. They have different authorization checks today. Linux x86-64 with KVM remains the execution target. Other installations can develop locally with previews unavailable. Never silently transfer source to another machine.
+| Unit | Reuse decision | Rationale |
+| --- | --- | --- |
+| Machine | One broker, network device, scheduler and capacity budget | Keep administration and resource limits in one place. |
+| Repository | Reuse approved policy, verified read-only image and immutable inputs within their permission scope | Reduce setup work without retaining mutations from previous PRs. |
+| PR preview | One confirmed launch for an exact revision and reviewer | New writable state and hostname on every launch. Repeated requests with the same operation ID do not consume another slot. |
+| Trusted development | Native worktrees by default. A future trusted project VM may group explicitly mutually trusted worktrees. | This is a separate development decision. Never attach a PR guest to personal worktrees or credentials. |
 
-A PR link locates a repository and PR. Opening, polling or commenting never launches code. Revalidate the approved head, base and reviewer on confirmation, periodically and before returning frames. Keep existing author, fork, default branch, draft and self-approval restrictions. Destroy the VM and its browser before reusing capacity. Never route raw PR HTML to the user's browser. Only the initiating browser can send inputs. One observer may receive frames after approval of its exact pending request. Expire stale requests and reject delayed approvals.
+Let the operator cap simultaneous guests, CPU, memory and maximum lifetime. Repository policy can narrow those limits and select an approved offline recipe. Start with one concurrent guest per machine. A second launch waits visibly or returns busy. Recheck approval at admission. Never silently put two PRs in the same guest when capacity is exhausted. The guest-sharing unit is fixed in v1.
 
-Preserve the current 60-second confirmation, 60-second idle and five-minute maximum guest lifetimes. Release capacity and reconcile checks on failure, restart, suspend and reboot. No host mounts, network, personal credentials or container sockets in review guests. A reviewer who wants further edits creates a separate trusted workspace from an explicitly reviewed revision. An observer cannot promote a guest or inherit its access.
+**Current versus target.** The [current dashboard capture](../docs/app/views/pages/worktrees.html.md#capture-an-offline-pr-preview) and [team viewer](../examples/pr-review/team-previews.md) use guest Chromium and images. Their security properties do not carry over to direct delivery. The new release has one preview mechanism. Keep it disabled until [B10–B12](native-ingress-contract.md#one-execution-path-for-pull-requests) and the [direct browser tests](native-ingress-urls.md#proof-before-release) pass. GitHub metadata remains usable without a VM. Linux x86-64 with KVM remains the execution target. Do not silently send code to another machine.
 
 ## Clean installation
 
