@@ -53,6 +53,17 @@ async fn boot_ended(decision: &Launch, deadline: Duration) {
 }
 
 impl Runtime {
+    /// Check the installed service's isolation and KVM access before readiness.
+    /// This blocking check mounts the pinned runtime but never starts an emulator.
+    pub fn probe(&self) -> Result<()> {
+        self.check()?;
+        let deadline = elapsed()? + Duration::from_secs(5);
+        let mut child = command::probe_command(self, deadline)?
+            .spawn()
+            .context("review sandbox probe spawn failed")?;
+        process::wait_for_probe(&mut child, deadline)
+    }
+
     /// Call with the confirmed launch and its installation reservation.
     /// `prepare` runs on a blocking worker. It must return only the result of
     /// `Manifest::prepare`, `before_boot` and `start` for these exact handles,

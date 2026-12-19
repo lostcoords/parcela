@@ -61,6 +61,10 @@ fn refuses_replacement_even_with_identical_executable_bytes() -> Result<()> {
     fs::copy(&exe, root.join("replacement"))?;
     fs::rename(root.join("replacement"), &exe)?;
     assert!(runtime.check().is_err());
+    assert_eq!(
+        runtime.probe().unwrap_err().to_string(),
+        "review runtime changed or unsafe"
+    );
     let runtime = Runtime::open(uid(), root, &pin, LIFETIME)?;
     fs::set_permissions(&exe, Permissions::from_mode(0o700))?;
     fs::write(&exe, b"modified")?;
@@ -115,7 +119,11 @@ fn exec_exposes_only_allowed_descriptors_and_rechecks_the_boot_clock() -> Result
             Ok(())
         });
     }
-    command::restrict(&mut child, allowed, elapsed()? + Duration::from_secs(5));
+    command::restrict(
+        &mut child,
+        allowed.to_vec(),
+        elapsed()? + Duration::from_secs(5),
+    );
     // SAFETY: Inspect live, inherited file descriptors using fcntl only.
     unsafe {
         child.pre_exec(move || {
@@ -130,12 +138,75 @@ fn exec_exposes_only_allowed_descriptors_and_rechecks_the_boot_clock() -> Result
         });
     }
     assert!(child.status()?.success());
-    command::restrict(&mut child, allowed, Duration::ZERO);
+    command::restrict(&mut child, allowed.to_vec(), Duration::ZERO);
     assert_eq!(
         child.status().unwrap_err().raw_os_error(),
         Some(libc::ETIMEDOUT)
     );
     Ok(())
+}
+
+#[test]
+fn probe_mounts_the_runtime_without_guest_inputs_or_emulator_launch() -> Result<()> {
+    if uid() == 0 {
+        return Ok(());
+    }
+    let (root, pin) = fixture()?;
+    let runtime = Runtime::open(uid(), root.path(), &pin, LIFETIME)?;
+    let command = command::probe_command(&runtime, elapsed()? + LIFETIME)?;
+    assert_eq!(command.get_program(), "/usr/bin/bwrap");
+    let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+    let (mounts, probe) = args.split_at(args.iter().position(|arg| *arg == "--").unwrap());
+    assert!(mounts.contains(&"--unshare-all"));
+    assert!(mounts.contains(&"--disable-userns"));
+    assert!(
+        mounts
+            .windows(3)
+            .any(|args| args == ["--dev-bind", "/dev/kvm", "/dev/kvm"])
+    );
+    assert_eq!(
+        mounts.iter().filter(|arg| **arg == "--ro-bind-fd").count(),
+        3
+    );
+    assert!(!mounts.contains(&"--ro-bind-data"));
+    assert!(matches!(probe, ["--", "/usr/bin/python3", "-ISB", "-c", _]));
+    Ok(())
+}
+
+#[test]
+fn probe_rejects_failure_and_reaps_timed_out_children() -> Result<()> {
+    use std::{
+        os::unix::process::ExitStatusExt,
+        process::{Command, Stdio},
+    };
+    let dir = tempfile::tempdir()?;
+    let deadline = elapsed()? + LIFETIME;
+    let spawn = |program, args: &[&str]| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .current_dir(dir.path())
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command::restrict(&mut command, vec![], deadline);
+        command.spawn()
+    };
+    let mut failed = spawn("/usr/bin/false", &[])?;
+    assert!(process::wait_for_probe(&mut failed, deadline).is_err());
+    assert_eq!(failed.try_wait()?.unwrap().code(), Some(1));
+    let mut stalled = spawn("/usr/bin/sleep", &["30"])?;
+    assert!(process::wait_for_probe(&mut stalled, Duration::ZERO).is_err());
+    assert_eq!(stalled.try_wait()?.unwrap().signal(), Some(libc::SIGKILL));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires unprivileged user namespaces, Bubblewrap and KVM"]
+fn live_probe_checks_kvm_without_booting_a_guest() -> Result<()> {
+    let (root, pin) = fixture()?;
+    Runtime::open(uid(), root.path(), &pin, LIFETIME)?.probe()
 }
 
 #[tokio::test]

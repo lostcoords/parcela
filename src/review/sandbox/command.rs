@@ -11,33 +11,23 @@ use std::{
     time::Duration,
 };
 
-pub(super) fn guest_command(
-    boot: &Boot,
+fn sandbox_command(
     runtime: &Runtime,
-    peer: OwnedFd,
-    decision: &Launch,
+    guest: Option<(&Boot, OwnedFd)>,
+    deadline: Duration,
 ) -> Result<Command> {
-    // A broker callback may have inspected a Boot before handoff. A
-    // descriptor positioned part way through an image cannot be booted.
-    for mut file in [boot.kernel(), boot.initrd(), boot.source()] {
-        ensure!(file.stream_position()? == 0, "review boot input advanced");
-    }
-    let fds = [
-        boot.kernel().as_raw_fd(),
-        boot.initrd().as_raw_fd(),
-        boot.source().as_raw_fd(),
+    let mut fds = vec![
         runtime.executable.file.as_raw_fd(),
         runtime.libraries.file.as_raw_fd(),
         runtime.firmware.file.as_raw_fd(),
     ];
-    ensure!(fds.iter().all(|fd| *fd > 2), "unsafe review descriptor");
     let mut command = Command::new("/usr/bin/bwrap");
     command
         .current_dir("/")
         .env_clear()
         .env("PATH", "/usr/bin")
         .env("HOME", "/tmp")
-        .stdin(Stdio::from(peer))
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .args([
@@ -75,25 +65,53 @@ pub(super) fn guest_command(
             "33554432",
             "--tmpfs",
             "/tmp",
-            "--ro-bind-data",
-            &fds[0].to_string(),
-            "/kernel",
-            "--ro-bind-data",
-            &fds[1].to_string(),
-            "/initrd",
-            "--ro-bind-data",
-            &fds[2].to_string(),
-            "/source",
             "--ro-bind-fd",
-            &fds[3].to_string(),
+            &fds[0].to_string(),
             "/emulator/bin/qemu-system-x86_64",
             "--ro-bind-fd",
-            &fds[4].to_string(),
+            &fds[1].to_string(),
             "/emulator/lib",
             "--ro-bind-fd",
-            &fds[5].to_string(),
+            &fds[2].to_string(),
             "/emulator/share/qemu",
         ]);
+    if let Some((boot, peer)) = guest {
+        command.stdin(Stdio::from(peer));
+        for (mut file, path) in [
+            (boot.kernel(), "/kernel"),
+            (boot.initrd(), "/initrd"),
+            (boot.source(), "/source"),
+        ] {
+            // The broker may have inspected a Boot before handoff.
+            ensure!(file.stream_position()? == 0, "review boot input advanced");
+            let fd = file.as_raw_fd();
+            fds.push(fd);
+            command.args(["--ro-bind-data", &fd.to_string(), path]);
+        }
+    }
+    ensure!(fds.iter().all(|fd| *fd > 2), "unsafe review descriptor");
+    command.args(["--remount-ro", "/", "--", "/usr/bin/python3", "-ISB", "-c"]);
+    restrict(&mut command, fds, deadline);
+    Ok(command)
+}
+
+pub(super) fn probe_command(runtime: &Runtime, deadline: Duration) -> Result<Command> {
+    let mut command = sandbox_command(runtime, None, deadline)?;
+    // Linux x86-64 kvm.h: KVM_GET_API_VERSION = _IO(0xAE, 0), KVM_API_VERSION = 12.
+    command.arg(concat!(
+        "import fcntl, sys\n",
+        "with open('/dev/kvm', 'r+b', buffering=0) as kvm:\n",
+        "    sys.exit(fcntl.ioctl(kvm, 0xAE00) != 12)\n",
+    ));
+    Ok(command)
+}
+
+pub(super) fn guest_command(
+    boot: &Boot,
+    runtime: &Runtime,
+    peer: OwnedFd,
+    decision: &Launch,
+) -> Result<Command> {
     // The existing watchdog runs in the private PID namespace. Its boot
     // clock deadline expires even if the driver is stopped or suspended.
     let deadline = decision.checked_at() + runtime.lifetime;
@@ -101,13 +119,8 @@ pub(super) fn guest_command(
         .valid_until()
         .min(decision.confirm_by())
         .min(deadline);
+    let mut command = sandbox_command(runtime, Some((boot, peer)), boot_by)?;
     command.args([
-        "--remount-ro",
-        "/",
-        "--",
-        "/usr/bin/python3",
-        "-ISB",
-        "-c",
         concat!(
             "import time, sys\n",
             "if time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= int(sys.argv.pop(1)): sys.exit(124)\n",
@@ -160,11 +173,10 @@ pub(super) fn guest_command(
             boot.snapshot().sha256,
         ),
     ]);
-    restrict(&mut command, fds, boot_by);
     Ok(command)
 }
 
-pub(super) fn restrict(command: &mut Command, fds: [i32; 6], boot_by: Duration) {
+pub(super) fn restrict(command: &mut Command, fds: Vec<i32>, boot_by: Duration) {
     let parent = std::process::id();
     // SAFETY: only async-signal-safe Linux syscalls between fork and exec.
     // Mark even inherited, non-CLOEXEC host credentials close-on-exec.
@@ -191,7 +203,7 @@ pub(super) fn restrict(command: &mut Command, fds: [i32; 6], boot_by: Duration) 
             {
                 return Err(io::Error::last_os_error());
             }
-            for fd in fds {
+            for &fd in &fds {
                 if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
                     return Err(io::Error::last_os_error());
                 }

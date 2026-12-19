@@ -153,16 +153,41 @@ impl Process {
     }
 }
 
+pub(super) fn wait_for_probe(child: &mut Child, deadline: Duration) -> Result<()> {
+    let mut wait = || -> Result<()> {
+        loop {
+            ensure!(elapsed()? < deadline, "review sandbox probe timed out");
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "review sandbox or KVM unavailable");
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    if let Err(error) = wait() {
+        kill_and_reap(child).context("review sandbox probe cleanup pending")?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn kill_and_reap(child: &mut Child) -> Result<()> {
+    if child.try_wait()?.is_none() {
+        // A concurrent exit can race the signal. Always attempt to reap.
+        let _ = child.kill();
+        let end = Instant::now() + LIMIT;
+        while child.try_wait()?.is_none() {
+            ensure!(Instant::now() < end, "review sandbox cleanup pending");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    Ok(())
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
         // Unwinding cannot release capacity. Reap only our own child,
         // bounded even if a kernel operation prevents immediate exit.
-        if let Ok(None) = self.child.try_wait() {
-            let _ = self.child.kill();
-            let end = Instant::now() + LIMIT;
-            while Instant::now() < end && matches!(self.child.try_wait(), Ok(None)) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
+        let _ = kill_and_reap(&mut self.child);
     }
 }
