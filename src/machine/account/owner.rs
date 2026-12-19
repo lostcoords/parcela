@@ -159,6 +159,23 @@ pub fn spawn(account: &Account, id: Uuid, run: Uuid, recover: bool) -> Result<Id
     identity?.context("workspace owner exited before registration")
 }
 
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("start cancelled")
+    }
+}
+
+fn enrolled(account: &Account) -> Result<()> {
+    let policy = Machine::load()?;
+    let current = policy.account(account.uid)?;
+    ensure!(current.id == account.id, "account_disabled");
+    current.proof()?;
+    Ok(())
+}
+
 pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
     policy::require_installed_executable()?;
     let account = ipc::account()?;
@@ -238,6 +255,9 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
             Phase::Uncertain
         } else if cleanup.is_err() || hooks {
             Phase::CleanupFailed
+        } else if error.is::<Cancelled>() {
+            report.phase = Phase::Stopped;
+            return report.save(&root, None);
         } else {
             Phase::Failed
         };
@@ -270,6 +290,14 @@ fn supervise(
     retry: bool,
 ) -> Result<()> {
     let signals = Signals::new()?;
+    let authorize = |run, allow_stop| -> Result<()> {
+        enrolled(account)?;
+        ensure!(
+            allow_stop || (signals.received() == 0 && !stopping(root, run)?),
+            Cancelled
+        );
+        Ok(())
+    };
     let (document, manifest) = launch.checkout.confirmed(None)?;
     ensure!(
         document == launch.document,
@@ -319,16 +347,7 @@ fn supervise(
             report.run,
             recover,
             || {
-                ensure!(
-                    recover || (signals.received() == 0 && !stopping(root, report.run)?),
-                    "start cancelled"
-                );
-                let current = Machine::load()?;
-                ensure!(
-                    current.account(account.uid)?.id == account.id,
-                    "account_disabled"
-                );
-                account.proof()?;
+                authorize(report.run, recover)?;
                 report.compose_owed = true;
                 report.save(root, None)
             },
@@ -339,7 +358,9 @@ fn supervise(
     let start = if recover {
         data::recover(account, &workspace, &manifest)?
     } else {
-        data::begin(account, &workspace, &manifest)?
+        data::begin(account, &workspace, &manifest, || {
+            authorize(report.run, false)
+        })?
     };
     let setup = start.setup();
     if recover && setup && !report.children.contains_key("setup") {
@@ -356,6 +377,9 @@ fn supervise(
     }
     let mut replacement = None;
     let mut setup_pending = setup;
+    // Only this fresh owner can prove it never permitted setup. An
+    // interrupted owner's missing setup record is still uncertain.
+    let mut setup_permitted = recover || !setup;
     let mut ready_once = report.reached_ready;
     let mut last = Instant::now();
     let mut waiting = Duration::ZERO;
@@ -365,10 +389,7 @@ fn supervise(
     loop {
         let now = Instant::now();
         if now >= check_account {
-            let policy = Machine::load()?;
-            let current = policy.account(account.uid)?;
-            ensure!(current.id == account.id, "account_disabled");
-            current.proof()?;
+            enrolled(account)?;
             check_account = now + Duration::from_millis(500);
         }
         if signals.received() != 0 || stopping(root, report.run)? || report.phase == Phase::Stopping
@@ -397,13 +418,18 @@ fn supervise(
                     .context("missing Compose assignment for stop")?
                     .verify_stop()?;
             }
-            report.save(root, Some(state))
+            report.save(root, Some(state))?;
+            // The command is still gated. Recheck after every blocking
+            // verification and durable write before releasing the job.
+            authorize(report.run, report.phase == Phase::Stopping)?;
+            setup_permitted |= report.children.contains_key("setup");
+            Ok(())
         }) {
             Ok(changed) => changed,
             Err(error) if report.phase != Phase::Stopping => {
                 graph.stop();
                 report.phase = Phase::Stopping;
-                report.error = Some(format!("{error:#}"));
+                report.error = (!error.is::<Cancelled>()).then(|| format!("{error:#}"));
                 true
             }
             Err(error) => return Err(error),
@@ -430,6 +456,15 @@ fn supervise(
         }
         if report.phase == Phase::Stopping {
             if graph.finished().is_some() {
+                if !setup_permitted {
+                    data::resolve_setup(
+                        account,
+                        &workspace,
+                        &manifest,
+                        workspace.context.generation,
+                        data::Resolution::Retry,
+                    )?;
+                }
                 if let Some(failure) = graph.stop_failure() {
                     report.error = Some(if report.compose_owed {
                         format!(

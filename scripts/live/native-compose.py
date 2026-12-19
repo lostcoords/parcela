@@ -9,6 +9,7 @@ import ssl
 import sys
 
 import compose_controls
+import compose_probes
 
 guest = importlib.import_module("native-accounts")
 MANIFEST = """version: 1
@@ -142,6 +143,7 @@ def rejected_start():
 
 def exercise():
     rejected_start()
+    compose_probes.exercise(sys.modules[__name__])
     a, b = prepare("left"), prepare("right")
     settings = a / "compose.yaml"
     owned(settings, COMPOSE.replace("    command:", "    ports: ['5432']\n    command:"))

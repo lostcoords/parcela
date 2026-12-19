@@ -75,7 +75,12 @@ impl Program {
 
 impl Binding {
     fn client(&self) -> Result<Client> {
-        let client = Client::open(self.context)?;
+        self.client_until(Instant::now() + Duration::from_secs(25))
+    }
+
+    fn client_until(&self, deadline: Instant) -> Result<Client> {
+        let mut client = Client::open(self.context)?;
+        client.deadline = client.deadline.min(deadline);
         ensure!(client.daemon()? == self.daemon, "Docker engine changed");
         Ok(client)
     }
@@ -88,8 +93,8 @@ impl Binding {
         self.program.as_mut().context("unverified Compose recipe")
     }
 
-    fn probe(&self, require_running: bool) -> Result<bool> {
-        let client = self.client()?;
+    fn probe(&self, require_running: bool, deadline: Instant) -> Result<bool> {
+        let client = self.client_until(deadline)?;
         let ids = self.ids()?;
         let mut args = vec!["container", "inspect", "--"];
         args.extend(ids.values().map(String::as_str));
@@ -222,9 +227,23 @@ impl Inventory {
     }
 }
 
+const PROBE_INTERVAL: Duration = Duration::from_secs(2);
+
 pub(in crate::machine) struct Session {
     binding: Binding,
+    recovered_healthy: bool,
     probe_at: Instant,
+    probe: Option<thread::JoinHandle<Result<bool>>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // The CLI capture has its own deadline. Reap it before releasing
+        // owner.lock, including on a simultaneous explicit stop.
+        if let Some(probe) = self.probe.take() {
+            let _ = probe.join();
+        }
+    }
 }
 
 impl Session {
@@ -286,6 +305,7 @@ impl Session {
         let boot = process::boot_id()?;
         let (scope, states) = binding.observe(&record, !recover)?;
         binding.verify(&scope)?;
+        let recovered_healthy = !recover || states.values().all(|state| state.ready);
         if recover {
             ensure!(
                 program.active.as_ref().is_some_and(|a| a.run == run
@@ -331,20 +351,21 @@ impl Session {
             binding.clear_pending()?;
             inv.persist(&mut record, &binding)?;
         }
-        let session = Self {
-            binding,
-            probe_at: Instant::now(),
-        };
         let deadline =
             Instant::now() + Duration::from_secs(manifest.readiness_timeout_seconds.min(30));
         // A recovered graph may already be stopping. Its first supervisor
         // tick checks stop intent and health before any process advances.
-        while !recover && !session.binding.probe(true)? {
+        while !recover && !binding.probe(true, deadline)? {
             arm()?;
             ensure!(Instant::now() < deadline, "Compose health check timed out");
             thread::sleep(Duration::from_millis(250));
         }
-        Ok(session)
+        Ok(Self {
+            binding,
+            recovered_healthy,
+            probe_at: Instant::now() + PROBE_INTERVAL,
+            probe: None,
+        })
     }
 
     pub fn export(&self, variables: &mut BTreeMap<String, Option<String>>) -> Result<()> {
@@ -355,13 +376,39 @@ impl Session {
     pub fn verify_stop(&self) -> Result<()> {
         // The original daemon may have restarted. An exact, stopped
         // container can still be inspected by a cleanup hook.
-        self.binding.probe(false).map(|_| ())
+        self.binding
+            .probe(false, Instant::now() + Duration::from_secs(5))
+            .map(|_| ())
     }
 
     pub fn tick(&mut self) -> Result<()> {
-        if Instant::now() >= self.probe_at {
-            ensure!(self.binding.probe(true)?, "Compose dependency is unhealthy");
-            self.probe_at = Instant::now() + Duration::from_secs(2);
+        ensure!(self.recovered_healthy, "Compose dependency is unhealthy");
+        let now = Instant::now();
+        if let Some(probe) = &self.probe {
+            if !probe.is_finished() {
+                ensure!(now < self.probe_at, "Compose health check timed out");
+                return Ok(());
+            }
+            let ready = self
+                .probe
+                .take()
+                .context("missing Compose health check")?
+                .join()
+                .map_err(|_| anyhow::anyhow!("Compose health check failed"))??;
+            ensure!(ready, "Compose dependency is unhealthy");
+        }
+        // Keep serving the account heartbeat during slow inspections. At
+        // most one read-only probe runs, with a hard deadline for the
+        // entire batch. A late result cannot extend the evidence window.
+        if now >= self.probe_at {
+            let binding = self.binding.clone();
+            let deadline = now + PROBE_INTERVAL;
+            self.probe_at = deadline;
+            self.probe = Some(thread::Builder::new().spawn(move || {
+                let ready = binding.probe(true, deadline)?;
+                ensure!(Instant::now() < deadline, "Compose health check timed out");
+                Ok(ready)
+            })?);
         }
         Ok(())
     }

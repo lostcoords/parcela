@@ -82,6 +82,28 @@ impl Fixture {
 }
 
 #[test]
+fn cancellation_before_setup_preserves_a_fresh_claim() -> Result<()> {
+    let f = Fixture::new()?;
+    let workspace = f.workspace("cancelled")?;
+    let denied = f
+        .inventory
+        .clone()
+        .begin_checked(&workspace, &f.manifest, || {
+            anyhow::bail!("cancelled after the inventory lock")
+        });
+    assert!(denied.is_err());
+    let record = f
+        .inventory
+        .inspect(&workspace, &f.manifest)?
+        .resource
+        .context("lost initial claim")?;
+    assert_eq!(record.generation, 0);
+    assert_eq!(record.setup, Setup::Fresh);
+    assert!(f.inventory.begin(&workspace, &f.manifest)?.setup());
+    Ok(())
+}
+
+#[test]
 fn generation_and_enrollment_bind_initial_setup_across_crash_and_rename() -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;

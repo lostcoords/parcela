@@ -16,11 +16,11 @@ guest_memory_mb=4096
 source "$base/scripts/live/arch-vm.sh"
 cd "$base"
 if (( rootless )); then
-    groups=14
+    groups=16
     [[ -x "$root/usr/bin/rootlesskit" ]] || { echo "Supply signed RootlessKit package" >&2; exit 2; }
     touch "$root/test-rootless"
 else
-    groups=16
+    groups=18
     cargo test --no-run --lib --locked --message-format=json >"$tmp/artifact"
     binary=$(python3 - "$tmp/artifact" <<'PY'
 import json, sys
@@ -34,6 +34,7 @@ PY
 fi
 install -m644 "$base"/scripts/live/native-{app,accounts,compose}.py "$root/"
 install -m644 "$base/scripts/live/native-compose-controls.py" "$root/compose_controls.py"
+install -m644 "$base/scripts/live/native-compose-probes.py" "$root/compose_probes.py"
 for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
     if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi

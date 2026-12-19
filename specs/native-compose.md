@@ -125,6 +125,18 @@ over the same verified local socket. The candidate requires API version
 A lost start reply leaves that exact ID pending until the original daemon
 can prove the outcome.
 
+Before recording pending setup and before releasing a host command,
+the supervisor checks enrollment and the run's stop request again. If
+the owner can prove it never authorized setup, cancelling leaves setup
+available for the next explicit start. An uncertain setup still needs
+inspection.
+
+While the application runs, one background check inspects all pinned
+containers together. The owner can keep reporting a healthy application
+during a slow check. If the batch exceeds its two-second deadline or
+reports a failed dependency, the owner withdraws the route and stops
+the graph.
+
 Use `parcela down` to stop the host graph and then the recorded containers.
 If a custom host stop fails, private dependencies can still be running.
 Inspect the failure and retry the exact run. The retry verifies the saved
@@ -153,23 +165,35 @@ when requested. A retry cannot select an identically named replacement.
 
 ## Isolated evidence
 
-`scripts/check-compose-vm` boots a disposable Linux KVM guest with no
-network adapter, a local daemon and an image assembled from signed guest
-packages. Supply signed Arch bootstrap, Docker, Compose, containerd,
+`scripts/check-compose-vm` boots a disposable 4 GiB Linux KVM guest with
+no network adapter, a local daemon and an image assembled from signed
+guest packages. Supply signed Arch bootstrap, Docker, Compose, containerd,
 runc, libpathrs, Python and any required shared-library packages in that
 order. Their detached signatures must be adjacent.
 
-The installed test exercises two same-label HTTPS checkouts, setup through
-exact writer and reader IDs, refusal of dashboard start and restart,
-confirmed stop with a second account, stale credentials and preserved
-containers, a killed workspace owner, immediate stop during owner recovery, a failed
-host stop hook that needs an active container on retry, a changed
-file and context, stale stop, withdrawal after a dependency exits and stop
-with a missing checkout. Five consecutive run-checked retries against a
-replacement daemon on the original socket must leave cleanup pending.
-Only the original daemon and exact run can finish it. Independent stopped-resource tests
-cover foreign labels, cross-project network modes, interrupted cleanup
-and retained volume bytes.
+The installed checks require all of the following outcomes.
+
+- Two same-label HTTPS checkouts use separate volumes and exact writer
+  and reader IDs. A missing executable stops an already started sibling
+  before setup and releases the lease.
+- Pausing the real Docker inspection process for eight containers with
+  `SIGSTOP` allows a checked stop before setup. Resuming a later inspection
+  after 1.3 seconds preserves the same SSE connection. Holding the next
+  check past its deadline closes that stream and withdraws the application.
+- The dashboard refuses start, service restart, cross-account approvals,
+  mismatched workspaces and stale stops. The owner's confirmed stop
+  preserves container IDs and volume contents.
+- A killed owner can resume or stop the exact graph. A failed host stop
+  retains its dependencies through changed-input and changed-file retries.
+  A lost dependency withdraws the route. A missing checkout with no
+  outstanding host stop still permits cleanup.
+- Five exact retries against a replacement daemon on the original socket
+  retain the lease and never run a pending host stop. Only the original
+  daemon and reviewed run finish cleanup.
+
+Additional stopped-resource tests in the machine guest cover foreign
+labels, cross-project network modes, interrupted cleanup and retained
+volume bytes.
 
 The default fixture uses an account with explicit access to the guest's
 rootful Docker daemon. Run `scripts/check-compose-vm --rootless` with

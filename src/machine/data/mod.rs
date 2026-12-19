@@ -151,8 +151,13 @@ pub fn preflight(account: &Account, workspace: &Workspace, manifest: &Manifest) 
 
 /// Call exactly once on a fresh run after port assignment and configuration
 /// validation, before Supervisor::new creates directories or starts hooks.
-pub fn begin(account: &Account, workspace: &Workspace, manifest: &Manifest) -> Result<Start> {
-    Inventory::open(account)?.begin(workspace, manifest)
+pub fn begin(
+    account: &Account,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    authorize: impl FnOnce() -> Result<()>,
+) -> Result<Start> {
+    Inventory::open(account)?.begin_checked(workspace, manifest, authorize)
 }
 
 /// Recover the original graph without starting a missing setup child.
@@ -236,7 +241,17 @@ pub fn restore(
 }
 
 impl Inventory {
+    #[cfg(test)]
     fn begin(self, workspace: &Workspace, manifest: &Manifest) -> Result<Start> {
+        self.begin_checked(workspace, manifest, || Ok(()))
+    }
+
+    fn begin_checked(
+        self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+        authorize: impl FnOnce() -> Result<()>,
+    ) -> Result<Start> {
         let _lock = self.lock()?;
         let generation = workspace.context.generation;
         ensure!(generation > 0, "missing workspace generation");
@@ -244,10 +259,19 @@ impl Inventory {
         view.allow_start()?;
         let mut record = match view.resource {
             Some(record) => record,
-            None => self.claim(workspace, manifest, None)?,
+            None => {
+                // Claim creates a directory. Keep its ownership recorded
+                // even if the final authority check cancels this start.
+                let record = self.claim(workspace, manifest, None)?;
+                self.save(&record)?;
+                record
+            }
         };
         ensure!(generation > record.generation, "stale workspace generation");
         let setup = manifest.hooks.setup.is_some() && record.setup == Setup::Fresh;
+        // Recheck stop and enrollment after any dependency probe and wait
+        // for the inventory lock, immediately before recording setup.
+        authorize()?;
         if setup {
             record.setup = Setup::Pending { generation };
         }
