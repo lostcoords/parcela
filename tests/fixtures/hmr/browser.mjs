@@ -40,14 +40,18 @@ export function testProfile(dir) {
       verify(ca);
       for (const db of stores) nss(db, '-D', '-n', identity(ca));
     },
-    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost } = {}) {
+    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer } = {}) {
       if (loopbackHost !== undefined && (nativeResolution || guestAdapter || !/^[a-z0-9.-]+$/.test(loopbackHost))) {
         throw new Error('Expected one loopback test hostname');
       }
       if (lanHost !== undefined && (nativeResolution || guestAdapter || loopbackHost || !/^[a-z0-9-]+[.]local$/.test(lanHost))) {
         throw new Error('Expected one guest LAN hostname');
       }
-      const target = lanHost ? lanHost + ' 192.168.52.1' : (loopbackHost ?? '*.localhost') + ' 127.0.0.1';
+      if (devicePeer !== undefined && (!/^[123]$/.test(String(devicePeer)) ||
+          !/^[a-z0-9-]+\.tail-test\.ts\.net$/.test(loopbackHost))) {
+        throw new Error('Expected one isolated device peer');
+      }
+      const target = lanHost ? lanHost + ' 192.168.52.1' : (loopbackHost ?? '*.localhost') + ' 127.0.0.1' + (devicePeer ? ':3644' + devicePeer : '');
       return chromium.launchPersistentContext(join(home, 'profile'), {
         headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined, env,
         args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync',

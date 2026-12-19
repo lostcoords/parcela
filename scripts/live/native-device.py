@@ -1,0 +1,336 @@
+"""Booted by check-native-device-vm with a synthetic transport. Never a real key."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import pty
+import select
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import time
+
+from accounts import MANIFEST, cli, home, poll, run
+
+STAGE = "/opt/parcela/staging/parcela"
+CURRENT = "/opt/parcela/bin/parcela"
+ZONE = Path("/run/parcela-vm-embedded")
+SAVED = Path("/disk/private-fixture")
+APPROVED = Path("/etc/private-policy.json")
+ROOT = Path("/device-root.crt")
+PEERS = ["alice", "bob"]
+
+
+def operator(*args, binary=CURRENT, file=None, success=True):
+    proc = subprocess.run([binary, "--json", "install", *args], stdin=file or subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60)
+    assert (proc.returncode == 0) == success, (args, proc.returncode, proc.stdout[:512], proc.stderr[:230])
+    if success:
+        return json.loads(proc.stdout)
+
+
+def provision(tailnet=None, binary=CURRENT, success=True):
+    doc = {"schema": 1, "local": {"port": 32443}, "accounts": [
+        {"login": login, "headless": True} for login in PEERS]}
+    if tailnet is not None:
+        doc["tailnet"] = tailnet
+    APPROVED.write_text(json.dumps(doc))
+    APPROVED.chmod(0o600)
+    return operator("--policy", APPROVED, binary=binary, success=success)
+
+
+def edge_file(path):
+    os.chown(path, 0, pwd.getpwnam("parcela-edge").pw_gid)
+    path.chmod(0o750 if path.is_dir() else 0o640)
+
+
+def certificate(host, name):
+    request = Path("/root/leaf.csr")
+    ext = Path("/root/extensions")
+    ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                   "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:" + host + "\n")
+    key, chain = (ZONE / (name + ext) for ext in (".key", ".crt"))
+    subprocess.run(["openssl", "req", "-new", "-newkey", "ec", "-nodes", "-pkeyopt",
+                    "ec_paramgen_curve:prime256v1", "-subj", "/CN=" + host, "-keyout",
+                    key, "-out", request], check=True)
+    subprocess.run(["openssl", "x509", "-req", "-in", request, "-CA", ROOT,
+                    "-CAkey", "/root/device-root.key", "-set_serial", str(secrets.randbits(120)),
+                    "-days", "1", "-extfile", ext, "-out", chain], check=True)
+    for path in (chain, key):
+        edge_file(path)
+
+
+def enroll():
+    ZONE.mkdir(mode=0o700)
+    edge_file(ZONE)
+    secret = ("tskey-auth-VMONLY" + secrets.token_hex(16)).encode("ascii")
+    digest = ZONE / "auth.sha256"
+    digest.write_text(hashlib.sha256(secret).hexdigest())
+    edge_file(digest)
+    opts = ("--enroll-tailnet",)
+    with open("/run/one-use", "w+b") as file:
+        file.write(secret + b"\n")
+        file.seek(0)
+        os.fchmod(file.fileno(), 0o644)
+        operator(*opts, file=file, success=False)
+        assert file.tell() == 0
+        os.fchmod(file.fileno(), 0o600)
+        assert operator(*opts, "--plan", file=file)["plan"] and file.tell() == 0
+        receipt = operator(*opts, file=file)
+    Path("/run/one-use").unlink()
+    digest.unlink()
+    assert receipt["changed"] and receipt["device"] == {
+        "node": "vm-device", "tailnet": "vm-tailnet",
+        "ips": ["100.64.77.1"], "fqdn": receipt["name"] + ".tail-test.ts.net"}
+    assert secret not in Path("/var/lib/parcela/installation.json").read_bytes()
+    assert operator(*opts)["device"] == receipt["device"]
+    run("alice", "cat", "/var/lib/parcela/edge/tsnet/parcela-device.json", success=False)
+    print("PASS protected enrollment input, unchanged plan, repeatable receipt and private state")
+    return {k: receipt[k] for k in ("name", "device")}
+
+
+def diagnosis(login):
+    return json.loads(run(login, "parcela", "--json", "doctor"))
+
+
+def wait_ready(login, host):
+    deadline = time.monotonic() + 32
+    while True:
+        report = diagnosis(login)
+        remote = report.get("remote_dashboard") or {}
+        if report["ready"] and remote.get("url") == "https://" + host + "/":
+            assert remote["ready"] and report["capabilities"]["remote_dashboard"]
+            break
+        assert time.monotonic() < deadline, (login, report["reason"], remote, report["agent"])
+        time.sleep(0.25)
+
+
+def leaf(host, peer=1):
+    ctx = ssl.create_default_context(cafile=ROOT)
+    ctx.set_alpn_protocols(["http/1.1"])
+    with socket.create_connection(("127.0.0.1", 36440 + peer), 4) as raw:
+        with ctx.wrap_socket(raw, server_hostname=host) as conn:
+            assert conn.getpeercert()["subjectAltName"] == (("DNS", host),)
+            return conn.getpeercert(binary_form=True)
+
+
+def marker(name):
+    path = ZONE / name
+    path.touch()
+    edge_file(path)
+    return path
+
+
+def prepare():
+    for login in PEERS:
+        project = home(login)
+        project.mkdir(mode=0o700)
+        (project / "parcela.yaml").write_text(MANIFEST)
+        for entry in (project, project / "parcela.yaml"):
+            shutil.chown(entry, login, login)
+    provision(binary=STAGE)
+    assert all("remote_dashboard" not in diagnosis(login) for login in PEERS)
+    policy = enroll()
+    host = policy["device"]["fqdn"]
+    certificate(host, "device")
+    certificate(host, "device-next")
+    policy.update(names="services", dashboard=PEERS)
+    provision(policy, success=False)
+    policy["acknowledge_public_ct"] = True
+    provision(policy)
+    for login in PEERS:
+        wait_ready(login, host)
+    one = leaf(host)
+    marker("renew")
+    poll(lambda: leaf(host) != one)
+    print("PASS two enrolled boot agents, protected device HTTPS, CT opt-in and synthetic leaf renewal")
+    return host
+
+
+class Browser:
+    def __init__(self, login, host, peer):
+        self.login = login
+        self.peer = peer
+        binary = "/opt/brave-bin/brave" if login == "alice" else "/usr/lib/chromium/chromium"
+        self.proc = subprocess.Popen(
+            ["setpriv", "--reuid=observer", "--regid=observer", "--init-groups",
+             "env", "-i", "HOME=/home/observer", "USER=observer", "PATH=/usr/bin",
+             "PARCELA_CHROMIUM_EXECUTABLE=" + binary, "node",
+             "/suite/check-device-installed.mjs", host, str(peer), login],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/home/observer", text=True)
+
+    def step(self, op):
+        print(op, file=self.proc.stdin, flush=True)
+        assert select.select([self.proc.stdout], [], [], 24)[0], ("browser hung", self.login, op)
+        data = self.proc.stdout.readline()
+        assert data, ("browser exited", self.login, op)
+        response = json.loads(data)
+        if op == "pair":
+            return response
+        assert response == "ok"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        self.proc.stdin.close()
+        status = self.proc.wait(timeout=12)
+        assert error[0] or not status
+
+
+class Terminal:
+    def __init__(self, login):
+        self.fd, slave = pty.openpty()
+        self.proc = subprocess.Popen(
+            ["setpriv", "--reuid=" + login, "--regid=" + login, "--init-groups",
+             "env", "HOME=/home/" + login, "USER=" + login, "parcela", "ui", "--pair"],
+            stdin=slave, stdout=slave, stderr=slave, cwd=home(login))
+        os.close(slave)
+
+    def read(self, message):
+        buf = b""
+        while message.encode() not in buf:
+            assert select.select([self.fd], [], [], 15)[0], "terminal timed out"
+            try:
+                more = os.read(self.fd, 2048)
+            except OSError:
+                more = b""
+            if not more:
+                # The prompt can contain an out-of-band comparison code.
+                assert False, ("pairing closed before prompt", message)
+            buf += more
+            assert len(buf) < 8192
+        return buf.decode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        os.close(self.fd)
+        self.proc.wait(timeout=12)
+
+
+def approve(browser, host, *, cancel=False, competing=False):
+    login = browser.login
+    with Terminal(login) as terminal:
+        assert host in terminal.read("invitation expires")
+        if competing:
+            with Terminal("bob") as second:
+                assert second.proc.wait(timeout=10) != 0
+        code = browser.step("pair")
+        identity = terminal.read("Enter cancels")
+        assert code in identity and f"vm-peer-{browser.peer} (user {200+browser.peer})" in identity
+        os.write(terminal.fd, b"wrong\n" if cancel else code.encode() + b"\n")
+        assert (terminal.proc.wait(timeout=15) != 0) == cancel
+    if not cancel:
+        browser.step("login")
+        browser.step("save")
+
+
+def devices(login):
+    return cli(login, "ui", "--devices")["devices"]
+
+
+def approvals(host):
+    running = cli("alice", "up")
+    assert running["ready"] and not running["shares"]
+    run("alice", "parcela", "ui", "--pair", success=False)
+    with Browser("alice", host, 3) as abandoned:
+        abandoned.step("start")
+        approve(abandoned, host, cancel=True, competing=True)
+        assert not devices("alice") and not devices("bob")
+        abandoned.step("reject")
+    print("PASS copied URL, competing account, noninteractive approval and incorrect code rejected")
+    with Browser("alice", host, 1) as alice:
+        approve(alice, host)
+        assert devices("alice") == [{"node": "vm-peer-1", "user": 201, "active": True}]
+        with Browser("alice", host, 3) as copy:
+            copy.step("restore")
+            copy.step("reject")
+        with Browser("bob", host, 2) as bob:
+            approve(bob, host)
+            alice.step("state")
+            bob.step("state")
+            one = leaf(host)
+            (ZONE / "renew").unlink()
+            poll(lambda: leaf(host) != one)
+            alice.step("state")
+            bob.step("state")
+            assert devices("bob") == [{"node": "vm-peer-2", "user": 202, "active": True}]
+    print("PASS Brave and Chromium independently paired to two accounts, synced credential rejected on another peer")
+
+
+def reopen(host):
+    stopped = cli("alice", "status")
+    assert not stopped["active"] and not stopped["shares"] and stopped["state"] == "stopped"
+    with Browser("alice", host, 1) as alice, Browser("bob", host, 2) as bob:
+        for browser in (alice, bob):
+            browser.step("restore")
+            browser.step("login")
+        alice.step("up")
+        assert cli("alice", "status", "--wait")["ready"]
+        alice.step("down")
+        assert cli("alice", "status")["state"] == "stopped"
+        print("PASS no automatic run, confirmed start and stop from the private dashboard")
+
+        service = "parcela-agent-" + str(pwd.getpwnam("alice").pw_uid) + ".service"
+        subprocess.run(["systemctl", "kill", "-s", "KILL", "--kill-whom=main", service], check=True)
+        alice.step("denied")
+        bob.step("state")
+        wait_ready("alice", host)
+        alice.step("login")
+        marker("rekey-1")
+        time.sleep(0.7)
+        alice.step("denied")
+        bob.step("state")
+        alice.step("login")
+        print("PASS agent loss and peer key rotation close only Alice's session")
+        offline = marker("offline-1")
+        time.sleep(0.6)
+        subprocess.run(["systemctl", "restart", "parcela-edge"], check=True, timeout=35)
+        wait_ready("bob", host)
+        bob.step("denied")
+        bob.step("login")
+        offline.unlink()
+        time.sleep(0.6)
+        alice.step("denied")
+        alice.step("login")
+        print("PASS an offline peer does not block another owner during edge recovery")
+        cli("alice", "ui", "--revoke", "vm-peer-1")
+        alice.step("denied")
+        alice.step("reject")
+        bob.step("state")
+        assert not devices("alice") and devices("bob")
+        marker("identity-2")
+        poll(lambda: not devices("bob"))
+        bob.step("denied")
+        print("PASS new authentication after reboot, stale cookies rejected and revocation isolated to the owner")
+
+
+def main():
+    assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
+    assert os.listdir("/sys/class/net") == ["lo"]
+    serial = Path("/sys/block/vda/serial").read_text().strip()
+    if serial == "device-install":
+        host = prepare()
+        approvals(host)
+        shutil.copytree(ZONE, SAVED)
+    else:
+        assert serial == "device-reboot"
+        shutil.copytree(SAVED, ZONE)
+        for path in [ZONE, *ZONE.iterdir()]:
+            edge_file(path)
+        host = json.loads(APPROVED.read_text())["tailnet"]["device"]["fqdn"]
+        for login in PEERS:
+            wait_ready(login, host)
+        assert not list(Path("/run/systemd/sessions").glob("[0-9]*"))
+        assert leaf(host)
+        reopen(host)
+        print("PASS no-login cold boot reopens the same protected device and agent channels")
+
+
+if __name__ == "__main__":
+    main()

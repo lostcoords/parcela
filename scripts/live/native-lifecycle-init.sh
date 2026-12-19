@@ -11,8 +11,8 @@ mount -t sysfs sys /sys
 [[ $(ls /sys/class/net) == lo && -b /dev/vda && ! -b /dev/vdb ]] || exit 2
 phase=$(</sys/block/vda/serial)
 case $phase in
-    lifecycle-install|headless-install) mkfs.ext4 -q /dev/vda ;;
-    lifecycle-reboot|lifecycle-disable|lifecycle-uninstall|headless-reboot|headless-disable|headless-uninstall) ;;
+    lifecycle-install|headless-install|device-install) mkfs.ext4 -q /dev/vda ;;
+    device-reboot|lifecycle-reboot|lifecycle-disable|lifecycle-uninstall|headless-reboot|headless-disable|headless-uninstall) ;;
     *) exit 2 ;;
 esac
 mkdir /disk

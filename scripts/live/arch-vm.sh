@@ -35,6 +35,11 @@ done
 if [[ $guest == "$base/scripts/live/native-"* ]]; then
     (
         cd "$base"
+        if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == device ]]; then
+            # shellcheck source=scripts/live/native-device-build.sh
+            source "$base/scripts/live/native-device-build.sh"
+            exit 0
+        fi
         features=native
         if [[ $guest == "$base/scripts/live/native-guest.sh" && ${archive:-0} == 1 ]]; then
             features=native-tailnet

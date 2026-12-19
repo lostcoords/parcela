@@ -1,0 +1,39 @@
+#!/bin/bash
+# No network adapter. Real installed Linux roles and browsers, synthetic SDK.
+set -euo pipefail
+[[ $# -ge 3 && $EUID != 0 ]] || {
+    echo "Usage: $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    exit 2
+}
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-lifecycle-guest.sh"
+suite=device
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+# shellcheck source=scripts/live/native-browser-runtime.sh
+source "$base/scripts/live/native-browser-runtime.sh"
+guest_memory_mb=6144
+install -m644 "$base"/scripts/live/native-{app,device}.py "$root/"
+install -m644 "$base/scripts/live/native-accounts.py" "$root/accounts.py"
+for module in inet_diag tcp_diag; do
+    file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
+    if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
+done
+units=$root/etc/systemd/system
+sed -i -e 's/^After=basic.target$/Wants=multi-user.target\nAfter=multi-user.target/' \
+       -e '/^Type=oneshot$/a TimeoutStartSec=240' "$units/parcela-check.service"
+for template in getty@ serial-getty@; do ln -s /dev/null "$units/$template.service"; done
+unlink "$root/init"
+install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
+pack_guest
+cd "$tmp"
+truncate -s 128M task.raw
+for phase in install reboot; do
+    mkdir "$phase"
+    if ! run_guest 260 4 "$tmp/$phase" '' "device-$phase" "$(( $(boot_centiseconds) + 26000 ))" ||
+        ! grep -q "^PARCELA-DEVICE-$phase-COMPLETE" "$phase/log"; then
+        sed -E '/<launching>|#login=|__Host-parcela-|tskey-|\x1b/d;s/[a-f0-9]{32,}/[redacted]/g;s/\r$//' "$phase/log" | tail -n 55 >&2
+        exit 1
+    fi
+    grep '^PASS ' "$phase/log"
+done
