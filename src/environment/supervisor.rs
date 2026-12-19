@@ -1222,28 +1222,24 @@ mod tests {
     #[test]
     fn a_healthy_dependency_starts_its_dependents_and_shutdown_reverses_the_order() {
         let temp = tempfile::TempDir::new().unwrap();
-        let marker = temp.path().join("db-ready");
+        let ready = temp.path().join("web-ready");
         let order = temp.path().join("order");
         let mut db = node(
             "db",
-            &format!(
-                "trap 'echo db >> {order}; exit 0' TERM; touch {marker}; while :; do sleep 0.05; done",
-                order = order.display(),
-                marker = marker.display()
-            ),
+            "trap 'echo db >> order; exit 0' TERM; : > db-ready; while :; do sleep 0.05; done",
             &[],
         );
-        db.probe = Some(Probe::Exec(format!("test -f {}", marker.display())));
-        let web = node(
+        db.working_dir = temp.path().to_owned();
+        db.probe = Some(Probe::Exec("test -f db-ready".into()));
+        let mut web = node(
             "web",
-            &format!(
-                "trap 'echo web >> {}; exit 0' TERM; while :; do sleep 0.05; done",
-                order.display()
-            ),
+            "trap 'echo web >> order; exit 0' TERM; : > web-ready; while :; do sleep 0.05; done",
             &[("db", Condition::Healthy)],
         );
+        web.working_dir = temp.path().to_owned();
         let mut supervisor = Supervisor::new(vec![db, web], temp.path()).unwrap();
-        run_until(&mut supervisor, |s| s.roots().len() == 2);
+        // A PID can be visible before the shell has installed its TERM trap.
+        run_until(&mut supervisor, |s| s.roots().len() == 2 && ready.exists());
         supervisor.stop();
         run_until(&mut supervisor, |s| s.finished().is_some());
         assert_eq!(std::fs::read_to_string(&order).unwrap(), "web\ndb\n");
