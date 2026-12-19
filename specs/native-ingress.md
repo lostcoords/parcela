@@ -2,7 +2,7 @@
 
 **Product requirements · 19 December 2026 · proposed breaking release after v0.14.0**
 
-[Decision](#decision) · [Developer experience](#developer-experience) · [Architecture](#architecture) · [Sharing](#sharing-and-identity) · [Reviews](#review-and-agent-workflows) · [Clean installation](#clean-installation) · [Release gates](#delivery-and-release-gates) · [Boundary review](native-ingress-contract.md#boundary-review) · [Engineering contract](native-ingress-contract.md) · [Vostro PARC-97](https://vostro.lostcoords.com/i/lostcoords/PARC-97)
+[Decision](#decision) · [Developer experience](#developer-experience) · [Architecture](#architecture) · [Sharing](#sharing-and-identity) · [URL tradeoffs and other proxies](native-ingress-urls.md#url-and-listener-decisions) · [Reviews](#review-and-agent-workflows) · [Clean installation](#clean-installation) · [Release gates](#delivery-and-release-gates) · [Boundary review](native-ingress-contract.md#boundary-review) · [Engineering contract](native-ingress-contract.md) · [Vostro PARC-97](https://vostro.lostcoords.com/i/lostcoords/PARC-97)
 
 ## Decision
 
@@ -60,7 +60,7 @@ parcela trust
 
 1. Preflight platform, executable ownership, previous installations, ports and state. Print affected accounts, services, filesystem locations, network audiences and any conflicts before changing the machine. Support `install --plan` without writes.
 2. Provision the root-owned executable and service definitions. Start the machine HTTPS service under a dedicated low-privilege identity and provision a separate local issuer. Register Alice explicitly. Project commands never inherit installation privileges. Installs are idempotent. A second invocation cannot replace another user's registration.
-3. Start with loopback HTTPS on `127.0.0.1:1443` only. The operator can explicitly assign loopback 443 for portless URLs. Binding failure names the listener and remedy. No takeover, hidden fallback or implicit LAN listener.
+3. Reserve one local HTTPS port on exact loopback addresses. Default to 1443. The operator may explicitly choose 443 for portless HTTPS. Preflight both address families, wildcard listeners and socket activation. Leave port 80 and existing proxies untouched. Refuse a collision and explain the alternatives. A chosen 443 can block a future wildcard proxy even with no apps running. See [listener options and the current Tower and Mac routes](native-ingress-urls.md#listener-options).
 4. Explain trust and display the CA fingerprint. Only `parcela trust` on a terminal with explicit OS approval installs trust. Declining leaves HTTPS available for clients using the exported CA. Automation receives instructions, never an interactive trust attempt.
 5. `parcela doctor` verifies compatibility, account registration, service reachability, listener, certificate and trust status. It separates required failures from optional integrations.
 
@@ -105,7 +105,7 @@ One distributable can run several processes with different privileges. The machi
 
 ```mermaid
 flowchart TB
-  Local["Local browser"] -->|"Loopback 1443"| Edge["Parcela edge · TLS and listener policy"]
+  Local["Local browser"] -->|"Loopback 1443 or assigned 443"| Edge["Parcela edge · TLS and listener policy"]
   Phone["LAN browser"] -->|"LAN IP 1443 or 443"| Edge
   Peer["Teammate"] -->|"HTTPS to app hostname"| Node["One embedded Parcela device · TCP 443"]
   Reviewer["Reviewer"] -->|"HTTPS to review hostname"| Node
@@ -161,6 +161,8 @@ sequenceDiagram
 Ship one typed schema per file with examples, validation, field-level errors and a stable plan format. The installer generates the machine file. A laptop user should never need to edit it. Account and project config never enter a privileged configuration parser as executable instructions.
 
 ## Sharing and identity
+
+**Open decision on readability.** These examples illustrate the current B3 baseline. Before freezing the name format, compare [eight allocation policies](native-ingress-urls.md#name-options), including readable trusted project names. The deciding question is whether reusing a trusted label means consenting to the same browser state after a reset. A collision check cannot answer that.
 
 | Example | Who sets it up | Admission |
 | --- | --- | --- |
@@ -219,6 +221,8 @@ For a future agent handoff, freeze new writes, stop old jobs, commit a handoff r
 Native execution remains the default for trusted code. A later trusted project guest can host several worktrees **only** if all may read and change one another's state and share an owner, repository, image, network policy and credential scope. Start with cold resume from retained disk. [Existing measurements](../examples/pr-review/capacity.md) cover tiny test applications. Measure real Rails and JavaScript stacks before choosing guest quotas. Require explicit selection and source-transfer approval for a remote runner. Unsupported isolation stops the request.
 
 ### GitHub previews
+
+**Two browsers, two roots.** `https://review.example.org/acme/shop/pull/42` opens Parcela's own viewer on the reviewer's machine. The application runs at `/` in a separate browser inside an offline guest. The viewer path is never prepended to assets, API routes, redirects or WebSocket requests. Share an approved view of the rendered result, never a direct route to branch code. See [the request flow and compatibility limits](native-ingress-urls.md#where-the-app-actually-starts).
 
 ```mermaid
 sequenceDiagram
