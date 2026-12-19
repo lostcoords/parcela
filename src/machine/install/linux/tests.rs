@@ -504,3 +504,16 @@ fn headless_is_an_explicit_account_capability_without_a_listener() -> Result<()>
     assert_ne!(fresh.account(1100)?.id, alice.id);
     Ok(())
 }
+
+#[cfg(feature = "native-tailnet")]
+mod tailnet;
+
+#[cfg(not(feature = "native-tailnet"))]
+#[test]
+fn no_tailnet_permission_without_explicit_build_support() {
+    for value in ["true", "false", "{names: services}"] {
+        assert!(
+            serde_saphyr::from_str::<Request>(&format!("schema: 1\ntailnet: {value}")).is_err()
+        );
+    }
+}

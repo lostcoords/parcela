@@ -85,15 +85,29 @@ pub(super) fn before_policy(
     Ok(restart_both)
 }
 
-pub(super) fn activate(machine: &Machine, restart: bool, start: bool) -> Result<()> {
+pub(super) fn activate(
+    machine: &Machine,
+    restart: bool,
+    start: bool,
+    #[cfg(feature = "native-tailnet")] restart_edge: bool,
+) -> Result<()> {
+    #[cfg(not(feature = "native-tailnet"))]
+    let restart_edge = false;
     finish_switch(machine)?;
-    if restart || start || agents::names(machine).next().is_some() {
+    if restart || restart_edge || start || agents::names(machine).next().is_some() {
         verify_unit_paths()?;
         control(&["daemon-reload"])?;
         Jobs::load(true)?;
     }
     if restart {
         control(&["restart", ISSUER_JOB, EDGE_JOB])?;
+    } else if restart_edge {
+        // PID 1 retains both loopback sockets. A transport policy change
+        // never requires stopping account supervisors or the signer.
+        if start {
+            control(&["start", ISSUER_JOB])?;
+        }
+        control(&["restart", EDGE_JOB])?;
     } else if start {
         control(&["start", ISSUER_JOB, EDGE_JOB])?;
     }

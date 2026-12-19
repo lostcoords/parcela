@@ -108,7 +108,8 @@ fn valid_ips(ips: &[IpAddr]) -> bool {
     matches!(ips, [_] | [IpAddr::V4(_), IpAddr::V6(_)])
         && ips.iter().all(|ip| match ip {
             IpAddr::V4(ip) => {
-                matches!(ip.octets(), [100, 64..=127, _, _]) && ip.octets() != [100, 100, 100, 100]
+                matches!(ip.octets(), [100, 64..=127, _, _])
+                    && !matches!(ip.octets(), [100, 115, 92..=93, _] | [100, 100, 100, 100])
             }
             IpAddr::V6(ip) => {
                 matches!(ip.segments(), [0xfd7a, 0x115c, 0xa1e0, _, _, _, _, _])
@@ -125,12 +126,14 @@ pub(in crate::machine) fn validate_device<'a>(name: &str, device: &'a Identity) 
         .context("missing tailnet suffix")?;
     let stable = |id: &str| {
         (1..=100).contains(&id.len())
+            && !id.contains("tskey-")
             && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     };
     ensure!(
         valid_device_name(name)
+            && !device.fqdn.contains("tskey-")
             && host.len() <= 63
             && (host == name
                 || host

@@ -50,7 +50,7 @@ WantedBy=sockets.target
         "__edge",
         &format!("Requires={SOCKET}\nWants={ISSUER_JOB}\nAfter={SOCKET} {ISSUER_JOB}\n"),
         &format!("{EDGE_STATE} {RUNTIME}/edge"),
-        machine.lan.as_ref(),
+        Some(machine),
     );
     let issuer = service(ISSUER, "__issuer", "", &format!("{RUNTIME}/issuer"), None);
     BTreeMap::from([
@@ -60,19 +60,35 @@ WantedBy=sockets.target
     ])
 }
 
+fn edge_network(machine: &Machine) -> String {
+    // Only the opted-in, unprivileged edge needs control-plane, DNS,
+    // relay and peer connectivity. The issuer remains AF_UNIX only.
+    #[cfg(feature = "native-tailnet")]
+    if machine.tailnet.is_some() {
+        return concat!(
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\n",
+            "Environment=TS_NO_LOGS_NO_SUPPORT=true\n",
+            "UnsetEnvironment=TS_AUTHKEY TSNET_AUTHKEY TSNET_FORCE_LOGIN TS_CONTROL_URL TS_CLIENT_SECRET ",
+            "SSL_CERT_FILE SSL_CERT_DIR GODEBUG HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy"
+        ).to_owned();
+    }
+    let families = "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6";
+    let local = "IPAddressDeny=any\nIPAddressAllow=localhost";
+    if let Some(link) = &machine.lan {
+        format!("{families} AF_NETLINK\n{local} {}", link.subnet())
+    } else {
+        format!("{families}\n{local}")
+    }
+}
+
 fn service(
     role: &str,
     action: &str,
     dependencies: &str,
     writable: &str,
-    lan: Option<&crate::ingress::lan::Network>,
+    edge: Option<&Machine>,
 ) -> String {
-    let network = match (role, lan) {
-        (EDGE,Some(link))=>format!("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\nIPAddressDeny=any\nIPAddressAllow=localhost {}",
-                link.subnet()),
-        (EDGE,None)=>"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nIPAddressDeny=any\nIPAddressAllow=localhost".to_owned(),
-        _=>"RestrictAddressFamilies=AF_UNIX".to_owned(),
-    };
+    let network = edge.map_or_else(|| "RestrictAddressFamilies=AF_UNIX".into(), edge_network);
     format!(
         "[Unit]
 Description=Parcela {role}

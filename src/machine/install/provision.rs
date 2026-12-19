@@ -192,6 +192,8 @@ fn preflight(
                         && platform::same_listener(&old.documents, &new.documents)
                 }));
     if let Some(next) = next {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        super::enrollment::preflight(next)?;
         for a in next.accounts.iter().filter(|a| a.enabled) {
             if let Some(proof) = change.proofs.get(&a.id) {
                 ensure!(
@@ -285,7 +287,15 @@ fn report(
     #[cfg(target_os = "linux")]
     let services = services.chain(platform::agents::names(machine));
     let services = services.collect::<Vec<_>>();
-    Ok(json!({
+    let mut audiences = vec!["loopback"];
+    if !removing && machine.accounts.iter().any(|a| a.allow_lan) {
+        audiences.push("lan");
+    }
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if !removing && machine.tailnet.is_some() {
+        audiences.push("tailnet");
+    }
+    let result = json!({
         "schema": 1, "operation": if removing { "uninstall" } else { "install" },
         "rotate_intermediate": change.rotate_from.is_some(),
         "retirements": retirement.report()?,
@@ -296,16 +306,32 @@ fn report(
         "files": files, "state": STATE, "runtime": RUNTIME, "accounts": accounts,
         "local": {"protocol": "tcp", "addresses": activation::addresses(machine.local.port)},
         "previous_port": old_port, "backend": machine.backend,
-        "lan": machine.lan, "audiences": if !removing && machine.accounts.iter().any(|a|a.allow_lan) {vec!["loopback","lan"]} else {vec!["loopback"]},
+        "lan": machine.lan, "audiences": audiences,
         "port_change": old_port.filter(|port| *port != machine.local.port).map(|_| "Existing HTTPS URLs, bookmarks, browser origins and callback allowlists will change."),
         "trust": {"fingerprint": (!item.fingerprint.is_empty()).then_some(&item.fingerprint),
             "certificate": if removing { format!("{ARCHIVE}/{}.crt", item.fingerprint) } else { ANCHOR.to_owned() },
             "changed": false,
-            "action": if removing { "Review and remove the exact CA separately on each client. No external DNS or network grants were configured." }
+            "action": if removing { "Review and remove the exact CA separately on each client. Review external network access and DNS separately." }
                 else if cfg!(target_os="macos") { "Sign in again after enrollment. Run parcela doctor and verify the root with parcela trust --export. System trust changes await macOS guest verification." }
                 else { "Sign in again after enrollment. Run parcela doctor, then use parcela trust in a terminal for optional OS trust." }},
         "retained": if removing { vec!["source", "application data", "retired account state", "disabled service identities", "system trust"] } else { vec![] },
-    }))
+    });
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    let result = {
+        let mut output = result;
+        if !removing && let Some(policy) = &machine.tailnet {
+            output["tailnet"] = json!({"policy":policy,"ready":null,
+                "next":"Only local readiness is checked here. Verify private connectivity and approval separately."});
+        } else if journal.tailnet_enrollment.is_some() {
+            output["tailnet"] = json!({"enabled":false,"next": if removing {
+                "Retired private state is locked. Remove the device, service assignments and DNS separately."
+            } else {
+                "The device receipt and private state are retained. Review external approvals separately."
+            }});
+        }
+        output
+    };
+    Ok(result)
 }
 
 pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
@@ -520,10 +546,14 @@ fn commit(journal: &mut Journal) -> Result<()> {
         }
     }
     journal.installed = journal.pending.take().unwrap().next;
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if journal.installed.is_none() {
+        journal.tailnet_enrollment = None;
+    }
     journal.save()
 }
 
-fn installer_lock() -> Result<Lock> {
+pub(super) fn installer_lock() -> Result<Lock> {
     files::parents(Path::new(STATE))?;
     files::parents(Path::new(files::CONFIG))?;
     Lock::exclusive(File::open(files::CONFIG)?).context("another installer owns the machine")
@@ -724,6 +754,8 @@ fn apply(
         machine,
         restart_both,
         !check.reserved || !check.jobs.ready(machine) || check.resume,
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        old.is_some_and(|d| d.machine.tailnet != machine.tailnet),
     )
 }
 

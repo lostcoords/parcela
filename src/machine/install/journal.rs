@@ -72,6 +72,9 @@ pub struct Journal {
     pub roles_created: bool,
     pub installed: Option<Deployment>,
     pub pending: Option<Change>,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tailnet_enrollment: Option<super::enrollment::Receipt>,
     // A deleted GID can remain in the supplementary groups of processes
     // until reboot. Do not give one of those logins a new account's proof.
     #[cfg(target_os = "linux")]
@@ -88,6 +91,8 @@ impl Journal {
             roles_created: false,
             installed: None,
             pending: None,
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            tailnet_enrollment: None,
             #[cfg(target_os = "linux")]
             boot: None,
             #[cfg(target_os = "linux")]
@@ -110,8 +115,15 @@ impl Journal {
             state.schema == 1 && !state.roles.owner.is_nil(),
             "unknown installation journal"
         );
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        ensure!(
+            state.tailnet_enrollment.is_none() || state.installed.is_some(),
+            "orphan tailnet enrollment"
+        );
         for item in state.owned() {
             item.machine.validate()?;
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            super::enrollment::verify(state.tailnet_enrollment.as_ref(), &item.machine)?;
             #[cfg(target_os = "macos")]
             ensure!(
                 item.machine.service_ids == state.roles.principals,
@@ -284,6 +296,8 @@ impl Journal {
                     .context("machine revision exhausted")?;
                 machine.validate()?;
             }
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            super::enrollment::verify(self.tailnet_enrollment.as_ref(), &machine)?;
             proofs = tokens;
             Some(Deployment {
                 documents: super::provision::documents(&machine)?

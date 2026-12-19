@@ -111,6 +111,9 @@ enum Command {
     Trust(trust::Trust),
     #[command(name = "_trust", hide = true)]
     TrustAdmin(trust::TrustAdmin),
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[command(name = "__enroll-tailnet", hide = true)]
+    EnrollTailnet { name: String },
     #[command(name = "__edge", hide = true)]
     Edge,
     #[command(name = "__issuer", hide = true)]
@@ -468,6 +471,8 @@ fn run(cli: Cli) -> Result<()> {
         Command::Trust(args) => return output(trust::trust(args)?, json),
         Command::TrustAdmin(args) => return output(trust::apply_trust(args)?, json),
         Command::Doctor => return doctor(json),
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        Command::EnrollTailnet { name } => return install::enroll_tailnet_worker(&name),
         Command::Edge => return service(edge::run()),
         Command::Issuer => return service(edge::issuer()),
         Command::Agent { boot } => return service(account::run(boot)),

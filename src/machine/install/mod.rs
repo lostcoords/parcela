@@ -8,6 +8,10 @@ use std::{net::TcpListener, path::PathBuf};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod activation;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+mod enrollment;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(super) use enrollment::worker as enroll_tailnet_worker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -51,6 +55,14 @@ pub struct Install {
     /// Show the preflight and planned changes without writing anything.
     #[arg(long)]
     plan: bool,
+    /// Enroll one embedded device after installation. Reads a single-use auth
+    /// key from protected root stdin once. Use --policy separately for access.
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[arg(long, conflicts_with_all = [
+        "policy", "account", "disable", "reenroll", "port", "backend_first",
+        "backend_last", "streams", "max_runs", "max_names", "rotate_intermediate"
+    ])]
+    enroll_tailnet: bool,
     /// Enroll a local login (or LOGIN=ALIAS). Repeat to enroll multiple users.
     #[arg(long, value_name = "LOGIN")]
     account: Vec<String>,
@@ -95,6 +107,10 @@ pub struct Uninstall {
 }
 
 pub fn install(opts: Install) -> Result<Value> {
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if opts.enroll_tailnet {
+        return enrollment::operator(opts.plan);
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     return provision::reconcile(Some(&opts), opts.plan);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -125,5 +141,30 @@ pub fn listeners(machine: &Machine) -> Result<[TcpListener; 2]> {
     {
         let _ = machine;
         anyhow::bail!("native listener activation is unavailable on this platform")
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn device_enrollment_is_explicit_standalone_and_feature_gated() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Args {
+        #[command(flatten)]
+        install: Install,
+    }
+    for option in [
+        "--plan",
+        "--policy=/policy",
+        "--account=alice",
+        "--rotate-intermediate",
+        "--port=3444",
+        "--auth-key=forbidden",
+    ] {
+        let result = Args::try_parse_from(["install", "--enroll-tailnet", option]);
+        assert_eq!(
+            result.is_ok(),
+            cfg!(feature = "native-tailnet") && option == "--plan"
+        );
     }
 }
