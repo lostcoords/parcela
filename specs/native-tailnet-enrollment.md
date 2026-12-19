@@ -74,6 +74,11 @@ Provide one non-overlapping zone per app owner. Point its wildcard at the device
 /opt/parcela/bin/parcela install --policy /etc/parcela/approved.yaml
 ```
 
+The Linux x86-64 `native-review` build accepts a separate
+[read-only inbox](native-review-control.md#install-the-inbox-in-a-disposable-machine)
+in domain mode. Supply the full `tailnet.review` selection alongside any
+app or dashboard grants. Only the selected owner sees the link.
+
 The installer resolves login names to enrollment IDs. A supplied `tailnet` object replaces the entire audience selection. Omitting it retains surviving grants, disabling headless removes that login's dashboard grant and disabling an account removes all its grants. A replacement enrollment starts without inherited permissions. Losing the final audience closes the transport.
 
 The installer assigns a separate authorization UUID to each dashboard enrollment. It stays stable through an unchanged grant on the same installation and device, even if an unrelated quota or app permission changes. Removing a dashboard grant, turning off its headless login, replacing the account or withdrawing the entire tailnet ends that authorization. Granting access again creates a new UUID. The operator document accepts login names only.

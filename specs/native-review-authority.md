@@ -3,7 +3,8 @@
 **B10 · Gate E stays closed.** The [authorization core](../src/review/authority.rs)
 validates one private repository per trusted control site. The
 [GitHub App adapter](native-review-github.md) handles user authentication
-and fresh reviewer evidence. The installed dashboard cannot launch PRs.
+and fresh reviewer evidence. The [installed review service](native-review-control.md#install-the-inbox-in-a-disposable-machine)
+can sign in and list PRs. It cannot boot a VM.
 The read-only inbox and optional check reporting are independent of consent. See the
 [review contract](native-ingress-contract.md#one-execution-path-for-pull-requests).
 

@@ -1,8 +1,9 @@
 # Private review routing · B10 and B11
 
 The optional `private-ingress` library can route an approved browser through the
-existing embedded device. This is an isolated candidate. The installed device,
-dashboard, released CLI and project configuration do not enable review routes.
+existing embedded device. The [installed inbox](native-review-control.md#install-the-inbox-in-a-disposable-machine)
+uses the exact control name only. Guest routes are exercised in isolated
+launch tests. Project configuration cannot enable either path.
 No additional TCP listener, Service registration or public URL is required.
 The [control service](native-review-control.md) receives authenticated Unix
 connections from the edge. It keeps GitHub access outside the edge account.

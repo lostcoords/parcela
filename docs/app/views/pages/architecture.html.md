@@ -16,7 +16,9 @@ The candidate is for disposable test machines. The ordinary build stays on loopb
 
 An approved account agent can start at boot. Its dashboard uses the device name. A trusted terminal opens a short pairing window. The owner compares the browser code and network identity there. Later sign-ins require the passkey and the same approved peer. An app gets a separate Service name or an operator-managed domain. The proxy removes its own credentials before forwarding to the app.
 
-The [review service](https://github.com/lostcoords/parcela/blob/main/specs/native-review-control.md) runs under its own OS account in an isolated VM test. The edge checks the private peer and serves the control site over HTTPS. The review service keeps the GitHub App credentials. A read-only inbox links to the review page. An independent maintainer must approve the exact revision on GitHub and agree to run its scripts in the browser. The service verifies the selected Git objects and revokes the source token before booting the VM.
+The [review service](https://github.com/lostcoords/parcela/blob/main/specs/native-review-control.md) can run under its own OS account on the Linux x86-64 candidate. The administrator can enable a read-only inbox on the existing private device. Only the selected owner sees the dashboard link. The edge checks the private peer and serves the control site over HTTPS. The review service keeps the GitHub App credentials.
+
+The launch test goes further. An independent maintainer must approve the exact revision on GitHub and agree to run its scripts in the browser. The service verifies the selected Git objects and revokes the source token before booting the VM.
 
 ![The review service checks consent and GitHub approval. The private edge sends only approved browser requests to an isolated guest.](../diagrams/native-review.mmd)
 

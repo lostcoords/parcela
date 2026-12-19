@@ -1,11 +1,78 @@
 # Private review service
 
-**Gate E is closed.** The Linux x86-64 candidate connects a trusted control
-site, a read-only GitHub App, a private HTTPS edge and a disposable VM. The
-installed CLI and dashboard cannot launch a PR. Run the isolated checks
-below. A passing simulated identity never authorizes a real launch.
+**Gate E is closed.** The Linux x86-64 candidate can install a private
+read-only inbox. The installed CLI, dashboard and review service cannot
+start a guest. The isolated browser checks exercise the full launch with
+synthetic approval. An independent maintainer must still approve the exact
+private PR for the live proof.
 
-## What a reviewer sees
+## Install the inbox in a disposable machine
+
+Use a `native-review` build on Linux x86-64. It includes `native-tailnet`.
+Enroll the [single device](native-tailnet-enrollment.md) first. The inbox
+uses operator domains on that device. It needs neither dashboard pairing
+nor a separate Tailscale Service. Plan for two separate registrable sites
+isolated from your apps. The control site has a single exact name. Reserve
+the other site exclusively for fresh one-label preview hosts.
+
+1. Provide a dedicated local system account and group named `parcela-review`
+   with the same unused number in 1–999, no other members or groups, no
+   login, home `/nonexistent` and a nologin shell. Leave this account out
+   of the Parcela login list. Reserve its ID even while access is disabled.
+   The operator manages this identity.
+2. Provide `/var/lib/parcela/review` as a protected root-owned directory.
+   Its `credentials` directory belongs to the review account with mode 0700.
+   Place the [GitHub App](native-review-github.md) client secret in
+   `client.secret` and its RSA private key in `github.pem` there. Each file
+   must belong to that account with mode 0400 or 0600. Use the exact callback
+   `https://review.parcela.test/github/callback` for the example below.
+   Never put credentials in policy, command arguments or project files.
+3. Configure [operator DNS and certificates](native-tailnet-enrollment.md)
+   for the control name and the preview wildcard. Restrict access to the
+   approved private devices. The edge verifies the node and user on the live
+   channel. A link cannot authorize another peer.
+4. Add `review` to the **complete** `tailnet` selection in the root-owned
+   policy. Use `names: domains`. Replace every fixture value below. The
+   owner is an enabled local login. Peers map stable node IDs to numeric
+   tailnet user IDs. GitHub uses the installation ID, repository ID and
+   numeric account IDs. The installation ID differs from the App ID.
+
+```yaml
+# Fragment inside tailnet, alongside the device identity and other grants
+names: domains
+review:
+  owner: alice
+  control: review.parcela.test
+  zone: apps.preview.test
+  peers: {vm-peer-1: 201}
+  github:
+    client_id: FixtureClientId
+    installation: 24
+    repository: 42
+    slug: hidden/repository
+    authors: [3]
+    reviewers: [2]
+```
+
+Preview `parcela install --policy /absolute/path --plan` from the trusted
+administrator context. Inspect the jobs, paths, audience and any withdrawn
+access. Apply the same policy without `--plan` after verifying the changes.
+The installer refuses `github.execution`. It provisions `parcela-review.service`
+without KVM access. The root-owned settings and peer list in
+`/etc/parcela/review` are readable by separate groups. The service account
+cannot change the peer list and the edge cannot read the signing key.
+
+Only the selected login gets a **Pull requests** link in the local dashboard
+and `parcela doctor`. Check sign-in and inbox access on the private site.
+The link alone cannot establish readiness. The control page separates
+inbox access, login, approval, verified source, runtime, available capacity
+and optional Checks reporting. GitHub write access is unnecessary.
+
+To withdraw the inbox, review and apply the full private policy without
+`review`. Omitting the whole `tailnet` field retains surviving grants. Disablement and uninstall retain the operator's service identity,
+credentials, DNS and certificate material. Retire these independently.
+
+## What a reviewer sees in the launch test
 
 1. Open the stable control link for a repository and PR. Visiting it runs
    no project code. Sign in with GitHub and refresh the inbox explicitly.
@@ -73,6 +140,13 @@ record the outcome in the machine budget. A successful later read cannot
 resolve an earlier unknown outcome. Check the App installation privately.
 
 ## Reproduce
+
+Start with the [installed device check](native-private-access.md#run-the-disposable-checks).
+The `--reviews` mode verifies the installed role, private socket, protected
+policy files, sign-in redirect, restart, boot and removal without following
+the GitHub redirect. It has no internet connection. The following tests
+exercise the controller with synthetic provider responses and real guests.
+
 
 Use a non-root Linux x86-64 account with KVM, user namespaces, Bubblewrap,
 QEMU, the [signed guest inputs](native-review-channel.md#reproduce-on-a-disposable-linux-x86-64-host)

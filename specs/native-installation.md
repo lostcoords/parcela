@@ -98,6 +98,9 @@ approved accounts that must be available at boot. The optional
 terminal pairing, explicit sharing and withdrawal in the disposable
 candidate. Treat installed app supervision and remote connectivity as
 separate checks. Never give a device enrollment key to an account agent.
+For a read-only review site on the same device, follow the
+[Linux inbox guide](native-review-control.md#install-the-inbox-in-a-disposable-machine).
+This requires a separate unprivileged service identity.
 
 ### Optional private inputs
 
@@ -152,4 +155,4 @@ Use `install --plan` with the intended options before applying a change. Stop af
 - `install --rotate-intermediate` replaces the signing intermediate under the existing root.
 - `uninstall --plan` lists affected resources. `uninstall` withdraws owned services and preserves source and data. If an embedded device was enrolled, review [sign-out and interrupted removal](native-tailnet-enrollment.md#remove-the-installation) even after private access was disabled. System trust removal needs separate confirmation with the exact archived fingerprint.
 
-The ordinary local build keeps private networking, Compose execution and PR execution disabled. The optional Linux network builds require explicit administrator policy and user consent. The [evidence log](native-ingress-evidence.md) separates tests of individual components from installed behavior. This procedure does not authorize cutover on a real machine.
+The ordinary local build keeps private networking and PR execution disabled. Trusted Linux projects can opt into [private Compose dependencies](native-compose.md). The optional Linux network builds require explicit administrator policy and user consent. The [evidence log](native-ingress-evidence.md) separates tests of individual components from installed behavior. This procedure does not authorize cutover on a real machine.

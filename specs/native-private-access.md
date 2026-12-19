@@ -4,7 +4,9 @@ The Linux candidate runs on a disposable installation. The ordinary native
 build works offline. It has no embedded network dependency. An operator can
 build `native-headless` for boot-time account agents, `native-lan` for a
 private link, or `native-tailnet` for a single installation device and
-headless accounts. LAN and tailnet can be compiled together. Each feature
+headless accounts. For the [private review inbox](native-review-control.md#install-the-inbox-in-a-disposable-machine)
+the Linux x86-64 `native-review` build includes `native-tailnet`. LAN and
+tailnet can be compiled together. Each feature
 requires explicit policy. None is enabled by a checkout.
 
 The [local setup](native-installation.md), [boot policy](native-headless-boot.md)
@@ -108,6 +110,7 @@ scripts/check-native-device-vm "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
 scripts/check-native-device-vm --apps "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
 scripts/check-native-device-vm --recovery "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
 scripts/check-native-device-vm --logout "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
+scripts/check-native-device-vm --reviews "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL"
 transport/tsnet/check --edge
 ```
 
@@ -125,6 +128,7 @@ with the real archive linked and no enrollment.
 | `--apps` | Two Services, exact peer and destination routing, distinct app approval, cookie boundaries, SSE revocation, absent and wrong operator PEMs, wildcard publication and withdrawal |
 | `--recovery` | Missing Service approval, cancellation during activation, delayed withdrawal, an unaffected sibling event stream and account, failed withdrawal, local reuse and verified device reopen |
 | `--logout` | Busy workspace refusal, interrupted withdrawal, helper parent death, failed sign-out, cold boot during removal, retry, policy disablement, a lost reply and explicit administrator confirmation for the matching device only |
+| `--reviews` | Installed read-only inbox, service ownership, peer policy, private login redirect, recovery, second boot, removal and retained credentials |
 | `--edge` | Isolated SDK peers, live and persisted advertisement state, publication failure and completion receipts under the Go race detector |
 
 Supply `--previous GUEST_BINARY` immediately after `--logout` to exercise a real upgrade before removal. Use an earlier, separately built [synthetic guest executable](../tests/fixtures/embedded/README.md#stage-a-dedicated-build) with the same fixture protocol. The guest first verifies that the staged replacement cannot uninstall the older device.

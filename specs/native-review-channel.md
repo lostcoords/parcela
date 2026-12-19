@@ -8,6 +8,12 @@ exercises real HTTPS, explicit consent and private admission. The
 [review contract](native-ingress-contract.md#one-execution-path-for-pull-requests)
 still applies to any deployment.
 
+The channel check also exercises `static-index-v1`. It accepts the single
+non-executable file `preview/index.html` from a synthetic approval and
+serves GET and HEAD at `/` and `/index.html`, preserving the query. A
+missing index fails before scratch writes. This matches the layout of the
+private test repository. No private PR source enters this test.
+
 ## Broker contract
 
 The [sandbox library](../src/review/sandbox.rs) runs on Linux x86-64 with

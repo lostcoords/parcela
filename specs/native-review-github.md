@@ -7,6 +7,10 @@ not install an App, open a listener, expose a CLI command or launch a guest.
 The [B10–B12 release checks](native-ingress-contract.md#one-execution-path-for-pull-requests)
 still require an independently approved private PR and a real deployment.
 
+The optional [Linux inbox service](native-review-control.md#install-the-inbox-in-a-disposable-machine)
+loads the App identity and private credentials when it starts. It cannot
+provision an App or request launch access.
+
 ## Trust and credentials
 
 The trusted review worker creates `GitHubApp::new(&policy, client_secret)`

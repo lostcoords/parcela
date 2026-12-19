@@ -103,6 +103,10 @@ pub struct Install {
     rotate_intermediate: bool,
     /// Apply a root-owned declarative policy from this absolute path.
     /// Linux native-headless builds support accounts[].headless for boot startup only.
+    #[cfg_attr(
+        all(target_os = "linux", target_arch = "x86_64", feature = "native-review"),
+        doc = " Linux native-review accepts tailnet.review for a read-only inbox with operator domains. Guest execution is disabled."
+    )]
     #[arg(long, value_name = "FILE")]
     policy: Option<PathBuf>,
 }
