@@ -224,6 +224,44 @@ as_user "$alice" /bin/test -r "$state/accounts/$a_id/proof"
 "$first" install >"$results/recovered"
 [[ $(field "$results/recovered" changed) == false ]]
 
+# Interrupt a port-only claim after bootstrap. A new edge waiting on
+# control.claim, the previous control.ready and an unchanged executable
+# must not trick recovery into querying the old, unserved control socket.
+if [[ -S $claim && ! -L $claim ]]; then as_user _parcela_edge /bin/rm "$claim"; fi
+[[ ! -e $claim && ! -L $claim && -S $run/control.ready ]]
+as_user _parcela_edge /usr/bin/touch "$claim"
+"$first" install --port 38437 >"$results/interrupted" 2>&1 &
+attempt=$!
+for _ in {1..100}; do
+    if [[ -f $state/switching ]] && grep -q '38437' "/Library/LaunchDaemons/$edge.plist" &&
+        launchctl print "system/$edge" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.1
+done
+[[ -f $state/switching && -e $state/prepare-fence.json ]]
+grep -q '38437' "/Library/LaunchDaemons/$edge.plist"
+launchctl print "system/$edge" >/dev/null
+kill -KILL "$attempt"
+wait "$attempt" 2>/dev/null || [[ $? == 137 ]]
+as_user _parcela_edge /bin/rm "$claim"
+launchctl kickstart -k "system/$edge"
+for _ in {1..200}; do
+    if [[ -S $claim ]]; then break; fi
+    sleep 0.1
+done
+[[ -S $claim && -S $run/control.sock && -S $run/control.ready ]]
+[[ $(field "$receipt" pending.stage) == claiming ]]
+[[ $(owner "$(job_pid "$edge")") == "$(id -u _parcela_edge)" ]]
+"$first" install --port 38437 --plan >"$results/pending-port"
+[[ $(field "$results/pending-port" pending_stage) == claiming ]]
+"$first" install >"$results/resume-port"
+[[ $(field "$results/resume-port" changed) == false ]]
+[[ ! -e $state/switching && ! -e $state/prepare-fence.json ]]
+cmp "$config/machine.yaml" "$results/before"
+cmp "/Library/LaunchDaemons/$edge.plist" "$results/edge-before"
+echo 'PASS rollback with the same executable and an edge still waiting for policy'
+
 # The running process already owns this lock. Block both the attempted
 # replacement and the restoration, then boot out the failed job. This leaves
 # the precise on-disk state of interruption between restoring its plist and

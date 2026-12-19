@@ -402,6 +402,15 @@ fn check_activity(journal: &Journal, resume: bool) -> Result<()> {
             journal.owned().any(|item| item.machine == current),
             "policy changed during maintenance"
         );
+        // The staged edge intentionally waits for policy publication. Its
+        // PID and the old control socket can both exist without a server.
+        // The exact fence above proves quiescence. A matching handover
+        // still requires a live edge confirmation at commit or rollback.
+        if let Some(next) = journal.pending.as_ref().and_then(|p| p.next.as_ref())
+            && platform::switching(&next.machine)?
+        {
+            return Ok(());
+        }
         let original = &journal.installed.as_ref().unwrap().sha256;
         if !platform::Jobs::load(true)?.ready(&current) || !files::installed_artifact(original)? {
             return Ok(());
