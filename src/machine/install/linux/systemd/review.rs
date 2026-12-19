@@ -21,10 +21,13 @@ pub(super) fn service(machine: &Machine, review: &Review) -> String {
     let executable = review.execution && cfg!(feature = "native-review-vm");
     // Bubblewrap configures loopback over NETLINK_ROUTE inside the
     // private network namespace. Only the VM role needs that family.
-    let (netlink, namespaces) = if executable {
-        (" AF_NETLINK", "user mnt pid ipc net uts cgroup")
+    // systemd's SUID/SGID filter also rejects openat2, which Bubblewrap
+    // uses even for read-only mounts. Disallow execution from writable
+    // directories for the VM role. Neither role can gain privileges.
+    let (netlink, namespaces, restrict_modes) = if executable {
+        (" AF_NETLINK", "user mnt pid ipc net uts cgroup", "no")
     } else {
-        ("", "yes")
+        ("", "yes", "yes")
     };
     let mut restrictions = format!(
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6{netlink}
@@ -35,7 +38,7 @@ StandardOutput=null
 StandardError=journal
 ProtectProc=invisible
 RestrictNamespaces={namespaces}
-RestrictSUIDSGID=yes
+RestrictSUIDSGID={restrict_modes}
 UnsetEnvironment=SSH_AUTH_SOCK GITHUB_TOKEN GH_TOKEN TS_AUTHKEY TSNET_AUTHKEY TS_CLIENT_SECRET SSL_CERT_FILE SSL_CERT_DIR HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/accounts -{} -{root}/edge -{root}/issuer -{root}/retired",
         files::RETIRED,
@@ -55,6 +58,7 @@ InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/a
 BindPaths=-/dev/kvm
 DeviceAllow=/dev/kvm rw
 ReadWritePaths=-/var/lib/parcela/review/budget
+NoExecPaths=-/var/lib/parcela/review/budget /run/parcela/review /tmp /var/tmp
 TasksMax=128
 CPUQuota=200%
 MemoryMax=2304M
