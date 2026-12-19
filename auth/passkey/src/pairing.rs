@@ -180,13 +180,13 @@ impl Agent {
     /// The commit callback must atomically reserve the unique peer and
     /// credential digest across enrollments and persist the account record.
     /// Refusal, timeout, a race or an uncertain outcome must return Denied.
-    pub fn confirm(
+    pub(super) fn confirm(
         &mut self,
         window: Window,
         code: &str,
         current: impl Fn() -> Option<Peer>,
         commit: impl FnOnce(&Record, &mut CommitGuard<'_>) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<(Record, channel::Approval)> {
         require(self.pairing.as_ref().is_some_and(|p| p.owns(&window)))?;
         let p = self.pairing.take().ok_or(Denied)?;
         let Step::Compare {
@@ -199,11 +199,10 @@ impl Agent {
         };
         require(code == shown)?;
         self.check_new(&record)?;
-        CommitGuard::run(&self.edge, &browser.peer, p.end, &current, |guard| {
+        let approval = CommitGuard::run(&self.edge, &browser.peer, p.end, &current, |guard| {
             commit(&record, guard)
         })?;
-        self.install(*record);
-        Ok(())
+        Ok((*record, approval))
     }
 }
 

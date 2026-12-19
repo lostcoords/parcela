@@ -53,14 +53,14 @@ impl Agent {
     /// accepting a login. The callback must recheck the protected binding
     /// and refuse a retired record, even when the counter did not change.
     /// Query live transport evidence on each call to current.
-    pub fn finish_login(
+    pub(super) fn finish_login(
         &mut self,
         peer: &Peer,
         cookie: &[u8],
         body: &[u8],
         current: impl Fn() -> Option<Peer>,
         commit: impl FnOnce(&Record, &mut CommitGuard<'_>) -> Result<()>,
-    ) -> Result<Session> {
+    ) -> Result<(Session, channel::Approval)> {
         require(self.connected(peer))?;
         let device = self.devices.get_mut(&peer.node).ok_or(Denied)?;
         let pending = device
@@ -102,14 +102,14 @@ impl Agent {
             self.devices.remove(&peer.node);
             return Err(Denied);
         }
-        result?;
+        let approval = result?;
         // A fresh incarnation requires its own sign-in. Even if a transport
         // loss signal arrives late, never carry a previous session over.
         let generation = match device.active {
             Some(ref current) if current.as_ref() == peer => current,
             _ => device.active.insert(Arc::new(peer.clone())),
         };
-        Ok(Session::issue(generation))
+        Ok((Session::issue(generation), approval))
     }
 
     /// Recheck on every request and during active work. Removing the device,

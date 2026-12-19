@@ -2,7 +2,8 @@
 //!
 //! A trusted caller supplies the installation, account and authenticated
 //! transport evidence. No browser field can select an account or a device.
-//! Serialize access to one Agent per enrollment. Only Record may be persisted.
+//! Serialize access to one Account per enrollment. Only public credential
+//! records and protected dispatch metadata may be persisted.
 //! The HTTP boundary owns same-origin admission, cookies and stream shutdown.
 //! This crate is independent of both shipped binaries.
 #![forbid(unsafe_code)]
@@ -10,6 +11,7 @@
 mod channel;
 mod login;
 mod pairing;
+mod storage;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +23,7 @@ use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Duration};
+pub use storage::{Account, Binding, Status, Store};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Passkey, Url, Webauthn, WebauthnBuilder};
 
@@ -176,11 +179,11 @@ impl Peer {
     }
 }
 
-/// The only durable object. A stable node and user survive an ordinary agent
+/// Stable public credential data. The node and user survive an ordinary agent
 /// restart. A peer incarnation, login and outstanding ceremony never do.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Record {
+struct Record {
     scope: Scope,
     node: String,
     user: u64,
@@ -189,19 +192,24 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn scope(&self) -> &Scope {
-        &self.scope
-    }
-    pub fn node(&self) -> &str {
-        &self.node
-    }
-    pub fn user(&self) -> u64 {
-        self.user
+    fn check<'a>(&self, scope: &Scope, mut existing: impl Iterator<Item = &'a Self>) -> Result<()> {
+        require(
+            self.scope == *scope
+                && identifier(&self.node)
+                && self.user != 0
+                && !self.handle.is_nil()
+                && !self.passkey.cred_id().is_empty()
+                && !existing.any(|old| {
+                    old.node == self.node
+                        || old.handle == self.handle
+                        || old.passkey == self.passkey
+                }),
+        )
     }
 
     /// For the machine's cross-enrollment uniqueness constraint. The public
     /// credential and its signature counter stay private to the account.
-    pub fn credential_digest(&self) -> [u8; 32] {
+    fn credential_digest(&self) -> [u8; 32] {
         Sha256::digest(self.passkey.cred_id()).into()
     }
 }
@@ -265,7 +273,7 @@ pub struct Agent {
 impl Agent {
     /// Supply only records verified against the machine's protected bindings.
     /// Unknown or conflicting records fail the whole restore.
-    pub fn new(scope: Scope, records: impl IntoIterator<Item = Record>) -> Result<Self> {
+    fn new(scope: Scope, records: impl IntoIterator<Item = Record>) -> Result<Self> {
         scope.check()?;
         let origin = format!("https://{}", scope.fqdn);
         let url = Url::parse(&origin).map_err(|_| Denied)?;
@@ -294,17 +302,10 @@ impl Agent {
     }
 
     fn check_new(&self, record: &Record) -> Result<()> {
-        require(
-            self.devices.len() < LIMIT
-                && self.scope == record.scope
-                && identifier(&record.node)
-                && record.user != 0
-                && !record.handle.is_nil()
-                && !record.passkey.cred_id().is_empty()
-                && !self.devices.contains_key(&record.node)
-                && !self.devices.values().any(|d| {
-                    d.record.handle == record.handle || d.record.passkey == record.passkey
-                }),
+        require(self.devices.len() < LIMIT)?;
+        record.check(
+            &self.scope,
+            self.devices.values().map(|device| &device.record),
         )
     }
 
@@ -355,7 +356,7 @@ impl Agent {
 
     /// Close admission before returning the record for durable removal. The
     /// integration must keep the binding closed until both stores confirm.
-    pub fn revoke(&mut self, node: &str, expected_digest: [u8; 32]) -> Option<Record> {
+    fn revoke(&mut self, node: &str, expected_digest: [u8; 32]) -> Option<Record> {
         if self.devices.get(node)?.record.credential_digest() != expected_digest {
             return None;
         }

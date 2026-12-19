@@ -51,24 +51,63 @@ epoch nor the incarnation is stored in the device credential.
    revocation invalidate it. A delayed event for an old incarnation cannot
    revoke a new one.
 
-The owner must serialize the agent's state transitions. On confirmation the
-storage callback must verify uniqueness of both the stable peer and credential
-ID across enrollments. Reserve a protected dispatch binding and persist the
-matching account-private record before publication. On sign-in the callback
-must check that the binding is still active and persist any WebAuthn counter
-and backup updates.
+## Account storage and edge contract
 
-For both writes the agent checks fresh transport evidence and the deadline
-before staging and after the callback returns. The callback must also use
-`CommitGuard::check` inside the storage transaction at its commit point.
-Each check needs an independent live peer lookup. Keep staged data private
-until the agent confirms success. A timeout, loss of authority, omitted
-guard or uncertain outcome must leave the binding closed. Reconcile both
-stores before restoring any record. Its dispatch binding, scope and
-credential digest must still match. Keep credentials, browser sessions and
-all challenge state out of edge storage.
-On removal, close admission and streams before reporting success. Keep
-incomplete removals closed until reconciled.
+The [account store](../auth/passkey/src/storage.rs) has one writer per
+enrollment. The caller supplies an absolute path to an existing, private
+account state directory outside projects. `Store::initialize` exclusively
+creates `passkeys/`. On later boots use `Store::open`. It refuses missing
+data, an existing writer, unfinished writes, corrupt or duplicate records
+and changes of UID, installation, enrollment, tailnet or device FQDN. Never
+retry a failed open as initialization.
+
+Each [file operation](../auth/passkey/src/storage/files.rs) uses a directory
+descriptor. Open each path component without following links, check directory
+ownership and mode 0700 at the private boundary, then require singly linked
+regular files owned by the account with mode 0600. The snapshot contains
+a 32-byte SHA-256 checksum followed by bounded, versioned JSON. The checksum
+detects accidental damage. As in the [ownership model](native-ingress-contract.md),
+software running as the same OS user is inside that user's trust boundary.
+
+Only the account holds public keys, counters, backup flags and random WebAuthn
+user handles. The protected edge receives a `Binding` with the exact scope,
+stable node and user IDs and SHA-256 digest of the credential ID. Keep even
+that binding off the browser and the network adapter. Sessions, cookies,
+comparison codes, channel epochs and challenges stay in memory.
+
+1. `Store::connect` takes the complete protected inventory for this enrollment.
+   Active records must match byte for byte. A staged record stays closed even
+   with a matching edge entry. The resulting `Account` owns the writer lease.
+   Serialize its operations. Use `account.agent()` for channel, terminal,
+   challenge and session checks.
+2. `Account::confirm` stages the record before requesting a protected edge
+   reservation. The callback receives the expected old binding, new binding
+   and a commit guard. Atomically require an unoccupied peer for `None` or
+   an exact prior binding for replacement. Enforce unique peers and credential
+   IDs across enrollments. Check the guard at commit and return the exact
+   acknowledged binding. Keep dispatch closed until account success.
+3. `Account::finish_login` stages the updated public record and requires
+   the same check against the current machine binding. A failed or uncertain
+   counter update blocks existing sessions and future logins for that device.
+   Each guard lookup must independently query live transport evidence.
+4. `Account::suspend` closes a device for an explicit replacement. A new
+   registration must complete with the old binding as its expected value.
+   `Account::delete` closes admission before invoking the detach callback.
+   The integration closes streams and confirms removal of the exact binding
+   and any interrupted replacement before the account erases the record.
+   If either side is uncertain, keep dispatch closed. Use `inventory()` for
+   explicit reconciliation. No callback can promote a previously staged row.
+
+Writes [sync the data and directory](https://man7.org/linux/man-pages/man2/fsync.2.html).
+For activation, [atomic exchange](https://man7.org/linux/man-pages/man2/rename.2.html)
+keeps the closed snapshot under `pending-write` while the new data and its
+directory entry reach disk. A final live peer and deadline check decides
+whether to remove the marker or restore the closed snapshot. The directory
+is synced again before returning. A final sync error disables the writer and
+recreates the marker if the filesystem still accepts writes. Keep the edge
+reservation closed on any such error. An unsupported exchange fails closed.
+A leftover marker blocks the entire store. Preserve both files for
+reconciliation. There is no automatic repair or machine-side recovery tool.
 
 ## Reproduce
 
@@ -88,21 +127,28 @@ inside a new loopback-only network namespace. A synthetic device hostname
 resolves to the fixture in a private browser profile. TLS uses an ephemeral
 CA in that profile's NSS stores. The browser creates and uses a passkey
 through a [virtual authenticator](https://chromedevtools.github.io/devtools-protocol/tot/WebAuthn/).
-The owner terminal, transport evidence and storage callbacks are test drivers.
+The Rust account process uses real files under a disposable directory.
+The driver kills it with SIGKILL and starts another process against the same
+directory. The owner terminal, live peer lookup and protected machine
+bindings are test drivers. The edge inventory remains in the test harness.
+
 This proof does not exercise host trust, real SSH, physical authenticators,
-Apple synchronization, macOS, MagicDNS, enrollment, a live tailnet,
-durable machine storage or headless startup across a cold boot.
+Apple synchronization, macOS, MagicDNS, machine enrollment, a live tailnet,
+a durable machine dispatch table, cross-user provisioning, power loss,
+failing storage hardware or headless startup across a cold boot.
 
 ## Results on 19 December 2026
 
-Ten Rust tests passed on Linux x86-64 with Rust 1.95.0. They cover
-terminal ownership, bounded issuance, expiry, stale agents, private peers,
-channel replacement and a storage callback that finishes after the deadline
-or loses the channel after its commit check. Formatting, all-target Clippy
-and ShellCheck passed. The root Cargo dependency tree contains neither this
+Twenty Rust tests passed on Linux x86-64 with Rust 1.95.0. They cover
+terminal ownership, bounded issuance, expiry, private peers, channel loss,
+late or uncertain commits, single-writer exclusion, exact scope and schema,
+link and mode checks, directory substitution, corrupt and oversized data,
+pending writes, stale bindings, rollback and an injected final directory
+sync error. Formatting, all-target Clippy, Rustdoc, Node syntax and
+ShellCheck passed. The released CLI dependency tree contains neither this
 crate nor WebAuthn.
 
-Chromium 155.0.8059.84 and Brave 156.1.98.60 each passed the same six
+Chromium 155.0.8059.84 and Brave 156.1.98.60 each passed the same ten
 browser groups with Playwright 1.66.0. The test inspected the authenticator
 data to verify that the negative registration and assertion had their user
 verification flag clear. The browser still received the required verification
@@ -111,8 +157,12 @@ policy in both cases.
 | Exercise | Observation |
 | --- | --- |
 | Invitation | An unsolicited registration, terminal disconnect, unverified registration, wrong code and repeated completion were denied. |
-| Approval | Changes to the user, peer incarnation or channel epoch prevented approval. A storage conflict, missing commit check or loss of the peer before or after staging left no record after agent reconstruction. A different installation, account or device name could not restore a record. Approval alone gave no session. |
-| Sign-in | An assertion from the same hostname on port 31443, an unverified assertion and a replay were denied. Replacing the TLS leaf under the same root preserved access. Reconstructing the agent from the record required a fresh sign-in. An uncertain record update closed existing sessions until reconciliation. |
+| Approval | Changes to the user, peer incarnation or channel epoch prevented approval. An omitted guard, wrong acknowledgement, conflict or loss of the peer during commit or final activation left no usable credential after restart. |
+| Interrupted reservation | Killing the process between edge acknowledgement and account activation left a closed record, even with an exact edge match. |
+| Reopening | Missing, duplicated and mismatched edge bindings failed. A duplicated public credential under a different peer was refused even with a valid file checksum. The private file held no session, cookie, challenge or comparison code. |
+| Sign-in | A signed assertion from the same host on port 31443, an unverified assertion and a replay were denied. Replacing the TLS leaf preserved access. Process restart required a fresh sign-in. |
+| Replacement | A failed counter update closed the session and stayed closed after restart. Explicit replacement with the prior digest succeeded. A delayed removal using that digest failed. |
 | Peer disconnect | A cookie on the wrong peer, user or network gave no access. Immediately after disconnect the original peer lost its session and its pending signed assertion failed. A delayed disconnect left its successor signed in. |
-| Channel loss | A different epoch could neither use the session nor consume a pending assertion. Replacing the channel with the same peer incarnation or disconnecting the channel explicitly invalidated sessions and signed assertions. The stored credential still worked for a fresh login. |
-| Revocation | Removing a credential denied access before and after reconstructing the agent. Revoking again with that retired credential’s digest left the replacement signed in. |
+| Channel loss | A different epoch could neither use the session nor consume a pending assertion. Replacing the channel with the same peer incarnation or disconnecting the channel explicitly invalidated sessions and signed assertions. A fresh login succeeded. |
+| Revocation | A failed detach blocked access after restart. Retrying removal erased the record. A later revocation using the retired digest left the replacement signed in. |
+| Interrupted activation | Killing the account after exchange and directory sync left both files intact. A matching edge acknowledgement allowed neither reopening nor reinitialization. |

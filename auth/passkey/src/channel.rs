@@ -68,23 +68,35 @@ impl Agent {
     }
 }
 
+// Retained only through the final account activation. The storage layer
+// checks the same live authority after the last potentially slow data sync.
+pub(super) struct Approval {
+    peer: Peer,
+    deadline: Duration,
+}
+
+impl Approval {
+    pub(super) fn verify(&self, edge: &Edge, current: &dyn Fn() -> Option<Peer>) -> Result<()> {
+        // The lookup can itself block. Read the clock and channel afterward.
+        let fresh = current().ok_or(Denied)?;
+        require(fresh == self.peer && edge.admits(&fresh) && now() < self.deadline)
+    }
+}
+
 /// Guard an account credential write. Stage changes privately, call check()
 /// while holding the storage transaction at its commit point, and keep the
 /// binding unavailable until the agent also confirms success. An uncertain
 /// outcome must remain closed and be reconciled before restoration.
 pub struct CommitGuard<'a> {
     edge: &'a Edge,
-    expected: &'a Peer,
+    approval: Approval,
     current: &'a dyn Fn() -> Option<Peer>,
-    deadline: Duration,
     checked: bool,
 }
 
 impl<'a> CommitGuard<'a> {
     fn verify(&self) -> Result<()> {
-        // The lookup can itself block. Read the clock and channel afterward.
-        let fresh = (self.current)().ok_or(Denied)?;
-        require(&fresh == self.expected && self.edge.admits(&fresh) && now() < self.deadline)
+        self.approval.verify(self.edge, self.current)
     }
 
     pub fn check(&mut self) -> Result<()> {
@@ -100,17 +112,20 @@ impl<'a> CommitGuard<'a> {
         deadline: Duration,
         current: &'a dyn Fn() -> Option<Peer>,
         stage: impl FnOnce(&mut Self) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Approval> {
         let mut guard = Self {
             edge,
-            expected,
+            approval: Approval {
+                peer: expected.clone(),
+                deadline,
+            },
             current,
-            deadline,
             checked: false,
         };
         guard.verify()?;
         stage(&mut guard)?;
         require(guard.checked)?;
-        guard.verify()
+        guard.verify()?;
+        Ok(guard.approval)
     }
 }

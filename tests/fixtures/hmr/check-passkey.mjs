@@ -2,9 +2,9 @@
 // All identities are synthetic. Owner commands never pass through HTTP.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,9 +20,76 @@ assert(inner === 0 && outer !== 0 && count === 1);
 const host = 'parcela-zzzzzzzzzzzzzzzz.tailfixture.ts.net';
 const origin = 'https://' + host;
 const dir = await mkdtemp(join(tmpdir(), 'parcela-webauthn-'));
-const client = spawn(process.argv[2], [], { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'],
-  env: { HOME: dir, PARCELA_CONFIG: '/dev/null', PARCELA_NO_TRUST: '1' } });
-const lines = createInterface({ input: client.stdout })[Symbol.asyncIterator]();
+let client, lines;
+function start() {
+  client = spawn(process.argv[2], [], { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'],
+    env: { HOME: dir, PARCELA_CONFIG: '/dev/null', PARCELA_NO_TRUST: '1' } });
+  lines = createInterface({ input: client.stdout })[Symbol.asyncIterator]();
+}
+async function crash() {
+  const stopped = once(client, 'exit');
+  assert(client.kill('SIGKILL'));
+  assert.deepEqual(await stopped, [null, 'SIGKILL']);
+}
+async function restart({ edge, rejectMismatches = false } = {}) {
+  // The test harness, separate from the account process, plays the edge.
+  // Keep only protected bindings. No credential or session is handed back.
+  edge ??= (await owner('inventory')).edge;
+  await crash();
+  start();
+  if (rejectMismatches) {
+    const [binding] = edge;
+    await owner('create', {edge:[]}, false);
+    await owner('open', {edge:[]}, false);
+    await owner('open', {edge:[binding,binding]}, false);
+    // Duplicate a real credential under another device, preserving a valid
+    // file checksum and matching dispatch claims. The store must reject it.
+    const path = join(dir, 'passkeys', 'credentials');
+    const previous = await readFile(path);
+    const saved = JSON.parse(previous.subarray(32));
+    const duplicate = structuredClone(saved.entries[0]);
+    duplicate.record.node = 'another-device';
+    duplicate.record.handle = randomUUID();
+    saved.entries.push(duplicate);
+    const bytes = Buffer.from(JSON.stringify(saved));
+    await writeFile(path, Buffer.concat([createHash('sha256').update(bytes).digest(),bytes]));
+    await owner('open', {edge:[binding,{...binding,node:duplicate.record.node}]}, false);
+    await writeFile(path, previous);
+    for (const key of ['installation','enrollment','tailnet','fqdn']) {
+      const value = {installation:randomUUID(),enrollment:randomUUID(),tailnet:'another',fqdn:'parcela-b.tailfixture.ts.net'}[key];
+      await owner('open', {edge:[{...binding,scope:{...binding.scope,[key]:value}}]}, false);
+    }
+    for (const change of [{node:'other'},{user:18},{digest:binding.digest.map(byte=>byte^1)}]) {
+      await owner('open', {edge:[{...binding,...change}]}, false);
+    }
+  }
+  await owner('open', {edge});
+}
+async function discardPending() {
+  const {items} = await owner('inventory');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].active, false);
+  await owner('revoke', {expected:items[0].binding});
+  assert.deepEqual(await owner('inventory'), {items:[],edge:[]});
+}
+async function filesArePrivate(code) {
+  const path = join(dir, 'passkeys');
+  const file = join(path, 'credentials');
+  const meta = await stat(file);
+  assert.equal((await stat(path)).mode & 0o7777, 0o700);
+  assert(meta.isFile() && meta.nlink === 1 && meta.uid === process.getuid() && (meta.mode & 0o7777) === 0o600);
+  const raw = (await readFile(file)).subarray(32).toString();
+  const saved = JSON.parse(raw);
+  assert.deepEqual(Object.keys(saved).sort(), ['entries','owner','scope','version']);
+  assert.equal(saved.entries.length, 1);
+  const [stored] = saved.entries;
+  assert(stored.active && stored.replacing === null);
+  assert.deepEqual(Object.keys(stored.record).sort(), ['handle','node','passkey','scope','user']);
+  for (const secret of [code, session, ...(await context.cookies(origin)).map(c=>c.value)]) {
+    if (secret) assert(!raw.includes(secret));
+  }
+  assert(!/"[^"]*(challenge|session|incarnation|epoch|comparison|cookie)[^"]*":/i.test(raw));
+}
 async function send(action, fields = {}) {
   client.stdin.write(JSON.stringify({ action, ...fields }) + '\n');
   const result = await lines.next();
@@ -91,6 +158,9 @@ async function listen(tls, port) {
 }
 
 async function proof() {
+  start();
+  await owner('open', {edge:[]}, false);
+  await owner('create', {edge:[]});
   const tls = await credentials();
   const initial = await listen(tls, 443);
   await listen(tls, 31443);
@@ -173,19 +243,33 @@ async function proof() {
   await post('login', null, false);
   console.log('PASS private TLS, terminal loss, required registration verification, wrong code and replay');
 
-  await owner('restart');
+  await restart();
   for (const refusal of [
     {peer:'changed-user'}, {peer:'rejoined'}, {peer:'other-epoch'}, {conflict:true},
-    {loss:'before'}, {loss:'after'}, {unchecked:true},
+    {loss:'before'}, {loss:'after'}, {loss:'activation'}, {unchecked:true}, {wrong_ack:true},
   ]) {
     await owner('invite');
     const { code } = await post('bind', await challenge('register'));
     await owner('confirm', { code, ...refusal }, false);
     await post('login', null, false);
-    await owner('restart');
+    await restart();
     await post('login', null, false);
+    if (refusal.peer) assert.deepEqual(await owner('inventory'), {items:[],edge:[]});
+    else await discardPending();
   }
-  await owner('restart');
+  console.log('PASS approval rejects changed identity, lost authority, skipped guard, wrong acknowledgement and storage conflicts');
+
+  await restart();
+  await owner('invite');
+  const pending = await post('bind', await challenge('register'));
+  const paused = await owner('confirm', {code:pending.code, pause:'edge'});
+  assert.equal(paused.paused, true);
+  await restart({edge:paused.edge});
+  await post('login', null, false);
+  await discardPending();
+  console.log('PASS SIGKILL between edge acknowledgement and local activation leaves the credential closed');
+
+  await restart();
   await owner('invite');
   const {code} = await post('bind', await challenge('register'));
   const displayed = await owner('review');
@@ -195,8 +279,9 @@ async function proof() {
   assert(displayed.user === 17 && displayed.network === 'fixture' && displayed.seconds > 0 && displayed.seconds <= 300);
   await owner('confirm', { code });
   await post('state', null, false);
-  for (const action of ['wrong-account', 'wrong-installation', 'wrong-origin', 'duplicate']) await owner(action, {}, false);
-  console.log('PASS confirmation denied on identity loss before or after the write, skipped guard or conflict, no restore');
+  await filesArePrivate(code);
+  await restart({rejectMismatches:true});
+  console.log('PASS private credential file reopens only for matching installation, enrollment, tailnet, hostname, peer and digest');
 
   await post('assert', await challenge('login', {presenceOnly:true}), false);
   await post('assert', await challenge('login', {wrongOrigin:true}), false);
@@ -211,7 +296,8 @@ async function proof() {
   await listen(await credentials(true), 443);
   assert.notEqual(initialLeaf, await visit(origin));
   await post('state');
-  await owner('restart');
+  await filesArePrivate(code);
+  await restart();
   await post('state', null, false);
   await post('assert', await challenge('login'));
   await post('state');
@@ -222,10 +308,21 @@ async function proof() {
   await post('assert', prior, false);
   await post('state', null, false);
   await post('login', null, false);
-  await owner('restart');
+  await restart();
+  await post('login', null, false);
+  const failed = await owner('inventory');
+  assert.equal(failed.items[0].active, false);
+  const [old] = failed.edge;
+  await owner('invite');
+  const renewed = await post('bind', await challenge('register'));
+  await owner('confirm', {code:renewed.code,expected:old});
   await post('assert', await challenge('login'));
   await post('state');
+  assert.notDeepEqual((await owner('inventory')).edge[0].digest, old.digest);
+  await owner('revoke', {expected:old}, false);
+  await post('state');
   console.log('PASS signed wrong-port and presence-only assertions denied, replay blocked, TLS renewal and fresh sign-in after restart');
+  console.log('PASS uncertain counter write stays closed after restart, explicit compare-and-swap replacement rejects stale deletion');
 
   for (peer of ['other', 'changed-user', 'another-network']) {
     await post('state', null, false);
@@ -244,7 +341,7 @@ async function proof() {
   await post('state');
   console.log('PASS peer disconnect closed the original session and pending assertion, delayed event left its successor alone');
 
-  await owner('restart');
+  await restart();
   peer = 'mac';
   await post('assert', await challenge('login'));
   const protectedLogin = await challenge('login');
@@ -272,19 +369,43 @@ async function proof() {
   await post('state');
   console.log('PASS edge replacement with repeated peer number and explicit channel loss require fresh sign-in');
 
-  await owner('revoke', {peer});
+  const [retired] = (await owner('inventory')).edge;
+  await owner('revoke', {expected:retired,conflict:true}, false);
   await post('state', null, false);
-  await owner('restart');
+  await restart();
+  await post('login', null, false);
+  await owner('revoke', {expected:retired});
+  await restart();
+  assert.deepEqual(await owner('inventory'), {items:[],edge:[]});
   await post('login', null, false);
   await owner('invite');
   const replacement = await post('bind', await challenge('register'));
   await owner('confirm', {code:replacement.code});
   await post('assert', await challenge('login'));
-  assert.deepEqual(await owner('stale-revoke', {peer}), {distinct:true, denied:true});
+  const [current] = (await owner('inventory')).edge;
+  assert.notDeepEqual(current.digest, retired.digest);
+  await owner('revoke', {expected:retired}, false);
   await post('state');
-  await owner('revoke', {peer});
+  await owner('revoke', {expected:current});
   await post('state', null, false);
-  console.log('PASS revocation persisted across a simulated restart, retired credential digest cannot remove the new one');
+  await restart();
+  assert.deepEqual(await owner('inventory'), {items:[],edge:[]});
+  console.log('PASS interrupted and completed revocation persist across process death, retired digest cannot remove a replacement');
+
+  await owner('invite');
+  const block = await post('bind', await challenge('register'));
+  const publishing = await owner('confirm', {code:block.code,pause:'activation'});
+  assert.equal(publishing.paused, true);
+  await crash();
+  const files = join(dir, 'passkeys');
+  const active = async name => JSON.parse((await readFile(join(files,name))).subarray(32)).entries[0].active;
+  assert.equal(await active('pending-write'), false);
+  assert.equal(await active('credentials'), true);
+  start();
+  await owner('open', {edge:publishing.edge}, false);
+  await owner('create', {edge:[]}, false);
+  assert.equal(await active('pending-write'), false);
+  console.log('PASS SIGKILL after activation sync leaves a visible unfinished write and refuses automatic recovery');
 }
 
 try {
@@ -293,7 +414,6 @@ try {
   clearTimeout(timer);
   if (context) await context.close();
   for (const s of servers) if (s.listening) { s.closeAllConnections(); s.close(); }
-  client.stdin.end();
-  if (client.exitCode === null && !client.signalCode) await once(client, 'exit');
+  if (client && client.exitCode === null && !client.signalCode) await crash();
   await rm(dir, {recursive:true, force:true});
 }
