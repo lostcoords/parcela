@@ -6,6 +6,10 @@ fn main() {
 }
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_review/mismatch.rs"]
+mod mismatch;
+
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
@@ -103,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
 fn extract(boot: &str) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
-    use parcela::review::source::{MAX_BUNDLE, records};
+    use parcela::review::source::MAX_BUNDLE;
     use std::{
         fs::{self, DirBuilder, File, OpenOptions},
         io::{Read, Write},
@@ -148,27 +152,16 @@ fn extract(boot: &str) -> anyhow::Result<()> {
     let input = unsafe { File::from_raw_fd(3) };
     let mut data = Vec::new();
     input.take(MAX_BUNDLE as u64 + 1).read_to_end(&mut data)?;
-    let files = records(&data, expected);
-    if files.is_err()
-        && expected == "0".repeat(64)
-        && data.starts_with(b"PARCELA1\n")
-        && app.read_dir()?.next().is_none()
-    {
-        // Test-only diagnostic in place of the normal channel preface.
-        // A failed read or early exit alone must not count as a rejection.
+    if boot.split_whitespace().any(|s| s == "wrong_digest") {
+        verify_mismatch(&data, expected)?;
+        ensure!(app.read_dir()?.next().is_none(), "scratch changed");
         OpenOptions::new()
             .write(true)
             .open("/dev/vport0p1")?
             .write_all(b"BADHASH!")?;
+        anyhow::bail!("refused deliberate test digest mismatch");
     }
-    let files = files?;
-    ensure!(
-        files.len() == 2
-            && files[0].path == "app.py"
-            && files[1].path == "data/seed.bin"
-            && files.iter().all(|entry| !entry.executable),
-        "unsupported guest recipe"
-    );
+    let files = recipe(&data, expected)?;
     // No project process exists yet. Both directories are new, private
     // and owned by this unprivileged guest user.
     let root = app.join("source");
@@ -185,4 +178,73 @@ fn extract(boot: &str) -> anyhow::Result<()> {
         file.write_all(entry.bytes)?;
     }
     Ok(())
+}
+
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+fn recipe<'a>(
+    data: &'a [u8],
+    expected: &str,
+) -> anyhow::Result<Vec<parcela::review::source::Record<'a>>> {
+    let files = parcela::review::source::records(data, expected)?;
+    anyhow::ensure!(
+        files.len() == 2
+            && files[0].path == "app.py"
+            && files[1].path == "data/seed.bin"
+            && files.iter().all(|entry| !entry.executable),
+        "unsupported guest recipe"
+    );
+    Ok(files)
+}
+
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+fn verify_mismatch(data: &[u8], supplied: &str) -> anyhow::Result<()> {
+    // Require both outcomes for the same unmodified firmware bytes.
+    // Restore the broker's digest independently of any bytes read here.
+    anyhow::ensure!(
+        parcela::review::source::records(data, supplied).is_err(),
+        "guest accepted a mismatched digest"
+    );
+    recipe(data, &mismatch::flip_bit(supplied)?)?;
+    Ok(())
+}
+
+#[cfg(all(test, feature = "native", target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use parcela::review::source::MAX_BUNDLE;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn digest_diagnostic_requires_the_original_complete_recipe() -> anyhow::Result<()> {
+        let bytes = b"PARCELA1\n\0\0\0\x06\0\0\0\x01\0app.pyA\0\0\0\x0d\0\0\0\x01\0data/seed.binB";
+        let digest_of = |data: &[u8]| {
+            Sha256::digest(data)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let digest = digest_of(bytes);
+        let fault = mismatch::flip_bit(&digest)?;
+        assert_eq!(mismatch::flip_bit(&fault)?, digest);
+        assert_eq!(recipe(bytes, &digest)?.len(), 2);
+        verify_mismatch(bytes, &fault)?;
+        assert!(verify_mismatch(bytes, &digest).is_err());
+        assert!(verify_mismatch(bytes, &"0".repeat(64)).is_err());
+        assert!(verify_mismatch(&bytes[..bytes.len() - 1], &fault).is_err());
+        let mut changed = bytes.to_vec();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(verify_mismatch(&changed, &fault).is_err());
+        changed.resize(MAX_BUNDLE + 1, 0);
+        assert!(verify_mismatch(&changed, &fault).is_err());
+
+        // Even a deliberately rehashed unsupported recipe or invalid
+        // record must fail the positive control after restoring the bit.
+        for mode in [1, 2] {
+            let mut invalid = bytes.to_vec();
+            invalid[17] = mode;
+            let hash = digest_of(&invalid);
+            assert!(verify_mismatch(&invalid, &mismatch::flip_bit(&hash)?).is_err());
+        }
+        Ok(())
+    }
 }

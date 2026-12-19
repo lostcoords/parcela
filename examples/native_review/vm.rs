@@ -1,5 +1,8 @@
 //! Disposable fixture only. The caller has already staged signed packages
 //! with scripts/live/native-review-channel-image.sh. No user guest or PR inputs.
+#[path = "mismatch.rs"]
+mod mismatch;
+
 use super::control::Control;
 use anyhow::{Context, Result, ensure};
 use parcela::{
@@ -138,7 +141,8 @@ impl Fixture {
             );
             return Ok(None);
         };
-        let mut command = guest_command(&boot, &emulator, peer, fault, &decision);
+        let mut command = guest_command(&boot, &emulator, peer, fault, &decision)
+            .map_err(|cause| slot.failed_start(cause))?;
         // Drain any queued Stop after command preparation, immediately
         // before the synchronous fork. The child checks the deadline too.
         let spawn = tokio::select! {
@@ -304,7 +308,7 @@ fn guest_command(
     peer: OwnedFd,
     fault: Fault,
     decision: &Launch,
-) -> Command {
+) -> Result<Command> {
     let fds = [
         boot.kernel().as_raw_fd(),
         boot.initrd().as_raw_fd(),
@@ -424,14 +428,15 @@ fn guest_command(
         &format!(
             "quiet panic=1 parcela_review_fixture parcela_source_sha256={}{}",
             if fault == Fault::Digest {
-                "0".repeat(64)
+                mismatch::flip_bit(&boot.snapshot().sha256)?
             } else {
                 boot.snapshot().sha256.clone()
             },
             match fault {
                 Fault::Open => " unsolicited_open",
                 Fault::SlowPreface => " slow_preface",
-                _ => "",
+                Fault::Digest => " wrong_digest",
+                Fault::None => "",
             }
         ),
     ]);
@@ -474,5 +479,5 @@ fn guest_command(
             Ok(())
         });
     }
-    command
+    Ok(command)
 }
