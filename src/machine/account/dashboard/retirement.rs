@@ -1,18 +1,58 @@
 //! Retirement only changes the registration and its reserved names. A
 //! missing checkout, failed launch or unreadable inventory must not prevent it.
-use super::confirmation::retirement_digest;
+use super::{Agent, policy};
 use crate::{
     machine::{
         account::catalog::{self, Checkout, Item, Launch},
         data,
+        edge::{
+            protocol::{Action, Applied},
+            store::Retirement,
+        },
         policy::Account,
     },
     project::config::Manifest,
     state::private,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::io::ErrorKind;
+use uuid::Uuid;
+
+impl Agent {
+    pub(super) async fn retirement_names(&self, id: Uuid) -> Result<Retirement> {
+        let unavailable = "Reserved local URLs are unavailable. Refresh the review before retiring this checkout.";
+        let Applied::Retirement(names) = self
+            .link
+            .request(Action::Retirement(id))
+            .await
+            .context(unavailable)?
+        else {
+            anyhow::bail!("{unavailable}")
+        };
+        Ok(names)
+    }
+
+    // Recheck before issuing an approval and before recording durable intent.
+    // The edge compares its own digest again under the registry write lock.
+    pub(super) async fn reviewed_retirement(&self, item: &Item, expected: &str) -> Result<String> {
+        ensure!(item.lease.is_none(), "stop the workspace first");
+        let names = self.retirement_names(item.checkout.id).await?;
+        ensure!(
+            digest(item, &names)? == expected,
+            "The registration or reserved names changed. Refresh the review."
+        );
+        Ok(names.digest)
+    }
+}
+
+fn digest(item: &Item, names: &Retirement) -> Result<String> {
+    Ok(policy::digest(&serde_json::to_vec(&(
+        &item.checkout,
+        item.revision,
+        names,
+    ))?))
+}
 
 // Inspect the directory entry only. Never open the manifest, VCS pointers
 // or files in a possibly replaced checkout to explain a registration.
@@ -47,36 +87,29 @@ fn last_launch(account: &Account, item: &Item) -> Result<Option<Launch>> {
     Launch::read(account, item)
 }
 
-pub(super) fn review(account: &Account, item: &Item, services: Vec<String>) -> Result<Value> {
+pub(super) fn review(account: &Account, item: &Item, names: Retirement) -> Result<Value> {
     ensure!(item.lease.is_none(), "stop the workspace first");
     let checkout = &item.checkout;
-    let launch = last_launch(account, item).ok().flatten();
-    let urls = launch.as_ref().map(|l| {
-        l.services()
-            .into_iter()
-            .map(|e| json!({"service":e.service, "url":e.public_url}))
-            .collect::<Vec<_>>()
-    });
-    let teardown = launch
-        .as_ref()
+    let teardown = last_launch(account, item)
+        .ok()
+        .flatten()
         .and_then(|l| Manifest::parse(&l.document).ok())
         .filter(|m| m.project.id == checkout.project_id)
         .map(|m| m.hooks.teardown.is_some());
     let inventory = data::retirement(account, &checkout.resource());
     Ok(json!({
-        "workspace":checkout.id, "digest":retirement_digest(checkout)?,
+        "workspace":checkout.id, "digest":digest(item, &names)?,
         "source":checkout.source, "project":checkout.project_id, "revision":item.revision,
         "source_state":source_state(checkout), "vcs":checkout.vcs,
-        "service_definitions":services, "last_urls":urls, "last_teardown":teardown,
+        "service_definitions":names.service_definitions, "local_urls":names.local_urls,
+        "names_retired":names.retired, "last_teardown":teardown,
         "inventory_available":inventory.is_ok(), "resource":inventory.ok().flatten(),
     }))
 }
 
 #[test]
 fn retirement_needs_neither_live_source_nor_private_inputs() -> Result<()> {
-    use crate::machine::policy;
     use std::{fs, os::unix::fs::symlink};
-    use uuid::Uuid;
 
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
@@ -91,8 +124,29 @@ fn retirement_needs_neither_live_source_nor_private_inputs() -> Result<()> {
     let id = item.checkout.id;
     let runtime = catalog::runtime(&account, id);
     private::directory(&runtime)?;
-    let plan = || review(&account, &item, Vec::new());
-    assert!(plan()?["last_urls"].is_null());
+    let names = Retirement {
+        local_urls: vec!["https://previous-test.localhost:1443".into()],
+        service_definitions: vec!["svc:app-abcdefghij".into()],
+        retired: false,
+        digest: "private-edge-digest".into(),
+    };
+    let plan = || review(&account, &item, names.clone());
+    let initial = plan()?;
+    assert_eq!(initial["local_urls"], json!(names.local_urls));
+    assert_eq!(
+        initial["service_definitions"],
+        json!(names.service_definitions)
+    );
+    assert_eq!(initial["names_retired"], false);
+    assert!(initial["last_teardown"].is_null());
+    let mut changed = names.clone();
+    changed
+        .local_urls
+        .push("https://new-test.localhost:1443".into());
+    assert_ne!(initial["digest"], digest(&item, &changed)?);
+    changed = names.clone();
+    changed.retired = true;
+    assert_ne!(initial["digest"], digest(&item, &changed)?);
     private::write_json(
         &runtime.join("run.json"),
         &json!({
@@ -109,10 +163,8 @@ fn retirement_needs_neither_live_source_nor_private_inputs() -> Result<()> {
     assert_eq!(recorded["source_state"], "verified");
     assert_eq!(recorded["inventory_available"], false);
     assert_eq!(recorded["last_teardown"], true);
-    assert_eq!(
-        recorded["last_urls"][0]["url"],
-        "https://shop-test.localhost:32443"
-    );
+    assert_eq!(recorded["local_urls"], initial["local_urls"]);
+    assert!(!recorded.to_string().contains("shop-test.localhost"));
     assert!(!recorded.to_string().contains("private-"));
     let moved = root.join("moved");
     fs::rename(&source, &moved)?;
@@ -126,6 +178,6 @@ fn retirement_needs_neither_live_source_nor_private_inputs() -> Result<()> {
     expected["source_state"] = json!("replaced");
     assert_eq!(plan()?, expected);
     item.lease = Some(Uuid::new_v4());
-    assert!(review(&account, &item, Vec::new()).is_err());
+    assert!(review(&account, &item, names).is_err());
     Ok(())
 }

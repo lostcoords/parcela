@@ -488,53 +488,10 @@ impl Store {
             Ok(())
         })
     }
-
-    /// The actual Tailscale definition is svc:app-<tag>. Remember only
-    /// the assigned binding, including after a switch to wildcard DNS.
-    /// A planned URL alone never implies an administrator created it.
-    pub(super) fn retirement_services(
-        &self,
-        account: Uuid,
-        workspace: Uuid,
-    ) -> Result<Vec<String>> {
-        ensure!(!workspace.is_nil(), "dashboard_reserved");
-        let conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        check_installation(&conn, self.installation)?;
-        let mut query = conn.prepare(
-            "SELECT binding FROM service_assignments JOIN names USING(binding)
-             WHERE account=?1 AND workspace=?2 AND service!=''",
-        )?;
-        let mut names = Vec::new();
-        let mut rows = query.query(params![account.to_string(), workspace.to_string()])?;
-        while let Some(row) = rows.next()? {
-            let binding = row.get::<_, String>(0)?.parse()?;
-            names.push(format!("svc:app-{}", suffix(account, binding, 10)));
-        }
-        names.sort();
-        Ok(names)
-    }
-
-    pub fn retire(&self, account: Uuid, workspace: Uuid) -> Result<Vec<Name>> {
-        ensure!(!workspace.is_nil(), "dashboard_reserved");
-        let account = account.to_string();
-        let workspace = workspace.to_string();
-        self.change(|tx| {
-            let active: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM runs WHERE account=?1 AND workspace=?2 AND plan IS NOT NULL)",
-                params![account,workspace], |r| r.get(0))?;
-            ensure!(!active, "workspace_busy");
-            let mut names = Vec::new();
-            let mut query = tx.prepare("SELECT binding,hostname FROM names WHERE account=?1 AND workspace=?2")?;
-            let mut rows = query.query(params![account,workspace])?;
-            while let Some(row) = rows.next()? {
-                names.push(Name { binding: row.get::<_, String>(0)?.parse()?, hostname:row.get(1)? });
-            }
-            tx.execute("INSERT OR IGNORE INTO removed VALUES (?1,?2)", params![account,workspace])?;
-            tx.execute("UPDATE names SET retired=1 WHERE account=?1 AND workspace=?2", params![account,workspace])?;
-            Ok(names)
-        })
-    }
 }
+
+mod retirement;
+pub use retirement::Retirement;
 
 fn removed(tx: &Transaction<'_>, account: &str, workspace: &str) -> Result<bool> {
     Ok(tx.query_row(

@@ -70,7 +70,7 @@ leave the counts unknown. For jj, choose **Read jj revision** to see the
 workspace name and last recorded commit. Parcela leaves unrecorded edits
 alone. These are point-in-time observations. Refresh after making changes.
 
-Check the last recorded local URLs and teardown declaration, saved data paths, snapshot names and Compose inventory. **Refresh review** reads the records again. A missing or unverifiable record cannot establish what remains on disk or on a Docker engine.
+Check **Reserved local URLs** for every address the edge holds for this registration, including services from earlier runs. The review shows when no URLs were reserved or the edge already retired them. If the list is unavailable or changes, use **Refresh review** before confirming. Also check the last recorded teardown declaration, saved data paths, snapshot names and Compose inventory. A missing or unverifiable record cannot establish what remains on disk or on a Docker engine.
 
 Confirmation permanently retires the registration and **all** its reserved local URLs, including names absent from the last run. It runs no hooks and leaves source, data, snapshots, containers, networks and volumes untouched. A new registration gets new IDs and origins. Retained data requires a separate decision before setup.
 

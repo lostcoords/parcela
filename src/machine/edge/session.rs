@@ -138,22 +138,19 @@ impl Agent {
                 }
                 Ok(Applied::Done)
             }
-            Action::Retirement(workspace) | Action::Retire(workspace) => {
-                let retire = matches!(req.action, Action::Retire(_));
-                let (definitions, names) = spawn_blocking(move || -> Result<_> {
-                    let definitions = store.retirement_services(owner, workspace)?;
-                    let names = if retire {
-                        store.retire(owner, workspace)?
-                    } else {
-                        Vec::new()
-                    };
-                    Ok((definitions, names))
-                })
-                .await??;
-                for name in names {
-                    self.edge.directory.remove(name.binding);
+            Action::Retirement(workspace) => {
+                let review =
+                    spawn_blocking(move || store.retirement(&machine, owner, workspace)).await??;
+                Ok(Applied::Retirement(review))
+            }
+            Action::Retire { workspace, digest } => {
+                let (review, bindings) =
+                    spawn_blocking(move || store.retire(&machine, owner, workspace, &digest))
+                        .await??;
+                for binding in bindings {
+                    self.edge.directory.remove(binding);
                 }
-                Ok(Applied::Retirement(definitions))
+                Ok(Applied::Retirement(review))
             }
             Action::Pulse { dashboard, runs } => {
                 // Prepare enforces the current limit before allocating a
@@ -297,6 +294,7 @@ fn public_error(error: &anyhow::Error) -> String {
         | "no_free_backend_ports"
         | "stale_or_changed_run"
         | "workspace_retired"
+        | "reservations_changed"
         | "workspace_busy"
         | "run_not_reserved"
         | "stale_evidence"

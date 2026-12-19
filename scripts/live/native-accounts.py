@@ -169,7 +169,7 @@ def interrupted_retirement(account):
     run("alice", "touch", manifest)
     document = MANIFEST.replace("project: sample", "project: retirement")
     baseline = cli("alice", "doctor")["usage"]["names"]
-    # Retire a historical service as well as the last one shown in the review.
+    # A historical service and the last run's service must both be reviewed.
     urls = set()
     for service in ("legacy", "web"):
         manifest.write_text(document.replace("  web:", f"  {service}:"))
@@ -187,6 +187,7 @@ def interrupted_retirement(account):
 
     review = json.loads(request(origin, path + "/retirement", headers=headers)[1])
     assert review["workspace"] == workspace and review["revision"] == stopped["revision"]
+    assert sorted(review["local_urls"]) == sorted(urls) and review["names_retired"] is False
     marker = Path(review["resource"]["data"]) / "original-setup"
     count = project / "setup-count"
     first_setup = count.read_text()
@@ -233,6 +234,8 @@ def interrupted_retirement(account):
     refreshed = json.loads(request(origin, path + "/retirement", headers=headers)[1])
     assert refreshed["workspace"] == workspace and refreshed["revision"] == pending["revision"]
     assert refreshed["source"] == str(project) and refreshed["resource"] == review["resource"]
+    assert refreshed["local_urls"] == review["local_urls"] and refreshed["names_retired"] is True
+    assert refreshed["digest"] != review["digest"]
     _, result = request(origin, path + "/retire", approve(refreshed), headers=headers)
     assert json.loads(result)["retired"] == workspace
     assert "unknown_workspace" in cli("alice", "-w", workspace, "status", success=False)["error"]
@@ -482,14 +485,14 @@ def exercise():
     request(origin, "/api/state", headers=headers, status=401)
     print("PASS agent and owner replacement retained verified running services and dropped the old dashboard session", flush=True)
     current=cli("alice","doctor")
-    assert current["protocol"]==5
+    assert current["protocol"]==6
     enrollment=current["enrollment"]
     # Earlier protocols used the same account mutation envelope.
     # Reject a perfectly valid, run-pinned stop from an old writer.
     run("alice","python","-c", """
 import json, socket, struct, sys
 enrollment, workspace, run = sys.argv[1:]
-frame = json.dumps({"protocol":4,"enrollment":enrollment,
+frame = json.dumps({"protocol":5,"enrollment":enrollment,
                     "command":{"Down":[{"id":workspace},run]}}).encode()
 with socket.socket(socket.AF_UNIX) as control:
     control.settimeout(3)

@@ -4,7 +4,7 @@
 use super::{Agent, browser::Session, ipc, policy};
 use crate::machine::{
     account::{
-        catalog::{self, Catalog, Checkout, Item, Launch},
+        catalog::{self, Catalog, Item, Launch},
         inputs::Inputs,
         operation::Evidence,
     },
@@ -145,10 +145,6 @@ fn launch(account: &Account, item: &Item) -> Result<Launch> {
     let record = Launch::read(account, item)?.context("missing recorded run")?;
     ensure!(Some(record.allocation.run) == item.lease, "run_changed");
     Ok(record)
-}
-
-pub(super) fn retirement_digest(checkout: &Checkout) -> Result<String> {
-    Ok(policy::digest(&serde_json::to_vec(checkout)?))
 }
 
 impl Stamp {
@@ -315,10 +311,7 @@ impl Agent {
                 teardown = Some(review.clone());
             }
             Intent::Retire { digest } => {
-                ensure!(
-                    item.lease.is_none() && retirement_digest(&item.checkout)? == *digest,
-                    "registration_changed"
-                );
+                self.reviewed_retirement(&item, digest).await?;
             }
             Intent::Up { digest }
             | Intent::Snapshot { digest, .. }

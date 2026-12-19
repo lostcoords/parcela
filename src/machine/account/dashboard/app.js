@@ -1504,12 +1504,17 @@
   }
 
   function retirementReview(ws, plan) {
-    const { source_state, vcs, last_urls, last_teardown, resource } = plan;
+    const { source_state, vcs, local_urls, names_retired, last_teardown, resource } = plan;
+    if (!Array.isArray(local_urls) || typeof names_retired !== 'boolean') {
+      throw new Error('Reserved local URLs are unavailable. Refresh the review before retiring this checkout.');
+    }
     const kind = { git: 'Git worktree', jj: 'jj workspace', directory: 'Plain directory' }[vcs];
     const source = { verified: 'Verified', replaced: 'Replaced or redirected', missing: 'Missing' }[source_state];
     const list = items => items.length ? code(items.map(clean).join('\n')) : 'None recorded';
     panel.replaceChildren(
-      div('warning', icon('issues'), 'Retirement permanently ends this registration and all its local URLs. Registering again creates new URLs.'),
+      div('warning', icon('issues'), names_retired
+        ? 'The edge already recorded retirement. Finish retirement to remove the registration from your dashboard.'
+        : 'Retirement permanently ends this registration and all its local URLs. Registering again creates new URLs.'),
       note('Parcela leaves source files, edits, data and snapshots untouched. No hooks run.'),
       fields({
         Environment: clean(ws.name), Project: clean(plan.project), 'Registration ID': code(ws.workspace),
@@ -1523,16 +1528,21 @@
       else panel.append(note('Local changes are unknown. The checkout could not be verified.'));
     }
     if (retirementPending(ws)) {
-      panel.append(note(remedy(ws)));
+      if (!names_retired) panel.append(note('Retirement was interrupted. Review the reservations before finishing.'));
     } else if (source_state !== 'verified') {
       panel.append(note('If you moved the checkout, you can keep its URLs by reconnecting the original directory instead.'),
         code('parcela -w ' + ws.workspace + ' reconnect PATH'));
     }
-    panel.append(element('h3', '', 'Local URLs from the last recorded run'));
-    if (last_urls?.length) {
-      for (const item of last_urls) panel.append(fields({ [clean(item.service)]: code(clean(item.url)) }));
+    const title = element('h3', '', names_retired ? 'Retired local URLs' : 'Reserved local URLs');
+    title.id = 'retirement-urls';
+    panel.append(title);
+    if (local_urls.length) {
+      const urls = element('ul');
+      urls.setAttribute('aria-labelledby', title.id);
+      for (const url of local_urls) urls.append(element('li', '', code(clean(url))));
+      panel.append(urls);
     } else {
-      panel.append(note(last_urls ? 'This run had no local URLs.' : 'Unknown. No verified run record is available.'));
+      panel.append(note('No local URLs were reserved for this registration.'));
     }
     if (ws.teardown) {
       panel.append(fields({ 'Final teardown': label(ws.teardown), Log: code('hooks_teardown'),
@@ -1576,8 +1586,12 @@
     } else if (resource) {
       panel.append(note('No Compose dependencies recorded.'));
     }
-    panel.append(button('Refresh review', () => review(state.workspaces.find(item => item.workspace === ws.workspace) || ws, 'retire'),
-      { glyph: 'refresh' }));
+    panel.append(refreshRetirement(ws));
+  }
+
+  function refreshRetirement(ws) {
+    return button('Refresh review', () => review(state.workspaces.find(item => item.workspace === ws.workspace) || ws, 'retire'),
+      { glyph: 'refresh' });
   }
 
   async function review(ws, action) {
@@ -1618,7 +1632,12 @@
       }
     } catch (error) {
       if (id !== modal || !state) return;
-      panel.replaceChildren(note('The current plan could not be verified. No changes were made.'));
+      if (retire) {
+        panel.replaceChildren(note('Parcela could not verify the registration and its local URLs. No changes were made.'),
+          refreshRetirement(ws));
+      } else {
+        panel.replaceChildren(note('The current plan could not be verified. No changes were made.'));
+      }
       fail(error);
     }
   }

@@ -53,7 +53,7 @@ impl Fixture {
         self.offer(
             Session::Local(id.into()),
             Intent::Retire {
-                digest: retirement_digest(&self.item.checkout)?,
+                digest: "reviewed".into(),
             },
         )
     }

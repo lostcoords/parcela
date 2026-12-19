@@ -15,9 +15,9 @@ use tokio::{
     time::timeout,
 };
 
-// v5 makes the publication audience explicit and reports route drains.
+// v6 requires the exact reviewed reservation set for retirement.
 // Reject old mutation envelopes before accepting an account or edge command.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
 const LIMIT: usize = 256 * 1024;
 

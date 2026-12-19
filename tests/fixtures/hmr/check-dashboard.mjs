@@ -58,7 +58,7 @@ const state = {
   preferences: { theme: 'auto', compact: false },
   health: { agent_pid: 59089, port: 32761, edge: 'connected', trusted: true, trust_fingerprint: '1a2b3c4d'.repeat(8),
     version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
-    edge_version: '2.3.0-native.1', protocol: 2, issuer: 'reachable', issuer_version: '2.3.0-native.1',
+    edge_version: '2.3.0-native.1', protocol: 6, issuer: 'reachable', issuer_version: '2.3.0-native.1',
     dashboard_certificate: { state: 'ready', expires_at: 1893456000 }, issuer_expires_at: 1903456000,
     revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2, control_streams: 1 },
     max_runs: 10, max_names: 50, streams: 120, control_streams: 8 },
@@ -76,7 +76,7 @@ const resource = { id: workspaceId(50), project: 'docs', external: false, source
 const retirement = {
   digest: 'registration-1', source_state: 'verified', inventory_available: true, last_teardown: true,
   service_definitions: ['svc:app-abcdefghij', 'svc:app-bbcdefghij'],
-  last_urls: [{ service: 'web', url: workspaces[3].endpoints[0].url }],
+  local_urls: [workspaces[3].endpoints[0].url, 'https://legacy-abcdefghij.localhost:32761'], names_retired: false,
   resource: { data: resource.data, declared: resource.declared, snapshots: ['baseline'], compose: {
     project: 'parcela-' + workspaceId(4).replaceAll('-', ''), context: 'rootless', daemon: 'c'.repeat(64),
     services: ['cache'], observed: { containers: { cache: 'a'.repeat(64) }, networks: { private: 'b'.repeat(64) },
@@ -84,7 +84,7 @@ const retirement = {
   } }
 };
 const missing = { digest: 'registration-2', source_state: 'missing', inventory_available: false,
-  resource: null, last_urls: null, last_teardown: null, service_definitions: [] };
+  resource: null, local_urls: [], names_retired: false, last_teardown: null, service_definitions: [] };
 const dir = await mkdtemp(join(tmpdir(), 'parcela-dashboard-browser-'));
 const failures = [];
 const writes = [];
@@ -207,6 +207,9 @@ async function respond(route) {
   if (path === '/api/state') return ok(state);
   if (path === '/api/workspaces/' + workspaces[0].workspace + '/visitors/' + exampleShare.id) {
     return ok({ workspace: workspaces[0].workspace, share: exampleShare, visitors: exampleVisitors });
+  }
+  if (ws && action === 'retirement' && stale) {
+    return route.fulfill({ status: 409, json: { error: 'Check the latest state and review your action again.' } });
   }
   if (ws && (action === 'plan' || action === 'retirement')) return ok({
     revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project, vcs: ws.vcs,
@@ -414,6 +417,8 @@ try {
   await dialog.getByPlaceholder('Snapshot name').fill('next');
   await click('Review', dialog);
   await confirm('Save snapshot', docs + 'snapshot', { digest: plan.digest, name: 'next' });
+  workspaces[3].endpoints = []; // A worker-only run kept earlier reservations.
+  await click('Refresh');
   await env('docs').locator('.disclosure').click();
   plan.data.teardown = { command: 'bin/cleanup-workspace', review: 'retention-3' };
   const beforeTeardown = writes.length;
@@ -434,11 +439,13 @@ try {
   const beforeRetirement = writes.length;
   await click('Retire checkout', env('docs'));
   for (const name of [workspaces[3].path, workspaces[3].workspace, 'Git worktree', 'Verified at last status check',
-      'Check Git status', workspaces[3].endpoints[0].url,
+      'Check Git status', ...retirement.local_urls,
       'svc:app-abcdefghij', 'svc:app-bbcdefghij', 'Declared on the last run. Retirement skips it.', resource.data,
       'old-uploads', 'baseline', 'cache · ' + 'a'.repeat(64), 'private · ' + 'b'.repeat(64), 'cache_storage']) {
     await dialog.getByText(name, { exact: true }).waitFor();
   }
+  const urls = name => dialog.getByRole('list', { name }).getByRole('listitem').allTextContents();
+  assert.deepEqual(await urls('Reserved local URLs'), retirement.local_urls);
   assert.equal(await dialog.locator('a, .command').count(), 0);
   await dialog.getByText(/No hooks run/).waitFor();
   await click('Check Git status', dialog);
@@ -463,7 +470,14 @@ try {
   assert.equal(await by('Start', env('docs')).count(), 0);
   assert.equal(await by('Commands & data', env('docs')).count(), 0);
   await click('Finish retirement', env('docs'));
-  await dialog.getByText(/may already have retired/).waitFor();
+  await dialog.getByText(/Retirement was interrupted/).waitFor();
+  assert.deepEqual(await urls('Reserved local URLs'), retirement.local_urls);
+  retirement.names_retired = true;
+  retirement.digest = 'completed-at-edge';
+  await click('Refresh review', dialog);
+  await dialog.getByText(/already recorded retirement/).waitFor();
+  assert.deepEqual(await urls('Retired local URLs'), retirement.local_urls);
+  assert.equal(await dialog.getByText(/may already have retired/).count(), 0);
   await confirm('Finish retirement', docs + 'retire', { digest: retirement.digest });
   delete workspaces[3].reason;
   await click('Refresh');
@@ -504,12 +518,24 @@ try {
   assert.equal(await by('Retire checkout', dialog).count(), 0);
   await click('Cancel', dialog);
   delete missing.revision;
+  stale = true;
   await click('Retire checkout', preview);
+  await dialog.getByText(/could not verify the registration and its local URLs/).waitFor();
+  assert.equal(sequence, beforeStale);
+  assert.equal(await by('Retire checkout', dialog).count(), 0);
+  stale = false;
+  missing.local_urls = null;
+  await click('Refresh review', dialog);
+  await dialog.getByText(/Reserved local URLs are unavailable/).waitFor();
+  assert.equal(sequence, beforeStale);
+  assert.equal(await by('Retire checkout', dialog).count(), 0);
+  missing.local_urls = [];
+  await click('Refresh review', dialog);
   await dialog.getByText('jj workspace', { exact: true }).waitFor();
   await dialog.getByText('Missing', { exact: true }).waitFor();
   await dialog.getByText('parcela -w ' + workspaces[6].workspace + ' reconnect PATH', { exact: true }).waitFor();
   await dialog.getByText(/could not verify the inventory/).waitFor();
-  await dialog.getByText(/No verified run record/).waitFor();
+  await dialog.getByText(/No local URLs were reserved/).waitFor();
   await confirm('Retire checkout', '/api/workspaces/' + workspaceId(7) + '/retire', { digest: missing.digest });
   await page.setViewportSize({ width: 1366, height: 900 });
 

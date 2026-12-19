@@ -1,6 +1,6 @@
 //! A single ordered control stream per enrollment. Disk mutations have stable
 //! IDs. Reconnection requires a new session and a fresh backend observation.
-use super::store::{Allocation, Name, Plan};
+use super::store::{Allocation, Name, Plan, Retirement};
 use crate::ingress::grant::Visitor;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,7 +111,10 @@ pub enum Action {
     Close(Uuid),
     Finish(Uuid),
     Retirement(Uuid),
-    Retire(Uuid),
+    Retire {
+        workspace: Uuid,
+        digest: String,
+    },
     Sharing(Sharing),
     Pulse {
         dashboard: Option<Uuid>,
@@ -209,7 +212,7 @@ pub enum Applied {
         shares: Vec<Shared>,
         draining: BTreeSet<Uuid>,
     },
-    Retirement(Vec<String>),
+    Retirement(Retirement),
     Shared(Shared),
     Visitors {
         share: Shared,
@@ -266,6 +269,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_full_retirement_review_fits_in_one_frame() -> anyhow::Result<()> {
+        let response = Response {
+            operation: Uuid::new_v4(),
+            revision: u64::MAX,
+            result: Ok(Applied::Retirement(Retirement {
+                local_urls: vec![format!("https://{}.localhost:65535", "a".repeat(63)); MAX_NAMES],
+                service_definitions: vec!["svc:app-abcdefghij".into(); MAX_NAMES],
+                retired: false,
+                digest: "a".repeat(64),
+            })),
+        };
+        ipc::send(&mut tokio::io::sink(), &response).await
     }
 
     #[tokio::test]

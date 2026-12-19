@@ -88,7 +88,8 @@ fn health_reads_only_the_callers_current_reservations() -> Result<()> {
     assert!(store.usage(alice.id, m.revision + 1).is_err());
     store.finish(alice.id, plan.run)?;
     assert_eq!(usage(alice.id)?, (0, 1, dashboard.clone()));
-    store.retire(alice.id, plan.workspace)?;
+    let review = store.retirement(&m, alice.id, plan.workspace)?;
+    store.retire(&m, alice.id, plan.workspace, &review.digest)?;
     assert_eq!(usage(alice.id)?, (0, 0, dashboard.clone()));
     let worker = Plan {
         workspace: Uuid::new_v4(),
@@ -119,7 +120,8 @@ fn retry_keeps_ownership_and_replacement_retires_old_browser_state() -> Result<(
     let second = s.prepare(&m, bob, &p)?;
     assert_ne!(host.hostname, second.endpoints["web"].0.hostname);
     assert_ne!(first.endpoints["web"].1, second.endpoints["web"].1);
-    assert!(s.retire(alice.id, p.workspace).is_err());
+    let review = s.retirement(&m, alice.id, p.workspace)?;
+    assert!(s.retire(&m, alice.id, p.workspace, &review.digest).is_err());
     p.services.insert("web".into(), "new-name".into());
     assert!(s.prepare(&m, alice, &p).is_err());
     let old = p.run;
@@ -132,12 +134,173 @@ fn retry_keeps_ownership_and_replacement_retires_old_browser_state() -> Result<(
     s.finish(alice.id, old)?;
     assert_eq!(next, s.allocation(alice.id, p.run)?);
     s.finish(alice.id, p.run)?;
-    assert_eq!(s.retire(alice.id, p.workspace)?, std::slice::from_ref(host));
+    assert_eq!(
+        s.retire(&m, alice.id, p.workspace, &review.digest)?.1,
+        [host.binding]
+    );
     assert!(!lookup(&s.path, &m, &host.hostname, host.binding)?);
     p.run = Uuid::new_v4();
     assert!(s.prepare(&m, alice, &p).is_err());
     p.workspace = Uuid::new_v4();
     assert_ne!(s.prepare(&m, alice, &p)?.endpoints["web"].0, *host);
+    Ok(())
+}
+
+#[test]
+fn retirement_includes_historical_names_only_for_this_registration() -> Result<()> {
+    let (_root, mut machine, store, mut plan) = fixture();
+    let (alice, bob) = (&machine.accounts[0], &machine.accounts[1]);
+    let workspace = plan.workspace;
+    assert!(store.retirement(&machine, alice.id, Uuid::nil()).is_err());
+    store.dashboard(alice)?;
+    let sibling = Plan {
+        workspace: Uuid::new_v4(),
+        run: Uuid::new_v4(),
+        ..plan.clone()
+    };
+    store.prepare(&machine, alice, &sibling)?;
+    store.prepare(&machine, bob, &plan)?;
+    let original = store.prepare(&machine, alice, &plan)?;
+    store.finish(alice.id, plan.run)?;
+    let review = store.retirement(&machine, alice.id, workspace)?;
+    assert_eq!(review.local_urls, [original.endpoints["web"].0.url(1443)]);
+    assert!(!review.retired);
+
+    plan.run = Uuid::new_v4();
+    plan.services = BTreeMap::from([("api".into(), "api".into())]);
+    let next = store.prepare(&machine, alice, &plan)?;
+    store.finish(alice.id, plan.run)?;
+    plan.run = Uuid::new_v4();
+    plan.services.clear();
+    store.prepare(&machine, alice, &plan)?;
+    store.finish(alice.id, plan.run)?;
+    assert_eq!(
+        store
+            .retire(&machine, alice.id, workspace, &review.digest)
+            .unwrap_err()
+            .to_string(),
+        "reservations_changed"
+    );
+    let both = store.retirement(&machine, alice.id, workspace)?;
+    assert!(!both.retired);
+    assert_eq!(
+        both.local_urls,
+        [
+            original.endpoints["web"].0.url(1443),
+            next.endpoints["api"].0.url(1443)
+        ]
+    );
+    machine.local.port = 443;
+    machine.revision += 1;
+    store.sync_policy(&machine)?;
+    assert!(
+        store
+            .retire(&machine, alice.id, workspace, &both.digest)
+            .is_err()
+    );
+    let fresh = store.retirement(&machine, alice.id, workspace)?;
+    assert_eq!(
+        fresh.local_urls,
+        [
+            original.endpoints["web"].0.url(443),
+            next.endpoints["api"].0.url(443)
+        ]
+    );
+    for _ in 0..2 {
+        let (retired, bindings) = store.retire(&machine, alice.id, workspace, &fresh.digest)?;
+        assert!(retired.retired);
+        assert_eq!(retired.local_urls, fresh.local_urls);
+        assert_eq!(
+            bindings,
+            [
+                original.endpoints["web"].0.binding,
+                next.endpoints["api"].0.binding
+            ]
+        );
+        assert_eq!(store.retirement(&machine, alice.id, workspace)?, retired);
+    }
+    for (owner, id) in [(alice.id, sibling.workspace), (bob.id, workspace)] {
+        let unaffected = store.retirement(&machine, owner, id)?;
+        assert!(!unaffected.retired);
+        assert_eq!(unaffected.local_urls.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn retirement_never_truncates_a_review_or_silently_adds_a_service() -> Result<()> {
+    use crate::machine::policy::MAX_NAMES;
+
+    let (_root, machine, store, plan) = fixture();
+    let owner = machine.accounts[0].id;
+    let workspace = plan.workspace;
+    // Seed the historical maximum, even though today's account quota is lower.
+    let insert = |range: std::ops::Range<usize>| {
+        store.change(|tx| {
+            let mut add = tx.prepare(
+                "INSERT INTO names(binding,hostname,account,workspace,service) VALUES (?1,?2,?3,?4,?5)",
+            )?;
+            for n in range {
+                let binding = Uuid::new_v4();
+                let host = format!("app-{}.localhost", suffix(owner, binding, 10));
+                add.execute(params![binding.to_string(), host, owner.to_string(), workspace.to_string(), format!("web-{n}")])?;
+            }
+            Ok(())
+        })
+    };
+    insert(0..MAX_NAMES)?;
+    let review = || store.retirement(&machine, owner, workspace);
+    let retire = |digest: &str| store.retire(&machine, owner, workspace, digest);
+    let original = review()?;
+    assert_eq!(original.local_urls.len(), MAX_NAMES);
+    assert!(original.service_definitions.is_empty());
+    store.change(|tx| {
+        tx.execute(
+            "INSERT INTO service_assignments SELECT binding FROM names",
+            [],
+        )?;
+        Ok(())
+    })?;
+    let changed = review()?;
+    assert_eq!(changed.local_urls, original.local_urls);
+    assert_eq!(changed.service_definitions.len(), MAX_NAMES);
+    assert_eq!(
+        retire(&original.digest).unwrap_err().to_string(),
+        "reservations_changed"
+    );
+    insert(MAX_NAMES..MAX_NAMES + 1)?;
+    assert!(review().is_err());
+    assert!(retire(&changed.digest).is_err());
+    assert_eq!(store.usage(owner, machine.revision)?.1, MAX_NAMES + 1);
+    Ok(())
+}
+
+#[test]
+fn retirement_without_names_preserves_the_tombstone_and_scope() -> Result<()> {
+    let (_root, machine, store, plan) = fixture();
+    let alice = &machine.accounts[0];
+    let empty = store.retirement(&machine, alice.id, plan.workspace)?;
+    assert!(!empty.retired && empty.local_urls.is_empty());
+    assert!(
+        store
+            .retire(&machine, alice.id, Uuid::new_v4(), &empty.digest)
+            .is_err()
+    );
+    assert!(
+        store
+            .retire(
+                &machine,
+                machine.accounts[1].id,
+                plan.workspace,
+                &empty.digest
+            )
+            .is_err()
+    );
+    store.retire(&machine, alice.id, plan.workspace, &empty.digest)?;
+    let retry = store.retirement(&machine, alice.id, plan.workspace)?;
+    assert!(retry.retired && retry.local_urls.is_empty());
+    assert_eq!(retry.digest, empty.digest);
+    assert!(store.prepare(&machine, alice, &plan).is_err());
     Ok(())
 }
 
@@ -356,7 +519,8 @@ fn service_tokens_remain_reserved_across_retirement_and_other_stems() -> Result<
     let allocation = store.prepare(&machine, owner, &plan)?;
     let local = &allocation.endpoints["web"].0;
     store.finish(owner.id, plan.run)?;
-    store.retire(owner.id, plan.workspace)?;
+    let review = store.retirement(&machine, owner.id, plan.workspace)?;
+    store.retire(&machine, owner.id, plan.workspace, &review.digest)?;
     let name = format!(
         "different-{}.localhost",
         suffix(owner.id, local.binding, 10)
@@ -420,8 +584,8 @@ fn retired_service_names_follow_only_the_approved_binding_even_after_policy_remo
     ];
     expected.sort();
     store.finish(alice.id, plan.run)?;
-    let services = |owner| store.retirement_services(owner, plan.workspace);
-    assert!(services(alice.id)?.is_empty());
+    let before = store.retirement(&machine, alice.id, plan.workspace)?;
+    assert!(before.service_definitions.is_empty());
     machine.tailnet = Some(serde_json::from_value(serde_json::json!({
         "name":"parcela-zzzzzzzzzzzzzzzz",
         "device":{"fqdn":"parcela-zzzzzzzzzzzzzzzz.team.ts.net","node":"n1","tailnet":"t1","ips":["100.91.5.123"]},
@@ -434,23 +598,37 @@ fn retired_service_names_follow_only_the_approved_binding_even_after_policy_remo
     }))?);
     machine.revision += 1;
     store.sync_policy(&machine)?;
-    assert_eq!(services(alice.id)?, expected);
-    assert!(services(bob)?.is_empty());
+    let review = store.retirement(&machine, alice.id, plan.workspace)?;
+    assert_eq!(review.service_definitions, expected);
     assert!(
         store
-            .retirement_services(alice.id, Uuid::new_v4())?
+            .retire(&machine, alice.id, plan.workspace, &before.digest)
+            .is_err()
+    );
+    assert!(
+        store
+            .retirement(&machine, bob, plan.workspace)?
+            .service_definitions
+            .is_empty()
+    );
+    assert!(
+        store
+            .retirement(&machine, alice.id, Uuid::new_v4())?
+            .service_definitions
             .is_empty()
     );
     machine.tailnet = None;
     machine.revision += 1;
     store.sync_policy(&machine)?;
     for _ in 0..2 {
-        store.retire(alice.id, plan.workspace)?;
-        assert_eq!(services(alice.id)?, expected);
+        let (result, _) = store.retire(&machine, alice.id, plan.workspace, &review.digest)?;
+        assert_eq!(result.service_definitions, expected);
     }
     let reopened = Store::at(store.path.clone(), &machine)?;
     assert_eq!(
-        reopened.retirement_services(alice.id, plan.workspace)?,
+        reopened
+            .retirement(&machine, alice.id, plan.workspace)?
+            .service_definitions,
         expected
     );
     Ok(())

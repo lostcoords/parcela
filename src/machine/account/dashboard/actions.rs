@@ -93,13 +93,10 @@ impl Agent {
             return self.visitors(&item, id).await;
         }
         if let Ok((id, "retirement")) = workspace(&path) {
-            let Applied::Retirement(services) = self.link.request(Action::Retirement(id)).await?
-            else {
-                anyhow::bail!("retire_pending")
-            };
+            let names = self.retirement_names(id).await?;
             return spawn_blocking(move || {
                 let item = Catalog::open(&self.account, false)?.get(id)?;
-                retirement::review(&self.account, &item, services)
+                retirement::review(&self.account, &item, names)
             })
             .await?;
         }
@@ -235,25 +232,30 @@ impl Agent {
             }
             Intent::Down { run } => self.down(&target, Some(run), Some(stamp)).await,
             Intent::Restart { run, service } => self.restart(id, run, service, stamp).await,
-            Intent::Retire { .. } => {
+            Intent::Retire { digest } => {
                 let _guard = operation::stopped_locks(&self.account, id)?;
                 let item = Catalog::open(&self.account, false)?.get(id)?;
+                let digest = self.reviewed_retirement(&item, &digest).await?;
                 stamp.begin(self, &item).await?;
                 // The approval and durable retirement intent committed together.
                 // A retry can only retire this registration and its own names.
                 let pending = "retirement_pending: refresh and finish retirement";
-                let Applied::Retirement(services) = self
+                let Applied::Retirement(names) = self
                     .link
-                    .request(Action::Retire(id))
+                    .request(Action::Retire {
+                        workspace: id,
+                        digest: digest.clone(),
+                    })
                     .await
                     .context(pending)?
                 else {
                     anyhow::bail!("{pending}")
                 };
+                ensure!(names.retired && names.digest == digest, "{pending}");
                 Catalog::open(&self.account, true)?
                     .retire(id)
                     .context(pending)?;
-                Ok(json!({"retired":id, "service_definitions":services}))
+                Ok(json!({"retired":id, "service_definitions":names.service_definitions}))
             }
             command => {
                 let agent = self.clone();
