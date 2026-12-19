@@ -17,6 +17,7 @@ cargo clippy --locked --features native --all-targets -- -D warnings
 # scripts/check separately runs the full library including the live Caddy
 # reference test. Only the replacement belongs under this invocation trap.
 cargo test --locked --features native --lib -- ingress:: machine:: review:: environment::native:: process::verified:: process::darwin::
+cargo test --locked --features native --example native-review-guest --example native-review-browser
 cargo build --locked --features native --bin parcela --example native-ingress
 node scripts/check-native.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/native-ingress"
 test ! -e "$PARCELA_CADDY_SENTINEL" || { echo 'native tests attempted to run Caddy' >&2; exit 1; }

@@ -1,6 +1,6 @@
 # Native installation recovery on Linux
 
-On 19 December 2026 the release build at `84fda1e9` passed 22 groups in four KVM boots using the [lifecycle fixture](../scripts/check-native-lifecycle-vm). The guest used Arch Linux x86-64, systemd 262.2, Linux 7.2.11, four virtual CPUs, 3 GiB RAM and a temporary 128 MiB ext4 volume. The host used QEMU 11.1.4, an AMD Ryzen 7 5800X and rustc 1.95.0. No network adapter, desktop, shared host directory or host service was involved. An independent Caddy instance answered at `127.0.0.2:32443` during each boot.
+On 19 December 2026 the release build with the `d51e8124` removal sequence passed 22 groups in four KVM boots using the [lifecycle fixture](../scripts/check-native-lifecycle-vm). The guest used Arch Linux x86-64, systemd 262.2, Linux 7.2.11, four virtual CPUs, 3 GiB RAM and a temporary 128 MiB ext4 volume. The host used QEMU 11.1.4, an AMD Ryzen 7 5800X and rustc 1.95.0. No network adapter, desktop, shared host directory or host service was involved. An independent Caddy instance answered at `127.0.0.2:32443` during each boot.
 
 ## Reproduce
 
