@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 #[path = "fixtures/copied.rs"]
 mod copied;
 mod fixtures;
