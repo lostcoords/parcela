@@ -1,0 +1,142 @@
+"""The local candidate verifier must never trust an archive's own path names."""
+import importlib.machinery
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/package-native"
+loader = importlib.machinery.SourceFileLoader("package_native", str(SCRIPT))
+package = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(package)
+LINUX = "x86_64-unknown-linux-gnu"
+MAC = "aarch64-apple-darwin"
+REVISION = "a" * 40
+
+
+class Candidate(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "candidate.tar.gz"
+        self.files = {name: name.encode() for name in package.FILES}
+        record = dict(schema=1, version="0.14.0", cli_version="0.14.0-native.1",
+                      target=LINUX, profile="release", features=["native"], revision=REVISION,
+                      inputs={name: "b" * 64 for name in package.inputs(["native"])},
+                      tools={"cargo_about": "cargo-about 0.9.2"},
+                      source="jj", sha256={n: package.sha256(b) for n, b in self.files.items()})
+        self.files[package.MANIFEST] = json.dumps(record).encode()
+
+    def test_valid_files_are_reproducible_and_bound_to_the_requested_build(self):
+        package.write_archive(self.path, self.files)
+        other = self.root / "other.tar.gz"
+        package.write_archive(other, self.files)
+        self.assertEqual(self.path.read_bytes(), other.read_bytes())
+        self.assertEqual(package.verify(self.path, LINUX, ["native"], REVISION), self.files)
+        for target, features, revision in [(MAC, ["native"], REVISION),
+                                           (LINUX, ["native", "native-lan"], REVISION),
+                                           (LINUX, ["native"], "b" * 40)]:
+            with self.subTest(target=target, features=features), self.assertRaises(ValueError):
+                package.verify(self.path, target, features, revision)
+
+    def test_checks_both_file_and_archive_digests(self):
+        self.files["parcela"] = b"substitution"
+        package.write_archive(self.path, self.files)
+        with self.assertRaisesRegex(ValueError, "digest"):
+            package.verify(self.path, LINUX, ["native"])
+        self.path.write_bytes(self.path.read_bytes() + b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            package.verify(self.path, LINUX, ["native"])
+
+    def test_rejects_extra_duplicate_traversal_and_symlink_members(self):
+        for index, (extra, kind) in enumerate([
+            ("guest.der", tarfile.REGTYPE), ("parcela", tarfile.REGTYPE),
+            ("../parcela", tarfile.REGTYPE), ("parcela", tarfile.SYMTYPE)
+        ]):
+            with self.subTest(extra=extra, kind=kind):
+                path = self.root / f"broken-{index}.tar.gz"
+                with tarfile.open(path, "w:gz") as bundle:
+                    for name, data in [*self.files.items(), (extra, b"x")]:
+                        info = tarfile.TarInfo(name)
+                        info.mode, info.size = package.mode(name), len(data)
+                        if name == "parcela":
+                            info.type = kind
+                        bundle.addfile(info, io.BytesIO(data))
+                digest = package.sha256(path.read_bytes())
+                Path(f"{path}.sha256").write_text(f"{digest}  {path.name}\n")
+                with self.assertRaises(ValueError):
+                    package.verify(path, LINUX, ["native"])
+
+    def test_rejects_fixture_features_and_optional_mac_builds(self):
+        for feature in ["", "private-ingress", "tailnet-fixture", "native,native", "native-lan,"]:
+            with self.assertRaises(ValueError):
+                package.select_features(LINUX, feature)
+        with self.assertRaises(ValueError):
+            package.select_features(MAC, "native-tailnet")
+        self.assertEqual(package.select_features(LINUX, "native-tailnet,native-lan"),
+                         ["native", "native-lan", "native-tailnet"])
+
+    def test_build_refuses_the_actual_vm_substitution_and_guest_key(self):
+        edge = self.root / "src/machine/edge"
+        transport = self.root / "transport/tsnet"
+        edge.mkdir(parents=True)
+        transport.mkdir(parents=True)
+        (edge / "device.rs").touch()
+        (transport / "build.tags").write_text("ts_omit_logtail")
+        build = transport / "build.rs"
+        build.write_bytes((package.ROOT / "tests/fixtures/embedded/build.rs").read_bytes())
+        with patch.object(package, "ROOT", self.root):
+            with self.assertRaisesRegex(ValueError, "synthetic SDK"):
+                package.check_sources()
+            build.write_text("")
+            (edge / "guest.der").touch()
+            with self.assertRaisesRegex(ValueError, "guest issuer"):
+                package.check_sources()
+
+    def test_cli_rejects_invalid_input_before_build_or_extraction(self):
+        for args in [["--extract-to", str(self.root / "output")], ["--revision", "main"],
+                     ["--features", "tailnet-fixture"], ["--target", LINUX]]:
+            with self.subTest(args=args):
+                attempt = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True)
+                self.assertNotEqual(attempt.returncode, 0)
+                self.assertNotIn(b"Traceback", attempt.stderr)
+        self.assertFalse((self.root / "output").exists())
+
+    def test_no_overwrite_or_execution_when_extracting(self):
+        dest = self.root / "unpacked"
+        package.write_archive(self.path, self.files)
+        args = [str(SCRIPT), "--verify", str(self.path), "--extract-to", str(dest)]
+        with (patch.object(sys, "argv", args), patch.object(sys, "stdout"),
+              patch.object(package.os, "geteuid", return_value=1000),
+              patch.object(package, "host", return_value=LINUX)):
+            package.main()
+            self.assertEqual({f.name: f.read_bytes() for f in dest.iterdir()}, self.files)
+            self.assertEqual((dest / "parcela").stat().st_mode & 0o777, 0o755)
+            (dest / "parcela").write_text("keep")
+            with self.assertRaises(FileExistsError):
+                package.main()
+            self.assertEqual((dest / "parcela").read_text(), "keep")
+
+    def test_notices_include_exact_source_and_complete_upstream_attributions(self):
+        (self.root / "LICENSE").write_text("component copyright")
+        (self.root / "NOTICE").write_text("complete attribution")
+        crate = dict(name="aws-lc-sys", version="0.48.0", id="crate",
+                     source="registry+https://github.com/rust-lang/crates.io-index",
+                     manifest_path=str(self.root / "Cargo.toml"))
+        report = dict(crates=[{"package": crate}], licenses=[
+            dict(name="ISC License", id="ISC", text="terms", used_by=[{"crate": crate}])])
+        text = package.rust_notices(report)
+        for expected in ["terms", "component copyright", "complete attribution",
+                         "https://crates.io/api/v1/crates/aws-lc-sys/0.48.0/download"]:
+            self.assertIn(expected, text)
+        self.assertNotIn(str(self.root), text)
+        crate["source"] = None
+        with self.assertRaisesRegex(ValueError, "exact upstream source"):
+            package.rust_notices(report)

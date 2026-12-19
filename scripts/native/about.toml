@@ -1,0 +1,43 @@
+# Local candidates only. The release workflow still uses /about.toml.
+# scripts/package-native selects the host triple and the build's features.
+accepted = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+[private]
+ignore = true
+
+[libloading]
+accepted = ["ISC"]
+
+[rustls-webpki]
+accepted = ["ISC"]
+
+[untrusted]
+accepted = ["ISC"]
+
+[webpki-roots]
+accepted = ["CDLA-Permissive-2.0"]
+
+# Include both complete upstream AWS-LC notices in addition to SPDX text.
+[aws-lc-rs]
+accepted = ["ISC"]
+
+[aws-lc-sys]
+accepted = ["ISC"]
+
+# Only the optional Linux passkey build links these MPL crates.
+[crypto-glue]
+accepted = ["MPL-2.0"]
+
+[webauthn-attestation-ca]
+accepted = ["MPL-2.0"]
+
+[webauthn-rs]
+accepted = ["MPL-2.0"]
+
+[webauthn-rs-core]
+accepted = ["MPL-2.0"]
+
+[webauthn-rs-proto]
+accepted = ["MPL-2.0"]

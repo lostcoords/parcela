@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Build or verify a local, unsigned native Parcela candidate for this host."""
+import argparse
+import fcntl
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "target/native-package"
+NOTICES = "THIRD_PARTY_NOTICES.txt"
+MANIFEST = "provenance.json"
+FILES = ("parcela", "LICENSE", "COPYRIGHT", NOTICES)
+ABOUT = "scripts/native/about.toml"
+OPTIONAL = {"native-headless", "native-lan", "native-tailnet"}
+LIMIT = 128 * 1024 * 1024
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def host():
+    arch = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
+    require(arch in ("aarch64", "x86_64"), "unsupported architecture")
+    if sys.platform == "darwin":
+        return arch + "-apple-darwin"
+    require(sys.platform == "linux" and os.confstr("CS_GNU_LIBC_VERSION"),
+            "expected glibc Linux or macOS")
+    return arch + "-unknown-linux-gnu"
+
+
+def select_features(target, value):
+    requested = value.split(",")
+    allowed = {"native"} | (OPTIONAL if target.endswith("-linux-gnu") else set())
+    require(set(requested) <= allowed and len(set(requested)) == len(requested),
+            f"expected distinct features from {sorted(allowed)}")
+    return sorted({"native", *requested})
+
+
+def inputs(features):
+    files = ["Cargo.toml", "Cargo.lock", ABOUT]
+    if "native-tailnet" in features:
+        files.extend(f"transport/tsnet/{name}" for name in ("go.mod", "go.sum", "build.tags"))
+    return files
+
+
+def revision(supplied):
+    if (ROOT / ".jj").is_dir():
+        # An empty working copy normally represents its single parent.
+        template = 'if(conflict, "conflict", if(empty && parents.len() == 1, parents.first().commit_id(), commit_id))'
+        current = run("jj", "log", "--no-graph", "-r", "@", "-T", template)
+        require(re.fullmatch("[0-9a-f]{40}", current), "need a conflict-free jj snapshot")
+        require(not supplied or supplied == current, "revision differs from jj snapshot")
+        return current, "jj"
+    require(supplied, "exported sources need --revision with the full source commit")
+    return supplied, "supplied"
+
+
+def check_sources():
+    # scripts/live/native-device-build.sh substitutes these in a guest-only tree.
+    transport = ROOT / "transport/tsnet"
+    edge = ROOT / "src/machine/edge"
+    tags = (transport / "build.tags").read_text().strip()
+    require(not (edge / "guest.der").exists() and "guest.der" not in (edge / "device.rs").read_text()
+            and "tests/fixtures" not in (transport / "build.rs").read_text()
+            and re.fullmatch(r"ts_omit_[a-z0-9_]+(,ts_omit_[a-z0-9_]+)*", tags),
+            "refusing guest issuer, synthetic SDK or non-production Go tags")
+    for key, value in os.environ.items():
+        if value and (key.endswith("RUSTFLAGS") or key.startswith("CARGO_PROFILE_RELEASE_")
+                      or key in ("GOFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")):
+            raise ValueError(f"unset {key} for a candidate build")
+
+
+def rust_notices(report):
+    lines = ["Parcela native candidate — Rust dependencies",
+             "The source archives below contain the corresponding unmodified crate sources.",
+             "The MPL-2.0 sources, if listed, are available under that license.", ""]
+    for license in report["licenses"]:
+        lines.append(f"===== {license['name']} ({license['id']}) =====")
+        for entry in license["used_by"]:
+            crate = entry["crate"]
+            lines.append(f"- {crate['name']} {crate['version']}")
+        lines.extend(["", license["text"], ""])
+
+    for entry in sorted(report["crates"], key=lambda item: item["package"]["id"]):
+        crate = entry["package"]
+        name, version = crate["name"], crate["version"]
+        require(crate["source"] == "registry+https://github.com/rust-lang/crates.io-index",
+                f"need an exact upstream source for {name}")
+        lines.append(f"===== {name} {version} =====")
+        lines.append(f"https://crates.io/api/v1/crates/{name}/{version}/download")
+        root = Path(crate["manifest_path"]).parent
+        # Generic SPDX fallbacks omit AWS-LC's component attributions.
+        if name in ("aws-lc-rs", "aws-lc-sys"):
+            lines.append((root / "LICENSE").read_text())
+        for path in sorted(root.iterdir()):
+            if path.is_file() and path.name.upper().split(".")[0] in ("NOTICE", "COPYRIGHT"):
+                lines.append(path.read_text())
+    return "\n".join(lines) + "\n"
+
+
+def build_binary(target, features, options):
+    messages = run("cargo", "build", *options, "--release", "--target-dir", OUT / "build",
+                   "--bin", "parcela", "--message-format=json-render-diagnostics")
+    binary = OUT / "build" / target / "release/parcela"
+    artifacts = [json.loads(line) for line in messages.splitlines()]
+    [artifact] = [item for item in artifacts if item.get("executable") == str(binary)]
+    enabled = set(features)
+    if "native-tailnet" in enabled:
+        enabled.update(("native-headless", "private-ingress"))
+    require(set(artifact["features"]) == enabled and not artifact["profile"]["test"]
+            and artifact["profile"]["opt_level"] == "3", "unexpected Cargo build")
+    version = run(binary, "--version")
+    require(re.fullmatch(r"parcela \d+\.\d+\.\d+-native\.\d+", version), "expected native CLI")
+    return binary.read_bytes(), version.split()[1]
+
+
+def build(target, features, supplied):
+    check_sources()
+    commit, source = revision(supplied)
+    os.environ.update(GOENV="off", GOWORK="off", GOTOOLCHAIN="local", GOPROXY="off",
+                      PARCELA_NO_TRUST="1", PARCELA_NO_UPDATE="1", PARCELA_CONFIG="/dev/null")
+    rustc = run("rustc", "-vV")
+    require(f"host: {target}" in rustc.splitlines(), "use a native Rust toolchain")
+    about = run("cargo", "about", "--version")
+    require(about == "cargo-about 0.9.2", "need cargo-about 0.9.2")
+    options = ["--frozen", "--target", target, "--no-default-features", "--features", " ".join(features)]
+    if "native-tailnet" in features:
+        subprocess.run(["go", "mod", "verify"], cwd=ROOT / "transport/tsnet", check=True,
+                       stdout=sys.stderr)
+    OUT.mkdir(parents=True, exist_ok=True)
+    # Cargo writes every variant to the same path. Snapshot it while holding the lock.
+    with (OUT / "build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        binary, cli_version = build_binary(target, features, options)
+    report = run("cargo", "about", "generate", *options, "--fail", "--config", ABOUT,
+                 "--format", "json")
+    notices = rust_notices(json.loads(report))
+    tools = {"rustc": rustc.splitlines()[0], "cargo": run("cargo", "--version"),
+             "cargo_about": about}
+    if "native-tailnet" in features:
+        tools["go"] = run("go", "version")
+        notices += "\nGo runtime and modules\n\n" + run("transport/tsnet/notices") + "\n"
+    files = {"parcela": binary, "LICENSE": (ROOT / "LICENSE").read_bytes(),
+             "COPYRIGHT": (ROOT / "COPYRIGHT").read_bytes(), NOTICES: notices.encode()}
+    require(revision(supplied) == (commit, source), "source revision changed during build")
+    provenance = dict(schema=1, target=target, features=features, profile="release",
+                      version=cli_version.split("-")[0], cli_version=cli_version,
+                      revision=commit, source=source, tools=tools,
+                      inputs={name: sha256((ROOT / name).read_bytes()) for name in inputs(features)},
+                      sha256={name: sha256(data) for name, data in files.items()})
+    files[MANIFEST] = (json.dumps(provenance, indent=2, sort_keys=True) + "\n").encode()
+    directory = Path(tempfile.mkdtemp(dir=OUT, prefix="candidate-"))
+    variant = "+".join(f.removeprefix("native-") for f in features[1:]) or "core"
+    path = directory / f"parcela-{cli_version}-{variant}-{target}-{commit[:12]}.tar.gz"
+    write_archive(path, files)
+    verify(path, target, features, commit)
+    return path
+
+
+def mode(name):
+    return 0o755 if name == "parcela" else 0o644
+
+
+def write_archive(path, files):
+    with path.open("xb") as out, gzip.GzipFile(filename="", fileobj=out, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as bundle:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), mode(name)
+                bundle.addfile(info, io.BytesIO(data))
+    with Path(f"{path}.sha256").open("x") as sidecar:
+        sidecar.write(f"{sha256(path.read_bytes())}  {path.name}\n")
+
+
+def verify(path, target, features, expected=None):
+    require(path.is_file() and path.stat().st_size <= LIMIT, "expected a candidate archive")
+    data = path.read_bytes()
+    checksum = f"{sha256(data)}  {path.name}\n".encode()
+    sidecar = Path(f"{path}.sha256")
+    require(sidecar.is_file() and sidecar.stat().st_size == len(checksum)
+            and sidecar.read_bytes() == checksum, "archive checksum mismatch")
+    # Never hand archive paths or links to an extractor. Limit expanded bytes too.
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+        raw = gz.read(LIMIT + 1)
+    require(len(raw) <= LIMIT, "expanded archive too large")
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as bundle:
+        for name in (*FILES, MANIFEST):
+            info = bundle.next()
+            require(info and info.name == name and info.type == tarfile.REGTYPE
+                    and info.mode == mode(name) and 0 < info.size <= LIMIT
+                    and info.offset_data == info.offset + tarfile.BLOCKSIZE,
+                    f"expected regular file {name}")
+            files[name] = bundle.extractfile(info).read()
+        require(not raw[bundle.offset:].strip(b"\0"), "unexpected archive member")
+    record = json.loads(files[MANIFEST])
+    require(isinstance(record, dict) and record.get("schema") == 1
+            and record.get("profile") == "release" and record.get("target") == target
+            and record.get("features") == features and record.get("source") in ("jj", "supplied")
+            and re.fullmatch("[0-9a-f]{40}", str(record.get("revision")))
+            and (not expected or record["revision"] == expected)
+            and re.fullmatch(r"\d+\.\d+\.\d+-native\.\d+", str(record.get("cli_version")))
+            and record.get("version") == record["cli_version"].split("-")[0]
+            and isinstance(record.get("inputs"), dict)
+            and all(re.fullmatch("[0-9a-f]{64}", str(record["inputs"].get(name))) for name in inputs(features))
+            and isinstance(record.get("tools"), dict)
+            and record["tools"].get("cargo_about") == "cargo-about 0.9.2"
+            and ("go" in record["tools"]) == ("native-tailnet" in features)
+            and record.get("sha256") == {name: sha256(files[name]) for name in FILES},
+            "candidate provenance or file digest mismatch")
+    return files
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--features", default="native", help="Linux options, comma-separated: " + ", ".join(sorted(OPTIONAL)))
+    parser.add_argument("--revision", help="full source commit, required for exported sources")
+    parser.add_argument("--verify", type=Path, metavar="ARCHIVE", help="verify an archive instead of building")
+    parser.add_argument("--extract-to", type=Path, metavar="NEW_DIRECTORY", help="extract only after verification")
+    args = parser.parse_args()
+    require(os.geteuid() != 0, "run as an unprivileged user")
+    require(args.verify or not args.extract_to, "--extract-to requires --verify")
+    require(args.revision is None or re.fullmatch("[0-9a-f]{40}", args.revision),
+            "--revision requires 40 lowercase hexadecimal characters")
+    target = host()
+    features = select_features(target, args.features)
+    if not args.verify:
+        print(build(target, features, args.revision))
+        return
+    files = verify(args.verify, target, features, args.revision)
+    if args.extract_to:
+        args.extract_to.mkdir(mode=0o700)
+        for name, data in files.items():
+            destination = args.extract_to / name
+            with destination.open("xb") as out:
+                out.write(data)
+                os.fchmod(out.fileno(), mode(name))
+    sys.stdout.buffer.write(files[MANIFEST])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, EOFError, zlib.error, subprocess.CalledProcessError, tarfile.TarError) as error:
+        sys.exit(f"package-native: {error}")
