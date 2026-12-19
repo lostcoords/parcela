@@ -113,25 +113,25 @@ impl Store {
         }
         // Re-running after interruption reconciles the source and extracted
         // bundle. Never erase an external copy, even of the very same root.
-        let result = self
-            .refresh()
-            .and_then(|()| self.inspect(request))
-            .and_then(|after| {
-                ensure!(
-                    after.satisfied(request.action),
-                    "CA store verification failed, inspect other trust sources and retry"
-                );
-                Ok(self.report(request, after, true))
-            });
+        let reconcile = |action| -> Result<State> {
+            self.refresh()?;
+            let after = self.inspect(request)?;
+            ensure!(
+                after.satisfied(action),
+                "CA store verification failed, inspect other trust sources and retry"
+            );
+            Ok(after)
+        };
+        let result = reconcile(request.action);
         if result.is_err() && request.action == Action::Install && !before.managed {
             // Never leave a new source to take effect unexpectedly on the next
             // system refresh. Never undo a removal by restoring trust.
             Anchor::remove_matching(&path, &request.fingerprint)
                 .context("CA refresh failed and the new trust source could not be removed")?;
-            self.refresh()
+            reconcile(Action::Remove)
                 .context("removed the new source, verify the system CA store")?;
         }
-        result
+        result.map(|after| self.report(request, after, true))
     }
 
     pub(super) fn refresh(self) -> Result<()> {

@@ -54,11 +54,7 @@ fn passwordless_or_unknown_sudo_responses_are_not_approval() {
 #[ignore = "Arch Linux with unshare, chroot, subordinate UID/GID ranges and update-ca-trust"]
 fn linux_trust_store() -> Result<()> {
     if env::var_os("PARCELA_TRUST_FIXTURE").is_none() {
-        let status = Command::new("unshare")
-            .args([
-                "--user", "--map-auto", "--map-root-user", "--net", "--mount", "--pid",
-                "--fork", "--mount-proc", "/bin/bash", "-euc",
-                r#"
+        let fixture = r#"
                 mount --make-rprivate /
                 exec 3<"$1"
                 mount -t tmpfs -o mode=0755 tmpfs /tmp
@@ -73,22 +69,62 @@ fn linux_trust_store() -> Result<()> {
                     fi
                 done
                 mkdir -p proc run tmp root dev usr/bin usr/share/p11-kit/modules \
-                    etc/ca-certificates/{trust-source/{anchors,blocklist},extracted} \
-                    etc/ssl/certs/java etc/parcela/anchors usr/share/ca-certificates/trust-source/anchors
+                    etc/ssl/certs/java etc/parcela/anchors
                 ln -s usr/bin bin
-                install -m755 /usr/bin/{bash,trust,mkdir,ln,find,update-ca-trust,openssl} usr/bin
+                install -m755 /usr/bin/{bash,trust,mkdir,ln,find,cat,openssl} usr/bin
                 install -m644 /usr/share/p11-kit/modules/p11-kit-trust.module usr/share/p11-kit/modules
+                case "$2" in
+                    arch)
+                        mkdir -p etc/ca-certificates/{trust-source/{anchors,blocklist},extracted} \
+                            usr/share/ca-certificates/trust-source/anchors
+                        install -m755 /usr/bin/update-ca-trust usr/bin
+                        ;;
+                    debian-stub)
+                        mkdir -p usr/sbin usr/local/share/ca-certificates
+                        printf '%s\n' '#!/bin/bash -e' '[[ $# = 0 ]]' \
+                            'cat /usr/local/share/ca-certificates/*.crt > /etc/ssl/certs/ca-certificates.crt' \
+                            > usr/sbin/update-ca-certificates
+                        chmod 755 usr/sbin/update-ca-certificates
+                        ;;
+                    redhat-stub)
+                        mkdir -p etc/pki/ca-trust/{source/anchors,extracted/pem}
+                        sed -i 's|^x-init-reserved:.*|x-init-reserved: paths=/etc/pki/ca-trust/source|' \
+                            usr/share/p11-kit/modules/p11-kit-trust.module
+                        printf '%s\n' '#!/bin/bash -e' '[[ $# = 1 && $1 = extract ]]' \
+                            'trust extract --overwrite --comment --format=pem-bundle --filter=ca-anchors --purpose=server-auth /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem' \
+                            > usr/bin/update-ca-trust
+                        chmod 755 usr/bin/update-ca-trust
+                        ;;
+                    *) exit 1 ;;
+                esac
                 mount -t proc proc /tmp/proc
                 touch dev/null
                 mount --bind /dev/null /tmp/dev/null
                 exec env -i PATH=/usr/bin:/bin PARCELA_TRUST_FIXTURE=1 PARCELA_NO_TRUST=1 \
                     chroot /tmp /check --ignored --exact machine::trust::tests::linux_trust_store --nocapture
-                "#,
-                "trust-test",
-            ])
-            .arg(env::current_exe()?)
-            .status()?;
-        ensure!(status.success(), "isolated trust fixture failed");
+                "#;
+        for driver in ["arch", "debian-stub", "redhat-stub"] {
+            eprintln!("Isolated Linux trust fixture ({driver})");
+            let status = Command::new("unshare")
+                .args([
+                    "--user",
+                    "--map-auto",
+                    "--map-root-user",
+                    "--net",
+                    "--mount",
+                    "--pid",
+                    "--fork",
+                    "--mount-proc",
+                    "/bin/bash",
+                    "-euc",
+                    fixture,
+                    "trust-test",
+                ])
+                .arg(env::current_exe()?)
+                .arg(driver)
+                .status()?;
+            ensure!(status.success(), "isolated {driver} trust fixture failed");
+        }
         return Ok(());
     }
     let map = fs::read_to_string("/proc/self/uid_map")?;
@@ -207,8 +243,21 @@ fn exercise_store() -> Result<()> {
                 .contains("PARCELA_NO_TRUST")
         );
     }
-    assert!(!trusted(&digest)?);
-    assert!(trusted(&other.fingerprint())?);
+    let check_trust = |expected: bool| -> Result<()> {
+        assert_eq!(trusted(&digest)?, expected);
+        assert!(trusted(&other.fingerprint())?);
+        assert_eq!(fs::read_to_string(&sentinel)?, other.pem());
+        for (certificate, accepted) in [(&archived, expected), (&sentinel, true)] {
+            let status = system_command("/usr/bin/openssl")
+                .args(["verify", "-CAfile", store.bundle])
+                .arg(certificate)
+                .output()?
+                .status;
+            assert_eq!(status.success(), accepted, "{}", certificate.display());
+        }
+        Ok(())
+    };
+    check_trust(false)?;
     let source = store.source(&digest);
     symlink(&sentinel, &source)?;
     assert!(store.apply(&install).is_err());
@@ -225,23 +274,39 @@ fn exercise_store() -> Result<()> {
     assert!(!source.exists());
     fs::set_permissions(store.update, fs::Permissions::from_mode(0o755))?;
 
-    // A failed refresh must withdraw a newly written trust source.
-    fs::rename("/usr/bin/trust", "/usr/bin/trust.disabled")?;
-    assert!(store.apply(&install).is_err());
+    // The utility can fail after updating the bundle. A successful rollback
+    // must withdraw the new source and actually undo the extracted trust.
+    fs::rename(store.update, "/extract")?;
+    fs::write(
+        store.update,
+        r#"#!/bin/bash -e
+if [[ ! -e /failed ]]; then
+    /extract "$@"
+    : > /failed
+    exit 1
+fi
+[[ -e /stale ]] || /extract "$@"
+"#,
+    )?;
+    fs::set_permissions(store.update, fs::Permissions::from_mode(0o755))?;
+    let error = store.apply(&install).unwrap_err();
+    assert!(error.to_string().contains("CA store refresh failed"));
     assert!(!source.exists());
-    fs::rename("/usr/bin/trust.disabled", "/usr/bin/trust")?;
+    check_trust(false)?;
+    fs::remove_file("/failed")?;
+    File::create("/stale")?;
+    let error = store.apply(&install).unwrap_err();
+    assert!(error.to_string().contains("verify the system CA store"));
+    assert!(!source.exists());
+    check_trust(true)?;
+    fs::rename("/extract", store.update)?;
+    assert_eq!(store.apply(&remove)?["changed"], true);
+    check_trust(false)?;
+
     assert_eq!(store.apply(&install)?["changed"], true);
     assert_eq!(store.apply(&install)?["changed"], false);
-    assert!(trusted(&digest)?);
-    let verifies = || -> Result<bool> {
-        Ok(system_command("/usr/bin/openssl")
-            .args(["verify", "-CAfile", store.bundle])
-            .arg(&archived)
-            .output()?
-            .status
-            .success())
-    };
-    assert!(verifies()?);
+    assert_eq!(fs::read_to_string(&source)?, root.pem());
+    check_trust(true)?;
     assert!(
         store
             .apply(&TrustAdmin {
@@ -255,26 +320,33 @@ fn exercise_store() -> Result<()> {
     Anchor::remove_matching(Path::new(ANCHOR), &digest)?;
     assert!(store.apply(&install).is_err());
     assert_eq!(store.apply(&remove)?["changed"], true);
-    assert!(!verifies()?);
+    assert!(!source.exists());
     assert_eq!(store.apply(&remove)?["changed"], false);
-    assert!(!trusted(&digest)?);
+    check_trust(false)?;
 
     // Retry after interruption between source removal and extraction.
     root.write(Path::new(ANCHOR))?;
     assert_eq!(store.apply(&install)?["changed"], true);
-    Anchor::remove_matching(&source, &digest)?;
-    assert!(trusted(&digest)?);
+    fs::rename(store.update, "/extract")?;
+    fs::write(store.update, "#!/bin/bash\nexit 1\n")?;
+    fs::set_permissions(store.update, fs::Permissions::from_mode(0o755))?;
+    assert!(store.apply(&remove).is_err());
+    assert!(!source.exists());
+    check_trust(true)?;
+    fs::rename("/extract", store.update)?;
     assert_eq!(store.apply(&remove)?["changed"], true);
-    assert!(!trusted(&digest)?);
-    assert!(trusted(&other.fingerprint())?);
+    check_trust(false)?;
     // A separately managed copy must never be deleted or reported removed.
+    assert_eq!(store.apply(&install)?["changed"], true);
     let external = Path::new(store.sources).join("external.crt");
     root.write(&external)?;
     store.refresh()?;
     assert!(store.apply(&remove).is_err());
+    assert!(!source.exists());
+    assert!(store.apply(&remove).is_err());
+    assert_eq!(store.apply(&install)?["managed"], false);
     assert_eq!(fs::read_to_string(external)?, root.pem());
-    assert!(trusted(&digest)?);
-    assert_eq!(fs::read_to_string(sentinel)?, other.pem());
+    check_trust(true)?;
     assert_eq!(fs::read_to_string(archived)?, root.pem());
     Ok(())
 }
