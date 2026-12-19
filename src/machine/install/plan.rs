@@ -13,48 +13,102 @@ use uuid::Uuid;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 mod tailnet;
 
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "native-lan",
+    feature = "native-review"
+))]
+mod policy_schema;
+
+/// Administrator-owned YAML input to parcela install --policy. The installer generates machine.yaml.
+/// This schema covers the Linux x86-64 candidate with native-lan and native-review.
+/// Use install --plan to check build support, protected paths, identities, quotas and existing state.
+/// The edge verifies live network and TLS prerequisites separately.
+/// Access permissions alone never publish an app.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(title = "Parcela installation policy v1"))]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    /// Policy format version. Required on every request.
+    #[cfg_attr(test, schemars(extend("const" = 1)))]
     schema: u32,
+    /// Local HTTPS listener. Omit to retain the current port. New installations use 1443.
     local: Option<Local>,
+    /// Linux native-lan requires a private IPv4 link, Avahi and an unprivileged HTTPS port.
+    /// Omit to keep the link. Use false to disable LAN. Changing or removing the link clears
+    /// prior account permissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lan: Option<LanSetting>,
+    /// Linux native-tailnet requires a separately enrolled device. An object replaces all grants.
+    /// Omit to keep eligible grants. Use false to withdraw access while retaining enrollment.
+    /// Null is invalid.
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[cfg_attr(test, schemars(with = "tailnet::Setting"))]
     #[serde(
         default,
         deserialize_with = "tailnet::setting",
         skip_serializing_if = "Option::is_none"
     )]
     tailnet: Option<tailnet::Setting>,
+    /// Inclusive app port range. Omit to retain the current range. New installations use 20000–29999.
     backend: Option<Backend>,
+    /// Select each OS login at most once. Omitted accounts stay enrolled.
+    /// A fresh installation requires at least one account.
     #[serde(default)]
     accounts: Vec<Selection>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "Account"))]
 #[serde(deny_unknown_fields)]
 struct Selection {
+    /// Permit LAN sharing on the configured link with Linux native-lan. Defaults to false
+    /// for new enrollments. Omit to retain permission on an unchanged link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     allow_lan: Option<bool>,
+    /// Start the agent at boot with Linux native-headless. False restores on-demand startup,
+    /// the default for new enrollments. Omit to keep the current choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     headless: Option<bool>,
+    /// Existing local OS login. The installer rejects reserved accounts.
+    #[cfg_attr(test, schemars(regex(pattern = "^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,31}$")))]
     login: String,
+    /// Optional assertion of the login's numeric user ID.
+    #[cfg_attr(test, schemars(range(min = 1, max = u32::MAX)))]
     uid: Option<u32>,
+    /// Unique immutable DNS label. Defaults to the login for new enrollments.
+    #[cfg_attr(
+        test,
+        schemars(regex(pattern = "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))
+    )]
     alias: Option<String>,
+    /// False disables an existing enrollment and withdraws its permissions.
+    /// A disabled account requires explicit re-enrollment.
     enabled: Option<bool>,
+    /// Concurrent stream limit. Omit to keep the current limit, initially 128.
+    #[cfg_attr(test, schemars(range(min = 1, max = 4096)))]
     streams: Option<usize>,
+    /// Concurrent run limit. Omit to keep the current limit, initially 64.
+    #[cfg_attr(test, schemars(range(min = 1, max = MAX_RUNS)))]
     max_runs: Option<usize>,
+    /// Reserved name limit. Omit to keep the current limit, initially 2048.
+    #[cfg_attr(test, schemars(range(min = 1, max = MAX_NAMES)))]
     max_names: Option<usize>,
+    /// Replace a previously disabled enrollment with a fresh identity and private state.
     #[serde(default)]
     reenroll: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(untagged)]
 enum LanSetting {
     Network(crate::ingress::lan::Network),
-    Off(bool),
+    Off(#[cfg_attr(test, schemars(extend("const" = false)))] bool),
 }
 
 impl Request {

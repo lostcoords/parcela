@@ -86,16 +86,23 @@ pub struct Machine {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Local {
-    /// Both 127.0.0.1 and ::1. No project or policy may widen the bind.
+    /// HTTPS on both 127.0.0.1 and ::1. Use 443 or an unprivileged port.
+    #[cfg_attr(test, schemars(extend("anyOf" = [{"const": 443}, {"minimum": 1024}], "maximum" = 65535)))]
     pub port: u16,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Backend {
+    /// First backend TCP port.
+    #[cfg_attr(test, schemars(range(min = 1024, max = 65535)))]
     pub first: u16,
+    /// Last backend TCP port. The range must leave a port available after excluding local.port.
+    #[cfg_attr(test, schemars(range(min = 1024, max = 65535)))]
     pub last: u16,
 }
 

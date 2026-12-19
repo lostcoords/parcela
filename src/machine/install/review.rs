@@ -17,12 +17,20 @@ use std::{os::unix::fs::MetadataExt, path::Path};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "Review"))]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
+    /// Enabled login whose dashboard links to the inbox.
     pub owner: String,
+    /// Exact private hostname for sign-in and the trusted review site.
     control: String,
+    /// Dedicated preview suffix on a separate registrable site.
     zone: String,
+    /// Map each permitted stable node ID to its numeric tailnet user ID.
+    #[cfg_attr(test, schemars(extend("minProperties" = 1, "maxProperties" = 32)))]
     peers: Allowed,
+    /// Read-only GitHub App policy. Supply credentials separately to the review service.
     github: Settings,
 }
 

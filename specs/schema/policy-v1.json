@@ -1,0 +1,533 @@
+{
+  "$defs": {
+    "Account": {
+      "additionalProperties": false,
+      "properties": {
+        "alias": {
+          "description": "Unique immutable DNS label. Defaults to the login for new enrollments.",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allow_lan": {
+          "description": "Permit LAN sharing on the configured link with Linux native-lan. Defaults to false\nfor new enrollments. Omit to retain permission on an unchanged link.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "False disables an existing enrollment and withdraws its permissions.\nA disabled account requires explicit re-enrollment.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "headless": {
+          "description": "Start the agent at boot with Linux native-headless. False restores on-demand startup,\nthe default for new enrollments. Omit to keep the current choice.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "login": {
+          "description": "Existing local OS login. The installer rejects reserved accounts.",
+          "pattern": "^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,31}$",
+          "type": "string"
+        },
+        "max_names": {
+          "description": "Reserved name limit. Omit to keep the current limit, initially 2048.",
+          "format": "uint",
+          "maximum": 2048,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_runs": {
+          "description": "Concurrent run limit. Omit to keep the current limit, initially 64.",
+          "format": "uint",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reenroll": {
+          "default": false,
+          "description": "Replace a previously disabled enrollment with a fresh identity and private state.",
+          "type": "boolean"
+        },
+        "streams": {
+          "description": "Concurrent stream limit. Omit to keep the current limit, initially 128.",
+          "format": "uint",
+          "maximum": 4096,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uid": {
+          "description": "Optional assertion of the login's numeric user ID.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
+    "AssignedZone": {
+      "additionalProperties": false,
+      "properties": {
+        "certificate": {
+          "description": "Edge-owned PEM chain at `/var/lib/parcela/edge/certificates/<suffix>/chain.pem`.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Path to the edge-owned private key at `/var/lib/parcela/edge/certificates/<suffix>/key.pem`.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Login listed in apps.",
+          "type": "string"
+        },
+        "suffix": {
+          "description": "Private DNS suffix for this owner's app names, without a wildcard.",
+          "maxLength": 238,
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "suffix",
+        "certificate",
+        "key"
+      ],
+      "type": "object"
+    },
+    "Backend": {
+      "additionalProperties": false,
+      "properties": {
+        "first": {
+          "description": "First backend TCP port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "last": {
+          "description": "Last backend TCP port. The range must leave a port available after excluding local.port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1024,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first",
+        "last"
+      ],
+      "type": "object"
+    },
+    "GitHub": {
+      "additionalProperties": false,
+      "properties": {
+        "authors": {
+          "description": "Numeric GitHub account IDs of permitted pull request authors.",
+          "items": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "client_id": {
+          "description": "GitHub App client ID.",
+          "pattern": "^[a-zA-Z0-9]{1,128}$",
+          "type": "string"
+        },
+        "installation": {
+          "description": "GitHub's numeric App installation ID, independent of the machine UUID.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "description": "Numeric ID of the repository.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reviewers": {
+          "description": "Numeric GitHub account IDs of permitted reviewers.",
+          "items": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "slug": {
+          "description": "Repository name in owner/repository form.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "client_id",
+        "installation",
+        "repository",
+        "slug",
+        "authors",
+        "reviewers"
+      ],
+      "type": "object"
+    },
+    "Identity": {
+      "additionalProperties": false,
+      "properties": {
+        "fqdn": {
+          "description": "Exact device hostname from the enrollment receipt, including any collision suffix.",
+          "type": "string"
+        },
+        "ips": {
+          "description": "Verified device addresses. If both are present, give IPv4 first.",
+          "items": {
+            "format": "ip",
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "type": "array"
+        },
+        "node": {
+          "description": "Stable node ID of the installation device.",
+          "type": "string"
+        },
+        "tailnet": {
+          "description": "Stable ID of the enrolled tailnet.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tailnet",
+        "node",
+        "fqdn",
+        "ips"
+      ],
+      "type": "object"
+    },
+    "LanSetting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Network"
+        },
+        {
+          "const": false,
+          "type": "boolean"
+        }
+      ]
+    },
+    "Local": {
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "anyOf": [
+            {
+              "const": 443
+            },
+            {
+              "minimum": 1024
+            }
+          ],
+          "description": "HTTPS on both 127.0.0.1 and ::1. Use 443 or an unprivileged port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "Naming": {
+      "enum": [
+        "services",
+        "domains"
+      ],
+      "type": "string"
+    },
+    "Network": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "description": "IPv4 host address assigned to this interface on an entirely private RFC 1918 subnet.",
+          "format": "ipv4",
+          "type": "string"
+        },
+        "interface": {
+          "description": "Existing private network interface for LAN sharing.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$",
+          "type": "string"
+        },
+        "prefix": {
+          "description": "Subnet prefix length in bits.",
+          "format": "uint8",
+          "maximum": 30,
+          "minimum": 8,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "interface",
+        "address",
+        "prefix"
+      ],
+      "type": "object"
+    },
+    "Review": {
+      "additionalProperties": false,
+      "properties": {
+        "control": {
+          "description": "Exact private hostname for sign-in and the trusted review site.",
+          "type": "string"
+        },
+        "github": {
+          "$ref": "#/$defs/GitHub",
+          "description": "Read-only GitHub App policy. Supply credentials separately to the review service."
+        },
+        "owner": {
+          "description": "Enabled login whose dashboard links to the inbox.",
+          "type": "string"
+        },
+        "peers": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "description": "Map each permitted stable node ID to its numeric tailnet user ID.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "type": "object"
+        },
+        "zone": {
+          "description": "Dedicated preview suffix on a separate registrable site.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "control",
+        "zone",
+        "peers",
+        "github"
+      ],
+      "type": "object"
+    },
+    "ServiceApproval": {
+      "additionalProperties": false,
+      "properties": {
+        "fqdn": {
+          "description": "Exact opaque app hostname approved for this Service.",
+          "type": "string"
+        },
+        "ips": {
+          "description": "Verified Service VIPs. If both are present, give IPv4 first.",
+          "items": {
+            "format": "ip",
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "type": "array"
+        },
+        "owner": {
+          "description": "Login listed in apps.",
+          "type": "string"
+        },
+        "sole_host": {
+          "description": "Stable node ID of the only authorized host. Must match device.node.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "fqdn",
+        "ips",
+        "sole_host"
+      ],
+      "type": "object"
+    },
+    "Tailnet": {
+      "additionalProperties": false,
+      "description": "Supply at least one audience and include all grants to retain.",
+      "properties": {
+        "acknowledge_public_ct": {
+          "default": false,
+          "description": "Dashboards and Services require true to acknowledge public Certificate Transparency logging.",
+          "type": "boolean"
+        },
+        "apps": {
+          "default": [],
+          "description": "Enabled logins allowed to request private app sharing.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "dashboard": {
+          "default": [],
+          "description": "Enabled headless logins allowed to pair a dashboard on the device hostname.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "device": {
+          "$ref": "#/$defs/Identity",
+          "description": "Independently verified identity from the enrollment receipt. Keep enrollment keys out of YAML."
+        },
+        "name": {
+          "description": "Installation device name assigned at enrollment.",
+          "pattern": "^parcela-[a-z2-7]{16}$",
+          "type": "string"
+        },
+        "names": {
+          "$ref": "#/$defs/Naming",
+          "description": "Use services for approved Tailscale Services or domains for operator-managed DNS and TLS."
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Review"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional read-only inbox. Requires Linux x86-64 native-review, domains mode and a\nseparate parcela-review service account. Omit from a replacement to withdraw it."
+        },
+        "services": {
+          "default": [],
+          "description": "In services mode, list each approved endpoint and its sole authorized host.",
+          "items": {
+            "$ref": "#/$defs/ServiceApproval"
+          },
+          "type": "array"
+        },
+        "zones": {
+          "default": [],
+          "description": "In domains mode, assign one non-overlapping zone per app owner.",
+          "items": {
+            "$ref": "#/$defs/AssignedZone"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "device",
+        "names"
+      ],
+      "type": "object"
+    },
+    "TailnetSetting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Tailnet"
+        },
+        {
+          "const": false,
+          "type": "boolean"
+        }
+      ]
+    }
+  },
+  "$id": "urn:parcela:policy-v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Administrator-owned YAML input to parcela install --policy. The installer generates machine.yaml.\nThis schema covers the Linux x86-64 candidate with native-lan and native-review.\nUse install --plan to check build support, protected paths, identities, quotas and existing state.\nThe edge verifies live network and TLS prerequisites separately.\nAccess permissions alone never publish an app.",
+  "properties": {
+    "accounts": {
+      "default": [],
+      "description": "Select each OS login at most once. Omitted accounts stay enrolled.\nA fresh installation requires at least one account.",
+      "items": {
+        "$ref": "#/$defs/Account"
+      },
+      "type": "array"
+    },
+    "backend": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Backend"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Inclusive app port range. Omit to retain the current range. New installations use 20000–29999."
+    },
+    "lan": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LanSetting"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Linux native-lan requires a private IPv4 link, Avahi and an unprivileged HTTPS port.\nOmit to keep the link. Use false to disable LAN. Changing or removing the link clears\nprior account permissions."
+    },
+    "local": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Local"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Local HTTPS listener. Omit to retain the current port. New installations use 1443."
+    },
+    "schema": {
+      "const": 1,
+      "description": "Policy format version. Required on every request.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "tailnet": {
+      "$ref": "#/$defs/TailnetSetting",
+      "description": "Linux native-tailnet requires a separately enrolled device. An object replaces all grants.\nOmit to keep eligible grants. Use false to withdraw access while retaining enrollment.\nNull is invalid."
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "title": "Parcela installation policy v1",
+  "type": "object"
+}

@@ -19,10 +19,16 @@ pub use linux::Listener;
 pub(super) use linux::Target;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Network {
+    /// Existing private network interface for LAN sharing.
+    #[cfg_attr(test, schemars(regex(pattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$")))]
     pub interface: String,
+    /// IPv4 host address assigned to this interface on an entirely private RFC 1918 subnet.
     pub address: Ipv4Addr,
+    /// Subnet prefix length in bits.
+    #[cfg_attr(test, schemars(range(min = 8, max = 30)))]
     pub prefix: u8,
 }
 

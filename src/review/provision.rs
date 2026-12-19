@@ -26,16 +26,38 @@ const STATE: &str = "/var/lib/parcela/review";
 const ASSETS: &str = "/opt/parcela/review";
 const INVALID: &str = "invalid GitHub App credential";
 
+#[cfg(test)]
+const MAX_GITHUB_ID: u64 = (1 << 53) - 1;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "GitHub"))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// GitHub App client ID.
+    #[cfg_attr(test, schemars(regex(pattern = "^[a-zA-Z0-9]{1,128}$")))]
     pub client_id: String,
     /// GitHub's numeric App installation ID, independent of the machine UUID.
+    #[cfg_attr(test, schemars(range(min = 1, max = MAX_GITHUB_ID)))]
     pub installation: u64,
+    /// Numeric ID of the repository.
+    #[cfg_attr(test, schemars(range(min = 1, max = MAX_GITHUB_ID)))]
     pub repository: u64,
+    /// Repository name in owner/repository form.
     pub slug: String,
+    /// Numeric GitHub account IDs of permitted pull request authors.
+    #[cfg_attr(
+        test,
+        schemars(length(min = 1), inner(range(min = 1, max = MAX_GITHUB_ID)))
+    )]
     pub authors: BTreeSet<u64>,
+    /// Numeric GitHub account IDs of permitted reviewers.
+    #[cfg_attr(
+        test,
+        schemars(length(min = 1), inner(range(min = 1, max = MAX_GITHUB_ID)))
+    )]
     pub reviewers: BTreeSet<u64>,
+    #[cfg_attr(test, schemars(skip))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution: Option<ExecutionSettings>,
 }
