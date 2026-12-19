@@ -250,6 +250,36 @@ fn offline_systemd_identity_and_job_validation() {
 }
 
 #[test]
+fn reassigned_groups_block_both_disable_and_uninstall_before_retirement() {
+    let (mut ids, roles) = fixture();
+    let (machine, _) = plan(enroll(&["alice", "bob"]), roles, &mut ids, None).unwrap();
+    let mut disabled = machine.clone();
+    disabled.accounts[1].enabled = false;
+    let bob = &machine.accounts[1];
+    let name = bob.proof_group();
+    let gid = bob.proof_gid;
+
+    for members in ["alice", "bob,alice"] {
+        ids.groups = format!("{GROUPS}{name}:x:{gid}:{members}\n");
+        assert!(ids.check_retirements(&machine, Some(&disabled)).is_err());
+        assert!(ids.check_retirements(&machine, None).is_err());
+    }
+    ids.groups = format!("{GROUPS}unrelated:x:{gid}:\n");
+    assert!(ids.check_retirements(&machine, None).is_err());
+    for members in ["", "bob"] {
+        ids.groups = format!("{GROUPS}{name}:x:{gid}:{members}\n");
+        ids.check_retirements(&machine, Some(&disabled)).unwrap();
+        ids.check_retirements(&machine, None).unwrap();
+    }
+    // Retrying a completed group deletion is harmless. A new primary user
+    // of the old GID still prevents an earlier retirement from proceeding.
+    ids.groups = GROUPS.into();
+    ids.check_retirements(&machine, None).unwrap();
+    ids.passwd = PASSWD.replace(":1200:", &format!(":{gid}:"));
+    assert!(ids.check_retirements(&machine, None).is_err());
+}
+
+#[test]
 fn revoked_group_is_not_reused_even_after_its_os_entry_disappears() {
     let (mut ids, roles) = fixture();
     let mut journal = Journal::fresh(roles);

@@ -195,14 +195,35 @@ impl Identities {
         Ok(lines)
     }
 
-    pub fn release_group(&self, account: &Account) -> Result<()> {
+    /// Check the entire removal set before stopping jobs, changing policy or
+    /// retiring the first enrollment. Re-read the live groups at deletion too.
+    pub fn check_retirements(&self, previous: &Machine, next: Option<&Machine>) -> Result<()> {
+        for account in previous.accounts.iter().filter(|a| a.enabled) {
+            if !next.is_some_and(|machine| {
+                machine
+                    .accounts
+                    .iter()
+                    .any(|a| a.enabled && a.id == account.id)
+            }) {
+                self.releasable_group(account)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn releasable_group(&self, account: &Account) -> Result<Option<String>> {
         let name = account.proof_group();
-        if let Some(members) = self.group(&name, account.proof_gid)? {
-            ensure!(
-                (members.is_empty() || members == account.login)
-                    && !self.primary(account.proof_gid, ""),
-                "refusing to remove a reassigned enrollment group {name}"
-            );
+        let members = self.group(&name, account.proof_gid)?;
+        ensure!(
+            members.is_none_or(|m| m.is_empty() || m == account.login)
+                && !self.primary(account.proof_gid, ""),
+            "refusing to remove a reassigned enrollment group {name}"
+        );
+        Ok(members.map(|_| name))
+    }
+
+    pub fn release_group(&self, account: &Account) -> Result<()> {
+        if let Some(name) = self.releasable_group(account)? {
             command("groupdel", &[&name])?;
         }
         Ok(())

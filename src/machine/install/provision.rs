@@ -151,6 +151,10 @@ fn preflight(
         );
         complete = false;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(previous) = &journal.installed {
+        ids.check_retirements(&previous.machine, next)?;
+    }
     let identities = ids.prepare(journal.roles, next, !journal.roles_created, &change.proofs)?;
     platform::verify_unit_paths()?;
     let jobs = Jobs::load(!owned.is_empty())?;
