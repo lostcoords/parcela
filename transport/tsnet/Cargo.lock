@@ -853,8 +853,18 @@ dependencies = [
 name = "parcela-tsnet"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "parcela-tsnet-fixture"
+version = "0.1.0"
+dependencies = [
  "anyhow",
  "parcela",
+ "parcela-tsnet",
  "rustls",
  "serde",
  "serde_json",

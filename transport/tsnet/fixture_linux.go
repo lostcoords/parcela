@@ -3,7 +3,7 @@
 package main
 
 /*
-#cgo LDFLAGS: ${SRCDIR}/../../target/tsnet/rust/debug/libparcela_tsnet.a -ldl -lm
+#cgo LDFLAGS: ${SRCDIR}/../../target/tsnet/rust/debug/libparcela_tsnet_fixture.a -ldl -lm
 extern int ParcelaSyntheticEdge(const void *data, int len);
 */
 import "C"

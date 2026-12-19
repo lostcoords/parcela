@@ -33,15 +33,16 @@ fi
 tags="synthetic,$tags"
 ldflags=""
 if test "${1:-}" = --edge; then
-  cargo clippy --locked --features synthetic-edge --all-targets -- -D warnings
+  cargo fmt --manifest-path fixture/Cargo.toml --check
+  cargo clippy --locked --manifest-path fixture/Cargo.toml --all-targets -- -D warnings
   cargo clippy --locked --manifest-path ../../Cargo.toml --features tailnet-fixture --all-targets -- -D warnings
   cargo test --locked --manifest-path ../../Cargo.toml --features tailnet-fixture --lib -- ingress::tailnet::
-  cargo rustc --locked --features synthetic-edge --lib --crate-type staticlib
+  cargo build --locked --manifest-path fixture/Cargo.toml --lib
   tags="rustedge,$tags"
   go vet -mod=readonly -tags "$tags" ./...
   # Go cannot see changes to Rust source through the external archive.
   # Include its content digest in the link action to prevent stale tests.
-  archive=$(sha256sum "$CARGO_TARGET_DIR/debug/libparcela_tsnet.a")
+  archive=$(sha256sum "$CARGO_TARGET_DIR/debug/libparcela_tsnet_fixture.a")
   ldflags="-buildid=${archive%% *}"
 fi
 

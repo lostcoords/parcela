@@ -17,9 +17,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[cfg(feature = "synthetic-edge")]
-mod fixture;
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Naming {
@@ -59,6 +56,12 @@ pub struct Service {
 /// Valid within this device process only. Never persist or restore a grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Publication(NonZeroU64);
+
+impl Publication {
+    pub fn id(self) -> NonZeroU64 {
+        self.0
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Peer {
@@ -272,6 +275,15 @@ pub struct Device {
 }
 
 impl Device {
+    /// The race-test executable retains ownership of the Go client.
+    #[cfg(feature = "synthetic-edge")]
+    pub fn fixture(generation: NonZeroU64) -> std::mem::ManuallyDrop<Self> {
+        std::mem::ManuallyDrop::new(Self {
+            generation,
+            closed: false,
+        })
+    }
+
     /// Inspect a saved enrollment after an interrupted install. This is an
     /// offline record only. Verify it independently before authorizing open().
     pub fn recorded_identity(config: &Config) -> Result<Identity> {

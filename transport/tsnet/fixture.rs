@@ -1,13 +1,13 @@
 //! The synthetic Go test owns the device and drives browser requests. It
 //! links this module into its process, so Device::accept calls exactly the
 //! exported production ABI. There is no interprocess listener or proxy.
-use super::{Authority, Destination, Device, KeyPair, LossReason, Naming, Peer, Publication};
 use anyhow::{Context, Result, ensure};
 use parcela::ingress::{
     Access, Backend, Channel, Claim, Grant, Lease, Opening, Publication as Run,
     grant::{Pairing, VisitorState},
     tailnet,
 };
+use parcela_tsnet::{Authority, Destination, Device, LossReason, Naming, Peer, Publication};
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     server::{ClientHello, ResolvesServerCert, ResolvesServerCertUsingSni},
@@ -30,6 +30,12 @@ use tokio::{
 use uuid::Uuid;
 
 #[derive(Deserialize)]
+struct KeyPair {
+    chain: String,
+    key: String,
+}
+
+#[derive(Deserialize)]
 struct Route {
     name: String,
     publication: Option<Publication>,
@@ -48,7 +54,7 @@ impl Route {
             "changed Service binding"
         );
         Ok(tailnet::Service {
-            publication: publication.0,
+            publication: publication.id(),
             ips: active.ips,
         })
     }
@@ -134,10 +140,7 @@ struct Fixture {
 
 impl Fixture {
     fn start(generation: NonZeroU64, naming: Naming, routes: Vec<Route>) -> Result<Self> {
-        let device = ManuallyDrop::new(Device {
-            generation,
-            closed: false,
-        });
+        let device = Device::fixture(generation);
         let identity = device.status(None)?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let certs = Arc::new(Certificates(RwLock::new(ResolvesServerCertUsingSni::new())));
@@ -265,7 +268,7 @@ impl Fixture {
                 let stream = self.device.accept()?.context("no verified connection")?;
                 let service = match stream.listener {
                     Destination::Node => None,
-                    Destination::Service { publication, fqdn } => Some((publication.0, fqdn)),
+                    Destination::Service { publication, fqdn } => Some((publication.id(), fqdn)),
                 };
                 let evidence = tailnet::Evidence {
                     peer: self.listener.peer(
