@@ -48,7 +48,15 @@ The catalog reserves the destination while the data inventory verifies the same 
 
 Stop the workspace, expand it under **Environments** and choose **Retire checkout**. Review the path and registration ID, especially when two worktrees have the same label. If you moved the checkout and want to keep its URLs, cancel and reconnect the original directory.
 
-The review checks the directory identity and shows the repository check from the last status report. Branch, revision and local edits remain unknown. The review opens no files inside the checkout and runs no Git, jj or Docker commands. It works even if the path is missing, redirected or replaced, or the manifest no longer parses.
+The review checks the directory identity and shows the repository check from the last status report. Opening the review alone reads no files inside the checkout and runs no Git, jj or Docker commands. It works even if the path is missing, redirected or replaced, or the manifest no longer parses.
+
+For a verified checkout, choose **Check Git status** in the expanded
+environment or the retirement review. The agent reads that worktree's
+branch and commit and counts tracked and untracked paths. Counts exclude
+ignored files and submodules. Clean filters or a failed Git check can
+leave the counts unknown. For jj, choose **Read jj revision** to see the
+workspace name and last recorded commit. Parcela leaves unrecorded edits
+alone. These are point-in-time observations. Refresh after making changes.
 
 Check the last recorded local URLs and teardown declaration, saved data paths, snapshot names and Compose inventory. **Refresh review** reads the records again. A missing or unverifiable record cannot establish what remains on disk or on a Docker engine.
 

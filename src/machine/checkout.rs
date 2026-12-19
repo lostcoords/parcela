@@ -1,4 +1,5 @@
 //! Local preparation and inspection never run project commands.
+mod inspection;
 mod repository;
 mod worktrees;
 use crate::project::{
@@ -7,6 +8,7 @@ use crate::project::{
 };
 use anyhow::{Context, Result, ensure};
 use clap::Args;
+pub(super) use inspection::inspect;
 pub use repository::Workspace;
 pub(super) use repository::{Repository, RepositoryId};
 use serde_json::{Value, json};

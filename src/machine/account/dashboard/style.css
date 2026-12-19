@@ -274,6 +274,8 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   display: grid; gap: 15px; grid-template-columns: minmax(0, 1fr);
   padding: 21px 22px; overflow: auto; overscroll-behavior: contain;
 }
+.inspection:not(:empty) { display: grid; gap: 10px }
+.inspection:empty { display: none }
 #panel h3 { border-top: 1px solid var(--line); padding-top: 18px }
 .plan { display: grid; gap: 7px }
 .plan strong { font-size: 13px }

@@ -551,6 +551,14 @@
         div('ports', ...Object.entries(ws.ports).map(([name, port]) => code(`${name} ${port}`))));
     }
     const actions = div('actions');
+    if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
+      actions.append(button(inspectionLabel(ws), () => {
+        openDialog('Checkout status', true);
+        panel.append(fields({ Checkout: code(clean(ws.path)), 'Workspace ID': code(ws.workspace) }));
+        checkoutInspection(ws, true);
+        footer.replaceChildren(button('Done', closeDialog));
+      }, { glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
+    }
     if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
       actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
     }
@@ -1305,6 +1313,51 @@
     panel.append(element('h3', '', 'Named ports'), note(plan.ports.join(', ') || 'None declared'));
   }
 
+  function inspectionLabel(ws) {
+    return ws.vcs === 'git' ? 'Check Git status' : 'Read jj revision';
+  }
+
+  // Only a click asks the host to inspect a verified checkout. Inventory
+  // refreshes never invoke a VCS or carry branch names into another dialog.
+  function checkoutInspection(ws, start) {
+    const results = div('inspection');
+    results.setAttribute('aria-live', 'polite');
+    const check = button(inspectionLabel(ws), load, { glyph: 'branch' });
+    panel.append(results, check);
+
+    async function load() {
+      check.disabled = true;
+      results.replaceChildren(note('Checking the registered checkout…'));
+      try {
+        const info = await api(workspacePath(ws, 'inspect-checkout'), { revision: ws.revision });
+        if (!results.isConnected) return;
+        if (info.workspace !== ws.workspace || info.revision !== ws.revision || info.vcs !== ws.vcs) {
+          throw new Error('Checkout changed. Close this view and refresh.');
+        }
+        const commit = info.commit ? code(clean(info.commit)) : 'Unavailable';
+        if (ws.vcs === 'jj') {
+          results.replaceChildren(fields({ Workspace: code(clean(info.jj_workspace)), 'Recorded commit': commit }),
+            note('This shows the last recorded revision. Local edits were not read or snapshotted.'));
+        } else {
+          const { changes } = info;
+          const checked = changes?.state === 'checked';
+          results.replaceChildren(fields({
+            Branch: info.branch ? code(clean(info.branch)) : 'Detached HEAD',
+            Commit: commit,
+            'Local changes': checked ? changes.changed + ' tracked, ' + changes.untracked + ' untracked' : 'Unknown',
+            'Commits ahead': checked && changes.ahead != null ? String(changes.ahead) : 'Unknown'
+          }), note(checked ? 'Counts cover the entire worktree and exclude ignored files and submodules.' : 'Change counts are unavailable.'),
+          ...(changes?.reason ? [note(clean(changes.reason))] : []));
+        }
+      } catch (error) {
+        results.replaceChildren(note(error.message || 'Checkout status unavailable.'));
+      } finally {
+        check.disabled = false;
+      }
+    }
+    if (start) load();
+  }
+
   function retirementReview(ws, plan) {
     const { source_state, vcs, last_urls, last_teardown, resource } = plan;
     const kind = { git: 'Git worktree', jj: 'jj workspace', directory: 'Plain directory' }[vcs];
@@ -1317,11 +1370,13 @@
         Environment: clean(ws.name), Project: clean(plan.project), 'Registration ID': code(ws.workspace),
         Source: code(clean(plan.source)), 'Directory identity': source || 'Unknown', 'Registered as': kind || 'Unknown',
         ...(vcs === 'directory' ? {} : {
-          'Repository identity': source_state === 'verified' && ws.checkout_state === 'verified' ? 'Verified at last status check' : 'Unknown',
-          [vcs === 'git' ? 'Branch and commit' : 'Workspace and revision']: 'Unknown',
-          'Local changes': 'Unknown. Parcela did not inspect edits.'
+          'Repository identity': source_state === 'verified' && ws.checkout_state === 'verified' ? 'Verified at last status check' : 'Unknown'
         })
       }));
+    if (['git', 'jj'].includes(vcs)) {
+      if (source_state === 'verified' && ws.checkout_state === 'verified') checkoutInspection(ws, false);
+      else panel.append(note('Local changes are unknown. The checkout could not be verified.'));
+    }
     if (retirementPending(ws)) {
       panel.append(note(remedy(ws)));
     } else if (source_state !== 'verified') {

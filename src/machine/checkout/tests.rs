@@ -721,3 +721,70 @@ fn native_selection_keeps_parent_commands_out_of_nested_checkouts() -> Result<()
     assert!(!root.join("parent-ran").exists());
     Ok(())
 }
+
+#[test]
+fn inspect_git_returns_only_the_selected_head_and_change_counts() -> Result<()> {
+    let repo = Repo::new(false);
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let item = db.register(&repo.project, None)?;
+    fs::write(repo.project.join("src/readme"), "changed")?;
+    fs::write(repo.project.join("personal-file"), "private")?;
+    let details = inspect(&item, item.revision)?;
+    assert_eq!(
+        details["branch"],
+        repo.run("git", &["branch", "--show-current"]).trim()
+    );
+    assert_eq!(
+        details["commit"],
+        repo.run("git", &["rev-parse", "HEAD"]).trim()
+    );
+    assert!(!details.to_string().contains("personal-file"));
+    if details["changes"]["state"] == "checked" {
+        assert_eq!(details["changes"]["changed"], 1);
+        assert_eq!(details["changes"]["untracked"], 1);
+    } else {
+        assert_eq!(details["changes"]["reason"], "Git filters configured");
+    }
+    assert!(inspect(&item, item.revision + 1).is_err());
+    repo.run("git", &["config", "filter.fixture.clean", "false"]);
+    let filtered = inspect(&item, item.revision)?;
+    assert_eq!(filtered["changes"]["reason"], "Git filters configured");
+    assert!(!repo.project.join("service-ran").exists());
+    fs::rename(&repo.project, repo.root.join("saved"))?;
+    fs::create_dir(&repo.project)?;
+    assert!(inspect(&item, item.revision).is_err());
+    Ok(())
+}
+
+#[test]
+fn inspect_jj_reads_the_recorded_revision_without_snapshotting_edits() -> Result<()> {
+    let repo = Repo::new(true);
+    let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
+    let item = db.register(&repo.project, None)?;
+    let revision = || {
+        repo.run(
+            "jj",
+            &[
+                "--ignore-working-copy",
+                "log",
+                "-r",
+                "@",
+                "--no-graph",
+                "--template",
+                "commit_id",
+            ],
+        )
+    };
+    let before = revision();
+    fs::write(repo.project.join("src/readme"), "unrecorded")?;
+    let details = inspect(&item, item.revision)?;
+    assert_eq!(details["jj_workspace"], "default");
+    assert_eq!(details["commit"], before);
+    assert_eq!(revision(), before);
+    assert!(details["branch"].is_null() && details["changes"].is_null());
+    assert_eq!(
+        fs::read_to_string(repo.project.join("src/readme"))?,
+        "unrecorded"
+    );
+    Ok(())
+}

@@ -146,6 +146,13 @@ async function respond(route) {
       remote.devices.splice(index, 1);
       return ok({ revoked: true });
     }
+    if (ws && action === 'inspect-checkout') {
+      assert(authenticated);
+      assert.deepEqual(data, { revision: ws.revision });
+      return ok({ workspace: ws.workspace, vcs: ws.vcs, revision: ws.revision + Number(stale),
+        branch: bad, commit: 'b'.repeat(40), jj_workspace: 'feature',
+        changes: { state: 'checked', changed: 3, untracked: 2, ahead: 1 } });
+    }
     if (ws && action === 'prepare') {
       assert.equal(data.revision, ws.revision);
       const approval = 'action-' + (++sequence);
@@ -245,6 +252,16 @@ try {
   await env('storefront').locator('.disclosure').click();
   await env('storefront').getByText(workspaceId(1), { exact: true }).waitFor();
   await env('storefront').getByText('parcela -w ' + workspaceId(1) + ' status --worktrees', { exact: true }).waitFor();
+  await click('Check Git status', env('storefront'));
+  await dialog.getByText('3 tracked, 2 untracked', { exact: true }).waitFor();
+  await dialog.getByText(bad, { exact: true }).waitFor();
+  assert.equal(await dialog.locator('img').count(), 0);
+  stale = true;
+  await click('Check Git status', dialog);
+  await dialog.getByText(/Checkout changed/).waitFor();
+  assert.equal(await dialog.getByText(bad, { exact: true }).count(), 0);
+  stale = false;
+  await click('Done', dialog);
   assert.equal(await by('Restart', env('storefront')).count(), 1);
   assert.equal(await by('Stop', env('billing')).count(), 0);
   const local = env('storefront').getByRole('link').first();
@@ -328,13 +345,15 @@ try {
   const beforeRetirement = writes.length;
   await click('Retire checkout', env('docs'));
   for (const name of [workspaces[3].path, workspaces[3].workspace, 'Git worktree', 'Verified at last status check',
-      'Branch and commit', 'Unknown. Parcela did not inspect edits.', workspaces[3].endpoints[0].url,
+      'Check Git status', workspaces[3].endpoints[0].url,
       'svc:app-abcdefghij', 'svc:app-bbcdefghij', 'Declared on the last run. Retirement skips it.', resource.data,
       'old-uploads', 'baseline', 'cache · ' + 'a'.repeat(64), 'private · ' + 'b'.repeat(64), 'cache_storage']) {
     await dialog.getByText(name, { exact: true }).waitFor();
   }
   assert.equal(await dialog.locator('a, .command').count(), 0);
   await dialog.getByText(/No hooks run/).waitFor();
+  await click('Check Git status', dialog);
+  await dialog.getByText('3 tracked, 2 untracked').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   assert(await dialog.locator('#panel').evaluate(panel => panel.scrollWidth === panel.clientWidth));
@@ -365,6 +384,13 @@ try {
   assert.equal(await by('Commands & data', preview).count(), 0);
   assert((await preview.innerText()).includes('reconnect PATH'));
   assert(!(await preview.innerText()).includes('status --worktrees'));
+  assert.equal(await by('Read jj revision', preview).count(), 0);
+  workspaces[6].checkout_state = 'verified';
+  await click('Refresh');
+  await click('Read jj revision', preview);
+  await dialog.getByText(/last recorded revision/).waitFor();
+  await dialog.getByText('feature', { exact: true }).waitFor();
+  await click('Done', dialog);
   workspaces[6].checkout_state = 'replaced';
   await click('Refresh');
   await preview.getByText(/no longer matches/).waitFor();

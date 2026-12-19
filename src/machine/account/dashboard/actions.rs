@@ -13,7 +13,7 @@ use crate::{
             catalog::{self, Catalog},
             operation,
         },
-        data,
+        checkout, data,
         edge::protocol::{Action, Applied},
     },
     state::private,
@@ -156,6 +156,35 @@ impl Agent {
             return Ok(json!(prefs));
         }
         let (id, action) = workspace(path)?;
+        if action == "inspect-checkout" {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Inspection {
+                revision: i64,
+            }
+            static INSPECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+            let Inspection { revision } = serde_json::from_slice(bytes)?;
+            let permit = INSPECTIONS
+                .try_acquire()
+                .map_err(|_| anyhow::anyhow!("inspection_busy"))?;
+            session.recheck().await?;
+            self.browser.check(&session)?;
+            let account = self.account.clone();
+            let result = spawn_blocking(move || -> Result<_> {
+                let _permit = permit;
+                let item = Catalog::open(&account, false)?.get(id)?;
+                let result = checkout::inspect(&item, revision)?;
+                ensure!(
+                    Catalog::open(&account, false)?.get(id)? == item,
+                    "workspace_changed"
+                );
+                Ok(result)
+            })
+            .await??;
+            session.recheck().await?;
+            self.browser.check(&session)?;
+            return Ok(result);
+        }
         if action == "prepare" {
             return self.prepare(id, session, bytes).await;
         }

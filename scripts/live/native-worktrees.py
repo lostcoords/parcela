@@ -1,6 +1,7 @@
 """Exercise checkout continuity only under native-guest.sh, as the enrolled user."""
 from concurrent.futures import ThreadPoolExecutor
 import http.client
+import importlib
 import json
 import os
 from pathlib import Path
@@ -58,6 +59,32 @@ def check_https(status):
     return origin
 
 
+def inspect_checkout(path, selected):
+    fixture = importlib.import_module("native-accounts")
+    fixture.TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
+    origin, ticket = cli("ui")["launch"].split("/#login=")
+    headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json",
+               "X-CSRF-Token": "login"}
+    response, _ = fixture.request(origin, "/api/login", {"ticket": ticket}, headers=headers)
+    headers["Cookie"] = response.getheader("set-cookie").split(";")[0]
+    _, state = fixture.request(origin, "/api/state", headers=headers)
+    headers["X-CSRF-Token"] = json.loads(state)["csrf"]
+    api = f'/api/workspaces/{selected["workspace"]}/inspect-checkout'
+    revision = selected["revision"]
+    fixture.request(origin, api, {"revision": revision + 1}, status=409, headers=headers)
+    fixture.request(origin, api, {"revision": revision, "path": str(path)}, status=409, headers=headers)
+    _, content = fixture.request(origin, api, {"revision": revision}, headers=headers)
+    assert b"my changes" not in content and b"uncommitted" not in content
+    result = json.loads(content)
+    assert result["workspace"] == selected["workspace"] and result["revision"] == revision
+    assert result["vcs"] == selected["vcs"] and len(result["commit"]) == 40, result
+    if result["vcs"] == "git":
+        assert result["branch"] is None and result["changes"]["untracked"] >= 1, result
+    else:
+        assert result["jj_workspace"] == "feature" and result["changes"] is None
+    fixture.request(origin, "/api/logout", {}, headers=headers)
+
+
 def exercise(path, move, sibling=None):
     first = cli("-C", path, "up")
     origin = check_https(first)
@@ -71,6 +98,8 @@ def exercise(path, move, sibling=None):
     count = Path(record["data"]) / "count"
     assert count.read_text() == "started\n"
     (path / "my changes").write_text("uncommitted")
+    if sibling:
+        inspect_checkout(path, selected)
     assert read_https(origin, "/upstream-failure") == (502, b"")
     # Make the account drop a real upstream with its response still pending.
     # A withdrawn route must send 503 even if the private socket closes first.
