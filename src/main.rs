@@ -3,13 +3,28 @@ mod cli;
 #[cfg(feature = "native")]
 use parcela::machine::cli;
 
+#[cfg(all(feature = "native-tailnet", target_os = "linux"))]
+mod early;
+
+#[cfg(all(
+    feature = "native-tailnet",
+    target_os = "linux",
+    not(target_env = "gnu")
+))]
+compile_error!("the Linux archive currently requires glibc preinitialization");
+
 fn main() {
     // Only the installed edge accepts two sockets from systemd. It verifies
     // their ownership, address, type, count and mode before the first accept.
     // launchd supplies its sockets later through launch_activate_socket.
+    #[cfg(all(feature = "native-tailnet", target_os = "linux"))]
+    let clean = early::verify();
+    #[cfg(not(all(feature = "native-tailnet", target_os = "linux")))]
     let activated = cfg!(all(target_os = "linux", feature = "native"))
         && std::env::args_os().skip(1).eq(["__edge"]);
-    if let Err(error) = close_inherited_descriptors(if activated { 4 } else { 2 }) {
+    #[cfg(not(all(feature = "native-tailnet", target_os = "linux")))]
+    let clean = close_inherited_descriptors(if activated { 4 } else { 2 });
+    if let Err(error) = clean {
         parcela::paint::Paint::note(&format!("cannot release inherited descriptors: {error}"));
         std::process::exit(1);
     }
@@ -30,6 +45,7 @@ fn main() {
     cli::main();
 }
 
+#[cfg(not(all(feature = "native-tailnet", target_os = "linux")))]
 fn close_inherited_descriptors(keep_through: i32) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let directory = "/dev/fd";
