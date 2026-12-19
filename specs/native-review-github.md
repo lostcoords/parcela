@@ -59,8 +59,8 @@ including decisions in another browser. Process a changed head, base,
 author, PR identity, state or draft flag before waiting for reviews. A new
 default branch invalidates decisions for the previous branch. A confirmed
 role loss revokes that actor's sessions. A public or mismatched repository
-invalidates every session. An unconfirmed membership check ends the
-calling session. The authority still enforces author,
+invalidates every session. A fork head affects only the named pull request.
+An unconfirmed membership check ends the calling session. The authority still enforces author,
 default-branch, reviewer, consent and launch restrictions.
 
 ## Limits and verification
@@ -101,6 +101,14 @@ revocation latency, browser isolation or VM teardown.
 
 ## Installation credentials
 
+Call `installation.bind(&authority)` for each operation. The account,
+repository ID, slug, control host and GitHub App must match. An installation
+read can invalidate a decision but cannot authorize one. A contradictory
+repository in the token grant, the repository checks, the base or the
+same-repository head ends all sessions. The inbox also compares each
+observed pull with current approvals before rendering any title. Only
+reviewer checks can renew a lease.
+
 The [installation client](../src/review/installation.rs) accepts a pinned
 account, control site, repository ID and name, App client ID, installation
 ID and private key. Only the review service holds this key. Use an App
@@ -136,7 +144,8 @@ Verify the private repository before the first object and again after
 each object, before parsing its bytes. Metadata is a separate observation.
 GitHub cannot make a set of REST calls atomic. Each GET has a five-second
 limit within the original approval window. Stop, logout and a failed
-clock check interrupt pending reads. After sending a token request, drain
+clock check interrupt pending reads, including DNS, TCP and TLS setup
+before requesting an installation token. After dispatch, drain
 its bounded response only to recover the token for revocation. Cleanup
 has its own three-second budget.
 

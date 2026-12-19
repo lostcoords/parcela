@@ -17,7 +17,10 @@ state requires investigation. Never recreate it to clear a busy result.
 The controller calls `reserve` at confirmation before allocating a preview
 name, transferring source or creating a guest. The caller verifies the
 decision and binds the one-use operation to the launch UUID. The budget
-checks the record's shape. It cannot authenticate GitHub or the reviewer.
+checks the record's shape and the absolute deadline taken before the
+confirmation request contacted GitHub. Reserving a slot or checking
+approval again cannot restart the 60-second window. The budget cannot
+authenticate GitHub or the reviewer.
 
 A SQLite write transaction commits the reservation before returning it.
 A unique index permits one unfinished row. An occupied slot or a racing writer

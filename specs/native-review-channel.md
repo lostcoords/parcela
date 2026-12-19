@@ -257,6 +257,10 @@ Polling continues through identity discovery and attachment. An outstanding
 registration must finish even after Stop, so that cleanup can prove which
 emulator exited.
 
+The broker watches both the login session and the individual launch.
+Revoking either closes active streams and denies new ones, even while a
+caller retains a channel handle and the emulator is still running.
+
 Two test pauses, after sealing and after provider approval, verify that
 the unstarted slot stays reserved. Another process cannot take or reconcile
 the slot. Stop revokes the decision, drops all inputs and cancels the

@@ -40,11 +40,11 @@ recognize the fixed recipe and fail if it or its dependencies are missing.
    directory, recipe, and exact revisions on the trusted control site.
 2. Reserve the [installation slot](native-review-budget.md) from the returned
    approval before staging anything. On busy, discard the operation.
-3. Call `manifest.prepare` with the launch, reservation, two trusted,
-   pre-opened regular files and an approved source reader. The broker
+3. Call `installation.bind(&authority)?.prepare` with the verified manifest,
+   launch, reservation and two trusted, pre-opened regular files. The broker
    verifies the durable record belongs to this process, remains reserved,
-   and matches the run, account, repository, pull, actor, head, base and
-   image. The immutable launch also binds scope and account. Check the live
+   and matches the run, account, repository, pull, actor, head, base,
+   image and original consent deadline. The immutable launch also binds scope and account. Check the live
    session and decision before and after each object read.
 4. The staged result borrows the exact launch and reservation exclusively.
    Call `prepared.before_boot` with the authority and authenticated peer.
@@ -55,7 +55,9 @@ recognize the fixed recipe and fail if it or its dependencies are missing.
    on both sides of the durable `Reservation::starting` transition before
    returning any handles. Do not call `starting` again. Monitor Stop and
    `Launch::boot_remaining` while waiting, before spawn and through the
-   guest handshake. No phase can restart the 20-second approval clock.
+   guest handshake. Starting the emulator also requires the original
+   60-second consent deadline to remain valid. A new authority check
+   cannot extend that deadline.
 6. Only the trusted broker may use those handles. Pass an explicit descriptor
    allowlist to the private sandbox, record the launcher and emulator and
    continue the ordinary authorization and teardown checks. Boot permission
