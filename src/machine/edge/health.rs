@@ -24,7 +24,7 @@ fn digest(machine: &Machine) -> Result<String> {
 }
 
 pub(super) async fn serve(role: &str, edge: Option<Arc<Edge>>) -> Result<()> {
-    let listener = ipc::bind(&Path::new(role).with_extension("ready"), 0o600)?;
+    let listener = ipc::bind(&Path::new(role).with_extension("ready"), 0o600).await?;
     loop {
         let (mut peer, _) = listener.accept().await?;
         if ipc::check(&peer, 0).is_err() {

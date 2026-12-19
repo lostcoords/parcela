@@ -401,8 +401,8 @@ pub async fn run() -> Result<()> {
     let _lock = Lock::acquire(&account.state().join("agent.lock"))?;
     private::directory(&account.state().join("workspaces"))?;
     Catalog::open(&account, true)?;
-    let ctl = ipc::bind(&account.runtime().join("cli.sock"), 0o600)?;
-    let data = ipc::bind(&account.runtime().join("data.sock"), 0o660)?;
+    let ctl = ipc::bind(&account.runtime().join("cli.sock"), 0o600).await?;
+    let data = ipc::bind(&account.runtime().join("data.sock"), 0o660).await?;
     let agent = Arc::new(Agent::new(account, Machine::load()?));
     tokio::select! {
         result=agent.clone().commands(ctl)=>result,

@@ -70,17 +70,29 @@ pub fn account() -> Result<Account> {
 
 /// Called with an exclusive role lock, in a runtime directory owned by
 /// that role. Never unlink a foreign inode or take over a listening socket.
-pub fn bind(path: &Path, mode: u32) -> Result<UnixListener> {
+pub async fn bind(path: &Path, mode: u32) -> Result<UnixListener> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             ensure!(
                 meta.file_type().is_socket() && meta.uid() == uid() && meta.nlink() == 1,
                 "unsafe_socket"
             );
-            match std::os::unix::net::UnixStream::connect(path) {
-                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(path)?,
-                _ => anyhow::bail!("occupied_socket"),
-            }
+            // An inherited close-on-exec copy can outlive the role lock
+            // momentarily. Wait for its disconnect, then require a fresh
+            // ECONNREFUSED on the same inode. Never block on a full backlog.
+            timeout(Duration::from_millis(250), require_stale(path))
+                .await
+                .context("occupied_socket")??;
+            let current = fs::symlink_metadata(path)?;
+            ensure!(
+                current.dev() == meta.dev()
+                    && current.ino() == meta.ino()
+                    && current.file_type().is_socket()
+                    && current.uid() == uid()
+                    && current.nlink() == 1,
+                "socket_changed"
+            );
+            fs::remove_file(path)?;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.into()),
@@ -88,6 +100,24 @@ pub fn bind(path: &Path, mode: u32) -> Result<UnixListener> {
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     Ok(listener)
+}
+
+async fn require_stale(path: &Path) -> Result<()> {
+    for attempt in 0..2 {
+        match UnixStream::connect(path).await {
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(()),
+            Ok(mut stream) if attempt == 0 => match stream.read_u8().await {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                    ) => {}
+                _ => break,
+            },
+            _ => break,
+        }
+    }
+    anyhow::bail!("occupied_socket")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,10 +221,10 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().join("ctl");
         fs::write(&path, "untouched")?;
-        assert!(bind(&path, 0o600).is_err());
+        assert!(bind(&path, 0o600).await.is_err());
         assert_eq!(fs::read_to_string(&path)?, "untouched");
         fs::remove_file(&path)?;
-        let listener = bind(&path, 0o600)?;
+        let listener = bind(&path, 0o600).await?;
         assert!(connect(&path, uid() + 1).await.is_err());
         drop(listener.accept().await?);
         let mut cli = connect(&path, uid()).await?;
@@ -207,7 +237,28 @@ mod tests {
         drop(handler);
         drop(cli);
         drop(listener);
-        let _recovered = bind(&path, 0o600)?;
+        let _recovered = bind(&path, 0o600).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_lingering_copy_must_close_before_socket_recovery() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("ctl");
+        let listener = std::os::unix::net::UnixListener::bind(&path)?;
+        let copy = listener.try_clone()?;
+        drop(listener);
+        let inode = fs::symlink_metadata(&path)?.ino();
+        let err = bind(&path, 0o600).await.unwrap_err();
+        assert!(err.to_string().contains("occupied_socket"));
+        assert_eq!(fs::symlink_metadata(&path)?.ino(), inode);
+        let recover = bind(&path, 0o600);
+        let end_copy = async {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            drop(copy);
+        };
+        let (next, ()) = tokio::join!(recover, end_copy);
+        let _next = next?;
         Ok(())
     }
 
@@ -228,7 +279,7 @@ mod tests {
         }
         let root = tempfile::tempdir()?;
         let socket = root.path().join("peer");
-        let listener = bind(&socket, 0o600)?;
+        let listener = bind(&socket, 0o600).await?;
         let mut child = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",

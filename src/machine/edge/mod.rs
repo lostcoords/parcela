@@ -43,7 +43,7 @@ pub async fn issuer() -> Result<()> {
     let path = Path::new(ISSUER_SOCKET);
     let _lock = Lock::acquire(&path.with_extension("lock"))?;
     let signer = Signer::open(Path::new(SIGNER))?;
-    let socket = ipc::bind(path, 0o660)?;
+    let socket = ipc::bind(path, 0o660).await?;
     let signing = signer.serve(socket, machine.edge_uid, move |name, binding| {
         let now = Machine::load()?;
         ensure!(
@@ -181,7 +181,7 @@ pub async fn run() -> Result<()> {
         directory: directory.clone(),
         connected: Mutex::default(),
     });
-    let socket = ipc::bind(path, 0o666)?;
+    let socket = ipc::bind(path, 0o666).await?;
     tokio::select! {
         result=listener.run()=>result.context("https_stopped"),
         result=directory.maintain()=>result,

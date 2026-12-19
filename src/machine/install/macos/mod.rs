@@ -77,7 +77,7 @@ fn claim_socket() -> PathBuf {
 /// administrator to publish exactly the staged policy before the first accept.
 pub(crate) async fn wait_for_policy(machine: &Machine) -> Result<()> {
     if switching(machine)? {
-        let listener = ipc::bind(&claim_socket(), 0o600)?;
+        let listener = ipc::bind(&claim_socket(), 0o600).await?;
         let digest = policy::digest(&serde_json::to_vec(machine)?);
         while switching(machine)? {
             let Ok(result) = timeout(Duration::from_millis(100), listener.accept()).await else {

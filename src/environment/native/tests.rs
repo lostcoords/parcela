@@ -311,13 +311,16 @@ fn invalid_reservations_and_unsupported_features_fail_during_planning() {
 #[test]
 fn reject_existing_listeners_before_any_hook_or_service() {
     for named in [true, false] {
-        let fixture = Fixture::new(APP);
-        let port = if named {
-            fixture.ports["cache"]
+        // Retain the original socket. After a fork, rebinding a recently
+        // closed descriptor can race the other process's exec.
+        let foreign = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = foreign.local_addr().unwrap().port();
+        let mut fixture = Fixture::new(APP);
+        if named {
+            fixture.ports.insert("cache".into(), port);
         } else {
-            fixture.endpoints[0].backend_port
-        };
-        let foreign = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            fixture.endpoints[0].backend_port = port;
+        }
         let mut supervisor = fixture.start();
         let err = supervisor.tick(|_| Ok(())).unwrap_err();
         assert!(err.to_string().contains(&port.to_string()), "{err}");
