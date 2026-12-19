@@ -59,7 +59,7 @@ Start a fresh login to pick up the enrollment group. Run `parcela doctor` and co
 
 **Settings** and `doctor` show the current policy revision, issuer status, certificate expiry and account usage. An issuer check can be reused for one second. A frozen issuer prevents new certificates while existing ones can keep working. The system trust result covers the OS store only. Browsers can use their own trust store.
 
-Closing runs count until the edge releases them. Stopped workspaces retain their names. Dashboard requests count as open streams. Lower limits apply to new admissions, so usage can temporarily exceed the displayed limit. Stop an existing run or wait for a stream to close to make room.
+Closing runs count until the edge releases them. Stopped workspaces retain their names. Application streams count against the account quota. Dashboard requests have a separate allowance. Lower limits apply to new admissions, so usage can temporarily exceed the displayed limit. Stop an existing run or wait for a stream to close to make room.
 
 In a trusted checkout, preview the configuration before writing. Replace the example with the project's foreground server and use an appropriate health check. The account runs commands with a clean environment. Declare inputs explicitly and use absolute tool paths when needed. Leave HTTP off workers.
 
@@ -82,6 +82,13 @@ parcela -w "$WORKSPACE" down --if-run "$RUN"
 ```
 
 Use the workspace and run IDs returned in JSON. A later run invalidates an earlier stop. A failed cleanup holds its lease until an explicit retry for that run. If a stop is pending while the edge is down, check status again when service returns. Missing ownership evidence requires inspection. Never delete the registry, ownership logs or data to force a fresh start.
+
+### Private LAN test
+
+Only the optional Linux `native-lan` build accepts a private interface and
+per-account permission. See the [isolated sharing guide](native-lan.md)
+for provisioning, browser approval, trust and withdrawal. Running `up`
+always starts locally.
 
 ### Optional private inputs
 

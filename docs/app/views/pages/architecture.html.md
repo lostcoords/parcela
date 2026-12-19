@@ -10,7 +10,9 @@ The replacement has one administrator-provisioned HTTPS listener for the machine
 
 The account agent reserves ports before starting setup. A supervisor runs the project's commands under the developer's identity. The agent checks which process owns each backend socket before sending a request. Starting another worktree changes only its own routes. The dashboard uses a separate origin and asks for confirmation before starting a stopped checkout. A bookmark alone cannot run a command.
 
-The candidate is for disposable test machines. Network sharing, remote dashboards and PR access are disabled. See the [installation test guide](https://github.com/lostcoords/parcela/blob/main/specs/native-installation.md) and [release checks](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) for current coverage. The remaining sections describe the released CLI.
+The candidate is for disposable test machines. The ordinary build stays on loopback. An [optional Linux test build](https://github.com/lostcoords/parcela/blob/main/specs/native-lan.md) can publish a single live service on an administrator-selected private link. The owner chooses when to share and approves each visitor in the dashboard. A visitor never receives dashboard credentials. Remote management and PR access remain separate experiments.
+
+See the [installation test guide](https://github.com/lostcoords/parcela/blob/main/specs/native-installation.md) and [release checks](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) for current coverage. The remaining sections describe the released CLI.
 
 ## Ownership
 

@@ -1,8 +1,10 @@
 #!/bin/bash
 # Signed Arch bootstrap and packages. No host NIC or external trust change.
 set -euo pipefail
+browsers=0
+if [[ ${1:-} == --browsers ]]; then browsers=1; shift; fi
 [[ $# == 6 && $EUID != 0 ]] || {
-    echo "Usage: $0 ARCH_BOOTSTRAP PYTHON OPENSSL AVAHI LIBDAEMON EXPAT" >&2
+    echo "Usage: $0 [--browsers] ARCH_BOOTSTRAP PYTHON OPENSSL AVAHI LIBDAEMON EXPAT" >&2
     exit 2
 }
 export PARCELA_NO_TRUST=1
@@ -17,10 +19,15 @@ done
 install -m644 "$base/scripts/live/native-app.py" "$root/"
 install -m600 "$base/scripts/live/native-accounts.py" "$root/root/native_accounts.py"
 install -m600 "$base/scripts/live/native-lan-installed.py" "$root/root/"
-echo 'TimeoutStartSec=130' >>"$root/etc/systemd/system/parcela-check.service"
+if ((browsers)); then
+    # shellcheck source=scripts/live/native-browser-runtime.sh
+    source "$base/scripts/live/native-browser-runtime.sh"
+    guest_memory_mb=6144
+fi
+echo 'TimeoutStartSec=170' >>"$root/etc/systemd/system/parcela-check.service"
 pack_guest
-if ! run_guest 155 4 || ! grep -q '^PARCELA-LAN-COMPLETE' "$tmp/log"; then
-    tail -n 60 "$tmp/log" >&2
+if ! run_guest 195 4 || ! grep -q '^PARCELA-LAN-COMPLETE' "$tmp/log"; then
+    sed -E '/<launching>|#login=|__Host-parcela-|\x1b/d;s/[a-f0-9]{64}/[redacted]/g;s/\r$//' "$tmp/log" | tail -n 60 >&2
     exit 1
 fi
 grep -E '^(PASS |GUEST )' "$tmp/log"

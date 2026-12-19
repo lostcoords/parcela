@@ -23,11 +23,6 @@ pub(super) struct Plan {
 }
 
 impl Agent {
-    pub(super) fn lan_allowed(&self) -> Result<bool> {
-        let (machine, _) = self.enrolled()?;
-        Ok(machine.lan.is_some() && machine.account(self.account.uid)?.allow_lan)
-    }
-
     pub(super) fn lan_plan(&self, item: &Item, run: Uuid, service: &str) -> Result<Plan> {
         let (machine, _) = self.enrolled()?;
         ensure!(

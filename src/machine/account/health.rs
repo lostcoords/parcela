@@ -152,6 +152,7 @@ fn details(out: &mut Value, machine: &Machine, account: &Account, edge: Option<&
     out["max_runs"] = json!(account.max_runs);
     out["max_names"] = json!(account.max_names);
     out["streams"] = json!(account.streams);
+    out["lan"] = json!(machine.lan.as_ref().filter(|_| account.allow_lan));
     out["usage"] = json!(edge.and_then(|h| h.usage.as_ref()));
     out["protocol"] = json!(ipc::VERSION);
     out["edge_protocol"] = json!(edge.map(|h| h.protocol));

@@ -401,7 +401,15 @@ fn doctor_summary(report: &Value) -> String {
     if let Some(warnings) = report["warnings"].as_array() {
         lines.extend(warnings.iter().filter_map(Value::as_str).map(String::from));
     }
-    lines.push("Local only. Sharing, remote dashboards and review guests are disabled.".into());
+    if let Some(link) = report["lan"].as_object() {
+        lines.push(format!(
+            "Private LAN sharing available on {} ({}). Approve each visitor in parcela ui.",
+            link["interface"].as_str().unwrap_or("unknown"),
+            link["address"].as_str().unwrap_or("unknown")
+        ));
+    } else {
+        lines.push("Local only. Sharing, remote dashboards and review guests are disabled.".into());
+    }
     if trust["system_trusted"] == false && trust["valid"] == true {
         lines.push("Use parcela trust --export for a client CA file or parcela trust to approve system trust.".into());
     }

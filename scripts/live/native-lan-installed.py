@@ -382,10 +382,45 @@ def delayed_withdrawal(a, url):
     print("PASS stalled Avahi reset keeps repeated unshare and reissue pending through daemon recovery")
 
 
+def browsers():
+    # Private pipes carry only the public app URL and comparison code.
+    # No controller has a network listener, session token, or shell API.
+    for brand, binary in (("Chromium", "/usr/lib/chromium/chromium"), ("Brave", "/opt/brave-bin/brave")):
+        def child(login, role, reader, writer):
+            net = ["ip", "netns", "exec", "visitor"] if role == "visitor" else []
+            return subprocess.Popen([*net, "setpriv", "--reuid=" + login, "--regid=" + login, "--init-groups",
+                                     "env", "-i", "HOME=/home/" + login, "USER=" + login, "PATH=/usr/local/bin:/usr/bin",
+                                     "PARCELA_NO_TRUST=1", "PARCELA_NO_UPDATE=1", "DO_NOT_TRACK=1",
+                                     "PARCELA_CHROMIUM_EXECUTABLE=" + binary, "node",
+                                     "/suite/check-lan-installed.mjs", role], stdin=reader, stdout=writer,
+                                    cwd=home(login))
+        invite, send = os.pipe()
+        decisions, reply = os.pipe()
+        procs = []
+        try:
+            procs.append(child("alice", "owner", decisions, send))
+            procs.append(child("bob", "visitor", invite, reply))
+            for fd in [invite, send, decisions, reply]:
+                os.close(fd)
+            results = [proc.wait(timeout=60) for proc in procs]
+            assert results == [0, 0], results
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        print("PASS", brand, "installed LAN share, comparison, revocation and withdrawal in separate guest accounts")
+
+
 def exercise():
     local.TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
     local.TRUST.set_alpn_protocols(["http/1.1"])
     a, b = setup()
+    if Path("/suite/check-lan-installed.mjs").is_file():
+        browsers()
+        for login, state in zip(local.USERS, (a, b)):
+            cli(login, "down", "--if-run", state["run"])
+        return
     endpoint = a["endpoints"][0]
     url = endpoint["url"].replace(".localhost:", ".local:")
     assert endpoint["lan_candidate"] and not b["endpoints"][0]["lan_candidate"]

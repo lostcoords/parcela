@@ -9,3 +9,6 @@ flowchart TD
     Agent -->|"dashboard commands"| Owner["Run supervisor"]
     Owner -->|"as the developer"| App["Project service"]
     Agent -->|"verifies each connection"| App
+    Agent -.->|"explicit share and visitor decisions"| Edge
+    Visitor["Approved LAN browser"] -.->|"optional private link"| Edge
+    Edge -.->|"active name on that link"| Discovery["Avahi"]

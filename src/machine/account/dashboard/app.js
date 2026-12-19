@@ -663,6 +663,10 @@
       div('actions', badge(share.state), text(clean(ws.project), 'muted')), grantFields(share));
     if (share.state === 'published') {
       card.append(note('Send the address privately. Check the app in the visitor’s browser after approval.'));
+      if (state.health.trust_fingerprint) {
+        card.append(fields({ 'Root SHA-256': code(state.health.trust_fingerprint) }),
+          note('Send this fingerprint separately over a trusted channel so the visitor can verify the certificate.'));
+      }
       const requests = div('visitors', note('Checking visitors…'));
       requests.grant = { ws, share };
       card.append(requests);
@@ -795,7 +799,7 @@
         Revision: health.revision,
         Listener: `Loopback · HTTPS ${health.port}`,
         'Backend ports': health.backend ? `${health.backend.first}–${health.backend.last}` : null,
-        Sharing: 'Unavailable',
+        Sharing: health.lan ? 'Private LAN · ' + clean(health.lan.interface) + ' · ' + clean(health.lan.address) : 'Unavailable',
         'Remote dashboard': 'Unavailable'
       }), note('Only the installation administrator can change machine policy.')),
       section('Account quotas', fields({
@@ -803,7 +807,7 @@
         'Reserved names': quota('names', health.max_names),
         'Open streams': quota('streams', health.streams)
       }), note(health.usage
-        ? 'Stopped workspaces keep their names. Open streams include dashboard requests.'
+        ? 'Stopped workspaces keep their names. Dashboard controls have separate capacity.'
         : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
       health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
       section('Certificates', fields({
