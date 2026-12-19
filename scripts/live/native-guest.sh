@@ -12,6 +12,9 @@ export PATH=/usr/local/bin:/usr/bin HOME=/root PARCELA_NO_TRUST=1 PARCELA_NO_UPD
 mkdir -p /var/tmp /var/log /var/lib /usr/local/bin
 chmod 1777 /tmp /var/tmp
 ip link set lo up
+for module in /inet_diag.ko /tcp_diag.ko; do
+    if [[ -f $module ]]; then insmod "$module"; fi
+done
 useradd -m alice
 useradd -m bob
 useradd -m charlie
@@ -99,6 +102,7 @@ assert not item("disabled")["enabled"]
 assert item("more")["state"]!=item("reenrolled")["state"]
 PY
 echo 'PASS live enrollment, disable and new identity'
+python -u /native-accounts.py
 first=$(sha256sum /etc/parcela/root.crt)
 as_user alice touch /home/alice/kept
 parcela uninstall --plan | check_change yes

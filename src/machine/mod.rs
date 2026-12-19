@@ -1,5 +1,8 @@
 //! The machine and account boundaries of the native release candidate.
+pub mod account;
+pub mod checkout;
 pub mod cli;
+pub mod data;
 pub mod edge;
 pub mod install;
 pub mod ipc;

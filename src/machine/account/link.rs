@@ -1,0 +1,152 @@
+//! One flight at a time on an authenticated, replaceable control channel.
+//! A failed write or cancellation drops the transport. Reconnecting creates a
+//! new epoch-bound data capability and never replays a launch automatically.
+use crate::machine::{
+    edge::{
+        protocol::{Action, Applied, Hello, Request, Response, Session, Welcome},
+        store,
+    },
+    ipc,
+    policy::{Account, EDGE_SOCKET, Machine},
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{path::Path, time::Duration};
+use tokio::{
+    net::UnixStream,
+    sync::{Mutex, watch},
+    time::timeout,
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+pub struct Peer {
+    pub session: Session,
+    pub proof: Uuid,
+    pub pid: i32,
+}
+
+struct Connection {
+    stream: UnixStream,
+    auth: Peer,
+    revision: u64,
+    sequence: u64,
+    active: watch::Sender<Option<Peer>>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.active.send_replace(None);
+    }
+}
+
+pub struct Link {
+    account: Account,
+    installation: Uuid,
+    current: Mutex<Option<Connection>>,
+    active: watch::Sender<Option<Peer>>,
+}
+
+impl Link {
+    pub fn new(account: &Account, installation: Uuid) -> Self {
+        Self {
+            account: account.clone(),
+            installation,
+            current: Mutex::new(None),
+            active: watch::channel(None).0,
+        }
+    }
+
+    pub fn watch(&self) -> watch::Receiver<Option<Peer>> {
+        self.active.subscribe()
+    }
+
+    async fn connect(&self) -> Result<Connection> {
+        let m = Machine::load()?;
+        ensure!(
+            m.id == self.installation && m.account(self.account.uid)?.id == self.account.id,
+            "account_changed"
+        );
+        let mut stream = ipc::connect(Path::new(EDGE_SOCKET), m.edge_uid)
+            .await
+            .context("edge_unavailable")?;
+        let pid = stream.peer_cred()?.pid().context("missing_edge_pid")?;
+        let data_proof = Uuid::new_v4();
+        ipc::send(
+            &mut stream,
+            &Hello {
+                protocol: ipc::VERSION,
+                installation: m.id,
+                account: self.account.id,
+                proof: self.account.proof()?,
+                data_proof,
+            },
+        )
+        .await?;
+        let welcome: Welcome = ipc::read(&mut stream)
+            .await
+            .context("enrollment_rejected")?;
+        ensure!(
+            welcome.protocol == ipc::VERSION
+                && !welcome.session.epoch.is_nil()
+                && !welcome.session.id.is_nil(),
+            "incompatible_edge"
+        );
+        store::endorse(&self.account, m.issuer_uid, &welcome.dashboard, true)?;
+        let auth = Peer {
+            session: welcome.session,
+            proof: data_proof,
+            pid,
+        };
+        self.active.send_replace(Some(auth));
+        Ok(Connection {
+            stream,
+            auth,
+            active: self.active.clone(),
+            revision: welcome.revision,
+            sequence: 0,
+        })
+    }
+
+    pub async fn request(&self, action: Action) -> Result<Applied> {
+        let mut slot = self.current.lock().await;
+        let mut conn = match slot.take() {
+            Some(conn) => conn,
+            None => timeout(Duration::from_secs(3), self.connect())
+                .await
+                .context("edge_handshake_timeout")??,
+        };
+        conn.sequence = conn.sequence.checked_add(1).context("reconnect_required")?;
+        let req = Request {
+            session: conn.auth.session,
+            revision: conn.revision,
+            sequence: conn.sequence,
+            operation: Uuid::new_v4(),
+            observed: ipc::stamp()?,
+            action,
+        };
+        let reply: Response = timeout(Duration::from_secs(3), async {
+            ipc::send(&mut conn.stream, &req).await?;
+            ipc::read(&mut conn.stream).await
+        })
+        .await
+        .context("edge_timeout")??;
+        ensure!(
+            reply.operation == req.operation && reply.revision >= req.revision,
+            "invalid_edge_response"
+        );
+        conn.revision = reply.revision;
+        *slot = Some(conn);
+        match reply.result {
+            Ok(response) => Ok(response),
+            Err(reason) => bail!("{reason}"),
+        }
+    }
+
+    pub async fn finish(&self, run: Uuid) -> Result<()> {
+        ensure!(
+            matches!(self.request(Action::Finish(run)).await?, Applied::Done),
+            "finish_pending"
+        );
+        Ok(())
+    }
+}

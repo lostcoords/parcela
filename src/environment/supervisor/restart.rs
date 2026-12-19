@@ -5,7 +5,7 @@ use crate::process::{self, Identity};
 use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
 
-pub(in crate::environment) struct Restart {
+pub(crate) struct Restart {
     index: usize,
     previous: Vec<Identity>,
     began: Instant,
@@ -28,7 +28,6 @@ impl Supervisor {
         let node = &self.nodes[index];
         ensure!(
             !self.stopping
-                && node.launch.is_none()
                 && node.kind == Kind::Service
                 && matches!(node.program, Program::Shell(_))
                 && node.stop.is_none(),
@@ -68,7 +67,7 @@ impl Supervisor {
         Ok(())
     }
 
-    pub(in crate::environment) fn prepare_restart(&self, name: &str) -> Result<Restart> {
+    pub(crate) fn prepare_restart(&self, name: &str) -> Result<Restart> {
         let index = self.restart_index(name)?;
         let node = &self.nodes[index];
         ensure!(node.working_dir.is_dir(), "service directory is missing");
@@ -90,6 +89,19 @@ impl Supervisor {
         &mut self,
         restart: &mut Restart,
     ) -> Result<Option<u32>> {
+        ensure!(
+            self.nodes[restart.index].launch.is_none(),
+            "native restart requires durable registration"
+        );
+        self.advance_registered(restart, |_| Ok(()))
+    }
+
+    pub(crate) fn advance_registered(
+        &mut self,
+        restart: &mut Restart,
+        mut record: impl FnMut(&Self) -> Result<()>,
+    ) -> Result<Option<u32>> {
+        ensure!(!self.stopping, "stop_in_progress");
         let index = restart.index;
         let node = &self.nodes[index];
         let slot = &mut self.slots[index];
@@ -126,7 +138,7 @@ impl Supervisor {
             };
             match running {
                 Running::Own(child) => child.signal(signal, true)?,
-                Running::Native(_) => anyhow::bail!("native restart requires durable registration"),
+                Running::Native(task) => task.signal(signal)?,
                 Running::Adopted => {
                     let identity = slot.identity.as_ref().context("missing process identity")?;
                     process::signal_verified(identity, signal, true)?;
@@ -171,7 +183,7 @@ impl Supervisor {
             ensure!(free, "service port {port} is occupied");
         }
         self.check_dependencies(index)?;
-        self.spawn(index, &mut |_| Ok(()))?;
+        self.spawn(index, &mut record)?;
         let slot = &mut self.slots[index];
         slot.restarts = slot.restarts.saturating_add(1);
         slot.healthy = false;

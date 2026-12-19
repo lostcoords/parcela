@@ -1,0 +1,184 @@
+//! A restart request is for one live supervisor and one named service.
+//! A successor may adopt a registered child but cannot replay the action.
+use super::{Agent, Catalog, Launch, Phase, Report, catalog, ipc, owner};
+use crate::{
+    environment::supervisor::{Supervisor, restart::Restart},
+    process::Identity,
+    state::private::{self, Lock},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    id: Uuid,
+    owner: Identity,
+    run: Uuid,
+    service: String,
+    issued: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Outcome {
+    id: Uuid,
+    result: Result<u32, String>,
+}
+
+fn outcome(root: &Path, id: Uuid) -> Result<Option<Outcome>> {
+    Ok(catalog::optional::<Outcome>(&root.join("restart-result.json"))?.filter(|o| o.id == id))
+}
+
+impl Agent {
+    pub(super) async fn restart(&self, id: Uuid, run: Uuid, service: String) -> Result<Value> {
+        let root = catalog::runtime(&self.account, id);
+        let _exclusive = Lock::acquire(&root.join("restart.lock"))?;
+        let request = {
+            let _operation = Lock::acquire(&root.join("operation.lock"))?;
+            let item = Catalog::open(&self.account, false)?.get(id)?;
+            ensure!(item.lease == Some(run), "run_changed");
+            let report = Report::load(&root, run)?.context("missing owner")?;
+            ensure!(
+                report.publishable(&root) && report.replacing.is_none(),
+                "owner_unavailable"
+            );
+            let path = root.join("restart.json");
+            if let Some(prev) = catalog::optional::<Request>(&path)?
+                && prev.owner == report.owner
+                && prev.run == run
+            {
+                ensure!(outcome(&root, prev.id)?.is_some(), "restart_in_progress");
+            }
+            let request = Request {
+                id: Uuid::new_v4(),
+                owner: report.owner,
+                run,
+                service,
+                issued: ipc::stamp()?,
+            };
+            private::write_json(&path, &request)?;
+            request
+        };
+        let began = Instant::now();
+        loop {
+            if let Some(reply) = outcome(&root, request.id)? {
+                let pid = reply.result.map_err(anyhow::Error::msg)?;
+                return Ok(json!({"run":run,"service":request.service,"restarted":true,"pid":pid}));
+            }
+            ensure!(
+                request.owner.alive() && !owner::stopping(&root, run)?,
+                "restart_interrupted: inspect the workspace state"
+            );
+            ensure!(
+                began.elapsed() < Duration::from_secs(125),
+                "restart_pending: inspect the workspace state"
+            );
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    }
+}
+
+pub(super) struct Replacement {
+    id: Uuid,
+    service: String,
+    op: Restart,
+    deadline: Instant,
+}
+
+impl Replacement {
+    fn begin(
+        root: &Path,
+        launch: &Launch,
+        report: &Report,
+        graph: &Supervisor,
+        limit: Duration,
+    ) -> Result<Option<Self>> {
+        let Some(req) = catalog::optional::<Request>(&root.join("restart.json"))? else {
+            return Ok(None);
+        };
+        if req.owner != report.owner || req.run != report.run || outcome(root, req.id)?.is_some() {
+            return Ok(None);
+        }
+        let start = || -> Result<Restart> {
+            ensure!(ipc::fresh(req.issued), "stale_restart_request");
+            ensure!(
+                matches!(report.phase, Phase::Ready | Phase::Degraded),
+                "not_ready"
+            );
+            let (doc, _) = launch.checkout.confirmed(None)?;
+            ensure!(
+                doc == launch.document,
+                "plan_changed: restart the workspace for new commands"
+            );
+            graph.prepare_restart(&req.service)
+        };
+        match start() {
+            Ok(op) => Ok(Some(Self {
+                id: req.id,
+                service: req.service,
+                op,
+                deadline: Instant::now()
+                    + limit.min(Duration::from_secs(116))
+                    + Duration::from_secs(5),
+            })),
+            Err(error) => {
+                Self::finish(root, req.id, Err(error))?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn finish(root: &Path, id: Uuid, result: Result<u32>) -> Result<()> {
+        private::write_json(
+            &root.join("restart-result.json"),
+            &Outcome {
+                id,
+                result: result.map_err(|e| format!("{e:#}")),
+            },
+        )
+    }
+
+    pub(super) fn tick(
+        current: &mut Option<Self>,
+        root: &Path,
+        launch: &Launch,
+        report: &mut Report,
+        graph: &mut Supervisor,
+        limit: Duration,
+    ) -> Result<bool> {
+        if current.is_none() {
+            *current = Self::begin(root, launch, report, graph, limit)?;
+            if let Some(replacement) = current.as_ref() {
+                report.replacing = Some(replacement.service.clone());
+                report.phase = Phase::Degraded;
+                report.save(root, Some(graph))?;
+            }
+        }
+        let Some(active) = current else {
+            return Ok(false);
+        };
+        let mut advance = || -> Result<Option<u32>> {
+            if Instant::now() >= active.deadline {
+                bail!("replacement failed to become healthy before its deadline");
+            }
+            graph.advance_registered(&mut active.op, |state| report.save(root, Some(state)))
+        };
+        let outcome = match advance() {
+            Ok(None) => return Ok(true),
+            Ok(Some(pid)) => Ok(pid),
+            Err(error) => Err(error),
+        };
+        report.replacing = None;
+        report.save(root, Some(graph))?;
+        Self::finish(root, active.id, outcome)?;
+        *current = None;
+        Ok(true)
+    }
+}

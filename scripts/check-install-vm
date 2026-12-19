@@ -1,18 +1,25 @@
 #!/bin/bash
 # Build a clean, RAM-only Arch systemd machine. Never install on the host.
 set -euo pipefail
-[[ $# -ge 2 && $EUID != 0 ]] || {
-    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE [SIGNED_PACKAGE ...]" >&2
+[[ $# -ge 3 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
 guest="$base/scripts/live/native-guest.sh"
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"
+install -m644 "$base"/scripts/live/native-{app,accounts}.py "$root/"
+# The agent verifies each TCP socket with NETLINK_SOCK_DIAG. The
+# bootstrap omits loadable modules, so include them with the boot kernel.
+for module in inet_diag tcp_diag; do
+    file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
+    if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
+done
 pack_guest
 if ! run_guest 180 4 || ! grep -q '^PARCELA-NATIVE-COMPLETE' "$tmp/log"; then
     tail -n 75 "$tmp/log" >&2
     exit 1
 fi
 grep '^PASS ' "$tmp/log"
-[[ $(grep -c '^PASS ' "$tmp/log") == 6 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == 10 ]]

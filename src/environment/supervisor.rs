@@ -4,7 +4,7 @@
 //!
 //! The owner ticks the graph. If the owner dies, the processes keep running, and the next owner
 //! adopts them by their recorded birth identity and signals them only while that identity holds.
-pub(super) mod restart;
+pub(crate) mod restart;
 use super::native;
 use crate::{
     process::{self, Identity, ListenerStamp, OwnedChild, VerifiedListener},

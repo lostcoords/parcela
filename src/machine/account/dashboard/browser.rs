@@ -1,0 +1,176 @@
+//! Browser authority lives only in this agent process. No ticket or session
+//! appears in a URL path, the filesystem, a request log or an application.
+use super::{Agent, ipc, policy};
+use anyhow::{Result, bail, ensure};
+use hyper::HeaderMap;
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
+
+const LOGIN_MS: u64 = 300_000;
+const SESSION_MS: u64 = 8 * 60 * 60 * 1000;
+const SESSION: &str = "__Host-parcela-session=";
+
+fn token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn key(input: &str) -> Option<String> {
+    if input.len() != 64 || !input.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(policy::digest(input.as_bytes()))
+}
+
+#[derive(Default)]
+pub(super) struct Authority {
+    pending: HashMap<String, u64>,
+    sessions: HashMap<String, (u64, String)>,
+}
+
+#[derive(Default)]
+pub(in crate::machine::account) struct Browser(Mutex<Authority>);
+
+impl Authority {
+    fn prune(&mut self, now: u64) {
+        self.pending
+            .retain(|_, issued| now >= *issued && now - *issued < LOGIN_MS);
+        self.sessions
+            .retain(|_, (issued, _)| now >= *issued && now - *issued < SESSION_MS);
+    }
+    fn ticket(&mut self, now: u64) -> Result<String> {
+        self.prune(now);
+        ensure!(
+            self.pending.len() < 8,
+            "too many pending logins, wait for an existing link to expire"
+        );
+        let ticket = token();
+        self.pending
+            .insert(key(&ticket).expect("generated ticket"), now);
+        Ok(ticket)
+    }
+    fn exchange(&mut self, now: u64, ticket: &str, previous: Option<&str>) -> Option<String> {
+        self.prune(now);
+        self.pending.remove(&key(ticket)?)?;
+        if let Some(id) = previous {
+            self.sessions.remove(id);
+        }
+        if self.sessions.len() >= 32 {
+            return None;
+        }
+        let session = token();
+        self.sessions.insert(key(&session)?, (now, token()));
+        Some(format!(
+            "{SESSION}{session}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+            SESSION_MS / 1000
+        ))
+    }
+    fn csrf(&mut self, now: u64, id: &str) -> Option<String> {
+        self.prune(now);
+        Some(self.sessions.get(id)?.1.clone())
+    }
+}
+
+impl Browser {
+    pub(super) fn exchange(
+        &self,
+        now: u64,
+        ticket: &str,
+        previous: Option<&str>,
+    ) -> Option<String> {
+        self.0.lock().ok()?.exchange(now, ticket, previous)
+    }
+    pub(super) fn csrf(&self, now: u64, id: &str) -> Option<String> {
+        self.0.lock().ok()?.csrf(now, id)
+    }
+    pub(super) fn logout(&self, id: &str) -> String {
+        self.0.lock().expect("session lock").sessions.remove(id);
+        format!("{SESSION}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+    }
+}
+
+pub(super) fn cookie(headers: &HeaderMap) -> Option<String> {
+    // The edge forwards only our reserved session pair. Refuse ambiguity
+    // including H2 cookie fields merged by an HTTP/1 intermediary.
+    let value = super::unique(headers, "cookie")?;
+    key(value.strip_prefix(SESSION)?)
+}
+
+impl Agent {
+    pub(super) fn origin(&self) -> Option<String> {
+        let routes = self.routes.read().ok()?;
+        if !ipc::fresh(routes.last_ack?) {
+            return None;
+        }
+        Some(routes.dashboard.as_ref()?.url(self.port))
+    }
+
+    pub(in crate::machine::account) async fn launch_dashboard(&self) -> Result<Value> {
+        let Ok(origin) = timeout(Duration::from_secs(12), async {
+            loop {
+                if let Some(url) = self.origin() {
+                    break url;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        else {
+            let reason = self
+                .routes
+                .read()
+                .expect("routes")
+                .error
+                .clone()
+                .unwrap_or_else(|| "certificate or edge unavailable".into());
+            bail!("dashboard unavailable ({reason}), inspect parcela doctor");
+        };
+        let ticket = self
+            .browser
+            .0
+            .lock()
+            .expect("session lock")
+            .ticket(ipc::stamp()?)?;
+        Ok(json!({"launch":format!("{origin}/#login={ticket}"),"expires_in":LOGIN_MS/1000}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn login_is_single_use_account_scoped_expiring_and_memory_only() {
+        let mut a = Authority::default();
+        let mut b = Authority::default();
+        let ticket = a.ticket(1).unwrap();
+        assert!(b.exchange(2, &ticket, None).is_none());
+        let cookie = a.exchange(3, &ticket, None).unwrap();
+        assert!(a.exchange(3, &ticket, None).is_none());
+        let id = key(cookie
+            .strip_prefix(SESSION)
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap())
+        .unwrap();
+        assert!(b.csrf(4, &id).is_none());
+        assert!(a.csrf(4, &id).is_some());
+        assert!(a.csrf(3 + SESSION_MS, &id).is_none());
+        let expired = a.ticket(5).unwrap();
+        assert!(a.exchange(5 + LOGIN_MS, &expired, None).is_none());
+        let ticket = a.ticket(55).unwrap();
+        assert!(a.exchange(54, &ticket, None).is_none());
+    }
+    #[test]
+    fn ambiguous_session_is_denied() {
+        let mut headers = HeaderMap::new();
+        let pair = format!("{SESSION}{}", token());
+        headers.append("cookie", pair.parse().unwrap());
+        assert!(cookie(&headers).is_some());
+        headers.append("cookie", pair.parse().unwrap());
+        assert!(cookie(&headers).is_none());
+        headers.insert("cookie", format!("{pair}; {pair}").parse().unwrap());
+        assert!(cookie(&headers).is_none());
+    }
+}

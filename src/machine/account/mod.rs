@@ -1,0 +1,380 @@
+//! The account agent owns the registration index, protected control socket,
+//! local dashboard and data path. It never launches a project on an HTTP
+//! observation or on seeing a stopped registration.
+mod catalog;
+mod dashboard;
+mod link;
+mod operation;
+pub mod owner;
+mod restart;
+mod routes;
+
+use super::{
+    edge::protocol::{Action, Applied},
+    ipc,
+    policy::{self, Account, Machine},
+};
+use crate::{
+    environment::native,
+    process::{self, Signals},
+    state::private::{self, Lock},
+};
+use anyhow::{Context, Result, bail, ensure};
+use catalog::{Catalog, Item, Launch};
+use link::Link;
+pub use operation::Target;
+use owner::{Phase, Report};
+use routes::{Observation, Routes};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    io,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+use tokio::{
+    net::{UnixListener, UnixStream},
+    sync::Semaphore,
+    task::JoinSet,
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
+};
+use uuid::Uuid;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Command {
+    Up(Target),
+    Down(Target, Option<Uuid>),
+    Status(Option<Target>, bool),
+    Logs(Target, Option<String>, usize),
+    Ui,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    protocol: u32,
+    enrollment: Uuid,
+    command: Command,
+}
+
+pub struct Agent {
+    account: Account,
+    edge_uid: u32,
+    issuer_uid: u32,
+    port: u16,
+    installation: Uuid,
+    link: Link,
+    routes: RwLock<Routes>,
+    dashboard_handle: Uuid,
+    browser: dashboard::Browser,
+}
+
+impl Agent {
+    fn new(account: Account, policy: Machine) -> Self {
+        Self {
+            link: Link::new(&account, policy.id),
+            edge_uid: policy.edge_uid,
+            issuer_uid: policy.issuer_uid,
+            account,
+            installation: policy.id,
+            port: policy.local.port,
+            routes: RwLock::default(),
+            dashboard_handle: Uuid::new_v4(),
+            browser: dashboard::Browser::default(),
+        }
+    }
+    fn enrolled(&self) -> Result<()> {
+        let policy = Machine::load()?;
+        ensure!(
+            policy.id == self.installation
+                && policy.local.port == self.port
+                && policy.edge_uid == self.edge_uid
+                && policy.issuer_uid == self.issuer_uid,
+            "installation_changed"
+        );
+        let account = policy.account(self.account.uid)?;
+        ensure!(account.id == self.account.id, "account_changed");
+        account.proof()?;
+        Ok(())
+    }
+
+    fn observe(account: &Account, item: &Item) -> Result<Option<Observation>> {
+        let root = catalog::runtime(account, item.checkout.id);
+        let run = item.lease.context("missing lease")?;
+        let Some(report) = Report::load(&root, run)? else {
+            return Ok(None);
+        };
+        if !report.publishable(&root) {
+            return Ok(None);
+        }
+        let launch = Launch::read(account, item)?.context("missing launch")?;
+        ensure!(
+            launch.allocation.run == run && launch.boot == process::boot_id()?,
+            "run_changed"
+        );
+        let mut endpoints = launch.services();
+        // While a replacement is pending, retain independent service
+        // bindings, but never publish the old or unready replacement.
+        if report.phase == Phase::Degraded {
+            endpoints.retain(|e| {
+                report.replacing.as_ref() != Some(&e.service)
+                    && report
+                        .children
+                        .get(&e.service)
+                        .is_some_and(|c| c.listener.is_some())
+            });
+        }
+        let listeners = native::listeners(&report.children, &endpoints, &launch.allocation.ports)?;
+        let Some(services) = listeners else {
+            return Ok(None);
+        };
+        if !report.publishable(&root) {
+            return Ok(None);
+        }
+        Ok(Some(Observation {
+            root,
+            report,
+            generation: u64::try_from(launch.allocation.generation)?,
+            services,
+        }))
+    }
+
+    /// Only reconcile after an explicit launch intent was recorded. A lost
+    /// prepare reply can be released, never converted to a fresh start.
+    async fn reconcile(&self, id: Uuid, run: Uuid) -> Result<()> {
+        let root = catalog::runtime(&self.account, id);
+        let Some(_op) = Lock::try_acquire(&root.join("operation.lock"))? else {
+            return Ok(());
+        };
+        let Some(pin) = Lock::try_acquire(&root.join("owner.lock"))? else {
+            return Ok(());
+        };
+        let item = Catalog::open(&self.account, false)?.get(id)?;
+        if item.lease != Some(run) {
+            return Ok(());
+        }
+        let launch = Launch::read(&self.account, &item)?;
+        if let Some(launch) = launch.filter(|l| l.allocation.run == run)
+            && launch.boot == process::boot_id()?
+            && let Some(report) = Report::load(&root, run)?
+        {
+            if !report.phase.done() {
+                if report.phase == Phase::Uncertain || report.owner.alive() {
+                    return Ok(());
+                }
+                drop(pin);
+                return self.spawn_owner(id, run, true).await;
+            }
+            for process in report.children.values().flat_map(|c| c.identities()) {
+                ensure!(
+                    process::Identity::read(process.pid)?.as_ref() != Some(process),
+                    "cleanup_pending"
+                );
+            }
+        }
+        self.link.finish(run).await?;
+        Catalog::open(&self.account, true)?.release(id, run)
+    }
+
+    async fn pulse(&self) -> Result<()> {
+        let mut scans = JoinSet::new();
+        for item in Catalog::open(&self.account, false)?.all(true)? {
+            let account = self.account.clone();
+            scans.spawn_blocking(move || {
+                let state = Self::observe(&account, &item);
+                (item, state)
+            });
+        }
+        let mut observations = Vec::new();
+        let mut unresolved = Vec::new();
+        while let Some(done) = scans.join_next().await {
+            let (item, observed) = done?;
+            match observed {
+                Ok(Some(proof)) => observations.push(proof),
+                _ => unresolved.push((item.checkout.id, item.lease.context("invalid lease")?)),
+            }
+        }
+        let runs = self.routes.write().expect("routes").refresh(observations);
+        let reply = self
+            .link
+            .request(Action::Pulse {
+                dashboard: Some(self.dashboard_handle),
+                runs,
+            })
+            .await?;
+        let Applied::Pulse { dashboard, states } = reply else {
+            bail!("invalid_edge_reply")
+        };
+        self.routes
+            .write()
+            .expect("routes")
+            .applied(ipc::stamp()?, dashboard, states);
+        for (id, run) in unresolved {
+            if let Err(error) = self.reconcile(id, run).await {
+                self.routes.write().expect("routes").error = Some(error.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    async fn monitor(self: Arc<Self>) -> Result<()> {
+        let mut ticks = interval(Duration::from_millis(400));
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let signals = Signals::new()?;
+        loop {
+            ticks.tick().await;
+            if signals.received() != 0 {
+                return Ok(());
+            }
+            self.enrolled()?;
+            if let Err(e) = self.pulse().await {
+                self.routes.write().expect("routes").lost(&e.to_string());
+            }
+        }
+    }
+
+    async fn command(&self, cmd: Command) -> Result<Value> {
+        self.enrolled()?;
+        match cmd {
+            Command::Up(target) => {
+                let (id, run) = self.start(&target, None).await?;
+                self.wait(id, run).await
+            }
+            Command::Down(target, expected) => self.down(&target, expected).await,
+            Command::Status(target, wait) => {
+                if let Some(target) = target {
+                    let item = target.get(&Catalog::open(&self.account, false)?)?;
+                    if wait {
+                        self.wait(
+                            item.checkout.id,
+                            item.lease.context("no active run to wait for")?,
+                        )
+                        .await
+                    } else {
+                        self.view(&item)
+                    }
+                } else {
+                    ensure!(!wait, "select one workspace to wait for");
+                    self.list()
+                }
+            }
+            Command::Logs(target, name, lines) => {
+                let item = target.get(&Catalog::open(&self.account, false)?)?;
+                operation::tail(&self.account, item.checkout.id, name.as_deref(), lines)
+            }
+            Command::Ui => self.launch_dashboard().await,
+        }
+    }
+
+    fn list(&self) -> Result<Value> {
+        let items = Catalog::open(&self.account, false)?.all(false)?;
+        Ok(Value::Array(
+            items
+                .iter()
+                .map(|i| self.view(i))
+                .collect::<Result<Vec<_>>>()?,
+        ))
+    }
+
+    async fn commands(self: Arc<Self>, listener: UnixListener) -> Result<()> {
+        let capacity = Arc::new(Semaphore::new(48));
+        let mut jobs = JoinSet::new();
+        loop {
+            while jobs.try_join_next().is_some() {}
+            let (mut stream, _) = listener.accept().await?;
+            if ipc::check(&stream, self.account.uid).is_err() {
+                continue;
+            }
+            let Ok(permit) = capacity.clone().try_acquire_owned() else {
+                continue;
+            };
+            let agent = self.clone();
+            jobs.spawn(async move {
+                let _permit = permit;
+                let Ok(Ok(req)) =
+                    timeout(Duration::from_secs(3), ipc::read::<Request>(&mut stream)).await
+                else {
+                    return;
+                };
+                let response = if req.protocol != ipc::VERSION || req.enrollment != agent.account.id
+                {
+                    Err("incompatible_agent: reinstall or restart the account agent".to_owned())
+                } else {
+                    agent
+                        .command(req.command)
+                        .await
+                        .map_err(|e| format!("{e:#}"))
+                };
+                let _ = timeout(Duration::from_secs(3), ipc::send(&mut stream, &response)).await;
+            });
+        }
+    }
+}
+
+pub async fn run() -> Result<()> {
+    policy::require_installed_executable()?;
+    let account = ipc::account()?;
+    let _lock = Lock::acquire(&account.state().join("agent.lock"))?;
+    private::directory(&account.state().join("workspaces"))?;
+    Catalog::open(&account, true)?;
+    let ctl = ipc::bind(&account.runtime().join("cli.sock"), 0o600)?;
+    let data = ipc::bind(&account.runtime().join("data.sock"), 0o660)?;
+    let agent = Arc::new(Agent::new(account, Machine::load()?));
+    tokio::select! {
+        result=agent.clone().commands(ctl)=>result,
+        result=routes::serve(agent.clone(),data)=>result,
+        result=agent.clone().monitor()=>result,
+    }
+}
+
+async fn connect(account: &Account) -> Result<UnixStream> {
+    let path = account.runtime().join("cli.sock");
+    let mut started = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match timeout(Duration::from_secs(1), UnixStream::connect(&path)).await? {
+            Ok(stream) => {
+                ipc::check(&stream, account.uid)?;
+                return Ok(stream);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) => {}
+            Err(e) => return Err(e.into()),
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "agent_unavailable: run parcela doctor"
+        );
+        if !started {
+            let mut child = owner::command(account, "__agent")?.spawn()?;
+            std::thread::spawn(move || child.wait());
+            started = true;
+        }
+        sleep(Duration::from_millis(40)).await;
+    }
+}
+
+pub async fn call(command: Command) -> Result<Value> {
+    policy::require_installed_executable()?;
+    let account = ipc::account()?;
+    let mut cli = connect(&account).await?;
+    let request = Request {
+        protocol: ipc::VERSION,
+        enrollment: account.id,
+        command,
+    };
+    ipc::send(&mut cli, &request).await?;
+    let result: Result<Value, String> = ipc::read(&mut cli)
+        .await
+        .context("agent_disconnected: inspect parcela status")?;
+    result.map_err(anyhow::Error::msg)
+}
+
+pub fn register(account: &Account, path: &std::path::Path, label: Option<&str>) -> Result<()> {
+    let item = Catalog::open(account, true)?.register(path, label)?;
+    private::directory(&catalog::runtime(account, item.checkout.id))
+}

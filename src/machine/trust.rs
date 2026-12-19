@@ -1,6 +1,6 @@
 //! Explicit machine trust, independent from any checkout, agent or login
 //! settings. Only a fixed, administrator-owned executable can mutate trust.
-use super::policy::{ANCHOR, EXECUTABLE, admin_directory, admin_file};
+use super::policy::{ANCHOR, ARCHIVE, EXECUTABLE, admin_directory, admin_file};
 use crate::ingress::issuer::Anchor;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
@@ -15,7 +15,6 @@ use std::{
     process::{Command, Stdio},
 };
 
-const ARCHIVE: &str = "/etc/parcela/anchors";
 const STAGED: &str = "/opt/parcela/staging/parcela";
 const SUDO: &str = "/usr/bin/sudo";
 const MAX_BUNDLE: u64 = 16 * 1024 * 1024;

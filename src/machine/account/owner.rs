@@ -1,0 +1,351 @@
+//! A workspace owner runs independently of the CLI, account agent and edge.
+//! It holds the lock and records process identities before commands are
+//! released. Its only control input is a run-scoped stop or restart request.
+use super::catalog::{self, Catalog, Launch};
+use crate::{
+    environment::{
+        native,
+        supervisor::{Child, Supervisor},
+    },
+    machine::{
+        data, ipc,
+        policy::{self, Account, Machine},
+    },
+    process::{self, Identity, Signals},
+    state::private::{self, Lock},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Starting,
+    Ready,
+    Degraded,
+    Stopping,
+    Stopped,
+    Failed,
+    Uncertain,
+}
+
+impl Phase {
+    pub fn done(self) -> bool {
+        matches!(self, Self::Stopped | Self::Failed)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    pub run: Uuid,
+    pub owner: Identity,
+    pub lock: private::Identity,
+    pub observed: u64,
+    pub phase: Phase,
+    pub children: BTreeMap<String, Child>,
+    pub processes: Value,
+    pub waiting: Vec<String>,
+    pub error: Option<String>,
+    pub replacing: Option<String>,
+}
+
+impl Report {
+    pub fn load(root: &Path, run: Uuid) -> Result<Option<Self>> {
+        Ok(catalog::optional::<Self>(&root.join("owner.json"))?.filter(|record| record.run == run))
+    }
+    pub fn alive(&self, root: &Path) -> bool {
+        self.owner.alive() && self.lock.locked(&root.join("owner.lock")).unwrap_or(false)
+    }
+    pub fn publishable(&self, root: &Path) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::Degraded)
+            && ipc::fresh(self.observed)
+            && self.alive(root)
+            && matches!(stopping(root, self.run), Ok(false))
+    }
+    pub(super) fn save(&mut self, root: &Path, graph: Option<&Supervisor>) -> Result<()> {
+        if let Some(graph) = graph {
+            self.children = graph.children();
+            self.processes = graph.list();
+            self.waiting = graph.waiting();
+        }
+        self.observed = ipc::stamp()?;
+        private::write_json(&root.join("owner.json"), self)
+    }
+}
+
+pub fn stopping(root: &Path, run: Uuid) -> Result<bool> {
+    Ok(catalog::optional::<Uuid>(&root.join("stop.json"))? == Some(run))
+}
+
+pub fn stop(root: &Path, run: Uuid) -> Result<()> {
+    private::write_json(&root.join("stop.json"), &run)
+}
+
+/// Daemons inherit neither a caller's descriptors nor its shell environment.
+/// The separate account supervisor constructs each project's launch context.
+pub fn command(account: &Account, role: &str) -> Result<Command> {
+    policy::require_installed_executable()?;
+    let mut cmd = Command::new(policy::EXECUTABLE);
+    cmd.arg(role)
+        .current_dir("/")
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("HOME", account.home()?)
+        .env("USER", &account.login)
+        .env("LANG", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: both calls are async-signal-safe in the child before exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::umask(0o077);
+            Ok(())
+        });
+    }
+    Ok(cmd)
+}
+
+pub fn spawn(account: &Account, id: Uuid, run: Uuid, recover: bool) -> Result<Identity> {
+    let mut cmd = command(account, "__owner")?;
+    cmd.arg(id.to_string()).arg(run.to_string());
+    if recover {
+        cmd.arg("--recover");
+    }
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let identity = Identity::read(pid);
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    identity?.context("workspace owner exited before registration")
+}
+
+pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
+    policy::require_installed_executable()?;
+    let account = ipc::account()?;
+    let root = catalog::runtime(&account, workspace);
+    private::existing_directory(&root)?;
+    let lock = Lock::acquire(&root.join("owner.lock"))?;
+    let item = Catalog::open(&account, false)?.get(workspace)?;
+    let launch = Launch::read(&account, &item)?.context("no saved launch")?;
+    ensure!(
+        item.lease == Some(run) && launch.allocation.run == run,
+        "run_changed"
+    );
+    ensure!(launch.boot == process::boot_id()?, "previous_boot");
+    let previous = Report::load(&root, run)?;
+    ensure!(
+        recover == previous.is_some() && !previous.as_ref().is_some_and(|p| p.phase.done()),
+        "invalid_owner_transition"
+    );
+    let mut report = Report {
+        run,
+        owner: Identity::read(std::process::id())?.context("unknown_owner")?,
+        lock: lock.identity()?,
+        observed: ipc::stamp()?,
+        phase: Phase::Starting,
+        children: BTreeMap::new(),
+        processes: Value::Null,
+        waiting: Vec::new(),
+        error: None,
+        replacing: None,
+    };
+    if let Some(p) = previous {
+        report.children = p.children;
+        report.processes = p.processes;
+        report.error = p.error;
+        if matches!(p.phase, Phase::Stopping | Phase::Uncertain) {
+            report.phase = Phase::Stopping;
+        }
+    }
+    report.save(&root, None)?;
+    let result = supervise(&account, &root, &launch, &mut report, recover);
+    if let Err(error) = result {
+        // This also handles a missing checkout and an enrollment being
+        // disabled mid-run. A signal requires a matching session identity.
+        let cleanup = native::rescue(&report.children);
+        report.phase = if cleanup.is_ok() {
+            Phase::Failed
+        } else {
+            Phase::Uncertain
+        };
+        report.error = Some(match cleanup {
+            Ok(()) => format!("{error:#}"),
+            Err(cleanup) => format!("{error:#}. Cleanup needs inspection. {cleanup:#}"),
+        });
+        report.save(&root, None)?;
+    }
+    Ok(())
+}
+
+fn supervise(
+    account: &Account,
+    root: &Path,
+    launch: &Launch,
+    report: &mut Report,
+    recover: bool,
+) -> Result<()> {
+    let signals = Signals::new()?;
+    let (document, manifest) = launch.checkout.confirmed(None)?;
+    ensure!(
+        document == launch.document,
+        "plan_changed: cannot start or resume with a changed manifest"
+    );
+    let workspace = launch.workspace(&manifest);
+    let endpoints = launch.services();
+    let make_graph = |setup| {
+        native::plan(
+            &manifest,
+            &workspace,
+            root,
+            &endpoints,
+            &launch.allocation.ports,
+            &BTreeMap::new(),
+            setup,
+        )
+    };
+    if !recover && stopping(root, report.run)? {
+        report.phase = Phase::Stopped;
+        return report.save(root, None);
+    }
+    let start = if recover {
+        data::recover(account, &workspace, &manifest)?
+    } else {
+        // Reject unsupported services before creating inventory or scheduling
+        // setup. All declared ports have already been reserved.
+        make_graph(false)?;
+        data::begin(account, &workspace, &manifest)?
+    };
+    let setup = start.setup();
+    if recover && setup && !report.children.contains_key("setup") {
+        anyhow::bail!("setup_uncertain: inspect the saved data before retrying");
+    }
+    let nodes = make_graph(setup)?;
+    let mut graph = if recover {
+        Supervisor::adopt(nodes, root, &report.children)
+    } else {
+        Supervisor::new(nodes, root)?
+    };
+    let mut replacement = None;
+    let mut setup_pending = setup;
+    let mut ready_once = false;
+    let mut last = Instant::now();
+    let mut waiting = Duration::ZERO;
+    let limit = Duration::from_secs(manifest.readiness_timeout_seconds);
+    let mut heartbeat = Instant::now();
+    let mut check_account = Instant::now();
+    loop {
+        let now = Instant::now();
+        if now >= check_account {
+            let policy = Machine::load()?;
+            let current = policy.account(account.uid)?;
+            ensure!(current.id == account.id, "account_disabled");
+            current.proof()?;
+            check_account = now + Duration::from_millis(500);
+        }
+        if signals.received() != 0 || stopping(root, report.run)? || report.phase == Phase::Stopping
+        {
+            graph.stop();
+            if report.phase != Phase::Stopping {
+                report.phase = Phase::Stopping;
+                report.save(root, Some(&graph))?;
+            }
+        }
+        let mut changed = match graph.tick(|state| report.save(root, Some(state))) {
+            Ok(changed) => changed,
+            Err(error) if report.phase != Phase::Stopping => {
+                graph.stop();
+                report.phase = Phase::Stopping;
+                report.error = Some(format!("{error:#}"));
+                true
+            }
+            Err(error) => return Err(error),
+        };
+        if report.phase != Phase::Stopping && ready_once {
+            changed |= super::restart::Replacement::tick(
+                &mut replacement,
+                root,
+                launch,
+                report,
+                &mut graph,
+                limit,
+            )?;
+        }
+        if setup_pending
+            && graph
+                .children()
+                .get("setup")
+                .is_some_and(|c| c.exit == Some(0))
+        {
+            report.save(root, Some(&graph))?;
+            start.setup_completed()?;
+            setup_pending = false;
+        }
+        if report.phase == Phase::Stopping {
+            if graph.finished().is_some() {
+                if let Some(failure) = graph.stop_failure() {
+                    report.error = Some(failure);
+                }
+                report.phase = if report.error.is_some() {
+                    Phase::Failed
+                } else {
+                    Phase::Stopped
+                };
+                return report.save(root, Some(&graph));
+            }
+        } else {
+            if !graph.hooks_running() {
+                waiting += now.duration_since(last);
+            }
+            let pending = graph.waiting();
+            let failure = graph.failure(!ready_once).or_else(|| {
+                (!ready_once && !pending.is_empty() && waiting > limit)
+                    .then(|| format!("readiness_timeout: {}", pending.join(", ")))
+            });
+            let phase = if let Some(error) = failure {
+                report.error = Some(error);
+                graph.stop();
+                Phase::Stopping
+            } else if replacement.is_some() {
+                Phase::Degraded
+            } else if graph.finished().is_some() {
+                graph.stop();
+                Phase::Stopping
+            } else if pending.is_empty() {
+                ready_once = true;
+                Phase::Ready
+            } else if ready_once {
+                Phase::Degraded
+            } else {
+                Phase::Starting
+            };
+            changed |= report.phase != phase;
+            report.phase = phase;
+        }
+        if changed || now >= heartbeat {
+            report.save(root, Some(&graph))?;
+            heartbeat = now + Duration::from_millis(350);
+        }
+        last = now;
+        thread::sleep(Duration::from_millis(if report.phase == Phase::Ready {
+            180
+        } else {
+            60
+        }));
+    }
+}

@@ -1,0 +1,343 @@
+//! Explicit start/stop operations. The short operation lock covers intent,
+//! reservation and launch. Release it before waiting for readiness so a down
+//! can always stop even a blocked setup hook.
+use super::{
+    Agent,
+    catalog::{self, Catalog, Item, Launch},
+    owner::{self, Phase, Report},
+};
+use crate::{
+    environment::{logs, native},
+    machine::{
+        data,
+        edge::{
+            protocol::{Action, Applied},
+            store,
+        },
+        ipc,
+        policy::Account,
+    },
+    process,
+    state::private::{self, Lock},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::time::{Instant, sleep, timeout};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    Path(PathBuf),
+    Id(Uuid),
+}
+
+impl Target {
+    pub fn get(&self, db: &Catalog) -> Result<Item> {
+        match self {
+            Self::Id(id) => db.get(*id),
+            Self::Path(source) => {
+                let item = db.by_path(source)?.context("not_started: run parcela up")?;
+                item.checkout.validate()?;
+                Ok(item)
+            }
+        }
+    }
+}
+
+pub fn tail(account: &Account, id: Uuid, name: Option<&str>, lines: usize) -> Result<Value> {
+    ensure!(lines <= 1000, "at most 1000 log lines per service");
+    let root = catalog::runtime(account, id);
+    private::existing_directory(&root)?;
+    let dir = logs::directory(&root);
+    let mut services = BTreeMap::new();
+    for service in logs::names(&dir)? {
+        if name.is_none_or(|n| n == service) {
+            services.insert(service.clone(), logs::tail(&dir, &service, lines)?);
+        }
+    }
+    ensure!(name.is_none() || !services.is_empty(), "unknown service");
+    Ok(json!(services))
+}
+
+pub fn stopped_locks(account: &Account, id: Uuid) -> Result<(Lock, Lock)> {
+    let root = catalog::runtime(account, id);
+    let op = Lock::acquire(&root.join("operation.lock"))?;
+    let owner = Lock::acquire(&root.join("owner.lock"))?;
+    ensure!(
+        Catalog::open(account, false)?.get(id)?.lease.is_none(),
+        "stop the workspace before managing its data"
+    );
+    Ok((op, owner))
+}
+
+impl Agent {
+    pub async fn start(&self, target: &Target, approved: Option<&str>) -> Result<(Uuid, Uuid)> {
+        let mut db = Catalog::open(&self.account, true)?;
+        let item = match target {
+            Target::Path(source) => db.register(source, None)?,
+            Target::Id(id) => db.get(*id)?,
+        };
+        let id = item.checkout.id;
+        let root = catalog::runtime(&self.account, id);
+        private::directory(&root)?;
+        let _op = Lock::acquire(&root.join("operation.lock"))?;
+        let item = db.get(id)?;
+        if let Some(run) = item.lease {
+            ensure!(
+                approved.is_none(),
+                "a run is already active, refresh the dashboard"
+            );
+            ensure!(!owner::stopping(&root, run)?, "stop_in_progress");
+            let report = Report::load(&root, run)?.context("recovering_preparation")?;
+            ensure!(!report.phase.done(), "cleanup_pending");
+            return Ok((id, run));
+        }
+        let guard = Lock::acquire(&root.join("owner.lock"))?;
+        let (document, manifest) = item.checkout.confirmed(approved)?;
+        ensure!(
+            manifest.compose().is_none(),
+            "compose_unavailable: this installation cannot yet verify published container ports"
+        );
+        ensure!(
+            manifest.services.values().all(|s| !s.wildcard),
+            "wildcard routes are unavailable"
+        );
+        data::preflight(&self.account, &item.checkout.resource(), &manifest)?;
+        let run = Uuid::new_v4();
+        let plan = item.checkout.plan(&manifest, run);
+        db.intent(id, run)?;
+        drop(db);
+        let prepared = async {
+            let Applied::Allocation(allocation) = self.link.request(Action::Prepare(plan)).await?
+            else {
+                bail!("unexpected_prepare_result")
+            };
+            ensure!(
+                allocation.run == run && allocation.workspace == id,
+                "allocation_changed"
+            );
+            let launch = Launch {
+                checkout: item.checkout,
+                allocation,
+                local_port: self.port,
+                document,
+                boot: process::boot_id()?,
+            };
+            native::plan(
+                &manifest,
+                &launch.workspace(&manifest),
+                &root,
+                &launch.services(),
+                &launch.allocation.ports,
+                &BTreeMap::new(),
+                false,
+            )?;
+            for (name, _) in launch.allocation.endpoints.values() {
+                store::endorse(&self.account, self.issuer_uid, name, false)?;
+            }
+            private::write_json(&root.join("run.json"), &launch)?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        drop(guard);
+        if let Err(error) = prepared {
+            if self.link.finish(run).await.is_ok() {
+                Catalog::open(&self.account, true)?.release(id, run)?;
+            }
+            return Err(error);
+        }
+        self.spawn_owner(id, run, false).await?;
+        Ok((id, run))
+    }
+
+    pub async fn spawn_owner(&self, id: Uuid, run: Uuid, recover: bool) -> Result<()> {
+        let identity = owner::spawn(&self.account, id, run, recover)?;
+        let root = catalog::runtime(&self.account, id);
+        timeout(Duration::from_secs(4), async {
+            loop {
+                if Report::load(&root, run)?.is_some_and(|r| r.owner == identity) {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                ensure!(identity.alive(), "owner_start_failed");
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .context("owner_start_timeout")?
+    }
+
+    pub async fn down(&self, target: &Target, expected: Option<Uuid>) -> Result<Value> {
+        let item = target.get(&Catalog::open(&self.account, false)?)?;
+        let id = item.checkout.id;
+        let root = catalog::runtime(&self.account, id);
+        let run = {
+            let _op = Lock::acquire(&root.join("operation.lock"))?;
+            let fresh = Catalog::open(&self.account, false)?.get(id)?;
+            ensure!(expected.is_none() || expected == fresh.lease, "run_changed");
+            let Some(run) = fresh.lease else {
+                return self.view(&fresh);
+            };
+            // Cancel the private streams before sending the stop to the owner.
+            // Persist the intent even when the shared service is offline.
+            self.routes.write().expect("routes").close(run);
+            owner::stop(&root, run)?;
+            let _ = self.link.request(Action::Close(run)).await;
+            run
+        };
+        let start = Instant::now();
+        loop {
+            let item = Catalog::open(&self.account, false)?.get(id)?;
+            if item.lease != Some(run) {
+                ensure!(item.lease.is_none(), "run_changed");
+                return self.view(&item);
+            }
+            if let Some(report) = Report::load(&root, run)? {
+                ensure!(
+                    report.phase != Phase::Uncertain,
+                    "cleanup_uncertain: inspect the saved process identities"
+                );
+                if report.phase.done() && start.elapsed() > Duration::from_secs(2) {
+                    return self.view(&item);
+                }
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(150),
+                "stop_pending: inspect parcela status"
+            );
+            sleep(Duration::from_millis(75)).await;
+        }
+    }
+
+    pub async fn wait(&self, id: Uuid, run: Uuid) -> Result<Value> {
+        let mut unavailable = None;
+        loop {
+            let item = Catalog::open(&self.account, false)?.get(id)?;
+            ensure!(item.lease.is_none_or(|latest| latest == run), "run_changed");
+            let value = self.view(&item)?;
+            ensure!(value["run"] == json!(run), "run_changed");
+            match value["state"].as_str() {
+                Some("ready") => return Ok(value),
+                Some("failed" | "stopped" | "stopping" | "uncertain") => bail!(
+                    "{}",
+                    value["reason"]
+                        .as_str()
+                        .unwrap_or("run stopped before readiness")
+                ),
+                Some("unavailable") => {
+                    ensure!(
+                        unavailable.get_or_insert_with(Instant::now).elapsed()
+                            < Duration::from_secs(12),
+                        "{}: inspect parcela doctor and parcela status",
+                        value["reason"].as_str().unwrap_or("route_unavailable")
+                    );
+                }
+                _ => unavailable = None,
+            }
+            sleep(Duration::from_millis(125)).await;
+        }
+    }
+
+    pub fn view(&self, item: &Item) -> Result<Value> {
+        let launch = Launch::read(&self.account, item)?;
+        let root = catalog::runtime(&self.account, item.checkout.id);
+        let run = item
+            .lease
+            .or_else(|| launch.as_ref().map(|l| l.allocation.run));
+        let report = run
+            .map(|run| Report::load(&root, run))
+            .transpose()?
+            .flatten();
+        self.describe(item, launch.as_ref(), report.as_ref(), &root, run)
+    }
+
+    fn describe(
+        &self,
+        item: &Item,
+        launch: Option<&Launch>,
+        report: Option<&Report>,
+        root: &Path,
+        run: Option<Uuid>,
+    ) -> Result<Value> {
+        let checkout = &item.checkout;
+        let launch = launch.filter(|l| Some(l.allocation.run) == run);
+        let phase = report.map(|r| r.phase);
+        let alive = report.is_some_and(|r| r.alive(root) && ipc::fresh(r.observed));
+        let active = item.lease.is_some();
+        let mut reason = report.and_then(|r| r.error.clone());
+        let stop = match item.lease {
+            Some(run) => owner::stopping(root, run)?,
+            None => false,
+        };
+        let routes = self.routes.read().expect("routes");
+        let application_ready = active && !stop && alive && phase == Some(Phase::Ready);
+        let mut ready = application_ready;
+        let mut endpoints = Vec::new();
+        if let Some(launch) = launch {
+            for endpoint in launch.services() {
+                let route = if active && !stop && alive {
+                    routes.state(launch.allocation.run, &endpoint.service)
+                } else if active && !stop {
+                    "owner_unavailable"
+                } else {
+                    "stopped"
+                };
+                if route != "published" && phase == Some(Phase::Ready) {
+                    ready = false;
+                    if reason.is_none() {
+                        reason = Some(route.to_owned());
+                    }
+                }
+                endpoints.push(json!({"service":endpoint.service,"hostname":endpoint.hostname,"url":endpoint.public_url,
+                    "backend_port":endpoint.backend_port,"route":route,"transport":"loopback","admission":"local","share":null,"remote_verified":false}));
+            }
+        }
+        let state = if phase == Some(Phase::Uncertain) {
+            "uncertain"
+        } else if phase == Some(Phase::Failed) {
+            "failed"
+        } else if !active || phase == Some(Phase::Stopped) {
+            "stopped"
+        } else if stop || phase == Some(Phase::Stopping) {
+            "stopping"
+        } else if ready {
+            "ready"
+        } else if matches!(phase, Some(Phase::Ready | Phase::Degraded)) {
+            if reason.is_none() {
+                reason = Some(
+                    if report.is_some_and(|r| r.replacing.is_some()) {
+                        "service_restarting"
+                    } else {
+                        "service_unhealthy"
+                    }
+                    .into(),
+                );
+            }
+            "unavailable"
+        } else {
+            "starting"
+        };
+        if reason.is_none() && active && phase.is_some_and(Phase::done) {
+            reason = Some("release_pending".into());
+        }
+        let processes = report.map(|r| &r.processes["services"]);
+        Ok(
+            json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
+                "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
+                "active":active,"application_ready":application_ready,
+                "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
+                "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,
+                "ports":launch.map(|l|&l.allocation.ports),"services":processes,
+                "waiting":report.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
+                "last_renewal_ms":routes.last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
+                "shares":[],"next":if ready{"parcela down"}else if active{"parcela logs"}else{"parcela up"}
+            }),
+        )
+    }
+}
