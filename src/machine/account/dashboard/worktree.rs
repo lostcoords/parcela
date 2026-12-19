@@ -48,7 +48,7 @@ enum Action {
 fn verified_sibling(
     source: &Checkout,
     path: &Path,
-    name: Option<&str>,
+    created: Option<(&GitSibling, &str)>,
     home: Option<PathBuf>,
 ) -> Result<(Checkout, String)> {
     source.validate()?;
@@ -62,6 +62,12 @@ fn verified_sibling(
         "wrong sibling"
     );
     let text = catalog::document(path)?;
+    let name = if let Some((git, name)) = created {
+        git.verify_manifest(&text)?;
+        Some(name)
+    } else {
+        None
+    };
     let manifest = Manifest::parse_native(&text)?;
     ensure!(manifest.project.id == source.project_id, "project_changed");
     let candidate = Checkout::candidate(path, identity, name, home, &manifest)?;
@@ -102,7 +108,8 @@ impl Plan {
                 }
                 let view = json!({"path": path, "root":git.directory,"name":name,"commit":git.commit,"vcs":"git",
                     "data_location":storage,"create":true});
-                (view, Action::Create(git, name.clone(), home), None)
+                let evidence = digest(&git.manifest);
+                (view, Action::Create(git, name.clone(), home), evidence)
             }
             Request::Register(selection) => {
                 let listing = inspect_worktrees(item, item.revision, &items)?;
@@ -130,7 +137,7 @@ impl Plan {
                 let view = json!({"path":candidate.source,"root":row["root"],"name":candidate.label,"vcs":candidate.vcs,
                     "commit":row["git"]["head"].as_str().or(row["jj_commit"].as_str()),"branch":row["git"]["branch"],
                     "jj_workspace":row["jj_workspace"],"data_location":storage,"create":false});
-                (view, Action::Register(candidate, document), Some(evidence))
+                (view, Action::Register(candidate, document), evidence)
             }
         };
         source.validate()?;
@@ -148,7 +155,7 @@ impl Plan {
             Action::Create(git, name, home) => {
                 source.validate()?;
                 let created = git.create(&source.source, &name)?;
-                verified_sibling(source, &created.source, Some(&name), home)?
+                verified_sibling(source, &created.source, Some((&git, &name)), home)?
             }
         };
         new.confirmed(Some(&fingerprint))?;
@@ -213,4 +220,80 @@ pub(super) async fn apply(
             "Could not finish registration. Inspect the reviewed path and refresh the worktree list. Any created files were kept."
         ))
     }).await?
+}
+
+#[test]
+fn dashboard_git_registration_checks_the_materialized_manifest() -> Result<()> {
+    use std::{fs, process::Command};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let repo = root.join("demo");
+    private::directory(&repo)?;
+    let git = |args: &[&str]| -> Result<()> {
+        let result = Command::new("git")
+            .current_dir(&repo)
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", &root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(result.status.success(), "failed to prepare Git fixture");
+        Ok(())
+    };
+    git(&["init", "--quiet"])?;
+    let document = "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo $Id$'}\n";
+    fs::write(repo.join("parcela.yaml"), document)?;
+    git(&["add", "parcela.yaml"])?;
+    git(&["commit", "-m", "fixture"])?;
+
+    let mut machine = crate::machine::policy::tests::fixture();
+    let account = &mut machine.accounts[0];
+    let state = root.join("state");
+    private::directory(&state)?;
+    account.fixture_state = Some(state);
+    let mut db = Catalog::open(account, true)?;
+    let item = db.register(&repo, None)?;
+    let review = |name: &str| Plan::review(account, &item, &Request::Create(name.into()));
+    let attrs = repo.join(".git/info/attributes");
+    fs::create_dir_all(attrs.parent().unwrap())?;
+
+    // Built-in ident expansion changes a command without changing HEAD or
+    // the project ID. No hook, external filter or race is needed.
+    let plan = review("changed")?;
+    assert!(!plan.view.to_string().contains("echo"));
+    fs::write(&attrs, "parcela.yaml ident\n")?;
+    let error = plan.register(account, &item.checkout).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("differs from the reviewed Git revision")
+    );
+    assert!(!format!("{error:?}").contains("echo"));
+    let kept = catalog::document(&root.join("demo-changed"))?;
+    assert!(kept.contains("echo $Id: "));
+    assert_eq!(
+        Manifest::parse_native(&kept)?.project.id,
+        item.checkout.project_id
+    );
+    assert!(db.all(false)? == std::slice::from_ref(&item));
+
+    let plan = review("windows")?;
+    fs::write(&attrs, "parcela.yaml text eol=crlf\n")?;
+    plan.register(account, &item.checkout)?;
+    let path = root.join("demo-windows");
+    assert_eq!(catalog::document(&path)?, document.replace('\n', "\r\n"));
+    let all = db.all(false)?;
+    assert_eq!(all.len(), 2);
+    assert!(
+        all.iter()
+            .any(|i| i.checkout.source == path && i.lease.is_none())
+    );
+    Ok(())
 }

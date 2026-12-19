@@ -18,7 +18,7 @@ project: moved
 ports: [cache]
 hooks:
   setup:
-    command: 'echo started >> "$PARCELA_DATA_DIR/count"'
+    command: 'echo started >> "$PARCELA_DATA_DIR/count" # $Id$'
 services:
   web:
     command: exec /usr/bin/python -u /native-app.py
@@ -145,9 +145,28 @@ def inspect_checkout(path, selected, sibling):
         fixture.request(origin, base + "worktree", permit, headers=headers, status=409)
         assert not list(destination.iterdir())
         destination.rmdir()
+        attrs = sibling / ".git/info/attributes"
+        attrs.parent.mkdir(exist_ok=True)
+        attrs.write_text("parcela.yaml text eol=crlf\n")
         confirm(prepare({"create": "signup"})[1], destination)
-        assert (destination / "parcela.yaml").read_text() == MANIFEST
+        assert (destination / "parcela.yaml").read_bytes() == MANIFEST.replace("\n", "\r\n").encode()
         assert not (destination / "my changes").exists()
+
+        # Git can change a command during checkout while HEAD and the project ID stay the same.
+        _, before = fixture.request(origin, "/api/state", headers=headers)
+        plan, permit = prepare({"create": "changed"})
+        attrs.write_text("parcela.yaml ident\n")
+        _, body = fixture.request(origin, base + "worktree", permit, headers=headers, status=409)
+        assert "Any created files were kept" in json.loads(body)["error"]
+        assert b"echo started" not in body and b"$Id" not in body
+        assert "$Id: " in (Path(plan["path"]) / "parcela.yaml").read_text()
+        _, after = fixture.request(origin, "/api/state", headers=headers)
+        # Consuming approval advances only the source registration.
+        assert registrations(after) == {
+            (workspace, version + 1 if workspace == selected["workspace"] else version)
+            for workspace, version in registrations(before)
+        }
+        attrs.unlink()
     else:
         prepare({"create": "signup"}, 409)
     assert cli("-w", selected["workspace"], "status")["run"] == selected["run"]

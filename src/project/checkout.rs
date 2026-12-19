@@ -3,6 +3,7 @@ use super::git;
 use crate::{process, project::config, project::discovery};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     os::unix::fs::DirBuilderExt,
@@ -143,6 +144,13 @@ fn sibling_directory(source: &Path, name: &str, registered: &[PathBuf]) -> Resul
 pub(crate) struct GitSibling {
     pub directory: PathBuf,
     pub commit: String,
+    pub manifest: [u8; 32],
+}
+
+// Git may convert LF to CRLF on checkout. Keep every other byte, including
+// whitespace inside YAML block scalars and the presence of a final newline.
+fn manifest_fingerprint(text: &str) -> [u8; 32] {
+    Sha256::digest(text.replace("\r\n", "\n")).into()
 }
 
 impl GitSibling {
@@ -184,12 +192,25 @@ impl GitSibling {
             output.status.success(),
             "cannot read committed parcela.yaml"
         );
-        let manifest = config::Manifest::parse_native(std::str::from_utf8(&output.stdout)?)?;
+        let text = std::str::from_utf8(&output.stdout)?;
+        let manifest = config::Manifest::parse_native(text)?;
         ensure!(
             manifest.project.id == project_id,
             "invalid project in committed parcela.yaml"
         );
-        Ok(Self { directory, commit })
+        Ok(Self {
+            directory,
+            commit,
+            manifest: manifest_fingerprint(text),
+        })
+    }
+
+    pub fn verify_manifest(&self, text: &str) -> Result<()> {
+        ensure!(
+            self.manifest == manifest_fingerprint(text),
+            "the checked out parcela.yaml differs from the reviewed Git revision"
+        );
+        Ok(())
     }
 
     pub fn create(&self, source: &Path, name: &str) -> Result<CreatedCheckout> {
