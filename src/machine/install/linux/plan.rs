@@ -186,7 +186,7 @@ impl Request {
                     enabled: true,
                     streams: 128,
                     max_runs: 64,
-                    max_names: 4096,
+                    max_names: 2048,
                     proof_gid: ids.available_id()?,
                     proof_sha256: digest(proof.as_bytes()),
                 });

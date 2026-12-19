@@ -150,8 +150,8 @@ impl Machine {
             );
             ensure!(
                 (1..=4096).contains(&a.streams)
-                    && (1..=4096).contains(&a.max_runs)
-                    && (1..=65_535).contains(&a.max_names),
+                    && (1..=1024).contains(&a.max_runs)
+                    && (1..=2048).contains(&a.max_names),
                 "invalid streams, max_runs or max_names for {}",
                 a.login
             );

@@ -9,7 +9,7 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     net::{IpAddr, SocketAddr},
     os::unix::fs::{FileTypeExt, MetadataExt},
@@ -133,6 +133,7 @@ pub fn control(args: &[&str]) -> Result<()> {
 #[derive(Default)]
 struct Unit {
     active: bool,
+    enabled: bool,
     path: String,
     overrides: bool,
     listen: Vec<SocketAddr>,
@@ -174,6 +175,89 @@ fn parse_units(output: &str) -> BTreeMap<String, Unit> {
     units
 }
 
+fn enabled_sockets(files: &str) -> BTreeSet<&str> {
+    files
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next()?;
+            (name.ends_with(".socket") && matches!(fields.next()?, "enabled" | "enabled-runtime"))
+                .then_some(name)
+        })
+        .collect()
+}
+
+/// Orphan drop-ins may not appear in systemctl show until the unit is
+/// installed. Check the manager's actual search path *before* writing it.
+pub fn verify_unit_paths() -> Result<()> {
+    let paths = command("systemctl", &["show", "--property=UnitPath", "--value"])?;
+    let roots: BTreeSet<_> = paths
+        .split(|c: char| c.is_ascii_whitespace() || c == ':')
+        .filter(|part| !part.is_empty())
+        .chain([
+            UNITS,
+            "/run/systemd/system",
+            "/usr/lib/systemd/system",
+            "/usr/local/lib/systemd/system",
+        ])
+        .collect();
+    for root in roots {
+        if root == "/lib/systemd/system"
+            && fs::symlink_metadata("/lib").is_ok_and(|m| m.is_symlink() && m.uid() == 0)
+            && matches!(
+                fs::read_link("/lib")?.to_str(),
+                Some("usr/lib" | "/usr/lib")
+            )
+        {
+            continue;
+        }
+        let directory = Path::new(root);
+        if files::inspect(directory)?.is_none() {
+            continue;
+        }
+        admin_directory(directory)?;
+        for name in JOBS {
+            let fragment = directory.join(name);
+            ensure!(
+                root == UNITS || files::inspect(&fragment)?.is_none(),
+                "another systemd unit occupies {}",
+                fragment.display()
+            );
+            for suffix in ["wants", "requires", "upholds"] {
+                let dependency = directory.join(format!("{name}.{suffix}"));
+                ensure!(
+                    files::inspect(&dependency)?.is_none(),
+                    "unmanaged unit dependencies in {}",
+                    dependency.display()
+                );
+            }
+        }
+        for name in
+            JOBS.into_iter()
+                .chain(["parcela-.service", "parcela-.socket", "service", "socket"])
+        {
+            let overrides = directory.join(format!("{name}.d"));
+            if files::inspect(&overrides)?.is_some() {
+                admin_directory(&overrides)?;
+                reject_dropins(&overrides)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reject_dropins(directory: &Path) -> Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        ensure!(
+            !path.extension().is_some_and(|s| s == "conf"),
+            "unexpected systemd override at {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 pub struct Jobs {
     units: BTreeMap<String, Unit>,
 }
@@ -206,27 +290,32 @@ impl Jobs {
             "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths",
             "--",
         ];
-        query.extend(
+        let enabled = enabled_sockets(&files);
+        let mut names = enabled.clone();
+        names.extend(
             loaded
                 .lines()
                 .filter_map(|line| line.split_whitespace().next())
                 .filter(|name| name.ends_with(".socket") || name.starts_with("parcela-")),
         );
-        // Include inactive fragments on disk as well: an operator's disabled
-        // override is not ours to replace even when no process is running.
-        for name in files
-            .lines()
-            .filter_map(|line| line.split_whitespace().next())
-        {
-            if JOBS.contains(&name) && !query.contains(&name) {
-                query.push(name);
-            }
-        }
-        let units = if query.len() == 3 {
+        names.extend(
+            files
+                .lines()
+                .filter_map(|line| line.split_whitespace().next())
+                .filter(|name| JOBS.contains(name)),
+        );
+        let mut units = if names.is_empty() {
             BTreeMap::new()
         } else {
+            query.extend(names);
             parse_units(&command("systemctl", &query)?)
         };
+        for name in enabled {
+            units
+                .get_mut(name)
+                .with_context(|| format!("cannot inspect enabled systemd socket {name}"))?
+                .enabled = true;
+        }
         for name in files
             .lines()
             .filter_map(|line| line.split_whitespace().next())
@@ -273,8 +362,8 @@ impl Jobs {
             && pair
                 .iter()
                 .all(|address| self.units[SOCKET].listen.contains(address));
-        for (name, unit) in self.units.iter().filter(|(_, u)| u.active) {
-            if name == SOCKET && existing {
+        for (name, unit) in self.units.iter().filter(|(_, u)| u.active || u.enabled) {
+            if name == SOCKET && (existing || !unit.active && owned.contains(&port)) {
                 continue;
             }
             for addr in &unit.listen {
@@ -423,7 +512,9 @@ fn start_socket(port: u16) -> Result<()> {
     for (path, text) in units(port) {
         files::write(Path::new(&path), &text, 0o644, 0)?;
     }
+    verify_unit_paths()?;
     control(&["daemon-reload"])?;
+    Jobs::load(true)?.check_port(port, &[port])?;
     control(&["start", SOCKET])?;
     ensure!(
         Jobs::load(true)?.check_port(port, &[port])?,
@@ -524,4 +615,31 @@ fn a_stale_socket_filename_is_not_a_ready_service() {
     assert!(!socket_ready(path, uid.wrapping_add(1)));
     drop(listener);
     assert!(!socket_ready(path, uid));
+}
+
+#[cfg(test)]
+#[test]
+fn inactive_but_enabled_socket_conflicts_before_the_first_write() {
+    let enabled = enabled_sockets(
+        "relay.socket enabled disabled\nother.socket disabled enabled\nservice.service enabled enabled\nhost.socket enabled-runtime disabled",
+    );
+    assert_eq!(enabled, BTreeSet::from(["relay.socket", "host.socket"]));
+    let mut jobs = Jobs {
+        units: parse_units("Id=relay.socket\nActiveState=inactive\nListen=*:443 (Stream)\n"),
+    };
+    jobs.units.get_mut("relay.socket").unwrap().enabled = true;
+    let error = jobs.check_port(443, &[]).unwrap_err().to_string();
+    assert!(error.contains("relay.socket"));
+}
+
+#[cfg(test)]
+#[test]
+fn orphan_dropins_are_detected_before_job_creation() {
+    let temp = tempfile::tempdir().unwrap();
+    let orphan = temp.path().join("parcela-edge.service.d");
+    fs::create_dir(&orphan).unwrap();
+    fs::write(orphan.join("README"), "none").unwrap();
+    reject_dropins(&orphan).unwrap();
+    fs::write(orphan.join("spare.conf"), "[Service]\nUser=root\n").unwrap();
+    assert!(reject_dropins(&orphan).is_err());
 }

@@ -183,6 +183,7 @@ fn preflight(
         journal.installed.is_none(),
         &change.proofs,
     )?;
+    systemd::verify_unit_paths()?;
     let jobs = Jobs::load(!owned.is_empty())?;
     let owned_ports: Vec<_> = owned.iter().map(|i| i.machine.local.port).collect();
     let reserved = next.is_some() && jobs.check_port(machine.local.port, &owned_ports)?;
