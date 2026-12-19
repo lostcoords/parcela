@@ -36,13 +36,17 @@ impl GitReview {
         if root.join(".jj").is_dir() {
             return None;
         }
-        Some(Self::snapshot(root).0)
+        Some(Self::read(root, false).0)
     }
 
     /// Counts and branch details must come from one status command. A
     /// separate worktree listing could describe a different checkout.
     pub(crate) fn snapshot(root: &Path) -> (Self, Option<GitHead>) {
-        scan(root).unwrap_or((
+        Self::read(root, true)
+    }
+
+    fn read(root: &Path, agent: bool) -> (Self, Option<GitHead>) {
+        scan(root, agent).unwrap_or((
             Self::Unknown {
                 reason: "Git review unavailable",
             },
@@ -51,9 +55,12 @@ impl GitReview {
     }
 }
 
-fn scan(root: &Path) -> Option<(GitReview, Option<GitHead>)> {
+fn scan(root: &Path, agent: bool) -> Option<(GitReview, Option<GitHead>)> {
     let run = |args: &[&str]| {
         let mut git = super::git(root);
+        if agent {
+            super::discovery::isolate_agent_tool(&mut git);
+        }
         git.arg("--git-dir")
             .arg(root.join(".git"))
             .arg("--work-tree")

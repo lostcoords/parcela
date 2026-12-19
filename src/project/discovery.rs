@@ -90,24 +90,45 @@ pub(crate) fn dashboard(root: &Path, vcs: &str) -> Result<Inventory> {
     Ok(inventory)
 }
 
+#[cfg(target_os = "macos")]
+mod darwin;
+
+pub(super) fn isolate_agent_tool(command: &mut Command) {
+    command
+        .current_dir("/")
+        .env_clear()
+        .env(
+            "PATH",
+            if cfg!(target_os = "macos") {
+                "/usr/bin:/bin"
+            } else {
+                "/usr/local/bin:/usr/bin:/bin"
+            },
+        )
+        .env("LANG", "C.UTF-8")
+        .env("JJ_CONFIG", "")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_TERMINAL_PROMPT", "0");
+}
+
 fn list(root: &Path, jj: bool, dashboard: bool) -> Result<Inventory> {
     let mut command = if jj {
+        #[cfg(target_os = "macos")]
+        if dashboard {
+            darwin::dashboard_jj()?
+        } else {
+            Command::new("jj")
+        }
+        #[cfg(not(target_os = "macos"))]
         Command::new("jj")
     } else {
         super::git(root)
     };
     if dashboard {
-        command
-            .current_dir("/")
-            .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-            .env("LANG", "C.UTF-8")
-            .env("JJ_CONFIG", "")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .env("GIT_TERMINAL_PROMPT", "0");
+        isolate_agent_tool(&mut command);
     }
     if jj {
         if dashboard {

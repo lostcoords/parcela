@@ -755,12 +755,9 @@ fn inspect_git_returns_only_the_selected_head_and_change_counts() -> Result<()> 
         repo.run("git", &["rev-parse", "HEAD"]).trim()
     );
     assert!(!details.to_string().contains("personal-file"));
-    if details["changes"]["state"] == "checked" {
-        assert_eq!(details["changes"]["changed"], 1);
-        assert_eq!(details["changes"]["untracked"], 1);
-    } else {
-        assert_eq!(details["changes"]["reason"], "Git filters configured");
-    }
+    assert_eq!(details["changes"]["state"], "checked");
+    assert_eq!(details["changes"]["changed"], 1);
+    assert_eq!(details["changes"]["untracked"], 1);
     assert!(inspect(&item, item.revision + 1).is_err());
     repo.run("git", &["config", "filter.fixture.clean", "false"]);
     let filtered = inspect(&item, item.revision)?;
