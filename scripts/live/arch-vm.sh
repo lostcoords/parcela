@@ -52,6 +52,12 @@ if [[ $guest == "$base/scripts/live/native-"* ]]; then
             cmp "$tmp/candidate/parcela" "$root/opt/parcela/staging/parcela"
             exit 0
         fi
+        if [[ $guest == "$base/scripts/live/native-live-device-guest.sh" ]]; then
+            scripts/package-native --verify "$candidate" --features native-lan,native-tailnet --extract-to "$tmp/verified" >/dev/null
+            install -Dm755 "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
+            cmp "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
+            exit 0
+        fi
         features=native
         if [[ $guest == "$base/scripts/live/native-guest.sh" && ${archive:-0} == 1 ]]; then
             features=native-tailnet

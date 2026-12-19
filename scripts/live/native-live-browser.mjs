@@ -1,0 +1,140 @@
+// An isolated macOS client for native-live-host.py. The credential is
+// created in memory by the browser and never exported, even on VM reboot.
+import { strict as assert } from 'node:assert';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { chromium } from 'playwright';
+
+assert(process.platform === 'darwin' && process.getuid() !== 0 && process.argv[2] === '--private-vm');
+process.umask(0o077);
+const home = mkdtempSync(join(tmpdir(), 'parcela-private-'));
+let browser;
+let context;
+let page;
+let origin;
+let input;
+
+async function fresh() {
+  await context?.close();
+  context = await browser.newContext();
+  page = await context.newPage();
+  page.setDefaultTimeout(16000);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable', { enableUI: false });
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+    protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+}
+
+async function visit(path) {
+  const response = await page.goto(origin + path);
+  assert.equal(response.status(), 200);
+  assert.equal(page.url(), origin + path);
+  assert.match(response.headers()['cache-control'], /no-store/);
+  assert(await page.evaluate(() => isSecureContext && !!window.PublicKeyCredential));
+  assert.equal(await page.locator('#host').innerText(), new URL(origin).host);
+}
+
+async function check(signedIn) {
+  const state = await page.evaluate(async () => {
+    const response = await fetch('/api/state', { cache: 'no-store' });
+    return { status: response.status, body: response.ok ? await response.json() : null };
+  });
+  if (!signedIn) {
+    assert([401, 403].includes(state.status));
+    return;
+  }
+  assert.equal(state.status, 200);
+  assert.equal(state.body.account.login, 'alice');
+  assert(state.body.capabilities.remote);
+  const workspaces = state.body.workspaces;
+  assert.equal(workspaces.length, 1);
+  assert(workspaces[0].path.startsWith('/home/alice/'));
+  assert(!await page.evaluate(() => document.cookie));
+  assert((await context.cookies(origin)).some(c =>
+    c.name.startsWith('__Host-') && c.path === '/' && c.sameSite === 'Strict' && c.httpOnly &&
+    c.secure && c.domain === new URL(origin).host));
+  return workspaces[0];
+}
+
+async function step({ action, host }) {
+  if (action === 'connect') {
+    assert(!origin && /^parcela-[a-z2-7]{16}(-[0-9]+)?[.][a-z0-9.-]+[.]ts[.]net$/.test(host));
+    origin = 'https://' + host;
+    await visit('/');
+    return check(false);
+  }
+  assert(origin);
+  switch (action) {
+    case 'pair':
+      await visit('/sign-in');
+      await page.locator('summary').click();
+      await page.locator('#pair').click();
+      await page.locator('output').waitFor({ state: 'visible' });
+      return page.locator('output').innerText();
+    case 'rejected':
+    case 'login':
+      await visit('/sign-in');
+      await page.locator('#login').click();
+      if (action === 'rejected') {
+        await page.locator('#connection').filter({ hasText: 'Sign-in did not finish' }).waitFor();
+        await check(false);
+        await fresh();
+      } else {
+        await page.waitForURL(origin + '/');
+        await page.locator('[aria-label="Sign out"]').first().waitFor();
+        await check(true);
+      }
+      return;
+    case 'denied':
+      await visit('/sign-in');
+      await check(false);
+      return;
+    case 'up':
+    case 'down': {
+      const up = action === 'up';
+      const workspace = await check(true);
+      assert.equal(workspace.active, !up);
+      const button = name => page.getByRole('button', { name, exact: true });
+      await button(up ? 'Start' : 'Stop').first().click();
+      const done = page.waitForResponse(r => r.url().endsWith('/' + workspace.workspace + '/' + action));
+      await button(up ? 'Start environment' : 'Stop environment').click();
+      assert.equal((await done).status(), 200);
+      return;
+    }
+    default:
+      throw new Error('unknown fixture action');
+  }
+}
+
+try {
+  browser = await chromium.launch({
+    headless: true, chromiumSandbox: true,
+    executablePath: '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    env: { HOME: home, PATH: '/usr/bin:/bin', TMPDIR: home, LANG: 'en_US.UTF-8' },
+    args: ['--use-mock-keychain', '--password-store=basic', '--disable-background-networking'],
+  });
+  await fresh();
+  input = createInterface({ input: process.stdin });
+  console.log('"ready"');
+  for await (const line of input) {
+    const instruction = JSON.parse(line);
+    if (instruction.action === 'end') break;
+    console.log(JSON.stringify(await step(instruction) ?? 'ok'));
+  }
+} catch {
+  // No browser traces, URLs, comparison codes, or credential output.
+  console.error('The isolated Brave step failed');
+  process.exitCode = 1;
+} finally {
+  input?.close();
+  process.stdin.destroy();
+  try {
+    await browser?.close();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}

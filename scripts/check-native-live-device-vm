@@ -1,0 +1,37 @@
+#!/bin/bash
+# Build an inert KVM image from signed inputs. No enrollment key enters this
+# builder. The generated initrd can only boot with a separate, private disk.
+set -euo pipefail
+[[ $EUID != 0 && $# == 5 ]] || {
+    echo "Usage: $0 NEW_DIRECTORY OPTIONAL_ARCHIVE ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE" >&2
+    exit 2
+}
+out=$(realpath -m "$1")
+candidate=$(realpath -e "$2")
+shift 2
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-live-device-guest.sh"
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+install -m644 "$base/scripts/live/native-app.py" "$root/"
+install -m644 "$base/scripts/live/native-accounts.py" "$root/accounts.py"
+install -m644 "$base/scripts/live/native-device.py" "$root/device.py"
+install -m644 "$base/scripts/live/native-live-device.py" "$root/proof.py"
+for module in inet_diag tcp_diag failover net_failover virtio_net; do
+    file=$(modinfo -F filename "$module")
+    if [[ $file != '(builtin)' ]]; then
+        [[ $file == *.ko.zst ]]
+        zstd -dc "$file" >"$root/$module.ko"
+    fi
+done
+units=$root/etc/systemd/system
+sed -i -e 's/^After=basic.target$/Wants=multi-user.target\nAfter=multi-user.target/' \
+       -e '/^Type=oneshot$/a TimeoutStartSec=1200' "$units/parcela-check.service"
+for template in getty@ serial-getty@; do ln -s /dev/null "$units/$template.service"; done
+unlink "$root/init"
+install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
+pack_guest
+mkdir -m700 "$out"
+install -m600 "$tmp/root.cpio" "$out/initrd"
+install -m600 "$kernel" "$out/kernel"
+sha256sum "$out/initrd" "$out/kernel"
