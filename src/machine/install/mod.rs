@@ -20,6 +20,9 @@ mod journal;
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "macos/launchd/report.rs"]
+mod launchd_report;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

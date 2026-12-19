@@ -203,16 +203,18 @@ pub fn confirm(machine: &Machine) -> Result<()> {
     Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(async {
-            timeout(Duration::from_millis(650), async {
-                tokio::try_join!(
-                    check(machine, EDGE_SOCKET, machine.edge_uid),
-                    check(machine, ISSUER_SOCKET, machine.issuer_uid)
-                )
-            })
-            .await??;
-            Ok(())
-        })
+        .block_on(confirm_async(machine))
+}
+
+pub(crate) async fn confirm_async(machine: &Machine) -> Result<()> {
+    timeout(Duration::from_millis(650), async {
+        tokio::try_join!(
+            check(machine, EDGE_SOCKET, machine.edge_uid),
+            check(machine, ISSUER_SOCKET, machine.issuer_uid)
+        )
+    })
+    .await??;
+    Ok(())
 }
 
 /// Only the authenticated edge may read its registry. In particular, the

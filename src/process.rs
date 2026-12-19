@@ -221,21 +221,51 @@ pub(crate) fn capture_with_input(
     limit: usize,
     input: Stdio,
 ) -> Result<std::process::Output> {
-    use std::{io::Read, os::fd::AsRawFd};
-    let program = std::path::Path::new(command.get_program())
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
+    let mut child = spawn_capture(command, input)?;
+    read_capture(command, &mut child, Instant::now() + timeout, limit)
+}
+
+/// When the caller already holds a maintenance lock, even the usual five
+/// seconds of SIGTERM grace must not extend a failed control operation.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn capture_until(
+    command: &mut Command,
+    deadline: Instant,
+    limit: usize,
+) -> Result<std::process::Output> {
+    ensure!(Instant::now() < deadline, "command deadline expired");
+    let mut child = spawn_capture(command, Stdio::null())?;
+    let result = read_capture(command, &mut child, deadline, limit);
+    if result.is_err() {
+        child.kill_now();
+    }
+    let output = result?;
+    ensure!(Instant::now() < deadline, "command deadline expired");
+    Ok(output)
+}
+
+fn spawn_capture(command: &mut Command, input: Stdio) -> Result<OwnedChild> {
     command
         .process_group(0)
         .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = OwnedChild {
-        child: command.spawn().context("launch backend control command")?,
-        ended: false,
-    };
+    Ok(OwnedChild::from_child(
+        command.spawn().context("launch backend control command")?,
+    ))
+}
+
+fn read_capture(
+    command: &Command,
+    child: &mut OwnedChild,
+    deadline: Instant,
+    limit: usize,
+) -> Result<std::process::Output> {
+    use std::{io::Read, os::fd::AsRawFd};
+    let program = std::path::Path::new(command.get_program())
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
     let mut stdout = child.child.stdout.take().context("missing stdout pipe")?;
     let mut stderr = child.child.stderr.take().context("missing stderr pipe")?;
     for fd in [stdout.as_raw_fd(), stderr.as_raw_fd()] {
@@ -248,7 +278,6 @@ pub(crate) fn capture_with_input(
     }
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let deadline = Instant::now() + timeout;
     let mut exited = None;
     let status = loop {
         for (pipe, bytes) in [
@@ -275,13 +304,12 @@ pub(crate) fn capture_with_input(
         if exited.is_some() {
             continue;
         }
+        let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(
-            Instant::now() < deadline,
-            "{} did not finish within {}s",
-            program,
-            timeout.as_secs()
+            !remaining.is_zero(),
+            "{program} did not finish before the deadline"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10).min(remaining));
     };
     Ok(std::process::Output {
         status,
@@ -868,6 +896,50 @@ fn descendants(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_until_bounds_both_pipes_and_reaps_without_a_grace_period() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let run = |script: &str, deadline| {
+            capture_until(
+                Command::new("/bin/sh")
+                    .current_dir(dir.path())
+                    .env_clear()
+                    .args(["-c", script]),
+                deadline,
+                4,
+            )
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = run("printf test; printf fail >&2; exit 113", deadline)?;
+        assert_eq!(result.status.code(), Some(113));
+        assert_eq!(result.stdout, b"test");
+        assert_eq!(result.stderr, b"fail");
+        for command in ["printf extra; exit 113", "printf extra >&2; exit 113"] {
+            assert!(
+                run(command, deadline)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("too large")
+            );
+        }
+        assert!(run(": > started", Instant::now()).is_err());
+        assert!(!dir.path().join("started").exists());
+
+        let start = Instant::now();
+        let error = run(
+            "trap '' TERM; exec /bin/sleep 10",
+            start + Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("did not finish before the deadline")
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+        Ok(())
+    }
 
     fn on(text: &str, port: u16) -> Result<Vec<(u32, IpAddr)>> {
         Listeners::parse(text)?.on(port)

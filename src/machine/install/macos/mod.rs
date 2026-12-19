@@ -21,7 +21,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tokio::{runtime::Builder, time::timeout};
+use tokio::{
+    runtime::Builder,
+    time::{timeout, timeout_at},
+};
 use uuid::Uuid;
 
 const SWITCH: &str = "/private/var/db/parcela/switching";
@@ -101,36 +104,42 @@ pub(crate) async fn wait_for_policy(machine: &Machine) -> Result<()> {
     Ok(())
 }
 
-fn claim(machine: &Machine, pid: i32) -> Result<()> {
-    Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            timeout(Duration::from_millis(600), async {
-                let mut stream = ipc::connect(&claim_socket(), machine.edge_uid).await?;
-                ensure!(ipc::peer(&stream)?.pid == pid, "unexpected edge process");
-                let challenge = Uuid::new_v4();
-                ipc::send(&mut stream, &challenge).await?;
-                let (reply, digest): (Uuid, String) = ipc::read(&mut stream).await?;
-                ensure!(
-                    reply == challenge && digest == policy::digest(&serde_json::to_vec(machine)?),
-                    "invalid launchd reservation confirmation"
-                );
-                Ok(())
-            })
-            .await?
-        })
+async fn claim(machine: &Machine, pid: i32) -> Result<()> {
+    timeout(Duration::from_millis(600), async {
+        let mut stream = ipc::connect(&claim_socket(), machine.edge_uid).await?;
+        ensure!(ipc::peer(&stream)?.pid == pid, "unexpected edge process");
+        let challenge = Uuid::new_v4();
+        ipc::send(&mut stream, &challenge).await?;
+        let (reply, digest): (Uuid, String) = ipc::read(&mut stream).await?;
+        ensure!(
+            reply == challenge && digest == policy::digest(&serde_json::to_vec(machine)?),
+            "invalid launchd reservation confirmation"
+        );
+        Ok(())
+    })
+    .await?
 }
 
-fn wait(mut verify: impl FnMut() -> Result<()>) -> Result<()> {
+fn wait<F: Future<Output = Result<()>>>(mut verify: impl FnMut(Jobs) -> F) -> Result<()> {
     let deadline = Instant::now() + WAIT;
-    while let Err(error) = verify() {
-        if Instant::now() >= deadline {
+    let retry = Duration::from_millis(125);
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    loop {
+        // Both print requests and the IPC probe share one budget across retries.
+        let jobs = Jobs::load_until(true, deadline)?;
+        let result = runtime.block_on(async { timeout_at(deadline.into(), verify(jobs)).await })?;
+        let Err(error) = result else {
+            ensure!(
+                Instant::now() < deadline,
+                "launchd readiness deadline expired"
+            );
+            return Ok(());
+        };
+        if deadline.saturating_duration_since(Instant::now()) <= retry {
             return Err(error);
         }
-        thread::sleep(Duration::from_millis(125));
+        thread::sleep(retry);
     }
-    Ok(())
 }
 
 fn pair(machine: &Machine, jobs: &Jobs) -> Result<()> {
@@ -151,13 +160,13 @@ pub(super) fn same_listener(older: &Documents, newer: &Documents) -> bool {
 }
 
 fn wait_for_claim(machine: &Machine) -> Result<()> {
-    wait(|| {
-        let jobs = Jobs::load(true)?;
+    wait(|jobs| async move {
         pair(machine, &jobs)?;
         claim(
             machine,
             jobs.pid(EDGE_JOB).context("launchd edge has no process")?,
         )
+        .await
     })
     .context("edge did not confirm both launchd sockets; machine policy has not been published")
 }
@@ -207,32 +216,24 @@ pub(super) fn before_policy(
     }
     if rotate && !upgrade {
         jobs.start(ISSUER_JOB, true)?;
-        wait(|| {
-            let expected = Jobs::load(true)?
-                .pid(ISSUER_JOB)
-                .context("issuer did not restart")?;
-            Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(async {
-                    let socket = ipc::connect(Path::new(ISSUER_SOCKET), machine.issuer_uid).await?;
-                    ensure!(
-                        ipc::peer(&socket)?.pid == expected,
-                        "issuer socket is stale"
-                    );
-                    Ok(())
-                })
+        wait(|jobs| async move {
+            let expected = jobs.pid(ISSUER_JOB).context("issuer did not restart")?;
+            let socket = ipc::connect(Path::new(ISSUER_SOCKET), machine.issuer_uid).await?;
+            ensure!(
+                ipc::peer(&socket)?.pid == expected,
+                "issuer socket is stale"
+            );
+            Ok(())
         })?;
     }
     Ok(upgrade)
 }
 
 fn wait_ready(machine: &Machine) -> Result<()> {
-    wait(|| {
-        let jobs = Jobs::load(true)?;
+    wait(|jobs| async move {
         ensure!(jobs.ready(machine), "launchd jobs are not ready");
         pair(machine, &jobs)?;
-        edge::confirm(machine)
+        edge::confirm_async(machine).await
     })
     .context("inspect org.parcela.edge and org.parcela.issuer, then rerun install")
 }

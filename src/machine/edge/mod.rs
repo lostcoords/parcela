@@ -10,6 +10,8 @@ pub mod dispatch;
 mod health;
 pub(crate) use health::active_accounts;
 pub use health::confirm;
+#[cfg(target_os = "macos")]
+pub(crate) use health::confirm_async;
 pub(crate) mod maintenance;
 pub mod protocol;
 mod session;

@@ -1,5 +1,7 @@
 //! The system domain owns two LaunchDaemons. Neither job runs as root.
 //! Only the edge has sockets. A pending handover cannot start serving HTTPS.
+mod report;
+
 use super::{
     identities::{EDGE, ISSUER},
     sockets,
@@ -25,6 +27,11 @@ pub const JOBS: [&str; 2] = [EDGE_JOB, ISSUER_JOB];
 const LEGACY: [&str; 2] = ["org.parcela.https", "org.parcela.lan"];
 const UNITS: &str = "/Library/LaunchDaemons";
 const TOOL: &str = "/bin/launchctl";
+const OUTPUT_LIMIT: usize = 1 << 20;
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
 
 pub fn plist(label: &str) -> String {
     format!("{UNITS}/{label}.plist")
@@ -95,19 +102,22 @@ pub fn check_host() -> Result<()> {
     Ok(())
 }
 
-fn invoke(args: &[&str]) -> Result<Output> {
-    Command::new(TOOL)
-        .args(args)
-        .current_dir("/")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .env("LC_ALL", "C")
-        .output()
-        .context("execute launchctl")
+fn invoke(args: &[&str], deadline: Instant) -> Result<Output> {
+    crate::process::capture_until(
+        Command::new(TOOL)
+            .args(args)
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("LC_ALL", "C"),
+        deadline,
+        OUTPUT_LIMIT,
+    )
+    .with_context(|| format!("execute launchctl {}", args[0]))
 }
 
-fn command(args: &[&str]) -> Result<String> {
-    let output = invoke(args)?;
+fn command(args: &[&str], deadline: Instant) -> Result<String> {
+    let output = invoke(args, deadline)?;
     ensure!(
         output.status.success(),
         "launchctl {} failed: {}",
@@ -121,30 +131,17 @@ fn target(name: &str) -> String {
     format!("system/{name}")
 }
 
-fn loaded(name: &str) -> Result<Option<String>> {
-    let output = invoke(&["print", &target(name)])?;
-    if output.status.code() == Some(113) {
-        // ESRCH in the launchd error domain. Other failures, including a
-        // permission denial, are never interpreted as an available label.
-        return Ok(None);
-    }
-    ensure!(output.status.success(), "cannot inspect launchd job {name}");
-    Ok(Some(String::from_utf8(output.stdout)?))
+fn loaded(name: &str, deadline: Instant) -> Result<Option<report::Job>> {
+    let output = invoke(&["print", &target(name)], deadline)?;
+    report::job(output, name, &plist(name))
 }
 
 pub fn verify_unit_paths() -> Result<()> {
     admin_directory(Path::new(UNITS))?;
-    let disabled = command(&["print-disabled", "system"])?;
+    let deadline = deadline();
+    let disabled = command(&["print-disabled", "system"], deadline)?;
+    report::enabled(&disabled, &JOBS)?;
     for name in JOBS {
-        ensure!(
-            !disabled.lines().any(|line| {
-                let Some((key, value)) = line.trim().split_once("=>") else {
-                    return false;
-                };
-                key.trim().trim_matches('"') == name && !matches!(value.trim(), "enabled" | "false")
-            }),
-            "launchd has disabled {name}; review that override before installing"
-        );
         ensure!(
             files::inspect(
                 &Path::new("/System/Library/LaunchDaemons").join(format!("{name}.plist"))
@@ -155,7 +152,7 @@ pub fn verify_unit_paths() -> Result<()> {
     }
     for name in LEGACY {
         ensure!(
-            files::inspect(Path::new(&plist(name)))?.is_none() && loaded(name)?.is_none(),
+            files::inspect(Path::new(&plist(name)))?.is_none() && loaded(name, deadline)?.is_none(),
             "legacy job {name} requires separate removal"
         );
     }
@@ -163,54 +160,22 @@ pub fn verify_unit_paths() -> Result<()> {
 }
 
 #[derive(Default)]
-pub struct Jobs(BTreeMap<&'static str, Option<i32>>);
-
-fn process(text: &str, label: &str) -> Result<Option<i32>> {
-    // launchctl's human-readable diagnostic is used only to reject unknown
-    // jobs. The running identity and policy are verified by kernel IPC.
-    let mut lines = text.lines();
-    ensure!(
-        lines.next().map(str::trim) == Some(format!("{} = {{", target(label)).as_str()),
-        "unexpected launchd service identity for {label}"
-    );
-    let mut fields = BTreeMap::new();
-    let mut depth = 1;
-    for line in lines {
-        let line = line.trim();
-        if line == "}" {
-            depth -= 1;
-            if depth == 0 {
-                break;
-            }
-        } else if line.ends_with('{') {
-            depth += 1;
-        } else if depth == 1
-            && let Some((k, v)) = line.split_once(" = ")
-        {
-            fields.insert(k, v);
-        }
-    }
-    ensure!(
-        fields.get("path").copied() == Some(plist(label).as_str())
-            && fields.get("program").copied() == Some(EXECUTABLE),
-        "refusing to operate on an unfamiliar launchd job {label}"
-    );
-    Ok(fields
-        .get("pid")
-        .and_then(|pid| pid.parse().ok())
-        .filter(|pid| *pid > 0))
-}
+pub struct Jobs(BTreeMap<&'static str, report::Job>);
 
 impl Jobs {
     pub fn load(managed: bool) -> Result<Self> {
+        Self::load_until(managed, deadline())
+    }
+
+    pub(super) fn load_until(managed: bool, deadline: Instant) -> Result<Self> {
         let mut jobs = Self::default();
         for label in JOBS {
-            if let Some(output) = loaded(label)? {
+            if let Some(job) = loaded(label, deadline)? {
                 ensure!(
                     managed,
                     "existing launchd job {label} is not owned by this installation"
                 );
-                jobs.0.insert(label, process(&output, label)?);
+                jobs.0.insert(label, job);
             }
         }
         Ok(jobs)
@@ -221,7 +186,7 @@ impl Jobs {
     }
 
     pub fn pid(&self, label: &str) -> Option<i32> {
-        self.0.get(label).copied().flatten()
+        self.0.get(label).and_then(|job| job.pid)
     }
 
     pub fn ready(&self, machine: &Machine) -> bool {
@@ -240,11 +205,12 @@ impl Jobs {
 
     pub fn stop(&self, label: &str) -> Result<()> {
         if self.0.contains_key(label) {
-            command(&["bootout", &target(label)])?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while loaded(label)?.is_some() {
-                ensure!(Instant::now() < deadline, "launchd did not release {label}");
-                thread::sleep(Duration::from_millis(100));
+            let deadline = deadline();
+            command(&["bootout", &target(label)], deadline)?;
+            while loaded(label, deadline)?.is_some() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                ensure!(!remaining.is_zero(), "launchd did not release {label}");
+                thread::sleep(Duration::from_millis(100).min(remaining));
             }
         }
         Ok(())
@@ -254,16 +220,16 @@ impl Jobs {
         if !self.0.contains_key(label) {
             bootstrap(label)?;
         } else if restart {
-            command(&["kickstart", "-k", &target(label)])?;
+            command(&["kickstart", "-k", &target(label)], deadline())?;
         } else if self.pid(label).is_none() {
-            command(&["kickstart", &target(label)])?;
+            command(&["kickstart", &target(label)], deadline())?;
         }
         Ok(())
     }
 }
 
 pub fn bootstrap(label: &str) -> Result<()> {
-    command(&["bootstrap", "system", &plist(label)])?;
+    command(&["bootstrap", "system", &plist(label)], deadline())?;
     Ok(())
 }
 
@@ -349,19 +315,6 @@ mod tests {
                 }
             }
         }
-        Ok(())
-    }
-
-    #[test]
-    fn never_adopt_a_job_by_name_or_nested_fields_alone() -> Result<()> {
-        let good = format!(
-            "system/{EDGE_JOB} = {{\n path = {}\n program = {EXECUTABLE}\n pid = 1337\n}}",
-            plist(EDGE_JOB)
-        );
-        assert_eq!(process(&good, EDGE_JOB)?, Some(1337));
-        assert!(process(&good.replace(EXECUTABLE, "/untrusted"), EDGE_JOB).is_err());
-        assert!(process(&good.replace(" path =", " extra = {\n path ="), EDGE_JOB).is_err());
-        assert!(process(&good, ISSUER_JOB).is_err());
         Ok(())
     }
 }
