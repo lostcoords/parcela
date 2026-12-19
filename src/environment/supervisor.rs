@@ -379,6 +379,36 @@ enum Stop {
     /// The exit code; `None` when it was killed or could not start.
     Done(Option<i32>),
 }
+
+/// Transient observations for the native owner. Never save an unsuccessful
+/// listener in Child or include request targets, command text or server bytes.
+#[derive(PartialEq)]
+enum ProbeFailure {
+    NoListener(u16),
+    Http(ListenerStamp, Option<u16>),
+    Exec(Option<i32>),
+    ExecTimeout,
+}
+
+impl std::fmt::Display for ProbeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoListener(port) => write!(f, "no loopback listener on port {port}"),
+            Self::Http(_, Some(code)) => {
+                write!(f, "readiness check returned HTTP {code} (expected 2xx)")
+            }
+            Self::Http(_, None) => f.write_str("readiness check received no valid HTTP status"),
+            Self::Exec(Some(code)) => write!(f, "readiness check exited with code {code}"),
+            Self::Exec(None) => f.write_str("readiness check ended without an exit code"),
+            Self::ExecTimeout => write!(
+                f,
+                "readiness check timed out after {}s",
+                PROBE_TIMEOUT.as_secs()
+            ),
+        }
+    }
+}
+
 struct Slot {
     state: State,
     identity: Option<Identity>,
@@ -389,11 +419,45 @@ struct Slot {
     restarts: u32,
     next_probe: Instant,
     probe: Option<(Running, Instant)>,
+    probe_failure: Option<ProbeFailure>,
     terminated: Option<Instant>,
     stop: Stop,
 }
 
 impl Slot {
+    /// Return whether the owner should publish a new readiness observation.
+    fn probe_http(
+        &mut self,
+        proof: Option<VerifiedListener>,
+        port: u16,
+        host: &str,
+        path: &str,
+        now: Instant,
+    ) -> Result<bool> {
+        let failure = match proof {
+            None => Some(ProbeFailure::NoListener(port)),
+            // Keep the last result between attempts only for the same socket.
+            Some(proof) if now < self.next_probe => match &self.probe_failure {
+                Some(ProbeFailure::Http(stamp, _)) if stamp == proof.stamp() => return Ok(false),
+                _ => None,
+            },
+            Some(proof) => {
+                self.next_probe = now + PROBE_PERIOD;
+                let status = native::probe_status(&proof, host, path)?;
+                if matches!(status, Some(200..=299)) {
+                    self.probe_failure = None;
+                    self.listener = Some(proof);
+                    self.healthy = true;
+                    return Ok(true);
+                }
+                Some(ProbeFailure::Http(proof.stamp().clone(), status))
+            }
+        };
+        let changed = self.probe_failure != failure;
+        self.probe_failure = failure;
+        Ok(changed)
+    }
+
     // A native service can be stopped for a live replacement. Never
     // mistake the resulting signal for a spontaneous failure.
     fn service_exit(&self, node: &Node) -> Option<i32> {
@@ -461,6 +525,7 @@ impl Supervisor {
                     lost_listener: None,
                     restarts: child.map_or(0, |child| child.restarts),
                     next_probe: now,
+                    probe_failure: None,
                     probe: activity
                         .and_then(|a| a.probe.as_ref())
                         .map(|guard| (adopt(guard), now)),
@@ -659,6 +724,7 @@ impl Supervisor {
             slot.healthy = false;
             slot.listener = None;
             slot.lost_listener = None;
+            slot.probe_failure = None;
             slot.started = true;
             slot.state = State::Running(Running::Native(task));
             if let Err(error) = self.authorize(gate, started) {
@@ -748,6 +814,7 @@ impl Supervisor {
             if node.launch.is_some() {
                 slot.identity = None;
                 slot.lost_listener = None;
+                slot.probe_failure = None;
             }
             if let Some((child, _)) = slot.probe.take() {
                 child.abort()?;
@@ -838,14 +905,11 @@ impl Supervisor {
                         }
                         anyhow::bail!("service {} port {port}: {error:#}", node.name);
                     }
-                } else if let Some(proof) = native::pin(&node.name, *port, root)?
-                    && now >= slot.next_probe
-                {
-                    slot.next_probe = now + PROBE_PERIOD;
-                    if native::ready(&proof, host, path)? {
-                        slot.listener = Some(proof);
-                        slot.healthy = true;
-                        changed = true;
+                } else {
+                    // Check for a conflicting listener even before service launch.
+                    let proof = native::pin(&node.name, *port, root)?;
+                    if root.is_some() {
+                        changed |= slot.probe_http(proof, *port, host, path, now)?;
                     }
                 }
                 continue;
@@ -860,12 +924,18 @@ impl Supervisor {
             if let Some((child, started)) = &mut slot.probe {
                 if let Some(status) = child.poll()? {
                     slot.healthy = status == Some(0);
+                    if node.launch.is_some() && !slot.healthy {
+                        slot.probe_failure = Some(ProbeFailure::Exec(status));
+                    }
                     slot.probe = None;
                     changed |= node.launch.is_some();
                 } else if started.elapsed() >= PROBE_TIMEOUT
                     && let Some((child, _)) = slot.probe.take()
                 {
                     child.abort()?;
+                    if node.launch.is_some() {
+                        slot.probe_failure = Some(ProbeFailure::ExecTimeout);
+                    }
                     changed |= node.launch.is_some();
                 }
                 continue;
@@ -884,6 +954,7 @@ impl Supervisor {
                 }
                 Some(Probe::Exec(check)) if node.launch.is_some() => {
                     let (task, gate) = native::Task::launch(node, check, None)?;
+                    slot.probe_failure = None;
                     slot.probe = Some((Running::Native(task), now));
                     self.authorize(gate, record)?;
                     changed = true;
@@ -922,7 +993,12 @@ impl Supervisor {
                     State::Running(_) => node.kind == Kind::Publisher || slot.healthy,
                     _ => false,
                 };
-                (!ready).then(|| format!("{}: waiting for startup or healthcheck", node.name))
+                (!ready).then(|| match &slot.probe_failure {
+                    Some(failure) if slot.terminated.is_none() => {
+                        format!("{}: {failure}", node.name)
+                    }
+                    _ => format!("{}: waiting for startup or healthcheck", node.name),
+                })
             })
             .collect()
     }

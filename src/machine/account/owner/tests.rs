@@ -12,11 +12,83 @@ fn until(mut check: impl FnMut() -> Result<bool>) -> Result<()> {
     Ok(())
 }
 
+fn start_graph(state: &Path, document: &str) -> Result<(std::path::PathBuf, Supervisor)> {
+    let source = state.join("checkout");
+    fs::create_dir(&source)?;
+    fs::write(source.join("parcela.yaml"), document)?;
+    let item = Catalog::fixture(&state.join("catalog"))?.register(&source, None)?;
+    let root = state.join(item.checkout.id.to_string());
+    let nodes = native::plan(
+        &Manifest::parse(document)?,
+        &item.checkout.resource(),
+        &root,
+        &[],
+        &BTreeMap::new(),
+        &native::Inputs::default(),
+        false,
+    )?;
+    let graph = Supervisor::new(nodes, &root)?;
+    Ok((root, graph))
+}
+
+#[test]
+fn readiness_timeout_keeps_the_last_probe_after_shutdown() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (root, mut graph) = start_graph(
+        &dir.path().canonicalize()?,
+        r#"version: 1
+project: demo
+services:
+  worker:
+    command: exec /bin/sleep 60
+    healthcheck: echo PRIVATE >&2; exit 19
+"#,
+    )?;
+    let lock = Lock::acquire(&root.join("owner.lock"))?;
+    let mut report = Report::starting(Uuid::new_v4(), &lock)?;
+    let expected = "worker: readiness check exited with code 19";
+    until(|| {
+        graph.tick(|state| report.save(&root, Some(state)))?;
+        report.update_phase(&mut graph, false);
+        Ok(graph.waiting() == [expected])
+    })?;
+    report.save(&root, Some(&graph))?;
+    let starting = Report::load(&root, report.run)?.unwrap();
+    assert_eq!(starting.phase, Phase::Starting);
+    assert_eq!(starting.waiting, [expected]);
+    assert_eq!(starting.reason(), None);
+    assert!(report.update_phase(&mut graph, true));
+    assert_eq!(report.phase, Phase::Stopping);
+    until(|| {
+        graph.tick(|state| report.save(&root, Some(state)))?;
+        Ok(graph.finished().is_some())
+    })?;
+    report.save(&root, Some(&graph))?;
+    let stopped = Report::load(&root, report.run)?.unwrap();
+    assert!(stopped.displayable() && stopped.waiting.is_empty());
+    assert_eq!(
+        stopped.reason(),
+        Some(format!("readiness_timeout: {expected}"))
+    );
+    Ok(())
+}
+
+#[test]
+fn many_waiting_services_keep_a_bounded_timeout_reason() {
+    let row = format!(
+        "{}: readiness check returned HTTP 403 (expected 2xx)",
+        "s".repeat(63)
+    );
+    let reason = readiness_timeout(&vec![row.clone(); 256]);
+    assert!(reason.starts_with(&format!("readiness_timeout: {row}, ")));
+    assert!(reason.ends_with(" more"));
+    assert!(reason.len() <= MAX_ERROR_BYTES);
+}
+
 fn run_worker(exit: Option<i32>, sibling: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let state = dir.path().canonicalize()?;
     let source = state.join("checkout");
-    fs::create_dir(&source)?;
     let mut document = format!(
         r#"version: 1
 project: demo
@@ -31,19 +103,7 @@ services:
     if sibling {
         document.push_str("  sibling: {command: 'exec /bin/sleep 60'}\n");
     }
-    fs::write(source.join("parcela.yaml"), &document)?;
-    let item = Catalog::fixture(&state.join("catalog"))?.register(&source, None)?;
-    let root = state.join(item.checkout.id.to_string());
-    let nodes = native::plan(
-        &Manifest::parse(&document)?,
-        &item.checkout.resource(),
-        &root,
-        &[],
-        &BTreeMap::new(),
-        &native::Inputs::default(),
-        false,
-    )?;
-    let mut graph = Supervisor::new(nodes, &root)?;
+    let (root, mut graph) = start_graph(&state, &document)?;
     let lock = Lock::acquire(&root.join("owner.lock"))?;
     let mut report = Report::starting(Uuid::new_v4(), &lock)?;
     until(|| {

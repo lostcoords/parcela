@@ -558,19 +558,22 @@ pub(super) fn verify_named(
     Ok(())
 }
 
-/// A connection error or non-2xx response can be normal during startup.
-/// Never send a health request on a socket with uncertain ownership.
-pub(super) fn ready(proof: &VerifiedListener, host: &str, path: &str) -> Result<bool> {
+/// Only the numeric status is safe to report. A connection or protocol
+/// failure is retryable, but uncertain socket ownership must fail the run.
+pub(super) fn probe_status(
+    proof: &VerifiedListener,
+    host: &str,
+    path: &str,
+) -> Result<Option<u16>> {
     let stream = match TcpStream::connect_timeout(&proof.address(), Duration::from_millis(150)) {
         Ok(stream) => stream,
         Err(_) => {
             proof.revalidate()?;
-            return Ok(false);
+            return Ok(None);
         }
     };
     proof.verify_connected(&stream)?;
-    let ready =
-        crate::http::status_on(stream, host, path).is_ok_and(|code| (200..300).contains(&code));
+    let status = crate::http::status_on(stream, host, path).ok();
     proof.revalidate()?;
-    Ok(ready)
+    Ok(status.filter(|code| (100..600).contains(code)))
 }

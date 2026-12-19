@@ -405,6 +405,30 @@ def stopped_service_record(stopped, peer):
         report.write_bytes(original)
 
 
+def check_readiness_timeout(manifest, origin, headers):
+    manifest.write_text(MANIFEST.replace("healthcheck: /", "healthcheck: '/readiness-denied?key=PRIVATE_query'"))
+    waiting = "web: readiness check returned HTTP 403 (expected 2xx)"
+    failure = "readiness_timeout: " + waiting
+
+    def dashboard_status():
+        _, data = request(origin, "/api/state", headers=headers)
+        return next(row for row in json.loads(data)["workspaces"] if row["path"] == str(home("alice")))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        launch = pool.submit(cli, "alice", "up", success=False)
+        poll(lambda: cli("alice", "status")["waiting"] == [waiting])
+        for row in (cli("alice", "status"), dashboard_status()):
+            assert row["state"] == "starting" and row["waiting"] == [waiting], row
+            assert not row["ready"] and row["endpoints"][0]["route"] != "published"
+            assert "PRIVATE_" not in json.dumps(row)
+        assert waiting in run("alice", "parcela", "-C", home("alice"), "status")
+        assert launch.result()["error"] == failure
+    poll(lambda: not cli("alice", "status")["active"])
+    for row in (cli("alice", "status"), dashboard_status()):
+        assert row["state"] == "failed" and row["reason"] == failure, row
+        assert not row["waiting"] and "PRIVATE_" not in json.dumps(row)
+
+
 def exercise():
     for login in USERS:
         user = pwd.getpwnam(login)
@@ -679,6 +703,7 @@ with socket.socket(socket.AF_UNIX) as control:
     assert (home("alice")/"web-stops").read_text().splitlines()==["done"]
     print("PASS a failed custom stop holds its lease until a run-checked retry of unfinished stops",flush=True)
     origin, headers = dashboard("alice")
+    check_readiness_timeout(manifest, origin, headers)
 
     def check_exit(active, code, state, web_pid=None):
         reason = f"worker exited with code {code}" if code else None

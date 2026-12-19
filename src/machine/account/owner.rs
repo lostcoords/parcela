@@ -36,6 +36,24 @@ use uuid::Uuid;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
+const MAX_ERROR_BYTES: usize = 4096;
+
+fn readiness_timeout(waiting: &[String]) -> String {
+    let mut reason = String::from("readiness_timeout: ");
+    for (index, row) in waiting.iter().enumerate() {
+        if index > 0 {
+            reason.push_str(", ");
+        }
+        // Keep complete rows and leave room for the count of omitted services.
+        if reason.len() + row.len() + 32 > MAX_ERROR_BYTES {
+            reason.push_str(&format!("and {} more", waiting.len() - index));
+            break;
+        }
+        reason.push_str(row);
+    }
+    reason
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -121,7 +139,7 @@ impl Report {
         let pending = graph.waiting();
         let failure = graph.failure(!self.reached_ready).or_else(|| {
             (!self.reached_ready && !pending.is_empty() && timed_out)
-                .then(|| format!("readiness_timeout: {}", pending.join(", ")))
+                .then(|| readiness_timeout(&pending))
         });
         // Stop on a startup failure or when the last service has exited.
         // A replacement can briefly leave the graph without live children.
@@ -162,7 +180,10 @@ impl Report {
                 .waiting
                 .iter()
                 .all(|w| w.len() <= 128 && !w.contains(char::is_control))
-            && self.error.as_ref().is_none_or(|e| e.len() <= 4096)
+            && self
+                .error
+                .as_ref()
+                .is_none_or(|e| e.len() <= MAX_ERROR_BYTES)
     }
 
     pub fn load(root: &Path, run: Uuid) -> Result<Option<Self>> {

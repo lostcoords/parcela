@@ -182,6 +182,11 @@ fn summary(value: &Value) -> String {
             lines.push(format!("  {}", field(key)));
         }
     }
+    if let Some(waiting) = value["waiting"].as_array() {
+        for row in waiting.iter().filter_map(Value::as_str) {
+            lines.push(format!("  {}", row.escape_debug()));
+        }
+    }
     if let Some(state) = value["checkout_state"].as_str()
         && state != "verified"
     {
@@ -810,6 +815,13 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_summary_includes_waiting_services() {
+        let pending = "web: readiness check returned HTTP 403 (expected 2xx)";
+        let value = json!({"state":"starting", "waiting":[pending]});
+        assert!(summary(&value).lines().any(|row| row.trim() == pending));
+    }
 
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     #[test]

@@ -12,6 +12,9 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
+        if self.path.startswith("/readiness-denied?"):
+            self.send_error(403, "PRIVATE_reason", "PRIVATE_body")
+            return
         if self.path == "/upstream-failure":
             self.close_connection = True
             return

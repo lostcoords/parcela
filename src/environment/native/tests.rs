@@ -511,6 +511,9 @@ fn child_server(role: &str) {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
+    if role == "delayed-web" {
+        until(|| path.join("response").exists());
+    }
     let address = format!("127.0.0.1:{}", env("PORT"));
     let mut listener = TcpListener::bind(&address).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -562,6 +565,12 @@ fn child_server(role: &str) {
         assert_eq!(headers[0], "GET /health/status?pass=1 HTTP/1.1");
         assert!(headers.contains(&format!("Host: {}:34567", env("PARCELA_HOSTNAME"))));
         assert!(headers.contains(&"X-Forwarded-Proto: https".to_owned()));
+        if role == "delayed-web" {
+            stream
+                .write_all(&fs::read(path.join("response")).unwrap())
+                .unwrap();
+            continue;
+        }
         let code = if path.join("allow").exists() {
             204
         } else {
@@ -598,6 +607,11 @@ fn supervisor_revalidates_the_ready_socket() {
         native::listeners(children, &fixture.endpoints, &fixture.ports)
     };
     assert!(listeners(&supervisor.children()).unwrap().is_none());
+    assert!(
+        supervisor
+            .waiting()
+            .contains(&"web: readiness check returned HTTP 503 (expected 2xx)".into())
+    );
     fs::write(fixture.file("allow"), b"ok").unwrap();
     until(|| {
         supervisor.tick(|_| Ok(())).unwrap();
@@ -627,6 +641,59 @@ fn supervisor_revalidates_the_ready_socket() {
         fs::read_to_string(fixture.file("setup")).unwrap(),
         "setup\n"
     );
+}
+
+#[test]
+fn native_readiness_reports_only_the_current_probe_and_clears_on_success() {
+    let fixture = Fixture::new(&APP.replace("ROLE: web", "ROLE: delayed-web"));
+    let port = fixture.endpoints[0].backend_port;
+    let mut nodes = fixture.plan().unwrap();
+    let worker = nodes.iter_mut().find(|node| node.name == "worker").unwrap();
+    worker.probe = Some(super::Probe::Exec(
+        r#"test -f "$PARCELA_DATA_DIR/permit" || exit 23"#.into(),
+    ));
+    let mut supervisor = Supervisor::new(nodes, &fixture.runtime).unwrap();
+    let no_listener = format!("web: no loopback listener on port {port}");
+    until(|| {
+        supervisor.tick(|_| Ok(())).unwrap();
+        let waiting = supervisor.waiting();
+        waiting.contains(&no_listener)
+            && waiting.contains(&"worker: readiness check exited with code 23".into())
+    });
+    fs::write(fixture.file("permit"), "").unwrap();
+    for (response, expected) in [
+        (
+            "PRIVATE invalid status\r\n",
+            "web: readiness check received no valid HTTP status",
+        ),
+        (
+            "HTTP/1.1 403 PRIVATE\r\nSet-Cookie: PRIVATE\r\n\r\nPRIVATE",
+            "web: readiness check returned HTTP 403 (expected 2xx)",
+        ),
+    ] {
+        fs::write(fixture.file("response"), response).unwrap();
+        until(|| {
+            supervisor.tick(|_| Ok(())).unwrap();
+            supervisor.waiting() == [expected]
+        });
+        assert!(supervisor.children()["web"].listener.is_none());
+        assert!(
+            native::listeners(&supervisor.children(), &fixture.endpoints, &fixture.ports)
+                .unwrap()
+                .is_none()
+        );
+    }
+    fs::write(fixture.file("response"), "HTTP/1.1 200 OK\r\n\r\n").unwrap();
+    fs::write(fixture.file("rebind"), "swap").unwrap();
+    until(|| fixture.file("rebound").exists());
+    supervisor.tick(|_| Ok(())).unwrap();
+    assert!(!supervisor.waiting().iter().any(|row| row.contains("403")));
+    until(|| {
+        supervisor.tick(|_| Ok(())).unwrap();
+        supervisor.waiting().is_empty()
+    });
+    assert!(supervisor.children()["web"].listener.is_some());
+    shutdown(&mut supervisor);
 }
 
 #[test]
@@ -1201,8 +1268,10 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
                         || native::listeners(&children, &fixture.endpoints, &fixture.ports);
                     let recovered = restore().unwrap().unwrap();
                     let host = format!("{}:34567", fixture.endpoints[0].hostname);
-                    assert!(
-                        native::ready(&recovered["web"], &host, "/health/status?pass=1").unwrap()
+                    assert_eq!(
+                        native::probe_status(&recovered["web"], &host, "/health/status?pass=1")
+                            .unwrap(),
+                        Some(204)
                     );
                     fs::write(fixture.file("rebind"), "swap").unwrap();
                     until(|| fixture.file("rebound").exists());
