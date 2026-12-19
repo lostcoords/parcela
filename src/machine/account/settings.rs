@@ -173,6 +173,22 @@ mod tests {
     }
 
     #[test]
+    fn documented_account_settings_match_the_parser() -> Result<()> {
+        let guide = include_str!("../../../specs/native-installation.md");
+        let (_, section) = guide
+            .split_once("### Set personal limits and storage")
+            .unwrap();
+        let (_, yaml) = section.split_once("```yaml\n").unwrap();
+        let (yaml, _) = yaml.split_once("\n```").unwrap();
+        let home = tempfile::tempdir()?;
+        let path = home.path().canonicalize()?;
+        let settings = Settings::parse(yaml, &path, 2)?;
+        assert_eq!(settings.data_home.as_ref(), Some(&path));
+        assert_eq!(settings.max_runs, Some(1));
+        Ok(())
+    }
+
+    #[test]
     fn only_a_private_owner_file_can_select_home_data_or_lower_the_limit() -> Result<()> {
         let dir = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))

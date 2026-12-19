@@ -5,18 +5,10 @@ use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 
 #[test]
-fn matches_the_installer() {
-    let mut value = serde_json::to_value(schemars::schema_for!(Request)).unwrap();
-    value["$id"] = "urn:parcela:policy-v1".into();
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/specs/schema/policy-v1.json");
-    let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
-    if std::env::var_os("PARCELA_UPDATE_SCHEMA").is_some() {
-        std::fs::write(path, &text).unwrap();
-    }
-    assert_eq!(
-        std::fs::read_to_string(path).unwrap_or_default(),
-        text,
-        "regenerate with PARCELA_UPDATE_SCHEMA=1 cargo test --lib --features native-review,native-lan policy_schema"
+fn native_schema_matches_the_installer() {
+    crate::machine::schema::check(
+        "policy-v1",
+        serde_json::json!(schemars::schema_for!(Request)),
     );
 }
 
