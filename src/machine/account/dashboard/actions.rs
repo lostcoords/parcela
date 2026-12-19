@@ -3,8 +3,8 @@
 use super::{
     Agent,
     browser::Session,
-    confirmation::{Intent, Pending, retirement_digest},
-    policy,
+    confirmation::{Intent, Pending},
+    policy, retirement,
 };
 use crate::{
     machine::{
@@ -92,16 +92,15 @@ impl Agent {
             return self.visitors(&item, id).await;
         }
         if let Ok((id, "retirement")) = workspace(&path) {
-            let item = Catalog::open(&self.account, false)?.get(id)?;
             let Applied::Retirement(services) = self.link.request(Action::Retirement(id)).await?
             else {
                 anyhow::bail!("retire_pending")
             };
-            return Ok(
-                json!({"workspace":id,"digest":retirement_digest(&item.checkout)?,
-                "source":item.checkout.source,"project":item.checkout.project_id,
-                "revision":item.revision,"service_definitions":services}),
-            );
+            return spawn_blocking(move || {
+                let item = Catalog::open(&self.account, false)?.get(id)?;
+                retirement::review(&self.account, &item, services)
+            })
+            .await?;
         }
         spawn_blocking(move || self.details(&path)).await?
     }

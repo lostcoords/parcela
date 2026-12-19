@@ -31,7 +31,7 @@ function checkout(i, name, project, state, role = 'primary') {
   const active = ready || state === 'starting';
   const hostname = `${name}-k4h7nv2q5z.localhost`;
   return {
-    workspace: workspaceId(i), revision: i, name, path: '/home/ari/code/' + name, project, vcs: 'git', role,
+    workspace: workspaceId(i), revision: i, name, path: '/home/ari/code/' + name, project, vcs: 'git', role, checkout_state: 'verified',
     active, ready, application_ready: ready, run: workspaceId(i + 100), state, account: 'ari',
     ports: { cache: 49341 }, owner_pid: active ? 63421 : null, release_pending: false,
     endpoints: [{ service: 'web', hostname, url: `https://${hostname}:32761`, backend_port: 49156,
@@ -50,7 +50,7 @@ const workspaces = [
   checkout(4, 'docs', 'docs', 'stopped'),
   checkout(5, 'job-retries', 'platform', 'failed', 'preview'),
   checkout(6, 'billing', 'platform', 'uncertain', 'preview'),
-  checkout(7, 'preview', 'storefront', 'stopped', 'preview')
+  { ...checkout(7, 'preview', 'storefront', 'stopped', 'preview'), vcs: 'jj', checkout_state: 'missing' }
 ];
 const state = {
   csrf, account: { alias: 'ari', login: 'ari', uid: 1000 }, workspaces,
@@ -72,6 +72,18 @@ const plan = {
 };
 const resource = { id: workspaceId(50), project: 'docs', external: false, source: workspaces[3].path, data: '/home/ari/.local/share/parcela/data/' + workspaceId(50),
   declared: { files: ['old-uploads'], sqlite: [] }, snapshots: {}, setup: { status: 'pending', generation: 7 } };
+const retirement = {
+  digest: 'registration-1', source_state: 'verified', inventory_available: true, last_teardown: true,
+  service_definitions: ['svc:app-abcdefghij', 'svc:app-bbcdefghij'],
+  last_urls: [{ service: 'web', url: workspaces[3].endpoints[0].url }],
+  resource: { data: resource.data, declared: resource.declared, snapshots: ['baseline'], compose: {
+    project: 'parcela-' + workspaceId(4).replaceAll('-', ''), context: 'rootless', daemon: 'c'.repeat(64),
+    services: ['cache'], observed: { containers: { cache: 'a'.repeat(64) }, networks: { private: 'b'.repeat(64) },
+      retained_volumes: { cache_storage: '2026-01-01' } }
+  } }
+};
+const missing = { digest: 'registration-2', source_state: 'missing', inventory_available: false,
+  resource: null, last_urls: null, last_teardown: null, service_definitions: [] };
 const dir = await mkdtemp(join(tmpdir(), 'parcela-dashboard-browser-'));
 const failures = [];
 const writes = [];
@@ -169,9 +181,9 @@ async function respond(route) {
   if (path === '/api/workspaces/' + workspaces[0].workspace + '/visitors/' + exampleShare.id) {
     return ok({ workspace: workspaces[0].workspace, share: exampleShare, visitors: exampleVisitors });
   }
-  if (ws && (action === 'plan' || action === 'retirement')) return ok({ ...plan,
-    service_definitions: action === 'retirement' ? ['svc:app-abcdefghij', 'svc:app-bbcdefghij'] : [],
-    revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project });
+  if (ws && (action === 'plan' || action === 'retirement')) return ok({
+    revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project, vcs: ws.vcs,
+    ...(action === 'plan' ? plan : ws.vcs === 'jj' ? missing : retirement) });
   if (ws && action === 'logs') return ok({ web: ['Listening', bad], worker: ['run complete'] });
   throw new Error('Unexpected path ' + path);
 }
@@ -307,10 +319,47 @@ try {
   await click('Review', dialog);
   await confirm('Save snapshot', docs + 'snapshot', { digest: plan.digest, name: 'next' });
   await env('docs').locator('.disclosure').click();
+  const beforeRetirement = writes.length;
   await click('Retire checkout', env('docs'));
-  await dialog.getByText('svc:app-abcdefghij', {exact:true}).waitFor();
-  await dialog.getByText('svc:app-bbcdefghij', {exact:true}).waitFor();
-  await confirm('Retire checkout', docs + 'retire', { digest: plan.digest });
+  for (const name of [workspaces[3].path, workspaces[3].workspace, 'Git worktree', 'Verified at last status check',
+      'Branch and commit', 'Unknown. Parcela did not inspect edits.', workspaces[3].endpoints[0].url,
+      'svc:app-abcdefghij', 'svc:app-bbcdefghij', 'Declared on the last run. Retirement skips it.', resource.data,
+      'old-uploads', 'baseline', 'cache · ' + 'a'.repeat(64), 'private · ' + 'b'.repeat(64), 'cache_storage']) {
+    await dialog.getByText(name, { exact: true }).waitFor();
+  }
+  assert.equal(await dialog.locator('a, .command').count(), 0);
+  await dialog.getByText(/No hooks run/).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  assert(await dialog.locator('#panel').evaluate(panel => panel.scrollWidth === panel.clientWidth));
+  retirement.resource.snapshots.push('second');
+  retirement.resource.compose.observed = null;
+  retirement.resource.compose.volumes = ['data'];
+  retirement.resource.compose.networks = ['private'];
+  await click('Refresh review', dialog);
+  await dialog.getByText(/baseline\s+second/).waitFor();
+  await dialog.getByText(/No Docker inventory recorded/).waitFor();
+  assert.equal(await dialog.getByText('cache_storage').count(), 0);
+  assert.equal(writes.length, beforeRetirement);
+  await confirm('Retire checkout', docs + 'retire', { digest: retirement.digest });
+  const preview = page.locator('article').filter({ hasText: workspaces[6].path });
+  await preview.locator('.disclosure').click();
+  missing.revision = workspaces[6].revision + 1;
+  const beforeStale = sequence;
+  await click('Retire checkout', preview);
+  await dialog.getByText(/Checkout identity changed/).waitFor();
+  assert.equal(sequence, beforeStale);
+  assert.equal(await by('Retire checkout', dialog).count(), 0);
+  await click('Cancel', dialog);
+  delete missing.revision;
+  await click('Retire checkout', preview);
+  await dialog.getByText('jj workspace', { exact: true }).waitFor();
+  await dialog.getByText('Missing', { exact: true }).waitFor();
+  await dialog.getByText('parcela -w ' + workspaces[6].workspace + ' reconnect PATH', { exact: true }).waitFor();
+  await dialog.getByText(/could not verify the inventory/).waitFor();
+  await dialog.getByText(/No verified run record/).waitFor();
+  await confirm('Retire checkout', '/api/workspaces/' + workspaceId(7) + '/retire', { digest: missing.digest });
+  await page.setViewportSize({ width: 1366, height: 900 });
 
   await nav('Projects');
   await page.getByRole('heading', { name: 'storefront', exact: true }).waitFor();

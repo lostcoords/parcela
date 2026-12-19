@@ -254,6 +254,22 @@ impl Client {
 }
 
 impl Binding {
+    /// Only show the saved inventory. Never send the recipe or ownership
+    /// claim to a browser, or contact a Docker engine for a registration change.
+    pub(super) fn recorded(&self, resource: &Resource) -> Result<Value> {
+        ensure!(
+            self.enrollment == resource.enrollment
+                && self.resource == resource.id
+                && self.project == resource.compose_project(),
+            "Compose record belongs to another resource"
+        );
+        Ok(json!({
+            "project": self.project, "context": self.context, "daemon": self.daemon,
+            "services": self.services, "networks": self.networks, "volumes": self.volumes,
+            "observed": self.observed, "cleanup_started": self.cleanup_started,
+        }))
+    }
+
     fn reserve(resource: &Resource, manifest: &Manifest, context: Engine) -> Result<Self> {
         let compose = manifest.compose().context("no Compose service declared")?;
         Self::reserve_spec(resource, compose, context)

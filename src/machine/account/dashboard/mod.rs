@@ -9,6 +9,7 @@ mod fixture;
 pub(in crate::machine) mod private_http;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 pub(in crate::machine) mod remote;
+mod retirement;
 use super::{Agent, ipc, policy};
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};

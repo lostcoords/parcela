@@ -708,6 +708,42 @@ impl Inventory {
 }
 
 #[test]
+fn retirement_only_reports_the_registration_owners_saved_inventory() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let workspace = f.workspace("old")?;
+    assert!(inv.retirement(&workspace)?.is_none());
+    let (_db, data) = f.seeded(&workspace)?;
+    inv.snapshot(&workspace, &f.manifest, "baseline")?;
+    let mut record = inv.get(workspace.context.id.parse()?)?.unwrap();
+    let mut binding = serde_json::json!({
+        "context":"rootless", "daemon":"test-engine-01234567", "project":record.compose_project(),
+        "enrollment":record.enrollment, "resource":record.id, "claim":Uuid::new_v4(),
+        "services":["cache"], "networks":["private"], "volumes":["cache_data"],
+        "observed":{"containers":{"cache":"a".repeat(64)}, "networks":{"private":"b".repeat(64)},
+            "retained_volumes":{"cache_data":"2026-01-01"}}
+    });
+    record.compose = Some(serde_json::from_value(binding.clone())?);
+    inv.save(&record)?;
+    let source = &workspace.context.source;
+    fs::rename(source, source.with_file_name("moved"))?;
+    let saved = inv.retirement(&workspace)?.unwrap();
+    assert_eq!(saved["data"], serde_json::json!(data));
+    assert_eq!(saved["snapshots"], serde_json::json!(["baseline"]));
+    assert_eq!(saved["compose"]["observed"], binding["observed"]);
+    assert!(saved["compose"].get("claim").is_none());
+    assert!(saved.get("checkout_identity").is_none());
+    let mut foreign = inv.clone();
+    foreign.enrollment = Uuid::new_v4();
+    assert!(foreign.retirement(&workspace).is_err());
+    binding["resource"] = serde_json::json!(Uuid::new_v4());
+    record.compose = Some(serde_json::from_value(binding)?);
+    inv.save(&record)?;
+    assert!(inv.retirement(&workspace).is_err());
+    Ok(())
+}
+
+#[test]
 fn same_label_cannot_substitute_an_unreviewed_source() -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;

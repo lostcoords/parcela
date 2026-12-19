@@ -1212,6 +1212,74 @@
     panel.append(element('h3', '', 'Named ports'), note(plan.ports.join(', ') || 'None declared'));
   }
 
+  function retirementReview(ws, plan) {
+    const { source_state, vcs, last_urls, last_teardown, resource } = plan;
+    const kind = { git: 'Git worktree', jj: 'jj workspace', directory: 'Plain directory' }[vcs];
+    const source = { verified: 'Verified', replaced: 'Replaced or redirected', missing: 'Missing' }[source_state];
+    const list = items => items.length ? code(items.map(clean).join('\n')) : 'None recorded';
+    panel.replaceChildren(
+      div('warning', icon('issues'), 'Retirement permanently ends this registration and all its local URLs. Registering again creates new URLs.'),
+      note('Parcela leaves source files, edits, data and snapshots untouched. No hooks run.'),
+      fields({
+        Environment: clean(ws.name), Project: clean(plan.project), 'Registration ID': code(ws.workspace),
+        Source: code(clean(plan.source)), 'Directory identity': source || 'Unknown', 'Registered as': kind || 'Unknown',
+        ...(vcs === 'directory' ? {} : {
+          'Repository identity': source_state === 'verified' && ws.checkout_state === 'verified' ? 'Verified at last status check' : 'Unknown',
+          [vcs === 'git' ? 'Branch and commit' : 'Workspace and revision']: 'Unknown',
+          'Local changes': 'Unknown. Parcela did not inspect edits.'
+        })
+      }));
+    if (source_state !== 'verified') {
+      panel.append(note('If you moved the checkout, you can keep its URLs by reconnecting the original directory instead.'),
+        code('parcela -w ' + ws.workspace + ' reconnect PATH'));
+    }
+    panel.append(element('h3', '', 'Local URLs from the last recorded run'));
+    if (last_urls?.length) {
+      for (const item of last_urls) panel.append(fields({ [clean(item.service)]: code(clean(item.url)) }));
+    } else {
+      panel.append(note(last_urls ? 'This run had no local URLs.' : 'Unknown. No verified run record is available.'));
+    }
+    if (plan.service_definitions?.length) {
+      panel.append(element('h3', '', 'Reserved Tailscale Services'),
+        note('After retirement, ask the administrator to verify and remove these definitions from the installation policy and tailnet. Parcela never deletes a Service from the control plane.'));
+      for (const service of plan.service_definitions) panel.append(code(clean(service)));
+    }
+    panel.append(element('h3', '', 'Retained data'),
+      fields({ 'Teardown hook': last_teardown == null ? 'Unknown' :
+        last_teardown ? 'Declared on the last run. Retirement skips it.' : 'None declared on the last run.' }));
+    if (resource) {
+      panel.append(fields({
+        'Data directory': code(clean(resource.data)), 'Recorded files': list(resource.declared.files),
+        'Recorded SQLite': list(resource.declared.sqlite), Snapshots: list(resource.snapshots)
+      }));
+    } else {
+      panel.append(note(plan.inventory_available ? 'No data, snapshots or dependencies recorded for this registration.' :
+        'Data, snapshots and dependencies are unknown. Parcela could not verify the inventory.'));
+    }
+    const compose = resource?.compose;
+    if (compose) {
+      const { observed } = compose;
+      const ids = entries => list(Object.entries(entries).map(([name, id]) => name + ' · ' + id));
+      panel.append(element('h3', '', 'Retained Compose dependencies'),
+        note('Parcela leaves containers, networks and volumes on the engine. This inventory comes from saved records.'),
+        fields({
+          Project: code(clean(compose.project)), Engine: label(compose.context), Daemon: code(clean(compose.daemon)),
+          Services: list(compose.services),
+          ...(observed ? {
+            Containers: ids(observed.containers), Networks: ids(observed.networks), Volumes: list(Object.keys(observed.retained_volumes))
+          } : {
+            'Planned networks': list(compose.networks), 'Planned volumes': list(compose.volumes),
+            'Created resources': 'Unknown. No Docker inventory recorded.'
+          })
+        }));
+      if (compose.cleanup_started) panel.append(note('A previous dependency cleanup was started. Check the engine for remaining resources.'));
+    } else if (resource) {
+      panel.append(note('No Compose dependencies recorded.'));
+    }
+    panel.append(button('Refresh review', () => review(state.workspaces.find(item => item.workspace === ws.workspace) || ws, 'retire'),
+      { glyph: 'refresh' }));
+  }
+
   async function review(ws, action) {
     const retire = action === 'retire';
     const id = openDialog(retire ? 'Review retirement' : action === 'up' ? 'Review start' : 'Commands & data', true);
@@ -1219,24 +1287,19 @@
     try {
       const plan = await api(workspacePath(ws, retire ? 'retirement' : 'plan'));
       if (id !== modal || !state) return;
-      if (plan.workspace !== ws.workspace || plan.revision !== ws.revision || !plan.digest || plan.source !== ws.path || plan.project !== ws.project) {
+      if (plan.workspace !== ws.workspace || plan.revision !== ws.revision || !plan.digest ||
+          plan.source !== ws.path || plan.project !== ws.project || (retire && plan.vcs !== ws.vcs)) {
         throw new Error('Checkout identity changed. Close this review and refresh.');
       }
       const { digest } = plan;
-      panel.replaceChildren(fields({
-        Environment: clean(ws.name), Project: clean(plan.project), Source: code(clean(plan.source))
-      }));
       if (retire) {
-        panel.append(note('Retire this stopped registration and its local URLs. The source checkout and workspace data will remain on disk.'));
-        panel.append(fields({ 'Registration ID': code(ws.workspace) }));
-        if (plan.service_definitions?.length) {
-          panel.append(element('h3', '', 'Reserved Tailscale Services'),
-            note('After retirement, ask the administrator to verify and remove these definitions from the installation policy and tailnet. Parcela never deletes a Service from the control plane.'));
-          for (const service of plan.service_definitions) panel.append(code(clean(service)));
-        }
+        retirementReview(ws, plan);
         await prepare(ws, 'retire', { digest }, 'Retire checkout', 'Checkout retired', { classes: 'destructive' });
         return;
       }
+      panel.replaceChildren(fields({
+        Environment: clean(ws.name), Project: clean(plan.project), Source: code(clean(plan.source))
+      }));
       panel.append(div('warning', icon('issues'), `These commands run as ${state.account.login}. Review the checkout and only start code you trust.`));
       commands(plan);
       if (ws.environment_file) {

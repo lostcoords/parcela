@@ -152,6 +152,42 @@ pub fn inventory(account: &Account) -> Result<Vec<Resource>> {
     Inventory::open(account)?.list()
 }
 
+/// The checkout and its data may be missing. Match the original claim
+/// without visiting either path, scanning other records or acquiring a lock.
+pub(super) fn retirement(
+    account: &Account,
+    workspace: &Workspace,
+) -> Result<Option<serde_json::Value>> {
+    Inventory::open(account)?.retirement(workspace)
+}
+
+impl Inventory {
+    fn retirement(&self, workspace: &Workspace) -> Result<Option<serde_json::Value>> {
+        let context = &workspace.context;
+        let Some(record) = self.get(context.id.parse()?)? else {
+            return Ok(None);
+        };
+        ensure!(
+            record.enrollment == self.enrollment
+                && record.project == context.project_id
+                && record.checkout_identity == workspace.identity
+                && record.source == context.source
+                && record.data == self.runtime(record.id).join("data"),
+            "data record does not match the registration"
+        );
+        let compose = record
+            .compose
+            .as_ref()
+            .map(|c| c.recorded(&record))
+            .transpose()?;
+        Ok(Some(serde_json::json!({
+            "data": record.data, "declared": record.declared,
+            "snapshots": record.snapshots.keys().collect::<Vec<_>>(),
+            "compose": compose
+        })))
+    }
+}
+
 /// Rebind the path of this exact checkout while its operation and owner
 /// locks are held. Never move files, initialize data or change setup state.
 pub(super) fn reconnect(

@@ -44,7 +44,15 @@ A fresh registration checks [retained storage](native-installation.md#inspect-re
 
 The catalog reserves the destination while the data inventory verifies the same account, workspace, project, source identity, runtime and data directories. Only its recorded source path can change. A missing inventory record with existing data blocks the operation. After interruption, check status by ID. If it still shows the previous path, repeat the same reconnect with the same destination. A retry recognizes an inventory write that finished before the catalog committed. Retain the original files throughout recovery.
 
-To retire a missing registration, inspect it in the dashboard and explicitly confirm retirement. Retirement ends its local URL reservations permanently and leaves the source and data on disk. A new checkout gets new IDs and origins. Retained data requires a separate decision before setup.
+## Retire a registration
+
+Stop the workspace, expand it under **Environments** and choose **Retire checkout**. Review the path and registration ID, especially when two worktrees have the same label. If you moved the checkout and want to keep its URLs, cancel and reconnect the original directory.
+
+The review checks the directory identity and shows the repository check from the last status report. Branch, revision and local edits remain unknown. The review opens no files inside the checkout and runs no Git, jj or Docker commands. It works even if the path is missing, redirected or replaced, or the manifest no longer parses.
+
+Check the last recorded local URLs and teardown declaration, saved data paths, snapshot names and Compose inventory. **Refresh review** reads the records again. A missing or unverifiable record cannot establish what remains on disk or on a Docker engine.
+
+Confirmation permanently retires the registration and **all** its reserved local URLs, including names absent from the last run. It runs no hooks and leaves source, data, snapshots, containers, networks and volumes untouched. A new registration gets new IDs and origins. Retained data requires a separate decision before setup.
 
 ## Verification
 
