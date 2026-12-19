@@ -68,14 +68,29 @@ fn finish(file: File, size: u64, hash: &str, active: impl Fn() -> Result<()>) ->
         CHANGED
     );
     drop(file);
+    verify(&read, size, hash, active)?;
+    Ok(read)
+}
+
+pub(super) fn verify(
+    file: &File,
+    size: u64,
+    hash: &str,
+    active: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file() && metadata.len() == size, CHANGED);
     let mut digest = Sha256::new();
-    chunks(&read, size, |chunk| {
+    chunks(file, size, |chunk| {
         active()?;
         digest.update(chunk);
         Ok(())
     })?;
-    ensure!(hex(&digest.finalize()) == hash, CHANGED);
-    Ok(read)
+    ensure!(
+        file.metadata()?.len() == size && hex(&digest.finalize()) == hash,
+        CHANGED
+    );
+    Ok(())
 }
 
 pub(super) fn image(

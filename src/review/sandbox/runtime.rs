@@ -28,6 +28,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    pub(in crate::review) fn check_service_identity(uid: u32) -> Result<()> {
+        identity(uid, &fs::read_to_string("/proc/thread-self/status")?)
+    }
+
     pub fn lifetime(&self) -> Duration {
         self.lifetime
     }
@@ -35,7 +39,7 @@ impl Runtime {
     /// `prefix` contains bin/qemu-system-x86_64, lib and share/qemu.
     /// The digest is lowercase SHA-256 from independent provisioning.
     pub fn open(uid: u32, prefix: &Path, sha256: &str, lifetime: Duration) -> Result<Self> {
-        identity(uid, &fs::read_to_string("/proc/thread-self/status")?)?;
+        Self::check_service_identity(uid)?;
         ensure!(
             prefix.is_absolute()
                 && prefix.as_os_str().len() <= 4096
@@ -84,7 +88,7 @@ impl Runtime {
     }
 
     pub(super) fn check(&self) -> Result<()> {
-        self.check_identity(&fs::read_to_string("/proc/thread-self/status")?)?;
+        Self::check_service_identity(self.uid)?;
         for item in [&self.executable, &self.libraries, &self.firmware] {
             item.check(self.uid)?;
         }

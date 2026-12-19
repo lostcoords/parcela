@@ -546,7 +546,7 @@ fn check_group(group: &str, passwd: &str, name: &str, gid: u32, login: &str) -> 
 
 /// Reject every untrusted ancestor before descending. Never canonicalize a
 /// user-supplied link as root. The remaining race is with the administrator.
-pub(super) fn admin_directory(path: &Path) -> Result<()> {
+pub(crate) fn admin_directory(path: &Path) -> Result<()> {
     ensure!(path.is_absolute(), "expected absolute path");
     let mut dir = PathBuf::new();
     for component in path.components() {
@@ -584,7 +584,7 @@ pub(super) fn check_admin_acl(path: &Path) -> Result<()> {
     macos::path_acl(path, None, enrollment)
 }
 
-pub(super) fn admin_file(path: &Path) -> Result<File> {
+pub(crate) fn admin_file(path: &Path) -> Result<File> {
     let file = open_admin_file(path)?;
     #[cfg(target_os = "macos")]
     macos::file_acl(&file, None, false)?;

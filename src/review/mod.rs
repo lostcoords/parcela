@@ -7,6 +7,8 @@ pub mod control;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod installation;
+#[cfg(feature = "private-ingress")]
+pub mod provision;
 pub mod sandbox;
 pub mod source;
 

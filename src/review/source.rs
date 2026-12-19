@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 const INVALID: &str = "invalid trusted review manifest";
 const CHANGED: &str = "review source or image changed";
+pub(super) const MAX_MANIFEST_BYTES: usize = 8192;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,7 +62,7 @@ fn sha256(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 
-fn digest(value: &str, length: usize) -> bool {
+pub(super) fn digest(value: &str, length: usize) -> bool {
     value.len() == length
         && value
             .bytes()
@@ -73,7 +74,10 @@ impl Manifest {
     /// The expected digest comes from trusted provisioning, never from
     /// the object transport, the browser, or the manifest itself.
     pub fn verify(bytes: &[u8], expected: &str) -> Result<Self> {
-        ensure!(bytes.len() <= 8192 && sha256(bytes) == expected, INVALID);
+        ensure!(
+            bytes.len() <= MAX_MANIFEST_BYTES && sha256(bytes) == expected,
+            INVALID
+        );
         let policy: Policy = serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!(INVALID))?;
         ensure!(
             policy.version == 1
@@ -111,6 +115,16 @@ impl Manifest {
         self.policy.account == policy.account
             && self.policy.repository == policy.repository
             && self.policy.slug.eq_ignore_ascii_case(&policy.slug)
+    }
+
+    /// Preflight without allocating guest storage. Preparation independently
+    /// checks the sealed copies before exporting any reviewed source.
+    #[cfg(feature = "private-ingress")]
+    pub(super) fn check_images(&self, kernel: &File, initrd: &File) -> Result<()> {
+        for (file, pin) in [(kernel, &self.policy.kernel), (initrd, &self.policy.initrd)] {
+            sealed::verify(file, pin.bytes, &pin.sha256, || Ok(()))?;
+        }
+        Ok(())
     }
 
     pub fn inputs(&self) -> &Inputs {
