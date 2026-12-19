@@ -661,16 +661,16 @@ impl AsyncWrite for Port {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    struct Peer {
+    pub(in crate::review) struct Peer {
         port: UnixStream,
         session: Uuid,
     }
 
     impl Peer {
-        async fn attach() -> (ReviewChannel, Self) {
+        pub(in crate::review) async fn attach() -> (ReviewChannel, Self) {
             let (broker, mut port) = UnixStream::pair().unwrap();
             let launch = Uuid::new_v4();
             let (backend, session) = tokio::join!(ReviewChannel::attach(launch, broker), async {
@@ -710,11 +710,13 @@ mod tests {
             .unwrap();
         }
 
+        pub(in crate::review) async fn accept(&mut self, id: u32) {
+            self.receive(id, OPEN).await;
+            self.send(id, READY, &[]).await;
+        }
+
         async fn open(&mut self, backend: &ReviewChannel, id: u32) -> Channel {
-            let (stream, _) = tokio::join!(backend.open(), async {
-                self.receive(id, OPEN).await;
-                self.send(id, READY, &[]).await;
-            });
+            let (stream, _) = tokio::join!(backend.open(), self.accept(id));
             stream.unwrap()
         }
     }

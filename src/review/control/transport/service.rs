@@ -362,3 +362,6 @@ impl Portal {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
