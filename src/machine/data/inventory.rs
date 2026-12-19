@@ -29,6 +29,11 @@ impl View {
                 "setup_uncertain: inspect the saved setup result and data for {} before retrying",
                 self.id
             );
+            ensure!(
+                !resource.compose.as_ref().is_some_and(|c| c.cleanup_started),
+                "Compose cleanup is pending, inspect resource {} before starting",
+                self.id
+            );
         } else if let Some(first) = self.retained.first() {
             anyhow::bail!(
                 "retained_data: inspect ~/.local/share/parcela/resources/{}.json and confirm a new empty workspace before setup",
@@ -252,6 +257,7 @@ impl Inventory {
             generation: 0,
             snapshots: Default::default(),
             restored_from: restored.map(str::to_owned),
+            compose: None,
         };
         Ok(record)
     }

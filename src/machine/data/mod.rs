@@ -6,6 +6,7 @@
 //! that no processes remain for snapshot, restore and retention decisions.
 //! A snapshot cannot confer ownership of an existing data directory.
 
+pub mod compose;
 mod inventory;
 
 use super::policy::Account;
@@ -46,6 +47,8 @@ pub struct Resource {
     pub setup: Setup,
     pub snapshots: BTreeMap<String, String>,
     pub restored_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose: Option<compose::Binding>,
     pub generation: i64,
     checkout_identity: String,
     data_identity: String,

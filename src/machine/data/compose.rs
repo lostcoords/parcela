@@ -1,0 +1,456 @@
+//! Ownership checks for stopped Compose resources. Nothing here starts an
+//! image, publishes a port or runs "compose down". Native Compose launch
+//! remains gated on proving container port ownership. A volume is always
+//! retained, even when all of its observable properties match.
+use super::{Account, Inventory, Manifest, Resource, Workspace};
+use crate::{process, project::compose::service_name, state::private::Identity};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    Machine,
+    Rootless,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    pub context: Engine,
+    pub daemon: String,
+    pub project: String,
+    enrollment: Uuid,
+    resource: Uuid,
+    claim: Uuid,
+    services: BTreeSet<String>,
+    networks: BTreeSet<String>,
+    volumes: BTreeSet<String>,
+    observed: Option<Cleanup>,
+    #[serde(default)]
+    pub(super) cleanup_started: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Cleanup {
+    pub containers: BTreeMap<String, String>,
+    pub networks: BTreeMap<String, String>,
+    pub retained_volumes: BTreeMap<String, String>,
+}
+
+/// Require an explicit local endpoint. No inherited context, registry,
+/// project plugin path, Docker config, shell profile or environment file.
+struct Client {
+    path: PathBuf,
+    socket: Identity,
+    deadline: Instant,
+}
+
+impl Client {
+    fn open(engine: Engine) -> Result<Self> {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        ensure!(
+            uid != 0,
+            "Compose inspection requires an unprivileged account"
+        );
+        let (path, owner) = match engine {
+            Engine::Machine => (PathBuf::from("/run/docker.sock"), 0),
+            Engine::Rootless => (PathBuf::from(format!("/run/user/{uid}/docker.sock")), uid),
+        };
+        let parent = path.parent().context("missing Docker runtime")?;
+        let dir = fs::symlink_metadata(parent)?;
+        let m = fs::symlink_metadata(&path)?;
+        ensure!(
+            path.canonicalize()? == path
+                && dir.is_dir()
+                && dir.uid() == owner
+                && dir.mode() & 0o022 == 0
+                && m.file_type().is_socket()
+                && m.uid() == owner
+                && m.mode() & 0o002 == 0,
+            "unverified Docker socket"
+        );
+        Ok(Self {
+            socket: Identity::read(&path)?,
+            deadline: Instant::now() + Duration::from_secs(25),
+            path,
+        })
+    }
+
+    fn query(&self, args: &[&str]) -> Result<String> {
+        ensure!(self.socket.matches(&self.path), "Docker socket changed");
+        let mut cmd = Command::new("/usr/bin/docker");
+        cmd.current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin")
+            .env("HOME", "/nonexistent")
+            .args(["--config", "/nonexistent", "--host"])
+            .arg(format!("unix://{}", self.path.display()))
+            .args(args);
+        let timeout = self.deadline.saturating_duration_since(Instant::now());
+        ensure!(!timeout.is_zero(), "Docker inspection timed out");
+        let output = process::capture(&mut cmd, timeout.min(Duration::from_secs(5)), 4_000_000)?;
+        ensure!(
+            self.socket.matches(&self.path) && output.status.success(),
+            "Docker inspection failed"
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    }
+
+    fn daemon(&self) -> Result<String> {
+        let id = self.query(&["info", "--format", "{{.ID}}"])?;
+        ensure!(
+            (16..=128).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-:".contains(&b)),
+            "missing Docker identity"
+        );
+        Ok(id)
+    }
+
+    fn objects(&self, kind: &str, project: &str) -> Result<Vec<String>> {
+        let mut args = vec![kind, "ls", "--quiet"];
+        if kind == "container" {
+            args.push("--all");
+        }
+        if kind != "volume" {
+            args.push("--no-trunc");
+        }
+        let label = format!("label=com.docker.compose.project={project}");
+        let labelled = self.query(&[&args[..], &["--filter", &label]].concat())?;
+        let names: Vec<_> = labelled.lines().map(str::to_owned).collect();
+        ensure!(names.len() <= 64, "too many Compose {kind} resources");
+        // A matching object without labels is an ownership conflict too.
+        let prefix = format!("name={project}");
+        let occupied = self.query(&[&args[..], &["--filter", &prefix]].concat())?;
+        ensure!(
+            occupied.lines().all(|n| names.iter().any(|id| id == n)),
+            "unowned Docker {kind} uses the requested project"
+        );
+        Ok(names)
+    }
+
+    fn inspect(&self, kind: &str, id: &str) -> Result<Value> {
+        ensure!(
+            service_name(id) && !id.starts_with('-'),
+            "invalid Docker identifier"
+        );
+        let body = self.query(&[kind, "inspect", "--format", "{{json .}}", "--", id])?;
+        Ok(serde_json::from_str(&body)?)
+    }
+}
+
+impl Binding {
+    fn reserve(resource: &Resource, manifest: &Manifest, context: Engine) -> Result<Self> {
+        let compose = manifest.compose().context("no Compose service declared")?;
+        ensure!(
+            !compose.started.is_empty() && compose.ports.is_empty() && compose.routes.is_empty(),
+            "only resolved Compose projects without published ports can be inspected"
+        );
+        let names = |items: &Vec<String>| -> Result<BTreeSet<String>> {
+            let set: BTreeSet<_> = items.iter().cloned().collect();
+            ensure!(
+                set.len() <= 64 && set.len() == items.len() && set.iter().all(|n| service_name(n)),
+                "invalid Compose resource names"
+            );
+            Ok(set)
+        };
+        let client = Client::open(context)?;
+        let daemon = client.daemon()?;
+        let project = resource.compose_project();
+        for kind in ["container", "network", "volume"] {
+            ensure!(
+                client.objects(kind, &project)?.is_empty(),
+                "retained Compose {kind} requires inspection before setup"
+            );
+        }
+        ensure!(client.daemon()? == daemon, "Docker engine changed");
+        Ok(Self {
+            context,
+            daemon,
+            project,
+            resource: resource.id,
+            enrollment: resource.enrollment,
+            claim: Uuid::new_v4(),
+            services: names(&compose.started)?,
+            volumes: names(&compose.volumes)?,
+            networks: names(&compose.networks)?,
+            observed: None,
+            cleanup_started: false,
+        })
+    }
+
+    fn labels(&self) -> BTreeMap<&'static str, String> {
+        BTreeMap::from([
+            ("run.parcela.enrollment", self.enrollment.to_string()),
+            ("run.parcela.resource", self.resource.to_string()),
+            ("run.parcela.claim", self.claim.to_string()),
+        ])
+    }
+
+    /// Generated only for the pinned checkout. Project-defined resource
+    /// names cannot override the verified project and volume names.
+    pub fn overlay(&self) -> Value {
+        let map = |names: &BTreeSet<String>| {
+            names
+                .iter()
+                .map(|name| (name.clone(), json!({"labels":self.labels()})))
+                .collect::<BTreeMap<_, _>>()
+        };
+        json!({"services":map(&self.services),"volumes":map(&self.volumes),"networks":map(&self.networks)})
+    }
+
+    fn key(&self, labels: &Value, kind: &str) -> Result<String> {
+        ensure!(
+            labels["com.docker.compose.project"] == self.project
+                && self.labels().iter().all(|(k, v)| labels[*k] == *v),
+            "foreign Compose {kind} labels"
+        );
+        let key = labels[format!("com.docker.compose.{kind}")]
+            .as_str()
+            .context("missing Compose label")?;
+        ensure!(service_name(key), "invalid Compose object key");
+        Ok(key.to_owned())
+    }
+
+    fn inspect(&self, record: &Resource) -> Result<Cleanup> {
+        ensure!(
+            self.resource == record.id
+                && self.enrollment == record.enrollment
+                && self.project == record.compose_project(),
+            "Compose owner changed"
+        );
+        let client = Client::open(self.context)?;
+        ensure!(client.daemon()? == self.daemon, "Docker engine changed");
+        let mut result = Cleanup::default();
+        for id in client.objects("volume", &self.project)? {
+            let volume = client.inspect("volume", &id)?;
+            let key = self.key(&volume["Labels"], "volume")?;
+            ensure!(
+                self.volumes.contains(&key)
+                    && format!("{}_{key}", self.project) == id
+                    && volume["Name"] == id
+                    && volume["Scope"] == "local"
+                    && volume["Driver"] == "local"
+                    && volume["Options"].is_null(),
+                "unverified Compose volume"
+            );
+            let created = volume["CreatedAt"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .context("missing volume creation time")?;
+            result.retained_volumes.insert(id, created.to_owned());
+        }
+        ensure!(
+            self.volumes.len() == result.retained_volumes.len(),
+            "missing Compose volume"
+        );
+        for id in client.objects("network", &self.project)? {
+            let network = client.inspect("network", &id)?;
+            let key = self.key(&network["Labels"], "network")?;
+            ensure!(
+                self.networks.contains(&key)
+                    && network["Name"] == format!("{}_{key}", self.project)
+                    && network["Id"] == id
+                    && network["Driver"] == "bridge"
+                    && result.networks.insert(key, id).is_none(),
+                "unverified Compose network"
+            );
+        }
+        for id in client.objects("container", &self.project)? {
+            let container = client.inspect("container", &id)?;
+            let key = self.key(&container["Config"]["Labels"], "service")?;
+            let host = &container["HostConfig"];
+            ensure!(
+                self.services.contains(&key)
+                    && container["Id"] == id
+                    && matches!(
+                        container["State"]["Status"].as_str(),
+                        Some("created" | "exited")
+                    )
+                    && host["NetworkMode"] != "host"
+                    && host["PublishAllPorts"] == false
+                    && (host["PortBindings"].is_null()
+                        || host["PortBindings"]
+                            .as_object()
+                            .is_some_and(|p| p.is_empty())),
+                "Compose container must be stopped and private"
+            );
+            for mount in container["Mounts"]
+                .as_array()
+                .context("missing container mounts")?
+            {
+                ensure!(
+                    mount["Type"] == "volume"
+                        && mount["Name"]
+                            .as_str()
+                            .is_some_and(|name| result.retained_volumes.contains_key(name)),
+                    "unverified Compose mount"
+                );
+            }
+            ensure!(
+                result.containers.insert(key, id).is_none(),
+                "duplicate Compose service"
+            );
+        }
+        ensure!(client.daemon()? == self.daemon, "Docker engine changed");
+        Ok(result)
+    }
+
+    fn verify(&self, scope: &Cleanup) -> Result<()> {
+        if let Some(expected) = &self.observed {
+            // Containers and networks can disappear only after an explicit
+            // cleanup decision for this exact list of IDs.
+            // A replaced ID, new object or missing volume is never implicit.
+            ensure!(
+                (scope == expected || self.cleanup_started)
+                    && scope.retained_volumes == expected.retained_volumes
+                    && scope
+                        .containers
+                        .iter()
+                        .all(|(name, id)| expected.containers.get(name) == Some(id))
+                    && scope
+                        .networks
+                        .iter()
+                        .all(|(name, id)| expected.networks.get(name) == Some(id)),
+                "Compose resource identity changed"
+            );
+        } else {
+            ensure!(
+                !self.cleanup_started
+                    && scope.containers.len() == self.services.len()
+                    && scope.networks.len() == self.networks.len(),
+                "incomplete Compose project"
+            );
+        }
+        Ok(())
+    }
+}
+
+enum Inspection<'a> {
+    Record,
+    Preview,
+    BeginCleanup(&'a Cleanup),
+}
+
+impl Inventory {
+    fn bind(&self, ws: &Workspace, manifest: &Manifest, context: Engine) -> Result<Binding> {
+        let record = self
+            .inspect(ws, manifest)?
+            .resource
+            .context("no recorded data")?;
+        ensure!(
+            record.compose.is_none(),
+            "Compose resources are already pinned"
+        );
+        let binding = Binding::reserve(&record, manifest, context)?;
+        let _lock = self.lock()?;
+        let mut current = self
+            .inspect(ws, manifest)?
+            .resource
+            .context("data ownership changed")?;
+        ensure!(
+            current.generation == record.generation && current.compose.is_none(),
+            "concurrent Compose assignment"
+        );
+        current.compose = Some(binding.clone());
+        self.save(&current)?;
+        Ok(binding)
+    }
+
+    fn inspect_stopped(
+        &self,
+        ws: &Workspace,
+        manifest: &Manifest,
+        action: Inspection<'_>,
+    ) -> Result<Cleanup> {
+        let record = self
+            .inspect(ws, manifest)?
+            .resource
+            .context("no recorded data")?;
+        let binding = record
+            .compose
+            .as_ref()
+            .context("no pinned Compose project")?;
+        ensure!(
+            matches!(action, Inspection::Record) == binding.observed.is_none(),
+            "incomplete or already recorded Compose assignment"
+        );
+        let scope = binding.inspect(&record)?;
+        binding.verify(&scope)?;
+        let _lock = self.lock()?;
+        let mut current = self
+            .inspect(ws, manifest)?
+            .resource
+            .context("data ownership changed")?;
+        ensure!(
+            current.generation == record.generation && current.compose == record.compose,
+            "Compose assignment changed"
+        );
+        let binding = current.compose.as_mut().context("missing assignment")?;
+        match action {
+            Inspection::Record => binding.observed = Some(scope.clone()),
+            Inspection::Preview => return Ok(scope),
+            Inspection::BeginCleanup(expected) => {
+                ensure!(
+                    !binding.cleanup_started && expected == &scope,
+                    "Compose cleanup changed, review the remaining resources"
+                );
+                binding.cleanup_started = true;
+            }
+        }
+        self.save(&current)?;
+        Ok(scope)
+    }
+}
+
+/// Reserve the engine and a unique ownership label before Compose creates
+/// anything. These operations are available to the trusted account only.
+pub fn pin(
+    account: &Account,
+    ws: &Workspace,
+    manifest: &Manifest,
+    context: Engine,
+) -> Result<Binding> {
+    Inventory::open(account)?.bind(ws, manifest, context)
+}
+
+/// Save the exact stopped container and network IDs after creation.
+pub fn record(account: &Account, ws: &Workspace, manifest: &Manifest) -> Result<Cleanup> {
+    Inventory::open(account)?.inspect_stopped(ws, manifest, Inspection::Record)
+}
+
+/// Revalidate the pinned engine, labels, mounts and IDs immediately before
+/// showing the remaining resources to the owner. Never remove a volume.
+pub fn preview(account: &Account, ws: &Workspace, manifest: &Manifest) -> Result<Cleanup> {
+    Inventory::open(account)?.inspect_stopped(ws, manifest, Inspection::Preview)
+}
+
+/// Persist the owner's approval for exactly these IDs before cleanup. This
+/// neither mutates the engine nor permits deletion of any volume. A later
+/// preview rejects replacements while tolerating interrupted removal.
+pub fn begin_cleanup(
+    account: &Account,
+    ws: &Workspace,
+    manifest: &Manifest,
+    expected: &Cleanup,
+) -> Result<()> {
+    Inventory::open(account)?.inspect_stopped(ws, manifest, Inspection::BeginCleanup(expected))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -32,7 +32,7 @@ done
         bsdtar -xf "$package" -C "$root" --no-same-owner
     done
 )
-if [[ $guest == "$base/scripts/live/native-guest.sh" ]]; then
+if [[ $guest == "$base/scripts/live/native-"* ]]; then
     (
         cd "$base"
         cargo build --locked --features native --bin parcela
