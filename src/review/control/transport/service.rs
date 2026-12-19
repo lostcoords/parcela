@@ -5,6 +5,7 @@ use super::*;
 use crate::{
     ingress::Backend,
     review::{authority::Revocation, channel::ReviewChannel, control::State, sandbox::Guest},
+    state::private::Lock,
 };
 use anyhow::Context;
 use hyper::{Method, body::Bytes};
@@ -19,6 +20,9 @@ use tokio::{
 };
 
 pub(in crate::review::control) struct Registry {
+    // Remain the sole owner of the role after the listener stops. The last
+    // provider or teardown worker still holds its Arc<State> and registry.
+    _ownership: Lock,
     assignment: Assignment,
     peers: Mutex<HashMap<Uuid, Peer>>,
 }
@@ -90,9 +94,11 @@ impl Registry {
                 && ipc::uid() == assignment.review_uid,
             "wrong review enrollment"
         );
+        let ownership = Lock::acquire(&endpoint.socket.with_extension("lock"))?;
         let listener = ipc::bind(&endpoint.socket, 0o660).await?;
         Ok((
             Self {
+                _ownership: ownership,
                 assignment,
                 peers: Mutex::default(),
             },

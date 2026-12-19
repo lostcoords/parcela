@@ -180,14 +180,20 @@ impl Task {
             revoked,
         };
         let result = live.deliver(&mut guest, &mut portal).await;
+        // Cancellation below is unconditional cleanup. Preserve the actual
+        // outcome before marking the run closed and retiring the ticket.
+        let failed = result.is_err() && !self.run.stop.ended();
         self.run.cancel();
         guest.revoke();
         // A failed drain must retain its audit. Guest's process guard still
         // stops the verified guest on this path.
         portal.withdraw().await?;
         guest.stop().await?;
-        result?;
-        Ok(Phase::Stopped)
+        Ok(if failed {
+            Phase::Failed
+        } else {
+            Phase::Stopped
+        })
     }
 }
 
@@ -219,6 +225,9 @@ impl Live<'_> {
             tokio::select! {
                 biased;
                 _=self.task.cancelled(&self.revoked)=>anyhow::bail!("review ended"),
+                // Before Publish no reply is due. If the edge withdrew the
+                // reservation, release the verified guest without a drain.
+                _=portal.lost(), if !portal.active()=>anyhow::bail!("review reservation lost"),
                 _=beat.tick()=>{
                     ensure!(self.active() && boot_time()? < guest.valid_until() && guest.alive(),"review expired");
                     if portal.active(){ensure!(guest.live() && portal.heartbeat(None).await?,"preview withdrawn");}

@@ -247,6 +247,7 @@ async fn cancelling_a_shutdown_waiter_cannot_release_a_worker_or_keep_tls_alive(
     let coverage = site.coverage.clone();
     let (release, gate) = std::sync::mpsc::channel::<()>();
     drop(site.control.0.state.tasks.blocking(move || gate.recv())?);
+    let lock = site._sockets.path().join("review.lock");
     let retained = site.control.clone();
     let timeout = Duration::from_millis(15);
     assert!(
@@ -261,10 +262,14 @@ async fn cancelling_a_shutdown_waiter_cannot_release_a_worker_or_keep_tls_alive(
             .await
             .is_err()
     );
+    assert!(crate::state::private::Lock::try_acquire(&lock)?.is_none());
     release.send(())?;
     let (a, b) = tokio::join!(site.shutdown(), retained.shutdown());
     a?;
     b?;
     assert!(replacement.active());
+    drop(retained);
+    drop(site.control);
+    assert!(crate::state::private::Lock::try_acquire(&lock)?.is_some());
     Ok(())
 }
