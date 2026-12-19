@@ -80,16 +80,38 @@ pub(super) fn authorize(req: &Request<impl Sized>, sni: &str, port: u16) -> Resu
         || (headers.contains_key(header::CONTENT_LENGTH)
             && headers.contains_key(header::TRANSFER_ENCODING))
         || connection_options(headers).any(|opt| {
-            opt.eq_ignore_ascii_case(b"content-length")
-                || opt.eq_ignore_ascii_case(b"transfer-encoding")
+            // A connection option must never make authentication, framing or
+            // browser-origin evidence disappear on the hop to the application.
+            matches!(
+                opt.to_ascii_lowercase().as_slice(),
+                b"content-length"
+                    | b"transfer-encoding"
+                    | b"authorization"
+                    | b"cookie"
+                    | b"origin"
+                    | b"host"
+                    | b"sec-websocket-key"
+                    | b"sec-websocket-version"
+                    | b"sec-websocket-protocol"
+                    | b"sec-websocket-extensions"
+            )
         })
     {
         return Err(StatusCode::BAD_REQUEST);
     }
     let wants_upgrade = headers.contains_key(header::UPGRADE)
         || connection_options(headers).any(|opt| opt.eq_ignore_ascii_case(b"upgrade"));
-    if wants_upgrade && !websocket(req) {
-        return Err(StatusCode::BAD_REQUEST);
+    if wants_upgrade {
+        if !websocket(req) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        // WebSocket handshakes don't use a CORS preflight. Browser upgrades
+        // must come from the exact HTTPS origin this listener admitted.
+        let origin = single(headers, header::ORIGIN)
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .and_then(|v| v.strip_prefix("https://"))
+            .ok_or(StatusCode::FORBIDDEN)?;
+        check_authority(origin, sni, port).map_err(|_| StatusCode::FORBIDDEN)?;
     }
     Ok(())
 }
@@ -173,14 +195,28 @@ fn reserved_cookie(pair: &[u8]) -> bool {
         .next()
         .unwrap_or_default()
         .trim_ascii();
-    [
-        "parcela_device",
-        "__Host-parcela_device",
-        "__Host-parcela-review",
-        "__Host-parcela-login",
-    ]
-    .iter()
-    .any(|key| name.eq_ignore_ascii_case(key.as_bytes()))
+    name.eq_ignore_ascii_case(b"parcela_device")
+        || name.get(..b"__Host-parcela".len()).is_some_and(|prefix| {
+            prefix.eq_ignore_ascii_case(b"__Host-parcela")
+                && matches!(name.get(prefix.len()), Some(b'-' | b'_'))
+        })
+}
+
+// Parcela assigns an origin per app. Only forward host-only cookies. This
+// cannot constrain JavaScript or distinguish a parent cookie on the way in.
+fn app_cookie(field: &HeaderValue) -> bool {
+    let mut fields = field.as_bytes().split(|b| *b == b';');
+    let pair = fields.next().unwrap_or_default();
+    pair.contains(&b'=')
+        && !reserved_cookie(pair)
+        && !fields.any(|attribute| {
+            attribute
+                .split(|b| *b == b'=')
+                .next()
+                .unwrap_or_default()
+                .trim_ascii()
+                .eq_ignore_ascii_case(b"domain")
+        })
 }
 
 pub(super) fn prepare_request(
@@ -229,7 +265,7 @@ pub(super) fn prepare_response(headers: &mut HeaderMap, websocket: bool) {
     let cookies: Vec<_> = headers
         .get_all(header::SET_COOKIE)
         .iter()
-        .filter(|field| !reserved_cookie(field.as_bytes()))
+        .filter(|field| app_cookie(field))
         .cloned()
         .collect();
     headers.remove(header::SET_COOKIE);
@@ -325,10 +361,10 @@ mod tests {
         assert_eq!(authorize(&r, APP, 1443), Ok(()));
     }
 
-    #[test]
-    fn only_a_complete_http1_websocket_negotiation_upgrades() {
+    fn upgrade() -> Request<()> {
         let mut r = request(APP);
         for (name, value) in [
+            ("origin", "https://one.localhost"),
             ("connection", "keep-alive, Upgrade"),
             ("upgrade", "WebSocket"),
             ("sec-websocket-version", "13"),
@@ -336,6 +372,12 @@ mod tests {
         ] {
             r.headers_mut().append(name, value.parse().unwrap());
         }
+        r
+    }
+
+    #[test]
+    fn only_a_complete_http1_websocket_negotiation_upgrades() {
+        let mut r = upgrade();
         assert_eq!(authorize(&r, APP, 443), Ok(()));
         assert!(websocket(&r));
         let mut h = r.headers().clone();
@@ -358,6 +400,75 @@ mod tests {
         r.headers_mut()
             .insert(header::UPGRADE, "h2c".parse().unwrap());
         assert_eq!(authorize(&r, APP, 443), Err(StatusCode::BAD_REQUEST));
+    }
+
+    #[test]
+    fn upgrade_requires_one_matching_https_origin() {
+        let denied = Err(StatusCode::FORBIDDEN);
+        let mut req = upgrade();
+        req.headers_mut().remove(header::ORIGIN);
+        assert_eq!(authorize(&req, APP, 443), denied);
+        for origin in [
+            "null",
+            "http://one.localhost",
+            "https://one.localhost/",
+            "https://two.localhost",
+            "https://one.localhost:1443",
+            "https://one.localhost,https://two.localhost",
+        ] {
+            req.headers_mut()
+                .insert(header::ORIGIN, origin.parse().unwrap());
+            assert_eq!(authorize(&req, APP, 443), denied, "{origin}");
+        }
+        req.headers_mut()
+            .insert(header::HOST, "one.localhost:1443".parse().unwrap());
+        req.headers_mut().insert(
+            header::ORIGIN,
+            "https://one.localhost:1443".parse().unwrap(),
+        );
+        assert_eq!(authorize(&req, APP, 1443), Ok(()));
+        req.headers_mut().append(
+            header::ORIGIN,
+            "https://one.localhost:1443".parse().unwrap(),
+        );
+        assert_eq!(authorize(&req, APP, 1443), denied);
+    }
+
+    #[test]
+    fn connection_options_cannot_suppress_browser_evidence() {
+        for field in [
+            "Origin",
+            "Cookie",
+            "Authorization",
+            "Sec-WebSocket-Key",
+            "Sec-WebSocket-Protocol",
+        ] {
+            let mut req = upgrade();
+            req.headers_mut()
+                .append(header::CONNECTION, field.parse().unwrap());
+            assert_eq!(authorize(&req, APP, 443), Err(StatusCode::BAD_REQUEST));
+        }
+    }
+
+    #[test]
+    fn only_host_only_application_cookies_pass() {
+        for value in [
+            "sid=1; Domain=one.localhost",
+            "sid=2; Secure; dOmAin = .localhost",
+            "__Host-parcela-future=private",
+            "__Host-parcela_future=private",
+            "invalid",
+        ] {
+            assert!(!app_cookie(&value.parse().unwrap()), "{value}");
+        }
+        for value in [
+            "sid=1; Path=/; HttpOnly",
+            "domain=one.localhost",
+            "app=Domain=x; Expires=Wed, 21 Oct 2037 07:28:00 GMT",
+            "__Host-parcelable=ok",
+        ] {
+            assert!(app_cookie(&value.parse().unwrap()), "{value}");
+        }
     }
 
     #[test]

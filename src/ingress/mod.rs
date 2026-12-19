@@ -10,8 +10,8 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-pub use lease::Lease;
 use lease::Reservation;
+pub use lease::{Lease, Publication};
 use rustls::{ServerConfig, server::ResolvesServerCertUsingSni, sign::CertifiedKey};
 use std::{
     collections::HashMap,
@@ -45,7 +45,7 @@ impl Registry {
         &self,
         hostname: &str,
         account: Uuid,
-        generation: u64,
+        publication: Publication,
         port: NonZeroU16,
     ) -> Result<Lease> {
         ensure!(port.get() != self.port, "cannot proxy to the listener");
@@ -54,7 +54,7 @@ impl Registry {
             .ok_or_else(|| anyhow::anyhow!("unreserved hostname"))?
             .publish(
                 account,
-                generation,
+                publication,
                 SocketAddrV4::new(Ipv4Addr::LOCALHOST, port.get()),
             )
     }

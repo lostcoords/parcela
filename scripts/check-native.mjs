@@ -56,8 +56,12 @@ async function listen(server, port = 0) {
 
 async function backend(name) {
   const server = createServer((req, res) => {
+    // openPending observes these requests while the backend withholds headers.
+    if (req.url === '/upload' || req.url === '/pending') return;
     if (req.url.startsWith('/headers/')) {
-      res.setHeader('Set-Cookie', ['theme=mint', 'parcela_device=reserved', 'lang=en']);
+      res.setHeader('Set-Cookie', [
+        'theme=mint', 'parcela_device=reserved', 'shared=yes; Domain=localhost', 'lang=en',
+      ]);
       res.end(JSON.stringify({ url: req.url, headers: req.headers }));
       return;
     }
@@ -90,7 +94,8 @@ async function backend(name) {
     });
   });
   servers.push(server);
-  return listen(server);
+  await listen(server);
+  return server;
 }
 
 async function expectBytes(stream, expected) {
@@ -150,13 +155,12 @@ async function h2(status, host = authority(B), path = '/') {
   if (status === 200) assert.equal(body, B);
 }
 
-async function websocket(name) {
+async function websocket(name, origin = 'https://' + authority(name)) {
   const key = randomBytes(16).toString('base64');
-  const req = get({
-    ...options(name),
-    headers: { Host: authority(name), Connection: 'Upgrade', Upgrade: 'websocket',
-      'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13' },
-  });
+  const headers = { Host: authority(name), Connection: 'Upgrade', Upgrade: 'websocket',
+    'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13' };
+  if (origin) headers.Origin = origin;
+  const req = get({ ...options(name), headers });
   req.once('response', res => req.destroy(new Error('WebSocket upgrade returned ' + res.statusCode)));
   const [res, socket] = await once(req, 'upgrade');
   assert.equal(res.statusCode, 101);
@@ -203,9 +207,39 @@ async function openStreams(name) {
   };
 }
 
+async function openPending(server, method, path) {
+  const incoming = once(server, 'request');
+  const client = session.request({ ':method': method, ':path': path, ':authority': authority(B) });
+  const upload = method === 'POST';
+  if (upload) client.write('first chunk');
+  else client.end();
+  const [req, res] = await incoming;
+  assert.equal(req.url, path);
+  assert.equal(req.method, method);
+  if (upload) {
+    await expectBytes(req, 'first chunk');
+    client.write('second chunk');
+    await expectBytes(req, 'second chunk');
+  } else {
+    assert.equal(await text(req), '');
+  }
+  return async () => {
+    // A complete GET can emit request 'close' while the backend still has work.
+    // Wait for the TCP socket itself, leaving the upload open until it closes.
+    assert.equal(req.complete, !upload);
+    assert(!req.socket.destroyed && !res.headersSent, path + ' ended before withdrawal');
+    const closed = new Promise(resolve => req.socket.once('close', resolve));
+    const [[headers]] = await Promise.all([once(client, 'response'), closed]);
+    assert.equal(headers[':status'], 503, path);
+    if (upload) client.end();
+    await text(client);
+  };
+}
+
 async function test(dir) {
-  const alphaPort = await backend(A);
-  const betaPort = await backend(B);
+  const alphaPort = (await backend(A)).address().port;
+  const beta = await backend(B);
+  const betaPort = beta.address().port;
   const reservation = createServer();
   edgePort = await listen(reservation);
   await new Promise(resolve => reservation.close(resolve));
@@ -241,7 +275,11 @@ async function test(dir) {
   await h2(421, B + ':' + alphaPort);
   console.log('PASS native TLS, SNI, HTTP/1.1 Host, HTTP/2 authority and listener port');
 
+  for (const origin of ['https://' + authority(B), null]) {
+    await assert.rejects(websocket(A, origin), { message: 'WebSocket upgrade returned 403' });
+  }
   const primary = await openStreams(A);
+  console.log('PASS WebSocket accepted a matching Origin and refused mismatched and missing origins');
   await primary.check();
   await update('add-a', 'conflict');
   await primary.check();
@@ -249,14 +287,19 @@ async function test(dir) {
     await update('add-b', 'added');
     await Promise.all([http1(B, 200), h2(200), primary.check()]);
     const preview = await openStreams(B);
+    const uploadClosed = await within(2000, 'stream upload', openPending(beta, 'POST', '/upload'));
+    const pendingClosed = await within(2000, 'pending headers', openPending(beta, 'GET', '/pending'));
     await preview.check();
-    await within(2000, 'withdraw B in cycle ' + cycle, Promise.all([preview.closed(), update('drop-b', 'removed')]));
+    await within(2000, 'withdraw B in cycle ' + cycle, Promise.all([
+      preview.closed(), uploadClosed(), pendingClosed(), update('drop-b', 'removed'),
+    ]));
     await Promise.all([http1(B, 503), h2(503), primary.check()]);
   }
   await within(2000, 'withdraw A', Promise.all([primary.closed(), update('drop-a', 'removed')]));
   await http1(A, 503);
   assert.equal(sequence, 3 * cycles + 2);
   console.log(`PASS ${cycles} cycles, ${sequence} acknowledged pings and SSE events, no WSS or HTTP/2 reconnects`);
+  console.log('PASS withdrawal closed upstream sockets for streaming uploads and pending response headers');
   console.log('PASS duplicate claim rejected, only withdrawn routes lost their WSS and SSE streams');
 }
 

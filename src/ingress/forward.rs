@@ -101,13 +101,20 @@ pub(super) async fn handle(
     *req.uri_mut() = target.into();
     *req.version_mut() = Version::HTTP_11;
     let request = req.map(|body| Stream::new(body, route.clone()));
-    let mut response = tokio::select! {
+    let result = tokio::select! {
         biased;
-        _=route.clone().revoked()=>return Ok(error(StatusCode::SERVICE_UNAVAILABLE)),
-        result=send(request,route.clone())=>match result {
-            Ok(response)=>response,
-            Err(code)=>return Ok(error(code))
-        }
+        _ = route.clone().revoked() => return Ok(error(StatusCode::SERVICE_UNAVAILABLE)),
+        result = send(request, route.clone()) => result,
+    };
+    // The upstream connection driver also observes revocation. It can close
+    // between the two polls above, making Hyper report a transport failure.
+    // Check the original lease before sending any result, even a 101.
+    if !route.active() {
+        return Ok(error(StatusCode::SERVICE_UNAVAILABLE));
+    }
+    let mut response = match result {
+        Ok(response) => response,
+        Err(code) => return Ok(error(code)),
     };
     let switching = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     if switching {

@@ -1,7 +1,7 @@
 //! Test driver for scripts/check-native.mjs. No external listener or key store.
 //! The caller owns the temporary working directory and three test ports.
 use anyhow::{Context, Result, ensure};
-use parcela::ingress::{Binding, Lease, Listener};
+use parcela::ingress::{Binding, Lease, Listener, Publication};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -73,34 +73,48 @@ async fn main() -> Result<()> {
     let (server, registry) = Listener::new(socket, bindings(accounts, &provider)?, provider)?;
     let mut running = tokio::spawn(server.run());
     let mut leases: [Option<Lease>; 2] = [None, None];
-    let mut generations = [0, 0];
+    let mut revisions = [0, 0];
     let mut renew = tokio::time::interval(Duration::from_secs(1));
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     println!("ready");
     loop {
-        tokio::select! {
-            outcome=&mut running=>{outcome.context("server task")??;anyhow::bail!("server stopped");}
-            _=renew.tick()=> for lease in leases.iter().flatten(){ensure!(lease.renew(),"fixture lease expired");},
-            command=lines.next_line()=>{
-                let Some(command)=command? else{break};
-                let idx=match command.as_str(){
-                    "add-a"|"drop-a"=>0,
-                    "add-b"|"drop-b"=>1,
-                    "exit"=>break,
-                    _=>anyhow::bail!("unexpected fixture command"),
-                };
-                if command.starts_with("add-"){
-                    generations[idx]+=1;
-                    match registry.publish(NAMES[idx],accounts[idx],generations[idx],ports[idx+1]) {
-                        Ok(lease)=>{leases[idx]=Some(lease);println!("added");}
-                        Err(_) if leases[idx].is_some()=>println!("conflict"),
-                        Err(e)=>return Err(e),
-                    }
-                }else{
-                    leases[idx]=None;
-                    println!("removed");
-                }
+        let command = tokio::select! {
+            outcome = &mut running => {
+                outcome.context("server task")??;
+                anyhow::bail!("server stopped");
             }
+            _ = renew.tick() => {
+                for lease in leases.iter().flatten() {
+                    ensure!(lease.renew(), "fixture lease expired");
+                }
+                continue;
+            }
+            line = lines.next_line() => line?,
+        };
+        let Some(command) = command else { break };
+        let idx = match command.as_str() {
+            "add-a" | "drop-a" => 0,
+            "add-b" | "drop-b" => 1,
+            "exit" => break,
+            _ => anyhow::bail!("unexpected fixture command"),
+        };
+        if command.starts_with("add-") {
+            revisions[idx] += 1;
+            let publication = Publication {
+                run: 1,
+                revision: revisions[idx],
+            };
+            match registry.publish(NAMES[idx], accounts[idx], publication, ports[idx + 1]) {
+                Ok(lease) => {
+                    leases[idx] = Some(lease);
+                    println!("added");
+                }
+                Err(_) if leases[idx].is_some() => println!("conflict"),
+                Err(e) => return Err(e),
+            }
+        } else {
+            leases[idx] = None;
+            println!("removed");
         }
     }
     Ok(())
