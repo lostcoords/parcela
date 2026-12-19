@@ -62,7 +62,11 @@ async function pair({ context }, url, rejected = false) {
     assert(request && request.state === 'requested' && request.peer === 'tsnet/test/browser/1/1');
     assert(request.request_expires_in > 0 && request.request_expires_in <= 120);
     assert(request.access_expires_in <= 120);
+    assert.equal(request.last_app_response, null);
     assert.equal(await send('approve ' + request.id), 'approved');
+    const approved = (await send('visitors')).find(v => v.id === request.id);
+    assert.equal(approved.last_app_response, null);
+    const opened = Math.floor(Date.now() / 1000);
     const answer = await click('Open app');
     assert.equal(answer.url(), url + '/');
     if (rejected) {
@@ -75,6 +79,13 @@ async function pair({ context }, url, rejected = false) {
     const visitor = (await send('visitors')).find(v => v.id === request.id);
     assert(visitor && visitor.state === 'active' && visitor.code === null);
     assert(visitor.request_expires_in === null && visitor.access_expires_in > 0);
+    // Only final application headers count. Pairing redirects and the
+    // initial 403 do not give the owner evidence from this browser.
+    const result = visitor.last_app_response;
+    assert.deepEqual(Object.keys(result).sort(), ['at_unix', 'status']);
+    assert(result.at_unix >= opened && result.at_unix <= Math.floor(Date.now() / 1000));
+    if (rejected) assert.equal(result.status, 403);
+    else assert(result.status >= 200 && result.status < 600);
     return request.id;
   } finally {
     await tab.close();
