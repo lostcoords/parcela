@@ -93,6 +93,7 @@ fn private_github_fixture() -> Result<()> {
         &policy.slug,
         f.pull,
         response::decode(&pr)?,
+        &|_| {},
         || Ok(reviews),
     )?;
     ensure!(
@@ -115,7 +116,7 @@ fn private_github_fixture() -> Result<()> {
             .is_err(),
         "self review accepted"
     );
-    eprintln!("PASS exact private PR revisions, no reviews, self-review denied and token revoked");
+    eprintln!("PASS exact private PR revisions, unreviewed author ineligible and token revoked");
     source::probe(
         &app,
         &policy,

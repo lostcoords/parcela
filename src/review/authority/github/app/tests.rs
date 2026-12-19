@@ -274,13 +274,13 @@ fn deny_wrong_user_role_repository_or_client_before_the_next_call() -> Result<()
     ]);
     let (github, calls) = scripted(replies)?;
     let user = github.exchange(exchange())?;
-    assert!(github.access(&user, "other/shop").is_err());
+    assert!(github.access(&user, "other/shop", &|_| {}).is_err());
     let (unrelated, _) = scripted(vec![])?;
-    assert!(unrelated.access(&user, SLUG).is_err());
+    assert!(unrelated.access(&user, SLUG, &|_| {}).is_err());
     for _ in 0..actors.len() + repos.len() + permissions.len() {
-        assert!(github.access(&user, SLUG).is_err());
+        assert!(github.access(&user, SLUG, &|_| {}).is_err());
     }
-    assert_eq!(github.access(&user, SLUG)?.role_name, "admin");
+    assert_eq!(github.access(&user, SLUG, &|_| {})?.role_name, "admin");
     calls.join().unwrap()?;
     Ok(())
 }
@@ -342,14 +342,7 @@ fn login(service: &mut Authority<GitHubApp>, peer: Uuid) -> Result<HeaderMap> {
 
 #[test]
 fn changed_head_and_incomplete_reviews_close_the_other_sessions_launch() -> Result<()> {
-    let mut replies = Vec::new();
-    for _ in 0..2 {
-        replies.push(json(TOKEN));
-        replies.extend(access());
-    }
-    for _ in 0..4 {
-        replies.extend(approved());
-    }
+    let mut replies = paired_replies();
     replies.extend(access());
     let mut changed = pull();
     changed["head"]["sha"] = value!("d".repeat(40));
@@ -360,30 +353,14 @@ fn changed_head_and_incomplete_reviews_close_the_other_sessions_launch() -> Resu
     ));
     let (github, calls) = scripted(replies)?;
     let mut service = Authority::new(policy(), github)?;
-    let peer = Uuid::new_v4();
-    let other = Uuid::new_v4();
-    let first = Browser {
-        peer,
-        headers: &login(&mut service, peer)?,
-    };
-    let second = Browser {
-        peer: other,
-        headers: &login(&mut service, other)?,
-    };
-    let inputs = Inputs {
-        image: "c".repeat(64),
-        scope: "review-v1".into(),
-    };
-    let offer = service.inspect(first, 42, &inputs)?;
-    let (_, mut launch) = service.confirm(first, offer.operation, true, &inputs)?;
-    service.before_boot(&mut launch, peer, &inputs)?;
-    service.recheck(&mut launch, peer, &inputs)?;
-    assert!(launch.live());
-    assert!(service.inspect(second, 42, &inputs).is_err());
+    let first = SignedIn::new(&mut service)?;
+    let second = SignedIn::new(&mut service)?;
+    let launch = first.serve(&mut service)?;
+    assert!(service.inspect(second.browser(), 42, &inputs()).is_err());
     assert!(launch.revocation().ended());
     assert!(!launch.live());
-    assert!(service.control_session(first).is_ok());
-    assert!(service.control_session(second).is_ok());
+    assert!(service.control_session(first.browser()).is_ok());
+    assert!(service.control_session(second.browser()).is_ok());
     calls.join().unwrap()?;
     Ok(())
 }
@@ -410,7 +387,7 @@ fn deny_mismatched_pull_evidence_before_requesting_reviews() -> Result<()> {
     let (github, calls) = scripted(replies)?;
     let user = github.exchange(exchange())?;
     for _ in &bad {
-        assert!(github.pull(&user, SLUG, 42).is_err());
+        assert!(github.pull(&user, SLUG, 42, &|_| {}).is_err());
     }
     let requests = calls.join().unwrap()?;
     assert!(
@@ -418,5 +395,128 @@ fn deny_mismatched_pull_evidence_before_requesting_reviews() -> Result<()> {
             .iter()
             .all(|request| request.line == "GET /repos/team/shop/pulls/42 HTTP/1.1")
     );
+    Ok(())
+}
+
+fn paired_replies() -> Vec<String> {
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        replies.push(json(TOKEN));
+        replies.extend(access());
+    }
+    for _ in 0..4 {
+        replies.extend(approved());
+    }
+    replies
+}
+
+fn inputs() -> Inputs {
+    Inputs {
+        image: "c".repeat(64),
+        scope: "review-v1".into(),
+    }
+}
+
+struct SignedIn {
+    peer: Uuid,
+    headers: HeaderMap,
+}
+
+impl SignedIn {
+    fn new(authority: &mut Authority<GitHubApp>) -> Result<Self> {
+        let peer = Uuid::new_v4();
+        Ok(Self {
+            peer,
+            headers: login(authority, peer)?,
+        })
+    }
+    fn browser(&self) -> Browser<'_> {
+        Browser {
+            peer: self.peer,
+            headers: &self.headers,
+        }
+    }
+    fn serve(
+        &self,
+        service: &mut Authority<GitHubApp>,
+    ) -> Result<crate::review::authority::Launch> {
+        let offer = service.inspect(self.browser(), 42, &inputs())?;
+        let (_, mut launch) = service.confirm(self.browser(), offer.operation, true, &inputs())?;
+        service.before_boot(&mut launch, self.peer, &inputs())?;
+        service.recheck(&mut launch, self.peer, &inputs())?;
+        assert!(launch.live());
+        Ok(launch)
+    }
+}
+
+#[test]
+fn known_repository_or_role_loss_revokes_other_browsers_and_outstanding_offers() -> Result<()> {
+    for denied in [
+        vec![json(ACTOR), json(&REPO.replace("true", "false"))],
+        vec![
+            json(ACTOR),
+            json(REPO),
+            json(&ROLE.replace("maintain", "write")),
+        ],
+    ] {
+        let mut replies = paired_replies();
+        replies.extend(approved());
+        replies.extend(denied);
+        let (github, calls) = scripted(replies)?;
+        let mut service = Authority::new(policy(), github)?;
+        let first = SignedIn::new(&mut service)?;
+        let second = SignedIn::new(&mut service)?;
+        let launch = first.serve(&mut service)?;
+        let pending = service.inspect(first.browser(), 42, &inputs())?;
+        assert!(service.inspect(second.browser(), 42, &inputs()).is_err());
+        assert!(launch.revocation().ended());
+        assert!(!launch.live());
+        assert!(service.control_session(first.browser()).is_err());
+        assert!(service.control_session(second.browser()).is_err());
+        assert!(
+            service
+                .confirm(first.browser(), pending.operation, true, &inputs())
+                .is_err()
+        );
+        calls.join().unwrap()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn pull_change_withdraws_before_waiting_for_the_reviews_response() -> Result<()> {
+    use crate::review::authority::Revocation;
+    use std::{io::Write, sync::mpsc};
+    let (server, client) = server()?;
+    let mut github = app()?;
+    github.client = client;
+    let mut service = Authority::new(policy(), github)?;
+    let (tx, rx) = mpsc::channel::<Revocation>();
+    let calls = std::thread::spawn(move || -> Result<()> {
+        let mut replies = paired_replies();
+        replies.extend(access());
+        let mut changed = pull();
+        changed["head"]["sha"] = value!("d".repeat(40));
+        replies.push(json(&changed.to_string()));
+        for response in replies {
+            let (_, mut stream) = server.receive()?;
+            stream.write_all(response.as_bytes())?;
+            stream.flush()?;
+        }
+        let (seen, mut stream) = server.receive()?;
+        assert!(seen.line.contains("/reviews?per_page=100"));
+        // This server never responds until the old approval has ended.
+        assert!(rx.recv_timeout(Duration::from_secs(1))?.ended());
+        stream.write_all(json("[]").as_bytes())?;
+        stream.flush()?;
+        Ok(())
+    });
+    let first = SignedIn::new(&mut service)?;
+    let second = SignedIn::new(&mut service)?;
+    let launch = first.serve(&mut service)?;
+    tx.send(launch.revocation()).unwrap();
+    assert!(service.inspect(second.browser(), 42, &inputs()).is_err());
+    assert!(!launch.live());
+    calls.join().unwrap()?;
     Ok(())
 }

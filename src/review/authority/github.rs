@@ -4,9 +4,21 @@
 mod app;
 pub use app::{GitHubApp, GitHubUser};
 
-use super::{Inputs, Pins, Policy, Session};
+use super::{Authority, Inputs, Policy, Session};
 use crate::project::config::dns_label;
 use anyhow::{Result, ensure};
+
+/// Negative evidence can arrive before the remaining provider calls.
+/// Discard affected decisions immediately, even when the next read stalls.
+#[derive(Clone, Copy)]
+pub enum Evidence<'a> {
+    RepositoryLost,
+    ReviewerLost(u64),
+    DefaultBranch(&'a str),
+    Pull(&'a Pull),
+}
+
+pub type Observer<'a> = &'a dyn Fn(Evidence<'_>);
 
 pub trait GitHub {
     type User;
@@ -16,10 +28,16 @@ pub trait GitHub {
     fn exchange(&self, request: Exchange<'_>) -> Result<Self::User>;
 
     /// Fresh authenticated user, repository and role for that exact user.
-    fn access(&self, user: &Self::User, slug: &str) -> Result<Access>;
+    fn access(&self, user: &Self::User, slug: &str, observe: Observer<'_>) -> Result<Access>;
 
     /// Fresh pull and all its reviews, oldest first. No cached listing.
-    fn pull(&self, user: &Self::User, slug: &str, number: u64) -> Result<Pull>;
+    fn pull(
+        &self,
+        user: &Self::User,
+        slug: &str,
+        number: u64,
+        observe: Observer<'_>,
+    ) -> Result<Pull>;
 }
 
 pub struct Exchange<'a> {
@@ -150,67 +168,6 @@ impl Policy {
         Ok(())
     }
 
-    pub(super) fn check_access<G: GitHub>(&self, github: &G, user: &G::User) -> Result<Access> {
-        let access = github
-            .access(user, &self.slug)
-            .map_err(|_| anyhow::anyhow!("GitHub membership unavailable"))?;
-        ensure!(
-            access.private
-                && access.repository == self.repository
-                && self.slug.eq_ignore_ascii_case(&access.slug)
-                && access.permission_user == access.actor
-                && self.reviewers.contains(&access.actor)
-                && matches!(access.role_name.as_str(), "maintain" | "admin")
-                && !access.default_branch.is_empty()
-                && access.default_branch.len() <= 255
-                && !access.default_branch.chars().any(char::is_control),
-            "private review access denied"
-        );
-        Ok(access)
-    }
-
-    pub(super) fn inspect<G: GitHub>(
-        &self,
-        github: &G,
-        session: &Session<G::User>,
-        number: u64,
-        inputs: &Inputs,
-        pins: &Pins,
-    ) -> Result<Details> {
-        ensure!(
-            number > 0 && digest(&inputs.image, 64) && dns_label(&inputs.scope).is_ok(),
-            "invalid review inputs"
-        );
-        let actor = session.actor;
-        // A different control action can discover lost membership while an
-        // earlier launch is serving. Revoke the session on that path too.
-        let access = self
-            .check_access(github, &session.user)
-            .and_then(|access| {
-                ensure!(access.actor == actor, "reviewer changed");
-                Ok(access)
-            })
-            .inspect_err(|_| session.revoked.revoke())?;
-        let pull = github.pull(&session.user, &self.slug, number);
-        // An incomplete review list can accompany a changed head. Never
-        // leave another session's old decision live after a failed read.
-        let current = |reviewer| {
-            let pull = pull
-                .as_ref()
-                .map_err(|_| anyhow::anyhow!("GitHub review unavailable"))?;
-            self.details(pull, number, &access.default_branch, reviewer, inputs)
-        };
-        if let Some(decisions) = pins.get(&number) {
-            for pin in decisions.iter().filter_map(std::sync::Weak::upgrade) {
-                let expected = &pin.offer.details;
-                if !current(expected.actor).is_ok_and(|details| details == *expected) {
-                    pin.revoked.revoke();
-                }
-            }
-        }
-        current(actor)
-    }
-
     fn details(
         &self,
         pull: &Pull,
@@ -255,5 +212,116 @@ impl Policy {
             base_branch: pull.base_branch.clone(),
             inputs: inputs.clone(),
         })
+    }
+}
+
+impl<G: GitHub> Authority<G> {
+    fn observe(&self, evidence: Evidence<'_>) {
+        let lost = |actor| match evidence {
+            Evidence::RepositoryLost => true,
+            Evidence::ReviewerLost(user) => user == actor,
+            _ => false,
+        };
+        for session in self.sessions.values().filter(|s| lost(s.actor)) {
+            session.revoked.revoke();
+        }
+        for pin in self
+            .pins
+            .values()
+            .flatten()
+            .filter_map(std::sync::Weak::upgrade)
+        {
+            let d = &pin.offer.details;
+            let changed = match evidence {
+                Evidence::DefaultBranch(branch) => branch != d.base_branch,
+                Evidence::Pull(pr) => {
+                    pr.number == d.pull
+                        && (!pr.open
+                            || pr.draft
+                            || pr.id != d.pull_id
+                            || pr.author != d.author
+                            || pr.head_repository != d.repository
+                            || pr.base_repository != d.repository
+                            || pr.base_branch != d.base_branch
+                            || pr.base != d.base
+                            || pr.head != d.head)
+                }
+                _ => lost(d.actor),
+            };
+            if changed {
+                pin.revoked.revoke();
+            }
+        }
+    }
+
+    pub(super) fn check_access(&self, user: &G::User) -> Result<Access> {
+        let access = self
+            .client
+            .access(user, &self.policy.slug, &|event| self.observe(event))
+            .map_err(|_| anyhow::anyhow!("GitHub membership unavailable"))?;
+        if !access.private
+            || access.repository != self.policy.repository
+            || !self.policy.slug.eq_ignore_ascii_case(&access.slug)
+            || access.default_branch.is_empty()
+            || access.default_branch.len() > 255
+            || access.default_branch.chars().any(char::is_control)
+        {
+            self.observe(Evidence::RepositoryLost);
+            anyhow::bail!("private review access denied");
+        }
+        self.observe(Evidence::DefaultBranch(&access.default_branch));
+        if access.permission_user != access.actor
+            || !self.policy.reviewers.contains(&access.actor)
+            || !matches!(access.role_name.as_str(), "maintain" | "admin")
+        {
+            self.observe(Evidence::ReviewerLost(access.actor));
+            anyhow::bail!("private review access denied");
+        }
+        Ok(access)
+    }
+
+    pub(super) fn decision(
+        &self,
+        session: &Session<G::User>,
+        number: u64,
+        inputs: &Inputs,
+    ) -> Result<Details> {
+        ensure!(
+            number > 0 && digest(&inputs.image, 64) && dns_label(&inputs.scope).is_ok(),
+            "invalid review inputs"
+        );
+        let actor = session.actor;
+        // A different control action can discover lost membership while an
+        // earlier launch is serving. Revoke the session on that path too.
+        let access = self
+            .check_access(&session.user)
+            .and_then(|access| {
+                ensure!(access.actor == actor, "reviewer changed");
+                Ok(access)
+            })
+            .inspect_err(|_| session.revoked.revoke())?;
+        let pull = self
+            .client
+            .pull(&session.user, &self.policy.slug, number, &|event| {
+                self.observe(event)
+            });
+        // An incomplete review list can accompany a changed head. Never
+        // leave another session's old decision live after a failed read.
+        let current = |reviewer| {
+            let pull = pull
+                .as_ref()
+                .map_err(|_| anyhow::anyhow!("GitHub review unavailable"))?;
+            self.policy
+                .details(pull, number, &access.default_branch, reviewer, inputs)
+        };
+        if let Some(decisions) = self.pins.get(&number) {
+            for pin in decisions.iter().filter_map(std::sync::Weak::upgrade) {
+                let expected = &pin.offer.details;
+                if !current(expected.actor).is_ok_and(|details| details == *expected) {
+                    pin.revoked.revoke();
+                }
+            }
+        }
+        current(actor)
     }
 }

@@ -1,6 +1,8 @@
 use super::*;
 use crate::review::{
-    authority::{Access, Browser, Exchange, Policy as Reviewer, Pull, Review, Revocation},
+    authority::{
+        Access, Browser, Exchange, Observer, Policy as Reviewer, Pull, Review, Revocation,
+    },
     budget::{Approved, Budget, Phase},
 };
 use anyhow::Context;
@@ -107,7 +109,7 @@ impl GitHub for ReviewerClient {
     fn exchange(&self, _: Exchange<'_>) -> Result<()> {
         Ok(())
     }
-    fn access(&self, _: &(), slug: &str) -> Result<Access> {
+    fn access(&self, _: &(), slug: &str, _: Observer<'_>) -> Result<Access> {
         Ok(Access {
             actor: 7,
             permission_user: 7,
@@ -118,7 +120,7 @@ impl GitHub for ReviewerClient {
             default_branch: "main".into(),
         })
     }
-    fn pull(&self, _: &(), _: &str, number: u64) -> Result<Pull> {
+    fn pull(&self, _: &(), _: &str, number: u64, _: Observer<'_>) -> Result<Pull> {
         Ok(Pull {
             id: 101,
             number,

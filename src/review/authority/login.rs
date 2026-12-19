@@ -200,7 +200,7 @@ impl<G: GitHub> Authority<G> {
                 code_verifier: &challenge.verifier,
             })
             .map_err(|_| anyhow::anyhow!("GitHub exchange failed"))?;
-        let actor = self.policy.check_access(&self.client, &user)?.actor;
+        let actor = self.check_access(&user)?.actor;
         ensure!((self.now)()? < challenge.until, "GitHub callback expired");
         let secret = random()?;
         let session = Uuid::new_v4();

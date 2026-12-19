@@ -34,12 +34,13 @@ const HEADER_BYTES: usize = 32 * 1024;
 const HEADER_COUNT: usize = 96;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_POST: usize = 16 * 1024;
+const MAX_CALLS: usize = 8;
 const FAILED: &str = "GitHub request failed";
 
 pub(crate) struct Client {
     tls: TlsConnector,
     #[cfg(test)]
-    address: Option<SocketAddr>,
+    fixture: Option<(SocketAddr, Semaphore)>,
 }
 
 impl Client {
@@ -59,7 +60,7 @@ impl Client {
         Ok(Self {
             tls: TlsConnector::from(Arc::new(config)),
             #[cfg(test)]
-            address: None,
+            fixture: None,
         })
     }
 
@@ -75,8 +76,19 @@ impl Client {
         let mut roots = RootCertStore::empty();
         roots.add(root)?;
         let mut client = Self::with_roots(roots)?;
-        client.address = Some(address);
+        client.fixture = Some((address, Semaphore::new(MAX_CALLS)));
         Ok(client)
+    }
+
+    fn capacity(&self) -> &Semaphore {
+        static CALLS: Semaphore = Semaphore::const_new(MAX_CALLS);
+        // Loopback authorities in separate tests do not belong to the
+        // same installation. Exercise the same bound independently.
+        #[cfg(test)]
+        if let Some((_, calls)) = &self.fixture {
+            return calls;
+        }
+        &CALLS
     }
 
     pub(super) fn exchange(&self, form: Vec<u8>, deadline: Instant) -> Result<Vec<u8>> {
@@ -126,8 +138,10 @@ impl Client {
         deadline: Instant,
     ) -> Result<Vec<u8>> {
         let body = Zeroizing::new(body);
-        static CALLS: Semaphore = Semaphore::const_new(8);
-        let _slot = CALLS.try_acquire().map_err(|_| anyhow::anyhow!(FAILED))?;
+        let _slot = self
+            .capacity()
+            .try_acquire()
+            .map_err(|_| anyhow::anyhow!(FAILED))?;
         let (host, method, path, expected) = endpoint.route().context(FAILED)?;
         ensure!(
             Instant::now() < deadline
@@ -174,8 +188,8 @@ impl Client {
             .map_err(|_| anyhow::anyhow!(FAILED))?;
 
         #[cfg(test)]
-        let addresses = match self.address {
-            Some(addr) => vec![addr],
+        let addresses = match &self.fixture {
+            Some((addr, _)) => vec![*addr],
             None => resolve(host, deadline)?,
         };
         #[cfg(not(test))]

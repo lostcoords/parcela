@@ -6,7 +6,7 @@ mod response;
 #[cfg(test)]
 mod tests;
 
-use super::{Access, Exchange, GitHub, Policy, Pull, segment};
+use super::{Access, Evidence, Exchange, GitHub, Observer, Policy, Pull, segment};
 use crate::{ingress::elapsed, review::authority::https};
 use anyhow::{Result, ensure};
 use response::{Identity, Permission, PullRequest, Repository};
@@ -168,36 +168,39 @@ impl GitHub for GitHubApp {
         })
     }
 
-    fn access(&self, user: &Self::User, slug: &str) -> Result<Access> {
+    fn access(&self, user: &Self::User, slug: &str, observe: Observer<'_>) -> Result<Access> {
         let api = self.reader(user, slug)?;
         let actor: Identity = api.get("/user", 32 * 1024)?;
         ensure!(segment(&actor.login), UNAVAILABLE);
         let repo: Repository = api.get(&format!("/repos/{slug}"), 128 * 1024)?;
         // GitHub can ignore repository_id during OAuth. Check this before
         // looking up the collaborator, even for a valid user token.
-        ensure!(
-            repo.id == self.repository
-                && repo.full_name.eq_ignore_ascii_case(slug)
-                && repo.private
-                && repo.visibility == "private",
-            UNAVAILABLE
-        );
+        if repo.id != self.repository
+            || !repo.full_name.eq_ignore_ascii_case(slug)
+            || !repo.private
+            || repo.visibility != "private"
+        {
+            observe(Evidence::RepositoryLost);
+            anyhow::bail!(UNAVAILABLE);
+        }
+        observe(Evidence::DefaultBranch(&repo.default_branch));
         let permission: Permission = api.get(
             &format!("/repos/{slug}/collaborators/{}/permission", actor.login),
             32 * 1024,
         )?;
-        ensure!(
-            permission.user.id == actor.id
-                && permission.user.login.eq_ignore_ascii_case(&actor.login)
-                && matches!(
-                    (
-                        permission.role_name.as_str(),
-                        permission.permission.as_str()
-                    ),
-                    ("admin", "admin") | ("maintain", "write")
+        if permission.user.id != actor.id
+            || !permission.user.login.eq_ignore_ascii_case(&actor.login)
+            || !matches!(
+                (
+                    permission.role_name.as_str(),
+                    permission.permission.as_str()
                 ),
-            UNAVAILABLE
-        );
+                ("admin", "admin") | ("maintain", "write")
+            )
+        {
+            observe(Evidence::ReviewerLost(actor.id));
+            anyhow::bail!(UNAVAILABLE);
+        }
         Ok(Access {
             actor: actor.id,
             permission_user: permission.user.id,
@@ -209,11 +212,17 @@ impl GitHub for GitHubApp {
         })
     }
 
-    fn pull(&self, user: &Self::User, slug: &str, number: u64) -> Result<Pull> {
+    fn pull(
+        &self,
+        user: &Self::User,
+        slug: &str,
+        number: u64,
+        observe: Observer<'_>,
+    ) -> Result<Pull> {
         let api = self.reader(user, slug)?;
         let path = format!("/repos/{slug}/pulls/{number}");
         let pr: PullRequest = api.get(&path, 1024 * 1024)?;
-        let pull = observation(self.repository, slug, number, pr, || {
+        let pull = observation(self.repository, slug, number, pr, observe, || {
             api.client.get(
                 &format!("{path}/reviews?per_page=100"),
                 api.bearer,
@@ -231,6 +240,7 @@ fn observation(
     slug: &str,
     number: u64,
     pr: PullRequest,
+    observe: Observer<'_>,
     read: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Pull> {
     let path = format!("/repos/{slug}/pulls/{number}");
@@ -245,8 +255,7 @@ fn observation(
             }),
         UNAVAILABLE
     );
-    let reviews = response::reviews(&read()?, &format!("https://api.github.com{path}"))?;
-    Ok(Pull {
+    let mut pull = Pull {
         id: pr.id,
         number: pr.number,
         author: pr.user.id,
@@ -257,7 +266,11 @@ fn observation(
         base_branch: pr.base.branch,
         head: pr.head.sha,
         base: pr.base.sha,
-        reviews,
-        complete: true,
-    })
+        reviews: Vec::new(),
+        complete: false,
+    };
+    observe(Evidence::Pull(&pull));
+    pull.reviews = response::reviews(&read()?, &format!("https://api.github.com{path}"))?;
+    pull.complete = true;
+    Ok(pull)
 }

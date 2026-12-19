@@ -9,7 +9,9 @@ mod tests;
 use super::budget::Approved;
 use crate::ingress::elapsed;
 use anyhow::{Context, Result, ensure};
-pub use github::{Access, Details, Exchange, GitHub, GitHubApp, GitHubUser, Pull, Review};
+pub use github::{
+    Access, Details, Evidence, Exchange, GitHub, GitHubApp, GitHubUser, Observer, Pull, Review,
+};
 use hyper::HeaderMap;
 use login::{Challenge, Session};
 pub use login::{Login, Redirect, Revocation};
@@ -203,9 +205,9 @@ impl<G: GitHub> Authority<G> {
         let key = self.authenticate(browser, start)?;
         let session = self.sessions.get_mut(&key).context("review session lost")?;
         session.offer = None;
-        let details = self
-            .policy
-            .inspect(&self.client, session, pull, inputs, &self.pins)?;
+        let session = self.sessions.get(&key).context("review session lost")?;
+        let details = self.decision(session, pull, inputs)?;
+        let session = self.sessions.get_mut(&key).context("review session lost")?;
         let now = (self.now)()?;
         ensure!(
             session.active(now) && now < start + CHECK,
@@ -256,6 +258,7 @@ impl<G: GitHub> Authority<G> {
         let revoked = session.revoked.clone();
         let until = session.until;
         self.verify(key, &pin.offer.details, inputs, start, pin.offer.expires_at)?;
+        ensure!(!pin.revoked.ended(), "review approval revoked");
         let d = &pin.offer.details;
         let approved = Approved {
             run: operation,
@@ -344,9 +347,7 @@ impl<G: GitHub> Authority<G> {
             session.active(start) && expected.inputs == *inputs,
             "review inputs changed"
         );
-        let current =
-            self.policy
-                .inspect(&self.client, session, expected.pull, inputs, &self.pins)?;
+        let current = self.decision(session, expected.pull, inputs)?;
         let now = (self.now)()?;
         let until = (start + CHECK).min(session.until);
         ensure!(

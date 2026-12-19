@@ -190,3 +190,20 @@ fn timed_out_dns_keeps_its_slot_without_retaining_a_request() {
     assert!(rx.try_recv().is_err());
     drop(wake);
 }
+
+#[test]
+fn every_trusted_service_has_a_fixed_nonblocking_https_limit() -> Result<()> {
+    let (server, client) = server()?;
+    let all = client.capacity().try_acquire_many(MAX_CALLS as u32)?;
+    assert!(client.get("/user", "fake", 16, end()).is_err());
+    server.listener.set_nonblocking(true)?;
+    assert_eq!(
+        server.listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(all);
+    let calls = server.serve(vec![json("{}")]);
+    assert_eq!(client.get("/user", "fake", 16, end())?, b"{}");
+    calls.join().unwrap()?;
+    Ok(())
+}
