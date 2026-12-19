@@ -331,16 +331,11 @@
           "maxProperties": 32,
           "minProperties": 1,
           "type": "object"
-        },
-        "zone": {
-          "description": "Dedicated preview suffix on a separate registrable site.",
-          "type": "string"
         }
       },
       "required": [
         "owner",
         "control",
-        "zone",
         "peers",
         "github"
       ],

@@ -76,7 +76,7 @@ impl TestOperator {
         site.coverage(
             certs,
             self.control.clone(),
-            self.previews.clone(),
+            Some(self.previews.clone()),
             self.roots.clone(),
         )
     }

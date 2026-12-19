@@ -45,7 +45,7 @@ struct Policy {
     reviews: Reviews,
     certs: Arc<Certificates>,
     control: Operator,
-    previews: Operator,
+    previews: Option<Operator>,
     roots: RootCertStore,
     // A deadline cannot interrupt a platform resolver or a blocked file
     // read. Keep the permit in that worker even if its caller goes away.
@@ -83,7 +83,7 @@ impl Reviews {
         &self,
         certs: Arc<Certificates>,
         control: Operator,
-        previews: Operator,
+        previews: Option<Operator>,
         roots: RootCertStore,
     ) -> Result<Coverage> {
         let resolver: Arc<dyn ResolvesServerCert> = certs.clone();
@@ -91,7 +91,8 @@ impl Reviews {
             Arc::ptr_eq(&resolver, &self.0.tls.cert_resolver)
                 && !roots.is_empty()
                 && control.scope == Scope::Exact(self.0.control.clone())
-                && previews.scope == Scope::Children(self.0.zone.clone()),
+                && previews.as_ref().map(|p| &p.scope)
+                    == self.0.zone.clone().map(Scope::Children).as_ref(),
             "wrong review certificate policy"
         );
         ensure!(
@@ -131,7 +132,13 @@ impl Coverage {
     ) -> Result<Self> {
         let policy = Arc::get_mut(&mut self.0).context("coverage already shared")?;
         ensure!(
-            policy.reviews.control().ends_with(".test") && policy.reviews.0.zone.ends_with(".test"),
+            policy.reviews.control().ends_with(".test")
+                && policy
+                    .reviews
+                    .0
+                    .zone
+                    .as_ref()
+                    .is_none_or(|zone| zone.ends_with(".test")),
             "test DNS requires reserved names"
         );
         policy.lookup = Some(Arc::new(lookup));
@@ -257,7 +264,9 @@ impl Policy {
             "private review DNS unavailable"
         );
         let source = if preview {
-            &self.previews
+            self.previews
+                .as_ref()
+                .context("review inbox is read-only")?
         } else {
             &self.control
         };
@@ -271,7 +280,7 @@ impl Policy {
             let san = leaf
                 .subject_alternative_name()?
                 .context("missing preview wildcard")?;
-            let wildcard = format!("*.{}", ns.zone);
+            let wildcard = format!("*.{}", ns.zone.as_deref().context("no preview zone")?);
             ensure!(
                 san.value.general_names.as_slice() == [GeneralName::DNSName(&wildcard)],
                 "expected only the preview wildcard"

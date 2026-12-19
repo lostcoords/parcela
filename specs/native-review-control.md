@@ -10,10 +10,10 @@ independent maintainer to approve the exact private PR.
 
 Use a `native-review` build on Linux x86-64. It includes `native-tailnet`.
 Enroll the [single device](native-tailnet-enrollment.md) first. The inbox
-uses operator domains on that device. It needs neither dashboard pairing
-nor a separate Tailscale Service. Plan for two separate registrable sites
-isolated from your apps. The control site has a single exact name. Reserve
-the other site exclusively for fresh one-label preview hosts.
+uses one exact operator hostname with private DNS and HTTPS. Keep its
+registrable domain separate from trusted apps. The inbox works without
+a wildcard, a second domain, dashboard pairing or a Tailscale Service.
+The edge cannot allocate a preview name on a read-only enrollment.
 
 1. Provide a dedicated local system account and group named `parcela-review`
    with the same unused number in 1–999, no other members or groups, no
@@ -28,7 +28,7 @@ the other site exclusively for fresh one-label preview hosts.
    `https://review.parcela.test/github/callback` for the example below.
    Never put credentials in policy, command arguments or project files.
 3. Configure [operator DNS and certificates](native-tailnet-enrollment.md)
-   for the control name and the preview wildcard. Restrict access to the
+   for the exact control name. Restrict access to the
    approved private devices. The edge verifies the node and user on the live
    channel. A link cannot authorize another peer.
 4. Add `review` to the **complete** `tailnet` selection in the root-owned
@@ -43,7 +43,6 @@ names: domains
 review:
   owner: alice
   control: review.parcela.test
-  zone: apps.preview.test
   peers: {vm-peer-1: 201}
   github:
     client_id: FixtureClientId
@@ -80,7 +79,9 @@ credentials, DNS and certificate material. Retire these independently.
 2. Check approval. The service verifies the reviewer, repository, author,
    branch, independent review, exact head and base. Inspect the commit,
    source directory, recipe, image digest, resources and available slot.
-   Approval expires. An occupied slot never creates a queue.
+   Approval expires. An occupied slot offers a fresh check when it clears.
+   There is no queue. A missing image, runtime, budget or service limit
+   leaves launch disabled and shows the signed-in reviewer what needs attention.
 3. Confirm that you trust the frontend to run **in this browser**. Browser
    code can make network requests and disclose data. Use a dedicated site
    and disposable inputs. An offline VM cannot make frontend code safe.
@@ -96,8 +97,10 @@ credentials, DNS and certificate material. Retire these independently.
    link from the control site would omit the preview’s Strict cookie.
    No second ticket is issued. The address alone cannot admit a different
    profile or extend the deadline.
-6. Stop the guest from the original tab or sign out. Previously
-   received code and browser data can survive withdrawal.
+6. Refreshing the inbox in the same session keeps **View preview** and
+   **Stop** available for the active guest, even if the PR leaves the list.
+   Stop the guest from the trusted page or sign out. Previously received
+   code and browser data can survive withdrawal.
 
 ## Who owns the channel
 
@@ -189,6 +192,10 @@ cannot launch code.
 Use the same signed packages as the roles check plus `sudo`. This builds
 `native-review-vm` in a private staging directory. Never install this
 fixture on a development machine. Release archives exclude this feature.
+Only the isolated execution policy sets `review.zone` alongside the
+explicit VM selection. It requires a second registrable domain dedicated
+to fresh one-label preview names, wildcard DNS and an exact wildcard
+certificate. The installed inbox rejects a zone on its own.
 
 ```sh
 scripts/check-native-device-vm --review-vm "$BOOTSTRAP" "$PYTHON" "$OPENSSL" \

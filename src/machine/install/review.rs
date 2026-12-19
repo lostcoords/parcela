@@ -25,8 +25,10 @@ pub(super) struct Selection {
     pub owner: String,
     /// Exact private hostname for sign-in and the trusted review site.
     control: String,
-    /// Dedicated preview suffix on a separate registrable site.
-    zone: String,
+    // Only the isolated VM fixture can opt into a preview wildcard.
+    #[cfg_attr(test, schemars(skip))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zone: Option<String>,
     /// Map each permitted stable node ID to its numeric tailnet user ID.
     #[cfg_attr(test, schemars(extend("minProperties" = 1, "maxProperties" = 32)))]
     peers: Allowed,
@@ -40,6 +42,10 @@ impl Selection {
         ensure!(
             self.github.execution.is_none() || Review::VM_BUILD,
             "installed reviews support only the read-only inbox"
+        );
+        ensure!(
+            self.zone.is_some() == self.github.execution.is_some(),
+            "supply a separate preview zone only with explicit VM execution"
         );
         let peers = serde_json::to_string(&self.peers)?;
         let github = serde_json::to_string(&self.github)?;
@@ -67,11 +73,10 @@ impl Selection {
             uid,
             account,
             control: self.control.clone(),
-            zone: self.zone.clone(),
+            preview_zone: self.zone.clone(),
             grant: old.map_or_else(Uuid::new_v4, |previous| previous.grant),
             peers_sha256: digest(peers.as_bytes()),
             settings_sha256: digest(settings.as_bytes()),
-            execution: self.github.execution.is_some(),
         };
         if !same_device || old.is_some_and(|previous| *previous != review) {
             review.grant = Uuid::new_v4();
@@ -155,15 +160,15 @@ pub(super) fn report(
     let paths = out["files"].as_array_mut().expect("installation files");
     paths.extend([json!(PEERS), json!(SETTINGS)]);
     out["review"] = json!({
-        "uid":site.uid,"inbox":selected.is_some(),"execution":selected.is_some_and(|s| s.execution),
+        "uid":site.uid,"inbox":selected.is_some(),"execution":selected.is_some_and(Review::execution_enabled),
         "ready":null, "site":format!("https://{}/",site.control),
         "next":if selected.is_some(){"Check the private site from an assigned device. Sign in to verify GitHub access."}
             else {"The review site will be withdrawn. Review the retained account and credentials separately."}
     });
     if previous
         .and_then(Machine::review)
-        .is_some_and(|s| s.execution)
-        && selected.is_none_or(|s| !s.execution)
+        .is_some_and(Review::execution_enabled)
+        && !selected.is_some_and(Review::execution_enabled)
     {
         out["retained"]
             .as_array_mut()

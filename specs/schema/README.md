@@ -18,6 +18,8 @@ The four input schemas use JSON Schema 2020-12. They describe structure and comm
 
 A selected checkout returns one object. Outside a project, status lists the current account’s workspaces. Check `schema`, `account` and `workspace` before using the result. An inactive row can keep the ID of its previous run. Compare the run and generation on each share before using it. Use `--if-run` on stop and withdrawal to protect a replacement run.
 
+The first HTTP endpoint owns the environment URL chosen at launch. Select individual services by `service`. When an administrator changes the HTTPS port, each stopped endpoint lists its reserved name on the new port. Check `route` for publication before opening a link.
+
 Use `ready` to check the app and all of its local routes. A service can pass its health check before a route is published. If the agent needs to confirm a listener again, `application_ready` can be true while `ready` is false and the endpoint reports `verifying`. For one active checkout, `status --wait` waits for a new supervisor heartbeat and an edge acknowledgment for every HTTP endpoint. It fails if another run takes over. An unavailable workspace can still have running siblings. Inspect `reason`, `waiting` and `services`. A clean one-shot worker can complete successfully. An HTTP service that exits with code 0 still loses its listener. `exit_issue` distinguishes this case from an incomplete readiness check or a missing exit status.
 
 `observed_ms` is a monotonic host reading that only compares within the same boot. `expires_at` uses Unix seconds. Status may add diagnostics. Keep service logs, browser grants, credentials and command inputs out of it.

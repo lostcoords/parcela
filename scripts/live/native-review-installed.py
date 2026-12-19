@@ -258,7 +258,7 @@ def exercise(executable, mode, execution):
 
 def first(policy, assets):
     execution = dict(assets, budget_id=provision_budget())
-    policy.update(names="domains", review={**reviews.POLICY,
+    policy.update(names="domains", review={**reviews.POLICY, "zone": reviews.PREVIEW,
         "peers": {**reviews.POLICY["peers"], "vm-peer-3": 203}, "github": {
         "client_id": "Iv1ReviewFixture", "repository": 1, "slug": "acme/shop",
         "installation": 23, "authors": [3], "reviewers": [2, 4], "execution": execution}})
@@ -349,6 +349,7 @@ def main():
     if install:
         device.prepare()
         reviews.account()
+        reviews.install_leaf(reviews.operator_zone(reviews.PREVIEW), "*." + reviews.PREVIEW)
         (CREDS / "client.secret").write_text("disposable")
     else:
         shutil.copytree(device.SAVED, device.ZONE)

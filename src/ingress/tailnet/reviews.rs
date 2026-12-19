@@ -30,7 +30,7 @@ pub struct Reviews(Arc<Namespace>);
 
 struct Namespace {
     control: String,
-    zone: String,
+    zone: Option<String>,
     ips: Vec<IpAddr>,
     tls: Arc<rustls::ServerConfig>,
     coverage: OnceLock<coverage::Bindings>,
@@ -99,8 +99,9 @@ fn site(host: &str) -> Result<&str> {
 
 impl Listener {
     /// Provision before sharing the listener. The operator is responsible
-    /// for private DNS and the exact control and wildcard certificates.
-    pub fn reviews(&mut self, control: &str, zone: &str) -> Result<Reviews> {
+    /// for exact private DNS and TLS on the control site. Only an execution
+    /// enrollment may add a separate wildcard for disposable guests.
+    pub fn reviews(&mut self, control: &str, zone: Option<&str>) -> Result<Reviews> {
         let Naming::Domains(zones) = &self.naming else {
             anyhow::bail!("reviews require operator domains");
         };
@@ -108,7 +109,7 @@ impl Listener {
         Reviews::validate_sites(control, zone, zones.values().map(String::as_str))?;
         let reviews = Reviews(Arc::new(Namespace {
             control: control.into(),
-            zone: zone.into(),
+            zone: zone.map(str::to_owned),
             ips: self.device.ips.clone(),
             tls: self.edge.tls.config().clone(),
             coverage: OnceLock::new(),
@@ -130,19 +131,20 @@ impl Listener {
 impl Reviews {
     pub(crate) fn validate_sites<'a>(
         control: &str,
-        zone: &str,
+        zone: Option<&str>,
         zones: impl Iterator<Item = &'a str>,
     ) -> Result<()> {
         let control_site = site(control)?;
-        let preview_site = site(zone)?;
+        let preview_site = zone.map(site).transpose()?;
         ensure!(
-            control_site != preview_site && zone.len() + "pr-.".len() + SUFFIX_LEN <= 253,
+            preview_site != Some(control_site)
+                && zone.is_none_or(|zone| zone.len() + "pr-.".len() + SUFFIX_LEN <= 253),
             "expected a dedicated preview wildcard"
         );
         for app in zones {
             let app_site = site(app)?;
             ensure!(
-                app_site != preview_site && app_site != control_site,
+                Some(app_site) != preview_site && app_site != control_site,
                 "review sites must exclude trusted apps"
             );
         }
@@ -294,12 +296,13 @@ impl Reviewer {
             "invalid review launch"
         );
         let ns = &self.reviews.0;
+        let zone = ns.zone.as_deref().context("review inbox is read-only")?;
         ensure!(
             ns.used.lock().expect("review runs").insert(id),
             "review launch already used"
         );
         for _ in 0..8 {
-            let name = format!("pr-{}.{}", suffix(), ns.zone);
+            let name = format!("pr-{}.{zone}", suffix());
             let target = Target {
                 destination: Destination::Preview {
                     ips: ns.ips.clone(),

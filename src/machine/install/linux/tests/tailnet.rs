@@ -63,15 +63,14 @@ fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory()
         grant,
         account: machine.account(1100)?.id,
         control: "review.example".into(),
-        zone: "preview.example".into(),
+        preview_zone: None,
         peers_sha256: SHA256.into(),
         settings_sha256: SHA256.into(),
-        execution: false,
     };
     // An inbox-only journal has no VM grant. Upgrading or removing it
     // must not require adding a new field to the administrator's policy.
     let inbox = serde_json::to_value(&assignment)?;
-    assert!(inbox.get("execution").is_none());
+    assert!(inbox.get("preview_zone").is_none());
     assert_eq!(serde_json::from_value::<Review>(inbox)?, assignment);
     machine.tailnet.as_mut().unwrap().review = Some(assignment);
     let job = review::JOB;
@@ -96,7 +95,7 @@ fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory()
             .review
             .as_mut()
             .unwrap()
-            .execution = true;
+            .preview_zone = Some("preview.example".into());
         let execution = &documents(&explicit)[&fragment];
         for line in [
             "PrivateDevices=yes",

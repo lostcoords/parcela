@@ -31,7 +31,7 @@ ROLE = "parcela-review"
 CONTROL = "review.parcela.test"
 PREVIEW = "apps.preview.test"
 POLICY = {
-    "owner": "alice", "control": CONTROL, "zone": PREVIEW,
+    "owner": "alice", "control": CONTROL,
     "peers": {"vm-peer-1": 201},
     "github": {"client_id": "FixtureClientId", "repository": 42, "slug": "hidden/repository",
                "installation": 24, "authors": [3], "reviewers": [2]},
@@ -66,7 +66,6 @@ def account():
     with open("/etc/hosts", "a") as hosts:
         hosts.write(f"\n100.64.77.1 {CONTROL} {CONTROL}.\n")
     install_leaf(operator_zone(CONTROL), CONTROL)
-    install_leaf(operator_zone(PREVIEW), "*." + PREVIEW)
 
 
 def check_file(path, owner, group, mode):
@@ -159,6 +158,7 @@ def first():
     policy.update(names="domains", review=POLICY)
     assert not FILE.exists() and not RUNTIME.exists()
     # The Cargo VM feature by itself must leave the inbox read-only.
+    policy["review"]["zone"] = PREVIEW
     policy["review"]["github"]["execution"] = {
         "budget_id": "f4c21b27-dbd3-4852-afe1-b732dd2da355",
         "manifest_sha256": "a" * 64, "emulator_sha256": "b" * 64,
@@ -167,6 +167,10 @@ def first():
     provision(policy, success=False)
     assert not FILE.exists() and not CONFIG.exists()
     del policy["review"]["github"]["execution"]
+    # Nor can a zone on its own opt a read-only enrollment into execution.
+    provision(policy, success=False)
+    assert not FILE.exists() and not CONFIG.exists()
+    del policy["review"]["zone"]
     FILE.write_text("# foreign job\n")
     provision(policy, success=False)
     assert FILE.read_text() == "# foreign job\n" and not CONFIG.exists()
@@ -184,7 +188,9 @@ def first():
     for user in PEERS:
         wait_ready(user, host)
     poll(ready, 25)
-    print("PASS foreign unit refused, dry plan inert, interrupted enablement resumed on the pinned policy")
+    assert "preview_zone" not in json.loads(MACHINE.read_text())["tailnet"]["review"]
+    assert not Path("/var/lib/parcela/edge/certificates", PREVIEW).exists()
+    print("PASS exact inbox certificate only, foreign unit refused, dry plan inert, interrupted enablement resumed")
     check_ownership()
     assert diagnosis("alice")["review_inbox"] == {"host": CONTROL, "read_only": True}
     assert not diagnosis("bob").get("review_inbox")

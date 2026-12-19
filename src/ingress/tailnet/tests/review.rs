@@ -13,7 +13,7 @@ fn domains(account: Uuid) -> Result<Listener> {
 #[test]
 fn operator_sites_must_be_disjoint_from_the_device_and_every_trusted_zone() -> Result<()> {
     let mut services = listener(Naming::Services)?;
-    assert!(services.reviews(CONTROL, PREVIEWS).is_err());
+    assert!(services.reviews(CONTROL, Some(PREVIEWS)).is_err());
     let owner = Uuid::new_v4();
     let mut device = domains(owner)?;
     for (control, previews) in [
@@ -36,7 +36,7 @@ fn operator_sites_must_be_disjoint_from_the_device_and_every_trusted_zone() -> R
         (CONTROL, "127.0.0.1"),
     ] {
         assert!(
-            device.reviews(control, previews).is_err(),
+            device.reviews(control, Some(previews)).is_err(),
             "{control} {previews}"
         );
     }
@@ -47,10 +47,10 @@ fn operator_sites_must_be_disjoint_from_the_device_and_every_trusted_zone() -> R
         "c".repeat(60),
         "d".repeat(60)
     );
-    assert!(device.reviews(CONTROL, &long).is_err());
-    let service = device.reviews(CONTROL, PREVIEWS)?;
+    assert!(device.reviews(CONTROL, Some(&long)).is_err());
+    let service = device.reviews(CONTROL, Some(PREVIEWS))?;
     assert_eq!(service.control(), CONTROL);
-    assert!(device.reviews(CONTROL, PREVIEWS).is_err());
+    assert!(device.reviews(CONTROL, Some(PREVIEWS)).is_err());
     for name in [CONTROL, "evil.apps.reviews.example", DEVICE] {
         assert!(
             device
@@ -62,12 +62,26 @@ fn operator_sites_must_be_disjoint_from_the_device_and_every_trusted_zone() -> R
 }
 
 #[tokio::test]
+async fn read_only_inbox_has_no_preview_namespace() -> Result<()> {
+    let account = Uuid::new_v4();
+    let mut device = domains(account)?;
+    assert!(device.reviews("review.team.co.uk", None).is_err());
+    let inbox = device.reviews(CONTROL, None)?;
+    let peer = device.peer("device", 12, NonZeroU64::MIN)?;
+    let reviewer = inbox.approve(&peer, account)?;
+    assert!(reviewer.active());
+    assert!(reviewer.launch(Uuid::new_v4(), Uuid::new_v4()).is_err());
+    assert!(reviewer.active());
+    Ok(())
+}
+
+#[tokio::test]
 async fn listener_approval_and_run_id_cannot_be_replayed_or_reassigned() -> Result<()> {
     let account = Uuid::new_v4();
     let mut first = domains(account)?;
     let mut next = domains(account)?;
-    let site = first.reviews(CONTROL, PREVIEWS)?;
-    let other = next.reviews(CONTROL, PREVIEWS)?;
+    let site = first.reviews(CONTROL, Some(PREVIEWS))?;
+    let other = next.reviews(CONTROL, Some(PREVIEWS))?;
     let peer = first.peer("device", 12, NonZeroU64::MIN)?;
     let mut restricted = first.peer("only-dashboard", 13, NonZeroU64::MIN)?;
     restricted.control_only();
@@ -121,7 +135,7 @@ async fn listener_approval_and_run_id_cannot_be_replayed_or_reassigned() -> Resu
 async fn a_service_reconnect_needs_the_exact_retired_link_and_same_transport() -> Result<()> {
     let account = Uuid::new_v4();
     let mut listener = domains(account)?;
-    let site = listener.reviews(CONTROL, PREVIEWS)?;
+    let site = listener.reviews(CONTROL, Some(PREVIEWS))?;
     let source = listener.peer("mb", 12, NonZeroU64::MIN)?;
     let old = site.approve(&source, account)?;
     assert!(site.reconnect(&source, &old).is_err());

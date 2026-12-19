@@ -45,11 +45,13 @@ fn prepare(
         }
     };
     let endpoint = Endpoint::new(site.assignment(machine))?;
-    let reviews = listener.reviews(&site.control, &site.zone)?;
+    let reviews = listener.reviews(&site.control, site.preview_zone.as_deref())?;
     let coverage = reviews.coverage(
         certs,
         operator(&site.control, Scope::Exact(site.control.clone())),
-        operator(&site.zone, Scope::Children(site.zone.clone())),
+        site.preview_zone
+            .as_ref()
+            .map(|zone| operator(zone, Scope::Children(zone.clone()))),
         roots(),
     )?;
     Bridge::new(endpoint, reviews, coverage)

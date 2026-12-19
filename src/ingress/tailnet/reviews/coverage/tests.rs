@@ -22,10 +22,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Result<Self> {
-        Self::sites(CONTROL, ZONE)
+        Self::sites(CONTROL, Some(ZONE))
     }
 
-    fn sites(control: &str, zone: &str) -> Result<Self> {
+    fn sites(control: &str, zone: Option<&str>) -> Result<Self> {
         let certs = Arc::new(Certificates::operator());
         let mut device = Listener::new(
             Device {
@@ -41,7 +41,7 @@ impl Fixture {
         Ok(Self {
             device,
             site,
-            operator: TestOperator::new(control, zone)?,
+            operator: TestOperator::new(control, zone.unwrap_or(ZONE))?,
             certs,
         })
     }
@@ -93,6 +93,41 @@ async fn elapse(duration: Duration) {
 }
 
 #[tokio::test]
+async fn read_only_control_rejects_a_wildcard_policy_and_uses_just_its_exact_leaf() -> Result<()> {
+    let f = Fixture::sites(CONTROL, None)?;
+    assert!(f.policy().is_err());
+    let coverage = f
+        .site
+        .coverage(
+            f.certs.clone(),
+            f.operator.control.clone(),
+            None,
+            f.operator.roots.clone(),
+        )?
+        .with_test_dns(|name| {
+            assert_eq!(name, CONTROL);
+            vec![IP.parse().unwrap()]
+        })?;
+    let _control = coverage.control().await?;
+    f.handshake(CONTROL).await?;
+    let reviewer = f.approve()?;
+    assert!(reviewer.launch(Uuid::new_v4(), Uuid::new_v4()).is_err());
+    assert!(f.handshake("test.apps.preview.test").await.is_err());
+    let full = Fixture::new()?;
+    assert!(
+        full.site
+            .coverage(
+                full.certs.clone(),
+                full.operator.control.clone(),
+                None,
+                full.operator.roots.clone(),
+            )
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn wrong_resolver_scope_trust_or_unconfigured_name_fails_closed() -> Result<()> {
     let f = Fixture::new()?;
     let other = Fixture::new()?;
@@ -107,7 +142,12 @@ async fn wrong_resolver_scope_trust_or_unconfigured_name_fails_closed() -> Resul
     ] {
         assert!(
             f.site
-                .coverage(f.certs.clone(), control, previews, f.operator.roots.clone())
+                .coverage(
+                    f.certs.clone(),
+                    control,
+                    Some(previews),
+                    f.operator.roots.clone()
+                )
                 .is_err()
         );
     }
@@ -116,7 +156,7 @@ async fn wrong_resolver_scope_trust_or_unconfigured_name_fails_closed() -> Resul
             .coverage(
                 f.certs.clone(),
                 f.operator.control.clone(),
-                f.operator.previews.clone(),
+                Some(f.operator.previews.clone()),
                 RootCertStore::empty()
             )
             .is_err()
@@ -126,13 +166,13 @@ async fn wrong_resolver_scope_trust_or_unconfigured_name_fails_closed() -> Resul
         .coverage(
             f.certs.clone(),
             f.operator.control.clone(),
-            f.operator.previews.clone(),
+            Some(f.operator.previews.clone()),
             other.operator.roots.clone(),
         )?
         .with_test_dns(|_| vec![IP.parse().unwrap()])?;
     assert!(wrong_roots.control().await.is_err());
     assert!(f.certs.get(CONTROL).is_none() && f.policy().is_err());
-    let not_test = Fixture::sites("review.control.example", ZONE)?;
+    let not_test = Fixture::sites("review.control.example", Some(ZONE))?;
     assert!(not_test.coverage().is_err());
 
     let policy = other.coverage()?;

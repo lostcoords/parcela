@@ -11,8 +11,9 @@ connections from the edge. It keeps GitHub access outside the edge account.
 ## Operator and adapter responsibilities
 
 1. Configure `tailnet::Listener` with operator domains. Before sharing the
-   listener, call `reviews("review.control.example", "apps.preview.example")`.
-   The first name is exact. The second is the suffix of a one-label wildcard.
+   listener, call `reviews("review.control.example", None)` for an inbox.
+   For an isolated launch test pass `Some("apps.preview.example")` as the
+   second argument. This reserves a one-label wildcard for guest traffic.
    The examples are placeholders. The two sites must use different registrable
    domains. Neither can share one with a trusted app zone. The edge uses the
    Public Suffix List bundled in the optional `psl` dependency. Keep the list
@@ -20,11 +21,12 @@ connections from the edge. It keeps GitHub access outside the edge account.
    `ts.net` name. Only mutually trusted frontend code and disposable data
    can share a preview site. A fresh host does not prevent sibling-domain
    cookie writes or browser code from sending data elsewhere.
-2. Provision private DNS for the exact control host and preview wildcard.
-   Supply `Reviews::coverage` with the device listener's `Certificates::operator`
-   cache, two operator assignments and the pinned trust store. The control
-   assignment uses `Scope::Exact`. The preview assignment uses
-   `Scope::Children` with only the dedicated wildcard in the certificate.
+2. Provision private DNS for the exact control host. Supply `Reviews::coverage`
+   with the device listener's `Certificates::operator` cache, an exact control
+   assignment, `None` for previews and the pinned trust store. A launch test
+   additionally provisions wildcard DNS and passes `Some` with a
+   `Scope::Children` assignment for the dedicated wildcard. The edge
+   requires the preview certificate policy to match the configured mode.
    Keep the lease returned by `Coverage::control().await` for the lifetime
    of this control service. Missing coverage blocks dispatch.
 3. Call `Reviews::approve` only for a monitored private node, user, current

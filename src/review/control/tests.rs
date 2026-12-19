@@ -72,7 +72,7 @@ async fn edge(
         certs.clone(),
         Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
     )?;
-    let reviews = listener.reviews(HOST, ZONE)?;
+    let reviews = listener.reviews(HOST, Some(ZONE))?;
     let operator = TestOperator::new(HOST, ZONE)?;
     let coverage = operator
         .coverage(&reviews, certs)?

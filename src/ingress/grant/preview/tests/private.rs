@@ -67,7 +67,7 @@ impl DeviceFixture {
             certs.clone(),
             crypto.clone(),
         )?;
-        let site = device.reviews(CONTROL, ZONE)?;
+        let site = device.reviews(CONTROL, Some(ZONE))?;
         let coverage = operator
             .coverage(&site, certs.clone())?
             .with_test_dns(|_| vec!["100.64.0.1".parse().unwrap()])?;

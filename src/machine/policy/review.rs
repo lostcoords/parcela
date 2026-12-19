@@ -10,13 +10,12 @@ pub struct Review {
     pub grant: Uuid,
     pub account: Uuid,
     pub control: String,
-    pub zone: String,
     pub peers_sha256: String,
     pub settings_sha256: String,
-    /// Derived from the hashed service policy. Required for the systemd
-    /// sandbox even though the edge cannot read the private settings.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub execution: bool,
+    /// The edge and service sandbox receive this only when the operator
+    /// explicitly selected both a VM policy and a separate preview site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_zone: Option<String>,
 }
 
 impl Machine {
@@ -50,6 +49,10 @@ impl Review {
     // issuer build substitutes this test predicate in its temporary tree.
     pub(in crate::machine) const VM_BUILD: bool = cfg!(all(test, feature = "native-review-vm"));
 
+    pub(in crate::machine) fn execution_enabled(&self) -> bool {
+        self.preview_zone.is_some()
+    }
+
     pub(in crate::machine) fn assignment(&self, machine: &Machine) -> Assignment {
         Assignment {
             installation: machine.id,
@@ -69,7 +72,7 @@ impl Review {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         };
         ensure!(
-            (!self.execution || Self::VM_BUILD)
+            (!self.execution_enabled() || Self::VM_BUILD)
                 && tailnet.names == Naming::Domains
                 && (1..=999).contains(&self.uid)
                 && self.uid != machine.edge_uid
@@ -96,7 +99,7 @@ impl Review {
         );
         Reviews::validate_sites(
             &self.control,
-            &self.zone,
+            self.preview_zone.as_deref(),
             tailnet.zones.values().map(|z| z.suffix.as_str()),
         )
     }
@@ -110,7 +113,8 @@ impl Review {
     pub(in crate::machine) fn settings(&self) -> Result<Settings> {
         let settings: Settings = read(SETTINGS, self.uid, &self.settings_sha256)?;
         ensure!(
-            settings.execution.is_some() == self.execution && (!self.execution || Self::VM_BUILD),
+            settings.execution.is_some() == self.execution_enabled()
+                && (!self.execution_enabled() || Self::VM_BUILD),
             "review service capability does not match the installed policy"
         );
         Ok(settings)

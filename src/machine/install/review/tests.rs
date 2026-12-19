@@ -10,7 +10,7 @@ fn selection() -> Value {
         "tailnet":{"name":"parcela-abcdefghij234567","names":"domains",
         "device":{"node":"vm-device","tailnet":"vm-tailnet","ips":["100.64.77.1"],
             "fqdn":"parcela-abcdefghij234567.tail-test.ts.net"},
-        "review":{"owner":"alice","control":"review.parcela.test","zone":"apps.preview.test",
+        "review":{"owner":"alice","control":"review.parcela.test",
             "peers":{"vm-peer-1":201},
             "github":{"client_id":"TypedClient","installation":17,"repository":19,"slug":"private/fixture","authors":[23],"reviewers":[22]}}}})
 }
@@ -94,7 +94,7 @@ fn policy_replacement_retires_the_enrollment_and_disabling_the_owner_withdraws_r
 fn reject_incomplete_or_overlapping_sites_and_unpinned_execution() {
     for (field, bad) in [
         ("owner", json!("bob")),
-        ("zone", json!("untrusted.parcela.test")),
+        ("zone", json!("apps.preview.test")),
         ("control", json!("review.alice.ts.net")),
         ("peers", json!({})),
         ("peers", json!({"node":0})),
@@ -121,22 +121,27 @@ fn execution_needs_the_isolated_build_and_an_explicit_pinned_selection() -> Resu
     let mut value = selection();
     let inbox = plan(value.clone(), None)?;
     let previous = inbox.review().unwrap();
-    assert!(!previous.execution);
+    assert!(!previous.execution_enabled());
     let id = Uuid::new_v4();
     value["tailnet"]["review"]["github"]["execution"] = json!({
         "budget_id":id,"manifest_sha256":"a".repeat(64),
         "emulator_sha256":"c".repeat(64),"max_lifetime_seconds":120});
+    // Neither a VM selection alone nor a wildcard alone grants an execution namespace.
+    assert!(plan(value.clone(), Some(&inbox)).is_err());
+    value["tailnet"]["review"]["zone"] = json!("untrusted.parcela.test");
+    assert!(plan(value.clone(), Some(&inbox)).is_err());
+    value["tailnet"]["review"]["zone"] = json!("apps.preview.test");
     let planned = plan(value.clone(), Some(&inbox));
     if !cfg!(feature = "native-review-vm") {
         assert!(planned.is_err());
         let mut forged = serde_json::to_value(inbox)?;
-        forged["tailnet"]["review"]["execution"] = json!(true);
+        forged["tailnet"]["review"]["preview_zone"] = json!("apps.preview.test");
         assert!(Machine::parse(&forged.to_string()).is_err());
         return Ok(());
     }
     let machine = planned?;
     let policy = machine.review().unwrap();
-    assert!(policy.execution);
+    assert!(policy.execution_enabled());
     assert_ne!(policy.grant, previous.grant);
     assert_ne!(policy.settings_sha256, previous.settings_sha256);
     assert_eq!(policy.peers_sha256, previous.peers_sha256);
@@ -144,7 +149,7 @@ fn execution_needs_the_isolated_build_and_an_explicit_pinned_selection() -> Resu
     let repeated = plan(value, Some(&machine))?;
     assert_eq!(machine.review(), repeated.review());
     let disabled = plan(selection(), Some(&machine))?;
-    assert!(!disabled.review().unwrap().execution);
+    assert!(!disabled.review().unwrap().execution_enabled());
     assert_ne!(disabled.review().unwrap().grant, policy.grant);
     Ok(())
 }
