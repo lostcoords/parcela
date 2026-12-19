@@ -339,6 +339,20 @@ fn app_cookie(field: &HeaderValue) -> bool {
         })
 }
 
+/// A dashboard session is useful only to its own API. In particular, a
+/// browser may request an icon automatically after a cross-site navigation.
+pub(super) fn dashboard_credentials(req: &mut Request<impl Sized>) {
+    let mut sites = req.headers().get_all("sec-fetch-site").iter();
+    let api = req.uri().path().starts_with("/api/")
+        && sites.next().is_some_and(|site| site == "same-origin")
+        && sites.next().is_none();
+    req.headers_mut().remove(header::AUTHORIZATION);
+    if !api {
+        req.headers_mut().remove(header::COOKIE);
+        req.headers_mut().remove("x-csrf-token");
+    }
+}
+
 pub(super) fn prepare_request(
     headers: &mut HeaderMap,
     authority: &str,
@@ -708,6 +722,36 @@ mod tests {
         assert_eq!(h.len(), 2);
         let cookies: Vec<_> = h.get_all(header::SET_COOKIE).iter().collect();
         assert_eq!(cookies, ["a=1; Path=/", "b=2; HttpOnly"]);
+    }
+
+    #[test]
+    fn no_credentials_reach_static_or_cross_site_dashboard_handlers() {
+        for (path, sites, allowed) in [
+            ("/", vec!["none"], false),
+            ("/favicon.ico", vec!["same-origin"], false),
+            ("/app.js", vec!["same-origin"], false),
+            ("/api/state", vec![], false),
+            ("/api/state", vec!["same-origin", "same-origin"], false),
+            ("/api/state", vec!["cross-site"], false),
+            ("/api/state", vec!["same-site"], false),
+            ("/api/state", vec!["same-origin"], true),
+        ] {
+            let mut req = Request::builder()
+                .uri(path)
+                .header(header::COOKIE, "__Host-parcela-session=one")
+                .header(header::AUTHORIZATION, "Basic x")
+                .header("x-csrf-token", "two")
+                .body(())
+                .unwrap();
+            for site in sites {
+                req.headers_mut()
+                    .append("sec-fetch-site", site.parse().unwrap());
+            }
+            dashboard_credentials(&mut req);
+            assert!(!req.headers().contains_key(header::AUTHORIZATION));
+            assert_eq!(req.headers().contains_key(header::COOKIE), allowed);
+            assert_eq!(req.headers().contains_key("x-csrf-token"), allowed);
+        }
     }
 
     #[test]

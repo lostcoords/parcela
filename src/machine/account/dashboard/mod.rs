@@ -75,11 +75,15 @@ fn asset(path: &str, headers: &HeaderMap) -> Option<Reply> {
             Some("none" | "same-origin")
         )
     {
-        return Some(reply(
+        let mut page = reply(
             StatusCode::OK,
             "text/html; charset=utf-8",
             r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>Open Parcela</title><main><h1>Open Parcela</h1><p>You followed a link from outside the dashboard.</p><p><a href="/" rel="noreferrer">Continue to your dashboard</a></p><p>To sign in, run <code>parcela ui</code> in your terminal.</p></main></html>"#,
+        );
+        page.headers_mut().insert("content-security-policy",header::HeaderValue::from_static(
+            "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ));
+        return Some(page);
     }
     let (mime, body) = match path {
         "/" => (
@@ -236,8 +240,8 @@ async fn serve(agent: Arc<Agent>, request: Request<Incoming>) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn outside_links_never_load_the_signed_in_client() {
+    #[tokio::test]
+    async fn outside_links_never_load_the_signed_in_client() {
         let mut headers = HeaderMap::new();
         for site in [None, Some("cross-site"), Some("same-site"), Some("unknown")] {
             if let Some(site) = site {
@@ -250,6 +254,10 @@ mod tests {
             );
             assert_eq!(response.headers()["cache-control"], "no-store");
             assert!(!response.headers().contains_key("set-cookie"));
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let body = std::str::from_utf8(&body).unwrap();
+            assert!(body.contains("Continue to your dashboard"));
+            assert!(!body.contains("<script") && !body.contains("app.js"));
         }
         headers.insert("sec-fetch-site", "none".parse().unwrap());
         headers.append("sec-fetch-site", "same-origin".parse().unwrap());

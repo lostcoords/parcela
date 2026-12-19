@@ -217,6 +217,9 @@ pub(super) async fn handle(
     if websocket && dashboard {
         return empty(StatusCode::FORBIDDEN);
     }
+    if dashboard {
+        policy::dashboard_credentials(&mut req);
+    }
     let front = websocket.then(|| (upgrade::on(&mut req), policy::Upgrade::offer(req.headers())));
     let trailers = req.version() == Version::HTTP_2 || policy::wants_trailers(req.headers());
     policy::prepare_request(
