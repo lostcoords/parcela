@@ -288,7 +288,7 @@ impl Agent {
             Intent::Down { run } | Intent::Restart { run, .. } => {
                 ensure!(item.lease == Some(*run), "run_changed");
                 let record = launch(&self.account, &item)?;
-                let manifest = Manifest::parse(&record.document)?;
+                let manifest = Manifest::parse_native(&record.document)?;
                 if let Intent::Restart { service, .. } = &command {
                     item.checkout
                         .confirmed(Some(&policy::digest(record.document.as_bytes())))?;

@@ -518,18 +518,13 @@ impl Manifest {
         }
         // `x-` keys are free for YAML anchors and other tools, as in Docker Compose.
         fields.retain(|key, _| !key.starts_with("x-"));
-        ensure!(
-            !native || !fields.contains_key("tasks"),
-            "remove tasks from parcela.yaml and keep one-off commands in the project's own tooling"
-        );
+        if native {
+            native::check_fields(&fields)?;
+        }
         // Sharing is per machine since 0.8. An old file still loads, so environments it started
         // can be stopped and inspected after an upgrade; the project's sharing is never applied.
         let project_sharing = fields.remove("sharing").is_some();
         if project_sharing {
-            ensure!(
-                !native,
-                "remove project sharing settings. Share explicitly after starting the project"
-            );
             moved_sharing();
         }
         let file: File = serde_json::from_value(Value::Object(fields)).map_err(|error| {

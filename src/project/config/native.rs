@@ -2,6 +2,7 @@
 //! consult the engine, the VCS, private inputs or project files here.
 use super::{Compose, Manifest};
 use anyhow::{Result, ensure};
+use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
     path::{Component, Path},
@@ -12,6 +13,52 @@ mod schema;
 
 const MAX_COMPOSE_SERVICES: usize = 8;
 const MAX_COMPOSE_NAME: usize = 64;
+const COMPOSE_PORTS: &str = "compose_ports: published ports and HTTP forwarding are unavailable";
+
+/// Check the original keys before defaults erase empty maps or conversion
+/// resolves the executable for a released Compose HTTP forwarder.
+pub(super) fn check_fields(fields: &Map<String, Value>) -> Result<()> {
+    ensure!(
+        !fields.contains_key("tasks"),
+        "remove tasks from parcela.yaml and keep one-off commands in the project's own tooling"
+    );
+    ensure!(
+        !fields.contains_key("sharing"),
+        "remove project sharing settings. Share explicitly after starting the project"
+    );
+    // Serde also accepts positional sequences for named structs. Require
+    // mappings so a sequence cannot bypass the native field checks.
+    for key in ["hooks", "data"] {
+        ensure!(
+            fields.get(key).is_none_or(Value::is_object),
+            "{key} must be a mapping"
+        );
+    }
+    if let Some(hooks) = fields.get("hooks").and_then(Value::as_object) {
+        for (name, hook) in hooks {
+            ensure!(
+                hook.is_null() || hook.is_object(),
+                "hooks.{name} must be a mapping"
+            );
+        }
+    }
+    if let Some(services) = fields.get("services").and_then(Value::as_object) {
+        for (name, service) in services {
+            ensure!(service.is_object(), "service {name} must be a mapping");
+            for key in ["http", "compose"] {
+                ensure!(
+                    service[key].is_null() || service[key].is_object(),
+                    "service {name}: {key} must be a mapping"
+                );
+            }
+            ensure!(
+                service["compose"].get("http").is_none(),
+                "{COMPOSE_PORTS}. Remove compose.http from service {name}"
+            );
+        }
+    }
+    Ok(())
+}
 
 impl Manifest {
     pub(crate) fn parse_native(text: &str) -> Result<Self> {
@@ -65,7 +112,7 @@ impl Manifest {
         );
         ensure!(
             spec.routes.is_empty() && spec.ports.is_empty(),
-            "compose_ports: published ports and HTTP forwarding are unavailable"
+            COMPOSE_PORTS
         );
         ensure!(
             process.depends_on.is_empty() && process.env.is_empty() && self.processes.len() > 1,
@@ -142,13 +189,53 @@ mod tests {
     }
 
     #[test]
+    fn native_rejects_compose_http_before_converting_routes() -> Result<()> {
+        let document = |http: &str| {
+            format!(
+                "version: 1\nproject: shop\nservices:\n  web: {{command: serve}}\n  storage:\n    compose: {{file: docker.yml, services: [cache], http: {http}}}\n"
+            )
+        };
+        let route = "{proxy: {port: 8000, healthcheck: /}}";
+        assert!(
+            !Manifest::parse(&document("{}"))?
+                .processes
+                .contains_key("proxy")
+        );
+        assert!(
+            Manifest::parse(&document(route))?
+                .processes
+                .contains_key("proxy")
+        );
+        for http in ["{}", route, "{proxy: {}}", "null"] {
+            let error = Manifest::parse_native(&document(http)).unwrap_err();
+            assert!(error.to_string().contains("compose.http"), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_records_require_named_fields() {
+        for fields in [
+            "services: {web: [serve, null, null, null, null, [], null, {}]}",
+            "services: {web: {command: serve, http: [null, /, false]}}",
+            "services: {web: {command: serve}, storage: {compose: [docker.yml, [cache], {}]}}",
+            "services: {web: {command: serve}}\nhooks: [null, null, null]",
+            "services: {web: {command: serve}}\nhooks: {setup: [install, []]}",
+            "services: {web: {command: serve}}\ndata: [[], []]",
+        ] {
+            let document = format!("version: 1\nproject: shop\n{fields}\n");
+            let error = Manifest::parse_native(&document).unwrap_err();
+            assert!(error.to_string().contains("mapping"), "{fields}: {error}");
+        }
+    }
+
+    #[test]
     fn reject_incompatible_compose_before_suggesting_an_engine() -> Result<()> {
         for dependency in [
             "compose: {file: stack/docker.yml, services: [cache]}",
             "compose: {file: docker.yml, services: [cache]}, depends_on: [web]",
             "compose: {file: docker.yml, services: [cache]}, env: {MODE: local}",
             "compose: {file: docker.yml, services: [db-a, db_a]}",
-            "compose: {file: docker.yml, http: {proxy: {port: 8000, healthcheck: /}}}",
         ] {
             let document = format!(
                 "version: 1\nproject: shop\nservices:\n  web: {{command: serve}}\n  storage: {{{dependency}}}\n"

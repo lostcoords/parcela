@@ -30,7 +30,7 @@ fn preview_does_not_guess_the_stack_write_files_or_run_commands() {
     assert_eq!(preview["project"], "shop-demo");
     assert_eq!(preview["written"], false);
     assert_eq!(preview["example"], true);
-    let manifest = Manifest::parse(preview["yaml"].as_str().unwrap()).unwrap();
+    let manifest = Manifest::parse_native(preview["yaml"].as_str().unwrap()).unwrap();
     assert_eq!(manifest.processes["web"].command, EXAMPLE);
     let prompt = init(
         &dir,
@@ -91,8 +91,9 @@ fn preview_matches_atomic_write_even_for_yaml_metacharacters() {
     let file = dir.join("parcela.yaml");
     assert_eq!(written["path"], json!(file));
     assert_eq!(written["written"], true);
-    assert_eq!(preview["yaml"], fs::read_to_string(&file).unwrap());
-    let manifest = Manifest::load(&file).unwrap();
+    let yaml = fs::read_to_string(&file).unwrap();
+    assert_eq!(preview["yaml"], yaml);
+    let manifest = Manifest::parse_native(&yaml).unwrap();
     assert_eq!(manifest.project.name, "true");
     assert_eq!(manifest.processes["web"].command, command);
     assert!(manifest.hooks.iter().next().is_none());

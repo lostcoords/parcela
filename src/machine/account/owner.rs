@@ -426,7 +426,7 @@ pub(super) fn stop_owed(launch: &Launch, report: &Report) -> bool {
         // relationship to the one-shot hook.
         return false;
     }
-    crate::project::config::Manifest::parse(&launch.document).map_or(true, |m| {
+    Manifest::parse_native(&launch.document).map_or(true, |m| {
         report.children.iter().any(|(key, child)| {
             !child.stopped && m.processes.get(key).is_some_and(|p| p.stop.is_some())
         })

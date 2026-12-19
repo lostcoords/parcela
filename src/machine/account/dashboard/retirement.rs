@@ -93,7 +93,7 @@ pub(super) fn review(account: &Account, item: &Item, names: Retirement) -> Resul
     let teardown = last_launch(account, item)
         .ok()
         .flatten()
-        .and_then(|l| Manifest::parse(&l.document).ok())
+        .and_then(|l| Manifest::parse_native(&l.document).ok())
         .filter(|m| m.project.id == checkout.project_id)
         .map(|m| m.hooks.teardown.is_some());
     let inventory = data::retirement(account, &checkout.resource());
@@ -177,6 +177,10 @@ fn retirement_needs_neither_live_source_nor_private_inputs() -> Result<()> {
     let mut expected = recorded;
     expected["source_state"] = json!("replaced");
     assert_eq!(plan()?, expected);
+    let mut unsupported = last_launch(&account, &item)?.unwrap();
+    unsupported.document.push_str("tasks: {}\n");
+    private::write_json(&runtime.join("run.json"), &unsupported)?;
+    assert!(plan()?["last_teardown"].is_null());
     item.lease = Some(Uuid::new_v4());
     assert!(review(&account, &item, names).is_err());
     Ok(())
