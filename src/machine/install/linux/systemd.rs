@@ -410,12 +410,16 @@ fn socket_ready(path: &str, uid: u32) -> bool {
             .split(|b| *b == b'\n')
             .filter_map(|row| std::str::from_utf8(row).ok())
             .any(|row| {
-                let mut fields = row.split_whitespace().skip(3);
-                fields.next() == Some("00010000")
+                // The inode field is space-padded. After its delimiter,
+                // every byte, including trailing whitespace, is the name.
+                let mut fields = row.splitn(7, ' ');
+                fields.nth(3) == Some("00010000")
                     && fields.next() == Some("0001")
                     && fields.next() == Some("01")
-                    && fields.nth(1) == Some(path)
-                    && fields.next().is_none()
+                    && fields
+                        .next()
+                        .and_then(|rest| rest.trim_start().split_once(' '))
+                        .is_some_and(|(_, name)| name == path)
             })
     })
 }
@@ -712,7 +716,7 @@ mod tests {
 #[test]
 fn a_stale_socket_filename_is_not_a_ready_service() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("issuer.sock");
+    let path = temp.path().join("test issuer.sock");
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     let uid = path.metadata().unwrap().uid();
     let path = path.to_str().unwrap();
@@ -723,6 +727,8 @@ fn a_stale_socket_filename_is_not_a_ready_service() {
     assert!(socket_ready(path, uid));
     drop(copy);
     let _similar = std::os::unix::net::UnixListener::bind(format!("{path} other")).unwrap();
+    let _space = std::os::unix::net::UnixListener::bind(format!("{path} ")).unwrap();
+    let _tab = std::os::unix::net::UnixListener::bind(format!("{path}\t")).unwrap();
     // A concurrent test can fork while the socket is open. Until its
     // close-on-exec copy is gone the listener genuinely is still live.
     let deadline = Instant::now() + Duration::from_secs(2);
