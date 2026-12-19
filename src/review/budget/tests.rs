@@ -22,9 +22,14 @@ fn approved() -> Approved {
     }
 }
 
-fn setup() -> Result<(TempDir, Budget)> {
+fn private_root() -> Result<TempDir> {
     let root = tempfile::tempdir()?;
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    Ok(root)
+}
+
+fn setup() -> Result<(TempDir, Budget)> {
+    let root = private_root()?;
     Budget::provision(root.path())?;
     let budget = Budget::open(root.path())?;
     Ok((root, budget))
@@ -240,12 +245,101 @@ fn validates_audit_and_consent_deadline() -> Result<()> {
 }
 
 #[test]
-fn budgets_without_token_outcomes_are_refused_before_reservation() -> Result<()> {
+fn old_budgets_are_refused_without_migration() -> Result<()> {
     let (dir, budget) = setup()?;
     let db = budget.db(Duration::ZERO)?;
-    db.pragma_update(None, "user_version", 1)?;
-    assert!(Budget::open(dir.path()).is_err());
+    for version in [1, 2] {
+        db.pragma_update(None, "user_version", version)?;
+        assert!(Budget::open(dir.path()).is_err());
+        assert!(budget.reserve(approved()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn pinned_reopen_rejects_another_valid_budget_before_pruning() -> Result<()> {
+    let root = private_root()?;
+    let other = private_root()?;
+    let id = Budget::provision_pinned(root.path())?;
+    let other_id = Budget::provision_pinned(other.path())?;
+    assert!(!id.is_nil() && id != other_id);
+    let original = Budget::open_pinned(root.path(), id)?;
+    let run = original.reserve(approved())?.unwrap().record.approved.run;
+    assert!(Budget::provision_pinned(root.path()).is_err());
+    let replacement = Budget::open_pinned(other.path(), other_id)?;
+    replacement.reserve(approved())?.unwrap().cancel()?;
+    replacement
+        .db(IO_TIMEOUT)?
+        .execute("UPDATE runs SET finished = ?1", [wall_time()? - RETENTION])?;
+    let file = root.path().join(DATABASE);
+    let saved = root.path().join("saved");
+    fs::rename(&file, &saved)?;
+    fs::rename(other.path().join(DATABASE), &file)?;
+    let before = fs::read(&file)?;
+    assert!(Budget::open_pinned(root.path(), id).is_err());
+    assert!(Budget::open_pinned(root.path(), Uuid::nil()).is_err());
+    assert!(fs::read(&file)? == before, "replacement was modified");
+    fs::rename(&file, other.path().join(DATABASE))?;
+    fs::rename(saved, &file)?;
+    let reopened = Budget::open_pinned(root.path(), id)?;
+    assert_eq!(reopened.pending()?.unwrap().approved.run, run);
+    Ok(())
+}
+
+#[test]
+fn each_connection_rechecks_the_pin_even_on_the_original_inode() -> Result<()> {
+    let root = private_root()?;
+    let id = Budget::provision_pinned(root.path())?;
+    let budget = Budget::open_pinned(root.path(), id)?;
+    let mut slot = budget.reserve(approved())?.unwrap();
+    let db = budget.db(IO_TIMEOUT)?;
+    db.execute(
+        "UPDATE budget_identity SET id=?1",
+        [Uuid::new_v4().to_string()],
+    )?;
+    let before = fs::read(&budget.path)?;
+    assert!(budget.pending().is_err());
+    assert!(budget.prune().is_err());
     assert!(budget.reserve(approved()).is_err());
+    assert!(slot.starting().is_err());
+    assert!(slot.cancel().is_err());
+    assert!(fs::read(&budget.path)? == before);
+    db.execute("UPDATE budget_identity SET id=?1", [id.to_string()])?;
+    slot.cancel()?;
+    Ok(())
+}
+
+#[test]
+fn only_one_canonical_non_nil_budget_identity_is_accepted() -> Result<()> {
+    let root = private_root()?;
+    let id = Budget::provision_pinned(root.path())?;
+    let budget = Budget::open_pinned(root.path(), id)?;
+    let db = budget.db(IO_TIMEOUT)?;
+    let refused = || {
+        assert!(Budget::open_pinned(root.path(), id).is_err());
+        assert!(Budget::open(root.path()).is_err());
+        assert!(budget.pending().is_err());
+    };
+    for invalid in [
+        Uuid::nil().to_string(),
+        id.simple().to_string(),
+        "invalid".into(),
+    ] {
+        db.execute("UPDATE budget_identity SET id=?1", [invalid])?;
+        refused();
+    }
+    db.execute("UPDATE budget_identity SET id=?1", [id.to_string()])?;
+    db.execute_batch(
+        "PRAGMA ignore_check_constraints=ON;
+         INSERT INTO budget_identity SELECT 2, id FROM budget_identity;",
+    )?;
+    refused();
+    db.execute("DELETE FROM budget_identity WHERE singleton=1", [])?;
+    refused();
+    db.execute("DELETE FROM budget_identity", [])?;
+    refused();
+    db.execute("DROP TABLE budget_identity", [])?;
+    refused();
     Ok(())
 }
 
@@ -320,6 +414,46 @@ fn interrupt(dir: &Path, stage: &str) -> Result<()> {
     Ok(())
 }
 
+// Simulated boot evidence only. No real machine reboot.
+fn simulate_reboot(budget: &Budget, record: &Pending) -> Result<()> {
+    let json =
+        serde_json::to_string(record)?.replace(&process::boot_id()?, &Uuid::new_v4().to_string());
+    budget
+        .db(IO_TIMEOUT)?
+        .execute("UPDATE runs SET audit=?1 WHERE finished IS NULL", [json])?;
+    Ok(())
+}
+
+#[test]
+fn reboot_recovery_requires_the_exact_pending_run_and_boot_evidence() -> Result<()> {
+    let root = private_root()?;
+    let id = Budget::provision_pinned(root.path())?;
+    interrupt(root.path(), "destroyed")?;
+    let budget = Budget::open_pinned(root.path(), id)?;
+    let record = budget.pending()?.unwrap();
+    let run = record.approved.run;
+    assert!(budget.reconcile_after_reboot(run).is_err());
+    simulate_reboot(&budget, &record)?;
+    let previous = budget.pending()?.unwrap();
+    assert!(budget.reconcile_after_reboot(Uuid::new_v4()).is_err());
+    assert!(budget.reconcile_after_reboot(Uuid::nil()).is_err());
+    assert!(budget.reserve(approved())?.is_none());
+    // Even the right UUID cannot complete a changed audit.
+    assert!(budget.complete(&record, "reconciled").is_err());
+    budget.reconcile_after_reboot(run)?;
+    assert!(budget.reconcile_after_reboot(run).is_err());
+    let (audit, outcome): (String, String) = budget.db(IO_TIMEOUT)?.query_one(
+        "SELECT audit, outcome FROM runs WHERE finished IS NOT NULL",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(audit, serde_json::to_string(&previous)?);
+    assert_eq!(outcome, "reconciled");
+    assert!(budget.reserve(approved())?.is_some());
+    assert!(budget.reconcile_after_reboot(run).is_err());
+    Ok(())
+}
+
 #[test]
 fn interruption() -> Result<()> {
     if let Ok(stage) = std::env::var(CUT) {
@@ -344,15 +478,11 @@ fn interruption() -> Result<()> {
             assert!(budget.reserve(approved())?.is_none(), "{stage}");
             let record = budget.pending()?.unwrap();
             let run = record.approved.run;
+            assert!(budget.reconcile_after_reboot(run).is_err(), "{stage}");
             if matches!(stage, "starting" | "launched") {
                 assert!(budget.reconcile(run).is_err(), "{stage}");
                 assert!(budget.reserve(approved())?.is_none());
-                // Simulated boot evidence only. No real machine reboot.
-                let json = serde_json::to_string(&record)?
-                    .replace(&process::boot_id()?, &Uuid::new_v4().to_string());
-                budget
-                    .db(Duration::ZERO)?
-                    .execute("UPDATE runs SET audit=?1", [json])?;
+                simulate_reboot(&budget, &record)?;
             }
             let deadline = Instant::now() + Duration::from_secs(3);
             while record.check_gone().is_err() {
@@ -417,6 +547,7 @@ fn corrupt_process_evidence_cannot_prove_cleanup() -> Result<()> {
             [serde_json::to_string(&corrupt)?],
         )?;
         assert!(budget.reconcile(run).is_err(), "{key}");
+        assert!(budget.reconcile_after_reboot(run).is_err(), "{key}");
         assert!(Budget::open(dir.path()).is_err(), "{key}");
         assert!(budget.reserve(approved())?.is_none());
     }

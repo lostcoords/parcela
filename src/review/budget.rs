@@ -149,6 +149,7 @@ impl Pending {
 pub struct Budget {
     path: PathBuf,
     identity: private::Identity,
+    expected: Option<Uuid>,
 }
 
 #[must_use = "dropping an unresolved reservation keeps the installation busy"]
@@ -182,14 +183,24 @@ fn prune(db: &Connection, now: i64) -> Result<()> {
 }
 
 impl Budget {
-    /// One-time provisioning by the service in a dedicated private state
-    /// directory. Never recreate missing state on ordinary startup.
+    /// Isolated callers without an installation pin.
     pub fn provision(root: &Path) -> Result<()> {
+        Self::provision_pinned(root).map(drop)
+    }
+
+    /// Publish a complete database exactly once. Save the returned identity
+    /// separately in installation policy, never infer it at service startup.
+    pub fn provision_pinned(root: &Path) -> Result<Uuid> {
         private::existing_directory(root)?;
         let tmp = tempfile::NamedTempFile::new_in(root)?;
         let db = connect(tmp.path(), Duration::ZERO)?;
+        let id = Uuid::new_v4();
         db.execute_batch(
-            "CREATE TABLE runs(
+            "CREATE TABLE budget_identity(
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                id TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE runs(
                 run TEXT PRIMARY KEY,
                 audit TEXT NOT NULL,
                 finished INTEGER,
@@ -200,21 +211,38 @@ impl Budget {
                 CHECK((finished IS NULL) = (outcome IS NULL))
             ) STRICT;
             CREATE UNIQUE INDEX one_slot ON runs((1)) WHERE finished IS NULL;
-            PRAGMA user_version=2;",
+            PRAGMA user_version=3;",
+        )?;
+        db.execute(
+            "INSERT INTO budget_identity VALUES(1, ?1)",
+            [id.to_string()],
         )?;
         drop(db);
         tmp.as_file().sync_all()?;
         tmp.persist_noclobber(root.join(DATABASE))?;
         File::open(root)?.sync_all()?;
-        Ok(())
+        Ok(id)
     }
 
+    /// Isolated callers without an installation pin.
     pub fn open(root: &Path) -> Result<Self> {
+        Self::open_with_identity(root, None)
+    }
+
+    /// Require the identity returned at provisioning, including on reopen
+    /// after the original file identity is no longer available.
+    pub fn open_pinned(root: &Path, expected: Uuid) -> Result<Self> {
+        ensure!(!expected.is_nil(), "invalid review database identity");
+        Self::open_with_identity(root, Some(expected))
+    }
+
+    fn open_with_identity(root: &Path, expected: Option<Uuid>) -> Result<Self> {
         private::existing_directory(root)?;
         let path = root.join(DATABASE);
         let budget = Self {
             identity: private::Identity::read(&path)?,
             path,
+            expected,
         };
         budget.pending()?;
         budget.prune()?;
@@ -236,7 +264,19 @@ impl Budget {
         );
         let db = connect(&self.path, timeout)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version == 2, "unknown review database schema");
+        ensure!(version == 3, "unknown review database schema");
+        let (singleton, stored): (i64, String) =
+            db.query_one("SELECT singleton, id FROM budget_identity", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        let id = Uuid::parse_str(&stored)?;
+        ensure!(
+            singleton == 1
+                && !id.is_nil()
+                && stored == id.to_string()
+                && self.expected.is_none_or(|expected| expected == id),
+            "invalid or replaced review database identity"
+        );
         Ok(db)
     }
 
@@ -309,7 +349,7 @@ impl Budget {
     pub fn pending(&self) -> Result<Option<Pending>> {
         let db = self.db(IO_TIMEOUT)?;
         let row: Option<(String, String)> = db
-            .query_row(
+            .query_one(
                 "SELECT run,audit FROM runs WHERE finished IS NULL",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -328,12 +368,28 @@ impl Budget {
         Ok(Some(record))
     }
 
+    fn pending_run(&self, run: Uuid) -> Result<Pending> {
+        let record = self.pending()?.context("no pending review")?;
+        ensure!(record.approved.run == run, "review run changed");
+        Ok(record)
+    }
+
+    /// Service restart can release only a verified prior boot. Complete
+    /// against the same audit we checked, even if the slot changes meanwhile.
+    pub fn reconcile_after_reboot(&self, run: Uuid) -> Result<()> {
+        let record = self.pending_run(run)?;
+        ensure!(
+            record.controller.previous_boot(record.processes())?,
+            "review recovery requires reboot evidence"
+        );
+        self.complete(&record, "reconciled")
+    }
+
     /// The recovery controller must first close the exact preview and drain
     /// its streams. Only volatile guest scratch is supported. Never signal
     /// a PID from this record or reopen an interrupted preview.
     pub fn reconcile(&self, run: Uuid) -> Result<()> {
-        let record = self.pending()?.context("no pending review")?;
-        ensure!(record.approved.run == run, "review run changed");
+        let record = self.pending_run(run)?;
         if !record.controller.previous_boot(record.processes())? {
             ensure!(
                 Identity::read(record.controller.pid)?.as_ref() != Some(&record.controller),

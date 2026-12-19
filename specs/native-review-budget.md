@@ -10,9 +10,20 @@ remain independent release requirements.
 The trusted review service owns one private directory per installation.
 Provision its database once under the service identity in an existing mode
 0700 directory with protected ancestors. Use the same directory for every
-account. No project, request or account agent supplies that path. Normal
-startup opens the existing mode 0600 database. Missing, replaced or unsafe
-state requires investigation. Never recreate it to clear a busy result.
+account. No project, request or account agent supplies that path.
+
+`Budget::provision_pinned` creates a random UUID in the database before
+publishing the mode 0600 file without overwriting existing state. Preserve
+the returned UUID separately in protected installation policy. Pass that
+value to `Budget::open_pinned` at startup. Every connection checks the file
+identity and requires exactly one canonical, nonzero UUID matching the pin
+before reading pending work or pruning history. A different installation's
+valid database fails this check even across service restarts. The pin
+cannot detect rollback to an earlier copy of the same database.
+
+Missing, replaced or unsafe state requires investigation. Never recreate
+it to clear a busy result or derive a new pin from the file on disk.
+The unpinned `provision` and `open` calls are for isolated fixtures.
 
 The controller calls `reserve` at confirmation before allocating a preview
 name, transferring source or creating a guest. The caller verifies the
@@ -59,9 +70,15 @@ exact UUID. This implementation assumes scratch lives entirely inside the
 disposable guest and sandbox. Persistent scratch would need separate proof
 of deletion before release.
 
-On the same boot the prior controller must be gone. A reserved launch never
-crossed the spawn boundary. A running or drained launch also requires both
-recorded processes to be gone. Starting or launched means an unrecorded
+Service recovery uses `reconcile_after_reboot`. It requires a verified
+change of boot for the exact pending run, even when the old controller
+has exited. The completion compares the entire audit that supplied the
+boot evidence. A changed run or audit leaves the slot occupied.
+
+Explicit controller recovery with `reconcile` on the same boot requires
+the prior controller to be gone. A reserved launch never crossed the spawn
+boundary. A running or drained launch also requires both recorded
+processes to be gone. Starting or launched means an unrecorded
 emulator may exist. Keep the slot occupied until a later boot is proven.
 Every recorded identity must have a distinct PID, a valid birth time and the
 same boot UUID. Reconciliation never signals a PID. Even after a reboot the
@@ -74,10 +91,13 @@ time. Keep credentials, source, headers, URLs, query strings and logs out of
 this file. Remove completed records after seven days using wall time on
 startup, reservation, completion and service maintenance. The
 [controller](native-review-control.md) prunes every hour. Pending records
-never expire. Schema 2 distinguishes a cancelled reservation from an
-unconfirmed token issue or revocation. A failed preflight that never
-crossed the spawn boundary can release the slot while retaining the
-credential warning. An unreadable or old database disables execution.
+never expire.
+
+Schema 3 adds the durable database UUID. Older databases are refused
+without adoption or migration. The audit distinguishes a cancelled
+reservation from an unconfirmed token issue or revocation. If preflight
+fails while reserved, the controller can release the slot and retain the
+credential warning. An unreadable database disables execution.
 
 ## Reproduce
 
@@ -87,13 +107,16 @@ cargo test --offline --locked --features native --example native-review-browser
 ```
 
 These tests use temporary private directories, distinct synthetic account
-IDs and real short-lived processes under one OS user. Two independent
-connections race for one slot. Child harnesses exit without unwinding after
-reservation, before spawn, after child registration, while running, after
-drain, after guest exit, during an uncommitted SQLite update and after
-completion. The old-boot check uses simulated boot evidence. The browser
-driver tests use an invalid certificate hostname and an occupied loopback
-port to check that a failed setup releases the slot with the original error.
+IDs and real short-lived processes under one OS user. They substitute a
+second valid database before reopening, change the UUID in place and
+check that failed validation preserves the slot and expired audit history.
+Two independent connections race for one slot. Child harnesses exit
+without unwinding after reservation, before spawn, after child registration,
+while running, after drain, after guest exit, during an uncommitted SQLite
+update and after completion. The old-boot check uses simulated boot
+evidence. The browser driver tests use an invalid certificate hostname
+and an occupied loopback port to check that a failed setup releases the
+slot with the original error.
 
 Release still requires two real accounts, the installed service, a consented
 private repository, direct access from the Mac browser and verified sandbox
