@@ -12,6 +12,7 @@ use crate::machine::edge::{
     self,
     maintenance::{self, Fence},
 };
+use crate::state::private::Lock;
 use crate::{
     ingress::issuer::{self, Anchor},
     machine::policy::*,
@@ -383,7 +384,7 @@ fn check_activity(journal: &Journal, resume: bool) -> Result<()> {
     fence.scope.require_idle(&active)
 }
 
-fn acquire(journal: &Journal, resume: bool) -> Result<Option<File>> {
+fn acquire(journal: &Journal, resume: bool) -> Result<Option<Lock>> {
     let guard = journal
         .fence()?
         .map(|_| maintenance::exclusive())
@@ -404,13 +405,10 @@ fn commit(journal: &mut Journal) -> Result<()> {
     journal.save()
 }
 
-fn installer_lock() -> Result<File> {
+fn installer_lock() -> Result<Lock> {
     files::parents(Path::new(STATE))?;
     files::parents(Path::new(files::CONFIG))?;
-    let lock = File::open(files::CONFIG)?;
-    lock.try_lock()
-        .context("another installer owns the machine")?;
-    Ok(lock)
+    Lock::exclusive(File::open(files::CONFIG)?).context("another installer owns the machine")
 }
 
 fn rollback(journal: &mut Journal) -> Result<()> {

@@ -4,6 +4,7 @@
 #[cfg(target_os = "linux")]
 use super::super::policy::STATE;
 use super::super::policy::read_admin;
+use crate::state::private::Lock;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -81,9 +82,8 @@ impl Fence {
     }
 }
 
-pub(super) fn guard(dir: &Path, installation: Uuid, account: Uuid) -> Result<File> {
-    let file = File::open(dir)?;
-    file.try_lock_shared().context("maintenance_in_progress")?;
+pub(super) fn guard(dir: &Path, installation: Uuid, account: Uuid) -> Result<Lock> {
+    let file = Lock::shared(File::open(dir)?).context("maintenance_in_progress")?;
     if let Some(fence) = Fence::read_in(dir)? {
         fence.permit(installation, account)?;
     }
@@ -93,11 +93,8 @@ pub(super) fn guard(dir: &Path, installation: Uuid, account: Uuid) -> Result<Fil
 /// Acquired before the authenticated activity query. A concurrent Prepare
 /// either commits first and is visible to the query, or fails the shared lock.
 #[cfg(target_os = "linux")]
-pub(crate) fn exclusive() -> Result<File> {
-    let file = File::open(STATE)?;
-    file.try_lock()
-        .context("machine reservation in progress, retry the plan")?;
-    Ok(file)
+pub(crate) fn exclusive() -> Result<Lock> {
+    Lock::exclusive(File::open(STATE)?).context("machine reservation in progress, retry the plan")
 }
 
 #[cfg(test)]

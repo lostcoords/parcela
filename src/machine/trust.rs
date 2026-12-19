@@ -429,8 +429,8 @@ impl Store {
         ensure!(identity() == (0, 0), "administrator approval required");
         let dir = Path::new(self.sources);
         admin_directory(dir)?;
-        let lock = File::open(dir)?;
-        lock.try_lock().context("another trust update is active")?;
+        let _lock = crate::state::private::Lock::exclusive(File::open(dir)?)
+            .context("another trust update is active")?;
         let anchor = request.anchor()?;
         let before = self.inspect(request)?;
         if before.satisfied(request.action) {

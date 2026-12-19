@@ -99,6 +99,18 @@ impl Drop for Lock {
     }
 }
 impl Lock {
+    /// Hold a lease on an already validated file or directory. Explicit
+    /// release on Drop also covers short-lived duplicates inherited by fork.
+    pub(crate) fn shared(file: File) -> Result<Self> {
+        file.try_lock_shared()?;
+        Ok(Self { file })
+    }
+
+    pub(crate) fn exclusive(file: File) -> Result<Self> {
+        file.try_lock()?;
+        Ok(Self { file })
+    }
+
     pub fn identity(&self) -> Result<Identity> {
         Ok(Identity::from_metadata(&self.file.metadata()?))
     }
@@ -270,6 +282,25 @@ impl Identity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inherited_directory_handle_cannot_extend_maintenance() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let open = || File::open(root.path());
+        let read = Lock::shared(open()?)?;
+        let _copy = read.file.try_clone()?;
+        let other = Lock::shared(open()?)?;
+        assert!(Lock::exclusive(open()?).is_err());
+        drop(read);
+        assert!(Lock::exclusive(open()?).is_err());
+        drop(other);
+        let write = Lock::exclusive(open()?)?;
+        let _writer_copy = write.file.try_clone()?;
+        assert!(Lock::shared(open()?).is_err());
+        drop(write);
+        Lock::shared(open()?)?;
+        Ok(())
+    }
 
     #[test]
     fn a_temporary_descriptor_copy_cannot_extend_a_lock() {

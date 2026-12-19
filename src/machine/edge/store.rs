@@ -233,7 +233,7 @@ impl Store {
         Ok(result)
     }
 
-    fn maintenance_guard(&self, account: Uuid) -> Result<File> {
+    fn maintenance_guard(&self, account: Uuid) -> Result<crate::state::private::Lock> {
         let dir = if self.path == database() {
             Path::new(STATE)
         } else {

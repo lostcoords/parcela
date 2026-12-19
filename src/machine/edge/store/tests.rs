@@ -178,8 +178,7 @@ fn restart_never_recreates_a_lost_registry_or_table() -> Result<()> {
 #[test]
 fn administrative_maintenance_blocks_prepare_and_boot_clears_only_leases() -> Result<()> {
     let (root, m, s, p) = fixture();
-    let guard = File::open(root.path())?;
-    guard.try_lock()?;
+    let guard = crate::state::private::Lock::exclusive(File::open(root.path())?)?;
     let a = &m.accounts[0];
     assert!(s.prepare(&m, a, &p).is_err());
     drop(guard);
@@ -240,8 +239,7 @@ fn preparation_fence_never_blocks_down_or_forgets_a_closing_run() -> Result<()> 
     p.services.clear();
     let (alice, bob) = (&m.accounts[0], &m.accounts[1]);
     s.prepare(&m, alice, &p)?;
-    let guard = File::open(root.path())?;
-    guard.try_lock()?;
+    let guard = crate::state::private::Lock::exclusive(File::open(root.path())?)?;
     assert!(s.prepare(&m, bob, &p).is_err());
     s.close(alice.id, p.run)?;
     assert_eq!(s.active_accounts()?, BTreeSet::from([alice.id]));
