@@ -1,5 +1,5 @@
 //! One process list for saved owner reports and both status commands.
-use super::{State, Supervisor, exit_message};
+use super::{ExitIssue, ServiceExit, State, Supervisor};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -18,14 +18,21 @@ pub(crate) struct Service {
     pid: Option<NonZeroU32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exit_issue: Option<ExitIssue>,
     restartable: bool,
 }
 
 impl Service {
     pub(crate) fn failure(&self) -> Option<String> {
-        let code = self.exit_code?;
-        (matches!(self.status, ServiceState::Exited) && code != 0)
-            .then(|| exit_message(&self.name, code))
+        if !matches!(self.status, ServiceState::Exited) {
+            return None;
+        }
+        ServiceExit {
+            code: self.exit_code,
+            issue: self.exit_issue,
+        }
+        .failure(&self.name)
     }
 }
 
@@ -56,12 +63,14 @@ impl Supervisor {
             .iter()
             .zip(&self.slots)
             .map(|(node, slot)| {
+                let exit = slot.service_exit(node);
+                let exit_issue = exit.and_then(|e| e.issue);
                 let status = match slot.state {
                     State::Pending => ServiceState::Pending,
                     State::Backoff(_) => ServiceState::Restarting,
                     State::Running(_) if slot.terminated.is_some() => ServiceState::Stopping,
                     State::Running(_) => ServiceState::Running,
-                    State::Exited(Some(0)) => ServiceState::Completed,
+                    State::Exited(Some(0)) if exit_issue.is_none() => ServiceState::Completed,
                     State::Exited(_) => ServiceState::Exited,
                     State::Skipped => ServiceState::Skipped,
                 };
@@ -76,7 +85,8 @@ impl Supervisor {
                     name: node.name.clone(),
                     status,
                     pid,
-                    exit_code: slot.service_exit(node),
+                    exit_code: exit.and_then(|e| e.code),
+                    exit_issue,
                     restartable: allow_restart && self.restart_index(&node.name).is_ok(),
                 }
             })
@@ -111,6 +121,7 @@ fn only_bounded_supervisor_service_rows_can_reach_status() {
         ("pid", json!(0)),
         ("pid", json!(u64::MAX)),
         ("exit_code", json!("PRIVATE_FIELD")),
+        ("exit_issue", json!("PRIVATE_FIELD")),
         ("restartable", json!({})),
         ("extra", json!("PRIVATE_FIELD")),
     ] {

@@ -414,6 +414,7 @@ struct Slot {
     identity: Option<Identity>,
     started: bool,
     healthy: bool,
+    completed_probe: bool,
     listener: Option<VerifiedListener>,
     lost_listener: Option<(Instant, ListenerStamp)>,
     restarts: u32,
@@ -460,15 +461,59 @@ impl Slot {
 
     // A native service can be stopped for a live replacement. Never
     // mistake the resulting signal for a spontaneous failure.
-    fn service_exit(&self, node: &Node) -> Option<i32> {
+    fn service_exit(&self, node: &Node) -> Option<ServiceExit> {
         if node.launch.is_some()
             && node.kind == Kind::Service
             && self.terminated.is_none()
             && let State::Exited(code) = self.state
         {
-            return code;
+            let issue = match (code, &node.probe) {
+                (None, _) => Some(ExitIssue::StatusUnavailable),
+                (Some(0), Some(Probe::Http { .. })) => Some(ExitIssue::HttpStopped),
+                (Some(0), Some(Probe::Exec(_))) if !self.completed_probe => {
+                    Some(ExitIssue::ProbeIncomplete)
+                }
+                _ => None,
+            };
+            return Some(ServiceExit { code, issue });
         }
         None
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExitIssue {
+    StatusUnavailable,
+    HttpStopped,
+    ProbeIncomplete,
+}
+
+/// An adopted command can be known to have exited even when its wait
+/// status is lost. A clean process exit can also end a required endpoint.
+#[derive(Clone, Copy)]
+struct ServiceExit {
+    code: Option<i32>,
+    issue: Option<ExitIssue>,
+}
+
+impl ServiceExit {
+    fn failure(self, name: &str) -> Option<String> {
+        match self.issue {
+            Some(ExitIssue::StatusUnavailable) => {
+                Some(format!("{name} exited without a recorded status"))
+            }
+            Some(ExitIssue::HttpStopped) => Some(format!(
+                "{name} exited with code 0 and stopped serving HTTP"
+            )),
+            Some(ExitIssue::ProbeIncomplete) => Some(format!(
+                "{name} exited with code 0 before its readiness check passed"
+            )),
+            None => self
+                .code
+                .filter(|code| *code != 0)
+                .map(|code| exit_message(name, code)),
+        }
     }
 }
 
@@ -517,12 +562,17 @@ impl Supervisor {
                     _ => State::Exited(hook_code(runtime, node)),
                 };
                 Slot {
+                    completed_probe: matches!(state, State::Exited(Some(0)))
+                        && matches!(node.probe, Some(Probe::Exec(_)))
+                        && activity.is_some_and(|a| a.completed_probe),
                     state,
                     identity: child.and_then(|child| child.identity.clone()),
                     started: child.is_some(),
                     healthy: false,
                     listener: None,
-                    lost_listener: None,
+                    lost_listener: activity
+                        .and_then(|a| a.lost_listener.as_ref())
+                        .map(|stamp| (now, stamp.clone())),
                     restarts: child.map_or(0, |child| child.restarts),
                     next_probe: now,
                     probe_failure: None,
@@ -582,6 +632,11 @@ impl Supervisor {
                         restarts: slot.restarts,
                         stopped: matches!(slot.stop, Stop::Done(Some(0))),
                         native: native::Activity {
+                            completed_probe: slot.completed_probe,
+                            lost_listener: slot
+                                .lost_listener
+                                .as_ref()
+                                .map(|(_, stamp)| stamp.clone()),
                             command: match &slot.state {
                                 State::Running(Running::Native(task)) => Some(task.guard.token),
                                 _ => None,
@@ -722,6 +777,7 @@ impl Supervisor {
             let was_started = slot.started;
             slot.identity = Some(task.guard.identity.clone());
             slot.healthy = false;
+            slot.completed_probe = false;
             slot.listener = None;
             slot.lost_listener = None;
             slot.probe_failure = None;
@@ -813,6 +869,14 @@ impl Supervisor {
             changed = true;
             if node.launch.is_some() {
                 slot.identity = None;
+                // A stop command can end the service before we signal it.
+                if self.stopping && node.kind == Kind::Service {
+                    slot.terminated.get_or_insert_with(Instant::now);
+                }
+                slot.completed_probe = slot.terminated.is_none()
+                    && code == Some(0)
+                    && slot.healthy
+                    && matches!(node.probe, Some(Probe::Exec(_)));
                 slot.lost_listener = None;
                 slot.probe_failure = None;
             }
@@ -839,22 +903,21 @@ impl Supervisor {
                 ));
             }
             if !self.stopping && node.kind == Kind::Service {
-                match code {
-                    Some(code) => {
-                        let message = exit_message(&node.name, code);
-                        crate::paint::Paint::note(&message);
-                        // The detached native owner has no foreground console.
-                        // Failure to append a diagnostic must not stop siblings.
-                        if code != 0
-                            && slot.service_exit(node).is_some()
-                            && let Ok(mut log) =
-                                crate::environment::logs::open(&self.logs, &node.name)
-                        {
-                            use std::io::Write;
-                            let _ = writeln!(log, "[parcela] {message}");
-                        }
-                    }
-                    None => crate::paint::Paint::note(&format!("{} exited", node.name)),
+                let failure = slot
+                    .service_exit(node)
+                    .and_then(|exit| exit.failure(&node.name));
+                let failed = failure.is_some();
+                let message = failure.unwrap_or_else(|| match code {
+                    Some(code) => exit_message(&node.name, code),
+                    None => format!("{} exited", node.name),
+                });
+                crate::paint::Paint::note(&message);
+                // Failure to append a diagnostic must not stop siblings.
+                if failed
+                    && let Ok(mut log) = crate::environment::logs::open(&self.logs, &node.name)
+                {
+                    use std::io::Write;
+                    let _ = writeln!(log, "[parcela] {message}");
                 }
             }
         }
@@ -884,9 +947,19 @@ impl Supervisor {
                 let root = matches!(slot.state, State::Running(_))
                     .then_some(slot.identity.as_ref())
                     .flatten();
+                // A non-restarting service gets the same brief exit window
+                // only if the port is empty. A live socket with a changed
+                // owner or image must still fail immediately.
+                let closing = |stamp: &ListenerStamp| {
+                    if slot.restarts < node.max_restarts {
+                        stamp.closing(*port)
+                    } else {
+                        VerifiedListener::bound(*port).map(|bound| !bound)
+                    }
+                };
                 if let Some((lost, stamp)) = &slot.lost_listener {
                     anyhow::ensure!(
-                        lost.elapsed() < RESTART_BACKOFF && stamp.closing(*port)?,
+                        lost.elapsed() < RESTART_BACKOFF && closing(stamp)?,
                         "service {} lost its ready listener on port {port}",
                         node.name
                     );
@@ -896,7 +969,7 @@ impl Supervisor {
                     if let Err(error) = proof.revalidate() {
                         // The app can close its sockets just before its subreaper
                         // exits. Withdraw immediately and never re-pin this run.
-                        if slot.restarts < node.max_restarts && proof.stamp().closing(*port)? {
+                        if closing(proof.stamp())? {
                             slot.lost_listener = Some((now, proof.stamp().clone()));
                             slot.listener = None;
                             slot.healthy = false;
@@ -986,10 +1059,10 @@ impl Supervisor {
             .zip(&self.slots)
             .filter_map(|(node, slot)| {
                 let ready = match &slot.state {
-                    State::Exited(Some(0)) => node.probe.is_none() || slot.healthy,
-                    // A final native failure is reported by failure(). It
-                    // can no longer become healthy by waiting for a probe.
+                    // Native command completion is final even if a replacement
+                    // owner could not collect an exit code. See failure().
                     State::Exited(_) if slot.service_exit(node).is_some() => return None,
+                    State::Exited(Some(0)) => node.probe.is_none() || slot.healthy,
                     State::Running(_) => node.kind == Kind::Publisher || slot.healthy,
                     _ => false,
                 };
@@ -1046,10 +1119,9 @@ impl Supervisor {
                     node.name,
                     dependency()
                 )),
-                _ if !starting && !self.stopping => slot
-                    .service_exit(node)
-                    .filter(|code| *code != 0)
-                    .map(|code| exit_message(&node.name, code)),
+                (Kind::Service, State::Exited(_)) if node.launch.is_some() && !self.stopping => {
+                    slot.service_exit(node)?.failure(&node.name)
+                }
                 _ if !starting || matches!(node.program, Program::Argv(_)) => None,
                 // A one-shot process, like an asset build, may finish during startup.
                 (Kind::Service, State::Exited(Some(0) | None))

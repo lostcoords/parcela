@@ -34,6 +34,13 @@ pub struct Activity {
     pub(in crate::environment) stop: Option<Guard>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(in crate::environment) stop_failed: bool,
+    /// A completed worker passed its exec probe before exiting successfully.
+    /// Never use this as a readiness proof for a running process.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::environment) completed_probe: bool,
+    /// The owner withdrew this listener and must never re-pin it on recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::environment) lost_listener: Option<process::ListenerStamp>,
 }
 
 impl Activity {

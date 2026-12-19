@@ -660,6 +660,20 @@ try {
   state.capabilities.review_inbox = false;
   await page.locator('#nav-issues').click();
   const uncertain = workspaces[5];
+  const failed = workspaces[4];
+  for (const [name, exit] of [
+    ['worker', { exit_issue: 'status_unavailable' }],
+    ['web', { exit_code: 0, exit_issue: 'http_stopped' }]
+  ]) {
+    workspaces[4] = { ...failed, services: [{ name, status: 'exited', ...exit }] };
+    await click('Refresh');
+    const issue = page.locator('section').filter({ hasText: 'Check the ' + name + ' logs before restarting.' });
+    await click('Logs', issue);
+    await dialog.locator('pre').filter({ hasText: name === 'worker' ? 'run complete' : 'Listening' }).waitFor();
+    assert.equal(await dialog.getByRole('combobox', { name: 'Service' }).inputValue(), name);
+    await click('Done', dialog);
+  }
+  workspaces[4] = failed;
   const guidance = page.getByText(/ownership is uncertain/);
   await guidance.waitFor();
   assert.doesNotMatch(await guidance.innerText(), /unshare/);

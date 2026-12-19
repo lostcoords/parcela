@@ -1,7 +1,7 @@
 use super::*;
-use crate::environment::logs;
+use crate::environment::{logs, supervisor::Node};
 use serde_json::json;
-use std::fs;
+use std::{fs, path::PathBuf};
 
 fn until(mut check: impl FnMut() -> Result<bool>) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -12,7 +12,7 @@ fn until(mut check: impl FnMut() -> Result<bool>) -> Result<()> {
     Ok(())
 }
 
-fn start_graph(state: &Path, document: &str) -> Result<(std::path::PathBuf, Supervisor)> {
+fn plan_graph(state: &Path, document: &str) -> Result<(PathBuf, Vec<Node>)> {
     let source = state.join("checkout");
     fs::create_dir(&source)?;
     fs::write(source.join("parcela.yaml"), document)?;
@@ -27,6 +27,11 @@ fn start_graph(state: &Path, document: &str) -> Result<(std::path::PathBuf, Supe
         &native::Inputs::default(),
         false,
     )?;
+    Ok((root, nodes))
+}
+
+fn start_graph(state: &Path, document: &str) -> Result<(PathBuf, Supervisor)> {
+    let (root, nodes) = plan_graph(state, document)?;
     let graph = Supervisor::new(nodes, &root)?;
     Ok((root, graph))
 }
@@ -175,4 +180,169 @@ fn worker_exit_after_readiness_preserves_failed_and_clean_outcomes() -> Result<(
 #[test]
 fn worker_failure_is_visible_until_a_healthy_sibling_is_stopped() -> Result<()> {
     run_worker(Some(7), true)
+}
+
+#[test]
+fn a_service_ended_by_its_stop_command_has_no_spontaneous_exit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (root, mut graph) = start_graph(
+        &dir.path().canonicalize()?,
+        r#"version: 1
+project: demo
+services:
+  worker:
+    command: until test -f finish; do /bin/sleep 0.02; done; exit 23
+    stop: ': > finish; until test -f drained; do /bin/sleep 0.02; done'
+"#,
+    )?;
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.waiting().is_empty())
+    })?;
+    graph.stop();
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.children()["worker"].exit.is_some())
+    })?;
+    fs::write(dir.path().join("checkout/drained"), "")?;
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.finished().is_some())
+    })?;
+    assert_eq!(graph.children()["worker"].exit, Some(23));
+    let status = graph.list();
+    let row = &status["services"][0];
+    assert!(row.get("exit_code").is_none() && row.get("exit_issue").is_none());
+    let lines = logs::tail(&logs::directory(&root), "worker", 20)?;
+    assert!(
+        !lines.iter().any(|line| line.contains("[parcela]")),
+        "{lines:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_adopted_worker_without_a_wait_status_is_terminal_across_recovery() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().canonicalize()?;
+    let (root, nodes) = plan_graph(
+        &state,
+        r#"version: 1
+project: demo
+services:
+  worker:
+    command: until test -f finish; do /bin/sleep 0.02; done; exit 23
+  sibling: {command: 'exec /bin/sleep 60'}
+"#,
+    )?;
+    let mut owner = Supervisor::new(nodes.clone(), &root)?;
+    let lock = Lock::acquire(&root.join("owner.lock"))?;
+    let mut report = Report::starting(Uuid::new_v4(), &lock)?;
+    until(|| {
+        owner.tick(|state| report.save(&root, Some(state)))?;
+        report.update_phase(&mut owner, false);
+        Ok(report.phase == Phase::Ready)
+    })?;
+    report.save(&root, Some(&owner))?;
+    let mut adopted = Supervisor::adopt(nodes.clone(), &root, &report.children);
+    adopted.tick(|_| Ok(()))?;
+    assert!(adopted.waiting().is_empty());
+    // Only the original parent can reap this child. The adopted task sees
+    // it disappear and must not invent an exit code from the command.
+    fs::write(state.join("checkout/finish"), "")?;
+    until(|| {
+        owner.tick(|_| Ok(()))?;
+        Ok(owner.children()["worker"].exit == Some(23))
+    })?;
+    let reason = "worker exited without a recorded status";
+    for _ in 0..2 {
+        adopted.tick(|_| Ok(()))?;
+        assert_eq!(adopted.failure(true).as_deref(), Some(reason));
+        report.update_phase(&mut adopted, false);
+        report.save(&root, Some(&adopted))?;
+        let saved = Report::load(&root, report.run)?.unwrap();
+        assert_eq!(saved.phase, Phase::Degraded);
+        assert_eq!(saved.reason().as_deref(), Some(reason));
+        assert!(saved.waiting.is_empty() && saved.error.is_none());
+        let rows = json!(saved.services());
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "worker")
+            .unwrap();
+        assert_eq!(row["status"], "exited");
+        assert_eq!(row["exit_issue"], "status_unavailable");
+        assert!(row.get("exit_code").is_none());
+        assert_eq!(row["restartable"], true);
+        assert!(saved.children["sibling"].identity.as_ref().unwrap().alive());
+        assert_eq!(saved.children["worker"].exit, None);
+        adopted = Supervisor::adopt(nodes.clone(), &root, &saved.children);
+    }
+    assert_eq!(
+        logs::tail(&logs::directory(&root), "worker", 1)?,
+        [format!("[parcela] {reason}")]
+    );
+    owner.stop();
+    until(|| {
+        owner.tick(|_| Ok(()))?;
+        Ok(owner.finished().is_some())
+    })
+}
+
+#[test]
+fn clean_workers_keep_only_their_own_completed_check() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().canonicalize()?;
+    let (root, nodes) = plan_graph(
+        &state,
+        r#"version: 1
+project: demo
+services:
+  worker:
+    command: until test -f finish; do /bin/sleep 0.02; done
+    healthcheck: test -f ready
+  once: {command: 'exit 0'}
+  sibling: {command: 'exec /bin/sleep 60'}
+"#,
+    )?;
+    let source = state.join("checkout");
+    fs::write(source.join("ready"), "")?;
+    let mut graph = Supervisor::new(nodes.clone(), &root)?;
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.waiting().is_empty() && graph.children()["once"].exit == Some(0))
+    })?;
+    fs::write(source.join("finish"), "")?;
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.children()["worker"].exit == Some(0))
+    })?;
+    let saved = serde_json::from_slice(&serde_json::to_vec(&graph.children())?)?;
+    let mut recovered = Supervisor::adopt(nodes, &root, &saved);
+    recovered.tick(|_| Ok(()))?;
+    assert!(recovered.waiting().is_empty());
+    assert!(recovered.failure(false).is_none());
+    // Starting the same service again must not reuse that completion.
+    fs::remove_file(source.join("ready"))?;
+    let mut restart = graph.prepare_restart("worker")?;
+    assert!(
+        graph
+            .advance_registered(&mut restart, |_| Ok(()))?
+            .is_none()
+    );
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.children()["worker"].exit == Some(0))
+    })?;
+    assert!(graph.waiting().is_empty());
+    assert_eq!(
+        graph.failure(false).as_deref(),
+        Some("worker exited with code 0 before its readiness check passed")
+    );
+    graph.stop();
+    until(|| {
+        graph.tick(|_| Ok(()))?;
+        Ok(graph.finished().is_some())
+    })
 }

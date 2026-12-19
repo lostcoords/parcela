@@ -518,6 +518,12 @@ fn child_server(role: &str) {
     let mut listener = TcpListener::bind(&address).unwrap();
     listener.set_nonblocking(true).unwrap();
     loop {
+        if path.join("close-http").exists() {
+            drop(listener);
+            fs::write(path.join("closed-http"), "").unwrap();
+            until(|| path.join("finish-http").exists());
+            return;
+        }
         if path.join("crash").exists() {
             fs::remove_file(path.join("crash")).unwrap();
             std::process::exit(17);
@@ -694,6 +700,90 @@ fn native_readiness_reports_only_the_current_probe_and_clears_on_success() {
     });
     assert!(supervisor.children()["web"].listener.is_some());
     shutdown(&mut supervisor);
+}
+
+#[test]
+fn closing_http_withdraws_immediately_and_never_waits_on_an_exited_service() {
+    for next in ["exit", "replacement", "timeout"] {
+        let fixture = Fixture::new(APP);
+        let mut graph = fixture.start();
+        fs::write(fixture.file("allow"), "").unwrap();
+        until(|| {
+            graph.tick(|_| Ok(())).unwrap();
+            graph.waiting().is_empty()
+        });
+        let worker = graph.children()["worker"].identity.clone().unwrap();
+        fs::write(fixture.file("close-http"), "").unwrap();
+        until(|| fixture.file("closed-http").exists());
+        assert!(graph.tick(|_| Ok(())).unwrap());
+        let saved = graph.children();
+        assert!(saved["web"].listener.is_none());
+        assert!(
+            native::listeners(&saved, &fixture.endpoints, &fixture.ports)
+                .unwrap()
+                .is_none()
+        );
+
+        if next == "timeout" {
+            until(|| match graph.tick(|_| Ok(())) {
+                Ok(_) => {
+                    assert!(graph.children()["web"].listener.is_none());
+                    false
+                }
+                Err(error) => {
+                    assert!(
+                        error.to_string().contains("lost its ready listener"),
+                        "{error}"
+                    );
+                    true
+                }
+            });
+            shutdown(&mut graph);
+            continue;
+        }
+        if next == "replacement" {
+            let stranger =
+                TcpListener::bind(("127.0.0.1", fixture.endpoints[0].backend_port)).unwrap();
+            let mut recovered =
+                Supervisor::adopt(fixture.plan().unwrap(), &fixture.runtime, &saved);
+            for current in [&mut graph, &mut recovered] {
+                let error = current.tick(|_| Ok(())).unwrap_err();
+                assert!(
+                    error.to_string().contains("lost its ready listener"),
+                    "{error}"
+                );
+                assert!(current.children()["web"].listener.is_none());
+            }
+            shutdown(&mut graph);
+            let _client = TcpStream::connect(stranger.local_addr().unwrap()).unwrap();
+            stranger.accept().unwrap();
+            continue;
+        }
+        fs::write(fixture.file("finish-http"), "").unwrap();
+        until(|| {
+            graph.tick(|_| Ok(())).unwrap();
+            graph.children()["web"].exit.is_some()
+        });
+        assert!(worker.alive());
+        assert_eq!(graph.children()["web"].exit, Some(0));
+        assert!(graph.waiting().is_empty());
+        let message = "web exited with code 0 and stopped serving HTTP";
+        assert_eq!(graph.failure(false).as_deref(), Some(message));
+        let status = graph.list();
+        let web = status["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "web")
+            .unwrap();
+        assert_eq!(web["status"], "exited");
+        assert_eq!(web["exit_issue"], "http_stopped");
+        assert_eq!(web["exit_code"], 0);
+        let recovered =
+            Supervisor::adopt(fixture.plan().unwrap(), &fixture.runtime, &graph.children());
+        assert_eq!(recovered.failure(false).as_deref(), Some(message));
+        shutdown(&mut graph);
+    }
 }
 
 #[test]

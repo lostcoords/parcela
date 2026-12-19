@@ -707,6 +707,8 @@ with socket.socket(socket.AF_UNIX) as control:
 
     def check_exit(active, code, state, web_pid=None):
         reason = f"worker exited with code {code}" if code else None
+        if code is None:
+            reason = "worker exited without a recorded status"
         path = f'/api/workspaces/{active["workspace"]}'
         _, data = request(origin, "/api/state", headers=headers)
         dashboard_row = next(row for row in json.loads(data)["workspaces"] if row["workspace"] == active["workspace"])
@@ -714,13 +716,17 @@ with socket.socket(socket.AF_UNIX) as control:
             assert row["state"] == state and row["reason"] == reason and row["run"] == active["run"], row
             assert not row["waiting"] and not row["ready"]
             worker = next(s for s in row["services"] if s["name"] == "worker")
-            assert worker["exit_code"] == code
+            assert worker["status"] == ("completed" if code == 0 else "exited")
+            if code is None:
+                assert worker["exit_issue"] == "status_unavailable" and "exit_code" not in worker
+            else:
+                assert worker["exit_code"] == code
             if web_pid is not None:
                 assert row["active"] and row["endpoints"][0]["route"] == "published"
         if web_pid is not None:
             _, body = request(active["endpoints"][0]["url"])
             assert json.loads(body)["pid"] == web_pid
-        if code:
+        if reason:
             assert reason in run("alice", "parcela", "-C", home("alice"), "status")
             _, logs = request(origin, path + "/logs", headers=headers)
             for lines in (cli("alice", "logs", "worker")["worker"], json.loads(logs)["worker"]):
@@ -740,19 +746,31 @@ services:
         poll(lambda: not cli("alice", "status")["active"])
         check_exit(active, code, "failed" if code else "stopped")
 
-    manifest.write_text(MANIFEST.replace("exec /usr/bin/sleep 900", "while ! test -f fail-worker; do sleep 0.1; done; exit 23"))
-    active = cli("alice", "up")
-    apid = check_app("alice", active)
-    run("alice", "touch", home("alice") / "fail-worker")
-    poll(lambda: cli("alice", "status")["reason"] == "worker exited with code 23")
-    check_exit(active, 23, "unavailable", apid)
-    os.kill(active["owner_pid"], signal.SIGKILL)
-    poll(lambda: cli("alice", "status")["owner_pid"] not in (None, active["owner_pid"]))
-    poll(lambda: cli("alice", "status")["reason"] == "worker exited with code 23")
-    poll(lambda: cli("alice", "status")["endpoints"][0]["route"] == "published")
-    check_exit(active, 23, "unavailable", apid)
-    stopped = cli("alice", "down", "--if-run", active["run"])
-    assert stopped["state"] == "stopped" and not stopped["reason"], stopped
+    # Only the worker's original parent can observe its exit code. A later
+    # owner must preserve either outcome without ever restarting the worker.
+    for code in (23, None):
+        marker = f"fail-worker-{code}"
+        manifest.write_text(MANIFEST.replace("exec /usr/bin/sleep 900",
+            f"while ! test -f {marker}; do sleep 0.1; done; exit 23"))
+        active = cli("alice", "up")
+        apid = check_app("alice", active)
+        reason = "worker exited with code 23"
+        if code is None:
+            reason = "worker exited without a recorded status"
+            os.kill(active["owner_pid"], signal.SIGKILL)
+            poll(lambda: cli("alice", "status")["owner_pid"] not in (None, active["owner_pid"]))
+            active = cli("alice", "status", "--wait")
+            assert check_app("alice", active) == apid
+        run("alice", "touch", home("alice") / marker)
+        poll(lambda: cli("alice", "status")["reason"] == reason)
+        check_exit(active, code, "unavailable", apid)
+        os.kill(active["owner_pid"], signal.SIGKILL)
+        poll(lambda: cli("alice", "status")["owner_pid"] not in (None, active["owner_pid"]))
+        poll(lambda: cli("alice", "status")["reason"] == reason)
+        poll(lambda: cli("alice", "status")["endpoints"][0]["route"] == "published")
+        check_exit(active, code, "unavailable", apid)
+        stopped = cli("alice", "down", "--if-run", active["run"])
+        assert stopped["state"] == "stopped" and not stopped["reason"], stopped
     print("PASS a replacement owner revalidates a healthy sibling after a different service fails",flush=True)
 
     old=cli("alice","status")["agent_pid"]
