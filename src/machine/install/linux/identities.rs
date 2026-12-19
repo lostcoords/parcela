@@ -51,6 +51,10 @@ impl Identities {
         }
     }
 
+    pub fn reserve(&mut self, ids: impl IntoIterator<Item = u32>) {
+        self.reserved.extend(ids);
+    }
+
     pub fn available_id(&mut self) -> Result<u32> {
         (201..=999)
             .rev()
@@ -140,7 +144,8 @@ impl Identities {
                         && self
                             .passwd
                             .lines()
-                            .any(|line| line.split(':').nth(4) == Some(&stamp))
+                            .any(|line| line.split(':').next() == Some(name)
+                                && line.split(':').nth(4) == Some(&stamp))
                         && group == Some(""),
                     "service identity {name} has changed"
                 );

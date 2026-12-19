@@ -1,0 +1,300 @@
+use super::*;
+use identities::Roles;
+use plan::Request;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nalice:x:1100:1200::/home/alice:/bin/sh\nbob:x:1101:1200::/home/bob:/bin/sh\n";
+const GROUPS: &str = "root:x:0:\nusers:x:1200:alice,bob\n";
+const SHA256: &str = "dfc5a2ca286ba30e84590e6d27490d2c23546665b77ac2fd57043342d54b5f42";
+
+fn fixture() -> (Identities, Roles) {
+    let mut ids = Identities::new(PASSWD.into(), GROUPS.into());
+    let roles = ids.roles().unwrap();
+    (ids, roles)
+}
+
+fn enroll(names: &[&str]) -> Install {
+    Install {
+        account: names.iter().map(|n| n.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+fn plan(
+    opts: Install,
+    roles: Roles,
+    ids: &mut Identities,
+    previous: Option<&Machine>,
+) -> Result<(Machine, BTreeMap<Uuid, String>)> {
+    Request::from_args(&opts, previous)?.apply(roles, ids, previous)
+}
+
+#[test]
+fn reconciliation_never_resets_proofs_or_changes_the_first_alias() {
+    let (mut ids, roles) = fixture();
+    let (one, proofs) = plan(enroll(&["alice=alice-local"]), roles, &mut ids, None).unwrap();
+    assert_eq!(one.local.port, 1443);
+    assert_eq!(
+        one.backend,
+        Backend {
+            first: 20_000,
+            last: 29_999
+        }
+    );
+    let first = &one.accounts[0];
+    assert_eq!(proofs.len(), 1);
+    assert_eq!(first.proof_sha256, digest(proofs[&first.id].as_bytes()));
+    assert!(
+        !serde_json::to_string(&one)
+            .unwrap()
+            .contains(&proofs[&first.id])
+    );
+    let (same, proofs) = plan(enroll(&["alice"]), roles, &mut ids, Some(&one)).unwrap();
+    assert_eq!(one, same);
+    assert!(proofs.is_empty());
+    for bad in [
+        vec!["alice=changed"],
+        vec!["bob=alice-local"],
+        vec!["bob=dashboard"],
+        vec!["bob", "bob=a"],
+        vec!["root"],
+        vec!["--shell"],
+    ] {
+        assert!(plan(enroll(&bad), roles, &mut ids, Some(&one)).is_err());
+    }
+    let (two, proofs) = plan(enroll(&["bob"]), roles, &mut ids, Some(&one)).unwrap();
+    assert_eq!(two.accounts[0], *first);
+    assert_eq!(two.revision, 2);
+    assert_eq!(proofs.len(), 1);
+    assert_ne!(two.accounts[1].proof_gid, first.proof_gid);
+}
+
+#[test]
+fn recycled_uid_requires_explicit_disable_and_fresh_enrollment() {
+    let (mut ids, roles) = fixture();
+    let (old, _) = plan(enroll(&["alice"]), roles, &mut ids, None).unwrap();
+    ids.passwd = ids.passwd.replace("alice", "replacement");
+    assert!(plan(enroll(&["replacement"]), roles, &mut ids, Some(&old)).is_err());
+    let replace = || Install {
+        reenroll: vec!["replacement".into()],
+        ..Default::default()
+    };
+    assert!(plan(replace(), roles, &mut ids, Some(&old)).is_err());
+    let disable = || Install {
+        disable: vec!["alice".into()],
+        ..Default::default()
+    };
+    let (off, _) = plan(disable(), roles, &mut ids, Some(&old)).unwrap();
+    assert!(off.account(1100).is_err());
+    assert_eq!(plan(disable(), roles, &mut ids, Some(&off)).unwrap().0, off);
+    assert!(plan(enroll(&["replacement"]), roles, &mut ids, Some(&off)).is_err());
+    let (fresh, tokens) = plan(replace(), roles, &mut ids, Some(&off)).unwrap();
+    let a = fresh.account(1100).unwrap();
+    assert_ne!(a.id, old.accounts[0].id);
+    assert_ne!(a.proof_sha256, old.accounts[0].proof_sha256);
+    assert_ne!(a.state(), old.accounts[0].state());
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(fresh.revision, 3);
+}
+
+#[test]
+fn quotas_and_declarative_policy_are_checked_before_provisioning() {
+    let (mut ids, roles) = fixture();
+    let policy = "schema: 1\nlocal: {port: 443}\nbackend: {first: 29001, last: 29001}\naccounts:\n- login: alice\n  uid: 1100\n  streams: 32\n";
+    let req: Request = serde_saphyr::from_str(policy).unwrap();
+    let (machine, _) = req.apply(roles, &mut ids, None).unwrap();
+    assert_eq!(machine.local.port, 443);
+    assert_eq!(machine.backend.first, machine.backend.last);
+    assert_eq!(machine.accounts[0].streams, 32);
+    let forged: Request = serde_saphyr::from_str(&policy.replace("1100", "1101")).unwrap();
+    assert!(forged.apply(roles, &mut ids, None).is_err());
+    for value in [
+        "command: echo",
+        "tailnet: {}",
+        "project: /tmp",
+        "trust: true",
+    ] {
+        assert!(serde_saphyr::from_str::<Request>(&format!("{policy}{value}")).is_err());
+    }
+    for invalid in [
+        Install {
+            port: Some(80),
+            ..enroll(&["alice"])
+        },
+        Install {
+            streams: Some(4097),
+            ..enroll(&["alice"])
+        },
+        Install {
+            max_runs: Some(0),
+            ..enroll(&["alice"])
+        },
+        Install {
+            max_names: Some(32_768),
+            ..enroll(&["alice", "bob"])
+        },
+    ] {
+        assert!(plan(invalid, roles, &mut ids, None).is_err());
+    }
+}
+
+#[test]
+fn interrupted_journal_resumes_only_the_original_request_and_artifact() {
+    let (mut ids, roles) = fixture();
+    let mut journal = Journal::fresh(roles);
+    let request = enroll(&["alice"]);
+    journal.begin(Some(&request), &mut ids, SHA256).unwrap();
+    let saved = serde_json::to_string(&journal).unwrap();
+    let mut retry: Journal = serde_json::from_str(&saved).unwrap();
+    for refused in [Some(enroll(&["bob"])), None] {
+        assert!(retry.begin(refused.as_ref(), &mut ids, SHA256).is_err());
+    }
+    assert!(
+        retry
+            .begin(Some(&request), &mut ids, "different build")
+            .is_err()
+    );
+    retry.begin(Some(&request), &mut ids, SHA256).unwrap();
+    assert_eq!(serde_json::to_string(&retry).unwrap(), saved);
+    let pending = retry.pending.take().unwrap();
+    let proof = pending.proofs.values().next().unwrap();
+    retry.installed = pending.next;
+    assert!(!serde_json::to_string(&retry).unwrap().contains(proof));
+}
+
+#[test]
+fn unsafe_or_recycled_roles_do_not_become_service_accounts() {
+    let (mut ids, roles) = fixture();
+    let (next, proofs) = plan(enroll(&["alice"]), roles, &mut ids, None).unwrap();
+    let lines = ids.prepare(roles, Some(&next), true, &proofs).unwrap();
+    assert_eq!(lines.len(), 4);
+    assert!(lines.iter().all(|l| !l.contains("/home/")));
+    assert!(ids.prepare(roles, Some(&next), false, &proofs).is_err());
+    assert!(
+        ids.prepare(roles, Some(&next), true, &BTreeMap::new())
+            .is_err()
+    );
+    ids.groups
+        .push_str(&format!("parcela-issuer:x:{}:alice\n", roles.issuer));
+    assert!(ids.prepare(roles, Some(&next), true, &proofs).is_err());
+    assert!(ids.roles().is_err());
+}
+
+/// No live manager or live passwd database. Run inside a disposable Linux
+/// user, mount and network namespace with systemd's offline tools available.
+#[test]
+#[ignore = "isolated Linux namespace with systemd offline tools only"]
+fn offline_systemd_identity_and_job_validation() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let option = format!("--root={}", root.display());
+    fs::create_dir_all(root.join("etc/systemd/system")).unwrap();
+    fs::write(root.join("etc/passwd"), PASSWD).unwrap();
+    fs::write(root.join("etc/group"), GROUPS).unwrap();
+
+    let (mut ids, roles) = fixture();
+    let (machine, proofs) = plan(enroll(&["alice", "bob"]), roles, &mut ids, None).unwrap();
+    let lines = ids.prepare(roles, Some(&machine), true, &proofs).unwrap();
+    let created = Command::new("/usr/bin/systemd-sysusers")
+        .env_clear()
+        .args([&option, "--inline"])
+        .args(&lines)
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let assigned = Identities::new(
+        fs::read_to_string(root.join("etc/passwd")).unwrap(),
+        fs::read_to_string(root.join("etc/group")).unwrap(),
+    );
+    assert!(
+        assigned
+            .prepare(roles, Some(&machine), false, &BTreeMap::new())
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut input = vec![];
+    for (path, unit) in systemd::units(machine.local.port) {
+        fs::write(root.join(path.trim_start_matches('/')), unit).unwrap();
+        input.push(path);
+    }
+    let binary = root.join(EXECUTABLE.trim_start_matches('/'));
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, b"").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    for target in ["sysinit", "basic", "shutdown", "sockets", "multi-user"] {
+        fs::write(
+            root.join(format!("etc/systemd/system/{target}.target")),
+            "[Unit]\nDescription=Offline target fixture\nDefaultDependencies=no\n",
+        )
+        .unwrap();
+    }
+    let checked = Command::new("/usr/bin/systemd-analyze")
+        .env_clear()
+        .args(["verify", &option, "--man=no", "--recursive-errors=no"])
+        .args(&input)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
+#[test]
+fn revoked_group_is_not_reused_even_after_its_os_entry_disappears() {
+    let (mut ids, roles) = fixture();
+    let mut journal = Journal::fresh(roles);
+    journal
+        .begin(Some(&enroll(&["alice"])), &mut ids, SHA256)
+        .unwrap();
+    journal.installed = journal.pending.take().unwrap().next;
+    let previous = journal.installed.as_ref().unwrap().machine.accounts[0].proof_gid;
+    let disable = Install {
+        disable: vec!["alice".into()],
+        ..Default::default()
+    };
+    journal.begin(Some(&disable), &mut ids, SHA256).unwrap();
+    journal.installed = journal.pending.take().unwrap().next;
+    let (mut reassigned, _) = fixture();
+    journal
+        .begin(Some(&enroll(&["bob"])), &mut reassigned, SHA256)
+        .unwrap();
+    let current = &journal
+        .pending
+        .as_ref()
+        .unwrap()
+        .next
+        .as_ref()
+        .unwrap()
+        .machine;
+    assert_ne!(previous, current.account(1101).unwrap().proof_gid);
+}
+
+#[test]
+fn rotation_is_an_explicit_standalone_operator_action() {
+    let (mut ids, roles) = fixture();
+    let mut journal = Journal::fresh(roles);
+    let rotation = Install {
+        rotate_intermediate: true,
+        ..Default::default()
+    };
+    assert!(journal.begin(Some(&rotation), &mut ids, SHA256).is_err());
+    journal
+        .begin(Some(&enroll(&["alice"])), &mut ids, SHA256)
+        .unwrap();
+    journal.installed = journal.pending.take().unwrap().next;
+    let combined = Install {
+        rotate_intermediate: true,
+        ..enroll(&["bob"])
+    };
+    assert!(journal.begin(Some(&combined), &mut ids, SHA256).is_err());
+}

@@ -120,6 +120,10 @@ fn hash(mut file: &File) -> Result<String> {
         .collect())
 }
 
+pub fn signer_digest() -> Result<String> {
+    hash(&admin_file(&Path::new(SIGNER).join("issuer.pem"))?)
+}
+
 pub struct Artifact {
     source: File,
     pub sha256: String,
@@ -164,15 +168,15 @@ pub fn check_binary(allowed: &[&str]) -> Result<bool> {
 }
 
 pub fn matches(path: &Path, allowed: &[&str]) -> Result<bool> {
-    if inspect(path)?.is_none() {
+    let Some(metadata) = inspect(path)? else {
         return Ok(false);
-    }
+    };
     ensure!(
-        !allowed.is_empty() && allowed.contains(&read_admin(path)?.as_str()),
+        !allowed.is_empty() && allowed.contains(&digest(read_admin(path)?.as_bytes()).as_str()),
         "unrecognized file at {}",
         path.display()
     );
-    Ok(true)
+    Ok(metadata.gid() == 0 && metadata.mode() & 0o7777 == 0o644)
 }
 
 pub fn linked(path: &Path, target: &str) -> Result<bool> {

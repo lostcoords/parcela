@@ -90,3 +90,29 @@ fn pair(mut listeners: [TcpListener; 2], port: u16) -> Result<[TcpListener; 2]> 
     }
     Ok(listeners)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run with loopback enabled in a disposable network namespace.
+    #[test]
+    #[ignore = "isolated network namespace only"]
+    fn kernel_rejects_partial_or_mismatched_handoffs() {
+        let port = 29_441;
+        let [v4, v6] = addresses(port);
+        let ipv4 = TcpListener::bind(v4).unwrap();
+        let ipv6 = TcpListener::bind(v6).unwrap();
+        let ipv4_copy = || owned(ipv4.as_raw_fd()).unwrap();
+        let ipv6_copy = || owned(ipv6.as_raw_fd()).unwrap();
+        let acquired = pair([ipv6_copy(), ipv4_copy()], port).unwrap();
+        assert_eq!(acquired[0].local_addr().unwrap(), v4);
+        assert_eq!(acquired[1].local_addr().unwrap(), v6);
+        assert!(pair([ipv4_copy(), ipv4_copy()], port).is_err());
+        assert!(pair([ipv4_copy(), ipv6_copy()], port + 1).is_err());
+        let udp = std::net::UdpSocket::bind(v4).unwrap();
+        assert!(pair([owned(udp.as_raw_fd()).unwrap(), ipv6_copy()], port).is_err());
+        let foreign = TcpListener::bind(SocketAddr::from(([127, 0, 0, 2], port))).unwrap();
+        assert!(pair([foreign, ipv6_copy()], port).is_err());
+    }
+}

@@ -10,7 +10,11 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    os::unix::fs::MetadataExt,
+    path::Path,
+};
 use uuid::Uuid;
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -19,26 +23,46 @@ pub struct Deployment {
     pub machine: Machine,
     pub sha256: String,
     pub fingerprint: String,
+    /// Hash the actual templates installed by *that* build. An update may
+    /// change their text without adopting a different administrator's files.
+    pub documents: BTreeMap<String, String>,
 }
 
-#[derive(Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub request: Option<Request>,
     pub next: Option<Deployment>,
     pub proofs: BTreeMap<Uuid, String>,
+    /// Restarting after an atomic key replacement must not rotate twice.
+    pub rotate_from: Option<String>,
 }
 
-#[derive(Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Journal {
     pub schema: u32,
     pub roles: Roles,
     pub installed: Option<Deployment>,
     pub pending: Option<Change>,
+    // A deleted GID can remain in the supplementary groups of processes
+    // until reboot. Do not give one of those logins a new account's proof.
+    boot: Option<Uuid>,
+    retired_groups: BTreeSet<u32>,
 }
 
 impl Journal {
+    pub fn fresh(roles: Roles) -> Self {
+        Self {
+            schema: 1,
+            roles,
+            installed: None,
+            pending: None,
+            boot: None,
+            retired_groups: BTreeSet::new(),
+        }
+    }
+
     pub fn read() -> Result<Option<Self>> {
         let path = Path::new(RECEIPT);
         let Some(metadata) = files::inspect(path)? else {
@@ -96,7 +120,19 @@ impl Journal {
     ) -> Result<()> {
         let current = self.installed.as_ref().map(|i| &i.machine);
         let request = opts.map(|o| Request::from_args(o, current)).transpose()?;
+        let rotate = opts.is_some_and(|o| o.rotate_intermediate);
+        ensure!(
+            !rotate
+                || current.is_some()
+                    && request.as_ref().is_some_and(Request::empty)
+                    && opts.is_some_and(|o| o.policy.is_none()),
+            "use --rotate-intermediate on its own after installation"
+        );
         if let Some(change) = &self.pending {
+            ensure!(
+                !rotate || change.rotate_from.is_some(),
+                "finish the pending installation before rotating"
+            );
             ensure!(
                 request == change.request
                     || change.request.is_some() && request.as_ref().is_some_and(Request::empty),
@@ -116,11 +152,31 @@ impl Journal {
             );
             return Ok(());
         }
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+            .trim()
+            .parse()?;
+        if self.boot != Some(boot) {
+            self.retired_groups.clear();
+            self.boot = Some(boot);
+        }
+        ids.reserve(self.retired_groups.iter().copied());
+        let rotate_from = rotate.then(files::signer_digest).transpose()?;
         let mut proofs = BTreeMap::new();
         let next = if let Some(selected) = &request {
-            let (machine, tokens) = selected.apply(self.roles, ids, current)?;
+            let (mut machine, tokens) = selected.apply(self.roles, ids, current)?;
+            if rotate {
+                machine.revision = machine
+                    .revision
+                    .checked_add(1)
+                    .context("machine revision exhausted")?;
+                machine.validate()?;
+            }
             proofs = tokens;
             Some(Deployment {
+                documents: super::documents(&machine)?
+                    .into_iter()
+                    .map(|(path, text)| (path, digest(text.as_bytes())))
+                    .collect(),
                 machine,
                 sha256: sha256.into(),
                 fingerprint: self
@@ -132,7 +188,20 @@ impl Journal {
         } else {
             None
         };
+        if let Some(old) = current {
+            for account in old.accounts.iter().filter(|a| a.enabled) {
+                if !next.as_ref().is_some_and(|d| {
+                    d.machine
+                        .accounts
+                        .iter()
+                        .any(|a| a.enabled && a.id == account.id)
+                }) {
+                    self.retired_groups.insert(account.proof_gid);
+                }
+            }
+        }
         self.pending = Some(Change {
+            rotate_from,
             request,
             next,
             proofs,

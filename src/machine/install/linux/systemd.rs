@@ -212,6 +212,16 @@ impl Jobs {
                 .filter_map(|line| line.split_whitespace().next())
                 .filter(|name| name.ends_with(".socket") || name.starts_with("parcela-")),
         );
+        // Include inactive fragments on disk as well: an operator's disabled
+        // override is not ours to replace even when no process is running.
+        for name in files
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+        {
+            if JOBS.contains(&name) && !query.contains(&name) {
+                query.push(name);
+            }
+        }
         let units = if query.len() == 3 {
             BTreeMap::new()
         } else {
@@ -300,15 +310,39 @@ impl Jobs {
     }
 }
 
-fn sockets_ready(machine: &Machine) -> bool {
-    [
-        (ISSUER_SOCKET, machine.issuer_uid),
-        (EDGE_SOCKET, machine.edge_uid),
-    ]
-    .into_iter()
-    .all(|(path, uid)| {
-        fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid)
+fn socket_ready(path: &str, uid: u32) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid) {
+        return false;
+    }
+    // A stale pathname can survive an abrupt process exit. Require the
+    // corresponding listening AF_UNIX stream in the kernel table.
+    fs::read("/proc/net/unix").is_ok_and(|bytes| {
+        bytes
+            .split(|b| *b == b'\n')
+            .filter_map(|row| std::str::from_utf8(row).ok())
+            .any(|row| {
+                let mut fields = row.split_whitespace().skip(3);
+                fields.next() == Some("00010000")
+                    && fields.next() == Some("0001")
+                    && fields.next() == Some("01")
+                    && fields.nth(1) == Some(path)
+            })
     })
+}
+
+fn sockets_ready(machine: &Machine) -> bool {
+    socket_ready(ISSUER_SOCKET, machine.issuer_uid) && socket_ready(EDGE_SOCKET, machine.edge_uid)
+}
+
+pub fn wait_for_issuer(machine: &Machine) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if socket_ready(ISSUER_SOCKET, machine.issuer_uid) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    bail!("issuer did not return after rotation; inspect {ISSUER_JOB}, then rerun install")
 }
 
 pub fn wait_ready(machine: &Machine) -> Result<()> {
@@ -476,4 +510,18 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_stale_socket_filename_is_not_a_ready_service() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("issuer.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let uid = path.metadata().unwrap().uid();
+    let path = path.to_str().unwrap();
+    assert!(socket_ready(path, uid));
+    assert!(!socket_ready(path, uid.wrapping_add(1)));
+    drop(listener);
+    assert!(!socket_ready(path, uid));
 }

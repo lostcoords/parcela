@@ -5,10 +5,22 @@ mod plan;
 mod systemd;
 
 use super::{Install, activation};
-use crate::machine::policy::{self, *};
+use crate::{
+    ingress::issuer::{self, Anchor},
+    machine::policy::{self, *},
+};
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
-use std::{os::unix::fs::MetadataExt, path::PathBuf, process::Command};
+use files::{Artifact, Directory, Documents};
+use identities::Identities;
+use journal::{Deployment, Journal};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use systemd::{EDGE_JOB, ISSUER_JOB, JOBS, Jobs};
 
 fn tool(name: &str) -> Result<PathBuf> {
     for base in ["/usr/bin", "/usr/sbin"] {
@@ -45,14 +57,6 @@ fn command(name: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-use crate::ingress::issuer::{self, Anchor};
-use files::{Artifact, Directory, Documents};
-use identities::Identities;
-use journal::{Deployment, Journal};
-use serde_json::json;
-use std::{fs::File, path::Path};
-use systemd::{EDGE_JOB, ISSUER_JOB, JOBS, Jobs};
-
 fn documents(machine: &Machine) -> Result<Documents> {
     let mut docs = systemd::units(machine.local.port);
     docs.insert(systemd::TMPFILES.into(), systemd::runtime(machine));
@@ -80,16 +84,12 @@ fn directories(machine: &Machine) -> Vec<Directory> {
 
 fn check_paths(owned: &[Deployment], machine: &Machine) -> Result<bool> {
     let managed = !owned.is_empty();
-    let old: Vec<_> = owned
-        .iter()
-        .map(|i| documents(&i.machine))
-        .collect::<Result<_>>()?;
     let allowed: Vec<_> = owned.iter().map(|i| i.sha256.as_str()).collect();
     let mut complete = files::check_binary(&allowed)?;
     for path in documents(machine)?.keys() {
-        let versions: Vec<_> = old
+        let versions: Vec<_> = owned
             .iter()
-            .filter_map(|docs| docs.get(path).map(String::as_str))
+            .filter_map(|deployment| deployment.documents.get(path).map(String::as_str))
             .collect();
         complete &= files::matches(Path::new(path), &versions)?;
     }
@@ -114,15 +114,23 @@ fn check_paths(owned: &[Deployment], machine: &Machine) -> Result<bool> {
         );
         complete &= exists;
     }
-    for file in [
-        format!("{MAINTENANCE}/root.pem"),
-        format!("{SIGNER}/issuer.pem"),
-        ANCHOR.into(),
+    for (file, mode, gid) in [
+        (format!("{MAINTENANCE}/root.pem"), 0o400, None),
+        (
+            format!("{SIGNER}/issuer.pem"),
+            0o440,
+            Some(machine.issuer_uid),
+        ),
+        (ANCHOR.into(), 0o444, None),
     ] {
         let path = Path::new(&file);
         if files::inspect(path)?.is_some() {
             ensure!(managed, "unrecognized key material at {file}");
-            admin_file(path)?;
+            let m = admin_file(path)?.metadata()?;
+            ensure!(
+                m.mode() & 0o7777 == mode && gid.is_none_or(|g| m.gid() == g),
+                "unsafe key permissions at {file}"
+            );
         } else {
             complete = false;
         }
@@ -249,6 +257,7 @@ fn report(journal: &Journal, check: &Preflight, plan: bool) -> Result<Value> {
     let old_port = journal.installed.as_ref().map(|i| i.machine.local.port);
     Ok(json!({
         "schema": 1, "operation": if removing { "uninstall" } else { "install" },
+        "rotate_intermediate": change.rotate_from.is_some(),
         "plan": plan, "changed": check.changes, "resuming": check.resume, "revision": machine.revision,
         "executable": EXECUTABLE, "sha256": item.sha256, "services": JOBS,
         "edge_uid": machine.edge_uid, "issuer_uid": machine.issuer_uid,
@@ -291,14 +300,9 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         return Ok(json!({"schema": 1, "operation":"uninstall", "plan":plan, "changed":false}));
     }
     let mut ids = Identities::load()?;
-    let mut journal = match Journal::read()? {
-        Some(state) => state,
-        None => Journal {
-            schema: 1,
-            roles: ids.roles()?,
-            installed: None,
-            pending: None,
-        },
+    let mut journal = match &previous {
+        Some(state) => state.clone(),
+        None => Journal::fresh(ids.roles()?),
     };
     let owned = journal.owned().cloned().collect::<Vec<_>>();
     let resume = journal.pending.is_some();
@@ -353,11 +357,16 @@ fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> R
             account.verify(&account.read_proof()?)?;
         }
     }
-    let anchor = issuer::provision(
-        Path::new(MAINTENANCE),
-        Path::new(SIGNER),
-        machine.issuer_uid,
-    )?;
+    let maintenance = Path::new(MAINTENANCE);
+    let signer = Path::new(SIGNER);
+    let rotate = change.rotate_from.is_some();
+    let anchor = if let Some(before) = &change.rotate_from
+        && files::signer_digest()? == *before
+    {
+        issuer::rotate_intermediate(maintenance, signer, machine.issuer_uid)?
+    } else {
+        issuer::provision(maintenance, signer, machine.issuer_uid)?
+    };
     ensure!(
         target.fingerprint.is_empty() || target.fingerprint == anchor.fingerprint(),
         "CA root changed"
@@ -381,6 +390,15 @@ fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> R
     for (path, target) in systemd::links() {
         files::link(Path::new(&path), &target)?;
     }
+    let upgrade = old.is_some_and(|d| d.sha256 != target.sha256);
+    let restart_both = upgrade
+        || rotate && (!check.reserved || files::inspect(Path::new(systemd::SWITCH))?.is_some());
+    if rotate && !restart_both {
+        // The edge refreshes cached leaves on the new policy revision. Wait
+        // until new signing requests will reach the replacement issuer.
+        systemd::control(&["restart", ISSUER_JOB])?;
+        systemd::wait_for_issuer(machine)?;
+    }
     // Last durable commit point: PID 1 must already own both addresses.
     files::write(
         Path::new(POLICY),
@@ -400,10 +418,10 @@ fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> R
         }
     }
     files::remove(Path::new(systemd::SWITCH))?;
-    if !check.reserved || !check.jobs.ready(machine) || check.resume {
+    if restart_both || !check.reserved || !check.jobs.ready(machine) || check.resume {
         systemd::control(&["daemon-reload"])?;
     }
-    if old.is_some_and(|d| d.sha256 != target.sha256) {
+    if restart_both {
         systemd::control(&["restart", ISSUER_JOB, EDGE_JOB])?;
     } else if !check.reserved || !check.jobs.ready(machine) || check.resume {
         systemd::control(&["start", ISSUER_JOB, EDGE_JOB])?;
@@ -479,3 +497,6 @@ fn remove(journal: &Journal, jobs: &Jobs) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -43,6 +43,9 @@ pub struct Install {
     /// Name reservation limit for each selected account.
     #[arg(long)]
     max_names: Option<usize>,
+    /// Renew the local intermediate and restart the signer. The root CA stays the same.
+    #[arg(long)]
+    rotate_intermediate: bool,
     /// Apply a root-owned declarative policy from this absolute path.
     #[arg(long, value_name = "FILE")]
     policy: Option<PathBuf>,
