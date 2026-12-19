@@ -456,14 +456,29 @@ with socket.socket(socket.AF_UNIX) as control:
     print("PASS issuer and edge systemd restarts revalidate both accounts without restarting project commands", flush=True)
     subprocess.run(["systemctl", "stop", "parcela-edge", "parcela-https.socket"], check=True)
     poll(lambda: cli("alice", "status")["reason"] == "edge_unavailable")
+    # Neither Prepare nor Finish can reach the edge. Waiting on this intent
+    # must end while offline, without discarding it or ever starting setup.
+    selected = ("-w", peer["workspace"])
+    assert "error" in cli("alice", *selected, "up", success=False)
+    pending = cli("alice", *selected, "status")
+    assert pending["active"] and pending["run"] and not pending["owner_pid"]
+    assert pending["state"] == "unavailable" and pending["reason"] == "preparation_pending"
+    assert not pending["endpoints"] and not pending["ready"]
+    before = time.monotonic()
+    error = cli("alice", *selected, "status", "--wait", success=False)["error"]
+    assert "preparation_pending" in error and time.monotonic() - before < 18, error
+    assert cli("alice", *selected, "status")["run"] == pending["run"]
+    assert not (alt / "setup-count").exists()
     os.kill(a["owner_pid"], signal.SIGKILL)
     stopped = cli("alice", "down", "--if-run", a["run"])
     assert stopped["state"] == "stopped" and stopped["release_pending"]
     assert not Path("/proc", str(apid)).exists()
     subprocess.run(["systemctl", "start", "parcela-https.socket", "parcela-edge"], check=True)
     poll(lambda: not cli("alice", "status")["active"])
+    poll(lambda: not cli("alice", *selected, "status")["active"])
+    assert not (alt / "setup-count").exists()
     assert check_app("bob", cli("bob", "status", "--wait")) == bpid
-    print("PASS local stop and owner recovery survive an offline edge, with release after reconnection", flush=True)
+    print("PASS offline waits are bounded, local stop and recovery release both intents after reconnection without replaying setup", flush=True)
     a = cli("alice", "up")
     apid = check_app("alice", a)
     for login, value in zip(USERS, [a, b]):

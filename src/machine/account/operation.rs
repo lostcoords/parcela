@@ -521,6 +521,11 @@ impl Agent {
             "stopping"
         } else if ready {
             "ready"
+        } else if phase.is_none() {
+            // A failed Prepare can leave an intent with no supervisor when
+            // Finish also loses the edge. Bound the wait until it reconnects.
+            reason = Some("preparation_pending".into());
+            "unavailable"
         } else if phase == Some(Phase::Starting) && !alive {
             // Setup hooks may run indefinitely, but the supervisor still
             // sends heartbeats. Give a replacement the normal grace period.
