@@ -1,0 +1,290 @@
+// Run from the repository root. Chromium receives static assets and a scripted
+// account API through request interception. No network listeners or trust changes.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+
+const origin = 'https://dashboard-test.localhost:32761';
+const ticket = 'launch-ticket-for-test';
+const csrf = 'private-action-token';
+const bad = '<img src=x onerror="alert(1)">';
+const workspaceId = i => `390e9942-648a-44c9-bbab-${String(i).padStart(12, '0')}`;
+const assets = new Map();
+const source = 'src/machine/account/dashboard';
+const files = { 'index.html': 'text/html', 'app.js': 'text/javascript', 'style.css': 'text/css', 'icon.svg': 'image/svg+xml' };
+const bootstrap = "(()=>{const ticket=location.hash.startsWith('#login=')?location.hash.slice(7):null;history.replaceState(null,'','/');window.parcelaTicket=ticket})()";
+const hash = createHash('sha256').update(bootstrap).digest('base64');
+for (const [name, contentType] of Object.entries(files)) {
+  const raw = await readFile(join(source, name), 'utf8');
+  const body = raw.replace('<!-- bootstrap -->', `<script>${bootstrap}</script>`);
+  assets.set(name === 'index.html' ? '/' : '/' + name, { contentType, body, headers: {
+    'Content-Security-Policy': `default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'`,
+    'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'
+  } });
+}
+
+function checkout(i, name, project, state, role = 'primary') {
+  const ready = state === 'ready';
+  const active = ready || state === 'starting';
+  const hostname = `${name}-k4h7nv2q5z.localhost`;
+  return {
+    workspace: workspaceId(i), name, path: '/home/ari/code/' + name, project, vcs: 'git', role,
+    active, ready, application_ready: ready, run: workspaceId(i + 100), state, account: 'ari',
+    ports: { cache: 49341 }, owner_pid: active ? 63421 : null, release_pending: false,
+    endpoints: [{ service: 'web', hostname, url: `https://${hostname}:32761`, backend_port: 49156,
+      transport: 'loopback', admission: 'local', route: ready ? 'published' : active ? 'verifying' : 'stopped', remote_verified: false }],
+    services: [
+      { name: 'web', pid: 65431, status: active ? 'running' : 'exited', restartable: ready },
+      { name: 'worker', pid: 65433, status: active ? 'running' : 'exited', restartable: false }
+    ]
+  };
+}
+
+const workspaces = [
+  checkout(1, 'storefront', 'storefront', 'ready'),
+  checkout(2, 'payments', 'storefront', 'ready', 'preview'),
+  checkout(3, 'api', 'platform', 'starting'),
+  checkout(4, 'docs', 'docs', 'stopped'),
+  checkout(5, 'job-retries', 'platform', 'failed', 'preview'),
+  checkout(6, 'billing', 'platform', 'uncertain', 'preview'),
+  checkout(7, 'preview', 'storefront', 'stopped', 'preview')
+];
+const state = {
+  csrf, account: { alias: 'ari', login: 'ari', uid: 1000 }, workspaces,
+  preferences: { theme: 'auto', compact: false },
+  health: { agent_pid: 59089, port: 32761, edge: 'connected', trusted: true, trust_fingerprint: '1a2b3c4d'.repeat(8),
+    version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
+    max_runs: 10, max_names: 50, streams: 120 },
+  capabilities: { lan: false, tailnet: false, remote: false, reviews: false }
+};
+const plan = {
+  digest: 'digest-1', declared: { files: ['new-uploads'], sqlite: ['development.sqlite'] },
+  services: [{ name: 'web', command: 'bin/serve --port $PORT', working_dir: 'web', stop: 'bin/stop',
+    depends_on: ['cache'], healthcheck: 'curl localhost:$PORT' }],
+  hooks: [{ name: 'setup', command: 'bin/setup' }], ports: ['cache'],
+  data: { resource: null, retained: [], usage: null, teardown_declared: false }
+};
+const resource = { id: workspaceId(50), source: workspaces[3].path, data: '/home/ari/.local/share/parcela/data/' + workspaceId(50),
+  declared: { files: ['old-uploads'], sqlite: [] }, snapshots: {}, setup: { status: 'pending', generation: 7 } };
+const dir = await mkdtemp(join(tmpdir(), 'parcela-dashboard-browser-'));
+const failures = [];
+const writes = [];
+let polls = 0;
+let authenticated = false;
+let stale = false;
+
+async function respond(route) {
+  const request = route.request();
+  const url = new URL(request.url());
+  const path = url.pathname;
+  const headers = request.headers();
+  assert.equal(url.origin, origin);
+  assert.equal(url.search, '');
+  assert.equal(headers.referer, undefined);
+  if (assets.has(path)) return route.fulfill(assets.get(path));
+  const action = path.split('/').pop();
+  assert(path.startsWith('/api/'));
+  const ws = workspaces.find(item => path === `/api/workspaces/${item.workspace}/${action}`);
+  const ok = json => route.fulfill({ json });
+  const expired = () => route.fulfill({ status: 401, json: { error: 'authentication required' } });
+  if (request.method() === 'POST') {
+    const data = request.postDataJSON();
+    assert.equal(headers['content-type'], 'application/json');
+    assert.equal(headers.origin, origin);
+    assert.equal(headers['x-csrf-token'], action === 'login' ? 'login' : csrf);
+    writes.push([path, data]);
+    if (path === '/api/login') {
+      assert.deepEqual(data, { ticket });
+      authenticated = true;
+      return ok({ ok: true });
+    }
+    if (!authenticated) return expired();
+    if (path === '/api/preferences') state.preferences = data;
+    if (path === '/api/logout') authenticated = false;
+    if (stale) return route.fulfill({ status: 409, json: { error: 'plan_changed' } });
+    return ok({ ok: true });
+  }
+  if (path === '/api/state') polls++;
+  if (!authenticated) return expired();
+  if (path === '/api/state') return ok(state);
+  if (ws && action === 'plan') return ok({ ...plan, workspace: ws.workspace, source: ws.path, project: ws.project });
+  if (ws && action === 'logs') return ok({ web: ['Listening', bad], worker: ['run complete'] });
+  throw new Error('Unexpected path ' + path);
+}
+
+let context;
+try {
+  context = await chromium.launchPersistentContext(join(dir, 'profile'), {
+    headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined,
+    env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, PARCELA_NO_TRUST: '1', LANG: 'en_US.UTF-8' },
+    args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync', '--host-resolver-rules=MAP * ~NOTFOUND'],
+    viewport: { width: 1366, height: 900 }, colorScheme: 'light', serviceWorkers: 'block'
+  });
+  await context.route('**/*', route => respond(route).catch(error => {
+    failures.push(error);
+    return route.abort();
+  }));
+  const page = context.pages()[0];
+  page.setDefaultTimeout(4000);
+  page.on('pageerror', error => failures.push(error));
+  page.on('console', msg => {
+    if (msg.text().includes(csrf) || msg.text().includes(ticket) || /Content Security Policy/i.test(msg.text())) {
+      failures.push(new Error('Sensitive data or CSP violation in the console'));
+    }
+  });
+  const by = (name, root = page) => root.getByRole('button', { name, exact: true });
+  const click = (name, root) => by(name, root).click();
+  const dialog = page.locator('dialog');
+  const env = name => page.locator('article').filter({ hasText: name }).first();
+  const nav = name => click(name, page.locator('nav'));
+  const noOverflow = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
+  async function confirm(name, path, data) {
+    const n = writes.length;
+    await click(name, dialog);
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(writes.length, n + 1);
+    assert.deepEqual(writes.at(-1), [path, data]);
+  }
+
+  await page.goto(origin + '/#login=' + ticket);
+  await page.locator('article').first().waitFor();
+  assert.equal(page.url(), origin + '/');
+  assert.equal(await page.evaluate(() => 'parcelaTicket' in window), false);
+  assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+  assert.deepEqual(writes, [['/api/login', { ticket }]]);
+  assert(![ticket, csrf].some(secret => secret && page.url().includes(secret)));
+  const html = await page.content();
+  assert(!html.includes(ticket) && !html.includes(csrf));
+  await noOverflow();
+  await page.keyboard.press('/');
+  await page.keyboard.type('49341');
+  assert.equal(await page.locator('article').count(), 7);
+  await page.getByRole('searchbox').fill('payments');
+  assert.equal(await page.locator('article').count(), 1);
+  await page.getByRole('searchbox').clear();
+  await env('storefront').locator('.disclosure').click();
+  assert.equal(await by('Restart', env('storefront')).count(), 1);
+  assert.equal(await by('Stop', env('billing')).count(), 0);
+  const local = env('storefront').getByRole('link').first();
+  assert.equal(await local.getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(await local.getAttribute('href'), workspaces[0].endpoints[0].url);
+  await click('Restart', env('storefront'));
+  assert.equal(writes.length, 1);
+  await confirm('Restart service', '/api/workspaces/' + workspaceId(1) + '/restart', { service: 'web', run: workspaceId(101) });
+  await click('Stop', env('storefront'));
+  await confirm('Stop environment', '/api/workspaces/' + workspaceId(1) + '/down', { run: workspaceId(101) });
+
+  const docs = '/api/workspaces/' + workspaceId(4) + '/';
+  await click('Start', env('docs'));
+  await dialog.getByText('bin/setup').waitFor();
+  await dialog.getByText('curl localhost:$PORT').waitFor();
+  assert.equal(writes.length, 3);
+  await click('Cancel', dialog);
+  assert.equal(writes.length, 3);
+  stale = true;
+  await click('Start', env('docs'));
+  await click('Start environment', dialog);
+  await dialog.getByText('plan_changed').waitFor();
+  assert.equal(await by('Start environment', dialog).count(), 0);
+  assert.deepEqual(writes.at(-1), [docs + 'up', { digest: plan.digest }]);
+  await click('Cancel', dialog);
+  stale = false;
+  plan.digest = 'digest-2';
+  await click('Start', env('docs'));
+  await confirm('Start environment', docs + 'up', { digest: plan.digest });
+  await click('Start', env('docs'));
+  await click('Restore snapshot', dialog);
+  await dialog.getByText('new-uploads').waitFor();
+  await dialog.getByPlaceholder('Snapshot name').fill('initial');
+  await click('Review', dialog);
+  await confirm('Restore snapshot', docs + 'restore', { digest: plan.digest, name: 'initial' });
+  plan.data.retained = [resource];
+  await click('Start', env('docs'));
+  await dialog.getByText(resource.id, { exact: true }).waitFor();
+  assert.equal(await by('Start environment', dialog).count(), 0);
+  await click('Use empty data', dialog);
+  await confirm('Use empty data', docs + 'fresh', { digest: plan.digest, retained: [resource.id] });
+  plan.data.retained = [];
+  plan.data.resource = resource;
+  await click('Start', env('docs'));
+  await click('Allow retry', dialog);
+  await confirm('Allow retry', docs + 'setup', { digest: plan.digest, generation: 7, decision: 'retry' });
+  resource.setup.status = 'complete';
+  await click('Start', env('docs'));
+  await dialog.getByText('old-uploads').waitFor();
+  await click('Save snapshot', dialog);
+  await dialog.getByText('new-uploads').waitFor();
+  await dialog.getByPlaceholder('Snapshot name').fill('next');
+  await click('Review', dialog);
+  await confirm('Save snapshot', docs + 'snapshot', { digest: plan.digest, name: 'next' });
+  await env('docs').locator('.disclosure').click();
+  await click('Retire checkout', env('docs'));
+  await confirm('Retire checkout', docs + 'retire', { digest: plan.digest });
+
+  await nav('Projects');
+  await page.getByRole('heading', { name: 'storefront', exact: true }).waitFor();
+  await nav('Routes');
+  await page.locator('article .disclosure').first().click();
+  await page.getByText('Not verified').waitFor();
+  await nav('Pull requests');
+  await page.getByText('Pull request previews unavailable').waitFor();
+  await page.locator('#nav-issues').click();
+  await page.getByText(/ownership is uncertain/).waitFor();
+  await nav('Settings');
+  await click('Dark');
+  await page.locator('html[data-theme=dark]').waitFor();
+  assert.deepEqual(writes.at(-1), ['/api/preferences', { theme: 'dark', compact: false }]);
+  await click('Compact');
+  await page.locator('body.compact').waitFor();
+  await nav('Environments');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await env('storefront').locator('.disclosure').click();
+  await noOverflow();
+  await click('Menu');
+  await nav('Routes');
+  await noOverflow();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  workspaces[0].name = bad;
+  workspaces[0].path = '/home/ari/' + bad;
+  workspaces[0].endpoints[0].url = 'https://example.org/';
+  workspaces[1].endpoints[0].url = 'javascript:alert(1)';
+  await nav('Environments');
+  await click('Refresh');
+  await page.getByText(bad, { exact: true }).first().waitFor();
+  assert.equal(await page.locator('article a, article img').count(), 0);
+  await click('Logs', env(bad));
+  await dialog.locator('pre').filter({ hasText: bad }).waitFor();
+  assert.equal(await dialog.locator('img').count(), 0);
+  assert((await dialog.locator('pre').innerText()).includes(bad));
+  await dialog.getByRole('combobox').selectOption('worker');
+  await dialog.getByText('run complete').waitFor();
+  await click('Done', dialog);
+  await nav('Browser access');
+  await click('Sign out', page.locator('main'));
+  await confirm('Sign out', '/api/logout', {});
+  await page.getByText('parcela ui', { exact: true }).waitFor();
+  assert.equal(await page.locator('#dashboard').count(), 0);
+
+  await page.goto(origin + '/#login=' + ticket);
+  await page.locator('article').first().waitFor();
+  await click('Logs', env(bad));
+  await dialog.getByText('Listening', { exact: false }).waitFor();
+  authenticated = false;
+  await page.getByText('parcela ui', { exact: true }).waitFor({ timeout: 5500 });
+  assert.equal(await page.locator('dialog').count(), 0);
+  const last = polls;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.reload();
+  await page.getByText('parcela ui', { exact: true }).waitFor();
+  assert.equal(polls, last + 1);
+  assert.equal(writes.filter(([path]) => path === '/api/login').length, 2);
+  console.log('Dashboard fixture passed in headless Chromium');
+} finally {
+  if (context) await context.close();
+  await rm(dir, { recursive: true, force: true });
+  if (failures.length) throw new AggregateError(failures);
+}
