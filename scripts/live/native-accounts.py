@@ -259,6 +259,36 @@ def damaged_workspace(active, runtime, peer):
         report.unlink()
 
 
+def stopped_service_record(stopped, peer):
+    origin, headers = dashboard("alice")
+    report = Path(stopped["environment_file"]).parent / "owner.json"
+    original = report.read_bytes()
+    try:
+        for field in ("extra", "name", "status"):
+            # One saved service used to fill the entire 256 KiB CLI frame.
+            broken = json.loads(original)
+            broken["processes"]["services"][0][field] = "PRIVATE_" + "x" * (270 * 1024)
+            report.write_text(json.dumps(broken))
+            bare = json.loads(run("alice", "parcela", "--json", "status"))
+            _, state = request(origin, "/api/state", headers=headers)
+            for rows in (bare, json.loads(state)["workspaces"]):
+                items = {w["workspace"]: w for w in rows}
+                bad = items[stopped["workspace"]]
+                assert bad["state"] == "uncertain" and not bad["active"] and not bad["services"]
+                assert "PRIVATE_" not in json.dumps(bad) and len(bad["reason"]) < 128
+                assert items[peer["workspace"]]["state"] == "stopped"
+        # Large valid lists are a presentation limit, not a lost run identity.
+        large = json.loads(original)
+        row = large["processes"]["services"][0]
+        large["processes"]["services"] = [dict(row, name=f"worker-{i}") for i in range(3000)]
+        report.write_text(json.dumps(large))
+        limited = cli("alice", "status")
+        assert limited["state"] == "stopped" and limited["run"] == stopped["run"]
+        assert not limited["services"] and limited["reason"].startswith("status_details_omitted")
+    finally:
+        report.write_bytes(original)
+
+
 def exercise():
     for login in USERS:
         user = pwd.getpwnam(login)
@@ -519,7 +549,8 @@ with socket.socket(socket.AF_UNIX) as control:
         _, empty = request(stopped, "/_parcela/unavailable", status=503, headers=navigation)
         assert not empty
     assert not Path("/proc", str(apid)).exists() and not Path("/proc", str(bpid)).exists()
-    print("PASS explicit stop withdraws both routes and releases process and port ownership", flush=True)
+    stopped_service_record(cli("alice", "status"), peer)
+    print("PASS explicit stop withdraws both routes and releases ownership, oversized service records stay isolated", flush=True)
     manifest=home("alice")/"parcela.yaml"
     manifest.write_text(MANIFEST.replace("    http:", "    stop: 'echo done >> web-stops'\n    http:")+
                         "    stop: 'echo stop >> worker-stops; test -e permit-cleanup && sleep 2.2'\n")

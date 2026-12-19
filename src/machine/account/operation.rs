@@ -487,7 +487,8 @@ impl Agent {
         }
         let alive = report.is_some_and(|r| r.alive(&root) && ipc::fresh(r.observed));
         let active = item.lease.is_some();
-        let mut reason = report.and_then(|r| r.error.clone());
+        let details = report.filter(|r| r.displayable());
+        let mut reason = details.and_then(|r| r.error.clone());
         let stop = evidence.stopping;
         let routes = self.routes.read().expect("routes");
         let application_ready =
@@ -556,7 +557,10 @@ impl Agent {
         if reason.is_none() && active && phase.is_some_and(Phase::done) {
             reason = Some("release_pending".into());
         }
-        let processes = report.map(|r| &r.processes["services"]);
+        if reason.is_none() && report.is_some() && details.is_none() {
+            reason = Some("status_details_omitted: inspect the workspace logs".into());
+        }
+        let processes = details.and_then(Report::services);
         let last_ack = routes.last_ack;
         drop(routes);
         let checkout_state = checkout.state();
@@ -581,7 +585,7 @@ impl Agent {
                 "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,
                 "environment_file":super::inputs::path(&root),
                 "ports":launch.map(|l|&l.allocation.ports),"services":processes,
-                "waiting":report.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
+                "waiting":details.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
                 "last_renewal_ms":last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
                 "shares":shares,"next":next, "checkout_state":checkout_state
             }),
