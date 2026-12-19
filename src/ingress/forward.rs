@@ -47,6 +47,7 @@ pub(super) struct Connection {
 /// Signal the end of upload independently of receiving response headers.
 /// Dropping a request or response closes its backend driver as well.
 struct Upload {
+    op: Arc<Operation>,
     body: Payload,
     sent: Option<oneshot::Sender<()>>,
 }
@@ -56,6 +57,9 @@ impl Body for Upload {
     type Error = io::Error;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> FramePoll {
+        if !self.op.active() {
+            return Poll::Ready(Some(Err(io::ErrorKind::ConnectionAborted.into())));
+        }
         let poll = Pin::new(&mut self.body).poll_frame(cx);
         if poll.is_ready() && (matches!(poll, Poll::Ready(None)) || self.body.is_end_stream()) {
             self.sent.take();
@@ -71,6 +75,7 @@ impl Body for Upload {
 }
 
 struct Download {
+    op: Arc<Operation>,
     body: Incoming,
     _driver: oneshot::Sender<()>,
 }
@@ -80,6 +85,9 @@ impl Body for Download {
     type Error = io::Error;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> FramePoll {
+        if !self.op.active() {
+            return Poll::Ready(Some(Err(io::ErrorKind::ConnectionAborted.into())));
+        }
         let poll = Pin::new(&mut self.body).poll_frame(cx);
         filter_trailers(poll.map(|f| f.map(|r| r.map_err(io::Error::other))))
     }
@@ -320,6 +328,7 @@ pub(super) async fn handle(
     } else {
         response.map(|body| {
             Download {
+                op: op.clone(),
                 body,
                 _driver: driver,
             }
@@ -361,6 +370,7 @@ async fn send(
     if !op.active() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+    let upload = op.clone();
     tokio::spawn(async move {
         tokio::select! {
             biased;
@@ -402,7 +412,11 @@ async fn send(
     let (sent, complete) = oneshot::channel();
     let request = req.map(|body| {
         let sent = (!body.is_end_stream()).then_some(sent);
-        Upload { body, sent }
+        Upload {
+            op: upload,
+            body,
+            sent,
+        }
     });
     let request = sender.send_request(request);
     tokio::pin!(request);

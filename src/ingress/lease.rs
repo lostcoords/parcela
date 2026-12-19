@@ -292,13 +292,27 @@ impl Operation {
     }
 
     pub async fn revoked(&self) {
-        match &self.browser {
-            Some(g) => tokio::select! {
-                _ = self.route.clone().revoked() => {},
-                _ = g.clone().revoked() => {},
-            },
-            None => self.route.clone().revoked().await,
-        }
+        let signal = async {
+            match &self.browser {
+                Some(g) => tokio::select! {
+                    _ = self.route.clone().revoked() => {},
+                    _ = g.clone().revoked() => {},
+                },
+                None => self.route.clone().revoked().await,
+            }
+        };
+        tokio::pin!(signal);
+        // A socket can wake before Tokio's timers after suspend. All data
+        // pumps poll this branch first. Check the boot clock and the current
+        // grant on every wake, even when the watch channels stayed quiet.
+        std::future::poll_fn(|cx| {
+            if self.active() {
+                signal.as_mut().poll(cx)
+            } else {
+                std::task::Poll::Ready(())
+            }
+        })
+        .await
     }
 }
 #[cfg(test)]
@@ -417,6 +431,41 @@ mod tests {
         assert!(!lease.renew());
         assert!(slot.current().is_none());
         assert!(slot.publish(owner, first(2), address).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transport_readiness_rechecks_authority_before_the_next_tick() {
+        use crate::ingress::{Opening, quota::Quota};
+        use std::{
+            sync::atomic::{AtomicBool, Ordering},
+            task::{Context, Waker},
+        };
+        struct Live(Arc<AtomicBool>);
+        impl Backend for Live {
+            fn open(&self) -> Opening<'_> {
+                unreachable!("test only exercises admission")
+            }
+            fn available(&self) -> bool {
+                self.0.load(Ordering::Relaxed)
+            }
+        }
+
+        let owner = Uuid::new_v4();
+        let (_listener, lifetime) = watch::channel(());
+        let slot = Reservation::new(owner, lifetime);
+        let valid = Arc::new(AtomicBool::new(true));
+        let _lease = slot.publish(owner, first(1), Live(valid.clone())).unwrap();
+        let operation = slot
+            .current()
+            .unwrap()
+            .enter(&hyper::HeaderMap::new(), "", Arc::new(Quota::new(1)))
+            .unwrap();
+        let mut guard = std::pin::pin!(operation.revoked());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(guard.as_mut().poll(&mut cx).is_pending());
+        // The stream has new bytes, but no watch or timer has fired.
+        valid.store(false, Ordering::Relaxed);
+        assert!(guard.as_mut().poll(&mut cx).is_ready());
     }
 
     #[tokio::test(start_paused = true)]
