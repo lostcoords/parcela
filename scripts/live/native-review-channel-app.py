@@ -68,7 +68,8 @@ class App(BaseHTTPRequestHandler):
             self.send(b'<!doctype html><main id="app">loading</main>'
                       b'<script src="/assets/main.js"></script>', 'text/html', extra=[
                           ('Set-Cookie', 'session=fixture; Path=/; Secure; HttpOnly; SameSite=Strict'),
-                          ('Set-Cookie', 'wide=bad; Domain=preview.example; Path=/; Secure'),
+                          ('Alt-Svc', 'clear'),
+                          ('Set-Cookie', 'wide=bad; Domain=' + self.headers['Host'].split(':')[0] + '; Path=/; Secure'),
                           ('Set-Cookie', '__Host-parcela-guest=bad; Secure; Path=/')])
         elif path == '/assets/main.js':
             self.send(b"fetch('/api').then(r=>r.json()).then(x=>{"

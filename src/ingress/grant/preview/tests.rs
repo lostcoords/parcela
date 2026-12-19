@@ -1,11 +1,20 @@
 use super::*;
 use crate::ingress::lease::Reservation;
 use http_body_util::Empty;
-use std::net::{Ipv4Addr, SocketAddrV4};
+
 use tokio::{sync::watch, time::advance};
 
-fn app() -> Arc<dyn Backend> {
-    Arc::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 28030))
+struct App(Uuid);
+impl Backend for App {
+    fn open(&self) -> crate::ingress::Opening<'_> {
+        unreachable!()
+    }
+}
+impl sealed::Guest for App {}
+impl Guest for App {
+    fn launch_id(&self) -> Uuid {
+        self.0
+    }
 }
 struct Fixture {
     _listener: watch::Sender<()>,
@@ -29,7 +38,7 @@ impl Fixture {
             purpose: None,
         };
         let check = launch.start_check()?;
-        let (owner, ticket) = launch.ready(&claim, app(), check)?;
+        let (owner, ticket) = launch.ready(&claim, Arc::new(App(id)), check)?;
         Ok(Self {
             _listener: tx,
             claim,
@@ -120,7 +129,7 @@ async fn ticket_is_single_use_cross_site_and_only_for_a_pristine_host() -> Resul
                     run: 2,
                     revision: 1
                 },
-                app(),
+                Arc::new(App(f.claim.id)),
                 Access::Local
             )
             .is_err()
@@ -166,5 +175,29 @@ async fn regular_rechecks_never_extend_ticket_or_guest_deadlines() -> Result<()>
     }
     advance(Duration::from_secs(1)).await;
     assert!(!f.owner.heartbeat() && f.slot.current().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cannot_attach_another_launch_even_with_the_right_reservation() -> Result<()> {
+    let (_tx, rx) = watch::channel(());
+    let account = Uuid::new_v4();
+    let slot = Arc::new(Reservation::new(account, rx));
+    let id = Uuid::new_v4();
+    let mut launch = Launch::local_fixture(id, Uuid::new_v4(), 23456)?;
+    let claim = Claim {
+        name: launch.name(),
+        id,
+        account,
+        reservation: Arc::downgrade(&slot),
+        purpose: None,
+    };
+    let decision = launch.start_check()?;
+    assert!(
+        launch
+            .ready(&claim, Arc::new(App(Uuid::new_v4())), decision)
+            .is_err()
+    );
+    assert!(slot.current().is_none());
     Ok(())
 }

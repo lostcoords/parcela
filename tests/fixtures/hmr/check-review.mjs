@@ -17,10 +17,11 @@ const ip = '127.0.0.1';
 const controlName = 'review.localhost';
 const item = '/acme/shop/pull/42';
 const admission = '/_parcela/admit';
-const cookie = '__Host-control=' + randomUUID();
+let ownerCookie;
 const post = "document.forms[0].submit()";
 const hash = createHash('sha256').update(post).digest('base64');
 const command = process.argv[2];
+const early = process.argv[3] === '--cancel';
 const server = createServer();
 const contexts = [];
 let driver;
@@ -70,6 +71,14 @@ async function test() {
   }
 
   let issued, launch, stopped;
+  const started = Promise.withResolvers();
+  let cancelled = false;
+  const stop = async () => {
+    driver.stdin.write('stop\n');
+    const outcome = await launch;
+    if (outcome === 'cancelled') return;
+    assert.equal(await line(), 'stopped');
+  };
   const requests = [];
   const failures = [];
   const handoffHeaders = {
@@ -86,22 +95,31 @@ async function test() {
     res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; script-src 'sha256-" + hash + "'; form-action 'self' " + preview);
     if (req.url === item && req.method === 'GET') {
       // Synthetic owner login, never a production authentication path.
+      const cookie = '__Host-control=' + randomUUID();
+      ownerCookie ??= cookie;
       res.setHeader('Set-Cookie', cookie + '; Path=/; HttpOnly; Secure; SameSite=Strict');
       return res.end('<!doctype html><title>Review</title><main>PR 42 · synthetic revision. Its scripts run in this browser.' +
         '<form method="post" target="_blank" rel="noopener" action="/confirm">' +
         '<button>Approve isolated preview</button></form>' +
         '<form method="post" action="/stop"><button>Stop</button></form></main>');
     }
-    if (req.method !== 'POST' || req.headers.cookie !== cookie ||
+    if (req.method !== 'POST' || req.headers.cookie !== ownerCookie ||
         req.headers.origin !== controller || req.headers['sec-fetch-site'] !== 'same-origin' ||
         req.headers['sec-fetch-user'] !== '?1') {
       res.writeHead(403);
       return res.end('Denied');
     }
     if (req.url === '/confirm' && !launch) {
-      launch = line('launch');
+      launch = line('launch').then(value => {
+        if (value === 'cancelled') return value;
+        assert.equal(value, 'booting');
+        started.resolve();
+        return line();
+      });
       res.write('<!doctype html><title>Starting preview</title><p>Starting an isolated guest…</p>');
-      issued = await launch;
+      const reply = await launch;
+      if (reply === 'cancelled' || cancelled) return res.end('<p>Launch cancelled</p>');
+      issued = reply;
       assert(/^[a-f0-9]{64}$/.test(issued), 'invalid ticket shape');
       const body = 'ticket=' + issued;
       const submit = { method: 'POST', path: admission, body, headers: handoffHeaders };
@@ -114,13 +132,15 @@ async function test() {
         { ...submit, localAddress: '127.0.0.2' },
         { ...submit, body: 'ticket=' + '0'.repeat(64) },
       ]) assert.equal(await probe(denied), 403);
+      if (cancelled) return res.end('<p>Launch cancelled</p>');
       return res.end('<form method="post" action="' + preview + admission +
         '"><input type="hidden" name="ticket" value="' + issued +
         '"><button>Open</button></form><script>' + post + '</script>');
     }
-    if (req.url === '/stop' && issued && !stopped) {
-      stopped = line('stop');
-      assert.equal(await stopped, 'stopped');
+    if (req.url === '/stop' && launch && !stopped) {
+      cancelled = true;
+      stopped = stop();
+      await stopped;
       return res.end('<!doctype html><title>Review</title><main>Guest stopped</main>');
     }
     res.writeHead(409);
@@ -139,12 +159,13 @@ async function test() {
   contexts.push(context);
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  let submission, bootstrap;
+  let submission, bootstrap, rootReply;
   context.on('request', r => {
     if (r.url() === preview + admission && r.method() === 'POST') submission = r;
   });
   context.on('response', r => {
     if (r.url() === preview + admission && r.request().method() === 'POST') bootstrap = r;
+    if (r.url() === preview + '/' && r.request().method() === 'GET') rootReply = r;
   });
   await page.goto(controller + item);
   assert.equal(await probe(), 503);
@@ -153,6 +174,21 @@ async function test() {
     context.waitForEvent('page', { timeout: 25000 }),
     page.getByRole('button', { name: 'Approve isolated preview' }).click()
   ]);
+  if (early) {
+    await started.promise;
+    const start = performance.now();
+    await Promise.all([
+      page.getByRole('button', { name: 'Stop' }).click(),
+      page.getByText('Guest stopped').waitFor(),
+      app.getByText('Launch cancelled').waitFor(),
+    ]);
+    const elapsed = Math.ceil(performance.now() - start);
+    assert(elapsed <= 2000, 'boot cancellation took ' + elapsed + 'ms');
+    assert(cancelled && !issued && !submission && !bootstrap && !failures.length);
+    assert.equal(await launch, 'cancelled');
+    console.log('PASS Stop during verified guest boot in ' + elapsed + 'ms, no ticket or handoff');
+    return;
+  }
   await app.waitForURL(preview + '/', { timeout: 30000 });
   await app.getByText('ready', { exact: true }).waitFor();
   assert.equal(bootstrap.status(), 200);
@@ -166,6 +202,8 @@ async function test() {
   assert.equal(await app.evaluate(() => window.opener === null && document.referrer === ''), true);
   assert.equal(await page.locator('#app').count(), 0);
   assert.equal(page.url(), controller + item);
+  assert.equal(await rootReply.headerValue('alt-svc'), null);
+  assert.deepEqual(await rootReply.headerValues('set-cookie'), ['session=fixture; Path=/; Secure; HttpOnly; SameSite=Strict']);
   const jar = await context.cookies(preview);
   assert.deepEqual(jar.map(c => c.name).sort(), ['__Host-parcela-access', 'session']);
   const grant = jar.find(c => c.name === '__Host-parcela-access');
@@ -185,6 +223,15 @@ async function test() {
   assert.equal(copied.status(), 403);
   assert.match(await copied.text(), /^This preview is private/);
   assert.deepEqual(await other.cookies(preview), []);
+  const stranger = await other.newPage();
+  await stranger.goto(controller + item);
+  const [refused] = await Promise.all([
+    stranger.waitForResponse(r => r.url() === controller + '/stop'),
+    stranger.getByRole('button', { name: 'Stop' }).click(),
+  ]);
+  assert.equal(refused.status(), 403);
+  assert(!stopped && !cancelled);
+  console.log('PASS another synthetic control session cannot stop the guest');
   console.log('PASS separate top-level POST, exact origin, single use, private cookie and copied link denied');
   const api = await app.evaluate(() => window.fixture);
   assert.equal(api.host, host);
@@ -231,7 +278,7 @@ async function test() {
   assert.equal(await probe({ headers: { Cookie: auth } }), 503);
   assert.equal(await probe({ path: admission, method: 'POST', body: 'ticket=' + issued, headers: handoffHeaders }), 503);
   assert(!failures.length);
-  assert.deepEqual(requests.filter(path => path !== '/favicon.ico'), [item, '/confirm', '/stop']);
+  assert.deepEqual(requests.filter(path => path !== '/favicon.ico'), [item, '/confirm', item, '/stop', '/stop']);
   console.log('PASS control stop through stream cancellation and guest exit in ' + elapsed + 'ms');
 }
 

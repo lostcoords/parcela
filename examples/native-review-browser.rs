@@ -57,8 +57,23 @@ async fn main() -> anyhow::Result<()> {
     );
     let mut launch = Launch::local_fixture(id, Uuid::new_v4(), control)?;
     let start = Instant::now();
-    let mut fixture = vm::Fixture::start(id).await?;
-    ensure!(fixture.channel.launch() == id, "changed guest");
+    let pending = vm::Fixture::start_until(
+        id,
+        async {
+            ensure!(
+                matches!(lines.next_line().await?.as_deref(), None | Some("stop")),
+                "unexpected command during boot"
+            );
+            Ok(())
+        },
+        || println!("booting"),
+    )
+    .await?;
+    let Some(mut fixture) = pending else {
+        ensure!(registry.retire(&claim), "claim changed");
+        println!("cancelled");
+        return Ok(());
+    };
     // Synthetic positive authorization after boot. No access to GitHub.
     let checked = launch.start_check()?;
     let (mut owner, ticket) = launch.ready(&claim, fixture.channel.clone(), checked)?;

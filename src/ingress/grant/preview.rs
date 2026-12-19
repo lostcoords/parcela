@@ -32,6 +32,25 @@ const CHECK: Duration = Duration::from_secs(20);
 const TICKET: Duration = Duration::from_secs(60);
 const GUEST: Duration = Duration::from_secs(300);
 
+mod sealed {
+    pub trait Guest {}
+}
+
+/// Only the private guest bridge can supply a preview backend. An ordinary
+/// development listener must never substitute for an approved guest.
+pub trait Guest: Backend + sealed::Guest {
+    fn launch_id(&self) -> Uuid;
+}
+
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+impl sealed::Guest for crate::review::channel::ReviewChannel {}
+#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+impl Guest for crate::review::channel::ReviewChannel {
+    fn launch_id(&self) -> Uuid {
+        self.launch()
+    }
+}
+
 /// Create immediately before boot. The absolute clock cannot slide with
 /// polling, a delayed attachment or a subsequent authorization check.
 pub struct Launch {
@@ -104,9 +123,10 @@ impl Launch {
     pub fn ready(
         self,
         claim: &Claim,
-        backend: Arc<dyn Backend>,
+        backend: Arc<impl Guest>,
         verified: Check,
     ) -> Result<(Preview, Ticket)> {
+        ensure!(backend.launch_id() == self.id, "wrong review guest");
         let until = self.accepted(verified)?;
         ensure!(
             claim.purpose.is_none() && claim.id == self.id && claim.name == self.name(),

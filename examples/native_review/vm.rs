@@ -62,7 +62,9 @@ impl Drop for Guest {
 
 impl Fixture {
     pub async fn start(launch: Uuid) -> Result<Self> {
-        Self::boot(launch, false).await
+        Self::start_until(launch, std::future::pending(), || {})
+            .await?
+            .context("unexpected cancellation")
     }
 
     /// Exercise an untrusted bridge violation independently of peer death.
@@ -70,7 +72,9 @@ impl Fixture {
         use parcela::ingress::Backend;
         use tokio::time::timeout;
 
-        let mut bad = Self::boot(Uuid::new_v4(), true).await?;
+        let mut bad = Self::boot(Uuid::new_v4(), true, std::future::pending(), || {})
+            .await?
+            .context("unexpected cancellation")?;
         let limit = Duration::from_secs(2);
         ensure!(
             matches!(timeout(limit, bad.channel.open()).await?, Err(e) if e.kind() == io::ErrorKind::ConnectionAborted)
@@ -82,19 +86,37 @@ impl Fixture {
         bad.stop()
     }
 
-    async fn boot(launch: Uuid, fault: bool) -> Result<Self> {
+    pub async fn start_until(
+        launch: Uuid,
+        cancel: impl Future<Output = Result<()>>,
+        started: impl FnOnce(),
+    ) -> Result<Option<Self>> {
+        Self::boot(launch, false, cancel, started).await
+    }
+
+    async fn boot(
+        launch: Uuid,
+        fault: bool,
+        cancel: impl Future<Output = Result<()>>,
+        started: impl FnOnce(),
+    ) -> Result<Option<Self>> {
+        tokio::pin!(cancel);
         ensure!(!launch.is_nil(), "empty test launch");
         // SAFETY: geteuid has no arguments.
         ensure!(unsafe { libc::geteuid() } != 0, "refusing host root");
         let expected = env::var("PARCELA_TEST_REVIEW_HASH").context("missing signed test image")?;
-        let (kernel, initrd) = tokio::task::spawn_blocking(move || {
+        let seal = tokio::task::spawn_blocking(move || {
             let (kernel_hash, initrd_hash) =
                 expected.split_once(':').context("invalid test manifest")?;
             let kernel = sealed("kernel", 32 << 20, kernel_hash)?;
             let initrd = sealed("initrd", 384 << 20, initrd_hash)?;
             anyhow::Ok((kernel, initrd))
-        })
-        .await??;
+        });
+        let (kernel, initrd) = tokio::select! {
+            biased;
+            signal = &mut cancel => {signal?; return Ok(None);},
+            images = seal => images??,
+        };
         let emulator = PathBuf::from(env::var_os("PARCELA_TEST_QEMU_USR").context("missing QEMU")?);
         let expected = fs::metadata(emulator.join("bin/qemu-system-x86_64"))?;
         let (broker, peer) = std::os::unix::net::UnixStream::pair()?;
@@ -105,13 +127,35 @@ impl Fixture {
             emulator: None,
         };
         let owner = Identity::read(guest.child.id())?.context("test guest failed to start")?;
-        let channel = Arc::new(ReviewChannel::attach(launch, UnixStream::from_std(broker)?).await?);
-        let processes = process::tree(&[owner])?;
-        let mut matching = processes.into_iter().filter(|identity| {
-            fs::metadata(format!("/proc/{}/exe", identity.pid))
-                .is_ok_and(|file| file.ino() == expected.ino() && file.dev() == expected.dev())
-        });
-        let identity = matching.next().context("cannot verify QEMU child")?;
+        let identity = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut matching = process::tree(std::slice::from_ref(&owner))?
+                    .into_iter()
+                    .filter(|identity| {
+                        fs::metadata(format!("/proc/{}/exe", identity.pid)).is_ok_and(|file| {
+                            file.ino() == expected.ino() && file.dev() == expected.dev()
+                        })
+                    });
+                if let Some(identity) = matching.next() {
+                    ensure!(matching.next().is_none(), "unexpected guest process");
+                    return anyhow::Ok(Some(identity));
+                }
+                ensure!(
+                    guest.child.try_wait()?.is_none(),
+                    "test guest failed to start"
+                );
+                tokio::select! {
+                    biased;
+                    signal=&mut cancel=>{signal?; return anyhow::Ok(None);},
+                    _=tokio::time::sleep(Duration::from_millis(20))=>(),
+                }
+            }
+        })
+        .await??;
+        let Some(identity) = identity else {
+            guest.stop()?;
+            return Ok(None);
+        };
         let pid = identity.pid;
         guest.emulator = Some(identity);
         ensure!(
@@ -126,11 +170,23 @@ impl Fixture {
                 "unexpected QEMU network socket"
             );
         }
+        started();
+        let attach = ReviewChannel::attach(launch, UnixStream::from_std(broker)?);
+        let channel = tokio::select! {
+            biased;
+            signal=&mut cancel=>{
+                guest.stop()?;
+                signal?;
+                return Ok(None);
+            },
+            channel=attach=>Arc::new(channel?),
+        };
         ensure!(
-            matching.next().is_none() && guest.child.try_wait()?.is_none(),
-            "unexpected guest process"
+            guest.child.try_wait()?.is_none()
+                && guest.emulator.as_ref().is_some_and(Identity::alive),
+            "guest changed during attachment"
         );
-        Ok(Self { channel, guest })
+        Ok(Some(Self { channel, guest }))
     }
 
     pub fn stop(&mut self) -> Result<()> {

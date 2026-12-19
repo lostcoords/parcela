@@ -327,6 +327,11 @@ pub(super) async fn handle(
         })
     };
     policy::prepare_response(reply.headers_mut(), switching, dashboard);
+    if op.route.grants.as_ref().is_some_and(Grants::is_preview) {
+        // Browser connection policy belongs to the private edge. Never
+        // let a guest advertise another transport for this origin.
+        reply.headers_mut().remove("alt-svc");
+    }
     if !trailers {
         reply.headers_mut().remove(header::TRAILER);
     }
