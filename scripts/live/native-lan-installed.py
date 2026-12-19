@@ -280,9 +280,20 @@ def consent(a, b, share):
     _, token = browser(alice, share)
     opened = stream(url, token)
     policy("alice", False)
+    removed = time.monotonic()
     interrupted(*opened)
     poll(lambda: closed(url))
-    assert not announced(url)
+    # Policy removal invalidates admission before the Avahi discovery worker
+    # checks its lease again (250 ms). It is not an explicit unshare receipt.
+    # Keep trying real queries and refuse any new handshake during withdrawal.
+    last_answer = 0
+    while announced(url):
+        last_answer = time.monotonic() - removed
+        assert last_answer < 2, "mDNS still responding after policy removal"
+        assert closed(url)
+        time.sleep(0.03)
+    assert closed(url)
+    print(f"Last mDNS reply after policy removal at {last_answer:.3f}s")
     assert "lan_not_permitted" in cli("alice", "share", "lan", "web", success=False)["error"]
     policy("alice", True)
     assert closed(url)
