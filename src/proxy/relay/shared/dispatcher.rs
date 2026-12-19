@@ -117,11 +117,11 @@ fn forward(mut client: TcpStream, mut server: UnixStream, bytes: Vec<u8>) -> Res
 struct Permit(Arc<AtomicUsize>);
 impl Permit {
     fn take(count: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
-        count
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < limit).then_some(n + 1)
-            })
-            .ok()?;
+        // Only the accept loop takes permits. Workers can only release them.
+        if count.fetch_add(1, Ordering::Relaxed) >= limit {
+            count.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
         Some(Self(Arc::clone(count)))
     }
 }
@@ -233,8 +233,10 @@ mod tests {
         let count = Arc::new(AtomicUsize::new(0));
         let slot = Permit::take(&count, 1).unwrap();
         assert!(Permit::take(&count, 1).is_none());
+        assert_eq!(count.load(Ordering::Relaxed), 1);
         drop(slot);
         assert!(Permit::take(&count, 1).is_some());
+        assert_eq!(count.load(Ordering::Relaxed), 0);
     }
 
     #[test]
