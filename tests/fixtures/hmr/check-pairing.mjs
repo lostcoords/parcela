@@ -165,7 +165,8 @@ async function test() {
     const request = (await visitors()).find(v => v.code === code);
     assert(request && request.state === 'requested' && request.peer === ip && request.request_expires_in > 0 &&
       request.request_expires_in <= 300 && request.access_expires_in > 3500);
-    assert.deepEqual(Object.keys(request).sort(), ['access_expires_in', 'code', 'id', 'peer', 'request_expires_in', 'state']);
+    assert.deepEqual(Object.keys(request).sort(), ['access_expires_in', 'code', 'id', 'last_app_response', 'peer', 'request_expires_in', 'state']);
+    assert.equal(request.last_app_response, null);
     return request.id;
   }
   const denied = await ask(first);
@@ -187,7 +188,14 @@ async function test() {
   assert.equal(first.url(), origin + '/');
   assert.equal(await send('approve ' + b), 'ok');
   await click(second, 'Open app', 200);
-  assert((await visitors()).every(v => v.state === 'active' && v.code === null && v.request_expires_in === null));
+  const active = await visitors();
+  assert.equal(active.length, 2);
+  for (const visitor of active) {
+    assert(visitor.state === 'active' && visitor.code === null && visitor.request_expires_in === null);
+    assert.deepEqual(Object.keys(visitor.last_app_response).sort(), ['at_unix', 'status']);
+    assert.equal(visitor.last_app_response.status, 200);
+    assert(visitor.last_app_response.at_unix > 0);
+  }
   const grants = [];
   for (const [i, page] of pages.entries()) {
     await page.getByText('Private content').waitFor();

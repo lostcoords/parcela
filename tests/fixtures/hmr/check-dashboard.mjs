@@ -58,7 +58,7 @@ const state = {
   preferences: { theme: 'auto', compact: false },
   health: { agent_pid: 59089, port: 32761, edge: 'connected', trusted: true, trust_fingerprint: '1a2b3c4d'.repeat(8),
     version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
-    edge_version: '2.3.0-native.1', protocol: 6, issuer: 'reachable', issuer_version: '2.3.0-native.1',
+    edge_version: '2.3.0-native.1', protocol: 7, issuer: 'reachable', issuer_version: '2.3.0-native.1',
     dashboard_certificate: { state: 'ready', expires_at: 1893456000 }, issuer_expires_at: 1903456000,
     revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2, control_streams: 1 },
     max_runs: 10, max_names: 50, streams: 120, control_streams: 8 },
@@ -108,7 +108,8 @@ const exampleShare = {
 };
 const exampleVisitors = [
   { id: workspaceId(902), state: 'requested', peer: '192.168.50.9', code: '237-761', request_expires_in: 275 },
-  { id: workspaceId(903), state: 'active', peer: '192.168.50.8', access_expires_in: 3550 }
+  { id: workspaceId(903), state: 'active', peer: '192.168.50.8', access_expires_in: 3550,
+    last_app_response: { status: 403, at_unix: Math.floor(Date.now() / 1000) } }
 ];
 let authenticated = false;
 let stale = false;
@@ -795,8 +796,23 @@ try {
   await click('Refresh');
   await by('Manage access', target).waitFor();
   assert.equal(await by('Share on tailnet', target).count(), 0);
-  await click('Manage access', target);
+  await nav('Routes');
+  await search.fill(exampleShare.url);
+  await page.locator('[data-key="filter-shared"]').click();
+  assert.equal(await page.locator('article').count(), 1);
+  await page.locator('article .disclosure').click();
+  await page.getByText(exampleShare.url, { exact: true }).waitFor();
+  await page.getByText('Not verified', { exact: true }).waitFor();
+  await click('Manage access');
   await page.getByText('237-761', { exact: true }).waitFor();
+  await page.getByText('HTTP 403', { exact: true }).waitFor();
+  await page.getByText(/Check its allowed hosts/).waitFor();
+  const revoke = by('Revoke access');
+  await revoke.focus();
+  exampleVisitors[1].last_app_response = { status: 200, at_unix: Math.floor(Date.now() / 1000) };
+  await page.getByText('HTTP 200', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Check its allowed hosts/).count(), 0);
+  assert(await revoke.evaluate(button => document.activeElement === button));
   assert.equal(await page.locator('a[href*=".local:"]').count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
@@ -889,7 +905,9 @@ try {
   await noOverflow();
   workspaces[0].shares = [{ ...exampleShare, audience: 'tailnet', url }];
   await click('Refresh');
+  await page.getByText(url, { exact: true }).waitFor();
   await click('Manage access');
+  await page.getByText('HTTP 200', { exact: true }).waitFor();
   const open = page.getByRole('link', { name: 'Open shared app', exact: true });
   await open.waitFor();
   assert.equal(await open.getAttribute('href'), url);

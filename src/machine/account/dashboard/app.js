@@ -639,16 +639,22 @@
   }
 
   function routes() {
-    const all = state.workspaces.flatMap(ws => ws.endpoints.map(ep => ({ ws, ep })));
-    const entries = all.filter(({ ws, ep }) => matches(...checkoutFields(ws), ep.service, ep.url, ep.backend_port));
+    const all = state.workspaces.flatMap(ws => ws.endpoints.map(ep => ({ ws, ep, grants: grantsFor(ws, ep) })));
+    const entries = all.filter(({ ws, ep, grants }) => matches(...checkoutFields(ws), ep.service, ep.url, ep.backend_port,
+      ...grants.flatMap(g => [g.url, audience(g)])));
     const published = ({ ep }) => ep.route === 'published';
+    const shared = row => published(row) && row.grants.some(g => g.state === 'published' && g.expires_at * 1000 > Date.now());
     const n = entries.filter(published).length;
-    setFilters({ all: ['All', entries.length], published: ['Published', n], inactive: ['Inactive', entries.length - n] });
+    setFilters({ all: ['All', entries.length], published: ['Published', n], shared: ['Shared', entries.filter(shared).length],
+      inactive: ['Inactive', entries.length - n] });
     if (!all.length) return empty('No local routes', 'Routes appear when you start an environment with HTTP services.',
       button('View environments', () => navigate('environments')), 'routes');
     const list = div('table', div('columns route', ...['Service', 'Publication', 'Local URL', 'Port'].map(title => text(title))));
-    for (const { ws, ep } of entries) {
-      if (filter !== 'all' && (filter === 'published') !== published({ ep })) continue;
+    for (const row of entries) {
+      if (filter === 'shared' && !shared(row)) continue;
+      if (filter === 'published' && !published(row)) continue;
+      if (filter === 'inactive' && published(row)) continue;
+      const { ws, ep, grants } = row;
       const key = ep.hostname;
       const open = expanded === key;
       const item = element('article', open ? 'expanded' : '', div('row route',
@@ -664,8 +670,12 @@
           Application: ws.application_ready ? 'Ready' : 'Readiness unconfirmed',
           Route: badge(ep.route),
           'Second device': ep.remote_verified ? 'Verified' : 'Not verified',
-          Sharing: grantsFor(ws, ep).map(g => audience(g) + ' · ' + clean(g.state)).join(', ') || 'Private to this machine',
-          Expiry: grantsFor(ws, ep).filter(live).map(g => expiry(g.expires_at)).join(', ') || 'No sharing grant',
+          Sharing: grants.map(g => audience(g) + ' · ' + clean(g.state)).join(', ') || 'Private to this machine',
+          ...(grants.length ? {
+            'Shared address': code(clean(grants[0].url)),
+            'Browser access': 'Separate approval for each browser. The app may also require sign-in.'
+          } : {}),
+          Expiry: grants.filter(live).map(g => expiry(g.expires_at)).join(', ') || 'No sharing grant',
           'Next step': routeHelp(ws, ep)
         }), div('actions', shareButton(ws, ep), button('View environment', () => navigate('environments', null, ws.workspace), { glyph: 'environments', key: 'env-' + key }))));
       }
@@ -725,10 +735,23 @@
     });
   }
 
+  function appResponse(result) {
+    const status = result?.status;
+    if (!Number.isInteger(status) || status < 200 || status > 599 || !Number.isSafeInteger(result.at_unix)) {
+      return 'No app response observed yet';
+    }
+    const message = status === 403
+      ? 'The app denied a request. Check its allowed hosts and sign-in rules for this exact address.'
+      : status >= 500 ? 'Check the service logs for an application error.' : null;
+    return div('', code('HTTP ' + status), ' · ' + expiry(result.at_unix), message && note(message));
+  }
+
   function requestDetails(visitor) {
     const values = { Peer: code(clean(visitor.peer)), Status: badge(visitor.state) };
     if (visitor.code) values['Comparison code'] = code(clean(visitor.code));
     if (visitor.request_expires_in != null) values['Request ends'] = expiry(Date.now() / 1000 + visitor.request_expires_in);
+    if (visitor.access_expires_in != null) values['Access ends'] = expiry(Date.now() / 1000 + visitor.access_expires_in);
+    if (visitor.state === 'active') values['Last app response'] = div('response', appResponse(visitor.last_app_response));
     return fields(values);
   }
 
@@ -761,8 +784,16 @@
       if (request !== revision || !card.isConnected || !state) return;
       if (data.workspace !== ws.workspace || data.share.id !== share.id || data.share.run !== ws.run ||
           !Array.isArray(data.visitors)) throw new Error('Access changed');
-      const signature = JSON.stringify(data.visitors.map(({ request_expires_in, access_expires_in, ...item }) => item));
-      if (card.signature === signature) return;
+      const signature = JSON.stringify(data.visitors.map(v => [v.id, v.peer, v.code, v.state]));
+      // A busy browser can receive a response on every poll. Keep decision
+      // controls in place so a live update cannot interrupt a revocation.
+      if (card.signature === signature) {
+        data.visitors.forEach((visitor, index) => {
+          const cell = card.children[index]?.querySelector('.response');
+          if (cell) cell.replaceChildren(appResponse(visitor.last_app_response));
+        });
+        return;
+      }
       card.signature = signature;
       const rows = data.visitors.map(v => visitorControls(ws, share, v));
       card.replaceChildren(...(rows.length ? rows : [note('Waiting for a browser to request access.')]));
@@ -801,7 +832,7 @@
     if (share.state === 'published') {
       const link = sharedApp(ws, share);
       if (link) card.append(link, note('This browser needs separate approval to open the app.'));
-      card.append(note('Send the address privately. Check the app in the visitor’s browser after approval.'));
+      card.append(note('Send the address privately. The edge sees app responses. Ask the visitor to confirm the page works in their browser.'));
       if (share.audience === 'lan' && state.health.trust_fingerprint) {
         card.append(fields({ 'Root SHA-256': code(state.health.trust_fingerprint) }),
           note('Send this fingerprint separately over a trusted channel so the visitor can verify the certificate.'));
