@@ -36,5 +36,7 @@ for original, staged in [
     code = code.replace(original, staged)
 file.write_text(code)
 PY
-cargo build --target-dir "$fixture_target" --locked --offline --features native-tailnet --bin parcela
+features=native-tailnet
+if [[ $mode == --reviews ]]; then features=native-review; fi
+cargo build --target-dir "$fixture_target" --locked --offline --features "$features" --bin parcela
 install -Dm755 "$fixture_target/debug/parcela" "$root/opt/parcela/staging/parcela"

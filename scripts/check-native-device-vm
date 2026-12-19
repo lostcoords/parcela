@@ -5,7 +5,7 @@ mode=dashboard
 phases=(install reboot)
 previous=
 case ${1:-} in
-    --logout) mode=$1; shift ;;
+    --logout|--reviews) mode=$1; shift ;;
     --apps|--recovery) mode=$1; phases=(install); shift ;;
 esac
 if [[ $mode == --logout && ${1:-} == --previous ]]; then
@@ -14,7 +14,7 @@ if [[ $mode == --logout && ${1:-} == --previous ]]; then
     shift 2
 fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--apps|--recovery|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--apps|--recovery|--reviews|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,6 +36,11 @@ if [[ $mode != dashboard ]]; then
         if [[ -n $previous ]]; then install -m755 "$previous" "$root/previous-device"; fi
     else
         install -m644 "$base/scripts/live/native-private-apps.py" "$root/native-device.py"
+    fi
+    if [[ $mode == --reviews ]]; then
+        mv "$root/native-device.py" "$root/private_apps.py"
+        install -m644 "$base/scripts/live/native-private-reviews.py" "$root/native-device.py"
+        install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
     fi
     if [[ $mode == --recovery ]]; then
         mv "$root/native-device.py" "$root/private_apps.py"

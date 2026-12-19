@@ -23,6 +23,23 @@ type loss struct {
 	Reason    string    `json:"reason"`
 }
 
+type reviewIdentity struct {
+	Node        string
+	User        uint64
+	Incarnation uint64
+}
+
+// This is independent of dashboard pairing, like the SDK peer book.
+func (d *device) reviewPeer(id reviewIdentity) result {
+	for _, p := range d.peers {
+		b := p.proof.Binding
+		if (reviewIdentity{b.Node, b.User, p.epoch}) == id && p.available() {
+			return result{}
+		}
+	}
+	return fail("policy_denied")
+}
+
 type signals struct {
 	offline, identity, rekey bool
 }
@@ -44,7 +61,7 @@ func nonce() uint64 {
 
 func newPeer(i int) *peer {
 	b := binding{uint64(100 + i), fmt.Sprintf("vm-peer-%d", i), uint64(200 + i)}
-	return &peer{proof: authority{b, nonce()}, epoch: nonce()}
+	return &peer{proof: authority{b, nonce()}, epoch: 1}
 }
 
 func (p *peer) available() bool {
@@ -70,7 +87,7 @@ func (d *device) observe(p *peer, flags signals) {
 			b.close()
 		}
 	}
-	p.epoch = nonce()
+	p.epoch++
 	if !p.watched {
 		p.proof.Incarnation = nonce()
 		return

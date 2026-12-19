@@ -8,7 +8,7 @@ suite=${BASH_REMATCH[1]}
 phase=${BASH_REMATCH[2]}
 report_failure() {
     echo "FAILED at $phase line $1"
-    journalctl -b --no-pager -n 25 -u parcela-edge -u parcela-issuer -u parcela-https.socket -u 'parcela-agent-*.service' -u systemd-tmpfiles-setup
+    journalctl -b --no-pager -n 25 -u parcela-edge -u parcela-issuer -u parcela-review -u parcela-https.socket -u 'parcela-agent-*.service' -u systemd-tmpfiles-setup
     exit 1
 }
 trap 'report_failure "$LINENO"' ERR

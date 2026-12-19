@@ -183,3 +183,32 @@ func TestDelayLeavesOtherCallsAvailableAndChecksDevice(t *testing.T) {
 		t.Fatal("SDK delay retained the mutex")
 	}
 }
+
+func TestMonitoredReviewWithoutDashboard(t *testing.T) {
+	var d device
+	for i := range d.peers {
+		d.peers[i] = newPeer(i + 1)
+	}
+	p := d.peers[0]
+	id := reviewIdentity{"vm-peer-1", 201, p.epoch}
+	if len(d.reviewPeer(id)) != 0 || p.watched || d.control(request{Op: "recheck", Authority: p.proof})["error"] == nil {
+		t.Fatal("review presence depended on or granted dashboard access")
+	}
+	for _, other := range []reviewIdentity{{id.Node, 202, id.Incarnation}, {"vm-peer-2", 201, id.Incarnation}, {id.Node, 201, 0}} {
+		if d.reviewPeer(other)["error"] == nil {
+			t.Fatal("mixed review identity")
+		}
+	}
+	d.observe(p, signals{offline: true})
+	if d.reviewPeer(id)["error"] == nil {
+		t.Fatal("offline")
+	}
+	d.observe(p, signals{})
+	if d.reviewPeer(id)["error"] == nil || p.epoch <= id.Incarnation {
+		t.Fatal("incarnation restored")
+	}
+	id.Incarnation = p.epoch
+	if len(d.reviewPeer(id)) != 0 {
+		t.Fatal("new session unavailable")
+	}
+}

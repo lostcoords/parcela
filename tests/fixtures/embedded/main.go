@@ -40,6 +40,7 @@ type request struct {
 	Service                     service
 	Authority                   authority
 	Binding                     binding
+	Peer                        reviewIdentity
 }
 
 type result map[string]any
@@ -81,6 +82,8 @@ func call(input []byte, fd int) result {
 		return d.close(req.Op == "logout")
 	case "accept":
 		return d.accept(fd)
+	case "review_peer":
+		return d.reviewPeer(req.Peer)
 	case "loss", "acknowledge", "recheck", "restore_control", "forget_control":
 		return d.control(req)
 	case "publish":
