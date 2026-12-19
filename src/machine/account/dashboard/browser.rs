@@ -1,7 +1,7 @@
 //! Browser authority lives only in this agent process. No ticket or session
 //! appears in a URL path, the filesystem, a request log or an application.
-use super::{Agent, ipc, policy};
-use anyhow::{Result, bail, ensure};
+use super::{Agent, confirmation::Pending, ipc, policy};
+use anyhow::{Context, Result, bail, ensure};
 use hyper::HeaderMap;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
@@ -26,6 +26,7 @@ fn key(input: &str) -> Option<String> {
 #[derive(Default)]
 pub(super) struct Authority {
     pending: HashMap<String, u64>,
+    actions: HashMap<String, Pending>,
     sessions: HashMap<String, (u64, String)>,
 }
 
@@ -38,6 +39,8 @@ impl Authority {
             .retain(|_, issued| now >= *issued && now - *issued < LOGIN_MS);
         self.sessions
             .retain(|_, (issued, _)| now >= *issued && now - *issued < SESSION_MS);
+        self.actions
+            .retain(|_, p| p.stamp.fresh(now) && self.sessions.contains_key(&p.session));
     }
     fn ticket(&mut self, now: u64) -> Result<String> {
         self.prune(now);
@@ -73,6 +76,41 @@ impl Authority {
 }
 
 impl Browser {
+    pub(super) fn offer(&self, pending: Pending) -> Result<String> {
+        let mut a = self.0.lock().expect("session lock");
+        a.prune(ipc::stamp()?);
+        ensure!(a.sessions.contains_key(&pending.session), "session expired");
+        ensure!(
+            a.actions.len() < 192,
+            "too many pending confirmations, wait for an older one to expire"
+        );
+        let secret = token();
+        a.actions
+            .insert(key(&secret).expect("generated approval"), pending);
+        Ok(secret)
+    }
+    pub(super) fn consume(
+        &self,
+        session: &str,
+        workspace: Uuid,
+        action: &str,
+        approval: &str,
+    ) -> Result<Pending> {
+        let mut a = self.0.lock().expect("session lock");
+        a.prune(ipc::stamp()?);
+        let k = key(approval).context("invalid approval")?;
+        let pending = a
+            .actions
+            .get(&k)
+            .context("confirmation expired or already used, review again")?;
+        ensure!(
+            pending.session == session
+                && pending.stamp.workspace() == workspace
+                && pending.command.name() == action,
+            "confirmation does not match this action"
+        );
+        Ok(a.actions.remove(&k).expect("checked"))
+    }
     pub(super) fn exchange(
         &self,
         now: u64,
@@ -85,7 +123,9 @@ impl Browser {
         self.0.lock().ok()?.csrf(now, id)
     }
     pub(super) fn logout(&self, id: &str) -> String {
-        self.0.lock().expect("session lock").sessions.remove(id);
+        let mut a = self.0.lock().expect("session lock");
+        a.sessions.remove(id);
+        a.actions.retain(|_, p| p.session != id);
         format!("{SESSION}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
     }
 }

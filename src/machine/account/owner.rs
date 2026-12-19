@@ -36,6 +36,7 @@ pub enum Phase {
     Stopping,
     Stopped,
     Failed,
+    CleanupFailed,
     Uncertain,
 }
 
@@ -53,11 +54,13 @@ pub struct Report {
     pub lock: private::Identity,
     pub observed: u64,
     pub phase: Phase,
+    pub reached_ready: bool,
     pub children: BTreeMap<String, Child>,
     pub processes: Value,
     pub waiting: Vec<String>,
     pub error: Option<String>,
     pub replacing: Option<String>,
+    pub withdrawal: Option<Uuid>,
 }
 
 impl Report {
@@ -153,36 +156,58 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
         recover == previous.is_some() && !previous.as_ref().is_some_and(|p| p.phase.done()),
         "invalid_owner_transition"
     );
+    ensure!(
+        !recover || item.activated_boot.as_ref() == Some(&launch.boot),
+        "missing active launch"
+    );
+    let retry = previous
+        .as_ref()
+        .is_some_and(|r| r.phase == Phase::CleanupFailed);
     let mut report = Report {
         run,
         owner: Identity::read(std::process::id())?.context("unknown_owner")?,
         lock: lock.identity()?,
         observed: ipc::stamp()?,
         phase: Phase::Starting,
+        reached_ready: false,
         children: BTreeMap::new(),
         processes: Value::Null,
         waiting: Vec::new(),
         error: None,
         replacing: None,
+        withdrawal: None,
     };
     if let Some(p) = previous {
         report.children = p.children;
         report.processes = p.processes;
-        report.error = p.error;
-        if matches!(p.phase, Phase::Stopping | Phase::Uncertain) {
+        report.reached_ready = p.reached_ready;
+        if !retry {
+            report.error = p.error;
+        }
+        if matches!(
+            p.phase,
+            Phase::Stopping | Phase::Uncertain | Phase::CleanupFailed
+        ) {
             report.phase = Phase::Stopping;
         }
     }
     report.save(&root, None)?;
-    let result = supervise(&account, &root, &launch, &mut report, recover);
+    if !recover {
+        // Publish evidence before granting even one command permission.
+        // A lost preparation can later be released without guessing.
+        Catalog::open(&account, true)?.activate(workspace, run, &launch.boot)?;
+    }
+    let result = supervise(&account, &root, &launch, &mut report, recover, retry);
     if let Err(error) = result {
         // This also handles a missing checkout and an enrollment being
         // disabled mid-run. A signal requires a matching session identity.
         let cleanup = native::rescue(&report.children);
-        report.phase = if cleanup.is_ok() {
-            Phase::Failed
-        } else {
+        report.phase = if cleanup.is_err() {
             Phase::Uncertain
+        } else if stop_owed(&launch, &report) {
+            Phase::CleanupFailed
+        } else {
+            Phase::Failed
         };
         report.error = Some(match cleanup {
             Ok(()) => format!("{error:#}"),
@@ -193,12 +218,21 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn stop_owed(launch: &Launch, report: &Report) -> bool {
+    crate::project::config::Manifest::parse(&launch.document).map_or(true, |m| {
+        report.children.iter().any(|(key, child)| {
+            !child.stopped && m.processes.get(key).is_some_and(|p| p.stop.is_some())
+        })
+    })
+}
+
 fn supervise(
     account: &Account,
     root: &Path,
     launch: &Launch,
     report: &mut Report,
     recover: bool,
+    retry: bool,
 ) -> Result<()> {
     let signals = Signals::new()?;
     let (document, manifest) = launch.checkout.confirmed(None)?;
@@ -241,9 +275,12 @@ fn supervise(
     } else {
         Supervisor::new(nodes, root)?
     };
+    if retry {
+        graph.retry_failed_stops();
+    }
     let mut replacement = None;
     let mut setup_pending = setup;
-    let mut ready_once = false;
+    let mut ready_once = report.reached_ready;
     let mut last = Instant::now();
     let mut waiting = Duration::ZERO;
     let limit = Duration::from_secs(manifest.readiness_timeout_seconds);
@@ -298,10 +335,10 @@ fn supervise(
         }
         if report.phase == Phase::Stopping {
             if graph.finished().is_some() {
-                if let Some(failure) = graph.stop_failure() {
+                report.phase = if let Some(failure) = graph.stop_failure() {
                     report.error = Some(failure);
-                }
-                report.phase = if report.error.is_some() {
+                    Phase::CleanupFailed
+                } else if report.error.is_some() {
                     Phase::Failed
                 } else {
                     Phase::Stopped
@@ -328,6 +365,7 @@ fn supervise(
                 Phase::Stopping
             } else if pending.is_empty() {
                 ready_once = true;
+                report.reached_ready = true;
                 Phase::Ready
             } else if ready_once {
                 Phase::Degraded

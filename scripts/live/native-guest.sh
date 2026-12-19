@@ -21,7 +21,7 @@ useradd -m charlie
 [[ ! -e /usr/local/bin/parcela ]]
 ! command -v caddy || exit 1
 stage=/opt/parcela/staging/parcela
-args=(install --account alice --account bob --streams 32 --port 32443)
+args=(install --account alice --account bob --max-runs 1 --streams 32 --port 32443)
 as_user() {
     local user=$1
     shift

@@ -57,10 +57,18 @@ pub fn tail(account: &Account, id: Uuid, name: Option<&str>, lines: usize) -> Re
     private::existing_directory(&root)?;
     let dir = logs::directory(&root);
     let mut services = BTreeMap::new();
-    for service in logs::names(&dir)? {
-        if name.is_none_or(|n| n == service) {
-            services.insert(service.clone(), logs::tail(&dir, &service, lines)?);
-        }
+    let names = logs::names(&dir)?
+        .into_iter()
+        .filter(|s| name.is_none_or(|n| n == s))
+        .collect::<Vec<_>>();
+    ensure!(names.len() <= 128, "too many logs, select one service");
+    // Leave room for JSON escaping, line boundaries and lossy UTF-8.
+    let budget = 32 * 1024 / names.len().max(1);
+    for service in names {
+        services.insert(
+            service.clone(),
+            logs::bounded_tail(&dir, &service, lines, budget)?,
+        );
     }
     ensure!(name.is_none() || !services.is_empty(), "unknown service");
     Ok(json!(services))
@@ -78,7 +86,11 @@ pub fn stopped_locks(account: &Account, id: Uuid) -> Result<(Lock, Lock)> {
 }
 
 impl Agent {
-    pub async fn start(&self, target: &Target, approved: Option<&str>) -> Result<(Uuid, Uuid)> {
+    pub(super) async fn start(
+        &self,
+        target: &Target,
+        approved: Option<(super::dashboard::Stamp, &str)>,
+    ) -> Result<(Uuid, Uuid)> {
         let mut db = Catalog::open(&self.account, true)?;
         let item = match target {
             Target::Path(source) => db.register(source, None)?,
@@ -100,7 +112,13 @@ impl Agent {
             return Ok((id, run));
         }
         let guard = Lock::acquire(&root.join("owner.lock"))?;
-        let (document, manifest) = item.checkout.confirmed(approved)?;
+        let digest = if let Some((stamp, digest)) = approved {
+            stamp.begin(&self.account, &item)?;
+            Some(digest)
+        } else {
+            None
+        };
+        let (document, manifest) = item.checkout.confirmed(digest)?;
         ensure!(
             manifest.compose().is_none(),
             "compose_unavailable: this installation cannot yet verify published container ports"
@@ -173,7 +191,12 @@ impl Agent {
         .context("owner_start_timeout")?
     }
 
-    pub async fn down(&self, target: &Target, expected: Option<Uuid>) -> Result<Value> {
+    pub(super) async fn down(
+        &self,
+        target: &Target,
+        expected: Option<Uuid>,
+        approval: Option<super::dashboard::Stamp>,
+    ) -> Result<Value> {
         let item = target.get(&Catalog::open(&self.account, false)?)?;
         let id = item.checkout.id;
         let root = catalog::runtime(&self.account, id);
@@ -184,11 +207,24 @@ impl Agent {
             let Some(run) = fresh.lease else {
                 return self.view(&fresh);
             };
+            if let Some(stamp) = approval {
+                stamp.begin(&self.account, &fresh)?;
+            } else {
+                Catalog::open(&self.account, true)?.advance(id, fresh.revision)?;
+            }
+            let retry = Report::load(&root, run)?.is_some_and(|r| r.phase == Phase::CleanupFailed);
+            ensure!(
+                !retry || expected == Some(run),
+                "cleanup_failed: review the previous stop and retry with --if-run {run}"
+            );
             // Cancel the private streams before sending the stop to the owner.
             // Persist the intent even when the shared service is offline.
             self.routes.write().expect("routes").close(run);
             owner::stop(&root, run)?;
             let _ = self.link.request(Action::Close(run)).await;
+            if retry {
+                self.spawn_owner(id, run, true).await?;
+            }
             run
         };
         let start = Instant::now();
@@ -202,6 +238,11 @@ impl Agent {
                 ensure!(
                     report.phase != Phase::Uncertain,
                     "cleanup_uncertain: inspect the saved process identities"
+                );
+                ensure!(
+                    report.phase != Phase::CleanupFailed,
+                    "cleanup_failed: {}. Inspect logs and retry with --if-run {run}",
+                    report.error.as_deref().unwrap_or("stop failed")
                 );
                 if report.phase.done() && start.elapsed() > Duration::from_secs(2) {
                     return self.view(&item);
@@ -298,9 +339,14 @@ impl Agent {
                     "backend_port":endpoint.backend_port,"route":route,"transport":"loopback","admission":"local","share":null,"remote_verified":false}));
             }
         }
-        let state = if phase == Some(Phase::Uncertain) {
+        let missing =
+            active && item.activated_boot.is_some() && (report.is_none() || launch.is_none());
+        if missing {
+            reason = Some("cleanup_uncertain: missing saved supervisor or launch".into());
+        }
+        let state = if missing || phase == Some(Phase::Uncertain) {
             "uncertain"
-        } else if phase == Some(Phase::Failed) {
+        } else if matches!(phase, Some(Phase::Failed | Phase::CleanupFailed)) {
             "failed"
         } else if !active || phase == Some(Phase::Stopped) {
             "stopped"
@@ -330,13 +376,13 @@ impl Agent {
         Ok(
             json!({"schema":1,"account":self.account.alias,"workspace":checkout.id,"name":checkout.label,
                 "path":checkout.source,"project":checkout.project_id,"role":checkout.role,"vcs":checkout.vcs,
-                "active":active,"application_ready":application_ready,
+                "active":active,"application_ready":application_ready,"revision":item.revision,"cleanup_failed":phase==Some(Phase::CleanupFailed),
                 "run":run,"generation":launch.map(|l|l.allocation.generation),"state":state,"ready":ready,
                 "observed_ms":ipc::stamp()?,"reason":reason,"endpoints":endpoints,
                 "ports":launch.map(|l|&l.allocation.ports),"services":processes,
                 "waiting":report.map(|r|&r.waiting),"owner_pid":report.filter(|_|alive).map(|r|r.owner.pid),
                 "last_renewal_ms":routes.last_ack,"agent_pid":std::process::id(),"release_pending":active&&phase.is_some_and(Phase::done),
-                "shares":[],"next":if ready{"parcela down"}else if active{"parcela logs"}else{"parcela up"}
+                "shares":[],"next":if phase==Some(Phase::CleanupFailed){format!("parcela down --if-run {}",run.unwrap_or_default())}else if ready{"parcela down".into()}else if active{"parcela logs".into()}else{"parcela up".into()}
             }),
         )
     }

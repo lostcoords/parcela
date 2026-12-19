@@ -165,10 +165,50 @@ def exercise():
     _, data = request(origin, path + "/plan", headers=headers)
     plan = json.loads(data)
     assert plan["workspace"] == a["workspace"] and len(plan["digest"]) == 64
-    request(origin, path + "/down", {"run": str(uuid4())}, headers=headers, status=409)
-    request(origin, path + "/down", {"run": a["run"], "another": "value"}, headers=headers, status=409)
-    request(origin, path + "/down", {"run": a["run"]}, headers={**headers, "Sec-Fetch-Site":"same-site"}, status=403)
+    def prepare(action, params, status=200, auth=headers):
+        state = cli("alice", "status")
+        _, reply = request(origin, path + "/prepare",
+                           {"revision": state["revision"], "command": {"action": action, "params": params}},
+                           headers=auth, status=status)
+        if status == 200:
+            action = json.loads(reply)
+            assert action["expires_in"] == 120
+            return {"approval": action["approval"]}
+
+    prepare("down", {"run": str(uuid4())}, 409)
+    prepare("down", {"run": a["run"], "another": "value"}, 409)
+    prepare("down", {"run": a["run"]}, 403, {**headers, "Sec-Fetch-Site": "same-site"})
     print("PASS single-use login, CSRF, cookie expiry on logout, account separation and stale action rejection", flush=True)
+    worker = next(s["pid"] for s in a["services"] if s["name"] == "worker")
+    prepare("restart", {"run": str(uuid4()), "service": "web"}, 409)
+    second_origin,second = dashboard("alice")
+    assert second_origin == origin
+    stale = prepare("down", {"run":a["run"]}, auth=second)
+    restart = prepare("restart", {"run":a["run"], "service":"web"})
+    request(origin, path + "/restart", restart, headers=second,status=409)
+    request(origin, path + "/down", restart, headers=headers,status=409)
+    held=connect(a["endpoints"][0]["url"])
+    held.request("GET","/events")
+    events=held.getresponse()
+    assert events.readline().startswith(b"data:")
+    request(origin, path + "/restart", restart, headers=headers)
+    # No polling or backoff between acknowledgement and the first request.
+    _,first_reply=request(a["endpoints"][0]["url"])
+    assert json.loads(first_reply)["pid"] != apid
+    try:
+        assert len(events.read(1<<16))<8192
+    except (OSError,http.client.IncompleteRead):
+        pass
+    held.close()
+    request(origin, path + "/restart", restart, headers=headers,status=409)
+    request(origin, path + "/down", stale, headers=second,status=409)
+    print("PASS confirmations bind session, action and workspace revision, deny replays and drain the old stream",flush=True)
+    a = cli("alice", "status", "--wait")
+    replaced = check_app("alice", a)
+    assert replaced != apid and not Path("/proc", str(apid)).exists()
+    assert next(s["pid"] for s in a["services"] if s["name"] == "worker") == worker
+    apid = replaced
+    print("PASS run-bound, durable service replacement preserves the worker, origin, data and leases", flush=True)
     for key in ["agent_pid", "owner_pid"]:
         os.kill(a[key], signal.SIGKILL)
         updated = cli("alice", "status", "--wait")
@@ -178,12 +218,100 @@ def exercise():
         a = updated
     request(origin, "/api/state", headers=headers, status=401)
     print("PASS agent and owner replacement retained verified running services and dropped the old dashboard session", flush=True)
+    enrollment=cli("alice","doctor")["enrollment"]
+    account = Path("/var/lib/parcela/accounts") / enrollment / "state"
+    runtime = account / "workspaces" / a["workspace"]
+    run("bob", "cat", str(account / "workspaces.sqlite3"), success=False)
+    run("bob", "cat", str(runtime / "run.json"), success=False)
+    with (runtime / "log/processes/web.log").open("ab") as log:
+        log.write(b"\n" + b"x"*400000)
+    lines = cli("alice", "logs", "-n", "1", "web")["web"]
+    assert "truncated" in lines[0] and len(lines[-1]) <= 32768
+    for name in ("owner.json","run.json"):
+        previous = a["owner_pid"]
+        os.kill(previous,signal.SIGSTOP)
+        original = runtime / name
+        hidden = original.with_suffix(".saved")
+        original.rename(hidden)
+        os.kill(previous, signal.SIGKILL)
+        try:
+            time.sleep(1.35)
+            read = cli("alice", "status")
+            assert read["active"] and read["state"] == "uncertain",read
+            assert Path("/proc", str(apid)).exists()
+            assert not cli("alice", "up", success=False).get("ready")
+        finally:
+            hidden.rename(original)
+        a = cli("alice", "status", "--wait")
+        assert a["owner_pid"] != previous and check_app("alice", a) == apid
+    print("PASS missing run or supervisor evidence quarantines leases, logs are private and bounded", flush=True)
+    # A ready workspace at the run quota must leave setup untouched on denial.
+    alt = home("alice").parent / "other"
+    run("alice", "mkdir", "-m", "700", str(alt))
+    run("alice", "cp", str(home("alice") / "parcela.yaml"), str(alt))
+    error = run("alice", "parcela", "--json", "-C", str(alt), "up", success=False)
+    assert json.loads(error)["error"] == "run_quota_exceeded", error
+    assert not (alt / "setup-count").exists()
+    assert check_app("alice", a) == apid
+    print("PASS run quota denial does not execute setup or disturb the active lease", flush=True)
+    def unit_pid(unit):
+        return int(subprocess.check_output(["systemctl", "show", "-P", "MainPID", "parcela-" + unit]))
+    for unit in ("issuer", "edge"):
+        old = unit_pid(unit)
+        assert old > 1
+        os.kill(old, signal.SIGKILL)
+        poll(lambda: unit_pid(unit) not in (0, old))
+        for login, expected in zip(USERS, [apid, bpid]):
+            state = cli(login, "status", "--wait")
+            assert check_app(login, state) == expected
+    print("PASS issuer and edge systemd restarts revalidate both accounts without restarting project commands", flush=True)
+    subprocess.run(["systemctl", "stop", "parcela-edge", "parcela-https.socket"], check=True)
+    poll(lambda: cli("alice", "status")["reason"] == "edge_unavailable")
+    os.kill(a["owner_pid"], signal.SIGKILL)
+    stopped = cli("alice", "down", "--if-run", a["run"])
+    assert stopped["state"] == "stopped" and stopped["release_pending"]
+    assert not Path("/proc", str(apid)).exists()
+    subprocess.run(["systemctl", "start", "parcela-https.socket", "parcela-edge"], check=True)
+    poll(lambda: not cli("alice", "status")["active"])
+    assert check_app("bob", cli("bob", "status", "--wait")) == bpid
+    print("PASS local stop and owner recovery survive an offline edge, with release after reconnection", flush=True)
+    a = cli("alice", "up")
+    apid = check_app("alice", a)
     for login, value in zip(USERS, [a, b]):
         assert cli(login, "down", "--if-run", value["run"])["state"] == "stopped"
-        assert not poll(lambda: cli(login, "status") if not cli(login, "status")["active"] else None)["active"]
+        poll(lambda: not cli(login, "status")["active"])
         request(value["endpoints"][0]["url"], status=503)
     assert not Path("/proc", str(apid)).exists() and not Path("/proc", str(bpid)).exists()
     print("PASS explicit stop withdraws both routes and releases process and port ownership", flush=True)
+    manifest=home("alice")/"parcela.yaml"
+    manifest.write_text(MANIFEST.replace("    http:", "    stop: 'echo done >> web-stops'\n    http:")+
+                        "    stop: 'echo stop >> worker-stops; test -e permit-cleanup'\n")
+    failed=cli("alice","up")
+    error=cli("alice","down",success=False)
+    assert "cleanup_failed" in error["error"],error
+    report=cli("alice","status")
+    assert report["active"] and report["cleanup_failed"] and report["run"]==failed["run"]
+    cli("alice","up",success=False)
+    cli("alice","down",success=False)
+    cli("alice","down","--if-run",str(uuid4()),success=False)
+    run("alice","touch",str(home("alice")/"permit-cleanup"))
+    retry=cli("alice","down","--if-run",failed["run"])
+    assert retry["state"]=="stopped",retry
+    assert (home("alice")/"worker-stops").read_text().splitlines()==["stop","stop"]
+    assert (home("alice")/"web-stops").read_text().splitlines()==["done"]
+    print("PASS a failed custom stop holds its lease until a run-checked retry of unfinished stops",flush=True)
+    manifest.write_text(MANIFEST.replace("exec /usr/bin/sleep 900","while ! test -f fail-worker; do sleep 0.1; done; exit 23"))
+    active=cli("alice","up")
+    apid=check_app("alice",active)
+    run("alice","touch",str(home("alice")/"fail-worker"))
+    poll(lambda:cli("alice","status")["reason"]=="service_unhealthy")
+    os.kill(active["owner_pid"],signal.SIGKILL)
+    poll(lambda:cli("alice","status")["owner_pid"] not in (None,active["owner_pid"]))
+    poll(lambda:cli("alice","status")["endpoints"][0]["route"]=="published")
+    _,body=request(active["endpoints"][0]["url"])
+    assert json.loads(body)["pid"]==apid
+    assert cli("alice","down")["state"]=="stopped"
+    print("PASS a replacement owner revalidates a healthy sibling after a different service fails",flush=True)
 
 
 if __name__ == "__main__":

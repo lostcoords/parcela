@@ -97,6 +97,44 @@ pub fn tail(directory: &Path, name: &str, count: usize) -> Result<Vec<String>> {
     Ok(lines[lines.len().saturating_sub(count)..].to_vec())
 }
 
+/// A control response has a fixed budget even if the last line is unbounded.
+/// Keep the end of a truncated line and clearly mark a partial result.
+pub(crate) fn bounded_tail(
+    directory: &Path,
+    name: &str,
+    count: usize,
+    limit: usize,
+) -> Result<Vec<String>> {
+    ensure!(valid(name), "invalid process name");
+    if count == 0 {
+        return Ok(vec![]);
+    }
+    let mut file = read_private(&directory.join(format!("{name}.log")))?;
+    let meta = file.metadata()?;
+    // SAFETY: getuid takes no arguments.
+    ensure!(
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.uid() == unsafe { libc::getuid() }
+            && meta.mode() & 0o077 == 0,
+        "unsafe process log"
+    );
+    let start = meta.len().saturating_sub(limit as u64);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity(limit);
+    file.take(limit as u64).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines = text.lines().rev().take(count + 1).collect::<Vec<_>>();
+    let truncated = start > 0 && lines.len() <= count;
+    lines.truncate(count);
+    let mut output = Vec::new();
+    if truncated {
+        output.push("[earlier output truncated]".to_owned());
+    }
+    output.extend(lines.into_iter().rev().map(clean));
+    Ok(output)
+}
+
 /// Reads new complete lines from every log in a directory, including logs that appear later.
 pub struct Follower {
     directory: PathBuf,

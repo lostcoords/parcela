@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::OpenOptions,
+    fs::{self, File, OpenOptions},
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -40,6 +40,8 @@ pub struct Checkout {
 pub struct Item {
     pub checkout: Checkout,
     pub lease: Option<Uuid>,
+    pub revision: i64,
+    pub activated_boot: Option<String>,
 }
 
 /// The original manifest is kept private for recovery. The current copy
@@ -204,14 +206,57 @@ impl Catalog {
 
     fn at(state: &Path, account: Uuid, write: bool) -> Result<Self> {
         let path = state.join("workspaces.sqlite3");
+        let marker = state.join("catalog-id");
+        // Only the first writer initializes a catalog. A subsequently lost,
+        // truncated or partially restored index is a recovery problem.
+        if write && (!path.try_exists()? || !marker.try_exists()?) {
+            let _guard = private::Lock::wait(&state.join("initialize.lock"))?;
+            if !path.try_exists()? {
+                ensure!(
+                    !marker.try_exists()?,
+                    "missing_workspace_registry: restore the account index"
+                );
+                let runtimes = state.join("workspaces");
+                ensure!(
+                    !runtimes.try_exists()? || fs::read_dir(&runtimes)?.next().is_none(),
+                    "missing_workspace_registry: workspace records still exist"
+                );
+                let stage = tempfile::NamedTempFile::new_in(state)?;
+                Self::initialize(stage.path(), account)?;
+                stage.as_file().sync_all()?;
+                stage.persist_noclobber(&path)?;
+                File::open(state)?.sync_all()?;
+            }
+            if !marker.try_exists()? {
+                // A first initialization can be interrupted between the
+                // atomic database publication and this sync.
+                let db = Self::connect(&path, false)?;
+                let first:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE version=1 AND id=?1) AND NOT EXISTS(SELECT 1 FROM checkouts)",[account.to_string()],|r|r.get(0))?;
+                ensure!(first, "missing catalog identity");
+                private::write_json(&marker, &account)?;
+            }
+        }
+        ensure!(
+            private::read_json::<Uuid>(&marker)? == account,
+            "account registry belongs to a different enrollment"
+        );
+        let c = Self::connect(&path, write)?;
+        let owner: String = c.query_row("SELECT id FROM account WHERE version=1", [], |row| {
+            row.get(0)
+        })?;
+        ensure!(
+            owner == account.to_string(),
+            "account registry belongs to a different enrollment"
+        );
+        Ok(Self(c))
+    }
+
+    fn connect(path: &Path, write: bool) -> Result<Connection> {
         let file = OpenOptions::new()
             .read(true)
             .write(write)
-            .create(write)
-            .truncate(false)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .mode(0o600)
-            .open(&path)?;
+            .open(path)?;
         let meta = file.metadata()?;
         ensure!(
             meta.is_file()
@@ -225,35 +270,31 @@ impl Catalog {
         } else {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
-        let mut c = Connection::open_with_flags(
+        let c = Connection::open_with_flags(
             path,
             access | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         c.busy_timeout(Duration::from_millis(750))?;
         c.execute_batch("PRAGMA trusted_schema=OFF;")?;
-        if write {
-            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS account(version INTEGER PRIMARY KEY CHECK(version=1), id TEXT NOT NULL) STRICT;
-                CREATE TABLE IF NOT EXISTS checkouts(
+        Ok(c)
+    }
+
+    fn initialize(path: &Path, account: Uuid) -> Result<()> {
+        let mut c = Self::connect(path, true)?;
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch("CREATE TABLE account(version INTEGER PRIMARY KEY CHECK(version=1), id TEXT NOT NULL) STRICT;
+            CREATE TABLE checkouts(
                 id TEXT PRIMARY KEY, source TEXT NOT NULL, identity TEXT NOT NULL,
-                metadata TEXT NOT NULL, lease TEXT, retired INTEGER NOT NULL DEFAULT 0
-                ) STRICT;
-                CREATE UNIQUE INDEX IF NOT EXISTS live_path ON checkouts(source) WHERE retired=0;
-                CREATE UNIQUE INDEX IF NOT EXISTS live_identity ON checkouts(identity) WHERE retired=0;")?;
-            tx.execute(
-                "INSERT OR IGNORE INTO account VALUES (1,?1)",
-                [account.to_string()],
-            )?;
-            tx.commit()?;
-        }
-        let owner: String = c.query_row("SELECT id FROM account WHERE version=1", [], |row| {
-            row.get(0)
-        })?;
-        ensure!(
-            owner == account.to_string(),
-            "account registry belongs to a different enrollment"
-        );
-        Ok(Self(c))
+                metadata TEXT NOT NULL, lease TEXT, activated_boot TEXT,
+                revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+                retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
+                CHECK(activated_boot IS NULL OR lease IS NOT NULL)
+            ) STRICT;
+            CREATE UNIQUE INDEX live_path ON checkouts(source) WHERE retired=0;
+            CREATE UNIQUE INDEX live_identity ON checkouts(identity) WHERE retired=0;")?;
+        tx.execute("INSERT INTO account VALUES (1,?1)", [account.to_string()])?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn register(&mut self, source: &Path, label: Option<&str>) -> Result<Item> {
@@ -326,16 +367,20 @@ impl Catalog {
         Ok(Item {
             checkout,
             lease: None,
+            revision: 0,
+            activated_boot: None,
         })
     }
 
     fn select(&self, column: &str, value: &str) -> Result<Option<Item>> {
-        let sql = format!("SELECT metadata,lease FROM checkouts WHERE retired=0 AND {column}=?1");
-        let row: Option<(String, Option<String>)> = self
-            .0
-            .query_row(&sql, [value], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        row.map(decode).transpose()
+        let sql = format!(
+            "SELECT metadata,lease,revision,activated_boot FROM checkouts WHERE retired=0 AND {column}=?1"
+        );
+        self.0
+            .query_row(&sql, [value], row)
+            .optional()?
+            .map(decode)
+            .transpose()
     }
     pub fn by_path(&self, source: &Path) -> Result<Option<Item>> {
         self.select(
@@ -351,24 +396,32 @@ impl Catalog {
         Ok(item)
     }
     pub fn all(&self, active: bool) -> Result<Vec<Item>> {
-        let mut stmt=self.0.prepare("SELECT metadata,lease FROM checkouts WHERE retired=0 AND (NOT ?1 OR lease IS NOT NULL) ORDER BY source")?;
-        stmt.query_map([active], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .map(|r| decode(r?))
-            .collect()
+        let mut stmt=self.0.prepare("SELECT metadata,lease,revision,activated_boot FROM checkouts WHERE retired=0 AND (NOT ?1 OR lease IS NOT NULL) ORDER BY source")?;
+        stmt.query_map([active], row)?.map(|r| decode(r?)).collect()
     }
     pub fn intent(&self, id: Uuid, run: Uuid) -> Result<()> {
         ensure!(
             self.0.execute(
-                "UPDATE checkouts SET lease=?1 WHERE id=?2 AND retired=0 AND lease IS NULL",
+                "UPDATE checkouts SET revision=revision+1,lease=?1 WHERE id=?2 AND retired=0 AND lease IS NULL",
                 params![run.to_string(), id.to_string()]
             )? == 1,
             "workspace_busy"
         );
         Ok(())
     }
+    /// Called with the operation lock held. Invalidate older browser
+    /// confirmations even when the following action exits early.
+    pub fn advance(&self, id: Uuid, revision: i64) -> Result<()> {
+        ensure!(self.0.execute("UPDATE checkouts SET revision=revision+1 WHERE id=?1 AND revision=?2 AND retired=0",params![id.to_string(),revision])?==1,"workspace_changed: review the current state");
+        Ok(())
+    }
+    pub fn activate(&self, id: Uuid, run: Uuid, boot: &str) -> Result<()> {
+        ensure!(self.0.execute("UPDATE checkouts SET activated_boot=?3 WHERE id=?1 AND lease=?2 AND retired=0 AND activated_boot IS NULL",params![id.to_string(),run.to_string(),boot])?==1,"run_changed");
+        Ok(())
+    }
     pub fn release(&self, id: Uuid, run: Uuid) -> Result<()> {
         self.0.execute(
-            "UPDATE checkouts SET lease=NULL WHERE id=?1 AND lease=?2",
+            "UPDATE checkouts SET revision=revision+1,lease=NULL,activated_boot=NULL WHERE id=?1 AND lease=?2",
             params![id.to_string(), run.to_string()],
         )?;
         Ok(())
@@ -385,9 +438,67 @@ impl Catalog {
     }
 }
 
-fn decode((metadata, lease): (String, Option<String>)) -> Result<Item> {
+type Row = (String, Option<String>, i64, Option<String>);
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+}
+fn decode((metadata, lease, revision, activated_boot): Row) -> Result<Item> {
     Ok(Item {
         checkout: serde_json::from_str(&metadata)?,
         lease: lease.map(|s| s.parse()).transpose()?,
+        revision,
+        activated_boot,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn an_existing_account_cannot_silently_get_a_new_catalog() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let state = root.path().canonicalize()?;
+        let account = Uuid::new_v4();
+        let db = Catalog::at(&state, account, true)?;
+        assert!(Catalog::at(&state, Uuid::new_v4(), true).is_err());
+        db.0.execute_batch("DROP TABLE checkouts")?;
+        drop(db);
+        assert!(Catalog::at(&state, account, true)?.all(false).is_err());
+        fs::remove_file(state.join("workspaces.sqlite3"))?;
+        assert!(Catalog::at(&state, account, true).is_err());
+        assert!(!state.join("workspaces.sqlite3").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_matching_run_and_review_can_change_a_lease() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let state = root.path().canonicalize()?;
+        let account = Uuid::new_v4();
+        let mut db = Catalog::at(&state, account, true)?;
+        fs::write(
+            state.join("parcela.yaml"),
+            "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo hello'}\n",
+        )?;
+        let item = db.register(&state, None)?;
+        let id = item.checkout.id;
+        let run = Uuid::new_v4();
+        db.advance(id, item.revision)?;
+        assert!(db.advance(id, item.revision).is_err());
+        db.intent(id, run)?;
+        assert!(db.activate(id, Uuid::new_v4(), "boot").is_err());
+        db.activate(id, run, "boot")?;
+        assert!(db.activate(id, run, "boot").is_err());
+        db.release(id, Uuid::new_v4())?;
+        assert_eq!(db.get(id)?.activated_boot.as_deref(), Some("boot"));
+        db.release(id, run)?;
+        assert!(db.get(id)?.activated_boot.is_none());
+        Ok(())
+    }
 }

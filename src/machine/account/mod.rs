@@ -19,7 +19,7 @@ use crate::{
     process::{self, Signals},
     state::private::{self, Lock},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use catalog::{Catalog, Item, Launch};
 use link::Link;
 pub use operation::Target;
@@ -85,6 +85,7 @@ impl Agent {
         }
     }
     fn enrolled(&self) -> Result<()> {
+        policy::require_installed_executable()?;
         let policy = Machine::load()?;
         ensure!(
             policy.id == self.installation
@@ -142,7 +143,7 @@ impl Agent {
 
     /// Only reconcile after an explicit launch intent was recorded. A lost
     /// prepare reply can be released, never converted to a fresh start.
-    async fn reconcile(&self, id: Uuid, run: Uuid) -> Result<()> {
+    async fn reconcile(&self, id: Uuid, run: Uuid, online: bool) -> Result<()> {
         let root = catalog::runtime(&self.account, id);
         let Some(_op) = Lock::try_acquire(&root.join("operation.lock"))? else {
             return Ok(());
@@ -154,27 +155,51 @@ impl Agent {
         if item.lease != Some(run) {
             return Ok(());
         }
-        let launch = Launch::read(&self.account, &item)?;
-        if let Some(launch) = launch.filter(|l| l.allocation.run == run)
-            && launch.boot == process::boot_id()?
-            && let Some(report) = Report::load(&root, run)?
-        {
-            if !report.phase.done() {
-                if report.phase == Phase::Uncertain || report.owner.alive() {
+        if let Some(boot) = &item.activated_boot {
+            let launch = Launch::read(&self.account, &item)?
+                .context("cleanup_uncertain: missing saved run")?;
+            ensure!(
+                launch.allocation.run == run && &launch.boot == boot,
+                "cleanup_uncertain: launch changed"
+            );
+            let report = Report::load(&root, run)?
+                .context("cleanup_uncertain: missing supervisor evidence")?;
+            let same_boot = boot == &process::boot_id()?;
+            if !same_boot {
+                ensure!(
+                    report
+                        .owner
+                        .previous_boot(report.children.values().flat_map(|c| c.identities()))?,
+                    "cleanup_uncertain: boot identity changed"
+                );
+                ensure!(
+                    !owner::stop_owed(&launch, &report),
+                    "cleanup_uncertain: outstanding stop from a previous boot"
+                );
+            } else if !report.phase.done() {
+                if matches!(report.phase, Phase::Uncertain | Phase::CleanupFailed)
+                    || report.owner.alive()
+                {
                     return Ok(());
                 }
                 drop(pin);
                 return self.spawn_owner(id, run, true).await;
-            }
-            for process in report.children.values().flat_map(|c| c.identities()) {
-                ensure!(
-                    process::Identity::read(process.pid)?.as_ref() != Some(process),
-                    "cleanup_pending"
-                );
+            } else {
+                for process in report.children.values().flat_map(|c| c.identities()) {
+                    ensure!(
+                        process::Identity::read(process.pid)?.as_ref() != Some(process),
+                        "cleanup_pending"
+                    );
+                }
             }
         }
-        self.link.finish(run).await?;
-        Catalog::open(&self.account, true)?.release(id, run)
+        // An offline edge retains the reservation. Still recover a lost
+        // supervisor and act on a local stop while waiting to reconnect.
+        if online {
+            self.link.finish(run).await?;
+            Catalog::open(&self.account, true)?.release(id, run)?;
+        }
+        Ok(())
     }
 
     async fn pulse(&self) -> Result<()> {
@@ -195,6 +220,14 @@ impl Agent {
                 _ => unresolved.push((item.checkout.id, item.lease.context("invalid lease")?)),
             }
         }
+        let withdrawals = observations
+            .iter()
+            .filter_map(|o| {
+                o.report
+                    .withdrawal
+                    .map(|id| (o.root.join("withdrawn.json"), id))
+            })
+            .collect::<Vec<_>>();
         let runs = self.routes.write().expect("routes").refresh(observations);
         let reply = self
             .link
@@ -202,20 +235,32 @@ impl Agent {
                 dashboard: Some(self.dashboard_handle),
                 runs,
             })
-            .await?;
-        let Applied::Pulse { dashboard, states } = reply else {
-            bail!("invalid_edge_reply")
+            .await;
+        let now = ipc::stamp()?;
+        let applied = match reply {
+            Ok(Applied::Pulse { dashboard, states }) => {
+                self.routes
+                    .write()
+                    .expect("routes")
+                    .applied(now, dashboard, states);
+                // Successful Pulse has drained every omitted handle. Only
+                // now may the owner signal an HTTP process being replaced.
+                for (path, id) in withdrawals {
+                    if catalog::optional::<Uuid>(&path)? != Some(id) {
+                        private::write_json(&path, &id)?;
+                    }
+                }
+                Ok(())
+            }
+            Ok(_) => Err(anyhow::anyhow!("invalid_edge_reply")),
+            Err(error) => Err(error),
         };
-        self.routes
-            .write()
-            .expect("routes")
-            .applied(ipc::stamp()?, dashboard, states);
         for (id, run) in unresolved {
-            if let Err(error) = self.reconcile(id, run).await {
+            if let Err(error) = self.reconcile(id, run, applied.is_ok()).await {
                 self.routes.write().expect("routes").error = Some(error.to_string());
             }
         }
-        Ok(())
+        applied
     }
 
     async fn monitor(self: Arc<Self>) -> Result<()> {
@@ -234,19 +279,28 @@ impl Agent {
         }
     }
 
-    async fn command(&self, cmd: Command) -> Result<Value> {
+    async fn command(&self, cmd: Command, stream: &mut UnixStream) -> Result<Value> {
         self.enrolled()?;
+        // The caller sends exactly one frame. EOF is cancellation of the
+        // passive wait, never cancellation of an already recorded launch.
+        let observe_until_ready = |id, run| async move {
+            use tokio::io::AsyncReadExt;
+            tokio::select! {
+                result=self.wait(id,run)=>result,
+                _=stream.read_u8()=>anyhow::bail!("caller_disconnected"),
+            }
+        };
         match cmd {
             Command::Up(target) => {
                 let (id, run) = self.start(&target, None).await?;
-                self.wait(id, run).await
+                observe_until_ready(id, run).await
             }
-            Command::Down(target, expected) => self.down(&target, expected).await,
+            Command::Down(target, expected) => self.down(&target, expected, None).await,
             Command::Status(target, wait) => {
                 if let Some(target) = target {
                     let item = target.get(&Catalog::open(&self.account, false)?)?;
                     if wait {
-                        self.wait(
+                        observe_until_ready(
                             item.checkout.id,
                             item.lease.context("no active run to wait for")?,
                         )
@@ -278,7 +332,8 @@ impl Agent {
     }
 
     async fn commands(self: Arc<Self>, listener: UnixListener) -> Result<()> {
-        let capacity = Arc::new(Semaphore::new(48));
+        let capacity = Arc::new(Semaphore::new(64));
+        let waiters = Arc::new(Semaphore::new(32));
         let mut jobs = JoinSet::new();
         loop {
             while jobs.try_join_next().is_some() {}
@@ -290,6 +345,7 @@ impl Agent {
                 continue;
             };
             let agent = self.clone();
+            let waiters = waiters.clone();
             jobs.spawn(async move {
                 let _permit = permit;
                 let Ok(Ok(req)) =
@@ -297,16 +353,23 @@ impl Agent {
                 else {
                     return;
                 };
+                let waiting = matches!(
+                    req.command,
+                    Command::Up(_) | Command::Status(_, true) | Command::Ui
+                );
+                let _slot = waiting.then(|| waiters.try_acquire_owned());
                 let response = if req.protocol != ipc::VERSION || req.enrollment != agent.account.id
                 {
                     Err("incompatible_agent: reinstall or restart the account agent".to_owned())
+                } else if matches!(_slot, Some(Err(_))) {
+                    Err("too_many_waiters: retry shortly".to_string())
                 } else {
                     agent
-                        .command(req.command)
+                        .command(req.command, &mut stream)
                         .await
                         .map_err(|e| format!("{e:#}"))
                 };
-                let _ = timeout(Duration::from_secs(3), ipc::send(&mut stream, &response)).await;
+                let _ = timeout(Duration::from_secs(3), ipc::respond(&mut stream, response)).await;
             });
         }
     }

@@ -2,10 +2,12 @@
 //! local control. The authenticated channel has already selected the account.
 mod actions;
 mod browser;
+mod confirmation;
 use super::{Agent, ipc, policy};
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub(super) use browser::Browser;
+pub(super) use confirmation::Stamp;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
@@ -207,7 +209,7 @@ async fn serve(agent: Arc<Agent>, request: Request<Incoming>) -> Reply {
     }
     // Once authorized, finish the operation even if a navigation or a
     // transport reset interrupts the response.
-    match tokio::spawn(async move { agent.act(&path, &bytes).await }).await {
+    match tokio::spawn(async move { agent.act(&path, &bytes, id).await }).await {
         Ok(result) => answer(result),
         Err(_) => failure(
             StatusCode::INTERNAL_SERVER_ERROR,

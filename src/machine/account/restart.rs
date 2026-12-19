@@ -37,10 +37,16 @@ fn outcome(root: &Path, id: Uuid) -> Result<Option<Outcome>> {
 }
 
 impl Agent {
-    pub(super) async fn restart(&self, id: Uuid, run: Uuid, service: String) -> Result<Value> {
+    pub(super) async fn restart(
+        &self,
+        id: Uuid,
+        run: Uuid,
+        service: String,
+        stamp: super::dashboard::Stamp,
+    ) -> Result<Value> {
         let root = catalog::runtime(&self.account, id);
         let _exclusive = Lock::acquire(&root.join("restart.lock"))?;
-        let request = {
+        let (request, routed) = {
             let _operation = Lock::acquire(&root.join("operation.lock"))?;
             let item = Catalog::open(&self.account, false)?.get(id)?;
             ensure!(item.lease == Some(run), "run_changed");
@@ -49,6 +55,7 @@ impl Agent {
                 report.publishable(&root) && report.replacing.is_none(),
                 "owner_unavailable"
             );
+            stamp.begin(&self.account, &item)?;
             let path = root.join("restart.json");
             if let Some(prev) = catalog::optional::<Request>(&path)?
                 && prev.owner == report.owner
@@ -56,6 +63,11 @@ impl Agent {
             {
                 ensure!(outcome(&root, prev.id)?.is_some(), "restart_in_progress");
             }
+            let routed = Launch::read(&self.account, &item)?
+                .context("missing launch")?
+                .allocation
+                .endpoints
+                .contains_key(&service);
             let request = Request {
                 id: Uuid::new_v4(),
                 owner: report.owner,
@@ -64,13 +76,25 @@ impl Agent {
                 issued: ipc::stamp()?,
             };
             private::write_json(&path, &request)?;
-            request
+            (request, routed)
         };
         let began = Instant::now();
         loop {
             if let Some(reply) = outcome(&root, request.id)? {
                 let pid = reply.result.map_err(anyhow::Error::msg)?;
-                return Ok(json!({"run":run,"service":request.service,"restarted":true,"pid":pid}));
+                // The old handle has already drained. Wait for the new
+                // process's listener proof and an edge publication reply.
+                if !routed
+                    || self
+                        .routes
+                        .read()
+                        .expect("routes")
+                        .published(run, &request.service, pid)
+                {
+                    return Ok(
+                        json!({"run":run,"service":request.service,"restarted":true,"pid":pid}),
+                    );
+                }
             }
             ensure!(
                 request.owner.alive() && !owner::stopping(&root, run)?,
@@ -157,6 +181,13 @@ impl Replacement {
             *current = Self::begin(root, launch, report, graph, limit)?;
             if let Some(replacement) = current.as_ref() {
                 report.replacing = Some(replacement.service.clone());
+                if launch
+                    .allocation
+                    .endpoints
+                    .contains_key(&replacement.service)
+                {
+                    report.withdrawal = Some(replacement.id);
+                }
                 report.phase = Phase::Degraded;
                 report.save(root, Some(graph))?;
             }
@@ -168,6 +199,12 @@ impl Replacement {
             if Instant::now() >= active.deadline {
                 bail!("replacement failed to become healthy before its deadline");
             }
+            if let Some(id) = report.withdrawal {
+                if catalog::optional::<Uuid>(&root.join("withdrawn.json"))? != Some(id) {
+                    return Ok(None);
+                }
+                report.withdrawal = None;
+            }
             graph.advance_registered(&mut active.op, |state| report.save(root, Some(state)))
         };
         let outcome = match advance() {
@@ -176,6 +213,7 @@ impl Replacement {
             Err(error) => Err(error),
         };
         report.replacing = None;
+        report.withdrawal = None;
         report.save(root, Some(graph))?;
         Self::finish(root, active.id, outcome)?;
         *current = None;

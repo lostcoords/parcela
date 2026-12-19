@@ -116,6 +116,19 @@ impl Routes {
         self.dashboard = None;
         self.error = Some(error.into());
     }
+    pub fn published(&self, run: Uuid, service: &str, pid: u32) -> bool {
+        self.state(run, service) == "published"
+            && self.targets.values().any(|t| {
+                t.report.run == run
+                    && t.service == service
+                    && t.report.publishable(&t.root)
+                    && t.report
+                        .children
+                        .get(service)
+                        .and_then(|c| c.identity.as_ref())
+                        .is_some_and(|i| i.pid == pid && i.alive())
+            })
+    }
     pub fn state(&self, run: Uuid, service: &str) -> &str {
         if self
             .last_ack

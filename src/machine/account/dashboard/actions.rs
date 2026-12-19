@@ -1,6 +1,10 @@
 //! Fixed, owner-only operations on an existing registration. A browser
 //! cannot supply a path, shell command, environment, port or target URL.
-use super::{Agent, ipc, policy};
+use super::{
+    Agent,
+    confirmation::{Intent, Pending, retirement_digest},
+    ipc, policy,
+};
 use crate::{
     ingress::issuer::Anchor,
     machine::{
@@ -15,7 +19,7 @@ use crate::{
     },
     state::private,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -38,38 +42,8 @@ struct Preferences {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Review {
-    digest: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Restart {
-    run: Uuid,
-    service: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Live {
-    run: Uuid,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Transfer {
-    digest: String,
-    name: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fresh {
-    digest: String,
-    retained: Vec<Uuid>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Setup {
-    digest: String,
-    generation: i64,
-    decision: data::Resolution,
+struct Confirm {
+    approval: String,
 }
 
 fn workspace(path: &str) -> Result<(Uuid, &str)> {
@@ -116,6 +90,10 @@ impl Agent {
         let item = Catalog::open(&self.account, false)?.get(id)?;
         match action {
             "logs" => operation::tail(&self.account, id, None, 200),
+            "retirement" => Ok(
+                json!({"workspace":id,"digest":retirement_digest(&item.checkout)?,
+                "source":item.checkout.source,"project":item.checkout.project_id,"revision":item.revision}),
+            ),
             "plan" => {
                 let (document, manifest) = item.checkout.confirmed(None)?;
                 let services:Vec<_>=manifest.processes.iter().map(|(name,p)|json!({
@@ -130,14 +108,14 @@ impl Agent {
                 let preview = data::preview(&self.account, &item.checkout.resource(), &manifest)?;
                 Ok(json!({
                     "workspace":id,"digest":policy::digest(document.as_bytes()),"source":item.checkout.source,
-                    "project":item.checkout.project_id,"services":services,"hooks":hooks,"ports":manifest.ports,"data":preview,"declared":manifest.data,
+                    "project":item.checkout.project_id,"revision":item.revision,"services":services,"hooks":hooks,"ports":manifest.ports,"data":preview,"declared":manifest.data,
                 }))
             }
             _ => bail!("unknown_action"),
         }
     }
 
-    pub(super) async fn act(&self, path: &str, bytes: &[u8]) -> Result<Value> {
+    pub(super) async fn act(&self, path: &str, bytes: &[u8], session: String) -> Result<Value> {
         self.enrolled()?;
         if path == "/api/preferences" {
             let prefs: Preferences = serde_json::from_slice(bytes)?;
@@ -145,26 +123,28 @@ impl Agent {
             return Ok(json!(prefs));
         }
         let (id, action) = workspace(path)?;
+        if action == "prepare" {
+            return self.prepare(id, session, bytes);
+        }
+        let Confirm { approval } = serde_json::from_slice(bytes)?;
+        let Pending {
+            stamp,
+            command,
+            origin,
+            ..
+        } = self.browser.consume(&session, id, action, &approval)?;
         let target = Target::Id(id);
-        match action {
-            "up" => {
-                let request: Review = serde_json::from_slice(bytes)?;
-                let (_, run) = self.start(&target, Some(&request.digest)).await?;
+        match command {
+            Intent::Up { digest } => {
+                let (_, run) = self.start(&target, Some((stamp, &digest))).await?;
                 Ok(json!({"run":run}))
             }
-            "down" => {
-                let request: Live = serde_json::from_slice(bytes)?;
-                self.down(&target, Some(request.run)).await
-            }
-            "restart" => {
-                let req: Restart = serde_json::from_slice(bytes)?;
-                self.restart(id, req.run, req.service).await
-            }
-            "retire" => {
-                let request: Review = serde_json::from_slice(bytes)?;
+            Intent::Down { run } => self.down(&target, Some(run), Some(stamp)).await,
+            Intent::Restart { run, service } => self.restart(id, run, service, stamp).await,
+            Intent::Retire { .. } => {
                 let _guard = operation::stopped_locks(&self.account, id)?;
                 let item = Catalog::open(&self.account, false)?.get(id)?;
-                item.checkout.confirmed(Some(&request.digest))?;
+                stamp.begin(&self.account, &item)?;
                 ensure!(
                     matches!(self.link.request(Action::Retire(id)).await?, Applied::Done),
                     "retire_pending"
@@ -172,52 +152,46 @@ impl Agent {
                 Catalog::open(&self.account, true)?.retire(id)?;
                 Ok(json!({"retired":id}))
             }
-            "snapshot" | "restore" | "fresh" | "setup" => {
+            command => {
                 let account = self.account.clone();
-                let action = action.to_owned();
-                let bytes = bytes.to_owned();
                 tokio::task::spawn_blocking(move || {
                     let _guard = operation::stopped_locks(&account, id)?;
                     let item = Catalog::open(&account, false)?.get(id)?;
-                    let resource = item.checkout.resource();
+                    stamp.begin(&account, &item)?;
+                    let w = item.checkout.resource();
                     let approved =
                         |digest: &str| item.checkout.confirmed(Some(digest)).map(|(_, m)| m);
-                    match action.as_str() {
-                        "snapshot" | "restore" => {
-                            let req: Transfer = serde_json::from_slice(&bytes)?;
-                            let manifest = approved(&req.digest)?;
-                            if action == "snapshot" {
-                                data::snapshot(&account, &resource, &manifest, &req.name)?;
-                            } else {
-                                data::restore(&account, &resource, &manifest, &req.name)?;
-                            }
+                    match command {
+                        Intent::Snapshot { digest, name } => {
+                            data::snapshot(&account, &w, &approved(&digest)?, &name)?;
                         }
-                        "fresh" => {
-                            let req: Fresh = serde_json::from_slice(&bytes)?;
-                            data::choose_fresh(
-                                &account,
-                                &resource,
-                                &approved(&req.digest)?,
-                                &req.retained,
-                            )?;
+                        Intent::Restore { digest, name } => data::restore(
+                            &account,
+                            &w,
+                            &approved(&digest)?,
+                            &name,
+                            &origin.context("review the snapshot source")?,
+                        )?,
+                        Intent::Fresh { digest, retained } => {
+                            data::choose_fresh(&account, &w, &approved(&digest)?, &retained)?
                         }
-                        "setup" => {
-                            let req: Setup = serde_json::from_slice(&bytes)?;
-                            data::resolve_setup(
-                                &account,
-                                &resource,
-                                &approved(&req.digest)?,
-                                req.generation,
-                                req.decision,
-                            )?;
-                        }
+                        Intent::Setup {
+                            digest,
+                            generation,
+                            decision,
+                        } => data::resolve_setup(
+                            &account,
+                            &w,
+                            &approved(&digest)?,
+                            generation,
+                            decision,
+                        )?,
                         _ => bail!("unknown_action"),
                     }
                     Ok(json!({"ok":true}))
                 })
                 .await?
             }
-            _ => bail!("unknown_action"),
         }
     }
 }

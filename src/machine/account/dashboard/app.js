@@ -757,6 +757,35 @@
     footer.append(button('Sign out', () => save('/logout', {}), { classes: 'primary' }));
   }
 
+  // Only enable the confirmation after the account agent binds this tab's
+  // review to the exact operation, run, arguments and workspace revision.
+  async function prepare(ws, action, params, label, success, options) {
+    const view = modal;
+    try {
+      const review = await api(workspacePath(ws, 'prepare'), {
+        revision: ws.revision, command: { action, params }
+      });
+      if (view !== modal || !state) return;
+      if (action === 'restore') {
+        if (!review.source?.workspace || !review.source.path || !review.source.seal) {
+          throw new Error('Cannot verify the source of this snapshot.');
+        }
+        panel.append(element('h3', '', 'Snapshot source'), fields({
+          Checkout: code(clean(review.source.path)), Workspace: code(review.source.workspace),
+          'SHA-256': code(review.source.seal)
+        }), note('Verify this is the source you intended. Unrelated projects can use the same name.'));
+      }
+      for (const item of review.commands) {
+        panel.append(element('h3', '', clean(item.name)), element('pre', 'command', clean(item.command)));
+      }
+      if (!review.approval) throw new Error('Review the current state and try again.');
+      footer.append(button(label, () => save(workspacePath(ws, action),
+        { approval: review.approval }, success), options));
+    } catch (error) {
+      if (view === modal && state) fail(error);
+    }
+  }
+
   function confirmAction(ws, title, description, confirm, action, params, success, danger = false) {
     openDialog(title);
     panel.append(fields({
@@ -766,11 +795,15 @@
       ...(params.name ? { Snapshot: code(params.name) } : {}),
       ...(params.generation ? { Generation: params.generation } : {})
     }), note(description));
-    footer.append(button(confirm, () => save(workspacePath(ws, action), params, success),
-      { classes: danger ? 'destructive' : 'primary' }));
+    prepare(ws, action, params, confirm, success, { classes: danger ? 'destructive' : 'primary' });
   }
 
   function stop(ws) {
+    if (ws.cleanup_failed) {
+      return confirmAction(ws, 'Retry unfinished cleanup?',
+        'A stop command failed. Review the logs and any outside effects before retrying. Completed stop commands will be skipped.',
+        'Retry cleanup', 'down', { run: ws.run }, 'Cleanup requested', true);
+    }
     confirmAction(ws, ws.release_pending ? 'Finish stopping?' : 'Stop environment?',
       'Local URLs will go offline. Keep the checkout and its data.',
       ws.release_pending ? 'Finish stop' : 'Stop environment', 'down', { run: ws.run }, 'Stop requested', true);
@@ -893,9 +926,9 @@
     const id = openDialog(retire ? 'Review retirement' : action === 'up' ? 'Review start' : 'Commands & data', true);
     panel.append(note('Reading the current plan…'));
     try {
-      const plan = await api(workspacePath(ws, 'plan'));
+      const plan = await api(workspacePath(ws, retire ? 'retirement' : 'plan'));
       if (id !== modal || !state) return;
-      if (plan.workspace !== ws.workspace || !plan.digest || plan.source !== ws.path || plan.project !== ws.project) {
+      if (plan.workspace !== ws.workspace || plan.revision !== ws.revision || !plan.digest || plan.source !== ws.path || plan.project !== ws.project) {
         throw new Error('Checkout identity changed. Close this review and refresh.');
       }
       const { digest } = plan;
@@ -904,15 +937,15 @@
       }));
       if (retire) {
         panel.append(note('Retire this stopped registration and its local URLs. The source checkout and workspace data will remain on disk.'));
-        footer.append(button('Retire checkout', () => save(workspacePath(ws, 'retire'), { digest }, 'Checkout retired'), { classes: 'destructive' }));
+        panel.append(fields({ 'Registration ID': code(ws.workspace) }));
+        await prepare(ws, 'retire', { digest }, 'Retire checkout', 'Checkout retired', { classes: 'destructive' });
         return;
       }
       panel.append(div('warning', icon('issues'), `These commands run as ${state.account.login}. Review the checkout and only start code you trust.`));
       commands(plan);
       const ready = dataReview(ws, plan);
       if (ready) {
-        footer.append(button('Start environment', () => save(workspacePath(ws, 'up'), { digest }, 'Start requested'),
-          { glyph: 'start', classes: 'primary' }));
+        await prepare(ws, 'up', { digest }, 'Start environment', 'Start requested', { glyph: 'start', classes: 'primary' });
       }
     } catch (error) {
       if (id !== modal || !state) return;

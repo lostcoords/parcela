@@ -201,7 +201,7 @@ fn replacement_stops_before_setup_until_owner_selects_empty_data() -> Result<()>
     assert!(inv.inspect(&a, &f.manifest).is_err());
     assert!(inv.inspect(&new, &f.manifest)?.allow_start().is_err());
     assert!(inv.clone().begin(&new, &f.manifest).is_err());
-    assert!(inv.restore(&new, &f.manifest, "backup").is_err());
+    assert!(inv.review_and_restore(&new, &f.manifest, "backup").is_err());
     assert!(
         inv.choose_fresh(&new, &f.manifest, &[Uuid::new_v4()])
             .is_err()
@@ -236,7 +236,7 @@ fn snapshot_contains_declared_files_and_wal_and_cannot_overwrite() -> Result<()>
     assert!(inv.snapshot(&a, &f.manifest, "baseline").is_err());
     assert!(!info.path.join("data/.env").exists());
     let b = f.workspace("second")?;
-    inv.restore(&b, &f.manifest, "baseline")?;
+    inv.review_and_restore(&b, &f.manifest, "baseline")?;
     let target = inv.runtime(Uuid::parse_str(&b.id)?).join("data");
     assert!(!target.join(".env").exists());
     assert_eq!(
@@ -249,7 +249,7 @@ fn snapshot_contains_declared_files_and_wal_and_cannot_overwrite() -> Result<()>
         "wal record"
     );
     db.execute_batch("UPDATE items SET label='new'")?;
-    assert!(inv.restore(&b, &f.manifest, "baseline").is_err());
+    assert!(inv.review_and_restore(&b, &f.manifest, "baseline").is_err());
     assert_eq!(
         db.query_row("SELECT label FROM items", [], |row| row.get::<_, String>(0))?,
         "new"
@@ -272,11 +272,11 @@ fn tampered_snapshot_cannot_replace_manifest_or_publish_partial_data() -> Result
     let mut altered: serde_json::Value = serde_json::from_slice(&original)?;
     altered["source"] = "/different/checkout".into();
     fs::write(&path, serde_json::to_vec(&altered)?)?;
-    assert!(inv.restore(&b, &f.manifest, "baseline").is_err());
+    assert!(inv.review_and_restore(&b, &f.manifest, "baseline").is_err());
     assert!(!restored.exists());
     fs::write(path, original)?;
     fs::write(info.path.join("data/uploads/file.txt"), "changed")?;
-    assert!(inv.restore(&b, &f.manifest, "baseline").is_err());
+    assert!(inv.review_and_restore(&b, &f.manifest, "baseline").is_err());
     assert!(!restored.exists());
     assert_eq!(inv.list()?.len(), 1);
     Ok(())
@@ -295,7 +295,7 @@ fn checkout_replaced_during_copy_never_receives_data() -> Result<()> {
     let runtime = inv.runtime(Uuid::parse_str(&b.id)?);
     let guard = inv.lock()?;
     std::thread::scope(|scope| -> Result<()> {
-        let restoring = scope.spawn(|| inv.restore(&b, &f.manifest, "baseline"));
+        let restoring = scope.spawn(|| inv.review_and_restore(&b, &f.manifest, "baseline"));
         // Hold publication at the inventory lock until staging has started.
         let end = Instant::now() + Duration::from_secs(3);
         while fs::read_dir(&runtime)?.next().is_none() {
@@ -450,4 +450,34 @@ fn retained_postgres() -> Result<()> {
     assert_eq!(sql(&first, &first, read)?, "first");
     assert_eq!(sql(&second, &second, read)?, "second");
     Ok(())
+}
+
+impl Inventory {
+    fn review_and_restore(&self, w: &Workspace, m: &Manifest, name: &str) -> Result<()> {
+        let source = self.source(w, &Snapshot::open(&self.state, m, name)?, name)?;
+        self.restore(w, m, name, &source)
+    }
+}
+
+#[test]
+fn same_label_cannot_substitute_an_unreviewed_source() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("first")?;
+    let b = f.workspace("second")?;
+    let c = f.workspace("third")?;
+    let (_db, _data) = f.seeded(&a)?;
+    inv.snapshot(&a, &f.manifest, "baseline")?;
+    let snap = Snapshot::open(&inv.state, &f.manifest, "baseline")?;
+    let source = inv.source(&b, &snap, "baseline")?;
+    assert_eq!(source.path, a.source);
+    assert_eq!(source.workspace.to_string(), a.id);
+    let mut other = source.clone();
+    other.path = c.source;
+    other.workspace = c.id.parse()?;
+    assert!(inv.restore(&b, &f.manifest, "baseline", &other).is_err());
+    other = source.clone();
+    other.seal.clear();
+    assert!(inv.restore(&b, &f.manifest, "baseline", &other).is_err());
+    inv.restore(&b, &f.manifest, "baseline", &source)
 }

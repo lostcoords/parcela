@@ -31,7 +31,7 @@ function checkout(i, name, project, state, role = 'primary') {
   const active = ready || state === 'starting';
   const hostname = `${name}-k4h7nv2q5z.localhost`;
   return {
-    workspace: workspaceId(i), name, path: '/home/ari/code/' + name, project, vcs: 'git', role,
+    workspace: workspaceId(i), revision: i, name, path: '/home/ari/code/' + name, project, vcs: 'git', role,
     active, ready, application_ready: ready, run: workspaceId(i + 100), state, account: 'ari',
     ports: { cache: 49341 }, owner_pid: active ? 63421 : null, release_pending: false,
     endpoints: [{ service: 'web', hostname, url: `https://${hostname}:32761`, backend_port: 49156,
@@ -72,6 +72,8 @@ const resource = { id: workspaceId(50), source: workspaces[3].path, data: '/home
 const dir = await mkdtemp(join(tmpdir(), 'parcela-dashboard-browser-'));
 const failures = [];
 const writes = [];
+const approvals = new Map();
+let sequence = 0;
 let polls = 0;
 let authenticated = false;
 let stale = false;
@@ -95,7 +97,21 @@ async function respond(route) {
     assert.equal(headers['content-type'], 'application/json');
     assert.equal(headers.origin, origin);
     assert.equal(headers['x-csrf-token'], action === 'login' ? 'login' : csrf);
-    writes.push([path, data]);
+    if (ws && action === 'prepare') {
+      assert.equal(data.revision, ws.revision);
+      const approval = 'action-' + (++sequence);
+      approvals.set(approval, { ...data.command, workspace: ws.workspace });
+      return ok({ approval, commands: [], source: data.command.action === 'restore' ?
+        { workspace: workspaceId(44), path: '/home/ari/original', seal: '019283' } : null });
+    }
+    if (ws) {
+      assert.deepEqual(Object.keys(data), ['approval']);
+      const pending = approvals.get(data.approval);
+      assert.equal(pending.workspace, ws.workspace);
+      assert.equal(pending.action, action);
+      approvals.delete(data.approval);
+      writes.push([path, pending.params]);
+    } else writes.push([path, data]);
     if (path === '/api/login') {
       assert.deepEqual(data, { ticket });
       authenticated = true;
@@ -110,7 +126,7 @@ async function respond(route) {
   if (path === '/api/state') polls++;
   if (!authenticated) return expired();
   if (path === '/api/state') return ok(state);
-  if (ws && action === 'plan') return ok({ ...plan, workspace: ws.workspace, source: ws.path, project: ws.project });
+  if (ws && (action === 'plan' || action === 'retirement')) return ok({ ...plan, revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project });
   if (ws && action === 'logs') return ok({ web: ['Listening', bad], worker: ['run complete'] });
   throw new Error('Unexpected path ' + path);
 }
@@ -200,6 +216,7 @@ try {
   await dialog.getByText('new-uploads').waitFor();
   await dialog.getByPlaceholder('Snapshot name').fill('initial');
   await click('Review', dialog);
+  await dialog.getByText('/home/ari/original').waitFor();
   await confirm('Restore snapshot', docs + 'restore', { digest: plan.digest, name: 'initial' });
   plan.data.retained = [resource];
   await click('Start', env('docs'));

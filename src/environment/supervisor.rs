@@ -989,6 +989,17 @@ impl Supervisor {
             && matches!(slot.stop, Stop::Due | Stop::Running(..))
     }
 
+    /// Only for a deliberate, run-checked retry by the native owner. Keep
+    /// successful stops recorded. Never put a service back into Pending.
+    pub(crate) fn retry_failed_stops(&mut self) {
+        self.stop();
+        for slot in &mut self.slots {
+            if matches!(slot.stop,Stop::Done(code) if code!=Some(0)) {
+                slot.stop = Stop::Due;
+            }
+        }
+    }
+
     /// Why a `stop` command did not finish the shutdown, once the graph stopped.
     pub fn stop_failure(&self) -> Option<String> {
         self.nodes

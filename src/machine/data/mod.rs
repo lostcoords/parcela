@@ -184,13 +184,34 @@ pub fn snapshot(
     Inventory::open(account)?.snapshot(workspace, manifest, name)
 }
 
+/// A project label only locates a candidate. A transfer requires review
+/// of the exact source workspace, recorded path and snapshot contents.
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
+pub struct SnapshotOrigin {
+    pub workspace: Uuid,
+    pub path: PathBuf,
+    pub seal: String,
+}
+
+pub fn review_source(
+    account: &Account,
+    workspace: &Workspace,
+    manifest: &Manifest,
+    name: &str,
+) -> Result<SnapshotOrigin> {
+    let inv = Inventory::open(account)?;
+    let snapshot = Snapshot::open(&inv.state, manifest, name)?;
+    inv.source(workspace, &snapshot, name)
+}
+
 pub fn restore(
     account: &Account,
     workspace: &Workspace,
     manifest: &Manifest,
     name: &str,
+    expected: &SnapshotOrigin,
 ) -> Result<()> {
-    Inventory::open(account)?.restore(workspace, manifest, name)
+    Inventory::open(account)?.restore(workspace, manifest, name, expected)
 }
 
 impl Inventory {
@@ -316,14 +337,12 @@ impl Inventory {
         Ok(info)
     }
 
-    fn restore(&self, workspace: &Workspace, manifest: &Manifest, name: &str) -> Result<()> {
-        let view = self.inspect(workspace, manifest)?;
-        view.allow_start()?;
-        ensure!(
-            view.resource.is_none(),
-            "restore requires a fresh workspace without data"
-        );
-        let snapshot = Snapshot::open(&self.state, manifest, name)?;
+    fn source(
+        &self,
+        workspace: &Workspace,
+        snapshot: &Snapshot,
+        name: &str,
+    ) -> Result<SnapshotOrigin> {
         let (origin, seal) = snapshot.provenance()?;
         let source = self
             .get(Uuid::parse_str(origin)?)?
@@ -333,6 +352,31 @@ impl Inventory {
                 && source.project == workspace.project_id
                 && source.snapshots.get(name) == Some(&seal),
             "snapshot does not belong to this account and project"
+        );
+        Ok(SnapshotOrigin {
+            workspace: source.id,
+            path: source.source,
+            seal,
+        })
+    }
+
+    fn restore(
+        &self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+        name: &str,
+        expected: &SnapshotOrigin,
+    ) -> Result<()> {
+        let view = self.inspect(workspace, manifest)?;
+        view.allow_start()?;
+        ensure!(
+            view.resource.is_none(),
+            "restore requires a fresh workspace without data"
+        );
+        let snapshot = Snapshot::open(&self.state, manifest, name)?;
+        ensure!(
+            &self.source(workspace, &snapshot, name)? == expected,
+            "snapshot source changed, review the transfer again"
         );
         let runtime = self.runtime(view.id);
         private::existing_directory(&runtime)?;
@@ -348,6 +392,10 @@ impl Inventory {
                 && current.checkout == view.checkout
                 && checkout_identity(&runtime)? == pinned,
             "workspace changed during restore, no data restored"
+        );
+        ensure!(
+            &self.source(workspace, &snapshot, name)? == expected,
+            "snapshot ownership changed during restore"
         );
         staged.publish()?;
         let record = self.claim(workspace, manifest, &view.checkout, Some(name))?;

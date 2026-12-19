@@ -79,6 +79,22 @@ pub async fn send(stream: &mut UnixStream, value: &impl Serialize) -> Result<()>
     Ok(())
 }
 
+/// A large, valid request must receive an actionable error instead of EOF.
+pub(super) async fn respond(
+    stream: &mut UnixStream,
+    answer: Result<serde_json::Value, String>,
+) -> Result<()> {
+    let encoded = serde_json::to_vec(&answer)?;
+    if encoded.len() > LIMIT {
+        let smaller: Result<(), &str> =
+            Err("response_too_large: select a workspace or a single service");
+        return send(stream, &smaller).await;
+    }
+    stream.write_u32(encoded.len() as u32).await?;
+    stream.write_all(&encoded).await?;
+    Ok(())
+}
+
 pub async fn read<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
     let length = stream.read_u32().await? as usize;
     ensure!((1..=LIMIT).contains(&length), "invalid_frame");
