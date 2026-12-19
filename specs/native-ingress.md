@@ -20,7 +20,7 @@ The [v0.14 architecture](../docs/app/views/pages/architecture.html.md) and [shar
 
 **Start with local development.** Prove native routing, browser isolation, recovery and local machine enrollment first. Keep remote sharing and review execution disabled in the new build until each has passed its own tests. Keep the released product on its maintained backend during this work. There is no runtime backend selector.
 
-- One trusted dashboard per account handles all privileged actions. The widget only shows context and links to the dashboard. The app never receives a control credential.
+- The owner CLI and one trusted dashboard per account handle privileged actions. An optional widget only shows context and links to the dashboard. The app never receives a control credential.
 - A workspace owns stable origins and data. Its services can restart independently. A browser grant can end while the app stays up. A browser can retain data after the grant ends.
 - One review service coordinates disposable PR guests. The reviewer opens the app directly in a browser after an explicit decision to trust the frontend. Branch commands run inside the VM.
 - No Parcela account, password service or hosted control plane. OS enrollment identifies developers. Pairing admits browsers to shared applications. GitHub identifies reviewers. These decisions are independent.
@@ -39,12 +39,13 @@ A static Caddy configuration with a dynamic upstream also preserved the connecti
 | --- | --- | --- |
 | Developer | Start an existing stack without knowing ports, certificates or proxy software | After machine enrollment and optional trust, `parcela up` prints usable local URLs. No separate proxy setup or project adapter. |
 | Developer with several agents | Keep multiple independent tasks alive | A second checkout can start, stop, restart or crash without interrupting the first. Data policy is visible before launch. |
+| Developer on a Mac using headless Tower | Manage Tower with a browser bookmark | Approve the Mac once from a Tower terminal. Reopen over the tailnet when no apps or interactive sessions are running. |
 | Machine operator | Set access policy in one place | One installer, service status, enrollment list and network policy. Operators can disable an audience without editing checkouts. |
 | Teammate | Open exactly the intended app | A browser sees the app or a clear admission state. A shared link conveys no dashboard or shell authority. |
 | Reviewer | Inspect a specific change without starting branch code on the host | GitHub sign-in, exact-revision approval and explicit launch lead to a private app URL backed by a disposable VM. |
 | Maintainer | Diagnose a broken URL from one report | Identify its owner, current run, route state, failed check and next action without exposing secrets. |
 
-**Scope.** The replacement covers local development and the dashboard on supported Linux and macOS hosts. Sharing and the review service are separately gated. VM execution requires Linux x86-64 and KVM. Design the data model now for later cold handoff and trusted project VMs. Defer hosted accounts, a cloud control plane, automatic PR execution, public tunnels, arbitrary proxy configuration, HTTP/3, a second rootless setup and memory snapshots. A developer without administrator approval cannot install this release. Record that tradeoff in onboarding.
+**Scope.** The replacement covers local development and the dashboard on supported Linux and macOS hosts. Sharing and the review service are separately gated. VM execution requires Linux x86-64 and KVM. Defer project VMs, cold handoff, hosted accounts, a cloud control plane, automatic PR execution, public tunnels, arbitrary proxy configuration, HTTP/3, a second rootless setup and memory snapshots. A developer without administrator approval cannot install this release. Record that tradeoff in onboarding.
 
 ## Developer experience
 
@@ -78,7 +79,7 @@ parcela ui
 
 - **Setup.** Run `init` once per project if no configuration exists. Review project commands, setup hooks, named ports, credentials and data policy. Offer a copyable setup prompt in the same flow so an agent can adapt an unfamiliar stack. Keep app-specific commands in `parcela.yaml`.
 - **Launch.** The account agent validates the selected worktree, reserves names and ports, starts its supervisor and waits for service readiness. Publish only verified endpoints. An HTTP environment becomes locally usable after the edge acknowledges the route. If the owner stops while the edge is unavailable, block upstream access immediately and finish cleanup without waiting indefinitely for an acknowledgment. Worker-only runs require no certificate or route. A failed optional share leaves a working local app available with a visible warning.
-- **Work in parallel.** `create signup` makes a sibling checkout and prints its path. Run `up` there to start it. Git worktrees and jj workspaces each retain their own workspace ID, stable names, process graph, logs and data directory. Branch renames preserve URLs. An inferred collision gets a stable alternative such as `signup-2`. An explicit collision fails before any route changes.
+- **Work in parallel.** `create signup` makes a sibling checkout and prints its path. Run `up` there to start it. Git worktrees and jj workspaces each retain their own workspace ID, stable names, process graph, logs and data directory. Branch renames preserve URLs. Two workspaces can display `signup`. Disambiguate them by checkout path when selecting one. Allocate a different hostname for each. Reject a conflicting checkout path before writing files.
 - **Data.** Offer one PostgreSQL server with separate databases and roles for trusted worktrees as a documented recipe. Separate queues, caches, storage paths and callbacks explicitly. Projects can choose Compose per workspace. The dashboard can save and restore declared data. No automatic external database cloning, schema rewriting or production credentials.
 - **Return.** A stopped local bookmark can link to the reserved dashboard. Show the owner the current checkout, commands, setup hooks and data policy there. Require a fresh confirmation if any changed. Keep the original tab's path, query and fragment in that tab. With no account agent, show a generic 503 and the local `parcela ui` command. No GET, preview, health check or shared visitor starts code.
 - **Stop.** `down` withdraws routes and stops processes while preserving edits and data. The dashboard previews cleanup, hooks and Git state. Workspace discard, runtime deletion and teardown require separate explicit user actions.
@@ -97,7 +98,7 @@ parcela ui
 
 The entire routine loop is `up`, `status`, `logs` and `down`. Resolve the workspace from the checkout. Keep `-C` for automation and `-w ID` when the checkout is gone. Support `status --wait` on an observed run and `--if-run ID` on `down` and `unshare` so a delayed cleanup cannot stop a successor. Drop background switches, launch-time sharing flags, network environment overrides, saved share defaults, arbitrary listener selection and proxy management. `up` always starts locally. Running `up` on an already shared workspace reports that grant, without extending it. `unshare` ends it. Keep project commands in the project's own tooling.
 
-Administrators use `install` to provision or reconcile machine policy and `uninstall` to remove it. `install --plan` previews the exact changes. Enroll or disable another account, connect the installation to its tailnet and assign DNS in this same setup flow. A protected policy file supports repeatable infrastructure provisioning. Ordinary developers never need to choose a provider, run a daemon command or edit that file.
+Administrators use `install` to provision or reconcile machine policy and `uninstall` to remove it. `install --plan` previews the exact changes. Enroll or disable another account, connect the installation to its tailnet and choose the naming policy in this same setup flow. A protected policy file supports repeatable infrastructure provisioning. Ordinary developers never need to choose a provider, run a daemon command or edit that file.
 
 ## Architecture
 
@@ -108,10 +109,11 @@ flowchart TB
   Local["Local browser"] -->|"Loopback 1443 or assigned 443"| Edge["Parcela edge · TLS and listener policy"]
   Phone["LAN browser"] -->|"LAN IP 1443 or 443"| Edge
   Peer["Teammate"] -->|"HTTPS to app hostname"| Node["One embedded Parcela device · TCP 443"]
+  Mac["Owner on Mac"] -->|"Private dashboard hostname"| Node
   Reviewer["Reviewer"] -->|"Review and app HTTPS origins"| Node
-  Node -->|"Private TLS stream and peer identity"| Edge
+  Node -->|"Verified stream and peer identity"| Edge
   Issuer["Local issuer"] -->|"Local leaves"| Edge
-  Edge -->|"Registered app or dashboard"| Check["Authority, audience and lease"]
+  Edge -->|"Registered app or authenticated dashboard"| Check["Authority, audience and lease"]
   Check -->|"Private channel"| Agent["davafons agent"]
   Check -->|"Private channel"| Other["xyaman agent"]
   Edge -->|"Exact review origin"| Review["Review service"]
@@ -122,7 +124,7 @@ flowchart TB
   Review -->|"HTTPS 443"| GitHub["GitHub"]
 ```
 
-The machine service terminates all TLS. Only the loopback listener accepts dashboard names. A single embedded device accepts private TCP 443 independently of the host's own listeners. DNS points to the device IP. The edge validates the listener, exact hostname, owner and access grant before handing a request to the appropriate account. Only the selected app is reachable through a private edge-to-guest channel. The guest has no host port mapping, independent public route or network adapter. See the [listener matrix](native-ingress-contract.md#listeners-and-authorities).
+The machine service terminates TLS. It accepts local dashboard names on loopback and one optional remote dashboard at the private device's exact FQDN. Keep the two sessions separate. A single embedded device accepts private TCP 443 independently of the host's own listeners. Custom DNS points to the device IP. A Tailscale Service has its own virtual IP on the same embedded device. The edge validates the listener, exact hostname, owner and access grant before handing a request to the appropriate account. Only the selected app is reachable through a private edge-to-guest channel. The guest has no host port mapping, independent public route or network adapter. See the [listener matrix](native-ingress-contract.md#listeners-and-authorities).
 
 **How a checkout goes live**
 
@@ -163,15 +165,17 @@ Ship one typed schema per file with examples, validation, field-level errors and
 
 ## Sharing and identity
 
-**Decision on readability.** Keep `shop` and `signup-shop` as the human names. Append a stable 12-character random suffix to trusted app hosts and a 16-character suffix to disposable preview hosts. The [origin reuse experiment](native-ingress-urls.md#the-name-decision) reproduced stale UI on the same hostname after restart. No short alias or bare-name redirects. Provide Open and Copy URL directly in CLI results and the dashboard.
+**Decision on readability.** Keep `shop` and `signup-shop` as the human names. Append a stable 10-character random suffix to trusted app hosts and a 16-character suffix to disposable preview hosts. The [origin reuse experiment](native-ingress-urls.md#the-name-decision) reproduced stale UI on the same hostname after restart. No short alias or bare-name redirects. Provide Open and Copy URL directly in CLI results and the dashboard.
 
 | Example | Who sets it up | Admission |
 | --- | --- | --- |
-| `https://shop-k4h7nv2q5zt6.localhost:1443` | Parcela allocates a readable name and permanent random suffix for this reservation | Local machine. Other local users may reach native app ports. |
-| `https://shop-p3v6wc4m7h2q.localhost:1443` | Second account or another checkout has a separate reservation | Distinct browser origin. |
-| `https://shop-k4h7nv2q5zt6.local:1443` | Operator permits a private interface and the owner chooses `share lan` | Browser approval and independent trust in the local CA. |
-| `https://shop-k4h7nv2q5zt6.dev-a.example` | Owner chooses `share tailnet` | Private device, network grant and browser approval for the endpoint and run. |
-| `https://shop-p3v6wc4m7h2q.dev-b.example` | Same device, separate user and cookie boundary | The second owner approves browsers independently. |
+| `https://shop-k4h7nv2q5z.localhost:1443` | Parcela allocates a readable name and permanent random suffix for this reservation | Local machine. Other local users may reach native app ports. |
+| `https://shop-p3v6wc4m7h.localhost:1443` | Second account or another checkout has a separate reservation | Distinct browser origin. |
+| `https://shop-k4h7nv2q5z.local:1443` | Operator permits a private interface and the owner chooses `share lan` | Browser approval and independent trust in the local CA. |
+| `https://parcela-b3k7y6rw2tx4p5vd.tail1234.ts.net/` | Optional private dashboard at the device's own name | Enrolled owner, paired device and passkey. No app sharing required. |
+| `https://app-k4h7nv2q5z.tail1234.ts.net` | Without a domain, the operator defines a Service for this app | Same browser approval. Only the opaque Service name goes into public certificate logs alongside the tailnet DNS name. |
+| `https://shop-k4h7nv2q5z.dev-a.example` | With a wildcard, the owner chooses `share tailnet` | Private device, network grant and browser approval for the endpoint and run. |
+| `https://shop-p3v6wc4m7h.dev-b.example` | Same device, separate user and cookie boundary | The second owner approves browsers independently. |
 | `https://review.example.org/acme/shop/pull/42` | Operator reserves a trusted control site outside the app and preview domains | GitHub sign-in, policy and approval. No app code here. |
 | `https://shop-pr42-b7mt4dw6nq3p2x5k.preview.example/` | Broker allocates a fresh name for the approved launch | Private network, dedicated run and admitted browser. No general-purpose sharing. |
 
@@ -179,11 +183,51 @@ A worktree's reservation survives stops, service restarts and branch renames. De
 
 ### One device for the installation
 
-The operator connects Parcela to a tailnet once, only if remote sharing is needed. The embedded network client signs in as its own device, such as `parcela-tower`. The host can have Tailscale installed, signed out or absent. Parcela never changes the host's Tailscale settings, uses its daemon, registers Tailscale Services, programs Serve or enables Funnel. One installation has one device identity even with two OS accounts. A second computer gets its own identity only when enrolled.
+Connect one embedded Parcela device per installation, even with two OS accounts. This follows the [Rex model](https://www.superlogical.com/rex/docs/linux/remote-access). Tower's SSH, staging services and existing Tailscale identity stay independent. The host may have no Tailscale client. Never enable Funnel or change host Serve rules.
 
-This follows [Rex's built-in remote access](https://www.superlogical.com/rex/docs/linux/remote-access). An operator can grant private access to Parcela independently of Tower's SSH and staging services. A single IP and port give one network audience. They cannot express different permissions for each app. Parcela enforces those at the browser and route level. An account label identifies the publisher, never the visitor. Applications keep their own authentication.
+### Headless Tower from a Mac
 
-**One-time cost for tailnet URLs.** Unlike a single server UI, separate apps need separate hosts. [Cookies cross port boundaries](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5). Use one operator-provided wildcard per permitted account zone pointing at the same private device address, with matching certificate coverage. The installer prints and verifies records, certificate status and device identity. It never asks for broad DNS or tailnet administration credentials. No new DNS records, certificates, network devices or ACL edits when worktrees change. Reserve a separate preview wildcard. Keep apps in different trust groups, review controls, previews and production logins on separate registrable domains. The current Tower suffixes under `lostcoords.com` share a parent cookie scope. Do not cut over to those suffixes without a domain review. If the operator has no suitable DNS and certificate, tailnet sharing stays unavailable. LAN and local HTTPS remain usable.
+**Give Tower one private dashboard bookmark.** When enabling remote management at installation, reserve the embedded device's own HTTPS name exclusively for the dashboard. This works under either app naming policy, even with zero shared apps, no custom DNS and no Tailscale Service definitions. Local installations stay local by default. Require MagicDNS, Tailscale HTTPS, explicit owner enrollment and network policy permitting the owner's device. Show the actual URL after verification.
+
+1. **Once per control device.** Sign into Tower as your own OS account, for example over SSH. Run `parcela ui` interactively and choose **Pair a device**. Open the printed URL in Brave on the Mac and register a passkey. Compare the displayed code, device, tailnet identity and Tower account before approving in the terminal. Close the SSH session. No port forwarding.
+2. **Everyday use.** Open the bookmark and sign in with the passkey when needed. See **Tower · davafons** before choosing a project. Start or stop a registered workspace, inspect logs, share one app and approve visitors from the UI. Nothing must be running on the Mac except the browser and Tailscale. The Mac's own Parcela installation can run at the same time.
+3. **After reboot.** Start the dashboard and the opted-in account agent without a desktop login. Restore paired device records only. Require a fresh sign-in. Leave projects stopped and shares withdrawn. Show an unavailable agent or locked home directory explicitly.
+4. **Lost device.** Revoke it from another signed-in owner dashboard or `parcela ui` on Tower. Replacing the Mac, changing its Tailscale identity or losing the passkey requires a new approval. A copied bookmark or a synced passkey on a different device is insufficient.
+
+```mermaid
+sequenceDiagram
+    participant M as Brave on Mac
+    participant D as Tower dashboard
+    participant T as Owner terminal
+    participant A as Account agent
+    T->>D: Open five minute pairing window
+    M->>D: Open device HTTPS name
+    D->>D: Verify private peer
+    M->>D: Register pending passkey
+    D-->>M: Display comparison code
+    D-->>T: Show code, identity and device
+    T->>D: Approve exact binding once
+    D-->>T: Terminal may disconnect
+    M->>D: Sign in with verified passkey
+    D->>A: Request enrolled account state
+    A-->>D: Workspaces and status
+    D-->>M: Tower dashboard
+```
+
+Remote management is a separate permission from visiting an app. A teammate can use a shared app without any dashboard rights. A paired Mac gets no implicit access to a shared app or PR. Never route dashboard traffic through an app hostname, LAN, PR URL or the Mac's local relay. See the [remote access contract](native-ingress-contract.md#remote-dashboard).
+
+### Tailnet names with or without a domain
+
+The developer always runs `parcela share tailnet`. Choose one naming policy at installation. Both options preserve HTTPS on 443 and the app at `/`. Both require a permitted peer, explicit sharing and browser approval. Neither opens a LAN port.
+
+| Operator setup | What happens on the first share | Later runs |
+| --- | --- | --- |
+| No domain · Tailscale Services | Parcela prints an opaque Service name. The tailnet admin defines that Service for TCP 443, allows the tagged Parcela device as the sole host, approves it and grants the intended audience. Verify MagicDNS and HTTPS before opening access. | Reuse the definition for that endpoint only. Advertise it again only on explicit share. |
+| Your domain · wildcard DNS | Point a wildcard at the embedded device and supply a matching certificate once per permitted zone. Verify the exact name and chain. | New worktrees share without a new DNS record, certificate, node or network policy edit. |
+
+**Choose Services for occasional trusted app sharing.** A Service is a named endpoint on the existing device. There is no registration for a local worktree, an internal database or every `up`. A developer who wants to expose two different web endpoints needs two definitions. Without admin help a regular tailnet member may be unable to complete setup. Show the exact missing step and keep the app local.
+
+**Choose wildcard DNS for Tower, frequent worktrees and PR previews.** Separate trust groups, production logins, review controls and preview apps by registrable domain. Tower's current subdomains of `lostcoords.com` share parent cookies. Review them before any cutover. Direct PR apps require a dedicated preview wildcard and a separate trusted control site. Without these, keep the GitHub inbox available and launch disabled. See [naming limits and alternatives](native-ingress-urls.md#tailnet-naming).
 
 **Share after launch.** At `up`, reserve the exact eligible origins and pass them to the developer process for host, redirect and CSRF configuration. Reservation publishes nothing. At `share`, validate the selected audience and endpoint against the running configuration. If it lacks that origin, report `restart_required` and ask for an explicit local restart. Never widen a host allowlist, change an existing PID, expose a sibling API or switch audiences silently. Report a verified route and a working application separately.
 
@@ -194,8 +238,8 @@ These rules cover developer apps. [GitHub previews](#github-previews) have separ
 1. No project, environment variable or saved preference can publish an app. Sharing requires an explicit action on a healthy run. A new run always starts local.
 2. A grant records workspace, service, run generation, audience, hostname and deadline. Permit one external audience per endpoint. Require withdrawal before switching audiences. A service restart can retain the grant within the same run and deadline. A reboot, stop, policy change removing access or loss of identity ends it.
 3. `unshare` closes the endpoint to remote visitors, cancels live streams and leaves the local app running. It also clears pending requests and approvals for that grant. Stopping an app leaves the installation's device enrolled.
-4. **Browser access** shows code, hostname, project, scope and expiration. Owners can approve, deny or revoke. Require browser approval for LAN and tailnet apps even when network policy permits the peer. Pairing and CA trust are independent.
-5. Keep the dashboard loopback-only with an account-specific origin and single-use sign-in. Defer built-in remote dashboard access to PARC-92. An SSH tunnel must preserve the remote account’s hostname, CA validation and browser isolation, and avoid the client’s local listener. Do not advertise a remote path until verified. No dashboard links in app widgets on shared hosts or GitHub checks.
+4. **Browser access** shows code, hostname, project, scope and expiration. Owners can approve, deny or revoke from their local or paired remote dashboard. Compare the code and verify the scope before any decision. Require browser approval for LAN and tailnet apps even when network policy permits the peer. Pairing and CA trust are independent.
+5. Keep local sign-in on the account-specific loopback origin. Remote sign-in is available only through the dedicated [headless dashboard](#headless-tower-from-a-mac). Never embed control links in shared apps or GitHub checks.
 
 ### Dashboard and widget
 
@@ -203,7 +247,7 @@ Keep the [existing dashboard workflows](../docs/app/views/pages/cli.html.md#ui).
 
 **Settings** shows read-only machine policy and editable personal preferences. The dashboard never prompts for root. A compact health panel shows service and agent versions, trust fingerprint, certificate expiry, last successful lease renewal and quota usage. **Issues** offers safe actions based on evidence such as resume, inspect logs or complete an interrupted stop. Unknown ownership never becomes a one-click destructive action.
 
-Make the widget read-only. Local views can show service status and an ordinary link to the reserved dashboard, with no ticket, return URL or bearer in the link. Exclude logs, start, stop, approval and environment contents. Shared visitors get no dashboard link. Suppress the widget for review, third-party frames and authenticated control pages. Keep app CSP and unsupported response bodies intact.
+Forward app HTML unchanged in the first native milestone. Add the read-only widget separately once injection, CSP and streaming tests pass. Local views can show service status and an ordinary link to the reserved dashboard, with no ticket, return URL or bearer in the link. Exclude logs, start, stop, approval and environment contents. Shared visitors get no dashboard link. Suppress the widget for review, third-party frames and authenticated control pages. Keep app CSP and unsupported response bodies intact.
 
 ## Review and agent workflows
 
@@ -220,13 +264,11 @@ Make the widget read-only. Local views can show service status and an ordinary l
 
 A human or authorized agent creates an independently editable checkout, starts a run and can leave its URL and diagnostics for review. The supervisor owns the processes after the CLI exits. Reopening a stopped workspace uses current commands and data policy. A workspace can outlive several runs and branches. Losing a lease never deletes files.
 
-For a future agent handoff, freeze new writes, stop old jobs, commit a handoff record with source identity, edits, selected fixtures and test results, then issue the next writer generation. A failed transition leaves the workspace locked for inspection. Never claim exclusive native filesystem access against arbitrary processes under the same OS user. Enforce hard isolation in a guest.
-
-Native execution remains the default for trusted code. A later trusted project guest can host several worktrees **only** if all may read and change one another's state and share an owner, repository, image, network policy and credential scope. Start with cold resume from retained disk. [Existing measurements](../examples/pr-review/capacity.md) cover tiny test applications. Measure real Rails and JavaScript stacks before choosing guest quotas. Require explicit selection and source-transfer approval for a remote runner. Unsupported isolation stops the request.
+Keep trusted development native in this release. A worktree has one supervisor and can run several services. Worktrees under the same OS account share that account's authority. For an agent handoff, leave the checkout, run, URL and diagnostics for the next person. No moving live processes between machines, guest snapshots or shared development VMs. [Current guest measurements](../examples/pr-review/capacity.md) cover tiny apps only.
 
 ### GitHub previews
 
-**Open the app in the reviewer's browser.** The PR check links to a trusted review page such as `https://review.example.org/acme/shop/pull/42`. It shows the repository, exact commit, base, requested resources, expiration and risks. The authenticated reviewer chooses **Launch and open**. A new tab opens the app itself at `https://shop-pr42-b7mt4dw6nq3p2x5k.preview.example/`. The reviewer gets normal navigation, browser developer tools, forms, static assets and WebSockets. No shell, desktop, screen stream or VM management is exposed.
+**Open the app in the reviewer's browser.** The inbox and any enabled PR check link to a trusted review page such as `https://review.example.org/acme/shop/pull/42`. It shows the repository, exact commit, base, requested resources, expiration and risks. The authenticated reviewer chooses **Launch and open**. The click opens a trusted progress tab immediately. When the VM is ready that tab navigates to `https://shop-pr42-b7mt4dw6nq3p2x5k.preview.example/`. The reviewer gets normal navigation, browser developer tools, forms, static assets and WebSockets. No shell, desktop, screen stream or VM management is exposed.
 
 **The VM contains branch processes.** JavaScript returned by the app runs in Brave on the reviewer's computer. It can make requests from that device or transmit information the guest supplies. Only admit revisions a maintainer has reviewed for browser use. If that decision cannot be made, leave the PR as source and metadata only. Never run a PR automatically. A GitHub comment, check, link, bot or agent request is not a launch decision.
 
@@ -255,16 +297,18 @@ sequenceDiagram
     B->>A: Withdraw route then destroy VM
 ```
 
-**One deployment, separate runs.** A shared review service owns the queue, machine budget and trusted image. Give each confirmed launch its own disposable VM, writable disk, app origin and browser grant. The repository identifies the policy. The PR identifies the discussion. Neither is an isolation boundary. A commit change ends the old run. Reloading or opening another tab in the authorized browser keeps the same run. A second person can request an independently authorized launch under their own identity. Sharing one live app would also share mutable test data and actions, so omit shared sessions and observers in the first release.
+**One deployment, separate runs.** A shared review service owns the machine budget and trusted image. Give each confirmed launch its own disposable VM, writable disk, app origin and browser grant. The repository identifies the policy. The PR identifies the discussion. Neither is an isolation boundary. A commit change ends the old run. Reloading or opening another tab in the authorized browser keeps the same run. A second person can request an independently authorized launch under their own identity. Sharing one live app would also share mutable test data and actions, so omit shared sessions and observers in the first release.
 
 | Unit | Reuse decision | Rationale |
 | --- | --- | --- |
-| Machine | One broker, network device, scheduler and capacity budget | Keep administration and resource limits in one place. |
+| Machine | One broker, network device and capacity budget | Keep administration and resource limits in one place. |
 | Repository | Reuse approved policy, verified read-only image and immutable inputs within their permission scope | Reduce setup work without retaining mutations from previous PRs. |
 | PR preview | One confirmed launch for an exact revision and reviewer | New writable state and hostname on every launch. Repeated requests with the same operation ID do not consume another slot. |
-| Trusted development | Native worktrees by default. A future trusted project VM may group explicitly mutually trusted worktrees. | This is a separate development decision. Never attach a PR guest to personal worktrees or credentials. |
+| Trusted development | Keep worktrees on the developer's machine. | This is a separate development decision. Never attach a PR guest to personal worktrees or credentials. |
 
-Let the operator cap simultaneous guests, CPU, memory and maximum lifetime. Repository policy can narrow those limits and select an approved offline recipe. Start with one concurrent guest per machine. A second launch waits visibly or returns busy. Recheck approval at admission. Never silently put two PRs in the same guest when capacity is exhausted. The guest-sharing unit is fixed in v1.
+Let the operator cap simultaneous guests, CPU, memory and maximum lifetime. Repository policy can narrow those limits and select an approved offline recipe. Start with one concurrent guest per machine. Return `busy` when full. Never queue a launch that might start after the reviewer leaves. Recheck approval at admission. Never silently put two PRs in the same guest when capacity is exhausted. The guest-sharing unit is fixed in v1.
+
+**Inside the VM.** Boot one pinned source snapshot. A small launcher starts its services and connects a private channel to the one approved HTTP listener on guest loopback. The app can use an internal database, worker and API. The host maps each preview name to exactly one launch and channel. The guest never chooses a destination on Tower. No Git worktree manager, nested Parcela server, second proxy, DNS, TLS or Tailscale registration inside the VM. Keep any separate frontend and API behind the app's own entry point.
 
 **Current versus target.** The [current dashboard capture](../docs/app/views/pages/worktrees.html.md#capture-an-offline-pr-preview) and [team viewer](../examples/pr-review/team-previews.md) use guest Chromium and images. Their security properties do not carry over to direct delivery. The new release has one preview mechanism. Keep it disabled until [B10–B12](native-ingress-contract.md#one-execution-path-for-pull-requests) and the [direct browser tests](native-ingress-urls.md#proof-before-release) pass. GitHub metadata remains usable without a VM. Linux x86-64 with KVM remains the execution target. Do not silently send code to another machine.
 
@@ -283,10 +327,11 @@ Ship a clean break from v0.14. No import tool, old configuration parser, compati
 | Gate | Required outcome | Tracking |
 | --- | --- | --- |
 | A · Baseline | Convert Caddy-specific live tests to behavioral assertions. Record v0.14 results and test counts. Prove the WebSocket regression before replacement. | [PARC-98](https://vostro.lostcoords.com/i/lostcoords/PARC-98), [PARC-96](https://vostro.lostcoords.com/i/lostcoords/PARC-96) |
-| B · Native forwarding | Route two worktrees, keep HMR alive through churn and cancel only the withdrawn grant. Pass the HTTP and widget matrix. | [PARC-99](https://vostro.lostcoords.com/i/lostcoords/PARC-99) |
+| B · Native forwarding | Route two worktrees, keep HMR alive through churn and cancel only the withdrawn grant. Pass the HTTP matrix with unchanged HTML. Gate optional widget injection separately. | [PARC-99](https://vostro.lostcoords.com/i/lostcoords/PARC-99) |
 | C · Trust | Issue exact-name certificates, rotate leaf, intermediate and operator chains, verify browser trust and remove the intended root. | PARC-99, PARC-17 |
 | D · Installation | Prove a fresh install, account enrollment, OS-native listener verification, quotas and forced recovery with two real users on both host platforms. | [PARC-100](https://vostro.lostcoords.com/i/lostcoords/PARC-100), PARC-5 |
-| E · Network and reviews | Pass LAN, embedded tailnet, wildcard DNS, review access, crash and retirement tests. Gate each optional capability independently. Confirm no cross-account control. | [PARC-101](https://vostro.lostcoords.com/i/lostcoords/PARC-101), PARC-18, PARC-87 |
+| E · Remote dashboard | Pass pairing, cross-account denial, revocation and cold boot with no desktop login. Test a Mac with its own active local dashboard. | [PARC-92](https://vostro.lostcoords.com/i/lostcoords/PARC-92) |
+| E · Network and reviews | Prove LAN, Service names, wildcard names, review access, crash and retirement separately. Gate each optional capability independently. Confirm no cross-account control. | [PARC-101](https://vostro.lostcoords.com/i/lostcoords/PARC-101), PARC-18, PARC-87 |
 | F · Replacement | Validate clean replacement, fresh install and uninstall from release archives. Remove Caddy paths, document changed defaults and run site checks. | [PARC-102](https://vostro.lostcoords.com/i/lostcoords/PARC-102) |
 
 Begin with A. B and C can proceed in parallel with D after agreement on the [machine contract](native-ingress-contract.md). E requires B through D. F requires local parity and a passing E gate for each shipped integration. An unverified optional integration stays disabled and must be called out as unavailable in release notes. Keep the current maintained backend in the released product until replacement gates pass. Keep the native implementation isolated during development. Reconcile the working agreement before enabling the new installer or switching the production backend. The PRD alone changes no execution permissions.

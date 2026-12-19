@@ -8,13 +8,14 @@
 
 | Intent | Example | What handles the request |
 | --- | --- | --- |
-| Work locally on the default port | `https://shop-k4h7nv2q5zt6.localhost:1443` | One HTTPS listener bound to loopback. |
-| Use the selected portless configuration | `https://shop-k4h7nv2q5zt6.localhost` | Same naming policy on loopback 443. Changing ports changes origin storage. |
-| Inspect a second trusted checkout | `https://signup-shop-p3v6wc4m7h2q.localhost` | Its own service reservation. |
-| Visit Tower from the Mac | `https://shop-k4h7nv2q5zt6.dev-a.example` | The private device on TCP 443 and app pairing. |
+| Work locally on the default port | `https://shop-k4h7nv2q5z.localhost:1443` | One HTTPS listener bound to loopback. |
+| Use the selected portless configuration | `https://shop-k4h7nv2q5z.localhost` | Same naming policy on loopback 443. Changing ports changes origin storage. |
+| Inspect a second trusted checkout | `https://signup-shop-p3v6wc4m7h.localhost` | Its own service reservation. |
+| Share a trusted app without a domain | `https://app-k4h7nv2q5z.tail1234.ts.net/` | Approved Tailscale Service on TCP 443 and app pairing. |
+| Visit Tower from the Mac | `https://shop-k4h7nv2q5z.dev-a.example` | The private device on TCP 443 and app pairing. |
 | Inspect PR 42 before launch | `https://review.example.org/acme/shop/pull/42` | Trusted sign-in, review and launch page. Stable across commits and launches. |
 | Use the approved PR app | `https://shop-pr42-b7mt4dw6nq3p2x5k.preview.example/` | Fresh private origin for one launch. The app receives `/` and serves normal web responses. |
-| Operate Tower | Local dashboard on Tower | The Mac's `.localhost` resolves on the Mac. Remote administration needs a separately verified path. |
+| Manage headless Tower | `https://parcela-b3k7y6rw2tx4p5vd.tail1234.ts.net/` | Pair the Mac once through `parcela ui` in a trusted Tower terminal. Use the bookmarked address in Brave thereafter. The Mac's `.localhost` still belongs to the Mac. |
 
 Example domains are placeholders. The preview wildcard points to the same private device as the review control site, with different hostnames, certificates and authorization. Never route a preview under a developer's personal or organizational login domain. A PR run belongs to the review service.
 
@@ -32,7 +33,7 @@ Keep a repository-qualified link in GitHub. Resolve the permitted slug to its pi
 
 ### Where the app actually starts
 
-**Target.** Brave runs the frontend on the Mac. The VM runs the branch's build, HTTP server and disposable dependencies. The broker can reach exactly one service through a private channel. The reviewer has no direct network, filesystem or terminal access to the guest.
+**Target.** Brave runs the frontend on the Mac. The VM runs the branch's build, HTTP server and disposable dependencies. The host resolves an approved hostname to a launch ID and its private channel. A small guest launcher forwards that channel to one fixed app listener. The application owns all routing below `/`. Multiple internal services are fine. Each launch has one source tree and one external entry point. The reviewer has no direct network, filesystem or terminal access to the guest.
 
 ```mermaid
 sequenceDiagram
@@ -102,11 +103,14 @@ An app can still have stale state after changing code inside **one existing work
 
 ### Cost of the suffix
 
-Use 12 lowercase Base32 characters (60 random bits) on trusted app endpoints, and 16 characters (80 bits) on PR launches and reserved dashboard origins. The 12-character compromise saves four characters on everyday links while keeping accidental repeats rare. Recheck the full name transactionally while history is available. Keep all internal resource IDs and security credentials independent of the public name.
+Use 10 lowercase Base32 characters for trusted apps (50 random bits) and 16 for preview launches and dashboard origins (80 bits). Use one fixed alphabet, `abcdefghijklmnopqrstuvwxyz234567`, with independent uniform draws. Do not add a second numeric suffix. A trusted app keeps this assignment across ordinary restarts. Preview churn and the dashboard's control privileges warrant the longer form. Never use the public name as a credential.
+
+**Why ten?** Choose a design target below a one-in-ten-million chance of any repeat among 10,000 allocations sharing the same prefix and domain, even with no saved history. Ten is the shortest whole Base32 length that meets this target. The target is a design choice. Active conflicts are prevented by the registry. Historical risk matters after a reset or on independent machines that cannot see each other's reservations.
 
 | Bits | Base32 characters | Approximate chance of at least one repeated suffix over 10,000 independent allocations of the same label |
 | --- | --- | --- |
 | 40 | 8 | 1 in 22,000 |
+| 45 | 9 | About 1 in 704,000 |
 | 50 | 10 | 1 in 22.5 million |
 | 60 | 12 | About 1 in 23 billion |
 | 80 | 16 | 1 in 24 quadrillion |
@@ -116,8 +120,8 @@ The illustrative estimate is `1 − exp(−n(n−1)/(2 × 2^bits))` with uniform
 ### Minimum allocator under any policy
 
 1. Keep the immutable owner, workspace and service identities separate from the label and revision. Reject overlapping account zones. Reserve the dashboard, control site and preview wildcard first. Never grant project configuration the power to select a user's identity, suffix or listener.
-2. Allocate the final canonical hostname transactionally. Normalize ASCII case and separators. Bound [DNS labels](https://www.rfc-editor.org/rfc/rfc1035.html#section-2.3.4) to 63 bytes and the hostname to 253 printable bytes without a trailing dot. Budget room for service, suffix and collision marker before truncation. Reject invalid or ambiguous explicit names. Handle collisions after normalization, including `feature/a` versus `feature-a` and a service name that matches another project's label.
-3. An idempotent retry returns the same assignment. If generated hostnames conflict, retry with a fresh suffix. When display names repeat, show repository and checkout context for selection. Reject a conflicting explicit claim with a remedy. Never transfer an existing claim, disclose another account's inventory or renumber existing names when the winner stops.
+2. Allocate the final canonical hostname transactionally. Normalize ASCII case and separators. Bound [DNS labels](https://www.rfc-editor.org/rfc/rfc1035.html#section-2.3.4) to 63 bytes and the hostname to 253 printable bytes without a trailing dot. Budget room for service and the entire suffix before truncating the readable label. Reject invalid or ambiguous explicit names. Handle collisions after normalization, including `feature/a` versus `feature-a` and a service name that matches another project's label.
+3. An idempotent retry returns the same assignment. A unique index guards the final hostname, including stopped and retired entries. On a race, retry the insert with fresh randomness before returning a URL. Bound retries and report exhaustion without touching an existing claim. Only the new allocation may retry. If a published name conflicts outside the registry, stop that publication and report the conflict. When display names repeat, show repository and checkout context for selection. Reject a conflicting explicit claim with a remedy. Never transfer an existing claim, disclose another account's inventory or renumber existing names when the winner stops.
 4. Keep stopped bookmarks, service restarts and branch renames stable. Deletion retires the origin under the chosen policy. Do not derive data ownership, database identity, Compose names or authorization from a URL.
 5. Generate the exact public origin for each transport. Check redirect and OAuth allowlists, host checks, WebSocket Origin, mDNS conflicts and TLS coverage before announcing it. [Wildcard certificates match one DNS label](https://www.rfc-editor.org/rfc/rfc9525.html#section-6.3). Do not introduce nested workspace names under an existing wildcard without new coverage.
 
@@ -126,6 +130,28 @@ The illustrative estimate is `1 − exp(−n(n−1)/(2 × 2^bits))` with uniform
 [Origins include scheme, host and port](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.3.1). A different port separates origin storage and [service worker scope](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API), but [cookies can cross ports](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5). Replacing a CA, signing out or deleting a checkout does not erase another device's browser profile. A locally running app is trusted developer code and loopback is reachable by other OS users.
 
 Separate trust groups by registrable domain for external sharing. `shop.davafons.lostcoords.com` and `shop.xyaman.lostcoords.com` can both receive cookies scoped to `lostcoords.com`. A random leftmost label does not repair that. A proxy can reject Domain on response cookies but cannot determine the original scope of incoming cookies or control every [script cookie write](https://developer.mozilla.org/en-US/docs/Web/API/Document/cookie). Keep review controls, dashboards and trusted app sites separate from preview zones. Assume all sibling preview hosts on one registrable domain share a site. Use one zone per mutually trusted group and provide only synthetic, disposable data. Preserve application login checks and pair private visitors separately.
+
+## Tailnet naming
+
+**One device, two naming policies.** Choose once per installation. The network path ends at the same Parcela edge. Local and LAN users never provision a tailnet. The left and right paths below are alternatives.
+
+```mermaid
+flowchart TB
+    Mac["Authorized browser"] -->|"Without a domain"| TS["MagicDNS Service name"]
+    Mac -->|"With a domain"| Zone["Wildcard DNS record"]
+    TS -->|"Service virtual IP, TCP 443"| Device["One embedded Parcela device"]
+    Zone -->|"Device IP, TCP 443"| Device
+    Device -->|"Peer and exact TLS name"| Edge["Parcela edge"]
+    Edge -->|"Paired browser and active grant"| Work["Owner agent and app"]
+```
+
+[MagicDNS](https://tailscale.com/docs/reference/dns-in-tailscale) assigns names to devices. It does not accept arbitrary records below a device name. Reserve the node's own FQDN for the [headless dashboard](native-ingress.md#headless-tower-from-a-mac), the one stable control surface. It cannot safely rotate through projects. [Cookies cross ports](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5), paths share browser storage and path prefixes break applications expecting `/`. Avoid every workaround that turns one device hostname into several app identities.
+
+**No domain.** [Tailscale Services](https://tailscale.com/docs/features/tailscale-services) supply individual names and virtual IPs. The [embedded host example](https://tailscale.com/docs/features/tsnet/how-to/register-service) uses a tagged node and HTTPS. Use one definition per explicitly shared web endpoint. A checkout with an internal database, a worker and one shared web app needs just one definition. Another shared worktree needs another. A tailnet administrator may have to approve each host. No API token for tailnet administration is part of the product.
+
+[HTTPS names are public in certificate logs](https://tailscale.com/docs/how-to/set-up-https-certificates). Show the proposed opaque label and tailnet suffix before enrollment or issuance. Keep repository names, usernames, branch titles and PR numbers out of those labels. Network access remains private. Treat ordinary sibling names under one tailnet as a shared cookie site per the [public suffix list](https://publicsuffix.org/list/public_suffix_list.dat). Only use this mode for mutually trusted applications and users.
+
+**Custom domain.** Assign wildcard DNS and certificate coverage to the embedded IP once. Use readable project and branch labels. Private DNS is fine if authorized devices can resolve it and trust the chain. One address and port give one network audience, so the edge must still authorize each app. Use this policy for high churn. Use dedicated, unrelated control and preview sites for direct PR reviews. Group only mutually trusted browser code under a given preview site.
 
 ## Listener options
 
@@ -163,12 +189,13 @@ flowchart TB
     Local["Browser on Tower"] -->|"Loopback 1443 or assigned 443"| Edge["Proposed native edge"]
     Peer["Mac on tailnet"] -->|"Virtual device IP, TCP 443"| Net["Embedded private network"]
     Net -->|"Private TLS stream"| Edge
+    Edge -->|"Device FQDN and owner passkey"| Panel["Private Tower dashboard"]
     Edge -->|"Verified app route"| Agent["Developer agent"]
     Edge -->|"Review control host"| Review["Trusted review service"]
     Edge -->|"Fresh preview host"| App["App inside PR guest"]
 ```
 
-The second diagram is a target. The embedded device has a separate userspace network stack, following the [tsnet model](https://tailscale.com/docs/features/tsnet). This is not proof of a packaged Rust implementation. It does not magically provide custom DNS or wildcard certificates. DNS ownership, advertised addresses, port policy and visitor grants must still agree. Do not point a new wildcard at the old host IP. Retire only obsolete Parcela routes during a separately approved cutover. Keep unrelated sites and the host node untouched.
+The second diagram shows the proposed custom-domain setup for Tower. The embedded device has a separate userspace network stack, following the [tsnet model](https://tailscale.com/docs/features/tsnet). This is not proof of a packaged Rust implementation. It does not magically provide custom DNS or wildcard certificates. DNS ownership, advertised addresses, port policy and visitor grants must still agree. Do not point a new wildcard at the old host IP. Retire only obsolete Parcela routes during a separately approved cutover. Keep unrelated sites and the host node untouched.
 
 ### Coexistence choices
 
@@ -202,4 +229,6 @@ A simple TLS tunnel from 443 to 1443 is insufficient. The native fixture uses it
 - Open an approved preview with an actual browser on a second device. Require the app's DOM in that browser, root-relative JavaScript, a redirect to `/login`, `fetch('/api')`, a host-only root cookie, SPA deep-link reload and a local WebSocket. Verify paths start at `/` and never include the review path. Prove no guest HTML reaches the control host. Two repositories with PR 42 and two launches of the same SHA must have separate grants and state.
 - Run two OS accounts racing for the same canonical label. Retry an operation after the reply is lost. Reopen a stopped bookmark, rename the branch, remove it, then reinstall with a populated browser profile. Inspect the actual host, cookie and worker state on the replacement service.
 - Exercise both platforms with local, address-specific, wildcard, dual-stack and socket-activated incumbents. Start the other proxy first and last. Verify explicit refusal, restart stability, authority and certificate selection, and unchanged staging through an independent client. Test 80 busy with 443 free and both candidate HTTPS ports busy.
+- Force the allocator to return the same suffix twice. Race two normalized labels, then remove one, restart and try to assign its retired name. Prove the original claim and unrelated data never move. Verify a failed external registration cannot change a working local URL.
+- With no operator DNS, test two Services from one device. After closing the one-time SSH session, confirm independent app approvals from the private dashboard, wrong-host refusal, unshare during a stream, no other advertisement changes and recovery after a crash. Verify one endpoint never receives another endpoint's host-only cookie. Confirm the browser can still set a parent-domain cookie in a disposable test tailnet and document the consequence.
 - Check that identical wildcard DNS, stale DNS, mismatched SNI, rejected browser grants and a lost embedded device cannot route to another site. Repeat on LAN and tailnet with authorized disposable fixtures. Do not infer success from host socket inventory alone.
