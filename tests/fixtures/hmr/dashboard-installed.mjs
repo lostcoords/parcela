@@ -259,9 +259,15 @@ export async function stop(page) {
   await control(row(page), 'Start').waitFor();
 }
 
-export async function retire(page) {
+export async function retire(page, last) {
   await expand(page);
   await click(row(page), 'Retire checkout');
+  const review = dialog(page);
+  await review.getByText(web(last), { exact: true }).waitFor();
+  for (const field of [last.workspace, last.path, 'Verified', 'Data directory', 'Retained data']) {
+    assert(await review.getByText(field, { exact: true }).first().isVisible(), field);
+  }
+  assert.match(await review.innerText(), /No hooks run/);
   await confirm(page, 'Retire checkout', 'retire');
   await row(page).waitFor({ state: 'detached' });
 }

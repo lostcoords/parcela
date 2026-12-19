@@ -81,10 +81,11 @@ async function checkOrigins(otherLaunch) {
     apps.push(app);
     console.log('PASS B3/B4', step, 'separate origins and site state, host-only cookies, conditional and offline cache');
   }
-  await check('initial', cli('status', '--wait'));
+  const last = cli('status', '--wait');
+  await check('initial', last);
   await stop(browsers[0].dashboard);
   for (const browser of browsers) await checkStopped(browser.context, apps[0]);
-  await retire(browsers[0].dashboard);
+  await retire(browsers[0].dashboard, last);
   assert.throws(() => cli('up'), error => error.stderr?.includes('retained_data'));
   await chooseFresh(browsers[0].dashboard);
   await check('retire', cli('up'));
