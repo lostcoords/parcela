@@ -53,7 +53,7 @@ if [[ $guest == "$base/scripts/live/native-"* ]]; then
             exit 0
         fi
         if [[ $guest == "$base/scripts/live/native-live-device-guest.sh" ]]; then
-            scripts/package-native --verify "$candidate" --features native-lan,native-tailnet --extract-to "$tmp/verified" >/dev/null
+            scripts/package-native --verify "${candidate:?}" --features native-lan,native-tailnet --extract-to "$tmp/verified" >/dev/null
             install -Dm755 "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
             cmp "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
             exit 0
@@ -126,6 +126,11 @@ run_guest() {
         [[ $(stat -c '%s' task.raw) -le $file_limit ]] || return 2
         disk=(-drive "file=task.raw,format=raw,if=none,id=task"
               -device "virtio-blk-pci,drive=task,serial=$5")
+        if [[ ${mode:-} == --mac-client && $5 == device-* ]]; then
+            [[ -p browser.in && -p browser.out ]] || return 2
+            disk+=(-chardev "pipe,id=brave,path=browser" -device virtio-serial-pci
+                   -device "virtserialport,chardev=brave,name=parcela.test-brave")
+        fi
         # Recheck the remaining lease immediately before launching the VM.
         local remaining
         remaining=$((${6:?missing task deadline} - $(boot_centiseconds)))

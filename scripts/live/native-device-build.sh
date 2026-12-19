@@ -37,6 +37,6 @@ for original, staged in [
 file.write_text(code)
 PY
 features=native-tailnet
-if [[ $mode == --reviews ]]; then features=native-review; fi
+if [[ ${mode:-} == --reviews ]]; then features=native-review; fi
 cargo build --target-dir "$fixture_target" --locked --offline --features "$features" --bin parcela
 install -Dm755 "$fixture_target/debug/parcela" "$root/opt/parcela/staging/parcela"

@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium } from 'playwright';
 
-assert(process.platform === 'darwin' && process.getuid() !== 0 && process.argv[2] === '--private-vm');
+const offline = process.argv[2] === '--offline-guest';
+assert(process.platform === 'darwin' && process.getuid() !== 0 && process.argv.length === 3 &&
+  (offline || process.argv[2] === '--private-vm'));
 process.umask(0o077);
 const home = mkdtempSync(join(tmpdir(), 'parcela-private-'));
 let browser;
@@ -15,6 +17,7 @@ let context;
 let page;
 let origin;
 let input;
+let fixture;
 
 async function fresh() {
   await context?.close();
@@ -75,12 +78,21 @@ async function check(signedIn) {
 async function step({ action, host }) {
   if (action === 'connect') {
     assert(!origin && /^parcela-[a-z2-7]{16}(-[0-9]+)?[.][a-z0-9.-]+[.]ts[.]net$/.test(host));
+    fixture?.site(host);
     origin = 'https://' + host;
     await visit('/');
     return check(false);
   }
   assert(origin);
   switch (action) {
+    case 'pause':
+      assert(fixture);
+      await page.goto('about:blank');
+      fixture.pause();
+      return;
+    case 'resume':
+      assert(fixture);
+      return fixture.resume(new URL(origin).host);
     case 'pair':
       await visit('/sign-in');
       await page.locator('summary').click();
@@ -131,19 +143,23 @@ async function step({ action, host }) {
 }
 
 try {
+  if (offline) fixture = await import('./native-mac-fixture.mjs');
+  input = createInterface({ input: fixture?.commands ?? process.stdin });
+  const messages = input[Symbol.asyncIterator]();
+  const options = fixture ? await fixture.start(JSON.parse((await messages.next()).value)) : [];
+  const reply = fixture?.reply ?? (value => console.log(JSON.stringify(value)));
   browser = await chromium.launch({
     headless: true, chromiumSandbox: true,
     executablePath: '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
     env: { HOME: home, PATH: '/usr/bin:/bin', TMPDIR: home, LANG: 'en_US.UTF-8' },
-    args: ['--use-mock-keychain', '--password-store=basic', '--disable-background-networking'],
+    args: ['--use-mock-keychain', '--password-store=basic', '--disable-background-networking', ...options],
   });
   await fresh();
-  input = createInterface({ input: process.stdin });
-  console.log('"ready"');
-  for await (const line of input) {
+  reply('ready');
+  for await (const line of messages) {
     const instruction = JSON.parse(line);
     if (instruction.action === 'end') break;
-    console.log(JSON.stringify(await step(instruction) ?? 'ok'));
+    reply(await step(instruction) ?? 'ok');
   }
 } catch {
   // No browser traces, URLs, comparison codes, or credential output.
@@ -151,10 +167,12 @@ try {
   process.exitCode = 1;
 } finally {
   input?.close();
+  fixture?.close();
   process.stdin.destroy();
   try {
     await browser?.close();
   } finally {
     rmSync(home, { recursive: true, force: true });
+    if (!process.exitCode) fixture?.reply('done');
   }
 }

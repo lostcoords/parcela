@@ -5,6 +5,13 @@ mode=dashboard
 phases=(install reboot)
 previous=
 case ${1:-} in
+    --mac-client)
+        mode=$1
+        client=${2:?expected SSH alias}
+        driver=${3:?expected private client directory}
+        [[ $client =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ &&
+           $driver =~ ^/private/tmp/parcela-[a-zA-Z0-9.-]+/private-browser$ ]] || exit 2
+        shift 3 ;;
     --logout|--reviews) mode=$1; shift ;;
     --apps|--recovery) mode=$1; phases=(install); shift ;;
 esac
@@ -14,7 +21,7 @@ if [[ $mode == --logout && ${1:-} == --previous ]]; then
     shift 2
 fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--apps|--recovery|--reviews|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--apps|--recovery|--reviews|--mac-client SSH_ALIAS CLIENT_DIR|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,7 +37,9 @@ fi
 install -m644 "$base"/scripts/live/native-{app,device}.py "$root/"
 if [[ $mode != dashboard ]]; then
     mv "$root/native-device.py" "$root/device.py"
-    if [[ $mode == --logout ]]; then
+    if [[ $mode == --mac-client ]]; then
+        install -m644 "$base/scripts/live/native-mac-guest.py" "$root/native-device.py"
+    elif [[ $mode == --logout ]]; then
         install -m644 "$base/scripts/live/native-private-logout.py" "$root/native-device.py"
         install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
         if [[ -n $previous ]]; then install -m755 "$previous" "$root/previous-device"; fi
@@ -62,6 +71,27 @@ pack_guest
 cd "$tmp"
 # A staged upgrade keeps the old binary until the atomic replacement.
 if [[ -n $previous ]]; then truncate -s 256M task.raw; else truncate -s 128M task.raw; fi
+if [[ $mode == --mac-client ]]; then
+    # Keep the browser and its virtual authenticator through both boots.
+    # Neither host accepts network connections from the guest.
+    mkfifo -m600 browser.in browser.out
+    exec {incoming}<>browser.in {outgoing}<>browser.out
+    (
+        exec {incoming}>&- {outgoing}>&-
+        exec timeout -k 15 570 ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes \
+            -oConnectTimeout=6 -oServerAliveInterval=8 -oServerAliveCountMax=3 "$client" \
+            "set -eu; ulimit -c 0; cd '$driver'; export PATH=\"\$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin\"; exec node native-live-browser.mjs --offline-guest" \
+            <browser.out >browser.in
+    ) &
+    browser=$!
+    close_browser() {
+        exec {incoming}>&- {outgoing}>&-
+        # Let the driver observe EOF and clean up its private browser.
+        wait "$browser" || true
+        discard_guest
+    }
+    trap close_browser EXIT
+fi
 for phase in "${phases[@]}"; do
     mkdir "$phase"
     if ! run_guest 260 4 "$tmp/$phase" '' "device-$phase" "$(( $(boot_centiseconds) + 26000 ))" ||
@@ -71,3 +101,8 @@ for phase in "${phases[@]}"; do
     fi
     grep '^PASS ' "$phase/log"
 done
+if [[ $mode == --mac-client ]]; then
+    trap discard_guest EXIT
+    exec {incoming}>&- {outgoing}>&-
+    wait "$browser"
+fi
