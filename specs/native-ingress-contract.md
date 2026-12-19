@@ -1,0 +1,200 @@
+# Native ingress engineering and acceptance contract
+
+Companion to the [product requirements](native-ingress.md). This is a proposed contract for implementation and testing. No production feature or platform is certified by this document.
+
+## Evidence and alternatives
+
+### What ran
+
+All observations below are from disposable Linux x86-64 loopback fixtures on 19 December 2026. No system trust or external exposure was required.
+
+| Path | Experiment | Observation |
+| --- | --- | --- |
+| Released v0.14.0 and Caddy 2.11.9 | Hold a stream on A during three starts and stops of B under one account. Compare a quiet window and a status read. | Controls continued streaming. All six mutations closed A's WebSocket while A still answered HTTP 200. |
+| Separate stable Caddy configuration and test router | Repeat with static upstream sockets and issue certificates for allowlisted names. | All six samples stayed open. Unknown TLS name refused. The local OpenSSL client rejected a blanket `*.localhost` certificate. |
+| Native Rust proof of concept | One HTTPS listener, two HTTP fixtures, two exact-name certificates. Reuse one A WebSocket and one B HTTP/2 connection. In each of three runs, add and withdraw B 30 times. | All 60 mutations per run preserved both connections. B requests switched between 200 and 503. All 30 B WebSockets per run disconnected on withdrawal. A disconnected on its own withdrawal. |
+| Identity checks in the native fixture | Unknown SNI, mismatched Host and HTTP/2 authority, duplicate registration | TLS refused the unknown name. Both mismatches returned 421. A duplicate claim failed and the incumbent still served traffic. |
+
+The native harness used Tokio 1.54.2, Hyper 1.13.1, hyper-util 0.1.22, rustls 0.23.49, tokio-rustls 0.26.6 and rcgen 0.14.12. Node provided client and backend fixtures only. These are observations, not dependency pins. Self-signed leaves were pinned separately after a common two-leaf trust list failed verification. The harness used a fixed map and test commands on stdin. Withdrawal closed upgraded TCP streams. It did not implement graceful close, active HTTP/2 stream cancellation, machine enrollment, real CA trust, production backend verification or concurrent account isolation.
+
+**Reproduce in Gate A.** In an isolated test root, reserve explicit free loopback ports for the edge, A and B. Point `alpha.localhost` and `beta.localhost` to the test edge in the client only. Verify each TLS hostname. Keep A sending acknowledged pings, preserve the B HTTP/2 session identity, and forbid client reconnection. On every iteration verify B serves its own bytes over HTTP/1.1 and HTTP/2, open B's WebSocket, withdraw B and verify stream termination and subsequent 503. Reject duplicate publication and mismatched authority. Verify every backend, listener and private socket is gone after teardown. Repeat with real supervisors, real trust in a disposable client and two UIDs before treating the result as production evidence.
+
+### What to build
+
+[Caddy's automatic HTTPS](https://caddyserver.com/docs/automatic-https), [reverse proxy documentation](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) and [JSON module reference](https://caddyserver.com/docs/json/apps/http/servers/routes/handle/reverse_proxy/) describe product behavior. Use them to identify compatibility cases. The wire contracts come from the HTTP and TLS standards and the behavior Parcela promises. Do not implement Caddyfile parsing, an admin API, a general configuration engine, arbitrary upstream selection or a public ACME client.
+
+| Option | Decision |
+| --- | --- |
+| Caddy with a stable backend | Feasible reference path. Still requires maintaining two executables and an extra routing boundary. Keep only as a pinned baseline in a separate test job. |
+| [Pingora](https://github.com/cloudflare/pingora) | Viable proxy framework. Its project describes rustls support as experimental at review time. Revisit if the smaller stack cannot meet streaming or resource limits on both platforms. |
+| Tokio, [Hyper](https://github.com/hyperium/hyper), hyper-util, rustls and rcgen | Preferred. Use [streaming bodies](https://docs.rs/hyper/latest/hyper/body/), [upgrade support](https://docs.rs/hyper/latest/hyper/upgrade/) and [connection builders](https://docs.rs/hyper-util/latest/hyper_util/server/conn/auto/struct.Builder.html). Parcela implements admission, lifecycle, forwarding policy and observability. |
+| Bespoke protocol and cryptography implementation | Excluded. Use supported libraries for parsing, TLS, signatures, keys and certificate construction. |
+
+Pin reviewed releases, select a supported [rustls provider](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html), verify minimum Rust compatibility, dependency advisories, license notices, executable size and builds on all four release targets. The probe's provider warning must be resolved before adoption. Product code must stay separate from fixture-only trust and routing shortcuts.
+
+## Listeners and authorities
+
+| Source | Address and protocol | Target and restrictions |
+| --- | --- | --- |
+| Default local | `127.0.0.1:1443`, HTTPS. Explicit IPv6 loopback when supported | Exact registered local names and account dashboard origins. No external request may select this listener through a forwarded header. |
+| Optional local portless | Explicit loopback TCP 443, optional HTTP 80 | OS-managed socket assignment to the same edge. HTTP redirects only to a validated local authority. No wildcard binds. |
+| LAN | Explicit private interface and address, HTTPS on the configured port or assigned 443 | Approved browser, matching hostname, account, service and grant. Withdraw mDNS on interface loss. No loopback routes. |
+| Temporary Tailscale Serve | A daemon-selected HTTPS port on the node, delivered to a private per-route Unix socket | Socket identity fixes the intended grant. Validate the original authority against the recorded node and port. Never forward dashboard or control endpoints. |
+| Account Service | Operator maps TCP 443 on a dedicated Service IP to loopback TLS, for example `127.0.0.1:24443` for Alice and `:24444` for Bob | Require the assigned wildcard certificate, exact suffix, listener, SNI and authority. Preserve external port 443 in generated URLs. No shared HTTP bridge. |
+| Team viewer | Separate review hostname and destination, for example an operator forward to TLS `127.0.0.1:24445` | Only the authenticated viewer's private socket. Reject app routes, owner tools and dashboards. |
+| Control | OS-protected Unix sockets under a machine-owned runtime directory | Versioned CLI, enrollment, policy and registration operations. No TCP admin listener. |
+| Backend | Default dynamically leased TCP ports 20000–29999 on loopback, private Unix sockets or an approved guest channel | Account agent selects the verified destination. Exclude all assigned ingress ports from allocation. |
+
+Treat a raw TCP loopback target as locally reachable. A successful TLS handshake there proves neither tailnet membership nor visitor identity. A network-only policy is appropriate only where local peers are trusted. Require pairing or independent authentication where that assumption fails. A tailnet grant on one shared IP and port cannot express different browser permissions per hostname. Confirm allowed and denied clients at the real destination.
+
+### Machine policy example
+
+Illustrative target schema for an enrolled Linux machine. The default generated laptop file needs only the local listener and first account. The credentials below are operator-managed file references. This example contains no network grants or currently supported configuration for v0.14.
+
+```yaml
+schema: 1
+local:
+  address: 127.0.0.1
+  port: 1443
+  short_names: davafons
+accounts:
+  - alias: davafons
+    uid: 1001
+    allow: [domain]
+  - alias: xyaman
+    uid: 1002
+    allow: []
+domains:
+  - owner: davafons
+    suffix: davafons.lostcoords.com
+    service: svc:parcela-davafons
+    bind: 127.0.0.1:24443
+    certificate: /etc/parcela/certs/davafons/chain.pem
+    key: /etc/parcela/certs/davafons/key.pem
+    approval: required
+```
+
+The enrollment store assigns each OS account an opaque ID tied to its identity at enrollment. A recycled UID cannot inherit the previous enrollment. Require an explicit `account add` operation for a replacement identity and revoke stale account material. Check alias, UID, zone overlap, reserved names, certificate ownership, port conflicts and pairing requirements before an atomic policy update. No mutable owner-state or enrollment secrets in this file. A machine permission alone publishes nothing.
+
+## Ownership, leases and failure containment
+
+### Process boundaries
+
+- **Installer.** Administrator-only maintenance mode. Verify root-owned, non-writable executable and config paths. Never execute a project command, resolve commands from a developer-controlled PATH or follow user-writable links as root. Use [systemd socket activation](https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html) or [launchd job definitions](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) as platform mechanisms. Test descriptor inheritance, upgrades and logout behavior on each OS.
+- **Edge.** Dedicated unprivileged service identity. Own listener dispatch, TLS sessions, a bounded table of immutable route snapshots, admission and stream cancellation. Persist namespace reservations, machine policy revisions and minimal audit metadata. No developer home scans, GitHub credentials, project DB writes, general shell or arbitrary destination API.
+- **Account agent.** Runs as the developer. Start on demand on the first authorized CLI action. Attaches to the edge over a protected local channel. Retain user SQLite, user secrets and dashboard sessions in the account boundary. A workspace supervisor owns services and lifecycle locks. By default no login restore. Explicit restore at login requires supported user-service setup. On logout, surviving agents may keep running while their sessions are live. If the agent exits, withdraw its routes. A fresh login must revalidate ownership before reattaching.
+- **Reviewer.** Dedicated unprivileged identity with a separately authorized origin and viewer socket. Isolate its repository credentials, task queue, guests and budgets from developer accounts.
+
+Authenticate both sides of control and data channels with platform peer identity and the current enrollment and agent session. On Linux use [Unix peer credentials](https://man7.org/linux/man-pages/man7/unix.7.html). Verify the macOS peer-identity implementation separately. An OS UID authenticates an account, never an upstream, a visitor or a hostname. Require a machine-issued enrollment proof stored outside projects, revoke on account removal and require administrator re-enrollment after an identity mismatch. Same-user native code is inside that user's trust boundary.
+
+Version the protocol independently of the CLI. Reject incompatible writers before mutation. Bind each request to an operation ID and allow safe retry of the same request after a lost reply. Return the applied revision, a redacted error code and a remedy.
+
+Use a bounded control channel per account and a private HTTP channel to that account's agent for traffic. One implementation is a protected per-account Unix socket with peer identity and session verification on every new connection. Never trust a pathname alone. Carry an opaque route handle and generation over the authenticated channel. Strip private metadata before forwarding to an app. The agent resolves the handle against its local verified service table. No caller-supplied URL, socket path or port crosses into a generic edge dialer. Do not put SQLite queries, listener scans or certificate generation under a global request lock.
+
+### Route lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Reserved: Register stable identity
+    Reserved --> Verifying: Owner requests publication
+    Verifying --> Published: Identity + readiness + current policy
+    Verifying --> Unavailable: Conflict or failed prerequisite
+    Published --> Draining: Stop, expiry, evidence loss or revocation
+    Draining --> Reserved: Cancel streams and release backend
+    Unavailable --> Verifying: Explicit retry or safe reconciliation
+    Draining --> Unavailable: Evidence still missing
+    Unavailable --> Reserved: Withdraw
+    Reserved --> [*]: Explicit removal and origin retirement
+```
+
+1. Reserve `(listener, canonical authority)` to an enrolled account, workspace and service. Normalize case, explicit default port and DNS representation once. Deny ambiguous or invalid names. Reserve system and review names before apps. Reject overlapping tenant wildcards. Disable tenant names by default. A stale account or agent disconnect cannot make an existing browser origin available to another owner. Retire old names to avoid inheriting browser cookies and service workers.
+2. An authenticated agent submits `publish` with workspace, endpoint, generation, verified backend handle, intended audience and deadline. The edge derives owner, namespace and allowed listeners from its enrollment and policy. Compare current machine epoch, policy revision, agent instance and expected generation. An identical retry is idempotent. A different owner gets a conflict without disturbing the winner.
+3. The agent verifies the owner lock, boot identity, process birth identity, listener ownership and readiness. Replace mandatory `lsof` and `ps` with native OS facilities. On Linux evaluate [process file descriptors and socket identities](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) in the agent's namespace. On macOS validate supported process and socket inspection APIs against real dev servers. Fail closed on inaccessible or ambiguous evidence. Pin private sockets where stronger isolation is needed. Never assume a reused TCP port denotes the same service.
+4. Commit a route atomically only after admission and upstream verification. Record a monotonically advancing registration revision and receive a lease ID. Separate route liveness from the lifetime of a browser grant. Recheck the live record on every HTTP request and before admitting an upgrade. Use a connection pool per owner, service and generation. Drop pools on replacement.
+5. Start with one-second renewal and a five-second expiry. Renew independently of CLI connections. Use elapsed time that accounts for suspend or invalidate leases on wake before accepting traffic. Deadlines must never gain time from clock changes. Reject stale renewals, delayed withdrawals and old callbacks. On edge restart assign a fresh epoch, start empty and require re-verification. A disconnected authenticated channel immediately blocks new admissions on that channel. A silent freeze is bounded by lease expiry.
+6. Withdrawal first closes admission, then cancels the relevant queued work and streams. Index active operations by enrollment, route, generation and grant. Revoke a single browser without closing other sessions. For a revoked HTTP/2 stream reset only that stream. Bound WebSocket close and finish transport teardown even for a stalled peer. Acknowledge only after cancellation or return an explicit failure. Previously delivered bytes cannot be recalled.
+7. Machine policy changes are staged and validated before swapping snapshots. Apply revocations before accepting new routes. One unavailable optional listener cannot remove healthy listeners. If a bound interface, grant or certificate loses authorization, withdraw the affected route with a reason. Never fall back to a less restrictive path.
+
+**Failure limits.** A machine edge crash disconnects all front-end streams. Supervisors and apps survive. A dead account agent affects only that account. A dead issuer blocks new certificate work and leaves valid loaded chains serving until expiry. A trusted app can still monopolize OS resources. Proxy quotas do not promise whole-machine compute isolation.
+
+Apply global limits before identifying an authority. After identification bound handshakes, connections, HTTP/2 streams, queued bytes, route mutations, open upstreams and certificate jobs per account. Reserve control capacity for renewal, stop and revocation outside normal request queues. Reject overload predictably with 429 for an exceeded account request budget or 503 for unavailable capacity. Use bounded deadlines for stalled handshakes and headers. No unlimited body buffering or generic short timeouts on streaming responses.
+
+## HTTPS and forwarding requirements
+
+### Certificate ownership
+
+- Follow [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280.html) for X.509 profiles and [RFC 9525](https://www.rfc-editor.org/rfc/rfc9525.html) for service identity. Use [rcgen](https://docs.rs/rcgen/latest/rcgen/struct.CertificateParams.html) or an equivalent maintained issuer. Use a machine root whose private key is accessible only during operator maintenance. Delegate leaf issuance to a dedicated low-privilege signer with a rotating intermediate. Restrict signing to eligible local names. Document and test key separation, permitted names, intermediate constraints, renewal, revocation and recovery before trusting it on a real machine.
+- The issuer must independently check the enrolled name and allowed local namespace. Deny external DNS names, unregistered wildcards, arbitrary CSRs and arbitrary SAN lists. Never install user-provided CA material from a project. Keep issuer and TLS private keys out of developer processes, CLI output, guests and logs. Keep signing requests on private authenticated IPC, rate-limit issuance and coalesce concurrent requests for the same name.
+- Use per-name leaves for `.localhost` and approved `.local` addresses. Preserve TLS for reserved stopped local bookmarks. Unknown SNI gets no certificate. Do not rely on `*.localhost`. Prefer cached keys with [rustls certificate selection](https://docs.rs/rustls/latest/rustls/server/trait.ResolvesServerCert.html). For cache misses use bounded asynchronous work after [ClientHello inspection](https://docs.rs/rustls/latest/rustls/server/struct.Acceptor.html). Never perform disk I/O or blocking signing in the synchronous certificate resolver.
+- Start with 24-hour leaves refreshed before the last third of their validity. Cap every child at issuer expiry. Persist only protected keys with atomic writes and validate ownership and permissions before use. Exercise time jumps, sleep, concurrent renewal, short and expired chains, issuer loss and disk-full behavior. Warn well before operator intervention is needed. An untrusted machine root is a diagnostic, never permission to weaken client verification.
+- Keep `trust --print`, `trust --fingerprint` and explicit removal by fingerprint. Explain which OS stores and devices trust the CA. Test clean and existing trust on supported OS releases, a fresh browser profile and non-browser clients. Uninstall never removes unrelated trust. A suspected key compromise requires retiring the exact old trust anchor and re-pairing affected clients.
+- For operator domains, validate the assigned suffix, issuer chain, key match, SANs, validity and file protections before use. Atomically swap the entire chain on change, including a changed intermediate with an identical leaf. Verify the served chain. A failed renewal can keep the last valid chain only under the same authorized binding. Report `renewal_pending`, withdraw on expiry or binding removal and never substitute a local certificate.
+
+### Protocol matrix
+
+The compatibility baseline is the behavior in [router.rs](../src/proxy/router.rs), [the widget injector](../src/proxy/inject.rs), [the device gate](../src/proxy/devices.rs) and the [live fixture suite](../scripts/check-live). Test the external contract before deleting those implementations.
+
+| Surface | Required behavior |
+| --- | --- |
+| TLS and HTTP | Offer TLS 1.2 and 1.3 with ALPN for HTTP/1.1 and HTTP/2. Support HTTP/1.1 to native app backends. Preserve ordinary HTTP redirects on a supported local listener only for validated names. Return 308 with the same path and query and correct advertised HTTPS port. No HTTP/3, h2c, generic CONNECT or open forward proxy. |
+| Host selection | Authenticate listener context independently of headers. Require one valid effective authority. Match SNI, Host and HTTP/2 authority after canonicalization. Reject invalid syntax with 400 and mismatched authorities with 421. Unknown HTTP routes cannot fall through to another app. An eligible local stopped URL returns 503. Reject unknown external names without disclosing registry information. |
+| Header handling | Remove hop-by-hop headers and fields named by Connection. Reconstruct only a negotiated upgrade. Replace forwarded host, scheme and client address from trusted transport context. Strip caller-controlled Parcela metadata, identity and upstream headers. Preserve application Authorization and cookies separately from management credentials. Block application attempts to set reserved cookies. |
+| HTTP bodies | Stream uploads and downloads with backpressure and bounded buffers. Preserve path, escaping, query, redirect location, ETag, ranges, multiple Set-Cookie fields, compression, HEAD, 204, 304, 100 Continue, early hints and trailers where supported. Reject ambiguous framing. Never retry a partially forwarded write. Return 502 for failed upstream connections and 504 for a response-header deadline before a response begins. Cancel upstream work on disconnect. |
+| WebSockets and events | Implement the HTTP/1.1 WebSocket handshake and bidirectional upgrade with bounded copy and cancellation. Support HMR clients and SSE without buffering. Keep unrelated streams alive through changes. Do not advertise HTTP/2 extended CONNECT until implemented and independently tested. Use the ordinary WebSocket fallback in browser acceptance tests. |
+| Widget | Transform only eligible top-level HTML GET document responses. Carry forward the injector's 1 MiB and five-second inspection bounds. Preserve split/chunked tags, nonce selection, CSP, base URL behavior, early hints and pass-through on unsupported encodings. Never relax CSP or transform partial bodies. Remove stale size and validator headers only on modification. Exclude APIs, assets, WebSockets, frames and SSE. |
+| Control paths | Scope control paths to the authorized origin and run. Reserve `/_parcela/` on local app origins. On the LAN reserve only certificate paths and, when enabled, the paired widget script, icon and state endpoints. Other LAN paths belong to the app. Never forward Serve requests to dashboard handlers. Test every transport with the widget on and off. A live `HEAD /_parcela/unavailable` returns 204 with no-store and never calls the application. Only a stopped local navigation can offer an owner-confirmed start. Other stopped requests return 503. No start from a passive request. |
+| Dashboard | Keep one-use five-minute sign-in, time-bounded sessions, same-origin and action-header checks. Separate approved app controls from dashboard sessions. Never route the dashboard via LAN, domain, Serve or viewer ingress. Reject cross-account session and approval reuse. |
+| Browser grants | Enforce approval before forwarding HTTP requests or upgrades. Unapproved document loads can display a waiting page. API calls receive 403 without creating pending requests. Keep pending requests at most 15 minutes and grants at most 12 hours or the run deadline. Revocation covers active streams. Only approved local controls can decide. Expose LAN CA download and fingerprint instructions before admission, never private state. |
+| Tailscale | Preserve mappings unrelated to Parcela. Use dedicated Unix ingress per temporary Serve endpoint. Only this transport may use a daemon-supplied forwarded host, matched to the exact allocated name and port. Check daemon identity on recovery. Service mode receives raw TLS and performs no forwarded identity trust. |
+| LAN | Announce only authorized account-qualified mDNS names on the allowed link after the listener is ready. Verify conflicts independently. On interface replacement withdraw stale names and grants. No alternate direct port on relay removal. Use the same route logic for explicit LAN 443 and high ports. |
+
+Normative references are [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html), [HTTP/1.1 framing](https://www.rfc-editor.org/rfc/rfc9112.html), [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html), [WebSockets](https://www.rfc-editor.org/rfc/rfc6455.html) and [HTTP/2 extended CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html). Set explicit [HTTP/1 limits and timers](https://docs.rs/hyper/latest/hyper/server/conn/http1/struct.Builder.html) and [HTTP/2 stream and header budgets](https://docs.rs/hyper/latest/hyper/server/conn/http2/struct.Builder.html). Treat unsupported behavior as a documented compatibility decision before release.
+
+## What one installation includes
+
+| Capability | Runtime requirement | Degradation if unavailable |
+| --- | --- | --- |
+| Local HTTPS, dashboard, registry, supervision | Parcela and supported OS facilities. Link HTTP, TLS, SQLite and UI assets into the release. | Core must pass with no separate Caddy, OpenSSL executable, Node, Ruby, Python, `lsof`, `ps` or `curl` on PATH. Use a tiny fixture backend, independent of optional integrations. |
+| Privileged provisioning and trust | Supported systemd Linux or launchd macOS and OS trust-store facilities. Document supported distributions, CPU targets and trust-store packages. | Refuse an unsupported installation before mutation. Trust can remain unconfigured with a clear diagnostic. |
+| Project commands and VCS | Project runtimes and declared tools, Git or jj when needed, Docker for Compose | Report only the missing capability. A non-VCS native HTTP project must run without these tools. |
+| LAN discovery | System Bonjour on macOS, Avahi daemon and client library on current Linux path | Disable LAN publication with an actionable error. Preserve local HTTPS. |
+| Tailnet | Connected Tailscale daemon and supported client or LocalAPI, operator grants and DNS or certificates for custom domains | Show the missing prerequisite. No provisioning or sharing on the user's behalf. |
+| GitHub | App configuration, repository authorization and existing reviewer-specific tooling where required | Leave reviews disabled without blocking development. Never silently use the host's personal GitHub login. |
+| Offline VM review | Supported Linux x86-64, KVM, QEMU, trusted guest image and documented Python and sandbox helpers | Refuse the review. Never run a PR on the host as fallback. |
+
+Replace mandatory shell probes in [process inspection](../src/process.rs). Remove Caddy trust operations, download scripts and host binary checks. Eliminate optional shell-based update and telemetry calls from the normal launch path. Keep the existing telemetry opt-out, send no route names, paths or credentials, and make network failures immaterial to local startup. Preserve OS and package-manager ownership of updates.
+
+## Verification and operating budgets
+
+These are proposed gate thresholds, not measured performance. Validate against the same rig on v0.14 and the candidate. Record CPU, memory, OS, compiler, release profile, tested clients, fixture versions and raw counts. Change a threshold only by recording the measurement, tradeoff and review decision.
+
+| ID | Reproducible acceptance test | Pass condition |
+| --- | --- | --- |
+| N1 | Build fresh Linux and macOS packages for x86-64 and arm64. Install on clean hosts without package managers on the core PATH. Launch, trust, restart, update, uninstall and reinstall. | One managed artifact. One identifiable service owner per role. No Caddy dependency or root-owned developer files. A policy rerun makes no changes. Verify no stale listeners or unsolicited trust. |
+| N2 | Run the two-worktree fixture with a real Vite HMR app, Rails streaming, WebSocket, SSE and a persistent h2 client. Perform 100 B start/stop cycles. | Zero unexpected A disconnects, route misdeliveries, edge restarts or global reloads. Only B enters stopped state. Confirm a source edit updates a live browser without reconnecting. |
+| N3 | Two actual OS users request the same app name. Test enrollment over an existing name or tenant suffix, conflicting claims, stale withdrawals, reused ports and agent replacement. | Deterministic stable origins. First valid registration survives. No misdelivery to a different owner or cross-account dashboard, logs, approvals or controls. Ordinary local app URLs and direct backend ports remain reachable by trusted local peers. |
+| N4 | Freeze, kill and restart agent, issuer, edge and supervisor separately. Exercise forced shutdown, sleep, reboot and incomplete registry writes. | A silent owner loses visibility within five seconds plus one scheduling tick, at most six seconds in the fixture. After wake, no request before reconciliation. Healthy app PIDs survive edge-only restart. No inherited one-off grants. |
+| N5 | Revoke one of two browser grants during WebSocket, SSE, upload and multiplexed HTTP/2 traffic. Race withdrawal with an upgrade. Retry a saved device cookie after restart and grant expiry. | New admissions stop before acknowledgment. Affected streams cancelled within two seconds under test load. Expired cookie grants require pairing again. No unrelated grant disconnects. A stale generation cannot cancel its successor. |
+| N6 | Run two accounts. Give Alice a test quota of 32 active streams, hold them open and exceed the limit. Bob runs 10 requests/s with a persistent stream for 60 seconds. Repeat during route mutations and slow worker probes. | No Bob failures, lease loss or disconnects. Bob's p99 latency stays below twice his unloaded baseline plus 10 ms. Alice can always stop or revoke. Per-account usage returns to baseline after teardown. |
+| N7 | Transfer a 256 MiB upload and download with slow clients. Cancel mid-stream. Measure 1,000 warmed loopback requests through the edge and directly against the app. | Peak incremental proxy RSS below 32 MiB for one transfer. Bounded queues, cancelled backend, no growing descriptor count. Proposed p95 added latency at most 5 ms on the reference host. |
+| N8 | Verify TLS chains, wrong SNI and authority, issuer offline, expired binding, key rotation, identical leaf with a new intermediate, CA removal, unknown host and tenant isolation. | No certificate or route outside assignment. Healthy routes stay live. Fresh browsers and CLI clients validate only the intended trust. Verify behavior without relying on insecure TLS flags. |
+| N9 | Test authorized disposable LAN, temporary Serve and each dedicated Service from allowed and denied devices. Revoke, change network, restart and run `down`. | Verify external behavior, withdrawal of owned mDNS and temporary Serve entries, retained operator DNS and unrelated services. Test previous IPs and local direct-forward access. |
+| N10 | Exercise a private test PR, changed head, access loss, observer replacement, failed check reporting and hard reset. | No execution on open. Explicit approved revision only. No guest HTTP ingress. Revoked input and frames stop, guest disappears, check reconciliation leaves evidence without secrets. |
+| N11 | Interrupt installation and migration at each durable write. Include occupied ports, stale jobs, two user roots, unrelated Caddy, mismatched agent and an old user binary. | Repeating the plan identifies remaining steps. No source loss, forced ownership change, unapproved sharing, silent version fallback or unrelated listener modifications. |
+
+### Implementation seams
+
+| Existing area | Keep | Replace |
+| --- | --- | --- |
+| [Owner and registry](../docs/app/views/pages/architecture.html.md#ownership) | Project parsing, service graphs, readiness, private SQLite, ownership locks and safe recovery | File-based proxy synchronization with explicit publication and withdrawal messages |
+| [Proxy routes](../src/proxy/router.rs) | Naming, port ownership evidence, expiry policy and tests | Rendered Caddy JSON and reloads with typed listener, route and grant snapshots |
+| [Proxy management](../src/proxy/mod.rs) | Diagnostics and user-facing trust controls | Caddy process and admin integration with machine enrollment and native identity management |
+| [Dashboard](../src/proxy/dashboard.rs) | Local actions, static UI and per-account authorization | Proxy-supplied request metadata with a checked account-channel context |
+| [Sharing](../src/share.rs) | Transport planning, consent and cleanup | Per-account port bridges and LAN relay dispatch with machine policy and listener assignments |
+| [Process checks](../src/process.rs) | Birth identity, lease ownership and safe refusal | Shell inspection dependencies with platform adapters |
+
+**CI must prove execution.** Replace early-success branches when Caddy is absent in [proxy tests](../tests/proxy.rs). Port [check-live](../scripts/check-live) and the device, account and review fixtures. Require named case counts and report which host capabilities were missing. Run the native job where invoking `caddy` fails the job. A skipped platform is unverified. Store redacted reports per release target. Keep a separate comparison fixture for v0.14 while developing, then retire it from mandatory release dependencies.
+
+**Diagnostics.** `status --current --json` and the dashboard expose account alias, workspace, generation, service, URL, transport, admission, grant expiry, route state, reason, observed time and remote verification status. `doctor` checks machine version, enrollment, protocol compatibility, listener and issuer health, agent handshake, listener evidence and provider dependencies. Retain explicit reasons such as `name_conflict`, `account_disabled`, `lease_expired`, `binding_changed`, `certificate_invalid`, `renewal_pending`, `quota_exceeded` and `publisher_failed`. Include a suggested owner or operator action. Never expose tokens, query strings, raw headers, session cookies, private keys or another account's project inventory.
+
+**Go or no-go.** The native core, mandatory protocol cases and both OS installation paths must pass before replacement. A failed optional integration must be disabled and its support status disclosed. Do not remove a working transport from a supported deployment until its replacement has passed there. Keep production on the last verified release if these criteria fail. Do not introduce a second runtime routing architecture.
