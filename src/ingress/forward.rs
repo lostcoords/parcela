@@ -1,6 +1,7 @@
 //! Shared HTTP policy for both downstream protocols. Each backend channel
 //! carries one request, so no queued write can escape into a new publication.
 use super::{
+    Grants,
     lease::{Operation, Reservation},
     policy,
 };
@@ -176,10 +177,16 @@ pub(super) async fn handle(
     let Some(route) = conn.reservation.current() else {
         return unavailable(&req, &conn);
     };
-    if let Some(grants) = &route.grants
-        && let Some(response) = grants.consent(&req, &conn.identity, conn.name.as_str(), conn.port)
-    {
-        return response;
+    if let Some(grants) = &route.grants {
+        if grants.is_preview() {
+            if let Some(reply) = grants.preview_request(&mut req, &conn, &route).await {
+                return reply;
+            }
+        } else if let Some(response) =
+            grants.consent(&req, &conn.identity, conn.name.as_str(), conn.port)
+        {
+            return response;
+        }
     }
     let op = match route.enter(req.headers(), &conn.identity, conn.streams.clone()) {
         Ok(op) => op,
@@ -187,7 +194,9 @@ pub(super) async fn handle(
     };
     let shared = op.route.grants.is_some();
     let dashboard = op.route.dashboard;
-    if req.uri().path().starts_with("/_parcela/") {
+    if !op.route.grants.as_ref().is_some_and(Grants::is_preview)
+        && req.uri().path().starts_with("/_parcela/")
+    {
         return empty(
             if !shared
                 && req.method() == Method::HEAD

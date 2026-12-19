@@ -180,7 +180,7 @@ impl Pairing {
     }
 }
 
-fn token() -> String {
+pub(super) fn token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 

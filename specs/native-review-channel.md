@@ -2,7 +2,7 @@
 
 **PARC-107 · B11 · Gate E stays closed.** This check exercises one
 [edge backend](../src/ingress/backend.rs) and one synthetic app per disposable
-KVM guest. Neither CLI starts it. It has no GitHub access, source export,
+KVM guest. Neither CLI starts it. The channel-only check has no GitHub access, source export,
 browser admission, certificate handling or preview route. The
 [review contract](native-ingress-contract.md#one-execution-path-for-pull-requests)
 still applies to any deployment.
@@ -93,3 +93,49 @@ checks, a private PR and cross-account capacity are separate tests. The
 launcher runs as the non-root test operator with a local image digest.
 A dedicated broker identity, independently approved images and source,
 durable capacity and crash recovery are still required before launch.
+
+## Direct browser handoff in a disposable guest
+
+A separate Linux x86-64 fixture runs a synthetic controller at
+`review.localhost` and a random, single-use launch name on another HTTPS
+origin. It uses a private test CA in temporary NSS profiles. It never
+reads a repository, SSH identity, provider token or a developer browser.
+The two origins use high loopback ports. An external route is unavailable.
+
+Run the same signed image inputs described above with
+`scripts/check-native-review-browser-vm` after installing the
+`tests/fixtures/hmr` dependencies. Set `PARCELA_CHROMIUM_EXECUTABLE` to the
+Linux browser executable to test. The stage, keys, profiles and writable
+guest state are disposable.
+
+1. Visiting the trusted fixture shows a consent form. The initial click opens
+   a separate progress tab and starts a verified, fixed guest. The synthetic
+   controller receives a single-use ticket over a pipe and sends it in one
+   form POST with [strict-origin referrer policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Referrer-Policy).
+2. The preview edge checks the exact origin, authenticated transport peer,
+   cross-site top-level navigation, body and deadline. It consumes the
+   ticket once under a lock. No exchange data goes to the guest. A minimal
+   no-store bootstrap sets a host-only browser cookie and navigates to
+   `/`. The tab has no opener and receives no review path or controls.
+3. The guest serves its own assets and paths. An accepted verification is
+   good for at most 20 seconds from the start of that check. The ordinary
+   five-second heartbeat cannot extend it. A ticket expires by 60 seconds
+   and a launch by five minutes from the start of boot. Withdrawing the
+   lease drains streams before the fixture destroys the guest.
+
+On 19 December 2026 both Chromium 155 and Brave 156 confirmed the
+cross-site POST, root HTML, JavaScript, API, escaped query, login redirect,
+host-only session cookie, deep reload, WebSocket and SSE. A second clean
+profile could not open the copied URL. The first run exposed a browser
+network error for an empty 403 document. The edge now gives a plain-text
+denial for an unauthenticated top-level navigation. Successful runs measured
+8,960 and 8,967 ms from fixture boot request through verified attachment.
+From the Stop click through cancellation, guest exit and controller
+acknowledgment took 163 and 151 ms respectively. These are individual
+observations, not a capacity estimate.
+
+The controller supplies synthetic approval, session and peer evidence.
+Deadline tests use paused time. No private GitHub repository, actual Mac,
+tailnet, operator DNS, production image, persistent budget or crash
+reconciliation has been established by this test. Browser scripts can
+retain delivered data after the guest ends. Keep B10–B12 and N10 open.

@@ -1,0 +1,365 @@
+//! A private launch has exactly one bootstrap. The review service owns the
+//! live authorization and the guest. The edge knows neither GitHub credentials
+//! nor a source URL. An app response can never opt into this handoff.
+#[cfg(test)]
+mod tests;
+
+use super::{COOKIE, Deadline, Grant, Grants, cookie};
+use crate::ingress::{
+    Access, Backend, Claim, Lease, Publication,
+    forward::{self, Connection, Payload, Reply},
+    lease::Route,
+    policy,
+};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    HeaderMap, Method, Request, StatusCode,
+    body::Bytes,
+    header::{self, HeaderValue},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::{Arc, LazyLock, Mutex, Weak},
+    time::Duration,
+};
+use tokio::time::timeout;
+use uuid::Uuid;
+
+pub const PATH: &str = "/_parcela/admit";
+const CHECK: Duration = Duration::from_secs(20);
+const TICKET: Duration = Duration::from_secs(60);
+const GUEST: Duration = Duration::from_secs(300);
+
+/// Create immediately before boot. The absolute clock cannot slide with
+/// polling, a delayed attachment or a subsequent authorization check.
+pub struct Launch {
+    id: Uuid,
+    session: Uuid,
+    peer: String,
+    control: String,
+    end: Deadline,
+    checks: u64,
+}
+
+/// The review service starts its clock *before* contacting the provider.
+/// Late or out-of-order checks cannot revive the previous lease.
+pub struct Check {
+    launch: Uuid,
+    session: Uuid,
+    sequence: u64,
+    until: Deadline,
+}
+
+impl Launch {
+    /// Only the isolated loopback proof is available. An external namespace
+    /// needs a dedicated preview allocation independent of trusted shares.
+    pub fn local_fixture(id: Uuid, session: Uuid, port: u16) -> Result<Self> {
+        ensure!(
+            !id.is_nil() && !session.is_nil() && port >= 1024,
+            "invalid fixture"
+        );
+        Ok(Self {
+            id,
+            session,
+            peer: "127.0.0.1".into(),
+            control: format!("https://review.localhost:{port}"),
+            end: Deadline::after(GUEST)?,
+            checks: 0,
+        })
+    }
+
+    pub fn name(&self) -> String {
+        format!("pr-{}.localhost", self.id.simple())
+    }
+
+    pub fn start_check(&mut self) -> Result<Check> {
+        self.checks = self
+            .checks
+            .checked_add(1)
+            .context("check sequence exhausted")?;
+        Ok(Check {
+            launch: self.id,
+            session: self.session,
+            sequence: self.checks,
+            until: Deadline::after(CHECK)?.capped(self.end),
+        })
+    }
+
+    fn accepted(&self, check: Check) -> Result<Deadline> {
+        ensure!(
+            check.launch == self.id
+                && check.session == self.session
+                && check.sequence == self.checks
+                && check.until.live(),
+            "stale review decision"
+        );
+        Ok(check.until.capped(self.end))
+    }
+
+    /// Consume the launch, a current successful check and a never-used
+    /// reservation together. The caller delivers the ticket only in a form
+    /// on the trusted site, never in a URL or to the VM.
+    pub fn ready(
+        self,
+        claim: &Claim,
+        backend: Arc<dyn Backend>,
+        verified: Check,
+    ) -> Result<(Preview, Ticket)> {
+        let until = self.accepted(verified)?;
+        ensure!(
+            claim.purpose.is_none() && claim.id == self.id && claim.name == self.name(),
+            "wrong review reservation"
+        );
+        let lease = claim.bind(
+            Publication {
+                run: 1,
+                revision: 1,
+            },
+            backend,
+            Access::Paired,
+        )?;
+        let ticket = Ticket(super::pairing::token());
+        let admission = Arc::new(Admission {
+            peer: self.peer.clone(),
+            control: self.control.clone(),
+            end: self.end,
+            exchange: Mutex::new(Exchange::Fresh {
+                digest: Sha256::digest(ticket.0.as_bytes()).into(),
+                until: Deadline::after(TICKET)?.capped(self.end),
+            }),
+        });
+        let grants = lease.live_grants()?;
+        ensure!(
+            grants.preview.set(Arc::downgrade(&admission)).is_ok() && lease.renew_through(until),
+            "preview closed"
+        );
+        Ok((
+            Preview {
+                lease,
+                launch: self,
+                until,
+                _admission: admission,
+            },
+            ticket,
+        ))
+    }
+}
+
+/// No Debug, Serialize or Clone. Only the trusted form builder needs this.
+pub struct Ticket(String);
+impl Ticket {
+    pub fn into_form_value(self) -> String {
+        self.0
+    }
+}
+
+#[must_use = "dropping the review owner closes the preview"]
+pub struct Preview {
+    lease: Lease,
+    launch: Launch,
+    until: Deadline,
+    _admission: Arc<Admission>,
+}
+
+impl Preview {
+    pub fn start_check(&mut self) -> Result<Check> {
+        self.launch.start_check()
+    }
+
+    /// Only after a positive review-service decision for the same launch.
+    /// Drop or withdraw immediately on a negative decision.
+    pub fn verified(&mut self, check: Check) -> Result<()> {
+        ensure!(self.until.live(), "authorization expired");
+        let until = self.launch.accepted(check)?;
+        ensure!(self.lease.renew_through(until), "preview closed");
+        self.until = until;
+        Ok(())
+    }
+
+    pub fn heartbeat(&self) -> bool {
+        self.lease.renew_through(self.until)
+    }
+
+    pub async fn withdraw(self) -> std::io::Result<()> {
+        self.lease.withdraw().await
+    }
+}
+
+pub(super) struct Admission {
+    peer: String,
+    control: String,
+    end: Deadline,
+    exchange: Mutex<Exchange>,
+}
+
+enum Exchange {
+    Fresh { digest: [u8; 32], until: Deadline },
+    Used { _grant: Grant },
+}
+
+fn exact(headers: &HeaderMap, name: &'static str, value: &str) -> bool {
+    let mut fields = headers.get_all(name).iter();
+    fields.next().is_some_and(|field| field == value) && fields.next().is_none()
+}
+
+impl Admission {
+    fn eligible(&self, req: &Request<Payload>, peer: &str) -> bool {
+        let h = req.headers();
+        self.peer == peer
+            && req.method() == Method::POST
+            && req.uri().query().is_none()
+            && req.uri().path() == PATH
+            && !policy::websocket(req)
+            && exact(h, "origin", &self.control)
+            && exact(h, "sec-fetch-dest", "document")
+            && exact(h, "sec-fetch-mode", "navigate")
+            && exact(h, "sec-fetch-site", "cross-site")
+            && exact(h, "content-type", "application/x-www-form-urlencoded")
+            && exact(h, "content-length", "71")
+            && !h.contains_key(header::TRANSFER_ENCODING)
+            && !h.contains_key(header::EXPECT)
+            && !h.contains_key(header::COOKIE)
+            && !h.contains_key(header::AUTHORIZATION)
+            && self.end.live()
+            && matches!(*self.exchange.lock().expect("admission"), Exchange::Fresh {until, ..} if until.live())
+    }
+
+    fn redeem(&self, grants: &Grants, body: &[u8]) -> Result<Reply> {
+        let token = body.strip_prefix(b"ticket=").context("invalid admission")?;
+        ensure!(
+            token.len() == 64 && token.iter().all(u8::is_ascii_hexdigit),
+            "invalid ticket"
+        );
+        let digest: [u8; 32] = Sha256::digest(token).into();
+        let mut exchange = self.exchange.lock().expect("admission");
+        ensure!(
+            matches!(&*exchange, Exchange::Fresh {digest:expected,until} if *expected==digest && until.live()),
+            "invalid admission"
+        );
+        let secret = super::pairing::token();
+        let grant = grants.issue(&self.peer, &secret, self.end)?;
+        *exchange = Exchange::Used { _grant: grant };
+        bootstrap(&secret, self.end.remaining())
+    }
+}
+
+impl Grants {
+    pub(in crate::ingress) async fn preview_request(
+        &self,
+        req: &mut Request<Payload>,
+        conn: &Connection,
+        route: &Route,
+    ) -> Option<Reply> {
+        let deny = || Some(forward::empty(StatusCode::FORBIDDEN));
+        let Some(admission) = self.preview.get().and_then(Weak::upgrade) else {
+            return deny();
+        };
+        if req.uri().path() != PATH {
+            if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+                let origin = if conn.port == 443 {
+                    format!("https://{}", conn.name.as_str())
+                } else {
+                    format!("https://{}:{}", conn.name.as_str(), conn.port)
+                };
+                if !exact(req.headers(), "origin", &origin)
+                    || !exact(req.headers(), "sec-fetch-site", "same-origin")
+                {
+                    return deny();
+                }
+            }
+            if req.method() == Method::GET
+                && exact(req.headers(), "sec-fetch-mode", "navigate")
+                && exact(req.headers(), "sec-fetch-dest", "document")
+                && self.check(req.headers(), &conn.identity).is_none()
+            {
+                let mut page = forward::empty(StatusCode::FORBIDDEN);
+                let headers = page.headers_mut();
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/plain; charset=utf-8"),
+                );
+                headers.insert(
+                    "x-content-type-options",
+                    HeaderValue::from_static("nosniff"),
+                );
+                headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+                headers.insert(
+                    "content-security-policy",
+                    HeaderValue::from_static(
+                        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+                    ),
+                );
+                *page.body_mut()=Full::new(Bytes::from_static(b"This preview is private. Open the original review page to request a new launch."))
+                    .map_err(|n|match n{}).boxed_unsync();
+                return Some(page);
+            }
+            if cookie(req.headers(), COOKIE).is_err() {
+                return deny();
+            }
+            return None;
+        }
+        // Neither a malformed exchange nor an already admitted session
+        // can forward this exact path to the untrusted app.
+        if !admission.eligible(req, &conn.identity) {
+            return deny();
+        }
+        let Some(_quota) = conn.streams.take() else {
+            return Some(forward::empty(StatusCode::TOO_MANY_REQUESTS));
+        };
+        let read = http_body_util::Limited::new(req.body_mut(), 71).collect();
+        let Ok(Ok(body)) = timeout(Duration::from_secs(2), read).await else {
+            return deny();
+        };
+        if body.trailers().is_some() || !route.active() {
+            return deny();
+        }
+        let reply = admission.redeem(self, &body.to_bytes()).ok().or_else(deny);
+        if !route.active() {
+            return deny();
+        }
+        reply
+    }
+}
+
+const GO: &str = "location.replace('/')";
+static CSP: LazyLock<HeaderValue> = LazyLock::new(|| {
+    let hash = STANDARD.encode(Sha256::digest(GO.as_bytes()));
+    HeaderValue::from_str(&format!("default-src 'none'; script-src 'sha256-{hash}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")).expect("static bootstrap policy")
+});
+
+fn bootstrap(secret: &str, remaining: Duration) -> Result<Reply> {
+    ensure!(remaining.as_secs() > 0, "preview expired");
+    let mut reply = forward::empty(StatusCode::OK);
+    let h = reply.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    h.insert(
+        header::SET_COOKIE,
+        format!(
+            "{COOKIE}={secret}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+            remaining.as_secs()
+        )
+        .parse()?,
+    );
+    h.insert("content-security-policy", CSP.clone());
+    h.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    let html = format!(
+        "<!doctype html><title>Opening preview</title><script>{GO}</script><a href=/>Open preview</a>"
+    );
+    *reply.body_mut() = Full::new(Bytes::from(html))
+        .map_err(|n| match n {})
+        .boxed_unsync();
+    Ok(reply)
+}

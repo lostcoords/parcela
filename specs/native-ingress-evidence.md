@@ -70,3 +70,35 @@ The installed Linux guest at `a9c79ab5` passed 31 groups. The additional checks 
 The [four-boot Linux fixture](native-lifecycle-evidence.md) at `017fa231` passed 22 groups, including resuming interrupted disablement and uninstall, assignment of new runtime identities, persistent directory checks, retained groups and the cold-boot session boundary. The [clean core guest](native-core-evidence.md) tested an actual upgrade from an earlier native build and checked for unsolicited network activity. These measurements use separate fixtures and their counts overlap. No released installation was reset.
 
 With the private input and worktree changes integrated, the [installation guest](native-installation.md) passed 35 groups. Alice and Bob each launched a workspace through an authenticated dashboard request. They used different private values, literal dollar signs, an explicit unset and a checkout-specific executable search path. An invalid mode and changed inputs blocked approval. Moving the checkout and removing the inputs still allowed run-checked stop by ID. A second checkout received no private inputs or inherited shell marker. The same guest verified [plain, Git and jj moves](native-worktrees.md) and tool-free discovery.
+
+## Account health, moves and quota changes
+
+Local main at `75b62f99` passed 38 installed Linux groups. The additional
+health checks used an enrolled account before its first login, then an
+authenticated dashboard with two runs and a live stream. The cold probe
+neither started an agent nor allocated an origin. Lowering limits rejected
+new traffic without terminating existing work. A stopped issuer made
+readiness fail while cached TLS continued to work. Resuming the issuer
+restored readiness without restarting the agent.
+
+The first limit-change run exposed a race between the next owner operation
+and the agent's periodic policy refresh. Mutations now read the current
+policy before sending. A concurrent change still returns an explicit error.
+A separate test pauses the first registration across a policy change.
+Protocol 3 uses immutable binding IDs so renewal for 1,024 runs and
+2,048 endpoints fits one bounded control frame. An older writer could not
+submit a valid-looking stop.
+
+A checkout now keeps its original physical identity through setup, service,
+probe and stop commands, data claims, recovery and publication checks.
+A missing checkout lost routing before its owner stopped the run by ID.
+The [worktree guide](native-worktrees.md) describes verified moves.
+The isolated PostgreSQL 18.6 and Docker/Compose retention checks also passed.
+No container launch support is implied.
+
+On Linux the release suite reported 350 library tests passed and 11
+ignored. The native subset passed 139 with seven ignored. We ran the
+separate listener, machine, certificate, Vite and dashboard checks as
+well. The unprivileged macOS release, native, listener and trust fixtures
+passed. Their temporary keychains and loopback probes do not verify the
+system installation, system trust, or concurrent installed logins.

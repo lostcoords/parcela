@@ -125,6 +125,10 @@ impl Reservation {
         let mut slot = self.slot.lock().expect("route slot");
         if let Some(current) = slot.as_ref() {
             ensure!(!current.active(), "name already published");
+            ensure!(
+                !current.grants.as_ref().is_some_and(Grants::is_preview),
+                "preview origin already used"
+            );
             ensure!(publication > current.publication, "stale publication");
         }
         let (owner, life) = Owner::start(TTL)?;
@@ -176,6 +180,13 @@ impl Lease {
         self.grants
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("local publication"))
+    }
+
+    pub(super) fn renew_through(&self, end: super::lifetime::Deadline) -> bool {
+        matches!(self.listener.has_changed(), Ok(false))
+            && self.evidence.live()
+            && super::lifetime::Deadline::after(TTL)
+                .is_ok_and(|beat| self.life.renew_until(beat.capped(end)))
     }
 
     /// A late heartbeat cannot revive a dead publication.

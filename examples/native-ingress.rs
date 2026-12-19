@@ -3,23 +3,15 @@
 use anyhow::{Context, Result, ensure};
 use parcela::ingress::grant::Pairing;
 use parcela::ingress::{Access, Backend, Channel, Grant, Lease, Listener, Opening, Publication};
-use rcgen::{
-    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose,
-};
-use rustls::{pki_types::PrivatePkcs8KeyDer, sign::CertifiedKey};
-use std::{io::Write, net::Ipv4Addr, num::NonZeroU16, time::Duration};
+#[path = "common/pki.rs"]
+mod pki;
+use std::{net::Ipv4Addr, num::NonZeroU16, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     net::TcpListener,
 };
 use uuid::Uuid;
 
-struct Binding {
-    hostname: String,
-    account: Uuid,
-    certificate: CertifiedKey,
-}
 struct TestApp(NonZeroU16);
 impl Backend for TestApp {
     fn open(&self) -> Opening<'_> {
@@ -33,42 +25,6 @@ impl Backend for TestApp {
 }
 
 const NAMES: [&str; 2] = ["alpha.localhost", "beta.localhost"];
-
-fn bindings(
-    accounts: [Uuid; 2],
-    provider: &rustls::crypto::CryptoProvider,
-) -> Result<Vec<Binding>> {
-    let mut root = CertificateParams::default();
-    root.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    root.distinguished_name
-        .push(DnType::CommonName, "Parcela test only");
-    root.key_usages.push(KeyUsagePurpose::KeyCertSign);
-    let key = KeyPair::generate()?;
-    let ca = root.self_signed(&key)?;
-    std::fs::File::create_new("ca.pem")?.write_all(ca.pem().as_bytes())?;
-    let issuer = Issuer::new(root, key);
-    let mut names = Vec::new();
-    for (hostname, account) in NAMES.into_iter().zip(accounts) {
-        let key = KeyPair::generate()?;
-        let mut params = CertificateParams::new(vec![hostname.to_owned()])?;
-        params.distinguished_name.push(DnType::CommonName, hostname);
-        params
-            .extended_key_usages
-            .push(ExtendedKeyUsagePurpose::ServerAuth);
-        let leaf = params.signed_by(&key, &issuer)?;
-        let certificate = CertifiedKey::from_der(
-            vec![leaf.der().clone()],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-            provider,
-        )?;
-        names.push(Binding {
-            hostname: hostname.to_owned(),
-            account,
-            certificate,
-        });
-    }
-    Ok(names)
-}
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
@@ -87,12 +43,7 @@ async fn main() -> Result<()> {
     let accounts = [Uuid::new_v4(), Uuid::new_v4()];
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, ports[0].get())).await?;
     let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut certs = rustls::server::ResolvesServerCertUsingSni::new();
-    let bindings = bindings(accounts, &provider)?;
-    for binding in bindings {
-        ensure!(accounts.contains(&binding.account), "invalid fixture");
-        certs.add(&binding.hostname, binding.certificate)?;
-    }
+    let certs = pki::server(&NAMES, None, &provider)?;
     let (server, registry) = Listener::local(vec![socket], std::sync::Arc::new(certs), provider)?;
     let claims = NAMES
         .iter()

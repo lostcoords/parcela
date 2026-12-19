@@ -35,6 +35,13 @@ impl Deadline {
         })
     }
 
+    pub(super) fn capped(self, other: Self) -> Self {
+        Self {
+            instant: self.instant.min(other.instant),
+            boot: self.boot.min(other.boot),
+        }
+    }
+
     pub(super) fn remaining(self) -> Duration {
         let Ok(now) = elapsed() else {
             return Duration::ZERO;
@@ -87,13 +94,14 @@ impl Owner {
     }
 
     pub fn renew(&self, ttl: Duration) -> bool {
+        Deadline::after(ttl).is_ok_and(|deadline| self.renew_until(deadline))
+    }
+
+    pub(super) fn renew_until(&self, next: Deadline) -> bool {
         self.until.send_if_modified(|deadline| {
-            if !deadline.live() {
+            if !deadline.live() || !next.live() {
                 return false;
             }
-            let Ok(next) = Deadline::after(ttl) else {
-                return false;
-            };
             *deadline = next;
             true
         })

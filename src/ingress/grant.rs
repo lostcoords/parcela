@@ -2,6 +2,7 @@
 //! Store token digests only. Its revocation leaves other grants on the same
 //! connection alone. Browser enrollment and issuing the cookie are separate.
 mod pairing;
+pub mod preview;
 use super::lifetime::{Deadline, Lifetime, Owner};
 use anyhow::{Result, ensure};
 use hyper::HeaderMap;
@@ -19,6 +20,7 @@ pub const COOKIE: &str = "__Host-parcela-access";
 pub(super) struct Grants {
     entries: Arc<Mutex<HashMap<[u8; 32], Entry>>>,
     pairing: Arc<OnceLock<Weak<Mutex<pairing::Visitors>>>>,
+    preview: Arc<OnceLock<Weak<preview::Admission>>>,
 }
 
 struct Entry {
@@ -36,6 +38,10 @@ impl Grant {
 }
 
 impl Grants {
+    pub(super) fn is_preview(&self) -> bool {
+        self.preview.get().is_some()
+    }
+
     /// 'peer' is the verified private transport identity, never a header.
     /// Bind LAN grants to the visitor address. A peer change needs reapproval.
     pub fn approve(&self, peer: &str, token: &str, ttl: Duration) -> Result<Grant> {
