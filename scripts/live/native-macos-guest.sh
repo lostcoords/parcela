@@ -125,6 +125,7 @@ issuer_pid=$(job_pid "$issuer")
 [[ $(owner "$issuer_pid") == "$(id -u _parcela_issuer)" ]]
 [[ $(id -u _parcela_issuer) != "$(id -u _parcela_edge)" ]]
 for role in _parcela_edge _parcela_issuer; do
+    [[ $(as_user "$role" /usr/bin/id -u) == "$(id -u "$role")" ]]
     [[ $(id -u "$role") == "$(id -g "$role")" ]]
     dscl . -read "/Users/$role" UserShell | grep -Fq /usr/bin/false
     dscl . -read "/Users/$role" NFSHomeDirectory | grep -Fq /var/empty
@@ -152,6 +153,46 @@ chmod 400 "$probe"
 reject '' as_user "$bob" /bin/test -r "$probe"
 rm "$probe"
 echo 'PASS two non-login roles, ACL boundaries, key separation and stable reconciliation'
+
+# Occupy only the private claim pathname. The edge receives both TCP
+# descriptors, fails before acknowledging them and is restarted by launchd.
+# The old build must come back without committing any requested changes.
+run=$state/run/edge
+claim=$run/control.claim
+receipt=$state/installation.json
+cp "$config/machine.yaml" "$results/before"
+cp "/Library/LaunchDaemons/$edge.plist" "$results/edge-before"
+if [[ -S $claim && ! -L $claim ]]; then as_user _parcela_edge /bin/rm "$claim"; fi
+[[ ! -e $claim && ! -L $claim ]]
+as_user _parcela_edge /usr/bin/touch "$claim"
+reject 'listener handover rolled back' "$second" install --port 38437 --disable "$alice"
+as_user _parcela_edge /bin/rm "$claim"
+[[ ! -e $state/switching && ! -e $state/prepare-fence.json && $(job_pid "$edge") != "$edge_pid" ]]
+cmp "$config/machine.yaml" "$results/before"
+cmp "/Library/LaunchDaemons/$edge.plist" "$results/edge-before"
+cmp "$exe" "$first"
+as_user "$alice" /bin/test -r "$state/accounts/$a_id/proof"
+"$first" install >"$results/recovered"
+[[ $(field "$results/recovered" changed) == false ]]
+
+# The running process already owns this lock. Block both the attempted
+# replacement and the restoration, then boot out the failed job. This leaves
+# the precise on-disk state of interruption between restoring its plist and
+# bootstrapping it. Replanning must first start and authenticate the old edge.
+lock=$run/control.lock
+[[ ! -L $lock && -f $lock && $(stat -f '%u:%Lp:%l' "$lock") == "$(id -u _parcela_edge):600:1" ]]
+as_user _parcela_edge /bin/chmod 000 "$lock"
+reject 'rollback not verified' "$second" install --port 38437
+[[ $(field "$receipt" pending.stage) == claiming && ! -e $state/switching && -e $state/prepare-fence.json ]]
+cmp "/Library/LaunchDaemons/$edge.plist" "$results/edge-before"
+launchctl bootout "system/$edge"
+as_user _parcela_edge /bin/chmod 600 "$lock"
+"$first" install >"$results/restarted"
+[[ $(field "$results/restarted" changed) == false && ! -e $state/prepare-fence.json ]]
+[[ $(owner "$(job_pid "$edge")") == "$(id -u _parcela_edge)" ]]
+cmp "$config/machine.yaml" "$results/before"
+as_user "$alice" "$stage/native-macos-app" --probe-loopback 38437
+echo 'PASS failed launchd claim, prior policy retention and interrupted rollback recovery'
 
 project() {
     local user=$1 dir
@@ -205,6 +246,15 @@ reject 'quota' as_user "$alice" "$cli" --json -C "$(project "$alice")" up
 approval="$state/approvals/$a_id/names"
 as_user "$alice" /bin/test -w "$approval"
 as_user _parcela_issuer /bin/test -r "$approval"
+for binding in "$approval"/*; do
+    [[ ! -L $binding && -f $binding && ${binding##*/} =~ ^[0-9a-f-]{36}$ ]]
+    [[ $(stat -f '%u:%g:%Lp:%l' "$binding") == "$(id -u "$alice"):$(id -g _parcela_issuer):640:1" ]]
+    no_acl "$binding"
+    as_user _parcela_issuer /bin/test -r "$binding"
+    reject '' as_user _parcela_issuer /bin/test -w "$binding"
+    reject '' as_user _parcela_edge /bin/test -r "$binding"
+    reject '' as_user "$bob" /bin/test -r "$binding"
+done
 reject '' as_user _parcela_edge /bin/test -x "$approval"
 reject '' as_user "$bob" /bin/test -x "$approval"
 for flag in --plan ''; do
@@ -248,16 +298,19 @@ cmp "$exe" "$second"
 [[ $(field "$results/rotation" trust.fingerprint) == "$root" ]]
 "$second" install --port 38437 >"$results/port"
 [[ $(field "$config/machine.yaml" local.port) == 38437 ]]
+as_user "$alice" "$stage/native-macos-app" --probe-loopback 38436
 "$second" uninstall >"$results/removed"
 [[ ! -e $exe && ! -L /usr/local/bin/parcela && ! -e $config/machine.yaml && -f $config/anchors/$root.crt ]]
 for label in "$edge" "$issuer"; do
     if launchctl print "system/$label" >/dev/null 2>&1; then exit 1; fi
 done
+as_user "$alice" "$stage/native-macos-app" --probe-loopback 38437
 "$second" uninstall >"$results/noop"
 [[ $(field "$results/noop" changed) == false ]]
 "$second" "${install_args[@]}" >"$results/reinstalled"
 [[ $(field "$results/reinstalled" trust.fingerprint) != "$root" ]]
 "$second" uninstall >"$results/final"
+as_user "$alice" "$stage/native-macos-app" --probe-loopback 38436
 as_user "$alice" /bin/test -f "$a_dir/parcela.yaml"
 as_user "$bob" /bin/test -f "$b_dir/parcela.yaml"
 echo 'PASS upgrade, rotation, port handover, uninstall, fresh issuer and source retention'

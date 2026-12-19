@@ -3,7 +3,7 @@
 use std::{
     env,
     io::{self, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream},
     process,
     time::Duration,
 };
@@ -36,10 +36,20 @@ fn reply(mut stream: TcpStream, body: &str) -> io::Result<()> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let port = env::var("PORT")?.parse::<u16>()?;
     // SAFETY: geteuid has no arguments.
     let uid = unsafe { geteuid() };
-    assert!(uid >= 501 && (38300..=38331).contains(&port));
+    assert!(uid >= 501);
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if let [flag, value] = args.as_slice() {
+        let port = value.parse::<u16>()?;
+        assert!(flag == "--probe-loopback" && matches!(port, 38436 | 38437));
+        let _v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let _v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port))?;
+        return Ok(());
+    }
+    assert!(args.is_empty());
+    let port = env::var("PORT")?.parse::<u16>()?;
+    assert!((38300..=38331).contains(&port));
     let body = format!("uid={uid} pid={}", process::id());
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     for stream in listener.incoming() {
