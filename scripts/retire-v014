@@ -102,8 +102,9 @@ def registry(data, report):
         # Keep bearer material out of the report. Legacy context and owner
         # records capture the launch session. Only the registry status advances.
         db.row_factory = sqlite3.Row
-        runs = {row["id"]: dict(row) for row in db.execute(
-            "SELECT id,project_id,source,role,label,hostname,generation FROM workspaces")}
+        runs = {row["id"]: dict(row) for row in db.execute("""
+            SELECT id,project_id,source,role,label,hostname,generation,identity
+            FROM workspaces LEFT JOIN checkout_identities ON environment_id=id ORDER BY id""")}
         for row in db.execute("SELECT * FROM sessions"):
             run = runs[row["environment_id"]]
             require(row["generation"] == run["generation"], "session generation mismatch")
@@ -133,7 +134,11 @@ class Review:
         self.home = Path(account.pw_dir)
         self.uid = account.pw_uid
         self.state = self.home / ".local/state/parcela"
-        self.report = {"format": 2, "home": str(self.home), "uid": self.uid,
+        self.resources = self.home / ".local/share/parcela/resources"
+        self.inventory_dirs = (self.resources.parent.parent, self.resources.parent, self.resources)
+        self.inventory_lock = self.resources / "inventory.lock"
+        self.notices = {}
+        self.report = {"format": 3, "home": str(self.home), "uid": self.uid,
                        "login": account.pw_name, "remove": [], "retain": [],
                        "jobs": [], "blocked": [], "workspaces": {}}
         self.dirs = {}
@@ -158,7 +163,8 @@ class Review:
             if private:
                 self.volume = self.volume or mount(fd)
                 require(mount(fd) == self.volume, f"mount boundary {path}")
-                if path == self.state or self.state in path.parents:
+                if (path == self.state or self.state in path.parents
+                        or path in (self.resources.parent, self.resources)):
                     require(stat.S_IMODE(info.st_mode) == 0o700, f"state is not private {path}")
                 self.seal[str(path)] = identity(info)
             self.dirs[path] = fd
@@ -180,6 +186,9 @@ class Review:
                 and mount(fd) == self.volume, f"unverified file {path}")
         fd = self.hold(os.open(f"/proc/self/fd/{fd}", os.O_RDONLY))
         if lock:
+            if path == self.inventory_lock:
+                require(not info.st_size, "unexpected inventory lock contents")
+                self.seal[str(path)] = identity(info)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -322,6 +331,96 @@ class Review:
         if any(prefix.encode() in row for row in sockets):
             self.report["blocked"].append(f"live sockets under {prefix}")
 
+    def plan_retention(self):
+        # Bind each notice to the old registry row. Never copy sessions,
+        # launch commands or settings into the new inventory.
+        for key, run in self.runs.items():
+            require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", run["project_id"])
+                    and type(run["identity"]) is str
+                    and re.fullmatch(r"(born|device):[0-9]+:[0-9]+", run["identity"]),
+                    f"missing or invalid checkout identity for {key}")
+            record = {"schema": 1, "project": run["project_id"], "source": run["source"],
+                      "checkout_identity": run["identity"],
+                      "data": str(self.state / "environments" / key / "data")}
+            raw = (json.dumps(record, sort_keys=True) + "\n").encode()
+            require(len(raw) < 65536, "oversize retention notice")
+            self.notices[self.resources / (sha256(raw).hexdigest() + ".retained")] = raw
+        if not self.notices:
+            return
+        create = []
+        for path in self.inventory_dirs:
+            if self.exists(path):
+                self.directory(path)
+            else:
+                create.append(str(path))
+        if self.exists(self.inventory_lock):
+            self.file(self.inventory_lock, lock=True)
+        else:
+            create.append(str(self.inventory_lock))
+        self.expected_inventory = {self.inventory_lock.name, *(p.name for p in self.notices)}
+        if self.resources in self.dirs:
+            entries = set(os.listdir(self.directory(self.resources)))
+            require(entries <= self.expected_inventory,
+                    "mixed data inventory requires separate review")
+        for path, raw in self.notices.items():
+            if self.exists(path):
+                require(self.file(path) == raw, f"foreign receipt {path}")
+            else:
+                create.append(str(path))
+        self.report["retention"] = {
+            "create": create,
+            "notices": [{"path": str(path), "sha256": path.stem, **json.loads(raw)}
+                        for path, raw in self.notices.items()],
+        }
+
+    def publish_retention(self):
+        if not self.notices:
+            return
+        # Re-sync even existing links. The previous process may have exited
+        # between a successful mkdir/link and its parent directory sync.
+        os.umask(0o077)
+        create = self.report["retention"]["create"]
+        for path in self.inventory_dirs:
+            parent = self.directory(path.parent)
+            if str(path) in create:
+                os.mkdir(path.name, 0o700, dir_fd=parent)
+                self.directory(path)
+            os.fsync(parent)
+        directory = self.directory(self.resources)
+        if str(self.inventory_lock) in create:
+            flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_RDWR
+            lock = self.hold(os.open(self.inventory_lock.name, flags, 0o600, dir_fd=directory))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.seal[str(self.inventory_lock)] = identity(os.fstat(lock))
+            os.fsync(lock)
+            os.fsync(directory)
+        for path, raw in self.notices.items():
+            previous = self.seal.get(str(path))
+            if str(path) in create:
+                # A crash while writing leaves no partial file to adopt or
+                # clean up. Link the verified anonymous inode without replacing
+                # any existing entry. Only our own kernel fd link is followed.
+                fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=directory)
+                with os.fdopen(fd, "wb") as output:
+                    output.write(raw)
+                    output.flush()
+                    os.fsync(fd)
+                    os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=directory, follow_symlinks=True)
+                    os.fsync(directory)
+            require(self.file(path) == raw and (previous is None or previous == self.seal[str(path)]),
+                    f"retention notice changed {path}")
+        os.fsync(directory)
+        # A renamed inventory or a replaced lock cannot protect these files.
+        for path in (self.home, self.home / ".local", *self.inventory_dirs):
+            info = os.stat(path.name, dir_fd=self.dirs[path.parent], follow_symlinks=False)
+            require(identity(info)[:5] == self.seal[str(path)][:5], f"inventory redirected {path}")
+        current = os.stat(self.inventory_lock.name, dir_fd=directory, follow_symlinks=False)
+        require(identity(current) == self.seal[str(self.inventory_lock)]
+                and set(os.listdir(directory)) == self.expected_inventory, "inventory changed")
+        for path in self.notices:
+            info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            require(identity(info) == self.seal[str(path)][0], f"notice replaced {path}")
+
     def inventory(self, reviewed):
         self.consents = dict(reviewed)
         require(len(self.consents) == len(reviewed), "duplicate review path")
@@ -367,7 +466,9 @@ class Review:
             for item in self.runs.values():
                 source = Path(item["source"])
                 require(all(source not in p.parents and p not in source.parents and p != source
-                            for p in (config, binary, state)), "checkout overlaps maintenance paths")
+                            for p in (config, binary, state, self.resources)),
+                        "checkout overlaps maintenance paths")
+            self.plan_retention()
         elif self.report["remove"]:
             self.report["blocked"].append("missing v0.14 registry")
 
@@ -377,6 +478,7 @@ class Review:
             if str(path) in self.seal:
                 info = os.stat(path.name, dir_fd=self.dirs[path.parent], follow_symlinks=False)
                 require(identity(info) == self.seal[str(path)], f"changed directory {path}")
+        self.publish_retention()
         for name in self.report["remove"]:
             path = Path(name)
             fd = self.dirs[path.parent]
@@ -391,7 +493,7 @@ def main():
     cli.add_argument("--home", required=True, help="absolute passwd home of the calling nonroot account")
     cli.add_argument("--reviewed", action="append", nargs=2, default=[], metavar=("PATH", "SHA256"),
                      help="repeat for each privately reviewed settings or JSON file, using its absolute path")
-    cli.add_argument("--apply", help="retire only the files in this reviewed plan digest")
+    cli.add_argument("--apply", help="publish the reviewed notices and retire the listed files for this digest")
     args = cli.parse_args()
     uid = os.getuid()
     account = pwd.getpwuid(uid)

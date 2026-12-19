@@ -19,12 +19,30 @@ REF = Path("/opt/reference")
 RETIRE = REF / "retire-v014"
 PYTHON = ["/usr/bin/python3", "-I", "-S"]
 INTERRUPT = """
-import os, runpy, sys
+import os, runpy, stat, sys
+kind, path = sys.argv[1:3]
+del sys.argv[:3]
 sync = os.fsync
 def interrupt(fd):
     sync(fd)
-    os._exit(97)
+    info = os.fstat(fd)
+    if kind == "anonymous":
+        if stat.S_ISREG(info.st_mode) and not info.st_nlink:
+            os._exit(97)
+    elif stat.S_ISDIR(info.st_mode) and os.path.lexists(path) == (kind == "create"):
+        os._exit(97)
 os.fsync = interrupt
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+COLLIDE = """
+import os, runpy, sys
+link = os.link
+def race(source, name, **kwargs):
+    fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=kwargs["dst_dir_fd"])
+    os.write(fd, b"PRIVATE_FIXTURE")
+    os.close(fd)
+    link(source, name, **kwargs)
+os.link = race
 sys.argv.pop(0)
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
@@ -74,6 +92,8 @@ class Account:
         self.root = self.proxy / "data/pki/authorities/local/root.crt"
         self.port = 32530 + USERS.index(login)
         self.args = [RETIRE, "--home", self.home]
+        self.resources = self.home / ".local/share/parcela/resources"
+        self.lock = self.resources / "inventory.lock"
 
     def old(self, *args):
         return json.loads(run(self.login, REF / "parcela", "--json", "--path", self.project, *args))
@@ -94,7 +114,7 @@ class Account:
 project: demo
 hooks:
   setup:
-    command: 'true'
+    command: 'id -u >> setup-count'
 services:
   web:
     command: exec python -u -m http.server "$PORT" --bind 127.0.0.1
@@ -137,6 +157,24 @@ data:
         idle = self.inventory(blocked=True)
         assert any("locked" in reason for reason in idle["blocked"])
         self.old("server", "stop")
+        self.setup = self.project / "setup-count"
+        assert self.setup.read_text().splitlines() == [str(self.home.stat().st_uid)]
+        if preview:
+            spare = self.home / "spare"
+            run(self.login, "mkdir", spare)
+            run(self.login, "cp", project, spare)
+            run(self.login, REF / "parcela", "--json", "--path", spare, "register", "--name", "spare")
+        self.notices = {}
+        with sqlite3.connect(f"file:{self.database}?mode=ro", uri=True) as db:
+            for key, identity, project_id, source in db.execute(
+                    "SELECT environment_id,identity,project_id,source FROM checkout_identities "
+                    "JOIN workspaces ON workspaces.id=environment_id"):
+                record = {"schema": 1, "checkout_identity": identity, "project": project_id,
+                          "source": source, "data": str(self.state / "environments" / key / "data")}
+                raw = (json.dumps(record, sort_keys=True) + "\n").encode()
+                self.notices[self.resources / (sha256(raw).hexdigest() + ".retained")] = raw
+        db.close()
+        assert len(self.notices) == (2 if preview else 1)
         runtime = self.data.parent.parent
         self.marker = runtime / "setup-complete"
         assert self.marker.read_bytes() == b""
@@ -166,6 +204,10 @@ data:
         self.remove = [Path(item) for item in result["remove"]]
         assert self.remove[0] == self.binary and self.remove[-1] == self.database
         assert set(self.remove) == {self.binary, self.database, *expected}
+        assert not self.resources.exists()
+        assert sorted(result["retention"]["notices"], key=lambda n: n["path"]) == [
+            {"path": str(path), "sha256": path.stem, **json.loads(self.notices[path])}
+            for path in sorted(self.notices)]
         self.kept = {path: value for path, value in snapshot(self.home).items() if path not in self.remove}
         assert self.root.with_suffix(".key") in self.kept and self.data in self.kept and self.marker in self.kept
         assert self.state / "snapshots/demo/archive/data/app.sqlite3" in self.kept
@@ -300,24 +342,157 @@ data:
         self.kept[self.data] = fingerprint(self.data)
         print("PASS mixed registry, unclassified state, symlink, hardlink, foreign owner and mixed record refused")
 
+    def destination_rejections(self):
+        original = self.database.read_bytes()
+        with sqlite3.connect(self.database) as db:
+            db.execute("DELETE FROM checkout_identities WHERE environment_id=?", (self.workspace,))
+        db.close()
+        self.refuse()
+        self.database.write_bytes(original)
+        share = self.resources.parent.parent
+        assert not os.path.lexists(share)
+        before = snapshot(self.home)
+        plan = self.inventory()
+        assert not os.path.lexists(share) and snapshot(self.home) == before
+        share.symlink_to(self.project)
+        self.refuse()
+        share.unlink()
+        for path in (share, self.resources.parent, self.resources):
+            run(self.login, "mkdir", "-m700", path)
+        share.chmod(0o777)
+        self.refuse()
+        share.chmod(0o755)
+        self.resources.chmod(0o755)
+        self.refuse()
+        self.resources.chmod(0o700)
+        self.refuse("--apply", plan["approval"])
+        assert not self.lock.exists()
+        self.lock.touch(mode=0o600)
+        shutil.chown(self.lock, self.login, self.login)
+        with self.lock.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            assert f"locked {self.lock}" in self.inventory(blocked=True)["blocked"]
+            self.refuse("--apply", plan["approval"])
+        first = Path(self.inventory()["retention"]["create"][0])
+        first.symlink_to(self.home / ".config/integration/key.pem")
+        self.refuse()
+        first.unlink()
+        # Even the correct bytes at the correct path cannot be adopted under a foreign UID.
+        first.write_bytes(self.notices[first])
+        first.chmod(0o600)
+        self.refuse()
+        shutil.chown(first, self.login, self.login)
+        link = self.home / "foreign"
+        os.link(first, link)
+        self.refuse()
+        link.unlink()
+        first.unlink()
+        approval = self.inventory()["approval"]
+        clean = snapshot(self.home)
+        run(self.login, *PYTHON, "-c", COLLIDE, *self.args, "--apply", approval, code=1)
+        assert first.read_bytes() == b"PRIVATE_FIXTURE"
+        assert snapshot(self.home) == {**clean, first: fingerprint(first)}
+        self.refuse()
+        self.refuse("--apply", approval)
+        first.unlink()
+        self.lock.unlink()
+        for path in (self.resources, self.resources.parent, share):
+            path.rmdir()
+        assert snapshot(self.home) == before
+        print("PASS private read-only preview, identity, ancestor, lock, link, owner and publication race checks")
+
+    def check_publication(self, path):
+        info = path.lstat()
+        assert info.st_uid == self.home.stat().st_uid and not path.is_symlink()
+        if path.is_dir():
+            assert info.st_mode & 0o777 == 0o700
+        else:
+            assert info.st_mode & 0o777 == 0o600 and info.st_nlink == 1
+            assert path.read_bytes() == (b"" if path == self.lock else self.notices[path])
+            self.kept[path] = fingerprint(path)
+
     def retire(self, interrupted):
         pending = self.remove.copy()
         original = {path: fingerprint(path) for path in pending}
+        before = snapshot(self.home)
+        create = [Path(path) for path in self.inventory()["retention"]["create"]]
+        assert before == snapshot(self.home)
+        publications = len(create)
         while pending:
             plan = self.inventory()
             assert [Path(item) for item in plan["remove"]] == pending
+            assert [Path(item) for item in plan["retention"]["create"]] == create
             args = [*self.args, "--apply", plan["approval"]]
             if interrupted:
-                run(self.login, *PYTHON, "-c", INTERRUPT, *args, code=97)
-                assert not pending.pop(0).exists()
+                if create:
+                    target = create.pop(0)
+                    if target in self.notices:
+                        before = snapshot(self.home)
+                        run(self.login, *PYTHON, "-c", INTERRUPT, "anonymous", target, *args, code=97)
+                        assert not target.exists() and snapshot(self.home) == before
+                        assert self.inventory() == plan
+                    run(self.login, *PYTHON, "-c", INTERRUPT, "create", target, *args, code=97)
+                    self.check_publication(target)
+                else:
+                    assert all(path in self.kept for path in self.notices)
+                    target = pending.pop(0)
+                    run(self.login, *PYTHON, "-c", INTERRUPT, "remove", target, *args, code=97)
+                    assert not target.exists()
                 self.refuse("--apply", plan["approval"])
                 if len(pending) == len(self.remove) - 1:
                     self.ambiguous()
             else:
                 assert json.loads(run(self.login, *PYTHON, *args))["removed"] == plan["remove"]
+                for path in create:
+                    self.check_publication(path)
                 pending.clear()
             assert snapshot(self.home) == {**self.kept, **{p: original[p] for p in pending}}
         assert self.inventory()["remove"] == []
+        assert all(path in self.kept for path in self.notices)
+        if interrupted:
+            print(f"PASS {publications} durable publication steps and {len(self.notices)} anonymous writes interrupted")
+        self.verify()
+
+    def original_checkout(self):
+        def cli(command, success=True):
+            return json.loads(accounts.run(self.login, "parcela", "--json", "-C", self.project,
+                                            command, success=success))
+
+        denied = cli("up", success=False)
+        assert "retained_data" in denied["error"], denied
+        state = cli("status")
+        assert not state["active"] and state["workspace"] != self.workspace
+        self.verify()
+        origin, headers = accounts.dashboard(self.login)
+        path = "/api/workspaces/" + state["workspace"]
+
+        def inspect():
+            return json.loads(accounts.request(origin, path + "/plan", headers=headers)[1])
+
+        plan = inspect()
+        matches = plan["data"]["retained"]
+        assert plan["data"]["resource"] is None
+        assert matches == [
+            {"external": True, "id": path.stem, **{k: json.loads(self.notices[path])[k]
+                                                   for k in ("source", "project", "data")}}
+            for path in sorted(self.notices)]
+        ids = [item["id"] for item in matches]
+
+        def choose(retained, status):
+            proposal = {"revision": inspect()["revision"], "command": {
+                "action": "fresh", "params": {"digest": plan["digest"], "retained": retained}}}
+            reply = accounts.request(origin, path + "/prepare", proposal, headers=headers)[1]
+            accounts.request(origin, path + "/fresh", {"approval": json.loads(reply)["approval"]},
+                             headers=headers, status=status)
+
+        choose(ids[:-1], 409)
+        assert inspect()["data"]["resource"] is None
+        self.verify()
+        choose(ids, 200)
+        after = inspect()["data"]
+        data = Path(after["resource"]["data"])
+        assert data != self.data.parent and list(data.iterdir()) == []
+        assert after["retained"] == matches and not cli("status")["active"]
         self.verify()
 
     def verify(self):
@@ -380,6 +555,9 @@ def fresh(accounts_before):
         accounts.cli(account.login, "down", "--if-run", started[account.login]["run"])
         account.verify()
     print("PASS fresh private HTTPS apps, distinct URLs, retained old data and old ports closed")
+    for account in accounts_before:
+        account.original_checkout()
+    print("PASS retained_data before setup, exact account dashboard notices and explicit empty data decision")
 
 
 def exercise():
@@ -390,6 +568,7 @@ def exercise():
         print("PASS two v0.14 applications, setup hooks, timed preview, verified TLS, locks and CA fingerprints")
         jobs(alice)
         alice.rejections()
+        alice.destination_rejections()
         before = snapshot(bob.home)
         alice.retire(interrupted=True)
         assert snapshot(bob.home) == before
