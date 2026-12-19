@@ -518,6 +518,10 @@ impl Manifest {
         }
         // `x-` keys are free for YAML anchors and other tools, as in Docker Compose.
         fields.retain(|key, _| !key.starts_with("x-"));
+        ensure!(
+            !native || !fields.contains_key("tasks"),
+            "remove tasks from parcela.yaml and keep one-off commands in the project's own tooling"
+        );
         // Sharing is per machine since 0.8. An old file still loads, so environments it started
         // can be stopped and inspected after an upgrade; the project's sharing is never applied.
         let project_sharing = fields.remove("sharing").is_some();

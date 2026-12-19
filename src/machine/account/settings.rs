@@ -13,12 +13,22 @@ use std::{
 const LIMIT: u64 = 16 * 1024;
 pub(super) const FILE: &str = "~/.config/parcela/config.yaml";
 
+/// Optional private defaults read by the enrolled account agent.
 #[derive(Deserialize)]
+#[cfg_attr(
+    test,
+    derive(schemars::JsonSchema),
+    schemars(title = "Parcela account settings")
+)]
 #[serde(deny_unknown_fields)]
 struct Document {
+    #[cfg_attr(test, schemars(extend("const" = 1)))]
     version: u32,
+    /// Include pending and closing runs. Omit to use the operator's quota.
     #[serde(default, deserialize_with = "run_limit")]
+    #[cfg_attr(test, schemars(with = "usize", range(min = 1, max = crate::machine::policy::MAX_RUNS)))]
     max_runs: Option<usize>,
+    /// Choose where to keep data for new registrations. Existing workspaces keep their paths.
     #[serde(default)]
     data_location: Location,
 }
@@ -30,6 +40,7 @@ fn run_limit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<usize>
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
 #[serde(rename_all = "snake_case")]
 enum Location {
     #[default]
@@ -149,6 +160,17 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn native_schema_tracks_private_defaults() {
+        let mut schema = serde_json::to_value(schemars::schema_for!(Document)).unwrap();
+        // A missing limit inherits the quota. Explicit null is not a valid limit.
+        schema["properties"]["max_runs"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default");
+        crate::machine::schema::check("account-v1", schema);
+    }
 
     #[test]
     fn only_a_private_owner_file_can_select_home_data_or_lower_the_limit() -> Result<()> {

@@ -1,0 +1,399 @@
+{
+  "$defs": {
+    "Data": {
+      "additionalProperties": false,
+      "description": "Literal paths under PARCELA_DATA_DIR. Nothing is included by default.",
+      "properties": {
+        "files": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sqlite": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "FileCompose": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "description": "Compose filename at the checkout root.",
+          "pattern": "^[^/:]+$",
+          "type": "string"
+        },
+        "services": {
+          "description": "The Compose services to start. The service is ready once each one runs and, if it has a healthcheck, is healthy.",
+          "items": {
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "file",
+        "services"
+      ],
+      "type": "object"
+    },
+    "FileService": {
+      "additionalProperties": false,
+      "description": "A supervised command or a private dependency.",
+      "oneOf": [
+        {
+          "not": {
+            "properties": {
+              "healthcheck": {
+                "type": "string"
+              },
+              "http": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "http",
+              "healthcheck"
+            ]
+          },
+          "properties": {
+            "command": {
+              "type": "string"
+            },
+            "compose": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "properties": {
+            "command": {
+              "type": "null"
+            },
+            "compose": {
+              "type": "object"
+            },
+            "depends_on": {
+              "maxItems": 0
+            },
+            "env": {
+              "maxProperties": 0
+            },
+            "healthcheck": {
+              "type": "null"
+            },
+            "http": {
+              "type": "null"
+            },
+            "stop": {
+              "type": "null"
+            },
+            "working_dir": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "compose"
+          ]
+        }
+      ],
+      "properties": {
+        "command": {
+          "description": "A shell command, run from the checkout root. HTTP services listen on `127.0.0.1:$PORT`. Required unless the service has `compose`.",
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileCompose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One rootless Linux Compose dependency alongside host commands. No published ports."
+        },
+        "depends_on": {
+          "default": [],
+          "description": "Services to start, and wait for, before this one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Variables for this service only.",
+          "propertyNames": {
+            "not": {
+              "anyOf": [
+                {
+                  "pattern": "^PARCELA_"
+                },
+                {
+                  "enum": [
+                    "HOST",
+                    "PORT",
+                    "COMPOSE_PROJECT_NAME"
+                  ]
+                }
+              ]
+            },
+            "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+          },
+          "type": "object"
+        },
+        "healthcheck": {
+          "description": "For services without `http`: a shell command that exits 0 once the service is ready.",
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "http": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Http"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Gives the service a port in `$PORT` and an HTTPS URL."
+        },
+        "stop": {
+          "description": "A shell command that stops what `command` started outside its own processes, like `docker compose stop`. It runs when the environment stops, before the service is signaled, even if `command` already exited.",
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "working_dir": {
+          "description": "A directory relative to the checkout root to run `command` in.",
+          "not": {
+            "pattern": "^/|(^|/)\\.\\.(/|$)"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Hook": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "A shell command, run from the checkout root. A nonzero exit stops `up`.",
+          "type": "string"
+        },
+        "depends_on": {
+          "default": [],
+          "description": "Services to start, and wait for, before the hook runs.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "Hooks": {
+      "additionalProperties": false,
+      "description": "Commands that prepare an environment. Each runs after the services in its `depends_on` and before every other service.",
+      "properties": {
+        "prestart": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Runs on each start after setup."
+        },
+        "setup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Runs once for fresh workspace data."
+        },
+        "teardown": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Requires separate local approval after stopping. Unavailable with Compose."
+        }
+      },
+      "type": "object"
+    },
+    "Http": {
+      "additionalProperties": false,
+      "properties": {
+        "healthcheck": {
+          "description": "A path that answers 2xx once the service is ready, like `/up`.",
+          "pattern": "^/",
+          "type": "string"
+        },
+        "subdomain": {
+          "description": "Endpoint label. Omit on exactly one HTTP service for the workspace URL.",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wildcard": {
+          "const": false,
+          "description": "Native routes require exact hostnames."
+        }
+      },
+      "required": [
+        "healthcheck"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:parcela:project-v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Services and data for a native Parcela checkout. Review the plan with parcela init before starting.",
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "data": {
+      "$ref": "#/$defs/Data",
+      "default": {
+        "files": [],
+        "sqlite": []
+      },
+      "description": "Allowlisted data files/directories and SQLite databases under PARCELA_DATA_DIR."
+    },
+    "env": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "description": "Variables for services and hooks. Reference runtime values with ${NAME}.",
+      "propertyNames": {
+        "not": {
+          "anyOf": [
+            {
+              "pattern": "^PARCELA_"
+            },
+            {
+              "enum": [
+                "HOST",
+                "PORT",
+                "COMPOSE_PROJECT_NAME"
+              ]
+            }
+          ]
+        },
+        "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+      },
+      "type": "object"
+    },
+    "hooks": {
+      "$ref": "#/$defs/Hooks",
+      "default": {
+        "prestart": null,
+        "setup": null,
+        "teardown": null
+      }
+    },
+    "ports": {
+      "default": [],
+      "description": "Extra ports to lease per environment, exported as `PARCELA_PORT_<NAME>`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "project": {
+      "description": "Project label. Use the exact URLs returned by parcela status.",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "type": "string"
+    },
+    "readiness_timeout_seconds": {
+      "description": "How long `up` waits for every service to be ready, in seconds. Time spent in hooks does not count. Default 60.",
+      "format": "uint64",
+      "maximum": 86400,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "services": {
+      "additionalProperties": {
+        "$ref": "#/$defs/FileService"
+      },
+      "description": "HTTP services, workers and private dependencies, keyed by name.",
+      "minProperties": 1,
+      "propertyNames": {
+        "not": {
+          "enum": [
+            "setup",
+            "prestart"
+          ]
+        },
+        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+      },
+      "type": "object"
+    },
+    "version": {
+      "const": 1,
+      "description": "The file format version.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "project",
+    "services"
+  ],
+  "title": "parcela.yaml",
+  "type": "object"
+}

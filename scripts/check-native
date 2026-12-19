@@ -16,7 +16,7 @@ export PATH="$guard:$PATH"
 cargo clippy --locked --features native --all-targets -- -D warnings
 # scripts/check separately runs the full library including the live Caddy
 # reference test. Only the replacement belongs under this invocation trap.
-cargo test --locked --features native --lib -- ingress:: machine:: review:: environment::native:: process::verified:: process::darwin::
+cargo test --locked --features native --lib -- ingress:: machine:: review:: environment::native:: project::config::native:: process::verified:: process::darwin::
 cargo test --locked --features native --example native-review-guest --example native-review-browser
 if [ "$(uname -sm)" = "Linux x86_64" ]; then
     cargo clippy --locked --features private-ingress --all-targets -- -D warnings

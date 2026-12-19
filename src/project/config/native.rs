@@ -7,6 +7,12 @@ use std::{
     path::{Component, Path},
 };
 
+#[cfg(test)]
+mod schema;
+
+const MAX_COMPOSE_SERVICES: usize = 8;
+const MAX_COMPOSE_NAME: usize = 64;
+
 impl Manifest {
     pub(crate) fn parse_native(text: &str) -> Result<Self> {
         let manifest = Self::parse_document(text, true)?;
@@ -91,8 +97,8 @@ impl Compose {
     pub(crate) fn check_native_services(&self) -> Result<()> {
         let mut keys = BTreeSet::new();
         ensure!(
-            (1..=8).contains(&self.services.len())
-                && self.services.iter().all(|key| key.len() <= 64
+            (1..=MAX_COMPOSE_SERVICES).contains(&self.services.len())
+                && self.services.iter().all(|key| key.len() <= MAX_COMPOSE_NAME
                     && crate::project::compose::service_name(key)
                     && keys.insert(Self::id_variable(key))),
             "declare up to eight Compose services with unique variable names"
@@ -104,6 +110,21 @@ impl Compose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_project_example_and_released_tasks_are_distinct() -> Result<()> {
+        let example = include_str!("../../../examples/native/parcela.yaml");
+        let plan = Manifest::parse_native(example)?;
+        assert_eq!(plan.processes.len(), 1);
+        assert_eq!(plan.default_service.as_deref(), Some("web"));
+        for tasks in ["{}", "{test: {command: bin/test}}"] {
+            let old = format!("{example}\ntasks: {tasks}\n");
+            Manifest::parse(&old)?;
+            let err = Manifest::parse_native(&old).unwrap_err();
+            assert!(err.to_string().contains("remove tasks"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn unsupported_commands_stop_before_native_review_only() -> Result<()> {

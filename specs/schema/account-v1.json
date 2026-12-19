@@ -1,0 +1,40 @@
+{
+  "$defs": {
+    "Location": {
+      "enum": [
+        "installation",
+        "home"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:parcela:account-v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Optional private defaults read by the enrolled account agent.",
+  "properties": {
+    "data_location": {
+      "$ref": "#/$defs/Location",
+      "default": "installation",
+      "description": "Choose where to keep data for new registrations. Existing workspaces keep their paths."
+    },
+    "max_runs": {
+      "description": "Include pending and closing runs. Omit to use the operator's quota.",
+      "format": "uint",
+      "maximum": 1024,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "version": {
+      "const": 1,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "Parcela account settings",
+  "type": "object"
+}
