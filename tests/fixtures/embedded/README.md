@@ -47,7 +47,8 @@ Only literal IPv4 loopback is used. No listener runs during enrollment.
    protected root-only stdin protocol. Never log the token. Leave
    `/var/lib/parcela/edge/tsnet` absent before fresh enrollment. The helper
    creates it as the edge UID with 0700 permissions. The adapter persists
-   only `parcela-device.json` there and checks that record on reopen.
+   `parcela-device.json` there and checks that record on reopen. After
+   logout the fixture retains this receipt and a `signed-out` marker.
 3. The receipt has tailnet `vm-tailnet`, node `vm-device`, address
    `100.64.77.1` and name `<generated-name>.tail-test.ts.net`. Provide
    `device.crt` and `device.key` as PEM with the exact FQDN as the only DNS
@@ -74,8 +75,9 @@ Remove a marker before triggering the same event again.
 | `rekey-1` | Rotate peer 1's key once and signal transport loss. |
 | `identity-1` | Signal identity loss for peer 1 and refuse connections until removed. |
 | `offline-device` | Close all sockets, including the dashboard. Refuse to open the embedded device until removed. |
+| `pause-enroll`, `pause-logout` | Stop the restricted helper during the corresponding operation to exercise installer death. |
 | `fail-logout` | Close the helper without signing out. Leave the private record in place for retry. |
-| `lose-logout-reply` | Remove the synthetic device record and fail the reply. A retry cannot re-enroll or infer successful logout. |
+| `lose-logout-reply` | Persist sign-out, keep the original enrollment marker and fail the reply. A retry cannot re-enroll or infer successful logout. |
 | `slow-publish-1` | Hold slot 1 activation for 2.6 seconds before binding sockets. |
 | `slow-withdraw-1` | Close slot 1 sockets and bridges immediately, then delay confirmation for 2.6 seconds. |
 | `fail-withdraw-1` | Fail slot 1 withdrawal with `publisher_failed` and close the entire device. Recovery requires reopening the enrolled identity. |

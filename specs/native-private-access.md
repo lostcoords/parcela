@@ -124,8 +124,10 @@ with the real archive linked and no enrollment.
 | Two boots | Two account agents without interactive logins, independent browser credentials, interrupted approval, targeted revocation, offline suspension and cold reconnect |
 | `--apps` | Two Services, exact peer and destination routing, distinct app approval, cookie boundaries, SSE revocation, absent and wrong operator PEMs, wildcard publication and withdrawal |
 | `--recovery` | Missing Service approval, cancellation during activation, delayed withdrawal, an unaffected sibling event stream and account, failed withdrawal, local reuse and verified device reopen |
-| `--logout` | Busy workspace refusal, failed sign-out, cold boot during removal, retry, policy disablement, a lost reply and explicit administrator confirmation for the matching device only |
+| `--logout` | Busy workspace refusal, interrupted withdrawal, helper parent death, failed sign-out, cold boot during removal, retry, policy disablement, a lost reply and explicit administrator confirmation for the matching device only |
 | `--edge` | Isolated SDK peers, live and persisted advertisement state, publication failure and completion receipts under the Go race detector |
+
+Supply `--previous GUEST_BINARY` immediately after `--logout` to exercise a real upgrade before removal. Use an earlier, separately built [synthetic guest executable](../tests/fixtures/embedded/README.md#stage-a-dedicated-build) with the same fixture protocol. The guest first verifies that the staged replacement cannot uninstall the older device.
 
 N9 and N12 remain closed. Required external checks include a dedicated
 tailnet with a real operator, approved direct and relayed connections,

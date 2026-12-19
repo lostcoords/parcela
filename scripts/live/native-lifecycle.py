@@ -451,7 +451,7 @@ def uninstall():
     users = prior["machine"]["accounts"]
     backup = ROOT.parent / "anchors" / (prior["fingerprint"] + ".crt")
     resume(("uninstall",), [RUNTIME / "issuer", RUNTIME / "edge", *(gates(a["id"])[2] for a in users)])
-    sequence = [*created(FENCE, backup),
+    sequence = [*created(backup),
                 *removed(*ENABLED, LINK, POLICY, EDGE, SOCKET, ISSUER, TMPFILES)]
     for user in users:
         sequence.extend(revocation(user))
@@ -508,6 +508,10 @@ def reboot():
 
 def disable():
     reenroll()
+    interrupt([STAGE, "uninstall"], "uninstall fence", FENCE.exists)
+    assert not pending()
+    before = snapshot()
+    assert admin("uninstall", "--plan")["resuming"] and snapshot() == before
     cuts(("uninstall",), [stage("ready")])
 
 

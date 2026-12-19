@@ -102,6 +102,10 @@ run_guest() {
     if [[ -n ${5:-} ]]; then
         [[ $5 =~ ^[a-z]+-[a-z]+$ && -f task.raw ]] || return 2
         file_limit=$((128 * 1024 * 1024))
+        if [[ $5 == device-* && -f "$root/previous-device" ]]; then
+            file_limit=$((256 * 1024 * 1024))
+        fi
+        [[ $(stat -c '%s' task.raw) -le $file_limit ]] || return 2
         disk=(-drive "file=task.raw,format=raw,if=none,id=task"
               -device "virtio-blk-pci,drive=task,serial=$5")
         # Recheck the remaining lease immediately before launching the VM.

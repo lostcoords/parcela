@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 #[serde(rename_all = "snake_case")]
 pub(super) enum Removal {
     Pending,
+    Unconfirmed,
     LoggedOut,
     OperatorConfirmed,
 }
@@ -23,7 +24,7 @@ impl Receipt {
                 "confirmation does not match the enrolled device"
             );
             ensure!(
-                self.removal == Some(Removal::Pending)
+                self.removal == Some(Removal::Unconfirmed)
                     || self.removal == Some(Removal::OperatorConfirmed)
                     || self.device.is_none(),
                 "try uninstall first to sign out the embedded device"
@@ -42,6 +43,8 @@ impl Receipt {
                 "Enrollment incomplete. Recover the receipt before removal or independently confirm removal in the tailnet.",
             Some(Removal::Pending) =>
                 "Uninstall contacts the tailnet to sign out this device even if disabled. Review Service assignments, DNS and the device record separately.",
+            Some(Removal::Unconfirmed) =>
+                "Logout acknowledgement missing. Retry uninstall or independently remove the pinned device before confirming removal.",
             Some(Removal::OperatorConfirmed) =>
                 "Device removal attested by the administrator. No SDK confirmation. Review Service assignments and DNS separately.",
             Some(Removal::LoggedOut) =>
@@ -61,10 +64,16 @@ pub(in crate::machine::install) fn validate_removal(journal: &Journal) -> Result
         .filter(|change| change.next.is_none());
     ensure!(
         receipt.removal.is_some() == removal.is_some()
-            && (receipt.removal != Some(Removal::LoggedOut) || receipt.device.is_some())
+            && (!matches!(
+                receipt.removal,
+                Some(Removal::LoggedOut | Removal::Unconfirmed)
+            ) || receipt.device.is_some())
             && !(removal.is_some_and(|change| change.stage == Stage::Applied)
-                && receipt.removal == Some(Removal::Pending)),
-        "inconsistent tailnet removal journal"
+                && matches!(
+                    receipt.removal,
+                    Some(Removal::Pending | Removal::Unconfirmed)
+                )),
+        "inconsistent tailnet removal journal. Use the original installer to finish an interrupted uninstall"
     );
     Ok(())
 }
@@ -73,12 +82,31 @@ pub(in crate::machine::install) fn prepare_removal(
     journal: &mut Journal,
     external: Option<&str>,
     plan: bool,
+    artifact: &str,
 ) -> Result<()> {
     let Some(receipt) = journal.tailnet_enrollment.as_mut() else {
         ensure!(external.is_none(), "no enrolled tailnet device");
         return Ok(());
     };
+    let installed = journal
+        .installed
+        .as_ref()
+        .context("missing device installation")?;
+    ensure!(
+        installed.sha256 == artifact,
+        "use the matching installed build to uninstall an enrolled device, or finish a verified install first"
+    );
     receipt.prepare(external)?;
+    if matches!(
+        receipt.removal,
+        Some(Removal::Pending | Removal::Unconfirmed)
+    ) && receipt.device.is_some()
+    {
+        ensure!(
+            files::installed_artifact(artifact)? && Machine::load()? == installed.machine,
+            "restore the installed device helper and policy before starting logout"
+        );
+    }
     ensure!(
         plan || receipt.device.is_some() || receipt.removal == Some(Removal::OperatorConfirmed),
         "incomplete tailnet enrollment. Recover with install --enroll-tailnet without a key, or remove {} in the tailnet and attest with uninstall --confirm-removed-device {}",
@@ -93,10 +121,13 @@ pub(in crate::machine::install) fn prepare_removal(
 /// retired or installed document unlinked before the second durable save.
 pub(in crate::machine::install) fn sign_out(journal: &mut Journal) -> Result<()> {
     validate_removal(journal)?;
-    let Some(receipt) = journal.tailnet_enrollment.as_mut() else {
+    let Some(receipt) = journal.tailnet_enrollment.clone() else {
         return Ok(());
     };
-    if receipt.removal != Some(Removal::Pending) {
+    if !matches!(
+        receipt.removal,
+        Some(Removal::Pending | Removal::Unconfirmed)
+    ) {
         return Ok(());
     }
     let previous = journal
@@ -110,12 +141,18 @@ pub(in crate::machine::install) fn sign_out(journal: &mut Journal) -> Result<()>
         "restore the installed device helper and policy to confirm logout"
     );
     helper::run(machine.edge_uid, &receipt.name, helper::Task::Logout(expected), || {
-        anyhow::bail!("cannot enroll a device during removal")
+        // The helper has verified its parent, lease and role. Only now
+        // can a lost acknowledgement hide a completed SDK operation.
+        if receipt.removal == Some(Removal::Pending) {
+            journal.tailnet_enrollment.as_mut().unwrap().removal = Some(Removal::Unconfirmed);
+            journal.save()?;
+        }
+        Ok(())
     }).with_context(|| format!(
         "logout of {} was not confirmed. Retry uninstall. Only after independently removing this device from the tailnet, use uninstall --confirm-removed-device {}",
         receipt.name, receipt.name
     ))?;
-    receipt.removal = Some(Removal::LoggedOut);
+    journal.tailnet_enrollment.as_mut().unwrap().removal = Some(Removal::LoggedOut);
     journal.save()
 }
 
@@ -141,6 +178,8 @@ mod tests {
         assert!(receipt.prepare(Some(&name)).is_err());
         receipt.prepare(None)?;
         assert!(receipt.removal == Some(Removal::Pending));
+        assert!(receipt.prepare(Some(&name)).is_err());
+        receipt.removal = Some(Removal::Unconfirmed);
         assert!(receipt.prepare(Some("stale")).is_err());
         let mut logged_out = receipt.clone();
         logged_out.removal = Some(Removal::LoggedOut);

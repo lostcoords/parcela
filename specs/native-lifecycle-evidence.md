@@ -1,6 +1,6 @@
 # Native installation recovery on Linux
 
-On 19 December 2026 the release build at `017fa231` passed 22 groups in four KVM boots using the [lifecycle fixture](../scripts/check-native-lifecycle-vm). The guest used Arch Linux x86-64, systemd 262.2, Linux 7.2.11, four virtual CPUs, 3 GiB RAM and a temporary 128 MiB ext4 volume. The host used QEMU 11.1.4, an AMD Ryzen 7 5800X and rustc 1.95.0. No network adapter, desktop, shared host directory or host service was involved. An independent Caddy instance answered at `127.0.0.2:32443` during each boot.
+On 19 December 2026 the release build at `84fda1e9` passed 22 groups in four KVM boots using the [lifecycle fixture](../scripts/check-native-lifecycle-vm). The guest used Arch Linux x86-64, systemd 262.2, Linux 7.2.11, four virtual CPUs, 3 GiB RAM and a temporary 128 MiB ext4 volume. The host used QEMU 11.1.4, an AMD Ryzen 7 5800X and rustc 1.95.0. No network adapter, desktop, shared host directory or host service was involved. An independent Caddy instance answered at `127.0.0.2:32443` during each boot.
 
 ## Reproduce
 
@@ -20,7 +20,9 @@ The [guest](../scripts/live/native-lifecycle.py) observes its own installer chil
 | Change executable and HTTPS port | 12 | A late port conflict rolled back to the earlier executable, policy and exact loopback port 443. A subsequent change to 32443 succeeded. |
 | Rotate intermediate | 6 | The signer rotated once. The edge stayed up. |
 | Disable and re-enroll | 30 | The new enrollment received a fresh ID, proof and group. The original data remained behind the retired gate. |
-| Uninstall | 32 | Both HTTPS sockets were released, account trees preserved and an independent server left intact. The next install generated a new machine ID and CA. |
+| Uninstall | 31 | Both HTTPS sockets were released, account trees preserved and an independent server left intact. The next install generated a new machine ID and CA. |
+
+Uninstall publishes the withdrawal marker before the pending journal update. A retry recognizes a matching marker even if the installer stopped before saving the journal. The [device tests](native-private-access.md) also check withdrawal on an edge that is still running.
 
 The second boot recovered a spilled SQLite transaction from a killed writer, started HTTPS without a login, and left both user agents and projects stopped. Old browser sessions failed after the users reconnected. User starts retained workspace IDs, HTTPS URLs and completed setup state.
 

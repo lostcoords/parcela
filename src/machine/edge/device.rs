@@ -97,15 +97,29 @@ async fn refresh(device: Arc<Device>, slot: Slot, publication: Option<Publicatio
 }
 
 impl Online {
-    fn open(machine: &Machine, epoch: Uuid) -> Result<Arc<Self>> {
-        // Unit files can survive a crash after shutdown or logout. Do
-        // not reopen the device on reboot while uninstall is pending.
+    fn permitted(installation: Uuid) -> Result<()> {
         if let Some(fence) = Fence::read()? {
             ensure!(
-                fence.installation == machine.id && fence.scope != Scope::Uninstall,
+                fence.installation == installation && fence.scope != Scope::Uninstall,
                 "private transport suspended during removal"
             );
         }
+        Ok(())
+    }
+
+    async fn removal(&self) -> Result<()> {
+        // Local inhibition is independent of delayed SDK status or renewal.
+        let mut tick = interval(Duration::from_millis(150));
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let installation = self.installation;
+            spawn_blocking(move || Self::permitted(installation)).await??;
+        }
+    }
+
+    fn open(machine: &Machine, epoch: Uuid) -> Result<Arc<Self>> {
+        Self::permitted(machine.id)?;
         let policy = machine
             .tailnet
             .as_ref()
@@ -134,6 +148,9 @@ impl Online {
         )?);
         let registry = dispatch(machine, policy)?;
         let device = Arc::new(Device::open(&policy.config(), &policy.device)?);
+        // The SDK can have waited for a control connection across the
+        // entire uninstall. Never hand a stale handle to the broker.
+        Self::permitted(machine.id)?;
         let dashboard = if policy.dashboard.is_empty() {
             None
         } else {
@@ -281,6 +298,7 @@ impl Service {
                         _=online.renew()=>{},
                         _=online.maintain()=>{},
                         _=online.watch(assignment)=>{},
+                        _=online.removal()=>{},
                     }
                     self.online.send_replace(Weak::new());
                     let _ = spawn_blocking(move || drop(online)).await;

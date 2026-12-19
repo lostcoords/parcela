@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	root   = "/run/parcela-vm-embedded/"
-	state  = "/var/lib/parcela/edge/tsnet"
-	record = state + "/parcela-device.json"
-	suffix = ".tail-test.ts.net"
+	root      = "/run/parcela-vm-embedded/"
+	state     = "/var/lib/parcela/edge/tsnet"
+	record    = state + "/parcela-device.json"
+	loggedOut = state + "/signed-out"
+	suffix    = ".tail-test.ts.net"
 )
 
 var (
@@ -127,6 +128,12 @@ func enrolled(name string) identity {
 	return identity{"vm-tailnet", "vm-device", name + suffix, []string{"100.64.77.1"}}
 }
 
+func pause(name string) {
+	if stop, ok := marker(name); ok && stop {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+	}
+}
+
 func start(req request) result {
 	c := req.Config
 	if !guest() || c.Directory != state || (req.Op != "record" &&
@@ -153,6 +160,7 @@ func start(req request) result {
 		if req.Expected != nil || !authorized(req.Key, asset("auth.sha256")) {
 			return fail("policy_denied")
 		}
+		pause("pause-enroll")
 		id := enrolled(c.Name)
 		f, err := os.OpenFile(record, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
@@ -175,6 +183,9 @@ func start(req request) result {
 	}
 	if req.Op == "record" {
 		return result{"identity": id}
+	}
+	if _, err := os.Lstat(loggedOut); !errors.Is(err, os.ErrNotExist) {
+		return unavailable
 	}
 	if label != c.Name || req.Key != "" || !reflect.DeepEqual(req.Expected, &id) {
 		return fail("identity_lost")

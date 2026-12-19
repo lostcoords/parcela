@@ -2,7 +2,7 @@ use super::key::Key;
 use crate::machine::{
     ipc,
     policy::{
-        EXECUTABLE, Machine,
+        EDGE_STATE, EXECUTABLE, Machine,
         tailnet::{device_directory, valid_device_name, validate_device},
     },
 };
@@ -52,6 +52,9 @@ pub(super) fn run(
         .stdin(OwnedFd::from(edge))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // SAFETY: getpid takes no arguments. A thread exiting after fork
+    // must not leave a key-consuming or sign-out worker orphaned.
+    let parent = unsafe { libc::getpid() };
     // SAFETY: run only raw process syscalls between fork and exec. All
     // inherited descriptors except the private channel and /dev/null close.
     unsafe {
@@ -72,8 +75,13 @@ pub(super) fn run(
                 || libc::setgroups(0, std::ptr::null()) != 0
                 || libc::setgid(uid) != 0
                 || libc::setuid(uid) != 0
+                // Credential changes clear the parent-death signal.
+                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
             {
                 return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
             Ok(())
         });
@@ -114,6 +122,7 @@ fn exchange(
             None
         }
         Task::Logout(identity) => {
+            reserve()?;
             admin.write_all(b"L")?;
             serde_json::to_writer(&mut *admin, identity)?;
             Some(identity)
@@ -141,6 +150,7 @@ fn administrator(channel: &UnixStream) -> Result<()> {
         gid: 0,
     };
     let mut size = size_of::<libc::ucred>() as libc::socklen_t;
+    let mut death_signal: libc::c_int = 0;
     // SAFETY: the output buffers are initialized, writable and correctly sized.
     let authorized = unsafe {
         libc::getsockopt(
@@ -153,6 +163,8 @@ fn administrator(channel: &UnixStream) -> Result<()> {
             && size as usize == size_of::<libc::ucred>()
             && cred.uid == 0
             && cred.pid == libc::getppid()
+            && libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut death_signal, 0, 0, 0) == 0
+            && death_signal == libc::SIGKILL
             && libc::getgroups(0, std::ptr::null_mut()) == 0
             && libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1
             && libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
@@ -163,6 +175,10 @@ fn administrator(channel: &UnixStream) -> Result<()> {
 
 pub(super) fn worker(name: &str) -> Result<()> {
     let mut channel = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    // Lock before the parent check. If a dying worker still has file
+    // operations in flight, a replacement installer must not retire the
+    // directory or install another device under the same pathname.
+    let _lease = crate::state::private::Lock::shared(fs::File::open(EDGE_STATE)?)?;
     administrator(&channel)?;
     let machine = Machine::load()?;
     ipc::role(&machine, machine.edge_uid)?;
@@ -273,7 +289,7 @@ mod tests {
                 serde_json::to_writer(&mut edge, value)?;
             }
             edge.shutdown(Shutdown::Write)?;
-            let result = exchange(&mut admin, Task::Logout(&expected), || panic!());
+            let result = exchange(&mut admin, Task::Logout(&expected), || Ok(()));
             assert_eq!(result.is_ok(), reply == Some(&expected));
             let mut sent = String::new();
             edge.read_to_string(&mut sent)?;

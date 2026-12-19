@@ -132,10 +132,12 @@ func (d *device) close(logout bool) result {
 		return fail("authority_gap")
 	}
 	if logout {
+		pause("pause-logout")
 		if failed, ok := marker("fail-logout"); !ok || failed || d.config.Dashboard || d.config.Names != "services" {
 			return fail("publisher_failed")
 		}
-		if os.Remove(record) != nil || d.dir.Sync() != nil {
+		// Production retains the enrollment marker after SDK logout.
+		if os.WriteFile(loggedOut, []byte("signed out"), 0600) != nil || d.dir.Sync() != nil {
 			return fail("state_unavailable")
 		}
 		if lost, ok := marker("lose-logout-reply"); !ok || lost {

@@ -3,12 +3,18 @@
 set -euo pipefail
 mode=dashboard
 phases=(install reboot)
+previous=
 case ${1:-} in
     --logout) mode=$1; shift ;;
     --apps|--recovery) mode=$1; phases=(install); shift ;;
 esac
+if [[ $mode == --logout && ${1:-} == --previous ]]; then
+    previous=$(realpath -e "$2")
+    [[ -f $previous && -x $previous ]] || exit 2
+    shift 2
+fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--apps|--recovery|--logout] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--apps|--recovery|--logout [--previous GUEST_BINARY]] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -26,6 +32,8 @@ if [[ $mode != dashboard ]]; then
     mv "$root/native-device.py" "$root/device.py"
     if [[ $mode == --logout ]]; then
         install -m644 "$base/scripts/live/native-private-logout.py" "$root/native-device.py"
+        install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
+        if [[ -n $previous ]]; then install -m755 "$previous" "$root/previous-device"; fi
     else
         install -m644 "$base/scripts/live/native-private-apps.py" "$root/native-device.py"
     fi
@@ -47,7 +55,8 @@ unlink "$root/init"
 install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
 pack_guest
 cd "$tmp"
-truncate -s 128M task.raw
+# A staged upgrade keeps the old binary until the atomic replacement.
+if [[ -n $previous ]]; then truncate -s 256M task.raw; else truncate -s 128M task.raw; fi
 for phase in "${phases[@]}"; do
     mkdir "$phase"
     if ! run_guest 260 4 "$tmp/$phase" '' "device-$phase" "$(( $(boot_centiseconds) + 26000 ))" ||

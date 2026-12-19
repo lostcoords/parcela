@@ -20,6 +20,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{fs::File, os::unix::fs::MetadataExt, path::Path};
 
 pub(super) fn documents(machine: &Machine) -> Result<Documents> {
@@ -404,6 +406,7 @@ pub(super) fn reconcile(operation: Operation<'_>) -> Result<Value> {
             &mut journal,
             args.confirm_removed_device.as_deref(),
             plan,
+            &artifact.sha256,
         )?;
     }
     let retirement = retirement::Plan::prepare(&mut journal, resume)?;
@@ -425,7 +428,12 @@ pub(super) fn reconcile(operation: Operation<'_>) -> Result<Value> {
         return Ok(result);
     }
     check_issuer(&mut journal, opts.is_some_and(|o| o.rotate_intermediate))?;
-    let check = preflight(&journal, &owned, &ids, resume)?;
+    let mut check = preflight(&journal, &owned, &ids, resume)?;
+    // The very first removal checkpoint is the deterministic fence.
+    // Report it as a retry without relaxing fresh path checks.
+    if opts.is_none() && !resume {
+        check.resume = validate_marker(&journal, false)?;
+    }
     if plan || !check.changes {
         check_activity(&journal, resume)?;
         return report(&journal, &retirement, check.changes, check.resume, plan);
@@ -450,15 +458,20 @@ pub(super) fn reconcile(operation: Operation<'_>) -> Result<Value> {
     if opts.is_some() && (!check.reserved || cfg!(target_os = "macos")) && !resume {
         journal.pending.as_mut().unwrap().original_units = platform::snapshot()?;
     }
-    journal.save()?;
+    // An uninstall marker is completely determined by the installed
+    // receipt. Publish it first, so even a crash before the next save
+    // leaves the device inhibited. Other updates need a pending journal
+    // first to recover the operator's new policy.
+    if opts.is_some() {
+        journal.save()?;
+    }
     if let Some(fence) = journal.fence()? {
-        // No protected mutation precedes this write. The marker remains
-        // effective if this process dies and the OS releases the flock.
         files::write(&Fence::path(), &serde_json::to_string(&fence)?, 0o644, 0)?;
     }
     if opts.is_some() {
         provision(&mut journal, &check, &mut artifact, &retirement)?;
     } else {
+        journal.save()?;
         remove(&mut journal, &check.jobs, &retirement)?;
     }
     let result = report(&journal, &retirement, check.changes, check.resume, false)?;
@@ -508,7 +521,12 @@ fn check_issuer(journal: &mut Journal, rotate: bool) -> Result<()> {
 fn validate_marker(journal: &Journal, resume: bool) -> Result<bool> {
     let marker = Fence::read()?;
     ensure!(
-        marker.is_none() || resume && marker == journal.fence()?,
+        marker.is_none()
+            || (resume
+                || marker
+                    .as_ref()
+                    .is_some_and(|f| f.scope == maintenance::Scope::Uninstall))
+                && marker == journal.fence()?,
         "unrecognized installation maintenance marker"
     );
     Ok(marker.is_some())
@@ -580,7 +598,20 @@ fn commit(journal: &mut Journal) -> Result<()> {
 pub(super) fn installer_lock() -> Result<Lock> {
     files::parents(Path::new(STATE))?;
     files::parents(Path::new(files::CONFIG))?;
-    Lock::exclusive(File::open(files::CONFIG)?).context("another installer owns the machine")
+    let lock = Lock::exclusive(File::open(files::CONFIG)?)
+        .context("another installer owns the machine")?;
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if let Some(meta) = files::inspect(Path::new(EDGE_STATE))? {
+        ensure!(meta.is_dir(), "invalid private edge directory");
+        // An enrollment helper takes the shared side before verifying
+        // its live parent. The installer lock prevents another launch.
+        let directory = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(EDGE_STATE)?;
+        Lock::exclusive(directory).context("previous device helper has not exited")?;
+    }
+    Ok(lock)
 }
 
 fn rollback(journal: &mut Journal) -> Result<()> {
