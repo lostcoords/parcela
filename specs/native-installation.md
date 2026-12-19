@@ -1,0 +1,90 @@
+# Testing a native installation
+
+The candidate is a separate build of the Parcela executable. Use a disposable machine. The [release gates](native-ingress.md#delivery-and-release-gates) still apply. Keep an existing installation, its applications and its trust store separate.
+
+## Reproduce the Linux check
+
+On an Arch Linux x86-64 builder with KVM, QEMU, a matching kernel and TCP diagnostics modules, run the test as an ordinary user. Pass the signed Arch bootstrap and packages with their adjacent detached signatures. Use packages from a consistent snapshot. The script verifies the inputs against the Arch keyring, builds with the locked Cargo graph and the `native` feature and boots an isolated RAM filesystem without a network card. Only the guest installer changes accounts or jobs.
+
+```sh
+scripts/check-install-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
+```
+
+## Inside a clean systemd guest
+
+Stage a verified candidate as `/opt/parcela/staging/parcela`. The file and all its parents must be protected and owned by root. The guest already has local logins `alice` and `bob`. As administrator, inspect the plan, then apply it.
+
+```sh
+/opt/parcela/staging/parcela install --account alice --account bob --port 32443 --plan
+/opt/parcela/staging/parcela install --account alice --account bob --port 32443
+```
+
+Omit the test port for the default 1443. An explicit 443 requires both loopback addresses to be free. A conflicting listener ends the plan. The installer never takes over someone else's job. It puts the executable in `/opt/parcela/bin`, links it into `/usr/local/bin`, writes the generated policy under `/etc/parcela` and starts the HTTPS socket, edge and issuer units. No external proxy, relay or developer login service is required. The edge and issuer run under distinct service identities. Root holds the offline CA and the installation journal.
+
+For automation use `install --policy /absolute/protected/file.yaml` with the same administrator protections. Omitted accounts remain enrolled. A minimal request looks like this.
+
+```yaml
+schema: 1
+local:
+  port: 32443
+accounts:
+  - login: alice
+    streams: 32
+    max_runs: 1
+  - login: bob
+```
+
+## Working as an enrolled user
+
+Start a fresh login to pick up the enrollment group. Run `parcela doctor` and compare the machine CA fingerprint with the administrator's record. For a custom trust file use `parcela trust --export`. For optional system trust follow the separate [terminal approval and removal procedure](native-ingress-issuer.md#explicit-trust-in-the-machine-candidate). Starting a project never requests trust.
+
+In a trusted checkout, preview the configuration before writing. Replace the example with the project's foreground server and use an appropriate health check. The account runs commands with a clean environment. Declare inputs explicitly and use absolute tool paths when needed. Leave HTTP off workers.
+
+```sh
+parcela init --command './dev --host 127.0.0.1 --port "$PORT"'
+parcela init --command './dev --host 127.0.0.1 --port "$PORT"' --write
+parcela up
+parcela --json status --wait
+parcela logs web
+parcela ui
+```
+
+The first successful run reserves a unique URL for each HTTP endpoint. Use the full returned name and port. A local URL and its backend are reachable by trusted peers on this machine. Application authentication is still the project's responsibility. Each account's dashboard has its own origin and private login. Open the short-lived link yourself. Never send a launch URL, credential or raw log to another person or a chat transcript.
+
+Use `parcela create signup` to prepare a sibling checkout without running code. Git uses a detached local HEAD, so commit the project configuration first. A jj workspace uses the current working copy. Use your VCS for another revision. Select a checkout with `-C PATH`. To address an existing registration by ID, use `-w ID` including when its path no longer exists.
+
+```sh
+parcela -w "$WORKSPACE" status
+parcela -w "$WORKSPACE" down --if-run "$RUN"
+```
+
+Use the workspace and run IDs returned in JSON. A later run invalidates an earlier stop. A failed cleanup holds its lease until an explicit retry for that run. If a stop is pending while the edge is down, check status again when service returns. Missing ownership evidence requires inspection. Never delete the registry, ownership logs or data to force a fresh start.
+
+## Ownership and failure boundaries
+
+```mermaid
+flowchart LR
+  CLI["Owner CLI"] -->|"Peer credentials"| Agent["Account agent"]
+  Browser["Local browser"] -->|"HTTPS on loopback"| Edge["Machine edge"]
+  Edge -->|"Name and binding"| Issuer["Restricted issuer"]
+  Agent -->|"Enrollment proof, observed runs"| Edge
+  Edge -->|"Session-bound channel"| Agent
+  Agent -->|"Control origin"| Dashboard["Packaged dashboard"]
+  Agent -->|"One per run"| Owner["Supervisor"]
+  Owner -->|"Project user"| App["Foreground service"]
+  Agent -->|"Verify connected socket and owner"| App
+  Agent -->|"Checkout identity"| Data["Account data inventory"]
+```
+
+The machine allocates names and ports before setup. The supervisor registers each process before the command runs. The agent reports observed endpoints. The edge publishes an HTTP route only with a matching assignment and current authority. A replacement agent must revalidate the run. A stopped local bookmark can show a way back to the dashboard. It cannot run a command. Following an external link to the dashboard requires a separate user action before the signed-in client loads.
+
+## Changing or removing the installation
+
+Use `install --plan` with the intended options before applying a change. Stop affected runs before an upgrade, disabling an account or removal. A maintenance fence blocks new reservations without blocking stop or release. Re-run the same plan after interruption. Resolve ownership or artifact conflicts before proceeding.
+
+- `install --disable alice` retires the enrollment and retains its private state.
+- `install --reenroll alice` issues a new identity with empty state.
+- `install --rotate-intermediate` replaces the signing intermediate under the existing root.
+- `uninstall --plan` lists affected resources. `uninstall` withdraws owned services and preserves source and data. System trust removal needs separate confirmation with the exact archived fingerprint.
+
+The local candidate does not enable Compose execution, a network grant, a remote dashboard or PR execution. The [evidence log](native-ingress-evidence.md) separates tests of individual components from installed behavior. This procedure does not authorize cutover on a real machine.
