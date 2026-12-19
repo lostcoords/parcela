@@ -28,13 +28,24 @@ struct Fixture(TempDir);
 
 impl Fixture {
     fn new(project: &str, config: &str) -> Self {
+        // These fixtures use independent state directories, so one fixture's
+        // port lease is invisible to the others between probing and startup.
+        // Keep automatic backend ranges disjoint across concurrent tests.
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(30600);
+        let low = NEXT.fetch_add(16, Ordering::Relaxed);
+        assert!(low < 32000, "test backend range exhausted");
+        Self::with_ports(project, config, low, low + 15)
+    }
+
+    fn with_ports(project: &str, config: &str, low: u16, high: u16) -> Self {
         let dir = TempDir::new().unwrap();
         fixtures::write_loopback(dir.path());
         fs::write(dir.path().join("parcela.yaml"), project).unwrap();
         let proxy = available().local_addr().unwrap().port();
         fs::write(
             dir.path().join("config.yaml"),
-            format!("proxy:\n  port: {proxy}\n{config}"),
+            format!("proxy:\n  port: {proxy}\nports:\n  backend: {low}-{high}\n{config}"),
         )
         .unwrap();
         Self(dir)
@@ -238,7 +249,7 @@ fn restart_reuses_only_its_own_ports_in_a_full_range() {
     };
     let low = first.local_addr().unwrap().port();
     let high = second.local_addr().unwrap().port();
-    let fixture = Fixture::new(WEB, &format!("ports:\n  backend: {low}-{high}\n"));
+    let fixture = Fixture::with_ports(WEB, "", low, high);
     drop(first);
     fixture.success(&["up", "--detach"]);
     // One slot for the app, the other held by this unrelated process.
