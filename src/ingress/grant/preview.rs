@@ -56,10 +56,18 @@ impl Guest for crate::review::channel::ReviewChannel {
 pub struct Launch {
     id: Uuid,
     session: Uuid,
-    peer: String,
-    control: String,
+    // Matching run and session IDs alone cannot transfer a check from a
+    // loopback fixture or an earlier listener into this reservation.
+    binding: Uuid,
+    target: Target,
     end: Deadline,
     checks: u64,
+}
+
+enum Target {
+    Fixture(u16),
+    #[cfg(feature = "private-ingress")]
+    Private(crate::ingress::tailnet::PrivateClaim),
 }
 
 /// The review service starts its clock *before* contacting the provider.
@@ -67,6 +75,7 @@ pub struct Launch {
 pub struct Check {
     launch: Uuid,
     session: Uuid,
+    binding: Uuid,
     sequence: u64,
     until: Deadline,
 }
@@ -81,25 +90,40 @@ impl Check {
 }
 
 impl Launch {
-    /// Only the isolated loopback proof is available. An external namespace
-    /// needs a dedicated preview allocation independent of trusted shares.
+    /// An isolated loopback proof. This cannot publish a private reservation.
     pub fn local_fixture(id: Uuid, session: Uuid, port: u16) -> Result<Self> {
         ensure!(
             !id.is_nil() && !session.is_nil() && port >= 1024,
             "invalid fixture"
         );
+        Self::new(id, session, Target::Fixture(port))
+    }
+
+    #[cfg(feature = "private-ingress")]
+    pub(in crate::ingress) fn private(
+        session: Uuid,
+        claim: crate::ingress::tailnet::PrivateClaim,
+    ) -> Result<Self> {
+        Self::new(claim.claim.id, session, Target::Private(claim))
+    }
+
+    fn new(id: Uuid, session: Uuid, target: Target) -> Result<Self> {
         Ok(Self {
             id,
             session,
-            peer: "127.0.0.1".into(),
-            control: format!("https://review.localhost:{port}"),
+            binding: Uuid::new_v4(),
+            target,
             end: Deadline::after(GUEST)?,
             checks: 0,
         })
     }
 
     pub fn name(&self) -> String {
-        format!("pr-{}.localhost", self.id.simple())
+        match &self.target {
+            Target::Fixture(_) => format!("pr-{}.localhost", self.id.simple()),
+            #[cfg(feature = "private-ingress")]
+            Target::Private(private) => private.claim.name.clone(),
+        }
     }
 
     pub fn start_check(&mut self) -> Result<Check> {
@@ -110,6 +134,7 @@ impl Launch {
         Ok(Check {
             launch: self.id,
             session: self.session,
+            binding: self.binding,
             sequence: self.checks,
             until: Deadline::after(CHECK)?.capped(self.end),
         })
@@ -119,6 +144,7 @@ impl Launch {
         ensure!(
             check.launch == self.id
                 && check.session == self.session
+                && check.binding == self.binding
                 && check.sequence == self.checks
                 && check.until.live(),
             "stale review decision"
@@ -135,12 +161,47 @@ impl Launch {
         backend: Arc<impl Guest>,
         verified: Check,
     ) -> Result<(Preview, Ticket)> {
-        ensure!(backend.launch_id() == self.id, "wrong review guest");
-        let until = self.accepted(verified)?;
         ensure!(
-            claim.purpose.is_none() && claim.id == self.id && claim.name == self.name(),
+            matches!(self.target, Target::Fixture(_))
+                && claim.purpose.is_none()
+                && claim.id == self.id
+                && claim.name == self.name(),
             "wrong review reservation"
         );
+        self.publish(claim, backend, verified)
+    }
+
+    /// The private reservation stays inside the launch. Neither an app nor
+    /// the review controller can substitute a backend or a different name.
+    #[cfg(feature = "private-ingress")]
+    pub fn ready_private(
+        self,
+        backend: Arc<impl Guest>,
+        verified: Check,
+    ) -> Result<(Preview, Ticket)> {
+        let Target::Private(private) = &self.target else {
+            anyhow::bail!("expected a private launch");
+        };
+        let claim = private.claim.clone();
+        self.publish(&claim, backend, verified)
+    }
+
+    fn publish(
+        self,
+        claim: &Claim,
+        backend: Arc<impl Guest>,
+        verified: Check,
+    ) -> Result<(Preview, Ticket)> {
+        ensure!(backend.launch_id() == self.id, "wrong review guest");
+        let until = self.accepted(verified)?;
+        let (peer, control) = match &self.target {
+            Target::Fixture(port) => (
+                "127.0.0.1".into(),
+                format!("https://review.localhost:{port}"),
+            ),
+            #[cfg(feature = "private-ingress")]
+            Target::Private(private) => private.admission()?,
+        };
         let lease = claim.bind(
             Publication {
                 run: 1,
@@ -151,8 +212,8 @@ impl Launch {
         )?;
         let ticket = Ticket(super::pairing::token());
         let admission = Arc::new(Admission {
-            peer: self.peer.clone(),
-            control: self.control.clone(),
+            peer,
+            control,
             end: self.end,
             exchange: Mutex::new(Exchange::Fresh {
                 digest: Sha256::digest(ticket.0.as_bytes()).into(),
@@ -286,14 +347,15 @@ impl Grants {
             return deny();
         };
         if req.uri().path() != PATH {
-            if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+            let write = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+            if write || policy::websocket(req) {
                 let origin = if conn.port == 443 {
                     format!("https://{}", conn.name.as_str())
                 } else {
                     format!("https://{}:{}", conn.name.as_str(), conn.port)
                 };
                 if !exact(req.headers(), "origin", &origin)
-                    || !exact(req.headers(), "sec-fetch-site", "same-origin")
+                    || (write && !exact(req.headers(), "sec-fetch-site", "same-origin"))
                 {
                     return deny();
                 }

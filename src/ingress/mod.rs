@@ -149,6 +149,12 @@ struct Names {
     accounts: HashMap<Uuid, Arc<Limits>>,
 }
 
+impl Names {
+    fn taken(&self, name: &str) -> bool {
+        self.entries.contains_key(name) || self.retired.contains(name)
+    }
+}
+
 #[derive(Clone)]
 pub struct Registry {
     port: u16,
@@ -210,10 +216,7 @@ impl Registry {
                 Some(Access::Paired)
             }
         };
-        ensure!(
-            !names.entries.contains_key(hostname) && !names.retired.contains(hostname),
-            "duplicate or retired hostname"
-        );
+        ensure!(!names.taken(hostname), "duplicate or retired hostname");
         ensure!(!account.is_nil() && !id.is_nil(), "invalid reservation");
         ensure!(names.entries.len() < 65536, "name limit");
         ensure!(

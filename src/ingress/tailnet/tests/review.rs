@@ -1,0 +1,118 @@
+use super::*;
+
+const CONTROL: &str = "review.control.example";
+const PREVIEWS: &str = "apps.reviews.example";
+
+fn domains(account: Uuid) -> Result<Listener> {
+    listener(Naming::Domains(HashMap::from([(
+        account,
+        "work.team.co.uk".into(),
+    )])))
+}
+
+#[test]
+fn operator_sites_must_be_disjoint_from_the_device_and_every_trusted_zone() -> Result<()> {
+    let mut services = listener(Naming::Services)?;
+    assert!(services.reviews(CONTROL, PREVIEWS).is_err());
+    let owner = Uuid::new_v4();
+    let mut device = domains(owner)?;
+    for (control, previews) in [
+        (DEVICE, PREVIEWS),
+        (CONTROL, "team.ts.net"),
+        ("review.ts.net", PREVIEWS),
+        (CONTROL, "*.reviews.example"),
+        (CONTROL, "preview.localhost"),
+        (CONTROL, "review.control.example"),
+        (CONTROL, "untrusted.control.example"),
+        ("review.foo.co.uk", "app.foo.co.uk"),
+        ("review.foo.github.io", "app.foo.github.io"),
+        ("review.team.co.uk", PREVIEWS),
+        (CONTROL, "pr.team.co.uk"),
+        ("co.uk", PREVIEWS),
+        (CONTROL, "github.io"),
+        ("https://review.control.example", PREVIEWS),
+        ("REVIEW.control.example", PREVIEWS),
+        ("review.control.example.", PREVIEWS),
+        (CONTROL, "127.0.0.1"),
+    ] {
+        assert!(
+            device.reviews(control, previews).is_err(),
+            "{control} {previews}"
+        );
+    }
+    let long = format!(
+        "{}.{}.{}.{}.example",
+        "a".repeat(60),
+        "b".repeat(60),
+        "c".repeat(60),
+        "d".repeat(60)
+    );
+    assert!(device.reviews(CONTROL, &long).is_err());
+    let service = device.reviews(CONTROL, PREVIEWS)?;
+    assert_eq!(service.control(), CONTROL);
+    assert!(device.reviews(CONTROL, PREVIEWS).is_err());
+    for name in [CONTROL, "evil.apps.reviews.example", DEVICE] {
+        assert!(
+            device
+                .reserve(name, owner, Uuid::new_v4(), 32, None)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn listener_approval_and_run_id_cannot_be_replayed_or_reassigned() -> Result<()> {
+    let account = Uuid::new_v4();
+    let mut first = domains(account)?;
+    let mut next = domains(account)?;
+    let site = first.reviews(CONTROL, PREVIEWS)?;
+    let other = next.reviews(CONTROL, PREVIEWS)?;
+    let peer = first.peer("device", 12, NonZeroU64::MIN)?;
+    let mut restricted = first.peer("only-dashboard", 13, NonZeroU64::MIN)?;
+    restricted.control_only();
+    assert!(site.approve(&restricted, account).is_err());
+    assert!(site.approve(&peer, Uuid::nil()).is_err());
+    assert!(other.approve(&peer, account).is_err());
+    let reviewer = site.approve(&peer, account)?;
+    assert!(reviewer.active());
+    assert_eq!(reviewer.account(), account);
+    assert_ne!(reviewer.id(), account);
+    assert!(site.approve(&peer, Uuid::new_v4()).is_err());
+    assert!(site.admit(&peer).is_none(), "accepted before approval");
+    let live = first.peer("device", 12, NonZeroU64::MIN)?;
+    assert_eq!(site.admit(&live).unwrap().0.id(), reviewer.id());
+    let wrong = first.peer("device", 13, NonZeroU64::MIN)?;
+    assert!(site.admit(&wrong).is_none());
+    let foreign = next.peer("device", 12, NonZeroU64::MIN)?;
+    let replacement = other.approve(&foreign, account)?;
+    assert_ne!(replacement.id(), reviewer.id());
+    let run = Uuid::new_v4();
+    let session = Uuid::new_v4();
+    let launch = reviewer.launch(run, session)?;
+    let host = launch.name();
+    assert!(first.edge.routes.entry(&host).is_some());
+    assert!(reviewer.launch(run, session).is_err());
+    drop(launch);
+    assert!(reviewer.launch(run, session).is_err());
+    {
+        let directory = first.edge.routes.names.read().unwrap();
+        assert!(directory.retired.contains(&host) && !directory.entries.contains_key(&host));
+    }
+    let relaunched = replacement.launch(run, session)?;
+    assert_ne!(host, relaunched.name());
+    reviewer.revoke();
+    reviewer.revoked().await;
+    assert!(!reviewer.active());
+    assert!(site.approve(&live, account).is_err());
+    let rejoined = first.peer("device", 12, NonZeroU64::new(2).unwrap())?;
+    let newer = site.approve(&rejoined, account)?;
+    assert_ne!(newer.id(), reviewer.id());
+    assert!(site.admit(&live).is_none());
+    assert!(newer.launch(run, session).is_err());
+    drop(first);
+    newer.revoked().await;
+    assert!(!newer.active() && replacement.active());
+    assert!(newer.launch(Uuid::new_v4(), session).is_err());
+    Ok(())
+}

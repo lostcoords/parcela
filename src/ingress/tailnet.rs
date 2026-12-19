@@ -1,6 +1,10 @@
 //! Private device ingress. No socket or external name is bound on the host.
 //! The trusted adapter supplies the enrolled device and the original,
 //! verified stream metadata. No account, project or HTTP input reaches here.
+mod reviews;
+pub(in crate::ingress) use reviews::PrivateClaim;
+pub use reviews::{Reviewer, Reviews};
+
 use super::{
     Binding, Claim, Edge, Entry, Names, Reservation, ServerLifetime, Source, issuer, policy,
 };
@@ -41,6 +45,7 @@ pub struct Peer {
     user: NonZeroU64,
     incarnation: NonZeroU64,
     control_only: bool,
+    listener: Arc<AtomicU64>,
     generation: u64,
 }
 
@@ -85,7 +90,8 @@ pub struct Listener {
     ordinary: Pool,
     reserved: Pool,
     dashboards: Arc<Pool>,
-    generation: AtomicU64,
+    reviews: Option<Reviews>,
+    generation: Arc<AtomicU64>,
 }
 
 struct Occupant {
@@ -211,7 +217,8 @@ impl Listener {
             ordinary: Pool::new(112, 24, 32),
             reserved: Pool::new(16, 4, 6),
             dashboards: Arc::new(Pool::new(24, 6, 8)),
-            generation: AtomicU64::new(0),
+            reviews: None,
+            generation: Arc::default(),
         })
     }
 
@@ -223,6 +230,7 @@ impl Listener {
             user: NonZeroU64::new(user).context("invalid peer user")?,
             incarnation,
             control_only: false,
+            listener: self.generation.clone(),
             generation: self.generation.load(Ordering::Acquire),
         })
     }
@@ -350,7 +358,8 @@ impl Listener {
         evidence: &Evidence,
     ) -> Result<(tokio::net::UnixStream, Arc<Occupant>)> {
         ensure!(
-            evidence.peer.tailnet == self.device.tailnet
+            Arc::ptr_eq(&evidence.peer.listener, &self.generation)
+                && evidence.peer.tailnet == self.device.tailnet
                 && evidence.source.port() != 0
                 && virtual_ip(evidence.source.ip())
                 && evidence.source == SocketAddr::new(evidence.source.ip(), evidence.source.port())
@@ -382,6 +391,20 @@ impl Listener {
         F: FnOnce(super::Channel, bool) -> R + Send + 'static,
         R: Future<Output = ()> + Send + 'static,
     {
+        self.device_stream(tls, evidence, dashboard, None)
+    }
+
+    fn device_stream<F, R>(
+        &self,
+        tls: UnixStream,
+        evidence: Evidence,
+        dashboard: F,
+        review: Option<reviews::Control>,
+    ) -> Result<impl Future<Output = ()> + Send + 'static + use<F, R>>
+    where
+        F: FnOnce(super::Channel, bool) -> R + Send + 'static,
+        R: Future<Output = ()> + Send + 'static,
+    {
         use tokio::time::{Duration, Instant, timeout_at};
         ensure!(
             evidence.service.is_none() && self.device.ips.contains(&evidence.destination.ip()),
@@ -391,6 +414,7 @@ impl Listener {
         let edge = self.edge.clone();
         let control = self.device.fqdn.clone();
         let dashboards = self.dashboards.clone();
+        let reviews = self.reviews.clone();
         Ok(async move {
             let _slot = slot;
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -403,23 +427,32 @@ impl Listener {
             let Some(name) = client.server_name() else {
                 return;
             };
-            if !name.eq_ignore_ascii_case(&control) {
+            let (site, _permit) = if name.eq_ignore_ascii_case(&control) {
+                let Ok(permit) = dashboards.take(&evidence.peer) else {
+                    return;
+                };
+                (None, permit)
+            } else {
                 if evidence.peer.control_only {
                     return;
                 }
-                let Ok(app) = edge.capacity.clone().try_acquire_owned() else {
+                let Some(site) = reviews.filter(|s| name.eq_ignore_ascii_case(s.control())) else {
+                    let Ok(app) = edge.capacity.clone().try_acquire_owned() else {
+                        return;
+                    };
+                    return edge
+                        .serve_app(hello, Source::Tailnet(evidence), app, deadline)
+                        .await;
+                };
+                let Some(((reviewer, permit), handle)) = site.admit(&evidence.peer).zip(review)
+                else {
                     return;
                 };
-                return edge
-                    .serve_app(hello, Source::Tailnet(evidence), app, deadline)
-                    .await;
-            }
+                (Some((reviewer, handle)), permit)
+            };
             if client.alpn().and_then(|mut a| a.next()).is_none() {
                 return;
             }
-            let Ok(_dashboard) = dashboards.take(&evidence.peer) else {
-                return;
-            };
             let tls = hello.into_stream(edge.tls.config().clone());
             let Ok(Ok(stream)) = timeout_at(deadline, tls).await else {
                 return;
@@ -429,7 +462,12 @@ impl Listener {
             tokio::select! {
                 biased;
                 _ = stopped.changed() => {},
-                _ = dashboard(Box::new(stream), http2) => {},
+                _ = async move {
+                    match site {
+                        Some((reviewer, handle)) => handle(reviewer, Box::new(stream), http2).await,
+                        None => dashboard(Box::new(stream), http2).await,
+                    }
+                } => {},
             }
         })
     }
@@ -520,6 +558,7 @@ impl Listener {
 enum Destination {
     Device(Vec<IpAddr>),
     Service(Service),
+    Preview { ips: Vec<IpAddr>, peer: String },
 }
 
 pub(super) struct Target {
@@ -567,11 +606,16 @@ impl Target {
         }
         match (&self.destination, evidence.service) {
             (Destination::Device(ips), None) if ips.contains(&dst) => {}
+            (Destination::Preview { ips, peer }, None)
+                if ips.contains(&dst) && *peer == evidence.peer.identity() => {}
             (Destination::Service(s), Some((id, fqdn)))
                 if id == s.publication && fqdn == name && s.ips.contains(&dst) => {}
             _ => return None,
         }
-        reservation.current()?.grants?;
+        let grants = reservation.current()?.grants?;
+        if grants.is_preview() != matches!(self.destination, Destination::Preview { .. }) {
+            return None;
+        }
         Some((
             policy::Sni::private(name)?,
             evidence.source.ip(),
@@ -582,6 +626,7 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
+    mod review;
     use super::*;
     use crate::ingress::{Access, Publication};
     use std::net::SocketAddrV4;

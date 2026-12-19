@@ -1,3 +1,6 @@
+#[cfg(feature = "private-ingress")]
+mod private;
+
 use super::*;
 use crate::ingress::lease::Reservation;
 use http_body_util::Empty;
