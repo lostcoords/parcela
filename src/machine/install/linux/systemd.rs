@@ -180,25 +180,43 @@ pub struct Jobs {
 
 impl Jobs {
     pub fn load(managed: bool) -> Result<Self> {
+        // systemctl returns failure when a name glob has no matches. A
+        // clean host should normally have no Parcela units at all.
         let files = command(
             "systemctl",
             &[
                 "list-unit-files",
                 "--no-legend",
                 "--plain",
-                "parcela-*.service",
-                "parcela-*.socket",
+                "--type=service,socket",
             ],
         )?;
-        let units = parse_units(&command(
+        let loaded = command(
             "systemctl",
             &[
-                "show",
-                "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths",
-                "*.socket",
-                "parcela-*.service",
+                "list-units",
+                "--all",
+                "--no-legend",
+                "--plain",
+                "--type=service,socket",
             ],
-        )?);
+        )?;
+        let mut query = vec![
+            "show",
+            "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths",
+            "--",
+        ];
+        query.extend(
+            loaded
+                .lines()
+                .filter_map(|line| line.split_whitespace().next())
+                .filter(|name| name.ends_with(".socket") || name.starts_with("parcela-")),
+        );
+        let units = if query.len() == 3 {
+            BTreeMap::new()
+        } else {
+            parse_units(&command("systemctl", &query)?)
+        };
         for name in files
             .lines()
             .filter_map(|line| line.split_whitespace().next())
