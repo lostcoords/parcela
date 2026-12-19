@@ -225,6 +225,10 @@ impl Lease {
         self.witness.live() && self.life.renew(TTL)
     }
 
+    pub(crate) fn receipt(&self) -> super::Drain {
+        self.life.receipt()
+    }
+
     pub async fn withdraw(self) -> std::io::Result<()> {
         self.life.drain().await
     }

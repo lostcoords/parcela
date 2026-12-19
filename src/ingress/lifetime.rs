@@ -74,7 +74,32 @@ pub(super) struct Lifetime {
 
 pub(super) struct Work(watch::Sender<usize>);
 
+/// Read-only receipt for a publication. The listener can close admission
+/// synchronously and keep serving unrelated routes while old work releases
+/// its permits. A receipt cannot prolong or renew the publication.
+pub(crate) struct Drain {
+    until: watch::Receiver<Deadline>,
+    count: watch::Receiver<usize>,
+}
+
+impl Drain {
+    pub(crate) fn closed(&self) -> bool {
+        self.until.has_changed().is_err()
+    }
+
+    pub(crate) fn empty(&self) -> bool {
+        *self.count.borrow() == 0
+    }
+}
+
 impl Owner {
+    pub(crate) fn receipt(&self) -> Drain {
+        Drain {
+            until: self.until.subscribe(),
+            count: self.count.clone(),
+        }
+    }
+
     pub fn start(ttl: Duration) -> io::Result<(Self, Lifetime)> {
         Self::until(Deadline::after(ttl)?)
     }
@@ -166,6 +191,22 @@ impl Drop for Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_receipt_tracks_work_after_the_owner_is_gone_without_keeping_it_live() {
+        let (owner, life) = Owner::start(Duration::from_secs(5)).unwrap();
+        let receipt = owner.receipt();
+        assert!(!receipt.closed() && receipt.empty());
+        let first = life.enter().unwrap();
+        let second = life.enter().unwrap();
+        drop(owner);
+        assert!(receipt.closed() && !receipt.empty());
+        assert!(life.enter().is_none());
+        drop(first);
+        assert!(!receipt.empty());
+        drop(second);
+        assert!(receipt.empty());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn drain_closes_before_waiting_and_reports_stalled_work() {

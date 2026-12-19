@@ -265,6 +265,7 @@ impl Service {
             let launch = machine.clone();
             match spawn_blocking(move || Online::open(&launch, epoch)).await {
                 Ok(Ok(online)) => {
+                    self.apps.recovered();
                     self.online.send_replace(Arc::downgrade(&online));
                     tokio::select! {
                         _=online.accept()=>{},

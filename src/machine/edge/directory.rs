@@ -1,5 +1,6 @@
 //! Loaded names outlive the publishing agent. A stopped URL still has its own
 //! certificate and can return a generic 503 without starting any application.
+mod drains;
 mod sharing;
 use super::{
     protocol::Open,
@@ -50,6 +51,7 @@ pub struct Directory {
     tls: Arc<Certificates>,
     provider: Arc<CryptoProvider>,
     issuer: Client,
+    pub(super) drains: Arc<drains::Drains>,
     network: sharing::Network,
 }
 
@@ -66,6 +68,7 @@ impl Directory {
             tls,
             provider,
             issuer,
+            drains: Arc::default(),
             network: sharing::Network::default(),
         }
     }

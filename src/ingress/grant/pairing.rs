@@ -190,6 +190,10 @@ impl Pairing {
         !self.remaining().is_zero() && self.lease.renew()
     }
 
+    pub(crate) fn receipt(&self) -> crate::ingress::Drain {
+        self.lease.receipt()
+    }
+
     pub async fn withdraw(self) -> std::io::Result<()> {
         self.lease.withdraw().await
     }

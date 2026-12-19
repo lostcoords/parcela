@@ -3,7 +3,7 @@
 use super::store::{Allocation, Name, Plan};
 use crate::ingress::grant::Visitor;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 #[derive(Deserialize, Serialize)]
@@ -47,6 +47,8 @@ pub(crate) struct Health {
     pub certificate: Option<crate::ingress::issuer::Status>,
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     pub remote: Option<Remote>,
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub withdrawals: BTreeMap<String, String>,
 }
 
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
@@ -204,6 +206,7 @@ pub enum Applied {
         dashboard: Option<Name>,
         states: BTreeMap<Uuid, String>,
         shares: Vec<Shared>,
+        draining: BTreeSet<Uuid>,
     },
     Shared(Shared),
     Visitors {
@@ -309,6 +312,7 @@ mod tests {
                 }),
                 states,
                 shares: vec![],
+                draining: (0..MAX_RUNS).map(|_| Uuid::new_v4()).collect(),
             }),
         };
         ipc::send(&mut tokio::io::sink(), &request).await?;

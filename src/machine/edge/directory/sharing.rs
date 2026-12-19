@@ -274,6 +274,8 @@ impl Directory {
             .advertise(&name.hostname)
             .context("mdns_unavailable")?;
         let id = Uuid::new_v4();
+        self.drains
+            .track(owner, invite.run, Some(id), pairing.receipt());
         self.network
             .workers
             .lock()
@@ -338,13 +340,6 @@ impl Endpoint {
             }
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
             Self::Tailnet(alias) => alias.live().then_some(true).ok_or("private_route_lost"),
-        }
-    }
-    async fn withdraw(self) -> Result<()> {
-        match self {
-            Self::Lan(lan) => lan.ad.withdraw().await.context("mdns_withdrawal_pending"),
-            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-            Self::Tailnet(alias) => alias.withdraw().await,
         }
     }
 }
@@ -421,14 +416,16 @@ impl Share {
         }
     }
 
-    pub async fn withdraw(self) -> Result<()> {
-        if let Some(active) = self.active {
-            let (drained, withdrawn) =
-                tokio::join!(active.pairing.withdraw(), active.endpoint.withdraw());
-            drained.context("drain_pending")?;
-            withdrawn?;
+    /// Drop the offer, credentials and listener together. The stream
+    /// receipts and network registrations stay in the machine directory
+    /// until all their respective owners have confirmed completion.
+    pub fn end(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        {
+            self.pending = None;
         }
-        Ok(())
+        self.active = None;
+        self.status.state = "drain_pending".into();
     }
 }
 

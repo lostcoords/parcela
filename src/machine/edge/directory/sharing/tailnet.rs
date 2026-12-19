@@ -16,6 +16,8 @@ const SETUP: Duration = Duration::from_secs(120);
 pub(super) struct Pending {
     reply: Receiver<Result<Prepared>>,
     invite: Invitation,
+    drains: Arc<super::super::drains::Drains>,
+    grant: Grant,
     started: u64,
 }
 
@@ -58,6 +60,12 @@ impl Pending {
             .bind(self.invite.publication, Arc::new(app), Access::Paired)
             .and_then(|lease| lease.pairing(DURATION - elapsed))
             .map_err(|_| "private_route_lost")?;
+        self.drains.track(
+            self.grant.owner,
+            self.grant.run,
+            Some(self.grant.id),
+            pairing.receipt(),
+        );
         Ok(Some(Active {
             pairing,
             endpoint: Endpoint::Tailnet(route),
@@ -82,13 +90,14 @@ impl Directory {
         let started = ipc::stamp()?;
         let expires_at =
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + DURATION.as_secs();
+        let grant = Grant {
+            owner,
+            run: invite.run,
+            id,
+        };
         let reply = device.prepare(
             machine,
-            Grant {
-                owner,
-                run: invite.run,
-                id,
-            },
+            grant,
             host.binding,
             host.hostname.clone(),
             &self.registry,
@@ -107,6 +116,8 @@ impl Directory {
             },
             active: None,
             pending: Some(Pending {
+                drains: self.drains.clone(),
+                grant,
                 reply,
                 invite,
                 started,

@@ -23,7 +23,7 @@ use std::{
 use tokio::{
     net::UnixStream,
     sync::{OwnedSemaphorePermit, Semaphore},
-    task::{JoinSet, spawn_blocking},
+    task::spawn_blocking,
     time::{MissedTickBehavior, interval, timeout},
 };
 use uuid::Uuid;
@@ -104,32 +104,6 @@ impl Agent {
         Ok(machine)
     }
 
-    async fn withdraw(&mut self, remove: impl Fn(&Uuid, &Published) -> bool) -> Result<()> {
-        let mut drains = JoinSet::new();
-        let ids: Vec<_> = self
-            .live
-            .iter()
-            .filter_map(|(id, p)| remove(id, p).then_some(*id))
-            .collect();
-        for id in ids {
-            if let Some(p) = self.live.remove(&id) {
-                drains.spawn(async move { p.lease.withdraw().await.context("drain_pending") });
-                if let Some(share) = p.share {
-                    drains.spawn(share.withdraw());
-                }
-            }
-        }
-        let mut result = Ok(());
-        while let Some(outcome) = drains.join_next().await {
-            match outcome {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => result = Err(e),
-                Err(_) => result = Err(anyhow::anyhow!("drain_pending")),
-            }
-        }
-        result
-    }
-
     async fn apply(&mut self, req: Request) -> Result<Applied> {
         let machine = self.current()?;
         ensure!(machine.revision == req.revision, "policy_changed");
@@ -151,15 +125,16 @@ impl Agent {
             }
             Action::Finish(run) | Action::Close(run) => {
                 ensure!(!run.is_nil(), "invalid_run");
-                self.withdraw(|_, p| p.run == run).await?;
-                self.edge.directory.lan_drained(owner, run, None)?;
-                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-                self.edge.device.drained(owner, run, None)?;
+                self.live.retain(|_, p| p.run != run);
                 self.runs.remove(&run);
                 if matches!(req.action, Action::Finish(_)) {
+                    // A failed advertisement remains fenced independently of
+                    // the stopped local process and its port reservation.
+                    self.edge.directory.drains.require_idle(owner, run, None)?;
                     spawn_blocking(move || store.finish(owner, run)).await??;
                 } else {
                     spawn_blocking(move || store.close(owner, run)).await??;
+                    self.confirm_withdrawal(run, None).await?;
                 }
                 Ok(Applied::Done)
             }
@@ -220,12 +195,13 @@ impl Agent {
                         .all(|(_, _, id)| !id.is_nil() && handles.insert(*id)),
                     "invalid_handle"
                 );
-                self.withdraw(|id, p| {
+                // Lease and alias Drop close admission immediately. The next
+                // receipt snapshot confirms the individual stream drains.
+                self.live.retain(|id, p| {
                     desired
                         .get(id)
-                        .is_none_or(|(run, _, handle)| p.run != *run || p.handle != *handle)
-                })
-                .await?;
+                        .is_some_and(|(run, _, handle)| p.run == *run && p.handle == *handle)
+                });
                 self.current()?;
                 ensure!(ipc::fresh(observed), "stale_evidence");
                 let mut states = BTreeMap::new();
@@ -265,6 +241,10 @@ impl Agent {
                             backend.clone(),
                             access,
                         )?;
+                        self.edge
+                            .directory
+                            .drains
+                            .track(owner, run, None, lease.receipt());
                         self.live.insert(
                             binding,
                             Published {
@@ -285,6 +265,7 @@ impl Agent {
                     dashboard: ready,
                     states,
                     shares: self.shares(),
+                    draining: self.edge.directory.drains.pending(owner),
                 })
             }
         }

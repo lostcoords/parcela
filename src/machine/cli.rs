@@ -217,6 +217,12 @@ fn summary(value: &Value) -> String {
                 "private_certificate_unavailable" => {
                     "Check the exact private name, certificate chain and validity with the administrator."
                 }
+                "service_approval_required" => {
+                    "Ask the administrator to check approval of this exact Service, TCP 443, the assigned IPs and the sole device host."
+                }
+                "mdns_withdrawal_pending" | "tailnet_withdrawal_pending" | "drain_pending" => {
+                    "Admission has closed. Retry parcela unshare to confirm cleanup."
+                }
                 "tailnet_withdrawal_failed" => {
                     "The private advertisement could not be withdrawn. Ask the administrator to check the device before retrying."
                 }
@@ -515,6 +521,14 @@ fn doctor_summary(report: &Value) -> String {
             trust["sha256"].as_str().unwrap_or("unavailable")
         ),
     ];
+    if let Some(withdrawals) = report["private_withdrawals"].as_object() {
+        for (name, reason) in withdrawals {
+            lines.push(format!(
+                "  {name}  {}",
+                reason.as_str().unwrap_or("unknown")
+            ));
+        }
+    }
     if let Some(warnings) = report["warnings"].as_array() {
         lines.extend(warnings.iter().filter_map(Value::as_str).map(String::from));
     }

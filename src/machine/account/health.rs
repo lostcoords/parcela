@@ -207,6 +207,11 @@ fn details(
             );
         }
     }
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    if let Some(edge) = edge.filter(|h| !h.withdrawals.is_empty()) {
+        warnings.push("Private app withdrawal is unconfirmed. Admission has closed. The affected names remain blocked until the device confirms cleanup.");
+        out["private_withdrawals"] = json!(edge.withdrawals);
+    }
     out["warnings"] = json!(warnings);
     out["revision"] = json!(machine.revision);
     out["backend"] = json!(machine.backend);
@@ -470,6 +475,8 @@ mod tests {
             certificate: None,
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
             remote: None,
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            withdrawals: Default::default(),
         }
     }
 

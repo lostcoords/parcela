@@ -271,7 +271,10 @@ impl Agent {
             if let Err(error) = self.link.request(Action::Close(run)).await
                 && matches!(
                     error.to_string().as_str(),
-                    "mdns_withdrawal_pending" | "drain_pending"
+                    "mdns_withdrawal_pending"
+                        | "drain_pending"
+                        | "tailnet_withdrawal_pending"
+                        | "tailnet_withdrawal_failed"
                 )
             {
                 return Err(error);

@@ -13,7 +13,7 @@ pub mod issuer;
 pub mod lan;
 mod lease;
 mod lifetime;
-pub(crate) use lifetime::elapsed;
+pub(crate) use lifetime::{Drain, elapsed};
 mod output;
 mod policy;
 mod quota;

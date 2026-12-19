@@ -182,6 +182,8 @@ pub(super) async fn diagnose(
             .as_ref()
             .filter(|policy| policy.dashboard.contains(&account))
             .map(|_| edge.device.health(account)),
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        withdrawals: edge.device.unresolved(account),
     }
 }
 

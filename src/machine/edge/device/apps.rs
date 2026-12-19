@@ -39,16 +39,24 @@ pub(in crate::machine::edge) struct Grant {
 struct Registration {
     grant: Grant,
     name: String,
+    withdrawing: bool,
     failed: bool,
 }
 
 struct Ticket {
     book: Arc<Book>,
     binding: Uuid,
+    id: Uuid,
     uncertain: bool,
 }
 
 impl Book {
+    /// Only after exclusive Device::open verifies the pinned installation,
+    /// clears saved publications and confirms an empty advertisement set.
+    pub(super) fn recovered(&self) {
+        self.0.lock().expect("tailnet publications").clear();
+    }
+
     fn acquire(self: &Arc<Self>, grant: Grant, binding: Uuid, name: &str) -> Result<Ticket> {
         let mut entries = self.0.lock().expect("tailnet publications");
         if let Some((_, existing)) = entries
@@ -62,12 +70,14 @@ impl Book {
             Registration {
                 grant,
                 name: name.into(),
+                withdrawing: false,
                 failed: false,
             },
         );
         Ok(Ticket {
             book: self.clone(),
             binding,
+            id: grant.id,
             uncertain: false,
         })
     }
@@ -91,6 +101,19 @@ impl Ticket {
         }
     }
 
+    fn withdrawing(&self) {
+        if let Some(entry) = self
+            .book
+            .0
+            .lock()
+            .expect("tailnet publications")
+            .get_mut(&self.binding)
+            .filter(|r| r.grant.id == self.id)
+        {
+            entry.withdrawing = true;
+        }
+    }
+
     fn confirm(&mut self, withdrawal: Result<(), parcela_tsnet::Error>) -> Result<()> {
         withdrawal.context(FAILED)?;
         self.uncertain = false;
@@ -101,11 +124,16 @@ impl Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         let mut entries = self.book.0.lock().expect("tailnet publications");
+        // A late destructor from an already reconciled device generation
+        // has no authority over a newly issued grant for this same name.
+        let Some(record) = entries
+            .get_mut(&self.binding)
+            .filter(|r| r.grant.id == self.id)
+        else {
+            return;
+        };
         if self.uncertain {
-            entries
-                .get_mut(&self.binding)
-                .expect("registered binding")
-                .failed = true;
+            record.failed = true;
         } else {
             entries.remove(&self.binding);
         }
@@ -203,8 +231,7 @@ impl Admission {
 #[must_use = "dropping the preparation closes the alias and withdraws the Service"]
 pub(in crate::machine::edge) struct Prepared {
     admission: Arc<Admission>,
-    cancel: Option<oneshot::Sender<()>>,
-    drained: oneshot::Receiver<Result<()>>,
+    _cancel: oneshot::Sender<()>,
 }
 
 impl Prepared {
@@ -218,15 +245,6 @@ impl Prepared {
 
     pub(in crate::machine::edge) fn slot(&self) -> Slot {
         self.admission.slot.clone()
-    }
-
-    pub(in crate::machine::edge) async fn withdraw(mut self) -> Result<()> {
-        self.admission.retire();
-        self.cancel.take();
-        timeout(Duration::from_millis(1750), &mut self.drained)
-            .await
-            .context(PENDING)?
-            .context(FAILED)?
     }
 }
 
@@ -366,6 +384,7 @@ impl Worker {
 
     async fn finish(mut self) -> Result<()> {
         self.admission.retire();
+        self.ticket.withdrawing();
         spawn_blocking(move || {
             if let Some(id) = self.publication {
                 self.ticket.confirm(self.device.withdraw(id))?;
@@ -384,11 +403,9 @@ impl Worker {
             return;
         }
         let (cancel, stopped) = oneshot::channel();
-        let (done, drained) = oneshot::channel();
         let _ = ready.send(Ok(Prepared {
             admission: self.admission.clone(),
-            cancel: Some(cancel),
-            drained,
+            _cancel: cancel,
         }));
         tokio::select! {
             biased;
@@ -397,11 +414,30 @@ impl Worker {
             _ = self.monitor(), if self.publication.is_some() => {},
             _ = self.renew() => {},
         }
-        let _ = done.send(self.finish().await);
+        // The worker owns the ticket until withdrawal is observed. Its
+        // drop records uncertainty even if the agent has disappeared.
+        let _ = self.finish().await;
     }
 }
 
 impl Service {
+    pub(in crate::machine::edge) fn unresolved(
+        &self,
+        owner: Uuid,
+    ) -> std::collections::BTreeMap<String, String> {
+        let entries = self.apps.0.lock().expect("tailnet publications");
+        entries
+            .values()
+            .filter(|entry| entry.grant.owner == owner && (entry.failed || entry.withdrawing))
+            .map(|entry| {
+                (
+                    entry.name.clone(),
+                    if entry.failed { FAILED } else { PENDING }.to_owned(),
+                )
+            })
+            .collect()
+    }
+
     pub(in crate::machine::edge) fn require_idle(&self, binding: Uuid) -> Result<()> {
         let entries = self.apps.0.lock().expect("tailnet publications");
         if let Some(entry) = entries.get(&binding) {
@@ -651,6 +687,45 @@ mod tests {
             .apps
             .acquire(grant(other), Uuid::new_v4(), "other.example")
             .unwrap();
+    }
+
+    #[test]
+    fn verified_device_recovery_releases_failures_but_rejects_late_results() {
+        let service = Service::default();
+        let owner = Uuid::new_v4();
+        let binding = Uuid::new_v4();
+        let mut failed = service.apps.acquire(grant(owner), binding, HOST).unwrap();
+        assert!(service.unresolved(owner).is_empty());
+        failed.withdrawing();
+        assert_eq!(service.unresolved(owner)[HOST], PENDING);
+        failed.uncertain = true;
+        drop(failed);
+        assert_eq!(service.unresolved(owner)[HOST], FAILED);
+        assert!(service.unresolved(Uuid::new_v4()).is_empty());
+        assert!(service.require_idle(binding).is_err());
+        service.apps.recovered();
+        service.require_idle(binding).unwrap();
+
+        let stale = service.apps.acquire(grant(owner), binding, HOST).unwrap();
+        service.apps.recovered();
+        let fresh = service
+            .apps
+            .acquire(
+                Grant {
+                    id: Uuid::new_v4(),
+                    ..grant(owner)
+                },
+                binding,
+                HOST,
+            )
+            .unwrap();
+        drop(stale);
+        assert_eq!(
+            service.require_idle(binding).unwrap_err().to_string(),
+            PENDING
+        );
+        drop(fresh);
+        service.require_idle(binding).unwrap();
     }
 
     #[tokio::test]

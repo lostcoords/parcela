@@ -703,6 +703,15 @@
       queueMicrotask(() => updateVisitors(requests));
     } else if (share.state === 'verifying') {
       card.append(note('Checking the device, route and certificate. Wait for publication before sending the link.'));
+    } else if (share.state === 'service_approval_required') {
+      card.append(note('Ask the administrator to confirm TCP 443, the assigned addresses and ' +
+        clean(state.health.service_host) + ' as the sole host for this Service. The local app is unchanged.'));
+    } else if (share.state === 'private_certificate_unavailable') {
+      card.append(note('Ask the administrator to check the private certificate chain, hostname and expiry.'));
+    } else if (share.state === 'tailnet_withdrawal_failed') {
+      card.append(note('Admission has closed. The device could not confirm withdrawal. Check the device before sharing again.'));
+    } else if (['drain_pending', 'mdns_withdrawal_pending', 'tailnet_withdrawal_pending'].includes(share.state)) {
+      card.append(note('Admission has closed. The network has not confirmed withdrawal yet.'));
     } else if (share.state === 'announcing') {
       card.append(note('Waiting for the local network to confirm this name.'));
     } else {

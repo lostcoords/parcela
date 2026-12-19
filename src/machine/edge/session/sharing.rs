@@ -11,17 +11,59 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::sync::atomic::Ordering;
-use tokio::task::JoinSet;
+use tokio::time::{Duration, Instant, sleep};
 use uuid::Uuid;
 
 const MAX_SHARES: usize = 8;
 
 impl Agent {
+    fn withdrawn(&self, run: Uuid, id: Option<Uuid>) -> Result<()> {
+        let owner = self.account.id;
+        self.edge.directory.drains.require_idle(owner, run, id)?;
+        self.edge.directory.lan_drained(owner, run, id)?;
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        self.edge.device.drained(owner, run, id)?;
+        Ok(())
+    }
+
+    // Only a deliberate End or Close waits for a quick confirmation.
+    // Stay well inside one observation window. Slow workers continue to
+    // own their registration and a retry observes the same grant ID.
+    pub(super) async fn confirm_withdrawal(&self, run: Uuid, id: Option<Uuid>) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let Err(problem) = self.withdrawn(run, id) else {
+                return Ok(());
+            };
+            if start.elapsed() >= Duration::from_millis(450)
+                || problem.to_string() == "tailnet_withdrawal_failed"
+            {
+                return Err(problem);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     pub(super) fn shares(&mut self) -> Vec<Shared> {
-        self.live
+        let mut current: Vec<_> = self
+            .live
             .values_mut()
             .filter_map(|p| p.share.as_mut().map(|s| s.observe(true)))
-            .collect()
+            .collect();
+        for share in &mut current {
+            if matches!(
+                share.state.as_str(),
+                "drain_pending"
+                    | "tailnet_withdrawal_failed"
+                    | "tailnet_withdrawal_pending"
+                    | "mdns_withdrawal_pending"
+            ) {
+                share.state = self
+                    .withdrawn(share.run, Some(share.id))
+                    .map_or_else(|problem| super::public_error(&problem), |_| "ended".into());
+            }
+        }
+        current
     }
 
     fn shared(&mut self, run: Uuid, id: Uuid) -> Result<&mut Share> {
@@ -82,7 +124,13 @@ impl Agent {
                     if share.live() {
                         return Ok(Applied::Shared(status));
                     }
-                    current.share = None;
+                    self.edge.directory.drains.require_idle(
+                        account.id,
+                        run,
+                        Some(share.status.id),
+                    )?;
+                    // Preserve the old notice and its retry ID until the
+                    // replacement actually obtains the external reservation.
                 } else {
                     ensure!(count < MAX_SHARES, "share_quota_exceeded");
                 }
@@ -128,29 +176,29 @@ impl Agent {
             }
             Sharing::End { run, id } => {
                 ensure!(!run.is_nil(), "run_not_reserved");
-                let mut drains = JoinSet::new();
+                let mut matched = false;
                 for publication in self.live.values_mut().filter(|p| p.run == run) {
-                    if publication
-                        .share
-                        .as_ref()
-                        .is_some_and(|s| id.is_none_or(|id| id == s.status.id))
-                        && let Some(share) = publication.share.take()
+                    if let Some(share) = &mut publication.share
+                        && id.is_none_or(|id| id == share.status.id)
                     {
-                        drains.spawn(share.withdraw());
+                        share.end();
+                        matched = true;
                     }
                 }
-                let matched = !drains.is_empty();
-                let mut result = Ok(());
-                while let Some(outcome) = drains.join_next().await {
-                    if let Err(e) = outcome.context("drain_pending").and_then(|v| v) {
-                        result = Err(e);
+                ensure!(id.is_none() || matched, "share_unavailable");
+                let result = self.confirm_withdrawal(run, id).await;
+                for publication in self.live.values_mut().filter(|p| p.run == run) {
+                    if let Some(share) = &mut publication.share
+                        && id.is_none_or(|id| id == share.status.id)
+                    {
+                        if let Err(problem) = &result {
+                            share.status.state = super::public_error(problem);
+                        } else {
+                            publication.share = None;
+                        }
                     }
                 }
                 result?;
-                self.edge.directory.lan_drained(self.account.id, run, id)?;
-                #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-                self.edge.device.drained(self.account.id, run, id)?;
-                ensure!(id.is_none() || matched, "share_unavailable");
                 Ok(Applied::Done)
             }
             Sharing::Visitors { run, id } => {

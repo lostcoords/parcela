@@ -282,7 +282,7 @@ impl Agent {
                 .filter_map(|o| {
                     o.report
                         .withdrawal
-                        .map(|id| (o.root.join("withdrawn.json"), id))
+                        .map(|id| (o.report.run, o.root.join("withdrawn.json"), id))
                 })
                 .collect::<Vec<_>>();
             // Apply a Pulse and its share snapshot in order with explicit
@@ -317,15 +317,16 @@ impl Agent {
                 dashboard,
                 states,
                 shares,
+                draining,
             }) => {
                 self.routes
                     .write()
                     .expect("routes")
                     .applied(now, dashboard, states, shares);
-                // Successful Pulse has drained every omitted handle. Only
-                // now may the owner signal an HTTP process being replaced.
-                for (path, id) in withdrawals {
-                    if catalog::optional::<Uuid>(&path)? != Some(id) {
+                // A different run can still be draining. Acknowledge only
+                // after every stream of this omitted process has finished.
+                for (run, path, id) in withdrawals {
+                    if !draining.contains(&run) && catalog::optional::<Uuid>(&path)? != Some(id) {
                         private::write_json(&path, &id)?;
                     }
                 }
