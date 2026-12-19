@@ -241,6 +241,11 @@ def exercise(executable, mode, execution):
                     (PROVIDER / "dismiss").touch()
                 elif command == mode == "peer":
                     device.marker("offline-1")
+                elif command == mode == "retire":
+                    policy = json.loads(device.APPROVED.read_text())["tailnet"]
+                    del policy["review"]
+                    device.provision(policy)
+                    assert not reviews.FILE.exists() and not reviews.RUNTIME.exists()
                 elif command == mode == "crash":
                     pid = reviews.pid()
                     assert pid > 1 and pending()
@@ -271,7 +276,11 @@ def exercise(executable, mode, execution):
         (device.ZONE / "offline-1").unlink()
     if mode == "dismiss":
         (PROVIDER / "dismiss").unlink()
-    poll(reviews.ready, 25)
+    if mode == "retire":
+        added, = set(after) - set(before)
+        assert after[added] == "stopped"
+    else:
+        poll(reviews.ready, 25)
     assert (pending() is not None) == (mode == "crash")
     print("PASS installed", Path(executable).name, mode)
 
@@ -326,10 +335,25 @@ def second(policy, assets):
     print("PASS no-login cold boot preserves the reservation until the exact prior run is acknowledged")
     exercise(CHROMIUM, "listing", execution)
     emulator.chmod(0o755)
+    # Mask one controller file only inside the service's mount namespace.
+    # The limits on this test VM remain enforced by the kernel throughout.
+    dropin = Path("/run/systemd/system", UNIT + ".d", "limit.conf")
+    dropin.parent.mkdir()
+    dropin.write_text(f"[Service]\nInaccessiblePaths=/sys/fs/cgroup/system.slice/{UNIT}/cpu.max\n")
+    check("systemctl", "daemon-reload")
+    check("systemctl", "restart", UNIT)
+    poll(reviews.ready, 25)
+    assert "review resource limits unavailable" in check(
+        "journalctl", "-b", "--no-pager", "-u", UNIT, "-o", "cat")
+    exercise(BRAVE, "listing", execution)
+    dropin.unlink()
+    dropin.parent.rmdir()
+    check("systemctl", "daemon-reload")
     check("systemctl", "restart", UNIT)
     poll(reviews.ready, 25)
     exercise(BRAVE, "stop", execution)
     exercise(CHROMIUM, "policy", execution)
+    exercise(BRAVE, "retire", execution)
     report = json.loads(check(device.STAGE, "--json", "uninstall"))
     assert report["tailnet"]["logout"] == "logged_out"
     assert not reviews.FILE.exists() and not reviews.RUNTIME.exists()

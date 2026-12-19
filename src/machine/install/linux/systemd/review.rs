@@ -3,7 +3,8 @@
 use super::{APPROVALS, EDGE_JOB, EDGE_STATE, MAINTENANCE, SIGNER, STATE, files};
 use crate::machine::policy::{Machine, Review};
 
-pub const JOB: &str = "parcela-review.service";
+use crate::machine::review::limits::{CPU_PERCENT, MEMORY_MIB, TASKS};
+pub const JOB: &str = crate::machine::review::limits::JOB;
 pub const RUNTIME: &str = "/run/parcela/review";
 
 /// A live assignment always needs the one well-known socket directory.
@@ -29,9 +30,16 @@ pub(super) fn service(machine: &Machine, review: &Review) -> String {
     } else {
         ("", "yes", "yes")
     };
+    // Stop admission and drain active streams before terminating the
+    // emulator. systemd kills the remaining cgroup on timeout or main exit.
+    let stop = if executable {
+        "KillMode=mixed\nTimeoutStopSec=20s"
+    } else {
+        "KillMode=control-group"
+    };
     let mut restrictions = format!(
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6{netlink}
-KillMode=control-group
+{stop}
 LimitCORE=0
 StandardInput=null
 StandardOutput=null
@@ -56,18 +64,18 @@ InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/a
         // limits. The service UID has no write rights to host sysctls.
         // PrivateDevices remains enabled. If prerequisites are absent the
         // service can still read the inbox. It must probe before offering a VM.
-        restrictions.push_str(
+        restrictions.push_str(&format!(
             "
 BindPaths=-/dev/kvm
 DeviceAllow=/dev/kvm rw
 ReadWritePaths=-/var/lib/parcela/review/budget
 ReadWritePaths=/proc/sys/user
 NoExecPaths=-/var/lib/parcela/review/budget /run/parcela/review /tmp /var/tmp
-TasksMax=128
-CPUQuota=200%
-MemoryMax=2304M
+TasksMax={TASKS}
+CPUQuota={CPU_PERCENT}%
+MemoryMax={MEMORY_MIB}M
 MemorySwapMax=0",
-        );
+        ));
     }
     super::service(
         if executable {

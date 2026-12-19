@@ -1,12 +1,17 @@
 //! The installed review inbox has no execution authority. Only the separate
 //! installed VM test build accepts an explicitly pinned launch policy.
+pub(super) mod limits;
+
 use super::{
     install, ipc,
     policy::{Machine, Review},
 };
 use crate::{
     process::Signals,
-    review::control::{Control, Endpoint},
+    review::{
+        control::{Control, Endpoint},
+        provision::ExecutionIssue,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use std::time::Duration;
@@ -40,16 +45,26 @@ pub(super) async fn run() -> Result<()> {
     current(machine.id, review)?;
     let signals = Signals::new()?;
     let assignment = review.assignment(&machine);
-    let inputs = review.settings()?.load(&assignment)?;
+    let mut inputs = review.settings()?.load(&assignment)?;
+    if inputs.execution.is_some() && limits::check().is_err() {
+        inputs.execution = None;
+        inputs.execution_issue = Some(ExecutionIssue::Limits);
+    }
     check_enrollment(machine.id, review)?;
     if let Some(issue) = inputs.execution_issue {
         eprintln!("Private inbox only. {issue}.");
     }
     let enrolled = review.clone();
-    let service = Control::open_installed(inputs, Endpoint::new(assignment)?, move || {
-        check_enrollment(machine.id, &enrolled)
-    })
-    .await?;
+    let launches = inputs.execution.is_some();
+    let check = move || {
+        check_enrollment(machine.id, &enrolled)?;
+        if launches {
+            limits::check()?;
+        }
+        Ok(())
+    };
+    let service =
+        Control::open_installed(inputs, Endpoint::new(assignment)?, check.clone()).await?;
     let mut next = tokio::time::Instant::now();
     let result = loop {
         if signals.received() != 0 {
@@ -59,7 +74,7 @@ pub(super) async fn run() -> Result<()> {
             break Err(anyhow::anyhow!("private review service stopped"));
         }
         if tokio::time::Instant::now() >= next {
-            if let Err(error) = check_enrollment(machine.id, review) {
+            if let Err(error) = check() {
                 break Err(error);
             }
             next = tokio::time::Instant::now() + Duration::from_secs(2);

@@ -70,6 +70,7 @@ pub(super) struct Maintenance {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionIssue {
+    Limits,
     Budget,
     Image,
     Runtime,
@@ -78,6 +79,7 @@ pub enum ExecutionIssue {
 impl std::fmt::Display for ExecutionIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Limits => "review resource limits unavailable",
             Self::Budget => "review budget unavailable",
             Self::Image => "trusted review image unavailable",
             Self::Runtime => "review runtime unavailable",
