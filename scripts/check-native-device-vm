@@ -1,13 +1,13 @@
 #!/bin/bash
 # No network adapter. Real installed Linux roles and browsers, synthetic SDK.
 set -euo pipefail
+mode=dashboard
 phases=(install reboot)
-if [[ ${1:-} == --apps ]]; then
-    phases=(install)
-    shift
-fi
+case ${1:-} in
+    --apps|--recovery) mode=$1; phases=(install); shift ;;
+esac
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage: $0 [--apps] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--apps|--recovery] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,13 +15,19 @@ guest="$base/scripts/live/native-lifecycle-guest.sh"
 suite=device
 # shellcheck source=scripts/live/arch-vm.sh
 source "$base/scripts/live/arch-vm.sh"
-# shellcheck source=scripts/live/native-browser-runtime.sh
-source "$base/scripts/live/native-browser-runtime.sh"
-guest_memory_mb=6144
+if [[ $mode != --recovery ]]; then
+    # shellcheck source=scripts/live/native-browser-runtime.sh
+    source "$base/scripts/live/native-browser-runtime.sh"
+    guest_memory_mb=6144
+fi
 install -m644 "$base"/scripts/live/native-{app,device}.py "$root/"
-if (( ${#phases[@]} == 1 )); then
+if [[ $mode != dashboard ]]; then
     mv "$root/native-device.py" "$root/device.py"
     install -m644 "$base/scripts/live/native-private-apps.py" "$root/native-device.py"
+    if [[ $mode == --recovery ]]; then
+        mv "$root/native-device.py" "$root/private_apps.py"
+        install -m644 "$base/scripts/live/native-private-recovery.py" "$root/native-device.py"
+    fi
 fi
 install -m644 "$base/scripts/live/native-accounts.py" "$root/accounts.py"
 for module in inet_diag tcp_diag; do

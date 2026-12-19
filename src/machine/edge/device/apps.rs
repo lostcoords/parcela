@@ -477,6 +477,7 @@ impl Service {
     ) -> Result<oneshot::Receiver<Result<Prepared>>> {
         let owner = grant.owner;
         let assignment = Assignment::for_app(machine, owner, &hostname)?;
+        self.require_idle(binding)?;
         let app = App::pin(registry, local, owner, binding)?;
         let generation = self.online.subscribe();
         let online = generation

@@ -155,7 +155,7 @@ def install_leaf(zone, host):
         path.chmod(0o600)
 
 
-def main():
+def services():
     assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
     assert os.listdir("/sys/class/net") == ["lo"]
     assert Path("/sys/block/vda/serial").read_text().strip() == "device-install"
@@ -198,6 +198,12 @@ def main():
         assert unavailable(slot, other) and unavailable(slot, host)
         assert request(slot, name, other) in (400, 421)
     print("PASS concurrent Services on one device refuse unrelated SNI and authority")
+    return host, policy, assignments
+
+
+def main():
+    host, policy, assignments = services()
+    names = [assignments[login][0] for login in PEERS]
     stop_grant("alice", assignments["alice"][2], 1, names[0], assignments["alice"][1])
     browser_access(host, "alice", assignments["alice"], 1)
     assert request(2, names[1]) == 403
