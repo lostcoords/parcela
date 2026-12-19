@@ -147,7 +147,7 @@ async function stoppedPage(browser, url) {
   return tab;
 }
 
-async function confirm(page, label, action, status = 200) {
+export async function confirm(page, label, action, status = 200) {
   const reply = page.waitForResponse(r => r.url().endsWith('/' + action) && r.request().method() === 'POST');
   await click(dialog(page), label);
   const response = await reply;

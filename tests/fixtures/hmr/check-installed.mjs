@@ -9,6 +9,7 @@ import { testProfile } from './browser.mjs';
 import { signIn, checkIsolation, exerciseControls, stop, retire, chooseFresh } from './dashboard-installed.mjs';
 import { populate, checkStopped } from './storage-installed.mjs';
 import { churn, source } from './hmr-installed.mjs';
+import { exerciseSnapshots } from './snapshots-installed.mjs';
 
 const project = '/home/alice/sample';
 const ca = '/etc/parcela/root.crt';
@@ -60,7 +61,10 @@ async function exerciseSibling(a) {
   assert(a.ready && a.owner_pid > 1 && a.agent_pid > 1);
   assert.equal(a.path, project);
   const data = dataDirectory(a);
-  for (const browser of browsers) await open(browser, web(a), true);
+  for (const browser of browsers) {
+    await open(browser, web(a), true);
+    browser.dashboard = await signIn(browser.context, cli('ui').launch, 'alice');
+  }
   const down = state => parcela('-w', state.workspace, 'down', '--if-run', state.run);
   let siblingData;
   await churn(browsers, a, project, ca, {
@@ -100,6 +104,7 @@ async function exerciseSibling(a) {
   });
   assert.equal(down(a).state, 'stopped');
   console.log('PASS N2 Git siblings kept distinct workspaces, names and data, one agent and the original A supervisor');
+  await exerciseSnapshots(browsers, a, data, parcela);
 }
 
 async function exercise() {
