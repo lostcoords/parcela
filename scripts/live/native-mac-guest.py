@@ -135,6 +135,7 @@ def main():
         cli("alice", "down", "--if-run", ws["run"])
         browser = Browser()
         browser.step("offline", host=host, ca=ROOT.read_text())
+        print("PASS Mac local HTTPS session in the same Brave context")
         browser.step("connect", host=host)
         approve(browser, host, True)
         approve(browser, host, False)
@@ -164,7 +165,7 @@ def main():
         result = subprocess.run([STAGE, "--json", "uninstall"], stdin=subprocess.DEVNULL,
                                 capture_output=True, check=True, timeout=60)
         assert json.loads(result.stdout)["tailnet"]["logout"] == "logged_out"
-        print("PASS no-login reboot, fresh Mac sign-in, revocation, retired test device")
+        print("PASS no-login reboot, fresh Mac sign-in, revocation, unchanged local session and retired test device")
 
 
 if __name__ == "__main__":

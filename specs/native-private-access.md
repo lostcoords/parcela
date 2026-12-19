@@ -140,6 +140,58 @@ network identity, and a fresh approved Mac browser on a separate machine.
 No administrator action on a personal host is required to run these
 isolated checks.
 
+## Offline Mac browser and local dashboard
+
+This check uses one disposable Linux VM without a network adapter. A
+separate Mac runs headless Brave in a fresh profile. The same browser
+context keeps two tabs open. The Mac tab talks to a temporary unprivileged
+account and the native loopback HTTPS listener. Its health response omits
+installed service diagnostics. The other tab reaches the VM over a private
+SSH standard I/O stream and a virtual serial port. It uses the regular
+dashboard, a synthetic device peer and a virtual authenticator.
+
+Use an authorized Mac with Brave, Node, Python and Rust. Work under a
+new directory with mode 0700. Copy only the candidate source from the
+same revision. In the source root on that Mac run the following.
+
+```sh
+umask 077
+work=$(mktemp -d /private/tmp/parcela-XXXXXXXX)
+driver="$work/private-browser"
+mkdir "$driver"
+cp tests/fixtures/hmr/package{,-lock}.json scripts/live/native-live-browser.mjs \
+   scripts/live/native-mac-*.mjs "$driver/"
+(cd "$driver" && npm ci --ignore-scripts --no-audit --no-fund &&
+  node --test native-mac-transport.test.mjs)
+cargo test --locked --lib --features native --no-run --message-format=json >"$work/build.json"
+binary=$(python3 -c '
+import json, sys
+path, = [m["executable"] for m in map(json.loads, sys.stdin)
+         if m.get("executable") and m["profile"]["test"]]
+print(path)' <"$work/build.json")
+install -m700 "$binary" "$driver/local-dashboard"
+printf '%s\n' "$driver"
+```
+
+On the Linux builder use the same signed inputs as the other offline
+checks. Pass the verified SSH alias and the absolute driver directory
+printed above. No tailnet key or client is needed.
+
+```sh
+scripts/check-native-device-vm --mac-client "$MAC_ALIAS" "$DRIVER" \
+  "$BOOTSTRAP" "$PYTHON" "$OPENSSL" "$SUDO_PACKAGE"
+```
+
+The driver checks each test CA and hostname before accepting the two
+ephemeral public keys in that headless browser only. Neither host adds
+a CA to its trust store. The test checks the original local session on
+each remote step, including Start, Stop, reboot, sign-in and revocation.
+It closes the temporary listener and browser. Remove the temporary driver
+and build output after testing. This proves client coexistence under the
+fixture. SSH supplies the test transport. Direct device routing, physical
+passkeys, macOS service installation and a real cold boot still require
+separate verification.
+
 ## Optional Mac client and disposable device
 
 This operator test is separate from the networkless suite. It boots an

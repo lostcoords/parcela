@@ -27,8 +27,16 @@ function interrupted() {
 }
 
 async function fresh() {
-  await context?.close();
-  context = await browser.newContext();
+  if (fixture && context) {
+    // Keep the Mac's signed-in local tab in the very same profile, even
+    // when discarding a rejected virtual authenticator and its page.
+    await page.close();
+  } else {
+    await context?.close();
+    context = await browser.newContext();
+    // Open the remote page last. WebAuthn requires an active document.
+    await fixture?.local.login(context);
+  }
   page = await context.newPage();
   page.setDefaultTimeout(16000);
   const cdp = await context.newCDPSession(page);
@@ -157,7 +165,7 @@ try {
   }
   input = createInterface({ input: fixture?.attach(interrupted) ?? process.stdin });
   const messages = input[Symbol.asyncIterator]();
-  const options = fixture ? await fixture.start(JSON.parse((await messages.next()).value)) : [];
+  const options = fixture ? await fixture.start(JSON.parse((await messages.next()).value), home) : [];
   const reply = fixture?.reply ?? (value => console.log(JSON.stringify(value)));
   browser = await chromium.launch({
     headless: true, chromiumSandbox: true,
@@ -174,12 +182,16 @@ try {
       finished = true;
       break;
     }
-    reply(await step(instruction) ?? 'ok');
+    const result = await step(instruction);
+    await fixture?.local.check();
+    reply(result ?? 'ok');
   }
   if (offline) assert(finished);
-} catch {
-  // No browser traces, URLs, comparison codes, or credential output.
-  console.error('The isolated Brave step failed');
+} catch (error) {
+  // Only test source locations. Never include exception messages, traces,
+  // URLs, comparison codes, or browser credentials.
+  const at = error?.stack?.match(/native-(?:mac-(?:fixture|local)|live-browser)\.mjs:\d+/)?.[0];
+  console.error('The isolated Brave step failed', at ?? '');
   process.exitCode = 1;
 } finally {
   clearTimeout(deadline);
@@ -187,7 +199,13 @@ try {
   fixture?.close();
   process.stdin.destroy();
   try {
-    await browser?.close();
+    try {
+      await browser?.close();
+    } finally {
+      await fixture?.local.stop();
+    }
+  } catch {
+    process.exitCode = 1;
   } finally {
     rmSync(home, { recursive: true, force: true });
     if (!process.exitCode) fixture?.reply('done');
