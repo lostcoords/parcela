@@ -2,7 +2,7 @@
 //! empty environment. No shell, lsof, ps or external server is needed.
 #![cfg(target_os = "linux")]
 
-use parcela::process::{Identity, OwnedChild, VerifiedListener};
+use parcela::process::{Identity, OwnedChild, VerifiedListener, tree};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -136,6 +136,9 @@ async fn verify_accepted_connection_in_supervised_group() {
     for role in ["worker", "parent"] {
         let mut service = Server::new(role);
         let port = service.bind("127.0.0.1:0");
+        let members = tree(std::slice::from_ref(&service.root)).unwrap();
+        assert!(members.contains(&service.root));
+        assert_eq!(members.len(), if role == "worker" { 1 } else { 2 });
         let proof = service.pin(port);
         assert!(proof.address().is_ipv4());
         for _ in 0..32 {
@@ -198,7 +201,9 @@ fn pid_or_port_alone_never_restores_an_old_publication() {
     ] {
         let mut identity = serde_json::to_value(&service.root).unwrap();
         identity[key] = wrong;
-        assert!(VerifiedListener::pin(&serde_json::from_value(identity).unwrap(), port).is_err());
+        let stale = serde_json::from_value(identity).unwrap();
+        assert!(VerifiedListener::pin(&stale, port).is_err());
+        assert!(tree(&[stale]).unwrap().is_empty());
     }
     assert_eq!(service.request("close"), "closed");
     assert!(
@@ -332,12 +337,15 @@ async fn concurrent_accounts_in_a_disposable_network_namespace() {
         }
         assert_eq!(fs::metadata(peer).unwrap().uid(), other);
     };
-    let mut service = Server::new("worker");
+    let mut service = Server::new("parent");
     assert_eq!(service.bind(&format!("127.0.0.1:{mine}")), mine);
     let proof = service.pin(mine);
     service.echo(&proof).await;
     assert_eq!(service.bind(conflict), 35603);
     barrier("bound");
+    let members = tree(std::slice::from_ref(&service.root)).unwrap();
+    assert_eq!(members.len(), 2);
+    assert!(members.contains(&service.root));
     for port in [theirs, 35603] {
         let err = VerifiedListener::pin(&service.root, port).unwrap_err();
         assert!(err.to_string().contains("unverified owner"), "{err}");

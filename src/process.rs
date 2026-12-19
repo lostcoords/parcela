@@ -464,18 +464,25 @@ fn descendant(mut pid: u32, roots: &[u32]) -> Result<bool> {
         if pid <= 1 {
             return Ok(false);
         }
-        let output = Command::new("ps")
-            .args(["-o", "ppid=", "-p", &pid.to_string()])
-            .output()?;
-        let parent = String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .parse::<u32>();
-        let Ok(parent) = parent else {
+        let Some(parent) = parent_of(pid)? else {
             return Ok(false);
         };
         pid = parent;
     }
     Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+fn parent_of(pid: u32) -> Result<Option<u32>> {
+    Ok(LinuxProcess::read(pid)?.map(|process| process.parent))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn parent_of(pid: u32) -> Result<Option<u32>> {
+    let output = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
 }
 
 /// Signals the process, or with `group` its process group, only while `identity` still names
@@ -557,7 +564,13 @@ impl LinuxProcess {
     fn read(pid: u32) -> Result<Option<Self>> {
         let bytes = match std::fs::read(format!("/proc/{pid}/stat")) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // A process can exit between opening its stat file and reading it.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                return Ok(None);
+            }
             Err(error) => return Err(error.into()),
         };
         Self::parse(&bytes)
@@ -643,25 +656,56 @@ fn birth(_: u32) -> Result<Option<u64>> {
 /// reused between listing it and reading its identity, so each identity read is confirmed by a
 /// second listing that still shows it under a parent in the tree.
 pub fn tree(roots: &[Identity]) -> Result<Vec<Identity>> {
-    let roots: Vec<&Identity> = roots.iter().filter(|root| root.alive()).collect();
-    if roots.is_empty() {
+    let live_roots = || -> Result<std::collections::BTreeSet<u32>> {
+        let mut pids = std::collections::BTreeSet::new();
+        for root in roots {
+            if Identity::read(root.pid)?.as_ref() == Some(root) {
+                pids.insert(root.pid);
+            }
+        }
+        Ok(pids)
+    };
+    let root_pids = live_roots()?;
+    if root_pids.is_empty() {
         return Ok(Vec::new());
     }
-    let root_pids: std::collections::BTreeSet<u32> = roots.iter().map(|root| root.pid).collect();
     let pids = descendants(&parents()?, &root_pids);
     let identities: Vec<Identity> = pids
         .iter()
         .filter_map(|pid| Identity::read(*pid).transpose())
         .collect::<Result<_>>()?;
     let confirmed = parents()?;
-    let members = descendants(&confirmed, &root_pids);
+    // A reused root PID must never authorize descendants of its successor.
+    let members = descendants(&confirmed, &live_roots()?);
     Ok(identities
         .into_iter()
         .filter(|identity| members.contains(&identity.pid) && identity.alive())
         .collect())
 }
 
-/// Every process's parent, from one `ps` listing.
+/// Snapshot the same kernel parent records used for birth checks. Walking
+/// task/*/children alone can miss surviving siblings when a child exits.
+#[cfg(target_os = "linux")]
+fn parents() -> Result<Vec<(u32, u32)>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut parents = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let name = entry?.file_name();
+        let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        ensure!(
+            Instant::now() < deadline,
+            "timed out inspecting supervised process tree"
+        );
+        if let Some(process) = LinuxProcess::read(pid)? {
+            parents.push((pid, process.parent));
+        }
+    }
+    Ok(parents)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn parents() -> Result<Vec<(u32, u32)>> {
     let output = capture(
         Command::new("ps").args(["-A", "-o", "pid=,ppid="]),
