@@ -13,7 +13,7 @@ mod verify;
 pub use authority::{Anchor, Signer, provision, rotate_intermediate};
 pub use cache::{Certificates, Slot, Status};
 pub use ipc::Client;
-pub use verify::{Certificate, Operator};
+pub use verify::{Certificate, Operator, Scope};
 
 use crate::project::config::dns_label;
 use anyhow::{Result, ensure};

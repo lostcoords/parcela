@@ -3,7 +3,9 @@
 use super::{
     Anchor,
     authority::{self, Validity, parse},
-    files, local_name,
+    files,
+    files::Access,
+    local_name,
 };
 use crate::project::config::dns_label;
 use anyhow::{Context, Result, ensure};
@@ -13,28 +15,22 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, TrustAnchor, UnixTime},
     sign::CertifiedKey,
 };
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 use time::OffsetDateTime;
+use uuid::Uuid;
 use x509_parser::extensions::GeneralName;
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Assignment {
     Local(String),
-    Operator {
-        zone: String,
-        chain: PathBuf,
-        key: PathBuf,
-        owner_uid: u32,
-    },
+    Operator(Operator),
 }
 
 /// Only constructors in this module can produce validated material.
 #[derive(Clone)]
 pub struct Certificate {
     pub(super) name: String,
+    pub(super) binding: Uuid,
     pub(super) key: Arc<CertifiedKey>,
     pub(super) valid: Validity,
     pub(super) checked_at: i64,
@@ -57,6 +53,7 @@ impl Certificate {
 
     pub(super) fn local(
         name: &str,
+        binding: Uuid,
         chain: [CertificateDer<'static>; 2],
         key: PrivateKeyDer<'static>,
         anchor: &Anchor,
@@ -78,6 +75,7 @@ impl Certificate {
         roots.add(anchor.der.clone())?;
         Self::verified(
             name,
+            binding,
             chain.into(),
             key,
             &roots,
@@ -88,12 +86,14 @@ impl Certificate {
 
     fn verified(
         name: &str,
+        binding: Uuid,
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         roots: &RootCertStore,
         provider: &CryptoProvider,
         assignment: Assignment,
     ) -> Result<Self> {
+        ensure!(!binding.is_nil(), "missing certificate binding identity");
         let now = UnixTime::now();
         let (leaf, issuers) = chain.split_first().context("empty certificate chain")?;
         let certificate = webpki::EndEntityCert::try_from(leaf)?;
@@ -131,6 +131,7 @@ impl Certificate {
         key.keys_match()?;
         Ok(Self {
             name: name.to_owned(),
+            binding,
             key: Arc::new(key),
             valid,
             checked_at,
@@ -140,43 +141,60 @@ impl Certificate {
     }
 }
 
-/// An operator assigns either a single DNS name (e.g. the review control
-/// site) or a zone one level below which the edge reserves individual names.
-/// The caller supplies a trust store independent from the local machine CA.
-pub struct Operator<'a> {
-    pub zone: &'a str,
-    pub chain: &'a Path,
-    pub key: &'a Path,
-    pub owner_uid: u32,
+/// A control origin is exact. Only a separately delegated zone can serve
+/// child labels or accept a wildcard certificate.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Scope {
+    Exact(String),
+    Children(String),
 }
 
-impl Operator<'_> {
-    pub(super) fn assignment(&self) -> Assignment {
-        Assignment::Operator {
-            zone: self.zone.to_owned(),
-            chain: self.chain.to_owned(),
-            key: self.key.to_owned(),
-            owner_uid: self.owner_uid,
+impl Scope {
+    fn permits(&self, name: &str) -> bool {
+        match self {
+            Self::Exact(host) => name == host && external_name(host),
+            Self::Children(zone) => child(name, zone) && external_name(zone),
         }
     }
 
+    fn permits_san(&self, dns: &str) -> bool {
+        dns.len() <= 253
+            && (self.permits(dns)
+                || matches!(self, Self::Children(zone) if dns.strip_prefix("*.") == Some(zone)))
+    }
+}
+
+pub(super) fn external_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.contains('.')
+        && name.split('.').all(|label| dns_label(label).is_ok())
+        && rustls::pki_types::DnsName::try_from(name).is_ok()
+        && !name.ends_with(".local")
+        && !name.ends_with(".localhost")
+}
+
+/// The caller supplies a trust store independent from the local machine CA.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Operator {
+    pub scope: Scope,
+    pub chain: PathBuf,
+    pub key: PathBuf,
+    pub owner_uid: u32,
+}
+
+impl Operator {
     pub fn load(
         &self,
         name: &str,
+        binding: Uuid,
         roots: &RootCertStore,
         provider: &CryptoProvider,
     ) -> Result<Certificate> {
         ensure!(
-            self.zone.contains('.')
-                && self.zone.len() <= 253
-                && name.len() <= 253
-                && self.zone.split('.').all(|label| dns_label(label).is_ok())
-                && !self.zone.ends_with(".local")
-                && !self.zone.ends_with(".localhost")
-                && (name == self.zone || child(name, self.zone)),
-            "hostname outside the assigned operator zone"
+            external_name(name) && self.scope.permits(name),
+            "hostname outside the assigned operator scope"
         );
-        let blocks = pem::parse_many(files::read(self.chain, self.owner_uid, false)?)?;
+        let blocks = pem::parse_many(files::read(&self.chain, Access::Public(self.owner_uid))?)?;
         ensure!(
             (1..=8).contains(&blocks.len())
                 && blocks.iter().all(|block| block.tag() == "CERTIFICATE"),
@@ -194,16 +212,12 @@ impl Operator<'_> {
             let GeneralName::DNSName(dns) = item else {
                 anyhow::bail!("operator certificates require DNS SANs");
             };
-            let dns = dns.to_ascii_lowercase();
             ensure!(
-                dns == self.zone
-                    || (name != self.zone
-                        && dns.len() <= 253
-                        && (child(&dns, self.zone) || dns.strip_prefix("*.") == Some(self.zone))),
+                self.scope.permits_san(&dns.to_ascii_lowercase()),
                 "operator SAN exceeds its assignment"
             );
         }
-        let mut keys = pem::parse_many(files::read(self.key, self.owner_uid, true)?)
+        let mut keys = pem::parse_many(files::read(&self.key, Access::Private(self.owner_uid))?)
             .map_err(|_| anyhow::anyhow!("invalid operator private key"))?;
         ensure!(
             keys.len() == 1
@@ -215,7 +229,15 @@ impl Operator<'_> {
         );
         let key =
             PrivateKeyDer::try_from(keys.remove(0).into_contents()).map_err(anyhow::Error::msg)?;
-        Certificate::verified(name, chain, key, roots, provider, self.assignment())
+        Certificate::verified(
+            name,
+            binding,
+            chain,
+            key,
+            roots,
+            provider,
+            Assignment::Operator(self.clone()),
+        )
     }
 }
 

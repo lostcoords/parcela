@@ -1,5 +1,5 @@
 //! Offline root maintenance and an online intermediate restricted to local TLS.
-use super::{files, local_name};
+use super::{files, files::Access, local_name};
 use anyhow::{Context, Result, ensure};
 use rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
@@ -108,7 +108,7 @@ impl Anchor {
     }
 
     pub fn read(path: &Path, owner_uid: u32) -> Result<Self> {
-        let bytes = files::read(path, owner_uid, false)?;
+        let bytes = files::read(path, Access::Public(owner_uid))?;
         let der = pem::parse(bytes.as_slice()).context("invalid public root PEM")?;
         let anchor = Self::from_der(der.into_contents().into())?;
         // Require exactly our exported PEM. In particular, a second trust
@@ -130,7 +130,12 @@ impl Anchor {
             );
             return Ok(());
         }
-        files::write(path, self.pem().as_bytes(), files::uid(), false, false)
+        files::write(
+            path,
+            self.pem().as_bytes(),
+            Access::Public(files::uid()),
+            false,
+        )
     }
 
     /// Used only after separate operator approval. This removes one owned
@@ -233,8 +238,8 @@ struct Material {
 }
 
 impl Material {
-    fn load(path: &Path, owner: u32, root: bool) -> Result<Self> {
-        let bytes = files::read(path, owner, true)?;
+    fn load(path: &Path, access: Access, root: bool) -> Result<Self> {
+        let bytes = files::read(path, access)?;
         let parts = pem::parse_many(bytes).map_err(|_| anyhow::anyhow!("invalid CA bundle"))?;
         ensure!(
             parts.len() == if root { 2 } else { 3 }
@@ -292,20 +297,21 @@ pub(super) fn verify_leaf(
 
 /// Provision once and reconcile on subsequent invocations. Both directories
 /// must be protected and pre-created by the installer. Only the public root
-/// should be copied into the edge or CLI configuration.
-pub fn provision(maintenance: &Path, signer: &Path, signer_uid: u32) -> Result<Anchor> {
-    maintain(maintenance, signer, signer_uid, false)
+/// should be copied into the edge or CLI configuration. The installer must
+/// reserve a dedicated signer-only primary group before provisioning.
+pub fn provision(maintenance: &Path, signer: &Path, signer_gid: u32) -> Result<Anchor> {
+    maintain(maintenance, signer, signer_gid, false)
 }
 
 /// Replace the intermediate in one atomic write without changing trust.
 /// Restart the signer and renew cached leaves after rotation.
-pub fn rotate_intermediate(maintenance: &Path, signer: &Path, signer_uid: u32) -> Result<Anchor> {
-    maintain(maintenance, signer, signer_uid, true)
+pub fn rotate_intermediate(maintenance: &Path, signer: &Path, signer_gid: u32) -> Result<Anchor> {
+    maintain(maintenance, signer, signer_gid, true)
 }
 
-fn maintain(maintenance: &Path, signer: &Path, signer_uid: u32, rotate: bool) -> Result<Anchor> {
+fn maintain(maintenance: &Path, signer: &Path, signer_gid: u32, rotate: bool) -> Result<Anchor> {
     files::directory(maintenance)?;
-    files::directory(signer)?;
+    let signing_access = files::signer_access(signer, signer_gid)?;
     let private = maintenance.metadata()?;
     ensure!(
         private.uid() == files::uid()
@@ -332,15 +338,20 @@ fn maintain(maintenance: &Path, signer: &Path, signer_uid: u32, rotate: bool) ->
         let key = KeyPair::generate()?;
         let cert = params.self_signed(&key)?;
         let bundle = key.serialize_pem() + &cert.pem();
-        files::write(&root_path, bundle.as_bytes(), files::uid(), true, false)?;
+        files::write(
+            &root_path,
+            bundle.as_bytes(),
+            Access::Private(files::uid()),
+            false,
+        )?;
     }
-    let root = Material::load(&root_path, files::uid(), true)?;
+    let root = Material::load(&root_path, Access::Private(files::uid()), true)?;
     ensure!(
         root.valid.contains(now.unix_timestamp()),
         "root outside its validity period"
     );
     if existing {
-        let previous = Material::load(&intermediate_path, signer_uid, false)?;
+        let previous = Material::load(&intermediate_path, signing_access, false)?;
         ensure!(
             previous.anchor.der == root.cert,
             "intermediate belongs to a different installation"
@@ -362,8 +373,7 @@ fn maintain(maintenance: &Path, signer: &Path, signer_uid: u32, rotate: bool) ->
     files::write(
         &intermediate_path,
         bundle.as_bytes(),
-        signer_uid,
-        true,
+        signing_access,
         existing,
     )?;
     Ok(root.anchor)
@@ -371,22 +381,38 @@ fn maintain(maintenance: &Path, signer: &Path, signer_uid: u32, rotate: bool) ->
 
 /// The only long-lived process that loads the intermediate key. It never
 /// opens the root key and accepts no caller-specified X.509 extensions.
-pub struct Signer(Material);
+pub struct Signer {
+    material: Material,
+    machine: bool,
+}
 
 impl Signer {
     pub fn open(signer: &Path) -> Result<Self> {
-        let material = Material::load(&signer.join(ISSUER), files::uid(), false)?;
+        ensure!(files::uid() != 0, "the signer cannot run as administrator");
+        let access = files::signer_access(signer, files::gid())?;
+        let material = Material::load(&signer.join(ISSUER), access, false)?;
         ensure!(
             material
                 .valid
                 .contains(OffsetDateTime::now_utc().unix_timestamp()),
             "intermediate outside its validity period"
         );
-        Ok(Self(material))
+        Ok(Self {
+            material,
+            machine: matches!(access, Access::SignerGroup(_)),
+        })
+    }
+
+    pub(super) fn check_edge(&self, edge_uid: u32) -> Result<()> {
+        ensure!(
+            !self.machine || edge_uid != 0 && edge_uid != files::uid(),
+            "edge and issuer require separate unprivileged identities"
+        );
+        Ok(())
     }
 
     pub fn expires_at(&self) -> i64 {
-        self.0.valid.end
+        self.material.valid.end
     }
 
     pub(super) fn sign(
@@ -409,10 +435,10 @@ impl Signer {
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
-        self.0
+        self.material
             .valid
             .limit(&mut params, now, Duration::seconds(LEAF_SECONDS))?;
-        let leaf = params.signed_by(&key, &self.0.issuer)?;
-        Ok([leaf.into(), self.0.cert.clone()])
+        let leaf = params.signed_by(&key, &self.material.issuer)?;
+        Ok([leaf.into(), self.material.cert.clone()])
     }
 }

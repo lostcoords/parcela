@@ -16,9 +16,59 @@ pub(super) fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+pub(super) fn gid() -> u32 {
+    // SAFETY: getegid takes no arguments and cannot fail.
+    unsafe { libc::getegid() }
+}
+
+/// For a machine issuer the administrator always retains ownership. The
+/// signer reads through a dedicated group and cannot chmod the key file.
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    Public(u32),
+    Private(u32),
+    SignerGroup(u32),
+}
+
+pub(super) fn signer_access(dir: &Path, signer_gid: u32) -> Result<Access> {
+    directory(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.uid() == 0 {
+        ensure!(signer_gid != 0, "issuer requires its own non-root group");
+        // Recheck as an administrator-owned tree. The primary group must
+        // suffice to reach the key without relying on supplementary groups.
+        checked_directory(dir, 0)?;
+        for ancestor in dir.ancestors() {
+            let meta = fs::symlink_metadata(ancestor)?;
+            let search_bit = if meta.gid() == signer_gid {
+                0o010
+            } else {
+                0o001
+            };
+            ensure!(
+                meta.mode() & search_bit != 0,
+                "issuer cannot traverse {}",
+                ancestor.display()
+            );
+        }
+        return Ok(Access::SignerGroup(signer_gid));
+    }
+    // A private unprivileged fixture can exercise the public API in one
+    // account. Administrator maintenance can never take this branch.
+    ensure!(
+        uid() != 0 && meta.uid() == uid() && meta.mode() & 0o7777 == 0o700 && signer_gid == gid(),
+        "invalid private issuer directory"
+    );
+    Ok(Access::Private(uid()))
+}
+
 /// An operator-owned tree can delegate read access to a specific service
 /// identity. Non-root development tests may use their own private tree.
 pub(super) fn directory(dir: &Path) -> Result<()> {
+    checked_directory(dir, uid())
+}
+
+fn checked_directory(dir: &Path, owner: u32) -> Result<()> {
     ensure!(
         dir.is_absolute()
             && dir
@@ -30,10 +80,10 @@ pub(super) fn directory(dir: &Path) -> Result<()> {
         let meta = fs::symlink_metadata(ancestor)?;
         // A sticky, root-owned temp ancestor is acceptable for a private
         // unprivileged fixture. Never write an admin key in such a tree.
-        let fixture = uid() != 0 && ancestor != dir && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
+        let fixture = owner != 0 && ancestor != dir && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
         ensure!(
             meta.is_dir()
-                && (meta.uid() == 0 || meta.uid() == uid())
+                && (meta.uid() == 0 || meta.uid() == owner)
                 && (fixture || meta.mode() & 0o022 == 0),
             "unsafe certificate directory {}",
             ancestor.display()
@@ -42,8 +92,15 @@ pub(super) fn directory(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn read(path: &Path, owner: u32, private: bool) -> Result<Vec<u8>> {
-    directory(path.parent().context("missing certificate directory")?)?;
+pub(super) fn read(path: &Path, access: Access) -> Result<Vec<u8>> {
+    let owner = match access {
+        Access::Public(owner) | Access::Private(owner) => owner,
+        Access::SignerGroup(_) => 0,
+    };
+    checked_directory(
+        path.parent().context("missing certificate directory")?,
+        owner,
+    )?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -52,12 +109,12 @@ pub(super) fn read(path: &Path, owner: u32, private: bool) -> Result<Vec<u8>> {
     let mode = meta.mode() & 0o7777;
     ensure!(
         meta.is_file()
-            && meta.uid() == owner
             && meta.nlink() == 1
-            && if private {
-                matches!(mode, 0o400 | 0o600)
-            } else {
-                mode & 0o7022 == 0
+            && match access {
+                Access::Private(owner) => meta.uid() == owner && matches!(mode, 0o400 | 0o600),
+                Access::Public(owner) => meta.uid() == owner && mode & 0o7022 == 0,
+                Access::SignerGroup(group) =>
+                    meta.uid() == 0 && meta.gid() == group && mode == 0o440,
             },
         "unsafe certificate file ownership, type or permissions"
     );
@@ -69,22 +126,23 @@ pub(super) fn read(path: &Path, owner: u32, private: bool) -> Result<Vec<u8>> {
 
 /// Commit a complete PEM bundle in a single rename. Only rotation may
 /// explicitly replace the previously inspected intermediate.
-pub(super) fn write(
-    path: &Path,
-    bytes: &[u8],
-    owner: u32,
-    private: bool,
-    replace: bool,
-) -> Result<()> {
+pub(super) fn write(path: &Path, bytes: &[u8], access: Access, replace: bool) -> Result<()> {
     let dir = path.parent().context("missing certificate directory")?;
     directory(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
     tmp.write_all(bytes)?;
+    let mode = match access {
+        Access::Private(owner) if owner == uid() => 0o400,
+        Access::Public(owner) if owner == uid() => 0o444,
+        Access::SignerGroup(group) if uid() == 0 && group != 0 => {
+            // Keep mode 0600 until group ownership is correct.
+            fchown(tmp.as_file(), None, Some(group))?;
+            0o440
+        }
+        _ => anyhow::bail!("unexpected certificate writer"),
+    };
     tmp.as_file()
-        .set_permissions(Permissions::from_mode(if private { 0o400 } else { 0o444 }))?;
-    if owner != uid() {
-        fchown(tmp.as_file(), Some(owner), None)?;
-    }
+        .set_permissions(Permissions::from_mode(mode))?;
     tmp.as_file().sync_all()?;
     if replace {
         tmp.persist(path)?;

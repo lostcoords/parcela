@@ -23,6 +23,9 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
+use uuid::Uuid;
+
+const BINDING: Uuid = Uuid::from_u128(42);
 const NAME: &str = "shop-k4h7nv2q5z.localhost";
 
 #[tokio::main(worker_threads = 2)]
@@ -32,6 +35,8 @@ async fn main() -> Result<()> {
     let meta = root.metadata()?;
     // SAFETY: geteuid has no arguments or failure case.
     let uid = unsafe { libc::geteuid() };
+    // SAFETY: getegid has no arguments or failure case.
+    let gid = unsafe { libc::getegid() };
     ensure!(
         uid != 0 && meta.uid() == uid && meta.mode() & 0o077 == 0,
         "run in a private, unprivileged fixture directory"
@@ -46,17 +51,17 @@ async fn main() -> Result<()> {
             for dir in [&maintenance, &signer] {
                 DirBuilder::new().mode(0o700).create(dir)?;
             }
-            provision(&maintenance, &signer, uid)?.write(&public)?;
+            provision(&maintenance, &signer, gid)?.write(&public)?;
         }
         [role] if role == "rotate" => {
-            rotate_intermediate(&maintenance, &signer, uid)?.write(&public)?;
+            rotate_intermediate(&maintenance, &signer, gid)?.write(&public)?;
         }
         [role] if role == "sign" => {
             let issuer = Signer::open(&signer)?;
             let listener = UnixListener::bind(socket)?;
             println!("ready");
             tokio::select! {
-                result = issuer.serve(listener, uid, |name| name == NAME) => result?,
+                result = issuer.serve(listener, uid, |name, binding| Ok(name == NAME && binding == BINDING)) => result?,
                 _ = commands.next_line() => (),
             }
         }
@@ -66,7 +71,7 @@ async fn main() -> Result<()> {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
             let client = Client::new(socket, uid, Anchor::read(&public, uid)?);
             let certs = Arc::new(Certificates::default());
-            let slot = certs.reserve(NAME)?;
+            let slot = certs.reserve(NAME, BINDING)?;
             #[allow(deprecated, reason = "fixture uses the configured TLS provider")]
             let provider = rustls::ServerConfig::builder().crypto_provider().clone();
             slot.renew(&client, &provider).await?;
@@ -84,7 +89,7 @@ async fn main() -> Result<()> {
                             println!("{}", serde_json::to_string(&slot.status())?);
                         },
                         Some("retire") => {
-                            ensure!(certs.remove(NAME), "missing fixture certificate");
+                            ensure!(certs.remove(&slot), "missing fixture certificate");
                             println!("retired");
                         },
                         None => break,

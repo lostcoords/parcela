@@ -19,6 +19,9 @@ use time::OffsetDateTime;
 use tokio::{net::UnixListener, task::JoinHandle};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use uuid::Uuid;
+
+const BINDING: Uuid = Uuid::from_u128(42);
 const NAME: &str = "project-k4h7nv2q5z.localhost";
 
 #[allow(deprecated, reason = "fixture selects the configured TLS provider")]
@@ -48,7 +51,7 @@ impl Fixture {
         let socket = base.join("issuer.sock");
         private(&maintenance);
         private(&signer);
-        let anchor = provision(&maintenance, &signer, files::uid()).unwrap();
+        let anchor = provision(&maintenance, &signer, files::gid()).unwrap();
         Self {
             _dir: dir,
             maintenance,
@@ -65,7 +68,7 @@ impl Fixture {
     fn serve(
         &self,
         edge: u32,
-        approved: impl Fn(&str) -> bool + Send + Sync + 'static,
+        approved: impl Fn(&str, Uuid) -> Result<bool> + Send + Sync + 'static,
     ) -> JoinHandle<Result<()>> {
         let socket = UnixListener::bind(&self.socket).unwrap();
         tokio::spawn(
@@ -85,7 +88,7 @@ impl Fixture {
                 OffsetDateTime::now_utc(),
             )
             .unwrap();
-        Certificate::local(NAME, signed, key.into(), &self.anchor, &provider()).unwrap()
+        Certificate::local(NAME, BINDING, signed, key.into(), &self.anchor, &provider()).unwrap()
     }
 
     fn roots(&self) -> RootCertStore {
@@ -111,18 +114,18 @@ fn root_and_signer_remain_separate_across_reconciliation() {
     for path in [&root, &signer] {
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o400);
     }
-    let anchor = provision(&f.maintenance, &f.signer, files::uid()).unwrap();
+    let anchor = provision(&f.maintenance, &f.signer, files::gid()).unwrap();
     assert_eq!(f.anchor.fingerprint(), anchor.fingerprint());
     assert_eq!(fs::read(&root).unwrap(), maintenance);
     assert_eq!(fs::read(&signer).unwrap(), online);
 
     // Interrupted before publishing the signer. Re-running keeps the root.
     fs::remove_file(&signer).unwrap();
-    let recovered = provision(&f.maintenance, &f.signer, files::uid()).unwrap();
+    let recovered = provision(&f.maintenance, &f.signer, files::gid()).unwrap();
     assert_eq!(recovered.fingerprint(), anchor.fingerprint());
     assert_ne!(fs::read(&signer).unwrap(), online);
     fs::remove_file(&root).unwrap();
-    assert!(provision(&f.maintenance, &f.signer, files::uid()).is_err());
+    assert!(provision(&f.maintenance, &f.signer, files::gid()).is_err());
     assert!(!root.exists());
     assert!(f.issue().expires_at() < anchor.expires_at());
 }
@@ -160,7 +163,7 @@ fn keys_reject_links_tampering_permissions_and_untrusted_ancestors() {
     assert!(Signer::open(&f.socket).is_err());
     fs::rename(&path, &saved).unwrap();
     symlink(&saved, &path).unwrap();
-    assert!(rotate_intermediate(&f.maintenance, &f.signer, files::uid()).is_err());
+    assert!(rotate_intermediate(&f.maintenance, &f.signer, files::gid()).is_err());
     assert!(Signer::open(&f.signer).is_err());
     fs::remove_file(&path).unwrap();
     fs::hard_link(&saved, &path).unwrap();
@@ -176,8 +179,8 @@ fn keys_reject_links_tampering_permissions_and_untrusted_ancestors() {
     parts[0] = pem::Pem::new("PRIVATE KEY", KeyPair::generate().unwrap().serialize_der());
     fs::write(&path, pem::encode_many(&parts)).unwrap();
     assert!(Signer::open(&f.signer).is_err());
-    assert!(provision(&f.maintenance, &f.signer, files::uid()).is_err());
-    assert!(provision(&f.maintenance, &f.maintenance, files::uid()).is_err());
+    assert!(provision(&f.maintenance, &f.signer, files::gid()).is_err());
+    assert!(provision(&f.maintenance, &f.maintenance, files::gid()).is_err());
 }
 
 #[test]
@@ -240,30 +243,54 @@ async fn peer_ids_are_checked_in_both_directions_and_jobs_coalesce() {
     let uid = files::uid();
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
-    let issuer = f.serve(uid, move |name| {
+    let issuer = f.serve(uid, move |name, binding| {
         count.fetch_add(1, Ordering::Relaxed);
-        name == NAME
+        Ok(name == NAME && binding == BINDING)
     });
     let provider = provider();
     let spoof = Client::new(f.socket.clone(), uid + 1, f.anchor.clone());
-    assert!(spoof.issue(NAME, &provider).await.is_err());
+    assert!(spoof.issue(NAME, BINDING, &provider).await.is_err());
     let client = f.client();
-    assert!(client.issue("bad.example", &provider).await.is_err());
+    assert!(
+        client
+            .issue("bad.example", BINDING, &provider)
+            .await
+            .is_err()
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
-    let (a, b) = tokio::join!(client.issue(NAME, &provider), client.issue(NAME, &provider));
+    let (a, b) = tokio::join!(
+        client.issue(NAME, BINDING, &provider),
+        client.issue(NAME, BINDING, &provider)
+    );
     assert!(Arc::ptr_eq(&a.unwrap().key(), &b.unwrap().key()));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert!(client.issue("other.localhost", &provider).await.is_err());
-    assert!(client.issue("unapproved.local", &provider).await.is_err());
+    assert!(
+        client
+            .issue("other.localhost", BINDING, &provider)
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .issue("unapproved.local", BINDING, &provider)
+            .await
+            .is_err()
+    );
 
     let other = Fixture::new();
     let wrong_root = Client::new(f.socket.clone(), uid, other.anchor);
-    assert!(wrong_root.issue(NAME, &provider).await.is_err());
+    assert!(wrong_root.issue(NAME, BINDING, &provider).await.is_err());
     issuer.abort();
     let _ = issuer.await;
     let separate = Fixture::new();
-    let blocked = separate.serve(uid + 1, |_| true);
-    assert!(separate.client().issue(NAME, &provider).await.is_err());
+    let blocked = separate.serve(uid + 1, |_, _| Ok(true));
+    assert!(
+        separate
+            .client()
+            .issue(NAME, BINDING, &provider)
+            .await
+            .is_err()
+    );
     blocked.abort();
 }
 
@@ -294,9 +321,9 @@ async fn handshake(
 async fn tls_survives_signer_loss_rotates_chains_and_refuses_unknown_or_retired_names() {
     let f = Fixture::new();
     let certs = Arc::new(Certificates::default());
-    let slot = certs.reserve(NAME).unwrap();
+    let slot = certs.reserve(NAME, BINDING).unwrap();
     assert!(slot.renewal_due());
-    assert!(certs.reserve(NAME).is_err());
+    assert!(certs.reserve(NAME, BINDING).is_err());
     assert!(handshake(certs.clone(), f.roots(), NAME).await.is_err());
     let original = f.issue();
     let expires_at = original.expires_at();
@@ -315,22 +342,22 @@ async fn tls_survives_signer_loss_rotates_chains_and_refuses_unknown_or_retired_
             .await
             .is_err()
     );
-    assert!(f.client().issue(NAME, &provider()).await.is_err());
-    slot.renewal_failed();
+    assert!(slot.renew(&f.client(), &provider()).await.is_err());
     assert!(slot.renewal_due());
     assert_eq!(slot.status(), Status::RenewalPending { expires_at });
     assert_eq!(
         handshake(certs.clone(), f.roots(), NAME).await.unwrap(),
         before
     );
-    rotate_intermediate(&f.maintenance, &f.signer, files::uid()).unwrap();
+    rotate_intermediate(&f.maintenance, &f.signer, files::gid()).unwrap();
     slot.install(f.issue()).unwrap();
     let after = handshake(certs.clone(), f.roots(), NAME).await.unwrap();
     assert_ne!(after[0], before[0]);
     assert_ne!(after[1], before[1]);
-    assert!(certs.remove(NAME));
-    let replacement = certs.reserve(NAME).unwrap();
+    assert!(certs.remove(&slot));
+    let replacement = certs.reserve(NAME, BINDING).unwrap();
     assert!(slot.install(f.issue()).is_err());
+    assert!(!certs.remove(&slot));
     assert_eq!(slot.status(), Status::Retired);
     assert_eq!(replacement.status(), Status::Unavailable);
     assert!(handshake(certs.clone(), f.roots(), NAME).await.is_err());
@@ -346,8 +373,8 @@ async fn stale_or_malformed_requests_never_reach_the_signer_or_reauthorize_a_nam
     let f = Fixture::new();
     let allow = Arc::new(AtomicBool::new(true));
     let authorized = allow.clone();
-    let issuer = f.serve(files::uid(), move |name| {
-        name == NAME && authorized.load(Ordering::SeqCst)
+    let issuer = f.serve(files::uid(), move |name, binding| {
+        Ok(name == NAME && binding == BINDING && authorized.load(Ordering::SeqCst))
     });
     let invalid = [
         vec![2, 1, b'x', 0],
@@ -366,7 +393,7 @@ async fn stale_or_malformed_requests_never_reach_the_signer_or_reauthorize_a_nam
     }
     let client = f.client();
     let certs = Certificates::default();
-    let slot = certs.reserve(NAME).unwrap();
+    let slot = certs.reserve(NAME, BINDING).unwrap();
     slot.renew(&client, &provider()).await.unwrap();
     assert!(slot.current().is_some());
     allow.store(false, Ordering::SeqCst);
@@ -412,23 +439,24 @@ async fn operator_rotation_replaces_the_served_chain_even_when_the_leaf_is_ident
     let chain = f.socket.with_extension("chain");
     let secret = f.socket.with_extension("key");
     let operator = Operator {
-        zone: "dev.example",
-        chain: &chain,
-        key: &secret,
+        scope: Scope::Children("dev.example".into()),
+        chain: chain.clone(),
+        key: secret.clone(),
         owner_uid: files::uid(),
     };
     files::write(
         &secret,
         key.serialize_pem().as_bytes(),
-        files::uid(),
-        true,
+        files::Access::Private(files::uid()),
         false,
     )
     .unwrap();
     fs::write(&chain, leaf.pem() + &initial.pem()).unwrap();
-    let certs = Arc::new(Certificates::default());
-    let slot = certs.reserve(APP).unwrap();
-    slot.load_operator(&operator, &trust, &provider()).unwrap();
+    let certs = Arc::new(Certificates::operator());
+    let slot = certs.reserve(APP, BINDING).unwrap();
+    slot.load_operator(&operator, &trust, &provider())
+        .await
+        .unwrap();
     let first = handshake(certs.clone(), trust.clone(), APP).await.unwrap();
     assert_eq!(first[1], *initial.der());
     for wrong in [
@@ -437,7 +465,7 @@ async fn operator_rotation_replaces_the_served_chain_even_when_the_leaf_is_ident
         "dev.example",
         "foo.localhost",
     ] {
-        assert!(operator.load(wrong, &trust, &provider()).is_err());
+        assert!(operator.load(wrong, BINDING, &trust, &provider()).is_err());
     }
     assert!(
         handshake(certs.clone(), trust.clone(), "other.dev.example")
@@ -446,7 +474,9 @@ async fn operator_rotation_replaces_the_served_chain_even_when_the_leaf_is_ident
     );
 
     fs::write(&chain, leaf.pem() + &replacement.pem()).unwrap();
-    slot.load_operator(&operator, &trust, &provider()).unwrap();
+    slot.load_operator(&operator, &trust, &provider())
+        .await
+        .unwrap();
     let second = handshake(certs.clone(), trust.clone(), APP).await.unwrap();
     assert_eq!(first[0], second[0]);
     assert_ne!(first[1], second[1]);
@@ -470,7 +500,11 @@ async fn operator_rotation_replaces_the_served_chain_even_when_the_leaf_is_ident
         wrong.pem() + &initial.pem(),
     ] {
         fs::write(&chain, invalid).unwrap();
-        assert!(slot.load_operator(&operator, &trust, &provider()).is_err());
+        assert!(
+            slot.load_operator(&operator, &trust, &provider())
+                .await
+                .is_err()
+        );
         assert!(matches!(slot.status(), Status::RenewalPending { .. }));
         assert_eq!(
             handshake(certs.clone(), trust.clone(), APP).await.unwrap(),
@@ -479,10 +513,11 @@ async fn operator_rotation_replaces_the_served_chain_even_when_the_leaf_is_ident
     }
     fs::write(&chain, leaf.pem() + &replacement.pem()).unwrap();
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(operator.load(APP, &trust, &provider()).is_err());
+    assert!(operator.load(APP, BINDING, &trust, &provider()).is_err());
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o400)).unwrap();
     assert!(
         slot.load_operator(&operator, &f.roots(), &provider())
+            .await
             .is_err()
     );
     assert_eq!(slot.status(), Status::Retired);
@@ -494,7 +529,7 @@ fn unrelated_issuers_cannot_reuse_a_local_reservation() {
     let f = Fixture::new();
     let different = Fixture::new();
     let certs = Certificates::default();
-    let slot = certs.reserve(NAME).unwrap();
+    let slot = certs.reserve(NAME, BINDING).unwrap();
     slot.install(f.issue()).unwrap();
     assert!(slot.install(different.issue()).is_err());
     assert_eq!(slot.status(), Status::Retired);
@@ -542,6 +577,201 @@ fn independent_path_validation_enforces_ca_dns_and_ip_constraints() {
             .is_ok(),
             valid,
             "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn database_unavailable_keeps_valid_material_until_recovery_or_confirmed_denial() {
+    use rusqlite::{Connection, OpenFlags, params};
+    let f = Fixture::new();
+    let db = f.socket.with_extension("sqlite");
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE reservation(name TEXT PRIMARY KEY, binding BLOB, enrolled INTEGER)",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO reservation VALUES(?, ?, 1)",
+            params![NAME, BINDING.as_bytes()],
+        )
+        .unwrap();
+    drop(connection);
+    let source = db.clone();
+    let signer = f.serve(files::uid(), move |name, binding| {
+        let storage = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(storage.query_row(
+            "SELECT EXISTS(SELECT 1 FROM reservation WHERE name=? AND binding=? AND enrolled=1)",
+            params![name, binding.as_bytes()],
+            |row| row.get(0),
+        )?)
+    });
+    let client = f.client();
+    let certs = Certificates::default();
+    let slot = certs.reserve(NAME, BINDING).unwrap();
+    slot.renew(&client, &provider()).await.unwrap();
+    let before = slot.current().unwrap();
+    let offline = db.with_extension("offline");
+    fs::rename(&db, &offline).unwrap();
+    assert!(slot.renew(&client, &provider()).await.is_err());
+    assert!(matches!(slot.status(), Status::RenewalPending { .. }));
+    assert!(Arc::ptr_eq(&before, &slot.current().unwrap()));
+    assert!(slot.renewal_due());
+    fs::rename(&offline, &db).unwrap();
+    slot.renew(&client, &provider()).await.unwrap();
+    assert!(!Arc::ptr_eq(&before, &slot.current().unwrap()));
+    assert!(matches!(slot.status(), Status::Ready { .. }));
+    Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE reservation SET enrolled=0", [])
+        .unwrap();
+    assert!(slot.renew(&client, &provider()).await.is_err());
+    assert_eq!(slot.status(), Status::Retired);
+    assert!(certs.get(NAME).is_none());
+    signer.abort();
+}
+
+#[tokio::test]
+async fn delayed_denial_and_removal_cannot_withdraw_a_new_binding_at_the_same_name() {
+    use std::sync::{Mutex, mpsc};
+    let f = Fixture::new();
+    let client = Arc::new(f.client());
+    let certs = Certificates::default();
+    let old = certs.reserve(NAME, BINDING).unwrap();
+    let next = Uuid::new_v4();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let blocked = started.clone();
+    let (tx, rx) = mpsc::channel();
+    let rx = Mutex::new(rx);
+    let signer = f.serve(files::uid(), move |name, binding| {
+        if binding == BINDING {
+            blocked.notify_one();
+            rx.lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(2))?;
+            return Ok(false);
+        }
+        Ok(name == NAME && binding == next)
+    });
+    let delayed = tokio::spawn({
+        let slot = old.clone();
+        let client = client.clone();
+        async move { slot.renew(&client, &provider()).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    assert!(certs.remove(&old));
+    let fresh = certs.reserve(NAME, next).unwrap();
+    assert_eq!(fresh.binding(), next);
+    fresh.renew(&client, &provider()).await.unwrap();
+    tx.send(()).unwrap();
+    assert!(delayed.await.unwrap().is_err());
+    assert!(!certs.remove(&old));
+    assert!(fresh.install(f.issue()).is_err());
+    assert!(matches!(fresh.status(), Status::Ready { .. }));
+    assert!(certs.get(NAME).is_some());
+    signer.abort();
+}
+
+#[tokio::test]
+async fn same_slot_renewals_observe_a_newer_revocation_after_a_delayed_success() {
+    use std::sync::{Mutex, mpsc};
+    let f = Fixture::new();
+    let client = Arc::new(f.client());
+    let slot = Certificates::default().reserve(NAME, BINDING).unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let blocked = started.clone();
+    let (tx, rx) = mpsc::channel();
+    let rx = Mutex::new(rx);
+    let calls = AtomicUsize::new(0);
+    let signer = f.serve(files::uid(), move |_, _| {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            blocked.notify_one();
+            rx.lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(2))?;
+            return Ok(true);
+        }
+        Ok(false)
+    });
+    let renew = || {
+        let client = client.clone();
+        let target = slot.clone();
+        tokio::spawn(async move { target.renew(&client, &provider()).await })
+    };
+    let first = renew();
+    tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    let second = renew();
+    tokio::task::yield_now().await;
+    tx.send(()).unwrap();
+    assert!(first.await.unwrap().is_ok());
+    assert!(second.await.unwrap().is_err());
+    assert_eq!(slot.status(), Status::Retired);
+    signer.abort();
+}
+
+#[test]
+fn listener_namespaces_and_exact_control_policy_are_disjoint() {
+    let local = Certificates::default();
+    let lan = Certificates::lan();
+    let external = Certificates::operator();
+    for (index, name) in [NAME, "shop.local", "shop.dev.example"].iter().enumerate() {
+        for (listener, certs) in [&local, &lan, &external].into_iter().enumerate() {
+            assert_eq!(certs.reserve(name, BINDING).is_ok(), index == listener);
+        }
+    }
+    assert!(local.reserve("other.localhost", Uuid::nil()).is_err());
+    assert!(external.reserve("*.dev.example", BINDING).is_err());
+    assert!(external.reserve("127.0.0.1", BINDING).is_err());
+    let f = Fixture::new();
+    let root = ca("Exact control test", 0);
+    let root_key = KeyPair::generate().unwrap();
+    let anchor = root.self_signed(&root_key).unwrap();
+    let issuer = rcgen::Issuer::new(root, root_key);
+    let mut roots = RootCertStore::empty();
+    roots.add(anchor.der().clone()).unwrap();
+    let key = KeyPair::generate().unwrap();
+    const CONTROL: &str = "review.dev.example";
+    let op = Operator {
+        scope: Scope::Exact(CONTROL.into()),
+        chain: f.socket.with_extension("pem"),
+        key: f.socket.with_extension("key"),
+        owner_uid: files::uid(),
+    };
+    files::write(
+        &op.key,
+        key.serialize_pem().as_bytes(),
+        files::Access::Private(files::uid()),
+        false,
+    )
+    .unwrap();
+    for (names, requested, accepted) in [
+        (vec![CONTROL], CONTROL, true),
+        (vec!["*.dev.example"], CONTROL, false),
+        (vec![CONTROL, "*.review.dev.example"], CONTROL, false),
+        (
+            vec!["*.review.dev.example"],
+            "app.review.dev.example",
+            false,
+        ),
+        (
+            vec!["app.review.dev.example"],
+            "app.review.dev.example",
+            false,
+        ),
+    ] {
+        let params =
+            rcgen::CertificateParams::new(names.into_iter().map(str::to_owned).collect::<Vec<_>>())
+                .unwrap();
+        fs::write(&op.chain, params.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+        assert_eq!(
+            op.load(requested, BINDING, &roots, &provider()).is_ok(),
+            accepted
         );
     }
 }

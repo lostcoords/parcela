@@ -1,7 +1,7 @@
 //! Publication and retirement affect exactly one reservation. Reads need no
 //! signing, file access, network calls or background task to enforce expiry.
 use super::{Certificate, Client, Operator, verify::Assignment};
-use crate::project::config::dns_label;
+use super::{local_name, verify::external_name};
 use anyhow::{Result, ensure};
 use rustls::{
     RootCertStore,
@@ -19,6 +19,7 @@ use std::{
     },
 };
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
@@ -82,14 +83,32 @@ impl Entry {
 #[derive(Clone)]
 pub struct Slot {
     name: Arc<str>,
+    binding: Uuid,
     entry: Arc<RwLock<Entry>>,
+    reload: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Slot {
+    pub fn binding(&self) -> Uuid {
+        self.binding
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        ensure!(
+            self.entry.read().is_ok_and(|entry| !entry.retired),
+            "retired certificate binding"
+        );
+        Ok(())
+    }
+
     /// Local authorization denial immediately closes this binding. A temporary
     /// signing failure keeps only the unexpired chain from this installation.
     pub async fn renew(&self, client: &Client, provider: &CryptoProvider) -> Result<()> {
-        match client.authorized(&self.name, provider).await {
+        // A stale failure must not overwrite a newer authorization decision.
+        // Retirement never waits behind a slow reload.
+        let _reload = self.reload.lock().await;
+        self.ensure_active()?;
+        match client.authorized(&self.name, self.binding, provider).await {
             Ok(Some(cert)) => self.install(cert),
             Ok(None) => {
                 self.retire();
@@ -107,17 +126,29 @@ impl Slot {
     /// Read and verify the complete operator chain off the request path.
     /// A failed reload can retain a valid chain only under its original
     /// assignment and an independently trusted root that is still present.
-    pub fn load_operator(
+    pub async fn load_operator(
         &self,
-        source: &Operator<'_>,
+        source: &Operator,
         roots: &RootCertStore,
         provider: &CryptoProvider,
     ) -> Result<()> {
-        match source.load(&self.name, roots, provider) {
+        let _reload = self.reload.lock().await;
+        self.ensure_active()?;
+        let binding = self.binding;
+        let name = self.name.clone();
+        let material = source.clone();
+        let trust = roots.clone();
+        let crypto = provider.clone();
+        let verified =
+            tokio::task::spawn_blocking(move || material.load(&name, binding, &trust, &crypto))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|v| v);
+        match verified {
             Ok(cert) => self.install(cert),
             Err(err) => {
                 self.failed(|cert| {
-                    *cert.assignment == source.assignment() && roots.roots.contains(&cert.root)
+                    matches!(cert.assignment.as_ref(), Assignment::Operator(previous) if previous == source) && roots.roots.contains(&cert.root)
                 });
                 Err(err)
             }
@@ -147,9 +178,9 @@ impl Slot {
 
     /// Swap key and complete chain as one unit, including when just the
     /// issuer has changed. A late response cannot revive a removed slot.
-    pub fn install(&self, certificate: Certificate) -> Result<()> {
+    pub(super) fn install(&self, certificate: Certificate) -> Result<()> {
         ensure!(
-            certificate.hostname() == &*self.name,
+            certificate.hostname() == &*self.name && certificate.binding == self.binding,
             "certificate binding mismatch"
         );
         let loaded = elapsed().ok_or_else(|| anyhow::anyhow!("clock unavailable"))?;
@@ -195,11 +226,6 @@ impl Slot {
             })
     }
 
-    /// Report a temporary failure only for an unchanged, authorized binding.
-    pub fn renewal_failed(&self) {
-        self.failed(|_| true)
-    }
-
     pub fn status(&self) -> Status {
         let Ok(entry) = self.entry.read() else {
             return Status::Unavailable;
@@ -227,18 +253,46 @@ impl Slot {
 }
 
 #[derive(Default)]
-pub struct Certificates(RwLock<HashMap<String, Slot>>);
+enum Listener {
+    #[default]
+    Local,
+    Lan,
+    Operator,
+}
+
+/// Create a separate resolver per listener. Never install a wildcard entry
+/// for an operator zone or advertise a remote name on loopback.
+#[derive(Default)]
+pub struct Certificates {
+    listener: Listener,
+    names: RwLock<HashMap<String, Slot>>,
+}
 
 impl Certificates {
-    pub fn reserve(&self, name: &str) -> Result<Slot> {
-        ensure!(
-            name.len() <= 253
-                && name.contains('.')
-                && name.split('.').all(|part| dns_label(part).is_ok()),
-            "invalid certificate reservation"
-        );
+    pub fn lan() -> Self {
+        Self {
+            listener: Listener::Lan,
+            ..Self::default()
+        }
+    }
+
+    pub fn operator() -> Self {
+        Self {
+            listener: Listener::Operator,
+            ..Self::default()
+        }
+    }
+
+    pub fn reserve(&self, name: &str, binding: Uuid) -> Result<Slot> {
+        ensure!(!binding.is_nil(), "missing certificate binding identity");
+        let allowed = match self.listener {
+            Listener::Local => name.ends_with(".localhost") && local_name(name).is_ok(),
+            Listener::Lan => name.ends_with(".local") && local_name(name).is_ok(),
+            Listener::Operator => external_name(name),
+        };
+        ensure!(allowed, "invalid certificate reservation for listener");
         let mut entries = self
-            .0
+            .names
             .write()
             .map_err(|_| anyhow::anyhow!("certificate cache unavailable"))?;
         ensure!(
@@ -247,25 +301,33 @@ impl Certificates {
         );
         let slot = Slot {
             name: Arc::from(name),
+            binding,
             entry: Arc::default(),
+            reload: Arc::default(),
         };
         entries.insert(name.to_owned(), slot.clone());
         Ok(slot)
     }
 
-    pub fn remove(&self, name: &str) -> bool {
-        let Ok(mut entries) = self.0.write() else {
+    /// Match the actual slot, not just a recycled name or a reconnected
+    /// reservation. A delayed withdrawal cannot evict a replacement.
+    pub fn remove(&self, slot: &Slot) -> bool {
+        let Ok(mut entries) = self.names.write() else {
             return false;
         };
-        let Some(slot) = entries.remove(name) else {
+        if !entries
+            .get(&*slot.name)
+            .is_some_and(|current| Arc::ptr_eq(&current.entry, &slot.entry))
+        {
             return false;
-        };
+        }
         slot.retire();
+        entries.remove(&*slot.name);
         true
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<CertifiedKey>> {
-        self.0
+        self.names
             .read()
             .ok()?
             .get(&name.to_ascii_lowercase())?
