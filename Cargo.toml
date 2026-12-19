@@ -17,6 +17,8 @@ dist = true
 [features]
 # Build the gated replacement separately. No runtime backend selection.
 native = []
+# Only the isolated transport fixture supplies verified private streams.
+tailnet-fixture = ["native"]
 
 [dependencies]
 anyhow = "1.0"

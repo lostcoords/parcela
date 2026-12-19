@@ -32,7 +32,7 @@ pub(super) type Interim = mpsc::Sender<Response<()>>;
 pub(super) type FramePoll = Poll<Option<io::Result<Frame<Bytes>>>>;
 
 pub(super) struct Connection {
-    pub name: String,
+    pub name: policy::Sni,
     pub port: u16,
     pub peer: IpAddr,
     pub identity: String,
@@ -200,9 +200,9 @@ pub(super) async fn handle(
         );
     }
     let authority = if conn.port == 443 {
-        conn.name.clone()
+        conn.name.as_str().to_owned()
     } else {
-        format!("{}:{}", conn.name, conn.port)
+        format!("{}:{}", conn.name.as_str(), conn.port)
     };
     if let Some(expect) = req.headers().get(header::EXPECT) {
         if !expect.as_bytes().eq_ignore_ascii_case(b"100-continue") {

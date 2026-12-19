@@ -164,7 +164,7 @@ impl Scope {
     }
 }
 
-pub(super) fn external_name(name: &str) -> bool {
+pub(in crate::ingress) fn external_name(name: &str) -> bool {
     name.len() <= 253
         && name.contains('.')
         && name.split('.').all(|label| dns_label(label).is_ok())

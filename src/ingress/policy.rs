@@ -1,4 +1,4 @@
-//! Request boundaries for the loopback HTTPS listener. Forwarded metadata is
+//! Request boundaries for the admitted HTTPS connection. Forwarded metadata is
 //! output only. A Host field can confirm the TLS name but never select a peer.
 use crate::project::config::dns_label;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -11,6 +11,25 @@ use std::net::IpAddr;
 
 pub(super) fn valid_name(name: &str) -> bool {
     name.ends_with(".localhost") && dns_name(name)
+}
+
+/// Only construct after matching the ClientHello to a reservation on the
+/// actual listener. A Host field never creates or changes this value.
+pub(super) struct Sni(String);
+
+impl Sni {
+    pub fn local(name: String) -> Option<Self> {
+        valid_name(&name).then_some(Self(name))
+    }
+
+    #[cfg(feature = "tailnet-fixture")]
+    pub fn private(name: String) -> Option<Self> {
+        super::issuer::external_name(&name).then_some(Self(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 fn dns_name(name: &str) -> bool {
@@ -39,10 +58,8 @@ fn check_authority(authority: &str, sni: &str, port: u16) -> Result<(), StatusCo
     Ok(())
 }
 
-pub(super) fn authorize(req: &Request<impl Sized>, sni: &str, port: u16) -> Result<(), StatusCode> {
-    if !valid_name(sni) {
-        return Err(StatusCode::MISDIRECTED_REQUEST);
-    }
+pub(super) fn authorize(req: &Request<impl Sized>, sni: &Sni, port: u16) -> Result<(), StatusCode> {
+    let sni = sni.as_str();
     if matches!(*req.method(), Method::CONNECT | Method::TRACE) {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
@@ -426,6 +443,11 @@ mod tests {
     use super::*;
 
     const APP: &str = "one.localhost";
+
+    fn authorize(req: &Request<impl Sized>, sni: &str, port: u16) -> Result<(), StatusCode> {
+        let name = Sni::local(sni.into()).ok_or(StatusCode::MISDIRECTED_REQUEST)?;
+        super::authorize(req, &name, port)
+    }
 
     fn request(host: &str) -> Request<()> {
         Request::get("/path?q=1")

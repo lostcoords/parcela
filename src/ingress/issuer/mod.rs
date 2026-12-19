@@ -14,6 +14,8 @@ pub(crate) use authority::inspect_intermediate;
 pub use authority::{Anchor, Signer, provision, rotate_intermediate};
 pub use cache::{Certificates, Slot, Status};
 pub use ipc::Client;
+#[cfg(feature = "tailnet-fixture")]
+pub(super) use verify::external_name;
 pub use verify::{Certificate, Operator, Scope};
 
 use crate::project::config::dns_label;

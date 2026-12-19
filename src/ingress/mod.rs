@@ -14,6 +14,8 @@ pub(crate) use lifetime::elapsed;
 mod output;
 mod policy;
 mod quota;
+#[cfg(feature = "tailnet-fixture")]
+pub mod tailnet;
 
 pub use backend::{Backend, Channel, Opening, Transport};
 pub use grant::Grant;
@@ -25,13 +27,13 @@ use lease::Reservation;
 use rustls::ServerConfig;
 use std::{
     collections::{HashMap, HashSet},
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, RwLock},
     time::Duration,
 };
 use tokio::{
     net::TcpListener,
-    sync::{Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -96,8 +98,14 @@ struct Limits {
     connections: Arc<Semaphore>,
 }
 
+enum Binding {
+    Loopback(Option<Access>),
+    #[cfg(feature = "tailnet-fixture")]
+    Tailnet(tailnet::Target),
+}
+
 struct Entry {
-    local_app: bool,
+    binding: Binding,
     id: Uuid,
     account: Uuid,
     reservation: Arc<Reservation>,
@@ -150,10 +158,29 @@ impl Registry {
         streams: usize,
         purpose: Option<Access>,
     ) -> Result<Claim> {
-        ensure!(self.stopped.has_changed().is_ok(), "listener stopped");
         ensure!(policy::valid_name(hostname), "invalid local hostname");
+        self.insert(hostname, account, id, streams, Binding::Loopback(purpose))
+    }
+
+    fn insert(
+        &self,
+        hostname: &str,
+        account: Uuid,
+        id: Uuid,
+        streams: usize,
+        binding: Binding,
+    ) -> Result<Claim> {
+        ensure!(self.stopped.has_changed().is_ok(), "listener stopped");
         ensure!((1..=4096).contains(&streams), "invalid stream limit");
         let mut names = self.names.write().expect("route directory");
+        let purpose = match &binding {
+            Binding::Loopback(purpose) => *purpose,
+            #[cfg(feature = "tailnet-fixture")]
+            Binding::Tailnet(target) => {
+                target.check_unique(&names)?;
+                Some(Access::Paired)
+            }
+        };
         ensure!(
             !names.entries.contains_key(hostname) && !names.retired.contains(hostname),
             "duplicate or retired hostname"
@@ -201,7 +228,7 @@ impl Registry {
         names.entries.insert(
             hostname.to_owned(),
             Arc::new(Entry {
-                local_app: purpose == Some(Access::Local),
+                binding,
                 reservation,
                 id,
                 account,
@@ -286,8 +313,14 @@ impl Drop for ServerLifetime {
 pub struct Listener {
     _lifetime: ServerLifetime,
     sockets: Vec<TcpListener>,
+    edge: Edge,
+}
+
+#[derive(Clone)]
+struct Edge {
     tls: TlsAcceptor,
     routes: Registry,
+    capacity: Arc<Semaphore>,
 }
 
 impl Listener {
@@ -309,6 +342,50 @@ impl Listener {
                 "local listener requires exact loopback addresses on one port"
             );
         }
+        let (edge, lifetime) = Edge::new(port, certs, provider)?;
+        let routes = edge.routes.clone();
+        Ok((
+            Self {
+                _lifetime: lifetime,
+                sockets,
+                edge,
+            },
+            routes,
+        ))
+    }
+
+    pub fn with_header_deadline(mut self, deadline: Duration) -> Self {
+        self.edge.routes.header_deadline = deadline;
+        self
+    }
+
+    pub async fn run(self) -> std::io::Result<()> {
+        let mut loops = JoinSet::new();
+        for socket in self.sockets {
+            loops.spawn(accept(socket, self.edge.clone()));
+        }
+        let outcome = loops
+            .join_next()
+            .await
+            .expect("listener")
+            .map_err(std::io::Error::other)?;
+        drop(self._lifetime);
+        outcome
+    }
+}
+
+enum Source {
+    Loopback(IpAddr),
+    #[cfg(feature = "tailnet-fixture")]
+    Tailnet(tailnet::Evidence),
+}
+
+impl Edge {
+    fn new(
+        port: u16,
+        certs: Arc<dyn rustls::server::ResolvesServerCert>,
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    ) -> Result<(Self, ServerLifetime)> {
         let (lifetime, stopped) = watch::channel(());
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
@@ -324,103 +401,93 @@ impl Listener {
             stopped,
             header_deadline: Duration::from_secs(60),
         };
+        let lifetime = ServerLifetime {
+            _sender: lifetime,
+            names: routes.names.clone(),
+        };
         Ok((
             Self {
-                _lifetime: ServerLifetime {
-                    _sender: lifetime,
-                    names: routes.names.clone(),
-                },
-                sockets,
                 tls: TlsAcceptor::from(Arc::new(config)),
-                routes: routes.clone(),
+                routes,
+                capacity: Arc::new(Semaphore::new(256)),
             },
-            routes,
+            lifetime,
         ))
     }
 
-    pub fn with_header_deadline(mut self, deadline: Duration) -> Self {
-        self.routes.header_deadline = deadline;
-        self
-    }
-
-    pub async fn run(self) -> std::io::Result<()> {
-        let capacity = Arc::new(Semaphore::new(256));
-        let mut loops = JoinSet::new();
-        for socket in self.sockets {
-            loops.spawn(accept(
-                socket,
-                self.tls.clone(),
-                self.routes.clone(),
-                capacity.clone(),
-            ));
+    async fn serve(
+        self,
+        io: impl Transport + 'static,
+        source: Source,
+        global: OwnedSemaphorePermit,
+    ) {
+        let handshake = async {
+            let hello =
+                tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), io)
+                    .await
+                    .ok()?;
+            let name = hello.client_hello().server_name()?.to_ascii_lowercase();
+            let entry = self.routes.entry(&name)?;
+            let (name, peer, identity) = match (&entry.binding, source) {
+                (Binding::Loopback(_), Source::Loopback(ip)) => {
+                    (policy::Sni::local(name)?, ip, ip.to_string())
+                }
+                #[cfg(feature = "tailnet-fixture")]
+                (Binding::Tailnet(target), Source::Tailnet(evidence)) => {
+                    // Require protocol negotiation on a private stream.
+                    // rustls rejects an offer without a supported protocol.
+                    hello.client_hello().alpn()?.next()?;
+                    target.admit(name, evidence, &entry.reservation)?
+                }
+                #[cfg(feature = "tailnet-fixture")]
+                _ => return None,
+            };
+            let user = entry.limits.connections.clone().try_acquire_owned().ok()?;
+            let stream = hello.into_stream(self.tls.config().clone()).await.ok()?;
+            if !self
+                .routes
+                .entry(name.as_str())
+                .is_some_and(|current| Arc::ptr_eq(&entry, &current))
+            {
+                return None;
+            }
+            let conn = Arc::new(forward::Connection {
+                name,
+                port: self.routes.port,
+                peer,
+                identity,
+                dashboard: matches!(entry.binding, Binding::Loopback(Some(Access::Local)))
+                    .then(|| entry.limits.dashboard.clone()),
+                reservation: entry.reservation.clone(),
+                streams: entry.limits.streams.clone(),
+                _permits: vec![global, user],
+                header_deadline: self.routes.header_deadline,
+            });
+            Some((conn, stream))
+        };
+        let Ok(Some((conn, stream))) = timeout(Duration::from_secs(5), handshake).await else {
+            return;
+        };
+        if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
+            http2::serve(stream, conn).await
+        } else {
+            http1::serve(stream, conn).await
         }
-        let outcome = loops
-            .join_next()
-            .await
-            .expect("listener")
-            .map_err(std::io::Error::other)?;
-        drop(self._lifetime);
-        outcome
     }
 }
 
-async fn accept(
-    socket: TcpListener,
-    tls: TlsAcceptor,
-    routes: Registry,
-    capacity: Arc<Semaphore>,
-) -> std::io::Result<()> {
+async fn accept(socket: TcpListener, edge: Edge) -> std::io::Result<()> {
     let mut tasks = JoinSet::new();
     loop {
         while tasks.try_join_next().is_some() {}
         let (tcp, peer) = socket.accept().await?;
-        let Ok(global) = capacity.clone().try_acquire_owned() else {
+        let Ok(global) = edge.capacity.clone().try_acquire_owned() else {
             continue;
         };
-        let tls = tls.clone();
-        let routes = routes.clone();
+        let edge = edge.clone();
         tasks.spawn(async move {
             let _ = tcp.set_nodelay(true);
-            let handshake = async {
-                let hello =
-                    tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp)
-                        .await
-                        .ok()?;
-                let name = hello.client_hello().server_name()?.to_ascii_lowercase();
-                let entry = routes.entry(&name)?;
-                let user = entry.limits.connections.clone().try_acquire_owned().ok()?;
-                let stream = hello.into_stream(tls.config().clone()).await.ok()?;
-                if !routes
-                    .entry(&name)
-                    .is_some_and(|current| Arc::ptr_eq(&entry, &current))
-                {
-                    return None;
-                }
-                Some((name, entry, user, stream))
-            };
-            let Ok(Some((name, entry, user, stream))) =
-                timeout(Duration::from_secs(5), handshake).await
-            else {
-                return;
-            };
-            let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
-            let conn = Arc::new(forward::Connection {
-                name,
-                port: routes.port,
-                peer: peer.ip(),
-                identity: peer.ip().to_string(),
-                dashboard: entry.local_app.then(|| entry.limits.dashboard.clone()),
-                reservation: entry.reservation.clone(),
-                streams: entry.limits.streams.clone(),
-                _permits: vec![global, user],
-                header_deadline: routes.header_deadline,
-            });
-            drop(entry);
-            if h2 {
-                http2::serve(stream, conn).await
-            } else {
-                http1::serve(stream, conn).await
-            }
+            edge.serve(tcp, Source::Loopback(peer.ip()), global).await
         });
     }
 }
