@@ -70,8 +70,13 @@ services:
     assert state["active"] and not state["ready"] and state["endpoints"][0]["backend_port"] == 28641
     subprocess.run(["systemctl", "restart", "parcela-edge"], check=True, timeout=10)
     wait_for(lambda: command(loser, "doctor")["edge"] == "reachable")
-    wait_for(lambda: not command(loser, "status")["active"])
-    assert finish(start(loser, "up"), False)["error"] == "no_free_backend_ports"
+    # The edge answers direct doctor probes before the background agent
+    # has replaced its stale control stream. Require an actual new lease ack.
+    checkpoint = command(loser, "status")["observed_ms"]
+    wait_for(lambda: (command(loser, "status")["last_renewal_ms"] or 0) > checkpoint)
+    assert not command(loser, "status")["active"]
+    rejected = finish(start(loser, "up"), False)
+    assert rejected["error"] == "no_free_backend_ports", rejected
     assert not (home(loser) / "touched").exists()
     print("PASS one shared port stays reserved during setup and edge restart, loser executes no hooks", flush=True)
 
