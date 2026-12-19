@@ -1,0 +1,249 @@
+// The actual control service, reviewer and installation HTTPS clients,
+// private ingress and browser use temporary credentials and test roots.
+// Intercept only the public GitHub UI. All other non-fixture DNS is blocked.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { testProfile } from './browser.mjs';
+
+const [, , command, mode] = process.argv;
+assert.equal(process.env.PARCELA_NO_TRUST, '1');
+const reviewPort = Number(process.env.PARCELA_TEST_CONTROL_PORT);
+const host = 'https://review.parcela.test';
+const item = host + '/acme/shop/pull/42';
+const env = { PATH: process.env.PATH, HOME: process.cwd(), PARCELA_NO_TRUST: '1',
+  PARCELA_TEST_CONTROL_PORT: String(reviewPort), PARCELA_TEST_CONTROL_VM: mode === 'listing' ? '0' : '1' };
+if (mode !== 'listing') {
+  for (const key of ['QEMU_USR', 'QEMU_HASH', 'REVIEW_HASH']) {
+    const name = 'PARCELA_TEST_' + key;
+    assert(process.env[name]);
+    env[name] = process.env[name];
+  }
+}
+const driver = spawn(command, ['--ignored', '--exact', 'review::control::tests::browser', '--nocapture'],
+  { stdio: ['pipe', 'pipe', 'inherit'], env });
+const exit = once(driver, 'exit');
+const output = createInterface({ input: driver.stdout })[Symbol.asyncIterator]();
+async function line(instruction) {
+  if (instruction) driver.stdin.write(instruction + '\n');
+  for (;;) {
+    const { done, value } = await output.next();
+    assert(!done, 'control adapter exited unexpectedly');
+    if (value.startsWith('CONTROL ')) return value.slice(8);
+  }
+}
+const contexts = [];
+const postbacks = [];
+async function profile(name) {
+  const folder = join(process.cwd(), name);
+  await mkdir(folder, { mode: 0o700 });
+  const root = join(process.cwd(), 'operator.pem');
+  const profile = testProfile(folder);
+  profile.install(root);
+  const context = await profile.open({ reviewPort });
+  contexts.push(context);
+  context.setDefaultTimeout(12000);
+  await context.route('https://github.com/**', async route => {
+    const url = new URL(route.request().url());
+    assert.equal(url.pathname, '/login/oauth/authorize');
+    const query = url.searchParams;
+    assert.equal(query.get('redirect_uri'), host + '/github/callback');
+    assert.equal(query.get('code_challenge_method'), 'S256');
+    const callback = new URL(query.get('redirect_uri'));
+    callback.searchParams.set('state', query.get('state'));
+    callback.searchParams.set('code', 'fixture_' + query.get('code_challenge'));
+    await route.fulfill({ contentType: 'text/html', body: '<a href="' + callback.href + '">Approve fixture identity</a>' });
+  });
+  context.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/_parcela/admit') postbacks.push(request);
+  });
+  context.on('response', response => {
+    if (response.request().resourceType() === 'document' && response.status() >= 400) {
+      console.log('Document status', response.status(), new URL(response.url()).pathname);
+    }
+  });
+  return context;
+}
+function button(page, name) { return page.getByRole('button', { name, exact: true }); }
+async function login(context) {
+  const page = await context.newPage();
+  const first = await page.goto(item);
+  assert.equal(first.status(), 200);
+  assert.match(first.headers()['cache-control'], /no-store/);
+  assert.equal(first.headers()['cross-origin-opener-policy'], 'same-origin');
+  assert.equal(first.headers()['x-frame-options'], 'DENY');
+  await button(page, 'Sign in with GitHub').click();
+  await page.getByRole('link', { name: 'Approve fixture identity' }).click();
+  await page.waitForURL(item);
+  await button(page, 'Refresh inbox').waitFor();
+  // Restore the browser network stack before observing wire metadata.
+  await context.unrouteAll({ behavior: 'wait' });
+  const cookies = await context.cookies(host);
+  assert.equal(cookies.length, 1);
+  assert.equal(cookies[0].name, '__Host-parcela-review');
+  assert.equal(cookies[0].domain, 'review.parcela.test');
+  assert(cookies[0].secure && cookies[0].httpOnly && cookies[0].sameSite === 'Strict');
+  return page;
+}
+async function waitForState(state, limit = 4500) {
+  const start = Date.now();
+  for (;;) {
+    const actual = await line('state');
+    if (actual === state) return;
+    assert(Date.now() - start < limit, 'Expected ' + state + ', got ' + actual);
+    await delay(70);
+  }
+}
+async function content(page) {
+  return page.locator('main').innerText();
+}
+async function exercise() {
+  assert.equal(await line(), 'ready');
+  const context = await profile('reviewer');
+  const page = await login(context);
+  await waitForState('0 0 false false');
+  await button(page, 'Refresh inbox').click();
+  await page.getByRole('heading', { name: 'Pull requests' }).waitFor();
+  assert((await content(page)).includes('Review the <shop> & its cart'));
+  assert.equal(await page.locator('shop').count(), 0);
+  await waitForState('1 1 false false');
+  if (mode === 'listing') {
+    assert.equal(await page.getByRole('link', { name: 'Review', exact: true }).count(), 0);
+    await page.goto(item);
+    assert.match(await content(page), /Listing only/);
+    assert.equal(await button(page, 'Check approval').count(), 0);
+    await button(page, 'Sign out').click();
+    await page.getByRole('heading', { name: 'Signed out' }).waitFor();
+    assert.equal((await context.cookies(host)).length, 0);
+    console.log('PASS sign-in, private inbox, inert title, no VM capability or automatic launch, logout');
+    return;
+  }
+  await deliver(context, page);
+}
+
+try {
+  await exercise();
+  assert.equal(await line('exit'), 'closed');
+  assert.deepEqual(await exit, [0, null]);
+} finally {
+  for (const context of contexts) await context.close();
+  if (driver.exitCode === null && driver.signalCode === null) {
+    driver.stdin.end();
+    await exit;
+  }
+}
+
+async function launch(context, page) {
+  await button(page, 'Check approval').click();
+  await page.getByRole('heading', { name: 'Review this revision' }).waitFor();
+  const offer = await content(page);
+  for (const text of ['c5dfd8ff8b8543bdfeade15a43b051f473037993', 'e9a2bca1748d90aa77dbb471be7beee02965114e',
+    'python-http-v1', 'signed-offline-fixture-v1', env.PARCELA_TEST_REVIEW_HASH, 'scripts run in this browser']) {
+    assert(offer.includes(text), 'missing consent evidence');
+  }
+  const accept = page.getByRole('checkbox');
+  assert.equal(await accept.isChecked(), false);
+  assert.equal(await accept.evaluate(el => el.form.checkValidity()), false);
+  await accept.check();
+  const [progress] = await Promise.all([
+    context.waitForEvent('page'),
+    button(page, 'Launch and open').click()
+  ]);
+  await button(page, 'Stop preview').waitFor();
+  return progress;
+}
+
+async function deliver(context, page) {
+  await page.getByRole('link', { name: 'Review', exact: true }).click();
+  await page.waitForURL(item);
+  await waitForState('1 1 false false');
+  if (mode === 'hold') assert.equal(await line('hold'), 'ok');
+  const app = await launch(context, page);
+  if (mode === 'hold') {
+    await waitForState('2 1 true true', 25000);
+    await button(page, 'Stop preview').click();
+    await waitForState('2 2 false true', 2400);
+    assert.equal(postbacks.length, 0);
+    assert.equal(await line('release'), 'ok');
+    console.log('PASS Stop during a held HTTPS contents read revoked the token before releasing the slot');
+    return;
+  }
+  const launched = /^https:\/\/pr-[a-z2-7]{16}\.apps\.preview\.test\/$/;
+  await app.waitForURL(launched, { timeout: 38000 });
+  await app.getByText('ready', { exact: true }).waitFor();
+  await waitForState('2 2 true false');
+  assert.equal(postbacks.length, 1);
+  const admission = postbacks[0];
+  const headers = await admission.allHeaders();
+  const preview = new URL(app.url());
+  assert.equal(admission.method(), 'POST');
+  assert.equal(admission.url(), preview.origin + '/_parcela/admit');
+  assert.equal(headers.origin, host);
+  assert.equal(headers.referer, host + '/');
+  assert.equal(headers['sec-fetch-site'], 'cross-site');
+  assert(!headers.cookie && !headers.authorization);
+  assert.equal(await app.evaluate(() => window.opener === null && document.referrer === ''), true);
+  assert.equal(await page.locator('#app').count(), 0);
+  const api = await app.evaluate(() => window.fixture);
+  assert.equal(api.host, preview.host);
+  assert.equal(api.cookie, 'session=fixture');
+  assert.equal(api.forwarded_proto, 'https');
+  assert.equal(api.path, '/api');
+  assert.equal(api.uid, 1501);
+  assert.equal(api.pull, 42);
+  assert.deepEqual(api.state, [false, false, false]);
+  const source = await readFile(new URL('../../../scripts/live/native-review-channel-app.py', import.meta.url));
+  assert.equal(api.source, createHash('sha256').update('# synthetic pull 42\n').update(source).digest('hex'));
+  assert.equal(await app.evaluate(async () => {
+    const response = await fetch('/api', { method: 'POST', body: 'fixture' });
+    return (await response.json()).origin;
+  }), preview.origin);
+  await app.goto(preview.origin + '/deep/link');
+  await app.reload();
+  await app.getByText('ready', { exact: true }).waitFor();
+  await app.evaluate(() => {
+    window.lost = window.active = 0;
+    const ws = window.ws = new WebSocket('wss://' + location.host + '/ws');
+    ws.onopen = () => ws.send('live');
+    ws.onmessage = e => { if (e.data === 'live') window.active++; };
+    ws.onclose = () => window.lost++;
+    const events = window.events = new EventSource('/events');
+    events.onmessage = e => { if (e.data === 'ready') window.active++; };
+    events.onerror = () => { events.close(); window.lost++; };
+  });
+  await app.waitForFunction(() => window.active === 2);
+  console.log('PASS verified approval, exact source, private one-use POST, guest root, cookie, POST, reload, WSS and SSE');
+  if (mode === 'stop') {
+    const other = await profile('second');
+    const copied = await (await other.newPage()).goto(preview.href);
+    assert.equal(copied.status(), 403);
+    const second = await login(other);
+    assert.equal(await button(second, 'Stop preview').count(), 0);
+    const busy = await launch(other, second);
+    await busy.getByRole('heading', { name: 'Review service busy' }).waitFor();
+    await waitForState('2 2 true false');
+    await button(page, 'Open preview').click();
+    await page.getByRole('heading', { name: 'Preview opened' }).waitFor();
+    assert.equal(postbacks.length, 1);
+    assert.equal(await app.evaluate(async () => (await fetch('/api')).ok && window.lost === 0), true);
+    console.log('PASS copied URL denied, second signed-in profile busy without queue, no duplicate handoff');
+  }
+  const start = Date.now();
+  if (mode === 'stop') await button(page, 'Stop preview').click();
+  else if (mode === 'logout') await button(page, 'Sign out').click();
+  else assert.equal(await line(mode), 'ok');
+  if (mode === 'head') {
+    await page.goto(host);
+    await button(page, 'Refresh inbox').click();
+  }
+  await app.waitForFunction(() => window.lost === 2, null, { timeout: 14000 });
+  await waitForState((mode === 'head' ? '3 3' : '2 2') + ' false false');
+  if (mode === 'stop') await page.getByRole('heading', { name: 'Preview stopped' }).waitFor();
+  console.log('PASS ' + mode + ' closed both streams and verified guest exit in ' + (Date.now() - start) + ' ms');
+}

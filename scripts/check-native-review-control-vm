@@ -1,0 +1,47 @@
+#!/bin/bash
+# Exercise the candidate control site with isolated browser trust, loopback
+# device evidence and GitHub responses. No external access or system install.
+set -euo pipefail
+[[ $EUID != 0 && $(uname -sm) == 'Linux x86_64' && $# -ge 2 &&
+    $1 =~ ^[1-9][0-9]{3,4}$ && $1 -ge 1024 && $1 -lt 65536 ]] || {
+    echo "Usage: $0 LOOPBACK_PORT [--listing-only | ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE]" >&2
+    exit 2
+}
+export PARCELA_TEST_CONTROL_PORT=$1
+shift
+base=$(cd "$(dirname "$0")/.." && pwd)
+cd "$base"
+export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+ulimit -c 0
+umask 077
+name=review::control::tests::browser
+test_driver=$(cargo test --locked --offline --features private-ingress --lib --no-run --message-format=json |
+    python3 -I -S -c '
+import json,sys
+(path,)=[m["executable"] for m in map(json.loads,sys.stdin)
+    if m.get("executable") and m["target"]["name"]=="parcela"
+    and "lib" in m["target"]["kind"] and m["profile"]["test"]]
+print(path)
+')
+"$test_driver" --list --exact --ignored "$name" | grep -Fxq "$name: test"
+if [[ $# == 1 && $1 == --listing-only ]]; then
+    tmp=$(mktemp -d -t parcela-review-inbox.XXXXXXXX)
+    trap 'rm -r -- "$tmp"' EXIT
+    cd "$tmp"
+    timeout -k 3 60 node "$base/tests/fixtures/hmr/check-control.mjs" "$test_driver" listing
+    exit
+fi
+[[ $# == 3 ]] || { echo "Supply the signed guest packages or --listing-only" >&2; exit 2; }
+set -- "$(realpath -e "$1")" "$(realpath -e "$2")" "$(realpath -e "$3")"
+cargo build --locked --offline --features native --example native-review-guest
+# shellcheck source=scripts/live/native-review-channel-image.sh
+source "$base/scripts/live/native-review-channel-image.sh"
+for step in listing stop hold head access dismiss logout peer; do
+    echo "Control case: $step"
+    mkdir -m700 "$step"
+    ln kernel initrd manifest.json "$step/"
+    (
+        cd "$step"
+        timeout -k 3 95 node "$base/tests/fixtures/hmr/check-control.mjs" "$test_driver" "$step"
+    )
+done

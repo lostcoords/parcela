@@ -40,7 +40,7 @@ export function testProfile(dir) {
       verify(ca);
       for (const db of stores) nss(db, '-D', '-n', identity(ca));
     },
-    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer, deviceApp, serviceSlot } = {}) {
+    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer, deviceApp, serviceSlot, reviewPort } = {}) {
       if (loopbackHost !== undefined && (nativeResolution || guestAdapter || !/^[a-z0-9.-]+$/.test(loopbackHost))) {
         throw new Error('Expected one loopback test hostname');
       }
@@ -51,6 +51,10 @@ export function testProfile(dir) {
           !/^[a-z0-9-]+\.tail-test\.ts\.net$/.test(loopbackHost))) {
         throw new Error('Expected one isolated device peer');
       }
+      if (reviewPort !== undefined && (!Number.isInteger(reviewPort) || reviewPort < 1024 ||
+          reviewPort > 65535 || nativeResolution || guestAdapter || loopbackHost || lanHost || devicePeer || deviceApp)) {
+        throw new Error('Expected an isolated review fixture port');
+      }
       let application = '';
       if (deviceApp) {
         const valid = serviceSlot === '0' ? /^[a-z0-9-]+\.private\.example$/.test(deviceApp)
@@ -60,11 +64,13 @@ export function testProfile(dir) {
         application = 'MAP ' + deviceApp + ' 127.0.0.1:' + port + devicePeer + ', ';
       }
       const target = lanHost ? lanHost + ' 192.168.52.1' : (loopbackHost ?? '*.localhost') + ' 127.0.0.1' + (devicePeer ? ':3644' + devicePeer : '');
+      const isolated = reviewPort ? 'MAP review.parcela.test 127.0.0.1:' + reviewPort +
+        ', MAP *.apps.preview.test 127.0.0.1:' + reviewPort + ', ' :
+        'MAP ' + target + ', ' + application + (guestAdapter ? 'MAP *.dev.example 127.0.0.1:34568, ' : '');
       return chromium.launchPersistentContext(join(home, 'profile'), {
         headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined, env,
         args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync',
-          ...(nativeResolution ? [] : ['--host-resolver-rules=MAP ' + target + ', ' + application +
-            (guestAdapter ? 'MAP *.dev.example 127.0.0.1:34568, ' : '') + 'MAP * ~NOTFOUND'])]
+          ...(nativeResolution ? [] : ['--host-resolver-rules=' + isolated + 'MAP * ~NOTFOUND'])]
       });
     }
   };
