@@ -9,7 +9,7 @@ use crate::{
         },
         policy::Account,
     },
-    project::{config, discovery},
+    project::{checkout::native_project_root, discovery},
     state::registry::checkout_identity,
 };
 use anyhow::{Context, Result};
@@ -34,9 +34,7 @@ pub(super) fn inventory(target: Target, items: &[Item]) -> Result<Value> {
         }
         Target::Path(dir) => {
             let repo = Repository::locate(&dir)?;
-            let source = config::find_manifest_root(&dir)?
-                .filter(|p| repo.identity.is_none() || p.starts_with(repo.root))
-                .unwrap_or_else(|| repo.root.to_owned());
+            let source = native_project_root(&dir)?.unwrap_or_else(|| repo.root.to_owned());
             (source, None)
         }
     };

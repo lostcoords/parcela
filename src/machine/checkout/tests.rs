@@ -598,3 +598,43 @@ fn git_registration_survives_branch_renames_but_rejects_broken_backlinks() -> Re
     assert_eq!(main.checkout, db.register(&repo.project, None)?.checkout);
     Ok(())
 }
+
+#[test]
+fn native_selection_keeps_parent_commands_out_of_nested_checkouts() -> Result<()> {
+    use crate::project::checkout::native_project_root;
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    init(&root, write("touch parent-ran"))?;
+    let nested = root.join("nested");
+    let subdir = nested.join("src");
+    fs::create_dir_all(&subdir)?;
+    assert_eq!(native_project_root(&subdir)?.as_ref(), Some(&root));
+    for marker in [".git", ".jj"] {
+        let file = nested.join(marker);
+        fs::create_dir(&file)?;
+        assert_eq!(native_project_root(&subdir)?, None);
+        fs::remove_dir(&file)?;
+        symlink("missing", &file)?;
+        assert_eq!(native_project_root(&subdir)?, None);
+        fs::remove_file(&file)?;
+    }
+    let manifest = nested.join("parcela.yaml");
+    for target in [root.join("parcela.yaml"), root.join("missing")] {
+        symlink(target, &manifest)?;
+        assert!(native_project_root(&subdir).is_err());
+        fs::remove_file(&manifest)?;
+    }
+    fs::write(nested.join(".git"), "gitdir: missing")?;
+    assert_eq!(native_project_root(&subdir)?, None);
+    init(
+        &nested,
+        Init {
+            name: Some("inner".into()),
+            ..write("serve")
+        },
+    )?;
+    assert_eq!(native_project_root(&subdir)?, Some(nested));
+    assert!(native_project_root(&manifest).is_err());
+    assert!(!root.join("parent-ran").exists());
+    Ok(())
+}

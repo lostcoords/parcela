@@ -136,6 +136,12 @@ if __name__ == "__main__":
     directory = Path.home() / "plain"
     directory.mkdir()
     (directory / "parcela.yaml").write_text(MANIFEST)
+    nested = directory / "nested"
+    nested.mkdir()
+    (nested / ".git").mkdir()
+    cli("-C", nested, "up", failure="no parcela.yaml")
+    (nested / "parcela.yaml").symlink_to("missing")
+    cli("-C", nested, "up", failure="expected a regular file")
     exercise(directory, lambda: directory.rename(Path.home() / "renamed directory"))
     verified = ["directory"]
     for tool in ("git", "jj"):

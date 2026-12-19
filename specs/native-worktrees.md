@@ -12,7 +12,7 @@ parcela --json status --worktrees
 parcela create signup
 ```
 
-The list shows physical project paths, Git branch and commit or jj workspace name, registration IDs, active leases and a next action. In a monorepo, run it from the subproject containing `parcela.yaml`. Parcela checks that relative path in each sibling. A missing or replaced registration stays visible. Use `parcela -w ID status --worktrees` to inspect a registration from outside the checkout.
+The list shows physical project paths, Git branch and commit or jj workspace name, registration IDs, active leases and a next action. In a monorepo, run it from the subproject containing `parcela.yaml`. Parcela checks that relative path in each sibling. Project lookup stops at the checkout root. A missing manifest there cannot select an enclosing project, and a linked or dangling manifest is rejected. A missing or replaced registration stays visible. Use `parcela -w ID status --worktrees` to inspect a registration from outside the checkout.
 
 Discovery opens the account index read-only and never starts the agent. It reads Git's worktree list or jj's workspace list without snapshotting the working copy. No status filters, hooks or project commands run. It makes no claim about uncommitted changes. If the optional VCS tool is unavailable, a warning explains the limited inventory. A plain directory works without either tool.
 
@@ -48,7 +48,7 @@ scripts/check-native-data "$POSTGRESQL"
 
 On 2026-12-19, the offline Arch guest passed 30 installation checks including the worktree fixture with Git 2.56.0 and jj 0.46.0. As the enrolled, unprivileged user, the fixture moved a plain checkout, a linked Git worktree and a jj workspace while each had a live app. Reconnect refused the active lease. An ID-bound stop worked with no tools on PATH. Neither a new directory at the old path nor a symlink to the new path could take the registration. Reconnecting the physical directory kept the workspace ID, dirty file and setup count. A TLS-verified GET on the original service URL at port 32443 reached the successor run. The previous run ID could no longer stop it.
 
-A separate fresh Linux guest listed an unconfigured directory with no tools on PATH. The next doctor check reported that the account agent had never started. All three move cases passed again in that guest.
+A separate fresh Linux guest listed an unconfigured directory with no tools on PATH. The catalog remained absent and the next doctor check reported that the account agent was stopped. An unconfigured nested Git checkout and a dangling manifest both blocked launch of an enclosing project. All three move cases passed again in that guest.
 
 The isolated PostgreSQL 18.6 check under B8 verified two role-owned databases, a moved source, an unchanged setup decision and access to each original row after a new enrollment was denied the retained data. The native library tests covered Git branch rename, broken and repaired worktree links, a switched jj repository, a path collision, stale revisions, interrupted inventory publication and an unchanged SQLite resource and snapshot record.
 

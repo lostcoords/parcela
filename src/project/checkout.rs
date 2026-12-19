@@ -77,6 +77,28 @@ pub fn create(
     create_at(source, Placement::Configured(directory), name, start)
 }
 
+/// Native selection stops at the nearest checkout, including a broken or
+/// dangling VCS marker. Silently falling through could launch parent code.
+pub(crate) fn native_project_root(path: &Path) -> Result<Option<PathBuf>> {
+    ensure!(path.is_dir(), "select a project directory with -C");
+    for source in path.ancestors() {
+        if regular_manifest(source)? {
+            return Ok(Some(source.to_owned()));
+        }
+        for marker in [".jj", ".git"] {
+            let file = source.join(marker);
+            match file.symlink_metadata() {
+                Ok(_) => return Ok(None),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => {
+                    return Err(error).with_context(|| format!("inspect {}", file.display()));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// A native checkout is always a sibling of the selected repository, even
 /// when the manifest lives below its root or a legacy profile points elsewhere.
 pub(crate) fn create_sibling(
@@ -92,27 +114,21 @@ pub(crate) fn create_sibling(
         path.is_dir() && path.to_str().is_some(),
         "select a directory with a valid UTF-8 path"
     );
-    let root = repository(&path)?;
-    // Never skip a dangling manifest link or cross into an enclosing
-    // repository. In either case we could copy an unrelated project.
-    for source in path.ancestors().take_while(|dir| dir.starts_with(root)) {
-        if regular_manifest(source)? {
-            let main =
-                config::main_checkout(source).context("cannot identify the main checkout")?;
-            let sibling = root.with_file_name(checkout_leaf(&main, name)?);
-            ensure!(
-                !registered.iter().any(|path| path.starts_with(&sibling)),
-                "path_conflict: a registered workspace still owns a path in {sibling:?}. Inspect parcela status --worktrees before creating a new checkout"
-            );
-            return create_at(
-                source,
-                Placement::Sibling(&sibling),
-                name,
-                StartPoint::Revision(None),
-            );
-        }
-    }
-    anyhow::bail!("no parcela.yaml in this checkout. Preview a project with parcela init")
+    let source = native_project_root(&path)?
+        .context("no parcela.yaml in this checkout. Preview a project with parcela init")?;
+    let root = repository(&source)?;
+    let main = config::main_checkout(&source).context("cannot identify the main checkout")?;
+    let sibling = root.with_file_name(checkout_leaf(&main, name)?);
+    ensure!(
+        !registered.iter().any(|path| path.starts_with(&sibling)),
+        "path_conflict: a registered workspace still owns a path in {sibling:?}. Inspect parcela status --worktrees before creating a new checkout"
+    );
+    create_at(
+        &source,
+        Placement::Sibling(&sibling),
+        name,
+        StartPoint::Revision(None),
+    )
 }
 
 fn regular_manifest(source: &Path) -> Result<bool> {

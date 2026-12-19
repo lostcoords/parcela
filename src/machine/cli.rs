@@ -4,7 +4,7 @@ use super::{
     account::{self, Command as UserCommand, Target},
     checkout, edge, install, ipc, policy, trust,
 };
-use crate::{ingress::issuer::Anchor, project::config};
+use crate::{ingress::issuer::Anchor, project::checkout::native_project_root};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -266,7 +266,7 @@ fn run(cli: Cli) -> Result<()> {
         if let Some(id) = cli.workspace {
             return Ok(Some(Target::Id(id)));
         }
-        Ok(config::find_manifest_root(&directory()?)?.map(Target::Path))
+        Ok(native_project_root(&directory()?)?.map(Target::Path))
     };
     let selected = || target()?.context("no parcela.yaml here, run parcela init or select -w ID");
     let action = match command {
