@@ -1,0 +1,146 @@
+# Source and image verification for a private preview
+
+**B11 · Gate E stays closed.** The [Linux x86-64 broker library](../src/review/source.rs)
+can stage one approved source tree and two verified boot files. Neither CLI
+launches a preview. The [KVM browser proof](native-review-channel.md)
+still boots its fixed test fixture. It has no connection to this exporter.
+
+## Trust and consent
+
+Use an independently provisioned SHA-256 pin for the exact bytes of the
+operator's UTF-8 JSON manifest. The installation must authenticate that pin
+and protect the files and policy from projects. Hashing a downloaded manifest
+and trusting the result would let the same sender select the code and the
+policy. Only enable a private repository whose selected files are safe to
+disclose to the guest and browser. Use synthetic data. File checks cannot
+establish that a repository contains no secrets.
+
+[Manifest::verify](../src/review/source.rs) accepts at most 8 KiB. Unknown
+or duplicate fields fail. The version 1 format requires every field below.
+
+| Field | Expected value |
+| --- | --- |
+| `version` | Integer `1` |
+| `account` | UUID of the enrolled review account |
+| `repository`, `slug` | Immutable numeric GitHub repository ID and its exact owner/name |
+| `scope` | Versioned operator label, such as `shop-web-v1` |
+| `root` | One exact relative directory, or an explicit `.` for all files |
+| `recipe` | Fixed offline recipe ID in the approved initrd |
+| `kernel`, `initrd` | Objects with `bytes` and lowercase `sha256` for the individual boot files |
+
+The scope and recipe are single lowercase DNS labels. The manifest contains
+no paths to boot files, launch arguments, environment, or commands. Changing
+any field changes the digest used for consent. The guest launcher must
+recognize the fixed recipe and fail if it or its dependencies are missing.
+
+## Broker sequence
+
+1. Give `manifest.inputs()` to both inspection and confirmation in the
+   [reviewer authority](native-review-authority.md). Render the corresponding
+   directory, recipe, and exact revisions on the trusted control site.
+2. Reserve the [installation slot](native-review-budget.md) from the returned
+   approval before staging anything. On busy, discard the operation.
+3. Call `manifest.prepare` with the launch, reservation, two trusted,
+   pre-opened regular files and an approved source reader. The broker
+   verifies the durable record belongs to this process, remains reserved,
+   and matches the run, account, repository, pull, actor, head, base and
+   image. The immutable launch also binds scope and account. Check the live
+   session and decision before and after each object read.
+4. The staged result borrows the exact launch and reservation exclusively.
+   It exposes no descriptor. Call `prepared.before_boot` with the authority
+   and current authenticated peer immediately before spawn. It checks the
+   reservation again, repeats live reviewer and revision checks, persists
+   `Reservation::starting` and verifies the boot deadline and revocation
+   signals before returning the handles. Do not call `starting` again.
+5. Only the trusted broker may use those handles. Pass an explicit descriptor
+   allowlist to the private sandbox, record the launcher and emulator and
+   continue the ordinary authorization and teardown checks. Boot permission
+   grants no browser access. Check again before first delivery.
+
+On rejection, drop staged inputs. An unstarted reservation still requires
+explicit cancellation. An interruption after the durable start record keeps
+the slot occupied until verified cleanup or recovery. Never replay a
+decision or retry against a different revision, image or source provider.
+
+## Exact source bytes
+
+The [reader interface](../src/review/source/git.rs) asks only for a commit,
+tree or blob by full Git object ID in the approved private repository.
+It accepts the uncompressed object body, without the Git header. It
+recomputes the Git SHA-1 ID over the object type, decimal length, NUL and
+exact bytes. Both commit bodies must match. The reader accepts a single
+leading tree header and never requests a parent commit or the base tree.
+A signature header is treated as metadata. This check does not authenticate
+a signer.
+
+Starting at the head tree, verify raw directory entries in Git order.
+An explicit subdirectory requires the ancestor trees to prove its identity.
+Their sibling names and object IDs are visible to the verifier. Only blobs
+inside the selected directory are requested. Never resolve a branch,
+interpret repository configuration, invoke Git, apply attributes or
+filters, fetch external content, create a checkout or execute project code
+on the host.
+
+| Input | Maximum |
+| --- | ---: |
+| Kernel / initrd | 32 MiB / 384 MiB |
+| Commit / tree / total metadata | 128 KiB / 256 KiB / 2 MiB |
+| Tree entries including examined ancestors and repeated subtrees | 1,024 |
+| Source files / file bytes / total file contents | 512 / 2 MiB / 16 MiB |
+| Exported path depth / path bytes / component bytes | 32 / 1,024 / 255 |
+
+Only nonempty directories and regular files with Git modes `100644` or
+`100755` qualify. Reject links, submodules, malformed trees, duplicate or
+case-aliased names, traversal, absolute paths, control characters, names
+outside printable ASCII and reserved metadata names. Reject Git LFS pointer
+headers. The proof intentionally supports a restricted subset of Git trees.
+
+The trusted installation-token adapter must authenticate repository ID and
+private visibility for every response. Never reconstruct missing commit
+bytes from normalized JSON or silently omit signature headers. Enforce each
+request's byte limit while receiving and decompressing the data. Honor the
+absolute `CLOCK_BOOTTIME` deadline and stop on cancellation. A blocked reader cannot extend consent.
+The verifier checks returned lengths, identity, visibility and time again.
+It cannot interrupt a synchronous adapter that ignores those requirements.
+No source reader receives a user OAuth credential from the authority.
+
+## Descriptor format and isolation
+
+The source file starts with `PARCELA1\n` followed by records in bytewise
+relative-path order. Each record contains two unsigned big-endian 32-bit
+lengths for path and contents, one executable flag byte (0 or 1), the
+path and the exact file bytes. The selected directory becomes the root.
+No history, commit messages, author details or environment accompany it.
+The broker's in-memory snapshot records the run, repository, revisions,
+scope, selected tree, recipe, image pin, file count, total framed size and
+SHA-256 of this file. Never log the bytes or copy them into audit state.
+
+The [seal step](../src/review/source/sealed.rs) requires Linux memfd
+creation with `MFD_NOEXEC_SEAL`, write, resize and seal protections, and a
+trusted `/proc/self/fd`. Set owner-read mode before copying any bytes.
+Reopen read-only, verify the inode, mode, seals and length, discard the
+writable handle, then hash the sealed bytes through the read-only one.
+All three descriptors are close-on-exec. There is no temporary-file fallback.
+The source is a byte stream. A future block-device adapter must preserve the
+exact framed length and handle sector padding separately.
+
+## Verification and remaining work
+
+```sh
+cargo test --offline --locked --features native --lib -- review::source
+```
+
+On 19 December 2026 all 11 source tests passed on Linux x86-64 with the
+native build. The [fixtures](../src/review/source/tests.rs) use synthetic raw objects,
+a disposable SQLite reservation, an offline reviewer client and actual
+Linux seals. They check exact binary output, subtree exclusion and replacing
+both original boot files after staging. [Negative cases](../src/review/source/tests/rejection.rs)
+exercise changed approvals, identity, hashes, images and peers, session
+loss, dismissal, malformed objects, unsupported paths and size limits.
+
+Still required are independently protected provisioning, a bounded live
+source adapter, guest-side validation and extraction, an approved offline
+recipe under the guest supervisor, end-to-end boot with a consented private
+fixture, and proof that separate launches cannot share files or data.
+The [B11 release checks](native-ingress-contract.md#one-execution-path-for-pull-requests)
+remain mandatory.

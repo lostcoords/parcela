@@ -91,6 +91,7 @@ enum Stage {
 }
 
 pub struct Launch {
+    account: Uuid,
     pin: Arc<Pin>,
     key: Key,
     session: Uuid,
@@ -134,13 +135,28 @@ impl Launch {
         self.valid_until
     }
 
+    fn valid(&self) -> bool {
+        !self.revoked.ended()
+            && !self.pin.revoked.ended()
+            && (self.now)().is_ok_and(|now| (self.checked_at..self.valid_until).contains(&now))
+    }
+
+    pub(super) fn preparing(&self, account: Uuid) -> Result<()> {
+        ensure!(
+            self.account == account && self.stage == Stage::Reserved && self.valid(),
+            "review preparation unavailable"
+        );
+        Ok(())
+    }
+
+    pub(super) fn booting(&self) -> bool {
+        self.stage == Stage::Boot && self.valid()
+    }
+
     /// First delivery requires a successful check after boot. Never use a
     /// successful preflight alone to open the preview.
     pub fn live(&self) -> bool {
-        self.stage == Stage::Serving
-            && !self.revoked.ended()
-            && !self.pin.revoked.ended()
-            && (self.now)().is_ok_and(|now| now < self.valid_until)
+        self.stage == Stage::Serving && self.valid()
     }
 
     pub fn stop(&mut self) {
@@ -245,6 +261,7 @@ impl<G: GitHub> Authority<G> {
         Ok((
             approved,
             Launch {
+                account: self.policy.account,
                 pin,
                 key,
                 session: id,

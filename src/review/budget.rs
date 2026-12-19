@@ -354,6 +354,20 @@ impl Budget {
 }
 
 impl Reservation {
+    /// A cancelled reservation still exists in memory. Only the exact
+    /// outstanding record owned by this process may stage guest inputs.
+    pub(super) fn reserved(&self) -> Result<&Approved> {
+        let pending = self.budget.pending()?.context("review reservation lost")?;
+        ensure!(
+            matches!(self.record.phase, Phase::Reserved)
+                && serde_json::to_string(&pending)? == serde_json::to_string(&self.record)?
+                && Identity::read(std::process::id())?.as_ref() == Some(&self.record.controller)
+                && elapsed()? < self.record.confirm_by,
+            "review reservation changed"
+        );
+        Ok(&self.record.approved)
+    }
+
     fn save(&mut self, phase: Phase, end: Option<Duration>) -> Result<()> {
         let mut next = self.record.clone();
         next.phase = phase;
