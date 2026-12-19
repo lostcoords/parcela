@@ -314,7 +314,31 @@ def reopen(host):
             assert devices("alice") == [{"node": "vm-peer-1", "user": 201, "active": True}]
             bob.step("state")
         print("PASS dashboard revocation denies the selected peer and preserves both other sessions")
-        cli("alice", "ui", "--revoke", "vm-peer-1")
+        subprocess.run(["systemctl", "stop", "parcela-edge", "parcela-https.socket"],
+                       check=True, timeout=35)
+        def audit(owner):
+            return cli(owner, "ui", "--devices")
+        poll(lambda: not audit("alice")["connected"])
+        suspended = cli("alice", "ui", "--revoke", "vm-peer-1")
+        assert suspended["pending"] and suspended["suspended"] == "vm-peer-1"
+        assert "parcela ui --revoke vm-peer-1" in suspended["next"]
+        assert devices("alice") == [{"node": "vm-peer-1", "user": 201, "active": False}]
+        assert audit("alice")["history"][-1]["decision"] == "owner_suspended"
+        assert not audit("bob")["history"]
+        subprocess.run(["systemctl", "start", "parcela-edge"], check=True, timeout=35)
+        for login in PEERS:
+            wait_ready(login, host)
+        alice.step("denied")
+        alice.step("reject")
+        bob.step("denied")
+        bob.step("login")
+        assert cli("alice", "ui", "--revoke", "vm-peer-1") == {"revoked":"vm-peer-1"}
+        history = audit("alice")["history"]
+        assert history[-1]["decision"] == "removed"
+        assert all(set(e) == {"node", "user", "at_unix", "decision"} and e["user"] in (201, 203)
+                   for e in history)
+        assert not audit("bob")["history"]
+        print("PASS offline suspension, explicit removal after reconnection and account-private history")
         alice.step("denied")
         alice.step("reject")
         bob.step("state")
