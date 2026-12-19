@@ -30,6 +30,12 @@ services:
       file: compose.yaml
       services: [reader, writer]
 """
+STOP = """    stop: |
+      set -eu
+      printf 'attempt\\n' >> stop-count
+      test -f permit-stop
+      test "$(docker exec "$PARCELA_COMPOSE_READER_ID" /usr/bin/cat /data/value)" = available
+"""
 COMPOSE = """services:
   writer:
     image: parcela-fixture:offline
@@ -176,11 +182,23 @@ def exercise():
     assert "compose_changed" in failure, failure
     guest.poll(lambda: not cli(a, "status")["active"])
     owned(settings, COMPOSE)
+    owned(a / "parcela.yaml", MANIFEST.replace("    http:", STOP + "    http:"))
     again = cli(a, "up")
     assert verify(a, again) == ids and again["run"] != first["run"]
     assert docker("exec", ids["reader"], "/usr/bin/cat", "/data/only-here") == "mine"
     assert "run_changed" in cli(a, "down", "--if-run", first["run"], success=False)["error"]
     print("PASS pinned configuration, stale stop, exact IDs and volume bytes across runs", flush=True)
+    error = cli(a, "down", "--if-run", again["run"], success=False)["error"]
+    assert "cleanup_failed" in error and "Compose dependencies" in error, error
+    assert all(item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
+    owned(a / "permit-stop", "yes")
+    stopped = cli(a, "down", "--if-run", again["run"])
+    assert not stopped["active"] and stopped["state"] == "stopped", stopped
+    assert (a / "stop-count").read_text().splitlines() == ["attempt", "attempt"]
+    assert all(not item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
+    print("PASS failed host stop retries against the same verified containers before shutdown", flush=True)
+    owned(a / "parcela.yaml", MANIFEST)
+    assert verify(a, cli(a, "up")) == ids
     docker("container", "stop", "--timeout", "1", ids["reader"])
     guest.poll(lambda: not cli(a, "status")["active"], seconds=24)
     assert all(not item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))

@@ -93,10 +93,10 @@ services:
       healthcheck: /
 ```
 
-Run `parcela up` from the owner terminal. Only the owner terminal can
-start a Compose workspace. The dashboard can review and stop it. Ordinary
-setup and prestart hooks wait for all selected container processes and any
-image health checks. Each process receives `PARCELA_COMPOSE_<SERVICE>_ID`.
+Use the enrolled account's CLI to run `parcela up`. The dashboard can
+review and stop a Compose workspace. Ordinary setup and prestart hooks
+wait for all selected container processes and any image health checks.
+Each process receives `PARCELA_COMPOSE_<SERVICE>_ID`.
 Letters become uppercase and dots and hyphens become underscores. Names
 must stay unique after that conversion.
 
@@ -120,10 +120,18 @@ image and command fingerprint, named volumes, mount destinations and access
 modes, network isolation and the original engine must agree.
 
 Use `parcela down` to stop the host graph and then the recorded containers.
-The supervisor checks the engine and IDs again. Containers and named
-volumes stay on the daemon between runs. Parcela never runs `compose down`
-or removes volumes. Parcela data snapshots only cover declared project
-files and SQLite data. Back up Docker volumes separately.
+If a custom host stop fails, private dependencies can still be running.
+Inspect the failure and retry the exact run. The retry verifies the saved
+engine and container IDs before supplying them to the unfinished hook.
+The supervisor checks the engine and IDs again before stopping containers.
+Emergency cleanup after loss of the checkout can stop the containers
+before a custom hook completes. Recovery never restarts containers to
+retry a hook.
+
+Containers and named volumes stay on the daemon between runs. Parcela
+never runs `compose down` or removes volumes. Parcela data snapshots only
+cover declared project files and SQLite data. Back up Docker volumes
+separately.
 
 The owner can inspect `~/.local/share/parcela/resources/WORKSPACE.json`
 and compare the stored daemon, IDs and retained volumes with the original
@@ -145,7 +153,8 @@ order. Their detached signatures must be adjacent.
 
 The installed test exercises two same-label HTTPS checkouts, setup through
 exact writer and reader IDs, agent-side refusal of dashboard start, a
-killed workspace owner, immediate stop during owner recovery, a changed
+killed workspace owner, immediate stop during owner recovery, a failed
+host stop hook that needs an active container on retry, a changed
 file and context, stale stop, withdrawal after a dependency exits and stop
 with a missing checkout. Five consecutive run-checked retries against a
 replacement daemon on the original socket must leave cleanup pending.

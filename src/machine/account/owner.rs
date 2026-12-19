@@ -295,8 +295,12 @@ fn supervise(
     if !recover {
         make_graph(false, &inputs.launch)?;
     }
+    // A recovering stop hook may still need the exact running containers.
+    // A container-only cleanup can proceed directly from its inventory.
+    let host_pending =
+        report.phase != Phase::Stopping || (report.compose_owed && stop_owed(launch, report));
     let mut dependencies = None;
-    if let Some(project) = project.as_ref().filter(|_| report.phase != Phase::Stopping) {
+    if let Some(project) = project.as_ref().filter(|_| host_pending) {
         let active = data::compose::Session::open(
             account,
             &workspace,
@@ -406,6 +410,17 @@ fn supervise(
         }
         if report.phase == Phase::Stopping {
             if graph.finished().is_some() {
+                if let Some(failure) = graph.stop_failure() {
+                    report.error = Some(if report.compose_owed {
+                        format!(
+                            "{failure}. Private Compose dependencies may still be running until the stop succeeds"
+                        )
+                    } else {
+                        failure
+                    });
+                    report.phase = Phase::CleanupFailed;
+                    return report.save(root, Some(&graph));
+                }
                 if report.compose_owed {
                     report.save(root, Some(&graph))?;
                     if let Err(error) = report.stop_dependencies(account, launch.checkout.id) {
@@ -414,10 +429,7 @@ fn supervise(
                         return report.save(root, Some(&graph));
                     }
                 }
-                report.phase = if let Some(failure) = graph.stop_failure() {
-                    report.error = Some(failure);
-                    Phase::CleanupFailed
-                } else if report.error.is_some() {
+                report.phase = if report.error.is_some() {
                     Phase::Failed
                 } else {
                     Phase::Stopped
