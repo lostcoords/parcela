@@ -279,3 +279,42 @@ fn session_or_launch_revocation_interrupts_a_stalled_blob_and_still_revokes_toke
     }
     Ok(())
 }
+
+#[test]
+fn cancellation_before_issuance_interrupts_the_tls_handshake() -> Result<()> {
+    use std::time::{Duration, Instant};
+    for login in [false, true] {
+        let (app, server) = local()?;
+        let mut f = Fixture::new()?;
+        let stop = if login {
+            f.logout.clone()
+        } else {
+            f.launch.revocation()
+        };
+        let call = std::thread::spawn(move || -> Result<()> {
+            let mut socket = server.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+            // Never finish TLS. There cannot yet be an issued token to drain.
+            let mut byte = [0];
+            socket.read_exact(&mut byte)?;
+            assert_eq!(byte[0], 22);
+            let start = Instant::now();
+            stop.revoke();
+            let mut buf = [0; 4096];
+            loop {
+                match socket.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(2));
+            Ok(())
+        });
+        assert!(stage(&mut f, &app).is_err());
+        call.join().unwrap()?;
+        assert!(stage(&mut f, &app).is_err());
+    }
+    Ok(())
+}

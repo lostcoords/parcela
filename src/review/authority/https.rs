@@ -209,7 +209,7 @@ impl Client {
                     .enable_all()
                     .build()?;
                 runtime.block_on(async {
-                    let transfer = async {
+                    let connect = async {
                         active.check()?;
                         let tcp = TcpStream::connect(addresses.as_slice()).await?;
                         // Also bound wire overhead (TLS, interim responses and chunk framing).
@@ -217,14 +217,25 @@ impl Client {
                         let wire_limit = (128 * 1024 + limit + limit / 16) as u64;
                         let tcp = tokio::io::join(rx.take(wire_limit), tx);
                         let stream = tls.connect(ServerName::try_from(host)?, tcp).await?;
-                        let (mut sender, connection) = http1::Builder::new()
+                        let (sender, connection) = http1::Builder::new()
                             .max_buf_size(HEADER_BYTES)
                             .max_headers(HEADER_COUNT)
                             .handshake(TokioIo::new(stream))
                             .await?;
                         tokio::spawn(connection);
-                        active.check()?;
-                        let response = sender.send_request(request).await?;
+                        anyhow::Ok(sender)
+                    };
+                    let mut sender = tokio::select! {
+                        biased;
+                        _ = active.expired() => anyhow::bail!(FAILED),
+                        result = connect => result?,
+                    };
+                    // No token can exist before dispatch. From here on an
+                    // interrupted POST may have succeeded at the provider.
+                    active.check()?;
+                    let response = sender.send_request(request);
+                    let transfer = async {
+                        let response = response.await?;
                         ensure!(response.status() == expected, FAILED);
                         response_body(response, limit).await
                     };
