@@ -4,7 +4,7 @@ use super::{
     lease::{Operation, Reservation},
     policy,
 };
-use http_body_util::{BodyExt, Empty, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, Empty, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode, Version,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
@@ -36,6 +36,7 @@ pub(super) struct Connection {
     pub port: u16,
     pub peer: IpAddr,
     pub identity: String,
+    pub dashboard: Option<Arc<super::Dashboard>>,
     pub reservation: Arc<Reservation>,
     pub streams: Arc<super::quota::Quota>,
     pub _permits: Vec<OwnedSemaphorePermit>,
@@ -114,6 +115,56 @@ fn private(response: &mut Reply) {
     response.headers_mut().remove("surrogate-control");
 }
 
+fn unavailable(req: &Request<Payload>, conn: &Connection) -> Reply {
+    let mut response = empty(StatusCode::SERVICE_UNAVAILABLE);
+    let Some(dashboard) = &conn.dashboard else {
+        return response;
+    };
+    // The original tab keeps its full URL. No redirect or script copies an
+    // app URL, even its path, into the control origin.
+    if req.method() != Method::GET
+        || req.uri().path().starts_with("/_parcela/")
+        || req
+            .headers()
+            .get("sec-fetch-mode")
+            .is_none_or(|m| m != "navigate")
+        || req
+            .headers()
+            .get("sec-fetch-dest")
+            .is_none_or(|d| d != "document")
+    {
+        return response;
+    }
+    let link=dashboard.live().map(|host|{
+        let port=if conn.port==443{String::new()}else{format!(":{}",conn.port)};
+        // Only validated, administrator-allocated DNS names enter HTML.
+        format!(r#"<p><a href="https://{host}{port}/" target="_blank" rel="noopener noreferrer">Open your dashboard</a></p>"#)
+    }).unwrap_or_default();
+    let body = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Application offline · Parcela</title><main><h1>Application offline</h1><p>Run <code>parcela ui</code> in your terminal to sign in. Review the checkout and start the application there.</p>{link}<p>Reload this tab when the application is ready.</p></main></html>"#
+    );
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
+    );
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    *response.body_mut() = Full::new(Bytes::from(body))
+        .map_err(|never| match never {})
+        .boxed_unsync();
+    response
+}
+
 pub(super) async fn handle(
     mut req: Request<Payload>,
     conn: Arc<Connection>,
@@ -123,7 +174,7 @@ pub(super) async fn handle(
         return empty(code);
     }
     let Some(route) = conn.reservation.current() else {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
+        return unavailable(&req, &conn);
     };
     let op = match route.enter(req.headers(), &conn.identity, conn.streams.clone()) {
         Ok(op) => op,

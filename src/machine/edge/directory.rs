@@ -1,9 +1,12 @@
 //! Loaded names outlive the publishing agent. A stopped URL still has its own
 //! certificate and can return a generic 503 without starting any application.
-use super::{protocol::Open, store::Name};
+use super::{
+    protocol::Open,
+    store::{Name, valid_assignment},
+};
 use crate::{
     ingress::{
-        Backend, Channel, Claim, Opening, Registry,
+        Access, Backend, Channel, Claim, Opening, Registry,
         issuer::{Certificates, Client, Slot},
     },
     machine::{ipc, policy::Account},
@@ -72,18 +75,29 @@ impl Directory {
             ensure!(entry.owner == owner.id, "wrong_owner");
             return Ok(entry.clone());
         }
+        let purpose = if valid_assignment(owner.id, name.binding, &name.hostname, true) {
+            Access::Dashboard
+        } else {
+            ensure!(
+                valid_assignment(owner.id, name.binding, &name.hostname, false),
+                "invalid application origin"
+            );
+            Access::Local
+        };
         let slot = self.tls.reserve(&name.hostname, name.binding)?;
-        let claim =
-            match self
-                .registry
-                .reserve(&name.hostname, owner.id, name.binding, owner.streams)
-            {
-                Ok(claim) => claim,
-                Err(e) => {
-                    self.tls.remove(&slot);
-                    return Err(e);
-                }
-            };
+        let claim = match self.registry.reserve_for(
+            &name.hostname,
+            owner.id,
+            name.binding,
+            owner.streams,
+            Some(purpose),
+        ) {
+            Ok(claim) => claim,
+            Err(e) => {
+                self.tls.remove(&slot);
+                return Err(e);
+            }
+        };
         let entry = Entry {
             claim,
             slot,

@@ -54,6 +54,7 @@ pub struct Claim {
     account: Uuid,
     id: Uuid,
     reservation: std::sync::Weak<Reservation>,
+    purpose: Option<Access>,
 }
 
 impl Claim {
@@ -63,6 +64,10 @@ impl Claim {
         backend: Arc<dyn Backend>,
         access: Access,
     ) -> Result<Lease> {
+        ensure!(
+            self.purpose.is_none_or(|expected| expected == access),
+            "wrong route purpose"
+        );
         self.reservation
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("retired binding"))?
@@ -70,12 +75,29 @@ impl Claim {
     }
 }
 
+/// A stopped app may link only to its own active dashboard. A weak
+/// reference prevents a retired or disabled registration from surviving.
+#[derive(Default)]
+struct Dashboard {
+    current: RwLock<Option<(String, std::sync::Weak<Reservation>)>>,
+}
+
+impl Dashboard {
+    fn live(&self) -> Option<String> {
+        let current = self.current.read().ok()?;
+        let (name, slot) = current.as_ref()?;
+        slot.upgrade()?.current()?.dashboard.then(|| name.clone())
+    }
+}
+
 struct Limits {
+    dashboard: Arc<Dashboard>,
     streams: Arc<quota::Quota>,
     connections: Arc<Semaphore>,
 }
 
 struct Entry {
+    local_app: bool,
     id: Uuid,
     account: Uuid,
     reservation: Arc<Reservation>,
@@ -117,6 +139,17 @@ impl Registry {
         id: Uuid,
         streams: usize,
     ) -> Result<Claim> {
+        self.reserve_for(hostname, account, id, streams, None)
+    }
+
+    pub(crate) fn reserve_for(
+        &self,
+        hostname: &str,
+        account: Uuid,
+        id: Uuid,
+        streams: usize,
+        purpose: Option<Access>,
+    ) -> Result<Claim> {
         ensure!(self.stopped.has_changed().is_ok(), "listener stopped");
         ensure!(policy::valid_name(hostname), "invalid local hostname");
         ensure!((1..=4096).contains(&streams), "invalid stream limit");
@@ -136,6 +169,7 @@ impl Registry {
             .entry(account)
             .or_insert_with(|| {
                 Arc::new(Limits {
+                    dashboard: Arc::default(),
                     streams: Arc::new(quota::Quota::new(streams)),
                     connections: Arc::new(Semaphore::new(96)),
                 })
@@ -147,7 +181,18 @@ impl Registry {
         );
         let (lifetime, stopped) = watch::channel(());
         let reservation = Arc::new(Reservation::new(account, stopped));
+        if purpose == Some(Access::Dashboard) {
+            let mut current = limits.dashboard.current.write().expect("dashboard");
+            ensure!(
+                current
+                    .as_ref()
+                    .is_none_or(|(_, slot)| slot.upgrade().is_none_or(|r| r.current().is_none())),
+                "active dashboard already reserved"
+            );
+            *current = Some((hostname.to_owned(), Arc::downgrade(&reservation)));
+        }
         let claim = Claim {
+            purpose,
             name: hostname.into(),
             id,
             account,
@@ -156,6 +201,7 @@ impl Registry {
         names.entries.insert(
             hostname.to_owned(),
             Arc::new(Entry {
+                local_app: purpose == Some(Access::Local),
                 reservation,
                 id,
                 account,
@@ -354,6 +400,7 @@ async fn accept(
                 port: routes.port,
                 peer: peer.ip(),
                 identity: peer.ip().to_string(),
+                dashboard: entry.local_app.then(|| entry.limits.dashboard.clone()),
                 reservation: entry.reservation.clone(),
                 streams: entry.limits.streams.clone(),
                 _permits: vec![global, user],

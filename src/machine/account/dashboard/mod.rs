@@ -65,7 +65,22 @@ fn reply(status: StatusCode, mime: &str, body: impl Into<Bytes>) -> Reply {
         .body(Full::new(body.into())).expect("fixed dashboard headers")
 }
 
-fn asset(path: &str) -> Option<Reply> {
+fn asset(path: &str, headers: &HeaderMap) -> Option<Reply> {
+    // A Strict cookie is absent on cross-site navigation, but would be sent
+    // by a loaded app.js on its first state request. Serve no subresources
+    // until the owner chooses to continue in the isolated dashboard tab.
+    if path == "/"
+        && !matches!(
+            unique(headers, "sec-fetch-site"),
+            Some("none" | "same-origin")
+        )
+    {
+        return Some(reply(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>Open Parcela</title><main><h1>Open Parcela</h1><p>You followed a link from outside the dashboard.</p><p><a href="/" rel="noreferrer">Continue to your dashboard</a></p><p>To sign in, run <code>parcela ui</code> in your terminal.</p></main></html>"#,
+        ));
+    }
     let (mime, body) = match path {
         "/" => (
             "text/html; charset=utf-8",
@@ -144,7 +159,7 @@ async fn serve(agent: Arc<Agent>, request: Request<Incoming>) -> Reply {
         return denied();
     }
     if parts.method == Method::GET
-        && let Some(response) = asset(path)
+        && let Some(response) = asset(path, headers)
     {
         return response;
     }
@@ -221,6 +236,26 @@ async fn serve(agent: Arc<Agent>, request: Request<Incoming>) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn outside_links_never_load_the_signed_in_client() {
+        let mut headers = HeaderMap::new();
+        for site in [None, Some("cross-site"), Some("same-site"), Some("unknown")] {
+            if let Some(site) = site {
+                headers.insert("sec-fetch-site", site.parse().unwrap());
+            }
+            let response = asset("/", &headers).unwrap();
+            assert_eq!(
+                response.headers()["cross-origin-opener-policy"],
+                "same-origin"
+            );
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert!(!response.headers().contains_key("set-cookie"));
+        }
+        headers.insert("sec-fetch-site", "none".parse().unwrap());
+        headers.append("sec-fetch-site", "same-origin".parse().unwrap());
+        assert!(unique(&headers, "sec-fetch-site").is_none());
+    }
+
     #[test]
     fn actions_require_exact_browser_provenance_and_one_header() {
         let mut headers = HeaderMap::new();
