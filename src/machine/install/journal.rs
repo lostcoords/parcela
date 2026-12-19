@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
@@ -59,6 +59,9 @@ pub struct Change {
     pub proofs: BTreeMap<Uuid, String>,
     /// Restarting after an atomic key replacement must not rotate twice.
     pub rotate_from: Option<String>,
+    /// Pin every tree before any proof or service definition is removed.
+    #[serde(default)]
+    pub retirements: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -297,6 +300,7 @@ impl Journal {
             }
         }
         self.pending = Some(Change {
+            retirements: BTreeMap::new(),
             stage: if next.is_some() {
                 #[cfg(target_os = "macos")]
                 if self.installed.is_none() {

@@ -1,0 +1,44 @@
+#!/bin/bash
+# A private, disposable ext4 disk carries the same installation through two
+# KVM boots. Only the guests may mount it, manage accounts or run systemd.
+set -euo pipefail
+[[ $# -ge 3 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    exit 2
+}
+base=$(cd "$(dirname "$0")/.." && pwd)
+guest="$base/scripts/live/native-lifecycle-guest.sh"
+native_release=1
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+install -m644 "$base"/scripts/live/native-{app,lifecycle}.py "$root/"
+install -m644 "$base/scripts/live/native-accounts.py" "$root/accounts.py"
+install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
+# Caddy is a separate incumbent, deliberately outside the candidate's PATH.
+install -Dm755 "$(command -v caddy)" "$root/opt/incumbent/caddy"
+for module in inet_diag tcp_diag; do
+    file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
+    if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
+done
+# Boot through the normal targets so enabled services, sockets and tmpfiles
+# have to work without an interactive login or an explicit service start.
+units=$root/etc/systemd/system
+sed -i -e 's/^After=basic.target$/Wants=multi-user.target\nAfter=multi-user.target/' \
+       -e '/^Type=oneshot$/a TimeoutStartSec=480' "$units/parcela-check.service"
+for template in getty@ serial-getty@; do ln -s /dev/null "$units/$template.service"; done
+unlink "$root/init"
+install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
+pack_guest
+cd "$tmp"
+truncate -s 128M task.raw
+for phase in install reboot; do
+    mkdir "$phase"
+    if ! run_guest 500 4 "$tmp/$phase" '' "lifecycle-$phase" "$(( $(boot_centiseconds) + 50000 ))" ||
+        ! grep -q "^PARCELA-LIFECYCLE-$phase-COMPLETE" "$phase/log"; then
+        tail -n 75 "$phase/log" >&2
+        exit 1
+    fi
+    grep '^PASS ' "$phase/log"
+    if [[ $phase == install ]]; then count=8; else count=9; fi
+    [[ $(grep -c '^PASS ' "$phase/log") == "$count" ]]
+done

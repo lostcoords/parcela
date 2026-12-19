@@ -314,8 +314,7 @@ pub fn retire(path: &Path, dest: &Path) -> Result<()> {
         );
         let parent = dest.parent().unwrap();
         Directory::new(parent, 0, 0, 0o700).create()?;
-        fs::rename(path, dest)?;
-        File::open(parent)?.sync_all()?;
+        crate::state::private::publish(path, dest)?;
         File::open(path.parent().unwrap())?.sync_all()?;
     }
     Ok(())

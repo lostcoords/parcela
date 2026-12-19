@@ -6,9 +6,11 @@ use std::{
     io::Write,
     os::{
         fd::AsRawFd,
+        unix::ffi::OsStrExt,
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
+    time::UNIX_EPOCH,
 };
 use uuid::Uuid;
 
@@ -187,6 +189,49 @@ fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     }
     result
 }
+/// Rename a staged entry without replacing an existing destination.
+pub(crate) fn publish(source: &Path, destination: &Path) -> Result<()> {
+    let from = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    // SAFETY: both paths are valid NUL-terminated strings; the syscall never replaces a destination.
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } as i64;
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } as i64;
+    ensure!(
+        result == 0,
+        "publish {} without replacement: {}",
+        destination.display(),
+        std::io::Error::last_os_error()
+    );
+    File::open(destination.parent().context("destination needs a parent")?)?.sync_all()?;
+    Ok(())
+}
+
+/// Pin a directory across renames and system restarts.
+pub(crate) fn stable_identity(metadata: &fs::Metadata) -> String {
+    // Device numbers can change at reboot. Birth time survives a rename and
+    // distinguishes reused inode numbers. Without it we only guard path reuse.
+    let inode = metadata.ino();
+    match metadata
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+    {
+        Some(created) => format!("born:{inode}:{}", created.as_nanos()),
+        None => format!("device:{}:{inode}", metadata.dev()),
+    }
+}
+
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let mut file = OpenOptions::new()
         .read(true)

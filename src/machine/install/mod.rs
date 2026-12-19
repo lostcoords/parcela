@@ -26,6 +26,8 @@ pub(crate) use macos::{edge_policy, identities::verify_roles, wait_for_policy};
 mod plan;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod provision;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod retirement;
 
 /// On macOS current_exe preserves the invoked symlink. Only accept our
 /// declared CLI link, after verifying its protected parents, owner and exact

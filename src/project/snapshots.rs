@@ -15,10 +15,7 @@ use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    },
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -73,7 +70,7 @@ pub(crate) struct StagedRestore {
 
 impl StagedRestore {
     pub(crate) fn publish(self) -> Result<()> {
-        publish(self.staging.path(), &self.destination)
+        private::publish(self.staging.path(), &self.destination)
     }
 }
 
@@ -270,7 +267,7 @@ pub(crate) fn save_stopped(
         "snapshot manifest exceeds the supported 4 MB limit; reduce declared paths"
     );
     private::write_bytes(&staging.path().join("manifest.json"), &bytes)?;
-    publish(staging.path(), &destination)?;
+    private::publish(staging.path(), &destination)?;
     Ok(Info {
         name: name.into(),
         path: destination,
@@ -457,32 +454,6 @@ fn backup(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn publish(source: &Path, destination: &Path) -> Result<()> {
-    let from = std::ffi::CString::new(source.as_os_str().as_bytes())?;
-    let to = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: both paths are valid NUL-terminated strings; the syscall never replaces a destination.
-    #[cfg(target_os = "macos")]
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } as i64;
-    #[cfg(target_os = "linux")]
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    } as i64;
-    ensure!(
-        result == 0,
-        "publish {} without replacement: {}",
-        destination.display(),
-        std::io::Error::last_os_error()
-    );
-    File::open(destination.parent().context("destination needs a parent")?)?.sync_all()?;
-    Ok(())
-}
 /// Lowercase hex, as `sha256sum` prints a digest.
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;

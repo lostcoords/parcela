@@ -4,25 +4,13 @@
 use super::{Manifest, Registry, Workspace};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{fs, os::unix::fs::MetadataExt, path::Path, time::UNIX_EPOCH};
+use std::{fs, path::Path};
 
 pub(crate) fn identity(path: &Path) -> Result<String> {
     ensure!(path.canonicalize()? == path, "checkout path was redirected");
     let metadata = fs::symlink_metadata(path)?;
     ensure!(metadata.is_dir(), "checkout must be a directory");
-    // Device numbers can change at reboot. Birth time survives a rename and
-    // distinguishes reused inode numbers. Without it we only guard path reuse.
-    let inode = metadata.ino();
-    Ok(
-        match metadata
-            .created()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        {
-            Some(created) => format!("born:{inode}:{}", created.as_nanos()),
-            None => format!("device:{}:{inode}", metadata.dev()),
-        },
-    )
+    Ok(crate::state::private::stable_identity(&metadata))
 }
 
 pub(super) fn recordable(db: &Connection, path: &Path) -> Result<String> {

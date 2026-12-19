@@ -7,6 +7,7 @@ use super::{
         self, JOBS, Jobs,
         identities::{self, Identities},
     },
+    retirement,
 };
 use crate::machine::edge::{
     self,
@@ -27,7 +28,7 @@ pub(super) fn documents(machine: &Machine) -> Result<Documents> {
     Ok(docs)
 }
 
-fn directories(machine: &Machine) -> Vec<Directory> {
+pub(super) fn directories(machine: &Machine) -> Vec<Directory> {
     let (edge, issuer) = (machine.edge_uid, machine.issuer_uid);
     let mut dirs = vec![
         Directory::new(MAINTENANCE, 0, 0, 0o700),
@@ -324,6 +325,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     let owned = journal.owned().cloned().collect::<Vec<_>>();
     let resume = journal.pending.is_some();
     journal.begin(opts, &mut ids, &artifact.sha256)?;
+    let retirement = retirement::Plan::prepare(&mut journal, resume)?;
     if journal
         .pending
         .as_ref()
@@ -357,6 +359,7 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         "installation changed during preflight; rerun the plan"
     );
     let _maintenance = acquire(&journal, resume)?;
+    retirement.check()?;
     if opts.is_some() && (!check.reserved || cfg!(target_os = "macos")) && !resume {
         journal.pending.as_mut().unwrap().original_units = platform::snapshot()?;
     }
@@ -367,9 +370,9 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         files::write(&Fence::path(), &serde_json::to_string(&fence)?, 0o644, 0)?;
     }
     if opts.is_some() {
-        provision(&mut journal, &check, &mut artifact)?;
+        provision(&mut journal, &check, &mut artifact, &retirement)?;
     } else {
-        remove(&journal, &check.jobs)?;
+        remove(&journal, &check.jobs, &retirement)?;
     }
     let result = report(&journal, check.changes, check.resume, false)?;
     commit(&mut journal)?;
@@ -552,7 +555,12 @@ fn stage_daemons(journal: &mut Journal, check: &Preflight, artifact: &mut Artifa
     journal.save()
 }
 
-fn provision(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> Result<()> {
+fn provision(
+    journal: &mut Journal,
+    check: &Preflight,
+    artifact: &mut Artifact,
+    retirement: &retirement::Plan,
+) -> Result<()> {
     #[cfg(target_os = "macos")]
     if journal.pending.as_ref().unwrap().stage == Stage::Staging {
         stage_daemons(journal, check, artifact)?;
@@ -620,10 +628,15 @@ fn provision(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) 
         journal.pending.as_mut().unwrap().stage = Stage::Ready;
         journal.save()?;
     }
-    apply(journal, check, artifact)
+    apply(journal, check, artifact, retirement)
 }
 
-fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> Result<()> {
+fn apply(
+    journal: &mut Journal,
+    check: &Preflight,
+    artifact: &mut Artifact,
+    retirement: &retirement::Plan,
+) -> Result<()> {
     let change = journal.pending.as_mut().unwrap();
     ensure!(
         change.stage == Stage::Ready,
@@ -665,17 +678,7 @@ fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> R
         0o644,
         0,
     )?;
-    if let Some(previous) = old {
-        for account in previous.machine.accounts.iter().filter(|a| a.enabled) {
-            if !machine
-                .accounts
-                .iter()
-                .any(|a| a.enabled && a.id == account.id)
-            {
-                revoke(account)?;
-            }
-        }
-    }
+    retirement.apply()?;
     platform::activate(
         machine,
         restart_both,
@@ -683,28 +686,7 @@ fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> R
     )
 }
 
-fn revoke(account: &Account) -> Result<()> {
-    files::remove(&account.proof_file())?;
-    files::retire(
-        &account.directory(),
-        &Path::new(files::RETIRED).join(account.id.to_string()),
-    )?;
-    files::retire(
-        &account.approvals_root(),
-        &Path::new(files::RETIRED).join(format!("approvals-{}", account.id)),
-    )?;
-    files::retire(
-        &account.runtime_root(),
-        &Path::new(RUNTIME)
-            .join("retired")
-            .join(account.id.to_string()),
-    )?;
-    #[cfg(target_os = "linux")]
-    Identities::load()?.release_group(account)?;
-    Ok(())
-}
-
-fn remove(journal: &Journal, jobs: &Jobs) -> Result<()> {
+fn remove(journal: &Journal, jobs: &Jobs, retirement: &retirement::Plan) -> Result<()> {
     let previous = journal
         .installed
         .as_ref()
@@ -727,21 +709,7 @@ fn remove(journal: &Journal, jobs: &Jobs) -> Result<()> {
         files::remove(Path::new(path))?;
     }
     platform::removed()?;
-    for account in machine.accounts.iter().filter(|a| a.enabled) {
-        revoke(account)?;
-    }
-    for role in ["issuer", "edge"] {
-        files::retire(
-            &Path::new(RUNTIME).join(role),
-            &Path::new(RUNTIME)
-                .join("retired")
-                .join(format!("{role}-{}", machine.id)),
-        )?;
-    }
-    files::retire(
-        Path::new(EDGE_STATE),
-        &Path::new(files::RETIRED).join(format!("edge-{}", machine.id)),
-    )?;
+    retirement.apply()?;
     for path in [
         format!("{SIGNER}/issuer.pem"),
         format!("{MAINTENANCE}/root.pem"),
