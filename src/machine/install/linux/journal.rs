@@ -28,9 +28,22 @@ pub struct Deployment {
     pub documents: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// No account, registry or issuer changes are allowed during binding.
+    Claiming,
+    /// Only this phase of a fresh install may create the initial registry.
+    Provisioning,
+    /// Every subsequent attempt must validate the existing registry.
+    Ready,
+}
+
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
+    pub stage: Stage,
+    pub original_units: files::Documents,
     pub request: Option<Request>,
     pub next: Option<Deployment>,
     pub proofs: BTreeMap<Uuid, String>,
@@ -43,6 +56,7 @@ pub struct Change {
 pub struct Journal {
     pub schema: u32,
     pub roles: Roles,
+    pub roles_created: bool,
     pub installed: Option<Deployment>,
     pub pending: Option<Change>,
     // A deleted GID can remain in the supplementary groups of processes
@@ -56,6 +70,7 @@ impl Journal {
         Self {
             schema: 1,
             roles,
+            roles_created: false,
             installed: None,
             pending: None,
             boot: None,
@@ -101,6 +116,12 @@ impl Journal {
         self.installed
             .iter()
             .chain(self.pending.iter().filter_map(|p| p.next.as_ref()))
+    }
+
+    pub fn reassigning_ports(&self) -> Option<&Machine> {
+        let previous = &self.installed.as_ref()?.machine;
+        let next = &self.pending.as_ref()?.next.as_ref()?.machine;
+        (previous.local != next.local || previous.backend != next.backend).then_some(previous)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -201,6 +222,12 @@ impl Journal {
             }
         }
         self.pending = Some(Change {
+            stage: if next.is_some() {
+                Stage::Claiming
+            } else {
+                Stage::Ready
+            },
+            original_units: Default::default(),
             rotate_from,
             request,
             next,

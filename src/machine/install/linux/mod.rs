@@ -5,6 +5,7 @@ mod plan;
 mod systemd;
 
 use super::{Install, activation};
+use crate::machine::edge;
 use crate::{
     ingress::issuer::{self, Anchor},
     machine::policy::{self, *},
@@ -12,7 +13,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use files::{Artifact, Directory, Documents};
 use identities::Identities;
-use journal::{Deployment, Journal};
+use journal::{Deployment, Journal, Stage};
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -147,13 +148,6 @@ fn check_paths(owned: &[Deployment], machine: &Machine) -> Result<bool> {
             "CA fingerprint changed"
         );
     }
-    if files::inspect(Path::new(systemd::SWITCH))?.is_some() {
-        ensure!(
-            managed && read_admin(Path::new(systemd::SWITCH))? == "listener handover\n",
-            "unrecognized handover marker"
-        );
-        complete = false;
-    }
     Ok(complete)
 }
 
@@ -177,12 +171,14 @@ fn preflight(
         .or_else(|| journal.installed.as_ref().map(|i| &i.machine))
         .unwrap();
     let mut complete = check_paths(owned, machine)?;
-    let identities = ids.prepare(
-        journal.roles,
-        next,
-        journal.installed.is_none(),
-        &change.proofs,
-    )?;
+    if systemd::switching(machine)? {
+        ensure!(
+            resume && next.is_some(),
+            "listener handover has no matching pending installation"
+        );
+        complete = false;
+    }
+    let identities = ids.prepare(journal.roles, next, !journal.roles_created, &change.proofs)?;
     systemd::verify_unit_paths()?;
     let jobs = Jobs::load(!owned.is_empty())?;
     let owned_ports: Vec<_> = owned.iter().map(|i| i.machine.local.port).collect();
@@ -235,8 +231,20 @@ fn preflight(
             "cannot change installation identity"
         );
     }
+    if let Some(previous) = &journal.installed {
+        if next.is_some() || !resume || files::inspect(Path::new(EDGE_STATE))?.is_some() {
+            edge::store::validate(&previous.machine)?;
+        }
+    } else if change.stage == Stage::Ready {
+        edge::store::validate(machine)?;
+    }
+    let changes = resume || !complete || !identities.is_empty() || change.next != journal.installed;
+    if !changes {
+        edge::confirm(machine)
+            .context("unchanged installation did not confirm the requested policy")?;
+    }
     Ok(Preflight {
-        changes: resume || !complete || !identities.is_empty() || change.next != journal.installed,
+        changes,
         identities,
         reserved,
         resume,
@@ -294,7 +302,23 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
         files::inspect(Path::new("/usr/bin/parcela"))?.is_none(),
         "an existing /usr/bin/parcela would shadow this installation"
     );
-    let previous = Journal::read()?;
+    let mut previous = Journal::read()?;
+    if !plan
+        && let Some(state) = previous.as_mut()
+        && state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.stage == Stage::Claiming)
+    {
+        eprintln!("Recovering interrupted loopback handover before replanning {POLICY}");
+        let _lock = installer_lock()?;
+        ensure!(
+            Journal::read()?.as_ref() == Some(state),
+            "installation changed before recovery"
+        );
+        rollback(state)?;
+        previous = Journal::read()?;
+    }
     if opts.is_none()
         && previous
             .as_ref()
@@ -312,21 +336,31 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     let resume = journal.pending.is_some();
     journal.begin(opts, &mut ids, &artifact.sha256)?;
     let check = preflight(&journal, &owned, &ids, resume)?;
-    let preview = report(&journal, &check, true)?;
+    let reassignment = journal.reassigning_ports().filter(|_| !resume);
     if plan || !check.changes {
+        if let Some(active) = reassignment {
+            edge::check_quiescent(active)?;
+        }
         return report(&journal, &check, plan);
     }
-    eprintln!("{}", serde_json::to_string_pretty(&preview)?);
-    files::parents(Path::new(STATE))?;
-    let lock = File::open(STATE)?;
-    lock.try_lock()
-        .context("another installer owns the machine")?;
+    eprintln!(
+        "{}",
+        serde_json::to_string_pretty(&report(&journal, &check, true)?)?
+    );
+    let _lock = installer_lock()?;
     ensure!(
         Journal::read()? == previous,
         "installation changed during preflight; rerun the plan"
     );
+    // Keep the exclusive machine reservation through policy publication
+    // and confirmation. An old run must never inherit a different port map.
+    let _maintenance = reassignment.map(edge::quiescent).transpose()?;
+    if opts.is_some() && !check.reserved && !resume {
+        journal.pending.as_mut().unwrap().original_units = systemd::snapshot()?;
+    }
     journal.save()?;
     if opts.is_some() {
+        prepare(&mut journal, &check)?;
         apply(&mut journal, &check, &mut artifact)?;
     } else {
         remove(&journal, &check.jobs)?;
@@ -337,11 +371,62 @@ pub(super) fn reconcile(opts: Option<&Install>, plan: bool) -> Result<Value> {
     Ok(result)
 }
 
-fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> Result<()> {
-    let change = journal.pending.as_mut().unwrap();
-    let target = change.next.as_mut().unwrap();
-    let machine = &target.machine;
-    let old = journal.installed.as_ref();
+fn installer_lock() -> Result<File> {
+    files::parents(Path::new(STATE))?;
+    files::parents(Path::new(files::CONFIG))?;
+    let lock = File::open(files::CONFIG)?;
+    lock.try_lock()
+        .context("another installer owns the machine")?;
+    Ok(lock)
+}
+
+fn rollback(journal: &mut Journal) -> Result<()> {
+    let pending = journal.pending.as_ref().context("no pending handover")?;
+    ensure!(
+        pending.stage == Stage::Claiming,
+        "cannot roll back a committed listener"
+    );
+    let next = &pending
+        .next
+        .as_ref()
+        .context("no pending listener")?
+        .machine;
+    systemd::rollback(
+        next,
+        journal.installed.as_ref().map(|d| &d.machine),
+        &pending.original_units,
+    )?;
+    journal.pending = None;
+    if journal.roles_created {
+        journal.save()
+    } else {
+        files::remove(Path::new(files::RECEIPT))
+    }
+}
+
+fn prepare(journal: &mut Journal, check: &Preflight) -> Result<()> {
+    files::parents(Path::new("/etc/systemd/system"))?;
+    let pending = journal.pending.as_ref().unwrap();
+    let machine = &pending.next.as_ref().unwrap().machine;
+    if !check.reserved
+        && let Err(failure) = systemd::reserve(machine, &check.jobs)
+    {
+        if pending.stage == Stage::Claiming {
+            rollback(journal).with_context(|| {
+                format!("listener handover failed ({failure:#}); rollback not verified")
+            })?;
+            return Err(failure.context("listener handover rolled back; choose another free port"));
+        }
+        return Err(failure.context("cannot resume until the selected loopback port is available"));
+    }
+    if pending.stage == Stage::Claiming {
+        let pending = journal.pending.as_mut().unwrap();
+        pending.stage = Stage::Provisioning;
+        pending.original_units.clear();
+        journal.save()?;
+    }
+    let change = journal.pending.as_ref().unwrap();
+    let machine = &change.next.as_ref().unwrap().machine;
     identities::provision(&check.identities)?;
     Identities::load()?.prepare(journal.roles, Some(machine), false, &Default::default())?;
     for path in [
@@ -361,6 +446,26 @@ fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> R
             account.verify(&account.read_proof()?)?;
         }
     }
+    if change.stage == Stage::Provisioning {
+        if journal.installed.is_none() {
+            edge::store::provision(machine)?;
+        }
+        journal.roles_created = true;
+        journal.pending.as_mut().unwrap().stage = Stage::Ready;
+        journal.save()?;
+    }
+    Ok(())
+}
+
+fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> Result<()> {
+    let change = journal.pending.as_mut().unwrap();
+    ensure!(
+        change.stage == Stage::Ready,
+        "machine registry has not been provisioned"
+    );
+    let target = change.next.as_mut().unwrap();
+    let machine = &target.machine;
+    let old = journal.installed.as_ref();
     let maintenance = Path::new(MAINTENANCE);
     let signer = Path::new(SIGNER);
     let rotate = change.rotate_from.is_some();
@@ -378,9 +483,6 @@ fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> R
     anchor.write(Path::new(ANCHOR))?;
     target.fingerprint = anchor.fingerprint();
 
-    if !check.reserved {
-        systemd::reserve(machine, old.map(|d| &d.machine))?;
-    }
     artifact.install()?;
     for (path, text) in systemd::units(machine.local.port) {
         files::write(Path::new(&path), &text, 0o644, 0)?;
@@ -421,9 +523,11 @@ fn apply(journal: &mut Journal, check: &Preflight, artifact: &mut Artifact) -> R
             }
         }
     }
-    files::remove(Path::new(systemd::SWITCH))?;
+    systemd::finish_switch(machine)?;
     if restart_both || !check.reserved || !check.jobs.ready(machine) || check.resume {
+        systemd::verify_unit_paths()?;
         systemd::control(&["daemon-reload"])?;
+        Jobs::load(true)?;
     }
     if restart_both {
         systemd::control(&["restart", ISSUER_JOB, EDGE_JOB])?;
@@ -499,7 +603,6 @@ fn remove(journal: &Journal, jobs: &Jobs) -> Result<()> {
         format!("{MAINTENANCE}/root.pem"),
         ANCHOR.into(),
         EXECUTABLE.into(),
-        systemd::SWITCH.into(),
     ] {
         files::remove(Path::new(&path))?;
     }

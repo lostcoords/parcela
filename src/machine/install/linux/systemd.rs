@@ -250,7 +250,7 @@ fn reject_dropins(directory: &Path) -> Result<()> {
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
         ensure!(
-            !path.extension().is_some_and(|s| s == "conf"),
+            path.extension().is_none_or(|s| s != "conf"),
             "unexpected systemd override at {}",
             path.display()
         );
@@ -436,14 +436,21 @@ pub fn wait_for_issuer(machine: &Machine) -> Result<()> {
 
 pub fn wait_ready(machine: &Machine) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut confirmation = None;
     while Instant::now() < deadline {
         if sockets_ready(machine) {
             let jobs = Jobs::load(true)?;
             if jobs.ready(machine) && jobs.check_port(machine.local.port, &[machine.local.port])? {
-                return Ok(());
+                match crate::machine::edge::confirm(machine) {
+                    Ok(()) => return Ok(()),
+                    Err(error) => confirmation = Some(error),
+                }
             }
         }
         thread::sleep(Duration::from_millis(100));
+    }
+    if let Some(error) = confirmation {
+        return Err(error.context("edge did not confirm the new policy and issuer"));
     }
     bail!("service startup incomplete; inspect {EDGE_JOB} and {ISSUER_JOB}, then rerun install")
 }
@@ -489,37 +496,134 @@ fn tcp_listener(row: &str) -> Result<Option<(SocketAddr, u32)>> {
     )))
 }
 
-/// A failed full-pair bind must leave the previous policy and listening job
-/// intact. Never enable one family or silently choose a second port.
-pub fn reserve(next: &Machine, old: Option<&Machine>) -> Result<()> {
-    files::write(Path::new(SWITCH), "listener handover\n", 0o600, 0)?;
-    if old.is_some() {
-        control(&["stop", SOCKET, EDGE_JOB])?;
-    }
-    let result = start_socket(next.local.port);
-    if let (Err(error), Some(previous)) = (&result, old) {
-        control(&["stop", SOCKET, EDGE_JOB])?;
-        start_socket(previous.local.port).with_context(|| {
-            format!("new listener failed ({error}); previous listener restoration also failed")
-        })?;
-        files::remove(Path::new(SWITCH))?;
-        control(&["start", EDGE_JOB])?;
-    }
-    result
+fn marker(machine: &Machine) -> String {
+    format!(
+        "{} {} {}\n",
+        machine.id, machine.revision, machine.local.port
+    )
 }
 
-fn start_socket(port: u16) -> Result<()> {
-    for (path, text) in units(port) {
+pub fn switching(machine: &Machine) -> Result<bool> {
+    let path = Path::new(SWITCH);
+    let Some(metadata) = files::inspect(path)? else {
+        return Ok(false);
+    };
+    ensure!(
+        metadata.mode() & 0o7777 == 0o600 && read_admin(path)? == marker(machine),
+        "unrecognized listener handover marker"
+    );
+    Ok(true)
+}
+
+pub fn finish_switch(machine: &Machine) -> Result<()> {
+    if switching(machine)? {
+        files::remove(Path::new(SWITCH))?;
+    }
+    Ok(())
+}
+
+pub fn snapshot() -> Result<Documents> {
+    let mut backup = Documents::new();
+    for name in JOBS {
+        let path = format!("{UNITS}/{name}");
+        if files::inspect(Path::new(&path))?.is_some() {
+            let contents = read_admin(Path::new(&path))?;
+            backup.insert(path, contents);
+        }
+    }
+    Ok(backup)
+}
+
+fn stop_pair(jobs: &Jobs) -> Result<()> {
+    let mut stop = vec!["stop"];
+    for name in [SOCKET, EDGE_JOB] {
+        if jobs
+            .units
+            .get(name)
+            .is_some_and(|unit| !unit.path.is_empty())
+        {
+            stop.push(name);
+        }
+    }
+    if stop.len() > 1 {
+        control(&stop)?;
+    }
+    Ok(())
+}
+
+/// The marker keeps socket activation from starting an edge on a partially
+/// committed policy. Only the exact pending operation may clear it.
+pub fn reserve(next: &Machine, jobs: &Jobs) -> Result<()> {
+    if !switching(next)? {
+        files::write(Path::new(SWITCH), &marker(next), 0o600, 0)?;
+    }
+    stop_pair(jobs)?;
+    for (path, text) in units(next.local.port) {
         files::write(Path::new(&path), &text, 0o644, 0)?;
     }
     verify_unit_paths()?;
     control(&["daemon-reload"])?;
-    Jobs::load(true)?.check_port(port, &[port])?;
+    Jobs::load(true)?.check_port(next.local.port, &[next.local.port])?;
     control(&["start", SOCKET])?;
     ensure!(
-        Jobs::load(true)?.check_port(port, &[port])?,
+        Jobs::load(true)?.check_port(next.local.port, &[next.local.port])?,
         "systemd did not reserve both listeners"
     );
+    Ok(())
+}
+
+/// Restore exact previous unit bytes, not the new build's templates. No
+/// enrollment or key has been created yet, even for a late bind failure.
+pub fn rollback(next: &Machine, previous: Option<&Machine>, backup: &Documents) -> Result<()> {
+    if !switching(next)? {
+        // Either the previous attempt stopped before setting the marker,
+        // or it cleared it and then died while confirming the old service.
+        if previous.is_none() || !backup.is_empty() {
+            ensure!(snapshot()? == *backup, "missing listener handover marker");
+            if let Some(previous) = previous {
+                wait_ready(previous)?;
+            }
+        }
+        return Ok(());
+    }
+    verify_unit_paths()?;
+    let staged = units(next.local.port);
+    for (name, bytes) in snapshot()? {
+        ensure!(
+            staged.get(&name) == Some(&bytes) || backup.get(&name) == Some(&bytes),
+            "refusing to replace an unexpected unit during rollback: {name}"
+        );
+    }
+    stop_pair(&Jobs::load(true)?)?;
+    for path in staged.keys() {
+        if let Some(original) = backup.get(path) {
+            files::write(Path::new(path), original, 0o644, 0)?;
+        } else {
+            files::remove(Path::new(path))?;
+        }
+    }
+    control(&["daemon-reload"])?;
+    ensure!(snapshot()? == *backup, "unit rollback incomplete");
+    if let Some(previous) = previous {
+        ensure!(
+            Machine::load()? == *previous,
+            "previous machine policy changed during handover"
+        );
+        control(&["start", SOCKET])?;
+        ensure!(
+            Jobs::load(true)?.check_port(previous.local.port, &[previous.local.port])?,
+            "previous listener failed to return"
+        );
+        finish_switch(next)?;
+        control(&["start", EDGE_JOB])?;
+        wait_ready(previous)?;
+    } else {
+        ensure!(
+            !Jobs::load(true)?.active(SOCKET),
+            "staged socket still active"
+        );
+        finish_switch(next)?;
+    }
     Ok(())
 }
 
