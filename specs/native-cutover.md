@@ -22,7 +22,7 @@ Use the account's own login with Python 3.11 or later including SQLite deseriali
 /usr/bin/python3 -I -S /opt/parcela-maintenance/retire-v014 --home /home/alice
 ```
 
-This previews removal, retained paths, account identity, workspace status, registered hosts, active port reservations and the public old CA's SHA-256 DER fingerprint when available. It checks specific relay and autostart locations. The inventory can return a nonzero status while a run, job or unapproved settings file remains. An unsafe path or invalid record stops inspection. No approval digest is issued on a blocker.
+This previews removal, retained paths, account identity, workspace status, registered hosts, active port reservations and the public old CA's SHA-256 DER fingerprint when available. It checks specific relay and autostart locations. The inventory can return a nonzero status while a run, job or unreviewed file remains. An unsafe path or invalid record stops inspection. No approval digest is issued on a blocker.
 
 1. The owner inspects the manager's loaded definition and disk copy of `~/.config/systemd/user/parcela-autostart.service`, including `default.target.wants` and any drop-ins. Verify the expected oneshot command, executable, state path and environment against the original setup. Only after proof, disable this exact user unit, verify it is inactive, remove only its proven file and link and reload the user manager.
 2. Through the separately verified v0.14 installation, the owner uses `down` on each approved run followed by `server stop`. Keep other sessions and writers out until retirement finishes. Verify processes and listeners have gone. Resolve any abandoned processes, stale locks or still-published routes separately. Never signal a process by name.
@@ -34,17 +34,23 @@ This previews removal, retained paths, account identity, workspace status, regis
 The helper examines only named paths beneath the approved home, the known systemd paths and kernel socket and mount metadata. It reads the registry into memory. It never follows a checkout path or enumerates the contents of project data, snapshots or integration credential directories. It reads the public old CA certificate in Caddy storage.
 
 * Eligible files include the matching `~/.local/bin/parcela`, recognized generated records under `~/.local/state/parcela/proxy` and `~/.local/state/parcela/environments`, the reviewed settings file and the old registry containing reservations and sessions. Confirm every proposed removal. A matching generated layout alone cannot establish provenance.
-* Retained paths include worktrees, runtime data, snapshots, Caddy data and keys, logs and locks. Account credentials, integration keys, external databases and volumes require their own custody review. Verify the mapping before starting any fresh project or permitting setup.
-* If `~/.config/parcela/config.yaml` exists, privately verify that its exact bytes contain only disposable account settings. Compute its SHA-256 using a trusted tool after verifying ownership and path components. The utility treats those bytes as opaque. If it contains credentials or mixed data, stop. Omit the settings argument when the file is absent.
+* Retained paths include worktrees, runtime data, snapshots, Caddy data and keys, logs, locks and the private empty setup marker. Account credentials, integration keys, external databases and volumes require their own custody review. Verify the mapping before starting any fresh project or permitting setup.
+* Review the exact contents of every proposed JSON file and `~/.config/parcela/config.yaml` if present. Prove that the commands, hosts, handlers, ports and credentials match the old installation and are disposable. Inspect privately. Stop on mixed or ambiguous data. The utility does not parse account settings. An extra Caddy server, a nonempty device list or a mismatched launch record requires separate investigation even if a checksum was supplied.
 
-Repeat the preview with the reviewed checksum. Inspect the complete output before entering the approval digest for a separate invocation. Never pipe an inventory into the apply command.
+For each reviewed file, independently obtain its SHA-256 from a trusted tool after checking the path components and ownership. Pair the absolute path with the checksum using `--reviewed PATH SHA256`. The following shell example starts the list with two files. Append each additional verified JSON path and checksum before requesting the approval digest.
 
 ```sh
-/usr/bin/python3 -I -S /opt/parcela-maintenance/retire-v014 --home /home/alice \
-  --settings-sha256 "$reviewed_settings_sha256"
+set -- --home /home/alice
+set -- "$@" --reviewed /home/alice/.config/parcela/config.yaml "$settings_sha256"
+set -- "$@" --reviewed /home/alice/.local/state/parcela/proxy/caddy.json "$caddy_sha256"
+# Repeat for each other reviewed record. Omit files that are absent.
+/usr/bin/python3 -I -S /opt/parcela-maintenance/retire-v014 "$@"
+```
 
-/usr/bin/python3 -I -S /opt/parcela-maintenance/retire-v014 --home /home/alice \
-  --settings-sha256 "$reviewed_settings_sha256" --apply "$reviewed_plan_digest"
+Inspect the resulting plan before entering its digest in a separate invocation. Never pipe an inventory into the apply command.
+
+```sh
+/usr/bin/python3 -I -S /opt/parcela-maintenance/retire-v014 "$@" --apply "$reviewed_plan_digest"
 ```
 
 Apply recomputes the plan, including account, directory identities, removal metadata and file hashes. It holds existing application and proxy locks, verifies parents, unlinks named files individually and syncs each parent directory. The registry goes last. Same-account code can race a maintenance process, so exclusive maintenance access is a prerequisite. A digest records the reviewed state. It grants no additional OS authority.
@@ -67,13 +73,13 @@ scripts/check-native-cutover-vm "$reference/parcela" "$bootstrap" "$python" "$su
 
 The [reference archive checksum](../.github/workflows/check.yml) and pinned executable digest are integrity checks. They supply no independent publisher signature. The harness authenticates the Arch package signatures. It places the old executable and Caddy outside the candidate's search path, boots a RAM-only guest with no NIC or host mounts, and checks named results.
 
-### Observed on 19 December 2026
+### Observed on 20 December 2026
 
-Nine groups passed with a release-profile native build from local main `89b902a4`, the checksum-verified v0.14.0 Linux binary and Caddy 2.11.9. The isolated Arch x86-64 guest ran kernel 7.2.11-arch1-1 and systemd 262.2.
+Ten groups passed with a release-profile native build from local main `89b902a4`, the checksum-verified v0.14.0 Linux binary and Caddy 2.11.9. The isolated Arch x86-64 guest ran kernel 7.2.11-arch1-1 and systemd 262.2.
 
-* Two Linux accounts served real v0.14 applications over TLS. Their public CA fingerprints, live workspace and port records, locks, and stopped states were checked. The release made real SQLite snapshots.
-* Stale system and user jobs with a login activation link blocked retirement. A foreign Caddy admin socket, replacement executable, wrong account, root, changed settings, mixed schema, hardlink, symlink and unsafe ownership were refused. Unrecognized files introduced before reset and during recovery remained intact.
-* One account exited immediately after each of 14 directory syncs. Every stale approval failed. A fresh inventory listed the exact outstanding files. The second account remained unchanged until its separately approved one-shot reset. Both final inventories were empty. Source files, application databases, snapshots, private integration credentials and Caddy keys retained their original content and ownership.
+* Two Linux accounts served real v0.14 applications over TLS. Both ran setup and one launched a timed preview. Their public CA fingerprints, live workspace and port records, locks, and stopped states were checked. The release made real SQLite snapshots.
+* Stale system and user jobs with a login activation link blocked retirement. A foreign Caddy admin socket, replacement executable, wrong account, root, changed settings, mixed schema, hardlink, symlink and unsafe ownership were refused. Edits made before review also failed, including mixed Caddy servers, foreign device credentials, a mismatched session or manifest, an invalid expiry and a nonempty setup marker. Unrecognized files introduced before reset and during recovery remained intact.
+* One account exited immediately after each of 14 directory syncs. Every stale approval failed. Each outstanding file matched its pre-reset fingerprint. A fresh inventory listed the exact remaining files. The second account remained unchanged until its separately approved one-shot reset. Both final inventories were empty. Source files, application databases, snapshots, private integration credentials and Caddy keys retained their original content and ownership.
 * An occupied listener blocked installation. A clean two-account install issued a distinct CA. Fresh checkouts served private HTTPS on separate names, both old HTTPS ports refused connections and the independent Caddy service still answered on 127.0.0.2.
 
 These were process interruptions in a RAM-backed guest. Power loss, automatic matching of old data when reopening the same checkout, a live administrator's service retirement, custom layouts, macOS, real trust changes, remote access and any actual deployment remain unverified here. The stale jobs were controlled fixtures removed individually by the test after checking their identity. Keep the cutover gate closed.

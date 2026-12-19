@@ -99,7 +99,22 @@ def registry(data, report):
         report["reserved_ports"] = [row[0] for row in db.execute("SELECT port FROM active_ports ORDER BY port")]
         if report["reserved_ports"]:
             report["blocked"].append("active reservations")
-        return routes
+        # Keep bearer material out of the report. Legacy context and owner
+        # records capture the launch session. Only the registry status advances.
+        db.row_factory = sqlite3.Row
+        runs = {row["id"]: dict(row) for row in db.execute(
+            "SELECT id,project_id,source,role,label,hostname,generation FROM workspaces")}
+        for row in db.execute("SELECT * FROM sessions"):
+            run = runs[row["environment_id"]]
+            require(row["generation"] == run["generation"], "session generation mismatch")
+            session = dict(row)
+            for name in ("router_token", "backend_port", "public_url"):
+                session[name] = session[name] or None
+            for name in ("ports", "endpoints"):
+                session[name] = json.loads(session[name], object_pairs_hook=generated_object)
+            session["status"] = "starting"
+            run["session"] = session
+        return runs
 
 
 def identity(info):
@@ -118,7 +133,7 @@ class Review:
         self.home = Path(account.pw_dir)
         self.uid = account.pw_uid
         self.state = self.home / ".local/state/parcela"
-        self.report = {"format": 1, "home": str(self.home), "uid": self.uid,
+        self.report = {"format": 2, "home": str(self.home), "uid": self.uid,
                        "login": account.pw_name, "remove": [], "retain": [],
                        "jobs": [], "blocked": [], "workspaces": {}}
         self.dirs = {}
@@ -179,6 +194,75 @@ class Review:
         self.seal[str(path)] = (identity(info), sha256(data).hexdigest())
         return data
 
+    def reviewed(self, item):
+        # A plausible generated envelope cannot prove ownership of nested
+        # commands, credentials or Caddy handlers. Require independent review.
+        if self.consents.get(str(item)) != self.seal[str(item)][1]:
+            self.report["blocked"].append(f"review exact bytes separately {item}")
+        self.report["remove"].append(str(item))
+
+    def proxy_record(self, item, value):
+        if item.stem == "frontdoor":
+            require(type(value["https"]) is int and 0 < value["https"] < 65536,
+                    "unknown HTTPS port")
+            self.report["front_door"] = value
+        elif item.stem == "router":
+            require(value["version"] in ("0.14.0", "v0.14.0") and value["protocol"] == 15,
+                    "unexpected router version")
+        elif item.stem == "devices":
+            require(value["devices"] == [], "device credentials require separate retirement")
+        elif item.stem in ("caddy", "loaded"):
+            listener = "unix/" + account_socket(self.state, self.uid)
+            require(value["storage"] == {"module": "file_system", "root": str(item.parent / "data")}
+                    and value["admin"] == {"listen": listener, "config": {"persist": False}},
+                    f"unexpected Caddy storage or admin socket {item}")
+            http = value["apps"]["http"]
+            servers = http["servers"]
+            port = http["https_port"]
+            require(set(value["apps"]) <= {"http", "tls", "pki"} and set(servers) == {"https"}
+                    and type(port) is int and 0 < port < 65536
+                    and servers["https"]["listen"] == [f"127.0.0.1:{port}"],
+                    f"mixed or shared Caddy servers {item}")
+            hosts = {"parcela-dashboard.localhost"}
+            for workspace in self.report["workspaces"].values():
+                hosts.update(workspace["hosts"])
+            for route in servers["https"]["routes"]:
+                for match in route.get("match", []):
+                    require(set(match.get("host", [])) <= hosts, f"unregistered Caddy route {item}")
+
+    def runtime_record(self, item, value):
+        runtime = item.parent
+        require(self.runs is not None and runtime.name in self.runs, f"missing workspace for {item}")
+        run = self.runs[runtime.name]
+        if item.stem == "last-successful":
+            require(value["project"]["id"] == run["project_id"] and self.exists(runtime / "owner.json"),
+                    f"orphaned manifest {item}")
+            self.manifests[runtime] = digest(value)
+            return
+        require("session" in run and digest(value["session"]) == digest(run["session"]),
+                f"wrong launch session {item}")
+        if item.stem == "context":
+            env = value["environment"]
+            require(value["source"] == run["source"]
+                    and env["PARCELA_ENVIRONMENT_ID"] == run["id"]
+                    and env["PARCELA_PROJECT_ID"] == run["project_id"]
+                    and env["PARCELA_GENERATION"] == str(run["generation"])
+                    and env["PARCELA_ROLE"] == run["role"]
+                    and env["PARCELA_RUNTIME_DIR"] == str(runtime)
+                    and env["PARCELA_DATA_DIR"] == str(runtime / "data"), f"foreign context {item}")
+            return
+        if "expires_at_unix_ms" in value:
+            expiry = value["expires_at_unix_ms"]
+            require(run["role"] == "preview" and type(expiry) is int and 0 < expiry < 2**64,
+                    f"invalid preview expiry {item}")
+        lock = os.stat("owner.lock", dir_fd=self.directory(runtime), follow_symlinks=False)
+        require(value["lock"] == {"device": lock.st_dev, "inode": lock.st_ino}
+                and value["manifest"]["project"]["id"] == run["project_id"]
+                and (runtime not in self.manifests or digest(value["manifest"]) == self.manifests[runtime]),
+                f"foreign owner or changed launch manifest {item}")
+        if self.report["workspaces"][runtime.name]["status"] == "stopped":
+            require(value["phase"] == "stopped", f"owner did not stop {item}")
+
     def contents(self, path, *, keep="", logs="", locks="", files="", records=None):
         """Classify one exact state directory. Retained trees remain opaque."""
         if not self.exists(path):
@@ -199,27 +283,24 @@ class Review:
                 else:
                     self.directory(item)
                 self.report["retain"].append(str(item))
+            elif records is RUNTIME and name == "setup-complete":
+                require(self.file(item) == b"", f"unexpected setup marker {item}")
+                self.report["retain"].append(str(item))
             elif name.endswith(".json") and item.stem in records:
                 value = json.loads(self.file(item), object_pairs_hook=generated_object)
                 keys = set(records[item.stem].split())
+                if records is RUNTIME and item.stem == "owner" and "expires_at_unix_ms" in value:
+                    keys.add("expires_at_unix_ms")
                 if item.stem == "frontdoor" and "relay" in value:
                     keys.add("relay")
                     require(type(value["relay"]) is bool, "unknown relay setting")
                 require(type(value) is dict and set(value) == keys,
                         f"unknown generated record {item}")
-                if item.stem == "frontdoor":
-                    require(type(value["https"]) is int and 0 < value["https"] < 65536,
-                            "unknown HTTPS port")
-                    self.report["front_door"] = value
-                if item.stem == "router":
-                    require(value["version"] in ("0.14.0", "v0.14.0") and value["protocol"] == 15,
-                            "unexpected router version")
-                if item.stem in ("caddy", "loaded"):
-                    listener = "unix/" + account_socket(self.state, self.uid)
-                    require(value["storage"] == {"module": "file_system", "root": str(path / "data")}
-                            and value["admin"] == {"listen": listener, "config": {"persist": False}},
-                            f"unexpected Caddy storage or admin socket {item}")
-                self.report["remove"].append(str(item))
+                if records is RUNTIME:
+                    self.runtime_record(item, value)
+                else:
+                    self.proxy_record(item, value)
+                self.reviewed(item)
             else:
                 self.report["blocked"].append(f"unclassified {item}")
 
@@ -241,7 +322,10 @@ class Review:
         if any(prefix.encode() in row for row in sockets):
             self.report["blocked"].append(f"live sockets under {prefix}")
 
-    def inventory(self, settings):
+    def inventory(self, reviewed):
+        self.consents = dict(reviewed)
+        require(len(self.consents) == len(reviewed), "duplicate review path")
+        self.manifests = {}
         state = self.state
         config = self.home / ".config/parcela"
         binary = self.home / ".local/bin/parcela"
@@ -255,7 +339,7 @@ class Review:
             self.report["remove"].append(str(binary))
         self.contents(state, files="proxy environments registry.sqlite3", locks="registrations.lock",
                       keep="snapshots", logs="autostart.log")
-        routes = registry(self.file(db), self.report) if self.exists(db) else None
+        self.runs = registry(self.file(db), self.report) if self.exists(db) else None
         self.contents(proxy, keep="config data leases", logs="proxy.log stopped",
                       locks="owner.lock start.lock updates.lock dashboard-login.lock devices.lock",
                       records=PROXY)
@@ -267,7 +351,7 @@ class Review:
             self.report["old_ca"] = {"path": str(proxy / CA), "sha256_der": sha256(cert).hexdigest()}
         if self.exists(envs):
             for key in sorted(os.listdir(self.directory(envs))):
-                if str(uuid.UUID(key)) != key or routes is not None and key not in routes:
+                if str(uuid.UUID(key)) != key or self.runs is not None and key not in self.runs:
                     self.report["blocked"].append(f"unregistered directory {envs / key}")
                     continue
                 self.contents(envs / key, keep="data cache bin hooks log tmp", logs="activity",
@@ -276,12 +360,11 @@ class Review:
         self.contents(config, files="config.yaml", locks=".parcela-config.lock")
         path = config / "config.yaml"
         if self.exists(path):
-            if sha256(self.file(path)).hexdigest() != settings:
-                self.report["blocked"].append(f"review opaque settings separately {path}")
-            self.report["remove"].append(str(path))
-        if routes is not None:
+            self.file(path)
+            self.reviewed(path)
+        if self.runs is not None:
             self.report["remove"].append(str(db))
-            for item in routes.values():
+            for item in self.runs.values():
                 source = Path(item["source"])
                 require(all(source not in p.parents and p not in source.parents and p != source
                             for p in (config, binary, state)), "checkout overlaps maintenance paths")
@@ -306,7 +389,8 @@ class Review:
 def main():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("--home", required=True, help="absolute passwd home of the calling nonroot account")
-    cli.add_argument("--settings-sha256", help="approve the exact privately reviewed settings bytes")
+    cli.add_argument("--reviewed", action="append", nargs=2, default=[], metavar=("PATH", "SHA256"),
+                     help="repeat for each privately reviewed settings or JSON file, using its absolute path")
     cli.add_argument("--apply", help="retire only the files in this reviewed plan digest")
     args = cli.parse_args()
     uid = os.getuid()
@@ -323,7 +407,7 @@ def main():
                 f"custom {name} requires separate review")
     with ExitStack() as stack:
         plan = Review(stack, account)
-        plan.inventory(args.settings_sha256)
+        plan.inventory(args.reviewed)
         report = plan.report
         if not report["blocked"] and report["remove"]:
             report["approval"] = digest([report, plan.seal])

@@ -92,6 +92,9 @@ class Account:
         project = self.project / "parcela.yaml"
         project.write_text("""version: 1
 project: demo
+hooks:
+  setup:
+    command: 'true'
 services:
   web:
     command: exec python -u -m http.server "$PORT" --bind 127.0.0.1
@@ -103,18 +106,21 @@ data:
         run(self.login, *PYTHON, "-c", "from pathlib import Path; import os; os.umask(0o077); "
             "Path('.config/integration/key.pem').write_text('PRIVATE_FIXTURE')")
         self.old("config", "set", "badge", "false")
-        self.old("up", "--detach", "--no-share", "--backend-port", str(32630 + USERS.index(self.login)))
+        preview = self.login == "alice"
+        hostname = "trial-demo.localhost" if preview else "demo.localhost"
+        options = ("--name", "trial", "--ttl", "1h") if preview else ()
+        self.old("up", "--detach", "--no-share", "--backend-port", str(32630 + USERS.index(self.login)), *options)
         live = self.inventory(blocked=True)
         (self.workspace,) = live["workspaces"]
         route = live["workspaces"][self.workspace]
         assert route["status"] == "ready" and route["source"] == str(self.project)
-        assert "demo.localhost" in route["hosts"] and live["reserved_ports"]
+        assert hostname in route["hosts"] and live["reserved_ports"]
         assert live["front_door"]["https"] == self.port
         trust = ssl.create_default_context(cafile=self.root)
-        conn = http.client.HTTPConnection("demo.localhost", self.port, timeout=5)
+        conn = http.client.HTTPConnection(hostname, self.port, timeout=5)
         try:
             conn.sock = trust.wrap_socket(socket.create_connection(("127.0.0.1", self.port), 5),
-                                          server_hostname="demo.localhost")
+                                          server_hostname=hostname)
             conn.request("GET", "/parcela.yaml")
             response = conn.getresponse()
             assert response.status == 200 and response.read() == project.read_bytes()
@@ -128,26 +134,85 @@ data:
             "db.commit()", self.data)
         self.old("snapshot", "archive")
         assert (self.state / "snapshots/demo/archive/data/app.sqlite3").is_file()
-        self.args.extend(["--settings-sha256", checksum(self.config)])
         idle = self.inventory(blocked=True)
         assert any("locked" in reason for reason in idle["blocked"])
         self.old("server", "stop")
+        runtime = self.data.parent.parent
+        self.marker = runtime / "setup-complete"
+        assert self.marker.read_bytes() == b""
+        assert ("expires_at_unix_ms" in json.loads((runtime / "owner.json").read_text())) == preview
+        expected = [
+            *(self.proxy / f"{item}.json" for item in ("caddy", "loaded", "owner", "router", "frontdoor",
+                                                       "dashboard-socket", "injector-socket", "route-refresh")),
+            *(runtime / f"{item}.json" for item in ("context", "owner", "last-successful")),
+            self.config,
+        ]
+        if preview:
+            self.mixed_records(runtime)
+        else:
+            owner = runtime / "owner.json"
+            original = owner.read_bytes()
+            owner.write_text(json.dumps({**json.loads(original), "expires_at_unix_ms": 123}))
+            self.reject_record(owner)
+            owner.write_bytes(original)
+        unapproved = self.inventory(blocked=True)
+        assert len(unapproved["blocked"]) == len(expected)
+        for path in expected:
+            self.args.extend(["--reviewed", path, checksum(path)])
         result = self.inventory()
         assert result["workspaces"][self.workspace]["status"] == "stopped"
         self.old_ca = certificate(self.root)
         assert result["old_ca"] == {"path": str(self.root), "sha256_der": self.old_ca}
         self.remove = [Path(item) for item in result["remove"]]
         assert self.remove[0] == self.binary and self.remove[-1] == self.database
-        assert set(self.remove) == {
-            self.binary, self.database, self.config,
-            *(self.proxy / f"{item}.json" for item in ("caddy", "loaded", "owner", "router", "frontdoor",
-                                                       "dashboard-socket", "injector-socket", "route-refresh")),
-            *(self.data.parent.parent / f"{item}.json" for item in ("context", "owner", "last-successful")),
-        }
+        assert set(self.remove) == {self.binary, self.database, *expected}
         self.kept = {path: value for path, value in snapshot(self.home).items() if path not in self.remove}
-        assert self.root.with_suffix(".key") in self.kept and self.data in self.kept
+        assert self.root.with_suffix(".key") in self.kept and self.data in self.kept and self.marker in self.kept
         assert self.state / "snapshots/demo/archive/data/app.sqlite3" in self.kept
         assert self.project / "parcela.yaml" in self.kept and self.home / ".config/integration/key.pem" in self.kept
+
+    def mixed_records(self, runtime):
+        # Alter the files *before* review. Even checksums for those exact bytes
+        # cannot turn evidence for another application or session into ours.
+        for path, change in (
+            (self.proxy / "caddy.json", lambda d: d["apps"]["http"]["servers"].update(
+                other={"listen": ["127.0.0.1:32310"], "routes": []})),
+            (self.proxy / "loaded.json", lambda d: d["apps"]["http"]["servers"]["https"]["routes"].append(
+                {"match": [{"host": ["foreign.localhost"]}]})),
+            (runtime / "context.json", lambda d: d.update(source="/home/alice/another")),
+            (runtime / "context.json", lambda d: d["session"].update(environment_id="other")),
+            (runtime / "owner.json", lambda d: d["session"].update(token="PRIVATE_FIXTURE")),
+            (runtime / "owner.json", lambda d: d["session"].update(generation=99)),
+            (runtime / "owner.json", lambda d: d.update(expires_at_unix_ms=True)),
+            (runtime / "last-successful.json", lambda d: d["project"].update(id="other")),
+        ):
+            original = path.read_bytes()
+            value = json.loads(original)
+            change(value)
+            path.write_text(json.dumps(value))
+            self.reject_record(path)
+            path.write_bytes(original)
+        path = self.proxy / "devices.json"
+        assert not path.exists()
+        path.write_text('{"devices":[{"private_key":"PRIVATE_FIXTURE"}]}')
+        path.chmod(0o600)
+        shutil.chown(path, self.login, self.login)
+        self.reject_record(path)
+        path.unlink()
+        self.marker.write_bytes(b"PRIVATE_FIXTURE")
+        self.reject_record(self.marker)
+        self.marker.write_bytes(b"")
+        self.marker.chmod(0o644)
+        self.reject_record(self.marker)
+        self.marker.chmod(0o600)
+        print("PASS foreign routes, credentials, session, manifest, expiry and setup marker refused at review")
+
+    def reject_record(self, path):
+        before = snapshot(self.home)
+        raw = run(self.login, *PYTHON, *self.args, "--reviewed", path, checksum(path), code=1)
+        # A missing consent elsewhere yields a normal blocked inventory. Require
+        # a hard identity refusal for this edited record in its own right.
+        assert not raw and snapshot(self.home) == before
 
     def refuse(self, *args):
         before = snapshot(self.home)
@@ -169,6 +234,11 @@ data:
         caddy = self.proxy / "caddy.json"
         original = caddy.read_bytes()
         changed = json.loads(original)
+        # An edit beneath an otherwise recognized record needs an independent
+        # byte review before even a brand new plan can be approved.
+        changed["logging"]["logs"]["default"]["level"] = "INFO"
+        caddy.write_text(json.dumps(changed))
+        assert self.inventory(blocked=True)["blocked"] == [f"review exact bytes separately {caddy}"]
         changed["admin"]["listen"] = "unix//tmp/other-owner.sock"
         caddy.write_text(json.dumps(changed))
         self.refuse()
@@ -181,7 +251,7 @@ data:
         assert subprocess.run([*PYTHON, *self.args], capture_output=True).returncode == 1
         before = snapshot(self.home)
         approval = self.inventory()["approval"]
-        run(self.login, *PYTHON, *self.args[:-2], "--apply", approval, code=1)
+        run(self.login, *PYTHON, *self.args[:-3], "--apply", approval, code=1)
         assert snapshot(self.home) == before
         original = self.config.read_bytes()
         self.config.write_text("PRIVATE_FIXTURE")
@@ -232,6 +302,7 @@ data:
 
     def retire(self, interrupted):
         pending = self.remove.copy()
+        original = {path: fingerprint(path) for path in pending}
         while pending:
             plan = self.inventory()
             assert [Path(item) for item in plan["remove"]] == pending
@@ -245,7 +316,7 @@ data:
             else:
                 assert json.loads(run(self.login, *PYTHON, *args))["removed"] == plan["remove"]
                 pending.clear()
-            assert snapshot(self.home) == {**self.kept, **{p: fingerprint(p) for p in pending}}
+            assert snapshot(self.home) == {**self.kept, **{p: original[p] for p in pending}}
         assert self.inventory()["remove"] == []
         self.verify()
 
@@ -316,7 +387,7 @@ def exercise():
     with lifecycle.incumbent():
         for account in (alice, bob):
             account.prepare()
-        print("PASS two real v0.14 application lifecycles, verified TLS, live routes, locks and CA fingerprints")
+        print("PASS two v0.14 applications, setup hooks, timed preview, verified TLS, locks and CA fingerprints")
         jobs(alice)
         alice.rejections()
         before = snapshot(bob.home)
