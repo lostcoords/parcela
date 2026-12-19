@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { web } from './workspace-installed.mjs';
 import { testProfile } from './browser.mjs';
 import { signIn, checkIsolation, exerciseControls, stop, retire, chooseFresh } from './dashboard-installed.mjs';
 import { populate, checkStopped } from './storage-installed.mjs';
@@ -49,10 +50,10 @@ async function exercise() {
   writeFileSync(project + '/index.html', '<!doctype html><main></main><script type="module" src="/main.js"></script>');
   writeFileSync(project + '/main.js', source(1));
   const a = cli('up');
-  const origin = a.endpoints[0].url;
+  const origin = web(a);
   assert.equal(new URL(origin).port, '32443');
   const b = await next('bob up');
-  assert.notEqual(b.endpoints[0].url, origin);
+  assert.notEqual(web(b), origin);
   const other = await next('bob ui');
   for (const browser of browsers) {
     const { launch } = cli('ui');
@@ -72,7 +73,7 @@ async function checkOrigins(otherLaunch) {
   const workspaces = new Set();
   const dashboards = new Set([new URL(browsers[0].dashboard.url()).origin, new URL(otherLaunch).origin]);
   async function check(step, state) {
-    const app = state.endpoints[0].url;
+    const app = web(state);
     assert(!workspaces.has(state.workspace));
     workspaces.add(state.workspace);
     assert(!apps.includes(app) && !dashboards.has(app));

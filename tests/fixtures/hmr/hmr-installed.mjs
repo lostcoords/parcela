@@ -1,4 +1,4 @@
-// N2. Check one document, socket, SSE stream and H2 connection through
+// N2. Keep Vite HMR, Rails Live, SSE and the original H2 connection through
 // 100 separate supervisor starts and stops in another login.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -6,6 +6,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:http2';
 import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
+import { observeRails } from './rails-installed.mjs';
+import { assertOwner, web } from './workspace-installed.mjs';
 
 export function source(version) {
   return `document.querySelector("main").textContent = "revision ${version}";\n` +
@@ -51,17 +53,12 @@ async function observe(context, origin) {
   };
 }
 
-// The supervised service PID is Parcela's guard. The backend runs its
-// command as the child of that guard.
-function assertOwner(app, workspace) {
-  const status = readFileSync('/proc/' + app.pid + '/status', 'utf8');
-  assert.equal(Number(status.match(/^PPid:\s+(\d+)/m)[1]), workspace.services[0].pid);
-  assert.equal(Number(status.match(/^Uid:\s+(\d+)/m)[1]), app.uid);
-}
-
 export async function churn(browsers, a, project, ca, next) {
-  const origin = a.endpoints[0].url;
+  const origin = web(a);
   const samples = await Promise.all(browsers.map(browser => observe(browser.context, origin)));
+  const rails = a.endpoints.find(e => e.service === 'rails');
+  const streams = await Promise.all(browsers.map(browser => observeRails(browser, rails, origin)));
+  for (const stream of streams) assertOwner(stream.app, a, 'rails');
   const session = connect(origin, { ca: readFileSync(ca), family: 4, lookup: (_, options, cb) => cb(null, '127.0.0.1', 4) });
   await once(session, 'connect');
   assert.equal(session.alpnProtocol, 'h2');
@@ -72,6 +69,7 @@ export async function churn(browsers, a, project, ca, next) {
     await delay(120); // Let Vite's watcher settle between adjacent saves.
     writeFileSync(project + '/main.js', source(version));
     await Promise.all(samples.map(s => s.check(version)));
+    await Promise.all(streams.map(s => s.check()));
     edits++;
   }
   let bob;
@@ -87,8 +85,8 @@ export async function churn(browsers, a, project, ca, next) {
       assert.notEqual(b.workspace, a.workspace);
       assert(!runs.has(b.run));
       runs.add(b.run);
-      const other = b.endpoints[0].url;
-      assert.equal(other, bob.endpoints[0].url);
+      const other = web(b);
+      assert.equal(other, web(bob));
       assert.notEqual(other, origin);
       for (const { peer } of samples) {
         const response = await peer.goto(other + '/?up=' + i);
@@ -120,10 +118,13 @@ export async function churn(browsers, a, project, ca, next) {
     }
     await edit(103);
     assert.equal(edits, 12);
+    for (const stream of streams) assertOwner(stream.app, a, 'rails');
     const seconds = ((performance.now() - start) / 1000).toFixed(1);
+    console.log('PASS N2 two uninterrupted Rails Live streams, events per browser:', streams.map(s => s.count).join(', '));
     console.log('PASS N2 100 starts and stops in', seconds, 's. Both browsers applied 12 edits. No reload, WSS, SSE or H2 reconnect');
   } finally {
     session.close();
+    await Promise.all(streams.map(s => s.page.close()));
     await Promise.all(samples.flatMap(({ app, peer }) => [app.close(), peer.close()]));
   }
 }

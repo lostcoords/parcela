@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { web, guard } from './workspace-installed.mjs';
 
 const cookie = '__Host-parcela-session';
 const control = (where, name) => where.getByRole('button', { name, exact: true });
@@ -105,7 +106,7 @@ async function handoff({ context, dashboard }, launch) {
 async function hostileApp(browser, run, origin) {
   const alice = browser.dashboard;
   const app = await browser.context.newPage();
-  await app.goto(run.endpoints[0].url);
+  await app.goto(web(run));
   const blocked = await app.evaluate(async ({ origin, workspace, run }) => {
     const options = { method: 'POST', body: JSON.stringify({ run }), credentials: 'include' };
     const path = origin + '/api/workspaces/' + workspace;
@@ -170,17 +171,19 @@ export async function exerciseControls([chrome, brave], a, project, cli, otherLa
   const bob = await signIn(chrome.context, otherLaunch, 'bob');
   assert.equal((await api(bob, 'workspaces/' + a.workspace + '/logs')).status, 409);
   await click(row(alice), 'Logs');
+  await dialog(alice).getByRole('combobox', { name: 'Service' }).selectOption('web');
   await dialog(alice).locator('pre').filter({ hasText: 'Alice only <img' }).waitFor();
   assert(!await dialog(alice).locator('img').count());
   assert(!await alice.evaluate(() => window.leaked));
   await click(dialog(alice), 'Done');
   await expand(alice);
-  await click(row(alice), 'Restart');
+  await click(row(alice).locator('.service').filter({ hasText: 'web' }), 'Restart');
   await dialog(alice).getByText(/node.*app-installed/).waitFor();
   const restart = await confirm(alice, 'Restart service', 'restart');
   const after = cli('status', '--wait');
   assert.equal(after.run, a.run);
-  assert.notEqual(after.services[0].pid, a.services[0].pid);
+  assert.notEqual(guard(after, 'web'), guard(a, 'web'));
+  assert.equal(guard(after, 'rails'), guard(a, 'rails'));
   const csrf = (await api(alice, 'state')).data.csrf;
   const path = 'workspaces/' + a.workspace + '/restart';
   assert.equal((await api(alice, path, restart.request().postDataJSON(), csrf)).status, 409);
@@ -198,7 +201,7 @@ export async function exerciseControls([chrome, brave], a, project, cli, otherLa
   assert(approval);
   assert.equal((await api(alice, 'workspaces/' + a.workspace + '/down', { approval }, csrf)).status, 409);
   await stop(alice);
-  const url = a.endpoints[0].url + '/app?keep=yes#place';
+  const url = web(a) + '/app?keep=yes#place';
   const bookmarks = await Promise.all([chrome, brave].map(browser => stoppedPage(browser, url)));
   await click(row(alice), 'Start');
   await control(dialog(alice), 'Start environment').waitFor();
@@ -212,7 +215,7 @@ export async function exerciseControls([chrome, brave], a, project, cli, otherLa
   await confirm(alice, 'Start environment', 'up');
   const started = cli('status', '--wait');
   assert.notEqual(started.run, a.run);
-  assert.equal(started.endpoints[0].url, a.endpoints[0].url);
+  assert.equal(web(started), web(a));
   await confirm(other, 'Stop environment', 'down', 409);
   assert.equal(cli('status').run, started.run);
   for (const bookmark of bookmarks) {

@@ -24,6 +24,10 @@ services:
   web:
     command: exec /usr/bin/node /suite/app-installed.mjs
     http: {healthcheck: /}
+  rails:
+    command: exec /usr/bin/ruby /suite/app.rb
+    env: {GEM_HOME: /suite/rails-bundle}
+    http: {subdomain: rails, healthcheck: /health}
 YAML
 chown alice:alice /home/alice/sample/parcela.yaml
 cat >/home/bob/sample/parcela.yaml <<'YAML'
@@ -42,6 +46,16 @@ as_user() {
     shift
     setpriv --reuid="$login" --regid="$login" --init-groups env HOME="/home/$login" USER="$login" "$@"
 }
+# The guest has no NIC. Compile the pinned gems as Alice, outside the checkout.
+(
+    install -d -m700 -o alice -g alice /suite/rails-bundle
+    cd /suite/gems
+    as_user alice env MAKEFLAGS=-j4 gem install --local --no-document \
+        --install-dir /suite/rails-bundle ./*.gem >/run/gems 2>&1 || {
+        tail -n 40 /run/gems
+        exit 1
+    }
+)
 stage=/opt/parcela/staging/parcela
 args=(install --account alice --account bob --streams 64 --port 32443)
 "$stage" "${args[@]}" >/dev/null 2>/run/install

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Real browsers, Vite and the installed systemd candidate on an offline, RAM-only machine.
+# Real browsers, Rails, Vite and the installed systemd candidate on an offline, RAM-only machine.
 set -euo pipefail
 [[ $# -ge 3 && $EUID != 0 ]] || {
     echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
@@ -21,7 +21,7 @@ done
 stage() {
     local file=$1
     [[ -f $file && $(stat -Lc %u "$file") == 0 ]] || {
-        echo "Missing or untrusted browser dependency: $file" >&2
+        echo "Missing or untrusted guest dependency: $file" >&2
         exit 2
     }
     if [[ ! -e $root$file ]]; then install -Dm"$2" "$file" "$root$file"; fi
@@ -34,6 +34,16 @@ for dir in /usr/lib/chromium /opt/brave-bin; do
         stage "$file" 644
     done
 done
+# Use Arch's Ruby and build tools. Only copy packaged headers, Ruby stdlib
+# and linker inputs from root-owned paths. Build extensions inside the guest.
+stage /usr/bin/gem 755
+runtime+=(/usr/bin/{ruby,gcc,as,ld,make} /usr/lib/gcc/*/*/{cc1,collect2,lto-wrapper,lto1}
+          /usr/lib/ruby/*/*-linux/{openssl,psych,zlib}.so)
+pacman -Qlq ruby rubygems gcc glibc linux-api-headers zlib libxcrypt gmp libatomic |
+    grep -vE '(/$|/doc/|/include/c\+\+/|/gcc/.*/32/)' |
+    grep -E '^/usr/(include/|lib/ruby/|lib/gcc/.*/include/|lib/(gcc/.*/)?[^/]+\.(a|o|so)$)' >"$tmp/ruby"
+xargs -d '\n' stat -Lc %u <"$tmp/ruby" | awk '$1 != 0 { exit 1 }'
+xargs -d '\n' cp -L --parents --update=none -t "$root" <"$tmp/ruby"
 for file in "${runtime[@]}"; do stage "$file" 755; done
 env -i PATH=/usr/bin /usr/bin/ldd "${runtime[@]}" >"$tmp/libs"
 if grep 'not found' "$tmp/libs" >&2; then exit 2; fi
@@ -51,6 +61,22 @@ mkdir "$root/suite"
 install -m644 "$base/scripts/live/native-app.py" "$root/suite/"
 install -m644 "$base"/tests/fixtures/hmr/{package.json,package-lock.json,browser.mjs,*-installed.mjs} "$root/suite/"
 (cd "$root/suite" && PATH=/usr/bin npm ci --offline --ignore-scripts --no-audit --no-fund --userconfig=/dev/null >/dev/null)
+# Accept cached gem archives only after checking the copied bytes. Never
+# package the host's installed gems, native extensions or Bundler config.
+rails=$base/tests/fixtures/rails
+cache=$base/target/rails-cache
+install -m644 "$rails/app.rb" "$root/suite/"
+mkdir "$root/suite/gems"
+awk '/sha256=/ {gsub(/[()]/,"",$2); sub(/^sha256=/,"",$3); print $3 "  " $1 "-" $2 ".gem"}' \
+    "$rails/Gemfile.lock" >"$tmp/checksums"
+while read -r _ archive; do
+    [[ -f $cache/$archive ]] || {
+        echo "Missing $archive. Seed target/rails-cache as described in specs/native-rails-evidence.md." >&2
+        exit 2
+    }
+    install -m644 "$cache/$archive" "$root/suite/gems/"
+done <"$tmp/checksums"
+(cd "$root/suite/gems" && sha256sum --strict --quiet -c "$tmp/checksums")
 pack_guest
 guest_memory_mb=6144
 if ! run_guest 600 4 || ! grep -q '^PARCELA-BROWSER-COMPLETE' "$tmp/log"; then
