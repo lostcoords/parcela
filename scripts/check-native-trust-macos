@@ -1,0 +1,13 @@
+#!/bin/sh
+# Check a synthetic TLS rule and a fresh absent CA. No Keychain writes.
+set -eu
+[ "$(uname -s)" = Darwin ] && [ "$(id -u)" != 0 ] || exit 2
+cd "$(dirname "$0")/.."
+export PARCELA_NO_TRUST=1 PARCELA_CONFIG=/dev/null
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+ulimit -c 0
+xcrun clang -Wall -Wextra -Werror -framework Security -framework CoreFoundation \
+    tests/macos/tls-policy.c -o "$tmp/check"
+"$tmp/check"
+cargo test --locked --lib --features native machine::trust::

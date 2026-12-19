@@ -252,6 +252,7 @@ fn report(journal: &Journal, changed: bool, resuming: bool, plan: bool) -> Resul
             "certificate": if removing { format!("{ARCHIVE}/{}.crt", item.fingerprint) } else { ANCHOR.to_owned() },
             "changed": false,
             "action": if removing { "Review and remove the exact CA separately on each client. No external DNS or network grants were configured." }
+                else if cfg!(target_os="macos") { "Sign in again after enrollment. Run parcela doctor and verify the root with parcela trust --export. System trust changes await macOS guest verification." }
                 else { "Sign in again after enrollment. Run parcela doctor, then use parcela trust in a terminal for optional OS trust." }},
         "retained": if removing { vec!["source", "application data", "retired account state", "disabled service identities", "system trust"] } else { vec![] },
     }))

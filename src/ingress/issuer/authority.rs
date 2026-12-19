@@ -321,8 +321,7 @@ fn maintain(maintenance: &Path, signer: &Path, signer_gid: u32, rotate: bool) ->
     );
     // Serialize administration and avoid a writable lock file in the
     // signer's directory. The descriptor is released on crash.
-    let lock = File::open(maintenance)?;
-    lock.try_lock()?;
+    let _lock = crate::state::private::Lock::exclusive(File::open(maintenance)?)?;
     let root_path = maintenance.join(ROOT);
     let intermediate_path = signer.join(ISSUER);
     let existing = files::exists(&intermediate_path)?;
