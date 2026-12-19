@@ -5,3 +5,4 @@ pub mod ports;
 pub mod private;
 pub mod registry;
 pub mod sockets;
+pub mod workspace;

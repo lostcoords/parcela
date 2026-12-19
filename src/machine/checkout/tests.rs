@@ -870,7 +870,7 @@ fn git_registration_survives_branch_renames_but_rejects_broken_backlinks() -> Re
     repo.run("git", &["worktree", "repair", moved.to_str().unwrap()]);
     let reconnected = db.reconnect(&trial, &source, |_, _| Ok(()))?;
     assert_eq!(reconnected.id, trial.checkout.id);
-    assert_eq!(reconnected.role, crate::state::registry::Role::Preview);
+    assert_eq!(reconnected.role, crate::state::workspace::Role::Preview);
     assert_eq!(main.checkout, db.register(&repo.project, None)?.checkout);
     Ok(())
 }

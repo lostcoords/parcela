@@ -2,16 +2,10 @@
 //! Old registries gain the supplemental table on adoption. Existing owners and
 //! read-only callers can still open schema 4 during a rolling CLI upgrade.
 use super::{Manifest, Registry, Workspace};
+use crate::state::workspace::checkout_identity;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{fs, path::Path};
-
-pub(crate) fn identity(path: &Path) -> Result<String> {
-    ensure!(path.canonicalize()? == path, "checkout path was redirected");
-    let metadata = fs::symlink_metadata(path)?;
-    ensure!(metadata.is_dir(), "checkout must be a directory");
-    Ok(crate::state::private::stable_identity(&metadata))
-}
+use std::path::Path;
 
 pub(super) fn recordable(db: &Connection, path: &Path) -> Result<String> {
     db.execute_batch(
@@ -19,7 +13,7 @@ pub(super) fn recordable(db: &Connection, path: &Path) -> Result<String> {
         environment_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
         identity TEXT NOT NULL UNIQUE)",
     )?;
-    let identity = identity(path)?;
+    let identity = checkout_identity(path)?;
     check_move(db, path, &identity)?;
     Ok(identity)
 }
@@ -72,7 +66,7 @@ fn saved(db: &Connection, workspace: &Workspace) -> Result<Option<String>> {
 }
 
 pub(super) fn check(db: &Connection, workspace: &Workspace) -> Result<()> {
-    let actual = identity(&workspace.source)?;
+    let actual = checkout_identity(&workspace.source)?;
     ensure!(
         saved(db, workspace)?.is_none_or(|expected| expected == actual),
         "another directory replaced this checkout; refusing to reuse its environment. Run `parcela status` and reconnect the original directory or review `parcela rm --dry-run`"
@@ -84,7 +78,7 @@ impl Registry {
     /// Make a plan from a moved checkout fail with the same remedy as registration.
     pub(crate) fn check_move(&self, path: &Path) -> Result<()> {
         if tracking(&self.connection)? {
-            check_move(&self.connection, path, &identity(path)?)?;
+            check_move(&self.connection, path, &checkout_identity(path)?)?;
         }
         Ok(())
     }
@@ -104,7 +98,7 @@ impl Registry {
         let expected = saved(&self.connection, workspace)?
             .context("register the checkout before opening a bookmark")?;
         ensure!(
-            identity(&workspace.source)? == expected,
+            checkout_identity(&workspace.source)? == expected,
             "checkout identity changed"
         );
         Ok(expected)
@@ -134,7 +128,7 @@ impl Registry {
             "cannot verify a move on a filesystem without directory creation times"
         );
         ensure!(
-            identity(source)? == expected,
+            checkout_identity(source)? == expected,
             "this is not the original checkout directory; copies and cross-filesystem moves cannot reconnect"
         );
         ensure!(

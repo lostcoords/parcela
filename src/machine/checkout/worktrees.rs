@@ -10,7 +10,7 @@ use crate::{
         policy::Account,
     },
     project::{checkout::native_project_root, discovery},
-    state::registry::checkout_identity,
+    state::workspace::checkout_identity,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};

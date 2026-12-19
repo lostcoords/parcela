@@ -1,6 +1,6 @@
 //! Pin directories that survive branch changes and VCS-managed moves.
 //! Routine checks must work without a Git or jj executable in the agent.
-use crate::state::registry::{Role, checkout_identity};
+use crate::state::workspace::{Role, checkout_identity};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{

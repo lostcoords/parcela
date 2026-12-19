@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::registry::Role;
+use crate::state::workspace::Role;
 use rusqlite::Connection;
 use std::{
     fs,

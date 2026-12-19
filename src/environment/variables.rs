@@ -3,7 +3,8 @@ use crate::{
     project::config::Manifest,
     share::Share,
     state::private,
-    state::registry::{Endpoint, Registry, Role, Session, Workspace},
+    state::registry::{Registry, Session, Workspace},
+    state::workspace::{Endpoint, Role},
 };
 use anyhow::{Context, Result, ensure};
 use std::{

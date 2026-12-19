@@ -18,7 +18,7 @@ use crate::{
         config::{Data, Manifest},
         snapshots::{self, Info, Snapshot},
     },
-    state::{private, registry::checkout_identity},
+    state::{private, workspace::checkout_identity},
 };
 use anyhow::{Context, Result, ensure};
 use inventory::Inventory;

@@ -17,7 +17,7 @@ use crate::{
     machine::checkout::Workspace,
     process::{Identity, VerifiedListener},
     project::config::{self, Manifest},
-    state::{private, registry::Endpoint},
+    state::{private, workspace::Endpoint},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{

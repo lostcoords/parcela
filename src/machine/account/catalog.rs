@@ -12,7 +12,7 @@ use crate::{
     project::config::{self, Manifest},
     state::{
         private,
-        registry::{Endpoint, Role, checkout_identity},
+        workspace::{Endpoint, Role, checkout_identity},
     },
 };
 use anyhow::{Context, Result, bail, ensure};

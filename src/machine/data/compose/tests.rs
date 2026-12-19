@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(target_os = "linux")]
-use crate::state::{private, registry::Role};
+use crate::state::{private, workspace::Role};
 
 fn binding() -> Binding {
     Binding {

@@ -8,7 +8,7 @@ use crate::{
     },
     machine::checkout::Workspace,
     project::config::Manifest,
-    state::registry::{Endpoint, Role},
+    state::workspace::{Endpoint, Role},
 };
 use std::{
     collections::BTreeMap,

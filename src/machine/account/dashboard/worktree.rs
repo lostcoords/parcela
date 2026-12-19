@@ -13,7 +13,7 @@ use crate::{
     project::{checkout::GitSibling, config::Manifest},
     state::{
         private::{self, Lock},
-        registry::checkout_identity,
+        workspace::checkout_identity,
     },
 };
 use anyhow::{Context, Result, anyhow, ensure};

@@ -6,10 +6,10 @@ use super::{
 };
 use crate::project::config::Manifest;
 mod source;
+pub use super::workspace::{Endpoint, Role};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-pub(crate) use source::identity as checkout_identity;
 use std::{
     collections::BTreeMap,
     fs,
@@ -25,21 +25,6 @@ pub const NOT_STARTED: &str = "this checkout has not been started; start it with
 const SESSION_COLUMNS: &str =
     "environment_id, token, router_token, generation, backend_port, status, kind, public_url";
 const COLUMNS: &str = "id, project_id, source, role, label, hostname, generation, vcs";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Primary,
-    Preview,
-}
-impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Primary => "primary",
-            Self::Preview => "preview",
-        }
-    }
-}
 
 /// Where a recorded run is in its lifecycle. Stored and printed in lowercase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1013,41 +998,6 @@ fn read_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<Workspace> {
         generation,
         vcs: row.get(7)?,
     })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Endpoint {
-    pub service: String,
-    pub hostname: String,
-    pub backend_port: u16,
-    pub public_url: String,
-}
-impl Endpoint {
-    pub fn validate(&self) -> Result<()> {
-        crate::project::config::dns_label(&self.service)?;
-        crate::project::config::dns_label(
-            self.hostname
-                .strip_suffix(".localhost")
-                .context("invalid service hostname")?,
-        )?;
-        ensure!(
-            self.backend_port >= 1024,
-            "backend endpoint must be unprivileged"
-        );
-        let tail = self
-            .public_url
-            .strip_prefix(&format!("https://{}", self.hostname))
-            .context("invalid service URL")?;
-        ensure!(
-            tail.is_empty()
-                || tail
-                    .strip_prefix(':')
-                    .is_some_and(|port| port.parse::<u16>().is_ok_and(|port| port > 0)),
-            "invalid service URL port"
-        );
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
