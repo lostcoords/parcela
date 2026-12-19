@@ -1,5 +1,5 @@
-//! The opt-in installed job can list private PRs. Launch stays disabled
-//! until the independent authorization and installed isolation gates pass.
+//! The installed review inbox has no execution authority. Only the separate
+//! installed VM test build accepts an explicitly pinned launch policy.
 use super::{
     install, ipc,
     policy::{Machine, Review},

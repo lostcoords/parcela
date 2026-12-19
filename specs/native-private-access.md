@@ -87,6 +87,10 @@ deadline.
 Wait for `shares[].state` to reach `published`. Send the exact URL
 privately. In **Browser access**, compare the visitor code and identity
 before approving access. A paired control device still needs app approval.
+Paired dashboards label local URLs **Host only**. A `.localhost` link
+would address the browser's own computer. Use **Manage access** and
+**Open shared app** for a published tailnet grant. The link opens a
+separate tab. This does not enroll a visitor or send a sign-in token.
 Each visitor can be revoked separately. An operator policy, a domain name
 or a network login alone cannot authorize the browser.
 
@@ -132,6 +136,7 @@ with the real archive linked and no enrollment.
 | `--recovery` | Missing Service approval, cancellation during activation, delayed withdrawal, an unaffected sibling event stream and account, failed withdrawal, local reuse and verified device reopen |
 | `--logout` | Busy workspace refusal, interrupted withdrawal, helper parent death, failed sign-out, cold boot during removal, retry, policy disablement, a lost reply and explicit administrator confirmation for the matching device only |
 | `--reviews` | Installed read-only inbox, service ownership, peer policy, private login redirect, recovery, second boot, removal and retained credentials |
+| [`--review-vm`](native-review-control.md#installed-vm-check) | Additional nested KVM packages, installed service, synthetic GitHub, browser consent, interruption and cold boot |
 | `--edge` | Isolated SDK peers, live and persisted advertisement state, publication failure and completion receipts under the Go race detector |
 
 Supply `--previous GUEST_BINARY` immediately after `--logout` to exercise a real upgrade before removal. Use an earlier, separately built [synthetic guest executable](../tests/fixtures/embedded/README.md#stage-a-dedicated-build) with the same fixture protocol. The guest first verifies that the staged replacement cannot uninstall the older device.

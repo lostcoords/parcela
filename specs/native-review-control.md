@@ -1,10 +1,10 @@
 # Private review service
 
 **Gate E is closed.** The Linux x86-64 candidate can install a private
-read-only inbox. The installed CLI, dashboard and review service cannot
-start a guest. The isolated browser checks exercise the full launch with
-synthetic approval. An independent maintainer must still approve the exact
-private PR for the live proof.
+read-only inbox. Only the [installed VM check](#installed-vm-check) and
+its supporting tests enable launch. They use synthetic approval. The CLI
+and owner dashboard do not launch PRs. Live verification still needs an
+independent maintainer to approve the exact private PR.
 
 ## Install the inbox in a disposable machine
 
@@ -57,7 +57,7 @@ review:
 Preview `parcela install --policy /absolute/path --plan` from the trusted
 administrator context. Inspect the jobs, paths, audience and any withdrawn
 access. Apply the same policy without `--plan` after verifying the changes.
-The installer refuses `github.execution`. It provisions `parcela-review.service`
+The `native-review` inbox installer refuses `github.execution`. It provisions `parcela-review.service`
 without KVM access. The root-owned settings and peer list in
 `/etc/parcela/review` are readable by separate groups. The service account
 cannot change the peer list and the edge cannot read the signing key.
@@ -147,7 +147,6 @@ policy files, sign-in redirect, restart, boot and removal without following
 the GitHub redirect. It has no internet connection. The following tests
 exercise the controller with synthetic provider responses and real guests.
 
-
 Use a non-root Linux x86-64 account with KVM, user namespaces, Bubblewrap,
 QEMU, the [signed guest inputs](native-review-channel.md#reproduce-on-a-disposable-linux-x86-64-host)
 and the locked browser dependencies. Choose a free loopback port for the
@@ -180,8 +179,64 @@ temporary. GitHub sign-in, private DNS, peer metadata and provider replies
 are synthetic. The separate [live private repository check](native-review-github.md#private-repository-check)
 cannot launch code.
 
-See the [evidence ledger](native-ingress-evidence.md) for the tested revisions.
-Keep B10–B12 and N10 open for installed lifecycle and recovery, private
-device and operator coverage, real independent approval, browser consent,
-measured revocation, and physical reboot and suspend evidence. Optional
-GitHub Checks writes are disabled.
+### Installed VM check
+
+Use the same signed packages as the roles check plus `sudo`. This builds
+`native-review-vm` in a private staging directory. Never install this
+fixture on a development machine. Release archives exclude this feature.
+
+```sh
+scripts/check-native-device-vm --review-vm "$BOOTSTRAP" "$PYTHON" "$OPENSSL" \
+  "$SUDO_PACKAGE" "$BUBBLEWRAP" "${QEMU_PACKAGES[@]}"
+```
+
+The [guest driver](../scripts/live/native-review-installed.py) boots a
+Linux systemd machine twice without a network adapter. It keeps installation
+state on a disposable disk. A temporary issuer signs the local HTTPS
+provider, control site and wildcard. Only the staged binary trusts this
+issuer. A fixed loopback DNS responder supplies the guest's private zone.
+The GitHub App key, signed-in reviewer, source, peer and device are
+synthetic. The host supplies no repository credentials.
+
+The administrator chooses one owner and one private review policy. The
+test adds an explicit `tailnet.review.github.execution` object to that
+same installation. The browser cannot choose a kernel, emulator, source
+directory or command.
+
+| Input | Check |
+| --- | --- |
+| `budget_id` | The service provisions a private SQLite database in `/var/lib/parcela/review/budget` once. The administrator pins its UUID separately. |
+| `manifest_sha256` | Verify the approved manifest, scope, repository, owner, kernel and initrd under `/opt/parcela/review`. |
+| `emulator_sha256` | Pin the administrator's QEMU executable under `/opt/parcela/review/runtime`. Require the protected library and firmware directories. |
+| `max_lifetime_seconds` | Between 1 and 300 seconds. The fixture uses 75. |
+| `recover_after_reboot` | Optional acknowledgment for exactly one prior-boot UUID. Never infer acknowledgment from an empty process list. |
+
+The service probes the sandbox before offering a preview. It checks
+execute access, readable firmware and the KVM API from inside the launch
+namespace. It has no repository input during this check. Missing runtime
+or image prerequisites leave only the inbox available. A valid pinned
+budget can still be maintained while launch is disabled. Restore the
+prerequisites and restart the review service before trying again.
+
+The job keeps private devices, drops capabilities and binds only the
+additional KVM device. Bubblewrap needs a route socket to configure its
+own loopback. Its read-only mounts use `openat2`, which the
+[systemd mode filter](https://man7.org/linux/man-pages/man5/systemd.exec.5.html)
+blocks even on a read. Only this job omits that filter and marks its
+writable directories non-executable. The service account cannot write
+host namespace limits. Bubblewrap can lower the limit inside the child
+user namespace. The emulator has no procfs mount. The controller observes
+the launcher and emulator from outside.
+
+One launch has a 1 GiB guest and one virtual CPU. The entire review job
+is capped at 2,304 MiB, two CPUs and 128 tasks. The check reads the
+effective cgroup limits and waits for both recorded processes to exit.
+A controller crash keeps the slot occupied. An exact acknowledgment on a
+later boot reconciles the audit without reopening the app. See
+[capacity and recovery](native-review-budget.md) for the decision rules.
+
+Keep B10–B12 and N10 open for actual private DNS and device coverage,
+independent GitHub approval, browser consent, representative resource
+measurements and physical reboot and suspend. Optional GitHub Checks
+writes are disabled. See the [evidence ledger](native-ingress-evidence.md)
+for the tested revisions.

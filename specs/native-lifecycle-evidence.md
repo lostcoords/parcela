@@ -38,20 +38,22 @@ scripts/check-native-suspend-vm "$BOOTSTRAP" "$PYTHON" "$OPENSSL" "$SUDO"
 
 The [guest](../scripts/live/native-suspend.py) checks its kernel marker, DMI product name, root service identity and loopback-only interfaces before requesting deep sleep. The host wakes only its QEMU child through a private pipe. Each cycle requires both QEMU power events and more than six seconds of guest suspend time measured by subtracting active time from elapsed boot time. A missing S3 transition fails the test.
 
-The installed release uses exact loopback HTTPS on port 32443. Before each sleep, the client verifies the leaf against the guest CA and opens an HTTP/1.1 keep-alive connection, an event stream and a WebSocket. The backend confirms receipt of the first byte of a two-byte upload. The guest stops the account agent in one cycle and the run supervisor in the other.
+The installed release uses exact loopback HTTPS on port 32443. Before each sleep, the client verifies the leaf against the guest CA and opens an HTTP/1.1 keep-alive connection, HTTP/1.1 and HTTP/2 event streams and a WebSocket. The backend confirms receipt of the first byte of a two-byte upload. The guest stops the account agent in one cycle and the run supervisor in the other.
 
-On wake the client concurrently sends the final upload byte and a masked WebSocket frame, reads the event stream and requests the app on the old connection and a new IPv6 connection. Both requests must return 503 on the first attempt. The [app](../scripts/live/native-suspend-app.py) attempts a second event and WebSocket message only after its boot clock has advanced by five seconds. The test bounds active time to less than four seconds to rule out pre-sleep buffering and ordinary timeout expiry.
+On wake seven parallel probes send the final upload byte and a masked WebSocket frame, read both event streams and request the app over the old connection, a new IPv6 connection and a fresh HTTP/2 connection. Each GET and a final request while the process remains stopped must return 503. The backend marks any request for these paths. A separate positive control proves the marker works. The [app](../scripts/live/native-suspend-app.py) attempts a second event and WebSocket message only after its boot clock has advanced by five seconds. The test bounds active time to less than four seconds to rule out pre-sleep buffering and ordinary timeout expiry.
 
 On the Linux release build at `734ae0e7`, both first requests returned 503 in each cycle. The interrupted upload also returned 503. Despite these responses, the app received both the final upload byte and the masked WebSocket frame after wake. With the supervisor stalled, the client also received both expired messages. This reproduced the gap between a socket becoming ready and the next lease timer after wake.
 
-On 20 December 2026 the release build at `9033da75` passed both cycles in a single diskless Arch guest. The run used Linux 7.2.11, systemd 262.2, QEMU 11.1.4, four virtual CPUs and 3 GiB of RAM.
+The initial wake fix at `9033da75` passed the HTTP/1.1 checks. On 19 December 2026 UTC the release build at `e319ff2e` passed both extended cycles in a single diskless Arch guest. The run used Linux 7.2.11, systemd 262.2, QEMU 11.1.4, four virtual CPUs and 3 GiB of RAM.
 
-| Stopped process | Measured S3 time | Time from wake to completion of all five client probes | First HTTP requests | Expired bytes delivered |
+| Stopped process | Measured S3 time | Time from wake to completion of all seven probes | All four GETs | Expired bytes delivered |
 | --- | ---: | ---: | --- | --- |
-| Account agent | 8.679 s | 0.360 s | Both 503 | None |
-| Run supervisor | 8.011 s | 0.045 s | Both 503 | None |
+| Account agent | 8.120 s | 0.360 s | 503 | None |
+| Run supervisor | 8.011 s | 0.045 s | 503 | None |
 
-Both streams closed and the incomplete upload ended while the selected process remained stopped. After it continued, the test checked the backend for late delivery of the masked frame and final upload byte. HTTPS recovered with the same URL, workspace, run and app PID. The edge, agent and supervisor kept their original PIDs. A run-checked stop then withdrew the app.
+The existing HTTP/2 stream returned `CANCEL`. Both other streams closed and the incomplete upload ended while the selected process remained stopped. After it continued, no GET marker, partial WebSocket frame or final upload byte arrived at the backend. HTTPS recovered with the same URL, workspace, run and app PID. The edge, agent and supervisor kept their original PIDs. A run-checked stop then withdrew the app.
+
+Separate in-memory regression tests pause pending HTTP/1 writes, flushes, upgrades and shutdown. Another test expires one stream while HTTP/2 headers or DATA remain queued and verifies that a sibling still completes. Check informational replies before submission. Cancellation can discard queued HTTP/2 frames before the codec takes them. It cannot recall bytes already committed to the codec or the transport.
 
 ## Limits
 

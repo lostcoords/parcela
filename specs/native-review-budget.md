@@ -15,7 +15,11 @@ account. No project, request or account agent supplies that path.
 `Budget::provision_pinned` creates a random UUID in the database before
 publishing the mode 0600 file without overwriting existing state. Preserve
 the returned UUID separately in protected installation policy. Pass that
-value to `Budget::open_pinned` at startup. Every connection checks the file
+value to the installed service. It validates the pin before acquiring
+its exclusive role lock. It rechecks enrollment after acquiring the lock
+and only then prunes or reconciles. A failed VM probe leaves this
+maintenance path available without enabling a launch. An invalid budget
+disables both launch and maintenance. Every connection checks the file
 identity and requires exactly one canonical, nonzero UUID matching the pin
 before reading pending work or pruning history. A different installation's
 valid database fails this check even across service restarts. The pin

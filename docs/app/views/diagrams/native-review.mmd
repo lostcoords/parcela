@@ -2,4 +2,5 @@ flowchart TD
     Browser["Reviewer's browser"] <-->|"Control site and fresh app origin over private HTTPS"| Edge["Private HTTPS edge"]
     Edge <-->|"Authenticated control and app streams"| Review["Review service on its own account"]
     Review <-->|"Sign-in, approval and read-only source"| GitHub["GitHub App"]
-    Review <-->|"Launch test only · one private channel per run"| Guest["Disposable VM without a network adapter"]
+    Review -->|"Launch test only"| Budget["One durable slot per installation"]
+    Review <-->|"One private channel per confirmed run"| Guest["Disposable VM without a network adapter"]
