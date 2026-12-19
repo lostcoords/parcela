@@ -10,7 +10,9 @@ use crate::review::authority::https::{
     json::{Named, decode, object},
     valid_bearer,
 };
-use crate::review::authority::{Policy as Reviewer, https::Client};
+use crate::review::authority::{
+    Authority, Evidence, GitHub, Observer, Policy as Reviewer, Repository, https::Client,
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rustls::{
@@ -45,7 +47,38 @@ pub struct Installation {
     signer: Box<dyn Signer>,
 }
 
+/// Couple every installation read to the authority that owns the sessions.
+/// No credential or project data can select the policy or the observer.
+pub struct Bound<'a> {
+    app: &'a Installation,
+    observe: Box<dyn Fn(Evidence<'_>) + 'a>,
+}
+
 impl Installation {
+    pub fn bind<'a, G: GitHub>(&'a self, authority: &'a Authority<G>) -> Result<Bound<'a>> {
+        let policy = &authority.policy;
+        ensure!(
+            self.account == policy.account
+                && self.repository == policy.repository
+                && self.slug == policy.slug
+                && self.control == policy.control
+                && self.issuer == policy.client_id,
+            INVALID
+        );
+        Ok(Bound {
+            app: self,
+            observe: Box::new(|event| authority.observe(event)),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn isolated(&self) -> Bound<'_> {
+        Bound {
+            app: self,
+            observe: Box::new(|_| {}),
+        }
+    }
+
     pub fn new(policy: &Reviewer, id: u64, key: PrivateKeyDer<'static>) -> Result<Self> {
         let key = Zeroizing::new(key);
         policy.validate(false)?;
@@ -92,12 +125,15 @@ impl Installation {
         let bytes = access.get("", MAX_CONTROL)?;
         let repository: Repository = decode(&bytes)?;
         ensure!(
-            repository.matches(self) && repository.visibility.as_deref() == Some("private"),
+            repository.matches(self.repository, &self.slug, access.observe)
+                && repository.visibility.as_deref() == Some("private"),
             INVALID
         );
         Ok(repository)
     }
+}
 
+impl Bound<'_> {
     /// Even on invalid scope or a failed read, revoke before any result
     /// is returned. Never retry an ambiguous issuance or revocation.
     fn with_token<T>(
@@ -108,14 +144,15 @@ impl Installation {
     ) -> Result<T> {
         const UNCERTAIN: &str = "installation token issuance unconfirmed";
         let body = serde_json::to_vec(&json!({
-            "repository_ids":[self.repository],
+            "repository_ids":[self.app.repository],
             "permissions":{(purpose.name()):"read"}
         }))?;
         let response = Zeroizing::new(
-            self.client
+            self.app
+                .client
                 .post(
-                    &format!("/app/installations/{}/access_tokens", self.id),
-                    &self.jwt()?,
+                    &format!("/app/installations/{}/access_tokens", self.app.id),
+                    &self.app.jwt()?,
                     body,
                     MAX_CONTROL,
                     window.capped(REQUEST)?,
@@ -137,22 +174,23 @@ impl Installation {
         );
         let result: Result<T> = (|| {
             let grant: Grant = decode(&response).map_err(|_| anyhow::anyhow!(INVALID))?;
-            grant.check(self, purpose)?;
+            grant.check(self.app, purpose, &self.observe)?;
             let access = Access {
-                installation: self,
+                installation: self.app,
+                observe: &self.observe,
                 token,
                 window: window.clone(),
             };
-            self.verify(&access)?;
+            self.app.verify(&access)?;
             let data = read(&access)?;
             if matches!(purpose, Purpose::Inbox) {
-                self.verify(&access)?;
+                self.app.verify(&access)?;
             }
             Ok(data)
         })();
         // Cleanup has a separate short budget, never an extension to consent.
         Window::after(Duration::from_secs(3))
-            .and_then(|end| self.client.revoke(token, end))
+            .and_then(|end| self.app.client.revoke(token, end))
             .map_err(|_| anyhow::anyhow!(UNCONFIRMED))?;
         let result = result?;
         window.check()?;
@@ -168,9 +206,9 @@ impl Installation {
         read: impl FnOnce(&Access<'_>) -> Result<T>,
     ) -> Result<T> {
         ensure!(
-            self.account == account
-                && self.repository == repository
-                && self.slug.eq_ignore_ascii_case(slug),
+            self.app.account == account
+                && self.app.repository == repository
+                && self.app.slug.eq_ignore_ascii_case(slug),
             INVALID
         );
         self.with_token(Purpose::Source, window, read)
@@ -193,6 +231,7 @@ impl Purpose {
 
 pub(super) struct Access<'a> {
     installation: &'a Installation,
+    observe: Observer<'a>,
     token: &'a str,
     window: Window,
 }
@@ -217,22 +256,6 @@ impl Access<'_> {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Repository {
-    pub(super) id: u64,
-    full_name: String,
-    pub(super) private: bool,
-    visibility: Option<String>,
-}
-impl Repository {
-    fn matches(&self, installation: &Installation) -> bool {
-        self.private
-            && self.id == installation.repository
-            && self.full_name.eq_ignore_ascii_case(&installation.slug)
-            && self.visibility.as_ref().is_none_or(|v| v == "private")
-    }
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Permissions {
     contents: Option<String>,
@@ -250,7 +273,13 @@ struct Grant {
 }
 
 impl Grant {
-    fn check(self, app: &Installation, purpose: Purpose) -> Result<()> {
+    fn check(self, app: &Installation, purpose: Purpose, observe: Observer<'_>) -> Result<()> {
+        ensure!(
+            self.repositories[0]
+                .0
+                .matches(app.repository, &app.slug, observe),
+            INVALID
+        );
         let expires = OffsetDateTime::parse(&self.expires_at, &Rfc3339)
             .ok()
             .context(INVALID)?;
@@ -266,7 +295,6 @@ impl Grant {
                     permissions.contents.as_deref(),
                     permissions.pull_requests.as_deref()
                 ) == read
-                && self.repositories[0].0.matches(app)
                 && self.repository_selection.is_none_or(|v| v == "selected")
                 && (1..=3660).contains(&duration),
             INVALID

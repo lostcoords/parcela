@@ -2,6 +2,7 @@
 //! reject incomplete, malformed or mismatched responses and redact errors.
 //! Never pass a user handle to the preview, guest, source reader or reporter.
 mod app;
+pub(super) mod metadata;
 pub use app::{GitHubApp, GitHubUser};
 
 use super::{Authority, Inputs, Policy, Session};
@@ -216,7 +217,7 @@ impl Policy {
 }
 
 impl<G: GitHub> Authority<G> {
-    fn observe(&self, evidence: Evidence<'_>) {
+    pub(in crate::review) fn observe(&self, evidence: Evidence<'_>) {
         let lost = |actor| match evidence {
             Evidence::RepositoryLost => true,
             Evidence::ReviewerLost(user) => user == actor,

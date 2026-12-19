@@ -3,11 +3,11 @@ mod objects;
 use super::{Kind, Launch, Manifest, Object, Objects, Policy, Prepared, Request, Reservation};
 use crate::review::{
     authority::https::Window,
-    installation::{Access, Installation},
+    installation::{Access, Bound},
 };
 use anyhow::{Result, ensure};
 use std::{fs::File, time::Duration};
-impl Installation {
+impl Bound<'_> {
     /// Issue only after verifying the authority and durable reservation.
     /// Revoke before releasing any boot handles, even when a read fails.
     pub fn prepare<'a>(
@@ -81,7 +81,7 @@ impl Objects for Reader<'_> {
 /// inert objects without an export, approved handle, or guest.
 #[cfg(test)]
 pub(in crate::review) fn probe(
-    app: &Installation,
+    app: &crate::review::installation::Installation,
     account: &crate::review::authority::Policy,
     ids: [&str; 5],
 ) -> Result<()> {
@@ -94,7 +94,7 @@ pub(in crate::review) fn probe(
         "expected fixture Git IDs"
     );
     let [_, _, root, sub, page] = ids;
-    app.with_contents(
+    app.isolated().with_contents(
         account.account,
         account.repository,
         &account.slug,

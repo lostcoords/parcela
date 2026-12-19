@@ -79,6 +79,7 @@ fn private_github_fixture() -> Result<()> {
     };
     let app = Installation::new(&policy, id, key)?;
     let items = app
+        .isolated()
         .inbox(policy.account)
         .context("private fixture listing")?;
     ensure!(

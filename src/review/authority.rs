@@ -9,6 +9,7 @@ mod tests;
 use super::budget::Approved;
 use crate::ingress::elapsed;
 use anyhow::{Context, Result, ensure};
+pub(super) use github::metadata::{PullRequest, Repository};
 pub use github::{
     Access, Details, Evidence, Exchange, GitHub, GitHubApp, GitHubUser, Observer, Pull, Review,
 };
@@ -78,7 +79,7 @@ type Pins = HashMap<u64, Vec<Weak<Pin>>>;
 /// deadlines while the GitHub client is waiting for a response.
 pub struct Authority<G: GitHub> {
     client: G,
-    policy: Policy,
+    pub(super) policy: Policy,
     challenges: HashMap<Key, Challenge>,
     sessions: HashMap<Key, Session<G::User>>,
     pins: Pins,

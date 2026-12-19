@@ -96,8 +96,8 @@ pub(in crate::review) fn verified(calls: Calls, purpose: &str) -> Result<Vec<See
 
 fn entries() -> Value {
     let repo: Value = serde_json::from_str(REPO).unwrap();
-    json!([{"number":42,"state":"open","title":"<script>plain text</script>","draft":false,
-        "base":{"repo":repo},"head":{"repo":repo},"html_url":"https://invalid.example/"}])
+    json!([{"number":42,"id":99,"user":{"id":5},"state":"open","title":"<script>plain text</script>","draft":false,
+        "base":{"repo":repo,"ref":"main","sha":"b".repeat(40)},"head":{"repo":repo,"ref":"feature","sha":"a".repeat(40)},"html_url":"https://invalid.example/"}])
 }
 
 #[test]
@@ -120,8 +120,8 @@ fn listing_is_read_only_and_only_generates_pinned_links() -> Result<()> {
         reply(REPO),
         REVOKED.into(),
     ])?;
-    assert!(app.inbox(Uuid::new_v4()).is_err());
-    let items = app.inbox(policy().account)?;
+    assert!(app.isolated().inbox(Uuid::new_v4()).is_err());
+    let items = app.isolated().inbox(policy().account)?;
     assert_eq!(items.len(), 4);
     assert_eq!(items[0].github, "https://github.com/team/shop/pull/42");
     assert_eq!(
@@ -169,7 +169,7 @@ fn out_of_scope_tokens_are_revoked_before_any_read() -> Result<()> {
         .collect();
     let (app, calls) = scripted(replies)?;
     for _ in &mutate {
-        let error = app.inbox(policy().account).err().unwrap();
+        let error = app.isolated().inbox(policy().account).err().unwrap();
         assert_eq!(format!("{error:#}"), INVALID);
     }
     let records = calls.join().unwrap()?;
@@ -203,7 +203,7 @@ fn private_repo_drift_malformed_list_and_revocation_failure_discard_all_data() -
             .chain(steps)
             .collect();
         let (app, calls) = scripted(replies)?;
-        let reason = app.inbox(policy().account).err().unwrap();
+        let reason = app.isolated().inbox(policy().account).err().unwrap();
         assert_eq!(format!("{reason:#}"), error);
         verified(calls, "pull_requests")?;
     }
@@ -216,7 +216,7 @@ pub(in crate::review) fn observation(
     app: &Installation,
     number: u64,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    app.with_token(
+    app.isolated().with_token(
         Purpose::Inbox,
         Window::after(Duration::from_secs(12))?,
         |access| {

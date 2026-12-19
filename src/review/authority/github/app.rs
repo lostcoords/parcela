@@ -6,10 +6,11 @@ mod response;
 #[cfg(test)]
 mod tests;
 
+use super::metadata::{PullRequest, Repository};
 use super::{Access, Evidence, Exchange, GitHub, Observer, Policy, Pull, segment};
 use crate::review::authority::https;
 use anyhow::{Result, ensure};
-use response::{Identity, Permission, PullRequest, Repository};
+use response::{Identity, Permission};
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 use uuid::Uuid;
@@ -154,15 +155,14 @@ impl GitHub for GitHubApp {
         let repo: Repository = api.get(&format!("/repos/{slug}"), 128 * 1024)?;
         // GitHub can ignore repository_id during OAuth. Check this before
         // looking up the collaborator, even for a valid user token.
-        if repo.id != self.repository
-            || !repo.full_name.eq_ignore_ascii_case(slug)
-            || !repo.private
-            || repo.visibility != "private"
-        {
-            observe(Evidence::RepositoryLost);
-            anyhow::bail!(UNAVAILABLE);
-        }
-        observe(Evidence::DefaultBranch(&repo.default_branch));
+        ensure!(
+            repo.matches(self.repository, slug, observe)
+                && repo.visibility.as_deref() == Some("private"),
+            UNAVAILABLE
+        );
+        let default_branch = repo
+            .default_branch
+            .ok_or_else(|| anyhow::anyhow!(UNAVAILABLE))?;
         let permission: Permission = api.get(
             &format!("/repos/{slug}/collaborators/{}/permission", actor.login),
             32 * 1024,
@@ -187,7 +187,7 @@ impl GitHub for GitHubApp {
             repository: repo.id,
             slug: repo.full_name,
             private: repo.private,
-            default_branch: repo.default_branch,
+            default_branch,
         })
     }
 
@@ -223,32 +223,11 @@ fn observation(
     read: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Pull> {
     let path = format!("/repos/{slug}/pulls/{number}");
+    let (mut pull, _) = pr.observe(repository, slug, observe)?;
     ensure!(
-        pr.number == number
-            && matches!(pr.state.as_str(), "open" | "closed")
-            && [&pr.head, &pr.base].iter().all(|rev| {
-                rev.repo.id == repository
-                    && rev.repo.private
-                    && rev.repo.full_name.eq_ignore_ascii_case(slug)
-                    && super::digest(&rev.sha, 40)
-            }),
+        pull.number == number && pull.head_repository == repository,
         UNAVAILABLE
     );
-    let mut pull = Pull {
-        id: pr.id,
-        number: pr.number,
-        author: pr.user.id,
-        open: pr.state == "open",
-        draft: pr.draft,
-        head_repository: pr.head.repo.id,
-        base_repository: pr.base.repo.id,
-        base_branch: pr.base.branch,
-        head: pr.head.sha,
-        base: pr.base.sha,
-        reviews: Vec::new(),
-        complete: false,
-    };
-    observe(Evidence::Pull(&pull));
     pull.reviews = response::reviews(&read()?, &format!("https://api.github.com{path}"))?;
     pull.complete = true;
     Ok(pull)

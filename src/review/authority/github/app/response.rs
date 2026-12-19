@@ -75,51 +75,9 @@ pub(super) struct Permission {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Repository {
-    #[serde(deserialize_with = "id")]
-    pub id: u64,
-    pub full_name: String,
-    pub private: bool,
-    pub visibility: String,
-    pub default_branch: String,
-}
-
-#[derive(Deserialize)]
 pub(super) struct Principal {
     #[serde(deserialize_with = "id")]
     pub id: u64,
-}
-
-#[derive(Deserialize)]
-pub(super) struct PullRepository {
-    #[serde(deserialize_with = "id")]
-    pub id: u64,
-    pub full_name: String,
-    pub private: bool,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Revision {
-    #[serde(deserialize_with = "object")]
-    pub repo: PullRepository,
-    pub sha: String,
-    #[serde(rename = "ref")]
-    pub branch: String,
-}
-
-#[derive(Deserialize)]
-pub(super) struct PullRequest {
-    #[serde(deserialize_with = "id")]
-    pub id: u64,
-    pub number: u64,
-    #[serde(deserialize_with = "object")]
-    pub user: Principal,
-    pub state: String,
-    pub draft: bool,
-    #[serde(deserialize_with = "object")]
-    pub head: Revision,
-    #[serde(deserialize_with = "object")]
-    pub base: Revision,
 }
 
 #[derive(Deserialize)]

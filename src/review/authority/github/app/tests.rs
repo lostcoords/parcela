@@ -520,3 +520,111 @@ fn pull_change_withdraws_before_waiting_for_the_reviews_response() -> Result<()>
     calls.join().unwrap()?;
     Ok(())
 }
+
+#[test]
+fn contradictory_base_or_local_head_withdraws_every_pr_but_a_fork_does_not() -> Result<()> {
+    for (field, value, fork) in [
+        ("/base/repo/private", value!(false), false),
+        ("/base/repo/id", value!(55), false),
+        ("/head/repo/full_name", value!("team/renamed"), false),
+        ("/head/repo/private", value!(false), false),
+        ("/head/repo/id", value!(88), true),
+        ("/head/repo", Value::Null, true),
+    ] {
+        let mut pr = pull();
+        pr["number"] = value!(43);
+        *pr.pointer_mut(field).unwrap() = value;
+        let mut replies = paired_replies();
+        replies.extend(access());
+        replies.push(json(&pr.to_string()));
+        let (github, calls) = scripted(replies)?;
+        let mut service = Authority::new(policy(), github)?;
+        let first = SignedIn::new(&mut service)?;
+        let other = SignedIn::new(&mut service)?;
+        let launch = first.serve(&mut service)?;
+        assert!(service.inspect(other.browser(), 43, &inputs()).is_err());
+        assert_eq!(launch.live(), fork);
+        for user in [&first, &other] {
+            assert_eq!(service.control_session(user.browser()).is_ok(), fork);
+        }
+        let requests = calls.join().unwrap()?;
+        assert_eq!(
+            requests.last().unwrap().line,
+            "GET /repos/team/shop/pulls/43 HTTP/1.1"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn installation_evidence_can_withdraw_but_never_authorize() -> Result<()> {
+    use crate::review::installation::tests as installation;
+    for reason in ["grant", "repository", "base", "head", "branch"] {
+        let public = installation::REPO.replace("true", "false");
+        let mut pr = pull();
+        pr["title"] = value!("A private change");
+        let mut records = vec![installation::issue("pull_requests")];
+        match reason {
+            "grant" => records[0] = records[0].replace(r#""id":19"#, r#""id":20"#),
+            "repository" => records.push(json(&public)),
+            _ => {
+                records.push(json(installation::REPO));
+                match reason {
+                    "base" => pr["base"]["repo"]["private"] = value!(false),
+                    "head" => pr["head"]["sha"] = value!("c".repeat(40)),
+                    "branch" => pr["base"]["repo"]["default_branch"] = value!("next"),
+                    _ => unreachable!(),
+                }
+                records.push(json(&value!([pr]).to_string()));
+                if reason != "base" {
+                    records.push(json(installation::REPO));
+                }
+            }
+        }
+        records.push(installation::REVOKED.into());
+        let (app, requests) = installation::scripted(records)?;
+        let (github, calls) = scripted(paired_replies())?;
+        let mut policy = policy();
+        let account = Uuid::from_u128(1);
+        policy.account = account;
+        let mut service = Authority::new(policy, github)?;
+        let first = SignedIn::new(&mut service)?;
+        let second = SignedIn::new(&mut service)?;
+        let launch = first.serve(&mut service)?;
+        let result = app.bind(&service)?.inbox(account);
+        let session_valid = matches!(reason, "head" | "branch");
+        assert_eq!(result.is_ok(), session_valid, "{reason}");
+        assert!(!launch.live(), "{reason}");
+        for user in [&first, &second] {
+            assert_eq!(
+                service.control_session(user.browser()).is_ok(),
+                session_valid
+            );
+        }
+        installation::verified(requests, "pull_requests")?;
+        calls.join().unwrap()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn binding_an_installation_requires_matching_app_and_policy() -> Result<()> {
+    use crate::review::installation::tests as installation;
+    let (installation, calls) = installation::scripted(Vec::new())?;
+    for field in ["account", "repository", "slug", "control", "client_id"] {
+        let mut p = policy();
+        p.account = Uuid::from_u128(1);
+        match field {
+            "account" => p.account = Uuid::from_u128(2),
+            "repository" => p.repository += 1,
+            "slug" => p.slug = "team/other".into(),
+            "control" => p.control = "review.example.com".into(),
+            "client_id" => p.client_id = "Iv1Other".into(),
+            _ => unreachable!(),
+        }
+        let authority = Authority::new(p, app()?)?;
+        assert!(installation.bind(&authority).is_err());
+    }
+    assert!(calls.join().unwrap()?.is_empty());
+    Ok(())
+}

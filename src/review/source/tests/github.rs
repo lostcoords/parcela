@@ -43,7 +43,7 @@ fn replies(data: &[Value]) -> Vec<String> {
 }
 
 fn stage<'a>(f: &'a mut Fixture, app: &Installation) -> Result<Prepared<'a>> {
-    app.prepare(
+    app.bind(&f.authority)?.prepare(
         &f.manifest,
         &mut f.launch,
         &mut f.slot,
@@ -58,7 +58,7 @@ fn exact_repository_token_is_revoked_before_boot() -> Result<()> {
     responses.push(REVOKED.into());
     let (app, calls) = scripted(responses)?;
     let mut f = Fixture::new()?;
-    let staged = app.prepare(
+    let staged = app.bind(&f.authority)?.prepare(
         &f.manifest,
         &mut f.launch,
         &mut f.slot,
@@ -102,7 +102,7 @@ fn provider_keeps_the_signature_continuation_line_in_the_object_id() -> Result<(
     responses.push(REVOKED.into());
     let (app, calls) = scripted(responses)?;
     let mut f = Fixture::with(".", &hash, |_| {})?;
-    let staged = app.prepare(
+    let staged = app.bind(&f.authority)?.prepare(
         &f.manifest,
         &mut f.launch,
         &mut f.slot,
