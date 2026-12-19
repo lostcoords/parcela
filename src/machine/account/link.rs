@@ -10,7 +10,7 @@ use crate::machine::{
     policy::{Account, EDGE_SOCKET, Machine},
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{path::Path, time::Duration};
+use std::{io, os::fd::AsRawFd, path::Path, time::Duration};
 use tokio::{
     net::UnixStream,
     sync::{Mutex, watch},
@@ -36,6 +36,25 @@ struct Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.active.send_replace(None);
+    }
+}
+
+// The edge sends one reply per request and no unsolicited frames. Between
+// requests, a readable channel means EOF or an invalid frame. Check the
+// kernel directly so a restart is visible even before the next agent pulse
+// or Tokio readiness notification.
+fn reusable(stream: &UnixStream) -> bool {
+    let mut event = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: poll receives one valid pollfd for the borrowed stream.
+        let count = unsafe { libc::poll(&raw mut event, 1, 0) };
+        if count >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return count == 0;
+        }
     }
 }
 
@@ -131,7 +150,9 @@ impl Link {
 
     pub async fn request(&self, action: Action) -> Result<Applied> {
         let mut slot = self.current.lock().await;
-        let mut conn = match slot.take() {
+        // Reconnect only before constructing the request. A disconnect
+        // during the exchange still fails without replaying the operation.
+        let mut conn = match slot.take().filter(|conn| reusable(&conn.stream)) {
             Some(conn) => conn,
             None => timeout(Duration::from_secs(3), self.connect())
                 .await
@@ -169,6 +190,26 @@ impl Link {
             matches!(self.request(Action::Finish(run)).await?, Applied::Done),
             "finish_pending"
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn idle_edge_must_still_be_connected_and_quiet() -> io::Result<()> {
+        let (agent, edge) = UnixStream::pair()?;
+        assert!(reusable(&agent));
+        drop(edge);
+        // No reactor turn between the close and the next command.
+        assert!(!reusable(&agent));
+
+        let (agent, mut edge) = UnixStream::pair()?;
+        edge.write_all(b"unexpected").await?;
+        assert!(!reusable(&agent));
         Ok(())
     }
 }
