@@ -25,6 +25,32 @@ fn fixture_command() -> Command {
     command
 }
 
+// A free ephemeral IPv4 port can already have another process on ::1,
+// and vice versa. Select the test port before exercising the real pin.
+// Never retry or weaken a failed ownership check.
+fn fixture_listener(address: &str) -> TcpListener {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    let address: SocketAddr = address.parse().unwrap();
+    if address.port() != 0 || !address.ip().is_loopback() {
+        return TcpListener::bind(address).unwrap();
+    }
+    let other = if address.is_ipv4() {
+        IpAddr::V6(Ipv6Addr::LOCALHOST)
+    } else {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    };
+    for _ in 0..16 {
+        let listener = TcpListener::bind(address).unwrap();
+        match TcpListener::bind((other, listener.local_addr().unwrap().port())) {
+            Ok(_) => return listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(error) => panic!("cannot check the other loopback address: {error}"),
+        }
+    }
+    panic!("no free dual-stack fixture port");
+}
+
 fn fixture(role: &str) {
     if role == "parent" {
         assert!(fixture_command().status().unwrap().success());
@@ -64,7 +90,7 @@ fn fixture(role: &str) {
                 }
             }
         } else {
-            let listener = TcpListener::bind(line).unwrap();
+            let listener = fixture_listener(&line);
             let port = listener.local_addr().unwrap().port();
             sockets.push(listener);
             println!("reply {port}");
@@ -190,7 +216,7 @@ fn every_listener_must_belong_to_the_saved_group() {
 fn a_sibling_in_the_service_group_is_not_a_descendant() {
     let mut service = Server::new("worker");
     let original = service.bind("127.0.0.1:0");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = fixture_listener("127.0.0.1:0");
     let port = listener.local_addr().unwrap().port();
     let mut sibling = fixture_command()
         .current_dir(service.dir.path())
@@ -309,7 +335,7 @@ async fn a_foreign_replacement_receives_no_request_bytes() {
 fn a_shared_listener_does_not_prove_who_accepted_the_connection() {
     // Keep the listener open in both processes. Give the supervised child
     // an inherited copy and have the *other* process accept this client.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = fixture_listener("127.0.0.1:0");
     let duplicate = std::os::fd::OwnedFd::from(listener.try_clone().unwrap());
     let service = Server::with_stderr("worker", duplicate.into());
     let proof = service.pin(listener.local_addr().unwrap().port());
