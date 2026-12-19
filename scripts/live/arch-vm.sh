@@ -36,6 +36,9 @@ if [[ $guest == "$base/scripts/live/native-"* ]]; then
     (
         cd "$base"
         features=native
+        if [[ $guest == "$base/scripts/live/native-guest.sh" && ${archive:-0} == 1 ]]; then
+            features=native-tailnet
+        fi
         if [[ $guest == "$base/scripts/live/native-lan-installed.sh" ]]; then features=native-lan; fi
         if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == headless ]]; then
             features=native-headless

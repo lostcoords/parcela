@@ -1,8 +1,10 @@
 #!/bin/bash
 # Build a clean, RAM-only Arch systemd machine. Never install on the host.
 set -euo pipefail
+archive=0
+if [[ ${1:-} == --tailnet-archive ]]; then archive=1; shift; fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage (non-root): $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage (non-root): $0 [--tailnet-archive] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
