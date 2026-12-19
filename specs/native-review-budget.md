@@ -21,7 +21,8 @@ checks the record's shape. It cannot authenticate GitHub or the reviewer.
 
 A SQLite write transaction commits the reservation before returning it.
 A unique index permits one unfinished row. An occupied slot or a racing writer
-returns busy immediately. A later attempt requires fresh consent. Each
+returns busy immediately. Only the elected writer may wait up to 250 ms for
+overlapping reads at commit. A later attempt requires fresh consent. Each
 transition compares the run and its entire previous record. Stale handles
 cannot complete a successor. Loss of a handle, a deadline or a process
 never frees capacity.

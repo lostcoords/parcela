@@ -65,6 +65,36 @@ fn one_installation_no_queue_or_implicit_release() -> Result<()> {
 }
 
 #[test]
+fn winning_writer_can_commit_after_a_short_overlapping_read() -> Result<()> {
+    let (dir, budget) = setup()?;
+    let mut db = budget.db(Duration::ZERO)?;
+    let reader = db.transaction()?;
+    // A contender may hold a SHARED lock while reading the schema version.
+    reader.query_row("PRAGMA user_version", [], |_| Ok(()))?;
+    let journal = dir.path().join(format!("{DATABASE}-journal"));
+    thread::scope(|scope| -> Result<()> {
+        let writer = scope.spawn(|| budget.reserve(approved()));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !writer.is_finished() && !journal.try_exists()? {
+            ensure!(Instant::now() < deadline, "writer never began");
+            thread::yield_now();
+        }
+        // Hold the reader across the writer's attempt to upgrade its lock.
+        thread::sleep(Duration::from_millis(10));
+        reader.commit()?;
+        let winner = writer
+            .join()
+            .unwrap()?
+            .context("winning writer lost to a reader")?;
+        assert_eq!(
+            budget.pending()?.unwrap().approved.run,
+            winner.record.approved.run
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn writer_contention_is_busy_without_waiting_for_commit() -> Result<()> {
     let (_dir, budget) = setup()?;
     let mut db = budget.db(Duration::ZERO)?;

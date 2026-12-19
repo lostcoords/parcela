@@ -269,6 +269,9 @@ impl Budget {
         record.validate()?;
         let mut db = self.db(Duration::ZERO)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Admission stays nonblocking. Only the elected writer waits for
+        // overlapping reads (including a rival's schema check) at commit.
+        tx.busy_timeout(IO_TIMEOUT)?;
         let busy: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE finished IS NULL)",
             [],
