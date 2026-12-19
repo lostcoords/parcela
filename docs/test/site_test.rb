@@ -169,8 +169,10 @@ class SiteTest < ActiveSupport::TestCase
       assert_includes sources["architecture"], source
       assert_includes sources["how-it-works"], source
     end
-    native = Rails.root.join("app/views/diagrams/native-ownership.mmd").read.strip
-    assert_includes sources["architecture"], native
+    %w[native-ownership native-private].each do |name|
+      native = Rails.root.join("app/views/diagrams/#{name}.mmd").read.strip
+      assert_includes sources["architecture"], native
+    end
     assert_includes sources["shared-machines"].first, "flowchart"
   end
 

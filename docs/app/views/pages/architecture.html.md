@@ -10,7 +10,13 @@ The replacement has one administrator-provisioned HTTPS listener for the machine
 
 The account agent reserves ports before starting setup. A supervisor runs the project's commands under the developer's identity. The agent checks which process owns each backend socket before sending a request. Starting another worktree changes only its own routes. The dashboard uses a separate origin and asks for confirmation before starting a stopped checkout. A bookmark alone cannot run a command.
 
-The candidate is for disposable test machines. The ordinary build stays on loopback. An [optional Linux test build](https://github.com/lostcoords/parcela/blob/main/specs/native-lan.md) can publish a single live service on an administrator-selected private link. The owner chooses when to share and approves each visitor in the dashboard. A visitor never receives dashboard credentials. Remote management and PR access remain separate experiments.
+The candidate is for disposable test machines. The ordinary build stays on loopback. Optional Linux builds support an [administrator-selected private link](https://github.com/lostcoords/parcela/blob/main/specs/native-lan.md) and a [single embedded device](https://github.com/lostcoords/parcela/blob/main/specs/native-private-access.md). Each app starts locally. The owner can grant one service a private address on one network, approve each browser and revoke access while the app keeps running.
+
+![The private dashboard requires terminal approval and a passkey. A separate owner decision admits each app visitor.](../diagrams/native-private.mmd)
+
+An approved account agent can start at boot. Its dashboard uses the device name. A trusted terminal opens a short pairing window. The owner compares the browser code and network identity there. Later sign-ins require the passkey and the same approved peer. An app gets a separate Service name or an operator-managed domain. The proxy removes its own credentials before forwarding to the app.
+
+The [preview experiment](https://github.com/lostcoords/parcela/blob/main/specs/native-review-channel.md) sends browser requests directly to a disposable guest over a private channel. Its tests use synthetic repository and network identities. The installed dashboard cannot launch a PR.
 
 See the [installation test guide](https://github.com/lostcoords/parcela/blob/main/specs/native-installation.md) and [release checks](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) for current coverage. The remaining sections describe the released CLI.
 

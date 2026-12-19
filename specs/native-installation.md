@@ -90,6 +90,15 @@ per-account permission. See the [isolated sharing guide](native-lan.md)
 for provisioning, browser approval, trust and withdrawal. Running `up`
 always starts locally.
 
+### Optional headless and private access
+
+On Linux, use the [headless agent policy](native-headless-boot.md) for
+approved accounts that must be available at boot. The optional
+[private dashboard and app guide](native-private-access.md) covers
+terminal pairing, explicit sharing and withdrawal in the disposable
+candidate. Treat installed app supervision and remote connectivity as
+separate checks. Never give a device enrollment key to an account agent.
+
 ### Optional private inputs
 
 A project runs with its own HOME, temporary directory and cache. Tool lookup starts with `/usr/local/bin:/usr/bin:/bin`. Login shell settings, credential agents and version managers are not inherited. If the project needs more, use `parcela init --inputs` from a configured checkout. This registers the checkout and prints the owner-only path to `environment.json`. It runs no project commands. Both `parcela --json status` and the dashboard show the path.
@@ -135,4 +144,4 @@ Use `install --plan` with the intended options before applying a change. Stop af
 - `install --rotate-intermediate` replaces the signing intermediate under the existing root.
 - `uninstall --plan` lists affected resources. `uninstall` withdraws owned services and preserves source and data. System trust removal needs separate confirmation with the exact archived fingerprint.
 
-The local candidate does not enable Compose execution, a network grant, a remote dashboard or PR execution. The [evidence log](native-ingress-evidence.md) separates tests of individual components from installed behavior. This procedure does not authorize cutover on a real machine.
+The ordinary local build keeps private networking, Compose execution and PR execution disabled. The optional Linux network builds require explicit administrator policy and user consent. The [evidence log](native-ingress-evidence.md) separates tests of individual components from installed behavior. This procedure does not authorize cutover on a real machine.

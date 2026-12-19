@@ -80,6 +80,10 @@ The installer assigns a separate authorization UUID to each dashboard enrollment
 
 On startup the edge compares its recorded grants before restoring any peer monitors. It suspends old approvals even when it missed the intermediate withdrawal or crashed during an update. Unchanged grants keep their approvals. Pair again after reauthorization. If the same account still has a suspended record, inspect it with `parcela ui --devices`, revoke the exact old peer using `parcela ui --revoke NODE`, then start `parcela ui --pair` in an interactive terminal. Revoke paired devices before replacing a login whenever possible. This candidate keeps an orphaned reservation blocked if the previous account cannot confirm credential retirement.
 
+## Test approved accounts
+
+Use a fresh private test installation. Follow the [owner and browser steps](native-private-access.md) to approve a control browser, share a single app and confirm cleanup. The account snapshot and dispatch registry of a prior private prototype are incompatible. Keep the release installation and its data separate.
+
 ## Withdraw and verify
 
 Apply `schema: 1` with `tailnet: false` to withdraw persistent network authority. The device receipt and private state remain available for later explicit approval. Uninstall locks the retired edge tree. Review device removal, Service assignments and DNS in their respective administration systems.

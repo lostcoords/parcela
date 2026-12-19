@@ -1,0 +1,9 @@
+flowchart TD
+    Terminal["Owner terminal"] -->|"compare peer and code"| Agent["Account agent"]
+    Owner["Paired browser"] -->|"device name and passkey"| Edge["Private HTTPS edge"]
+    Edge -->|"current peer and session"| Agent
+    Agent -->|"approve one visitor"| Gate["App admission"]
+    Visitor["App visitor"] -->|"Service or operator domain"| Edge
+    Edge -->|"exact app destination"| Gate
+    Gate -->|"approved browser only"| Service["Verified app connection"]
+    Agent -.->|"withdraw one grant"| Gate

@@ -61,7 +61,7 @@ At `e4436800` the installed systemd guest passed 28 groups, including a valid st
 | Linux x86-64 | 576 / 15 | 31 / 2 | 320 / 11 |
 | macOS 26.7.3 arm64 | 551 / 6 | 28 / 5 | 293 / 5 |
 
-These suites overlap. `scripts/check` includes a live Caddy reference test. `scripts/check-native` runs the replacement modules and wire tests under a Caddy invocation trap. For installed N6 and N7 results, including the first latency miss, see [the systemd budget fixture](native-budget-evidence.md). The [socket ownership tests](native-listener-evidence.md) and [trust checks](native-ingress-issuer.md) cover additional opt-ins. Real macOS service installation, two installed Mac logins and system trust remain unverified. The remote dashboard, sharing, VM review and release switch remain disabled.
+These suites overlap. `scripts/check` includes a live Caddy reference test. `scripts/check-native` runs the replacement modules and wire tests under a Caddy invocation trap. For installed N6 and N7 results, including the first latency miss, see [the systemd budget fixture](native-budget-evidence.md). The [socket ownership tests](native-listener-evidence.md) and [trust checks](native-ingress-issuer.md) cover additional opt-ins. Real macOS service installation, two installed Mac logins and system trust remain unverified. That build had no remote dashboard, sharing or VM execution. See the later optional builds below.
 
 ## Installation recovery and updates
 
@@ -105,8 +105,9 @@ system installation, system trust, or concurrent installed logins.
 
 ## E · Private access integration on 19 December 2026
 
-The following checks exercise independent parts of the design. The installed
-build still provides local access only at this revision.
+These earlier checks exercise independent parts of the design. At the
+revisions in this table, installed access was local only. The next
+section records the optional installed builds.
 
 | Check | Result | Boundary |
 | --- | --- | --- |
@@ -135,3 +136,34 @@ retired credential digest. These were virtual authenticator checks. At
 `afbe18a8` the synthetic network also passed 18 Go race tests, two Rust
 adapter tests and three private ingress tests. See the [network proof](embedded-tsnet.md)
 for the limits of the identity loss feed.
+
+## Installed Linux private access on 19 December 2026
+
+Use the [disposable check commands](native-private-access.md#run-the-disposable-checks).
+The installation, service manager, OS users, process supervision, TLS and
+browsers ran in Linux guests. These results do not count as live
+tailnet, public issuance or Mac-to-Tower evidence.
+
+| Path | Observed result | Limit |
+| --- | --- | --- |
+| [N2 and B9](native-late-evidence.md) at `7ecd0456` | 100 cycles in 92.1 seconds, 12 edits in each browser and 921 and 920 SSE events across the two browsers. No reconnect. | Rails and Vite in the local guest. Late sharing used a test peer. |
+| [N6 and N7](native-budget-evidence.md) at `8c21cea6` | Three 600-request phases stayed below 15.12 ms at p99. No descriptor growth. Added p95 was 0.737 ms and peak incremental RSS was 1,336 KiB during 256 MiB transfers. | Two real guest accounts on Linux loopback. |
+| [N12](native-passkey-evidence.md) at `89b902a4` | Twelve checks in two boots. Brave and Chromium signed in with separate accounts. Interrupted comparison released the verifier. HTTP and fresh login were denied after removal. CLI suspension survived loss of the edge. Targeted dashboard revocation preserved the other sessions. | Virtual authenticators, guest PTYs, isolated NSS trust and synthetic SDK. |
+| [LAN](native-lan.md) at `7621ef18` | Eleven installed checks plus owner and visitor browser runs in Chromium and Brave. A frozen Avahi reset prevented premature reuse. | A guest-only Ethernet pair. A first run ended without a usable traceback. The diagnostic rerun passed. |
+| N9 at `ae76ded0` | Thirty-eight Linux installation checks with the actual SDK archive linked. A previous IPC version could not submit a valid stop. A slow stop hook waited for the online edge to release the run. | No enrollment, no network interface outside loopback. |
+| N9 at `b9fe156a` | Eleven installed app checks passed. Two Services, authority and destination rejection, separate browser consent, app-only cookie forwarding, SSE withdrawal, wrong and missing wildcard PEMs, operator domains with zero Service listeners and exact retirement guidance for each account. | A separate synthetic build, with operator and Service test PEMs. |
+| Withdrawal at `01ea7083` | Eight checks passed. Failure retained the exact name through local restart. A fresh verified device reopen cleared the failed advertisement without restoring a share. The sibling SSE stream, local dashboard and second Service survived a slow withdrawal during HTTP restart. | The guest injected delay and failure in the synthetic adapter. |
+| SDK at `da100b8b` | 25 Go tests under the race detector and eight Rust tests passed. The SDK rejected unknown withdrawal results and read back cleared state on reopen. | Isolated SDK instances with a synthetic authority. |
+
+A missing live approval or denied origin must keep the local service
+running. Only one external audience can hold the endpoint, including
+during verification and withdrawal. IPC version 5 reports pending stream
+drains per run. The SDK owns each registration through confirmation, even
+when an agent disconnects. `parcela doctor` reports unconfirmed private
+withdrawals to the affected owner.
+
+The [headless boot proof](native-headless-boot.md) and [guest review
+tests](native-review-channel.md) cover distinct components. There is no
+production PR launcher. Keep the replacement closed until mandatory local
+and installation checks pass. Gate optional features separately. The
+released executable still uses Caddy.
