@@ -66,11 +66,19 @@ const state = {
 };
 const plan = {
   digest: 'digest-1', declared: { files: ['new-uploads'], sqlite: ['development.sqlite'] },
-  services: [{ name: 'web', command: 'bin/serve --port $PORT', working_dir: 'web', stop: 'bin/stop',
-    depends_on: ['cache'], healthcheck: 'curl localhost:$PORT' }],
-  hooks: [{ name: 'setup', command: 'bin/setup' }], ports: ['cache'],
+  default_service: 'web', readiness_timeout_seconds: 75, environment_names: ['APP_ENV', 'SESSION_KEY'],
+  services: [
+    { name: 'api', role: 'http', command: 'bin/api', readiness_path: '/api/health?check=db' },
+    { name: 'web', role: 'http', command: 'bin/serve --port $PORT', working_dir: 'web', stop: 'bin/stop',
+      depends_on: ['api'], readiness_path: '/ready', environment_names: ['ASSET_HOST'] },
+    { name: 'worker', role: 'worker', command: 'bin/jobs', healthcheck: 'bin/check-jobs' },
+    { name: 'events', role: 'worker', command: 'bin/events' }
+  ],
+  hooks: [{ name: 'setup', command: 'bin/setup', depends_on: ['worker'] },
+    { name: 'prestart', command: 'bin/migrate', depends_on: ['worker', 'events'] }], ports: ['cache'],
   data: { resource: null, directory: '/home/ari/new-workspace/data', retained: [], usage: null, teardown: null }
 };
+let privateInputs = { set: ['SESSION_KEY'], unset: ['ASSET_HOST'] };
 const resource = { id: workspaceId(50), project: 'docs', external: false, source: workspaces[3].path, data: '/home/ari/.local/share/parcela/data/' + workspaceId(50),
   declared: { files: ['old-uploads'], sqlite: [] }, snapshots: {}, setup: { status: 'pending', generation: 7 } };
 const retirement = {
@@ -185,7 +193,7 @@ async function respond(route) {
         return ok({ approval, commands: [], worktree: { create: !!params.create, name: params.create || 'waiting',
           commit: 'b'.repeat(40), vcs: 'git', path, root: path, data_location: 'home' } });
       }
-      return ok({ approval, sharing, commands: intent === 'teardown' ?
+      return ok({ approval, sharing, environment: intent === 'up' ? privateInputs : null, commands: intent === 'teardown' ?
         [{ name: 'hooks.teardown', command: plan.data.teardown.command }] : [], source: data.command.action === 'restore' ?
         { workspace: workspaceId(44), path: '/home/ari/original', seal: '019283' } : null });
     }
@@ -256,6 +264,30 @@ try {
     await dialog.waitFor({ state: 'hidden' });
     assert.equal(writes.length, n + 1);
     assert.deepEqual(writes.at(-1), [path, data]);
+  }
+
+  async function checkStartPlan() {
+    await by('Start environment', dialog).waitFor();
+    const command = title => dialog.locator('.plan').filter({ has: page.getByText(title, { exact: true }) });
+    const web = command('web · HTTP (default)');
+    for (const value of ['bin/serve --port $PORT', 'Working directory · web', 'Requires · api',
+      'ASSET_HOST', 'GET /ready', 'bin/stop']) {
+      await web.getByText(value, { exact: true }).waitFor();
+    }
+    await command('api · HTTP').getByText('GET /api/health?check=db', { exact: true }).waitFor();
+    await command('worker · Worker').getByText('bin/check-jobs', { exact: true }).waitFor();
+    await command('events · Worker').getByText('Ready when the process starts').waitFor();
+    await command('prestart · Every start').getByText('Requires · worker, events').waitFor();
+    const setup = dialog.locator('.plan').filter({ hasText: 'bin/setup' });
+    await setup.getByText('Requires · worker', { exact: true }).waitFor();
+    for (const value of ['75 seconds excluding hook time', 'APP_ENV, SESSION_KEY', 'cache', 'Private inputs']) {
+      await dialog.getByText(value, { exact: true }).waitFor();
+    }
+    const inputs = dialog.locator('dl').filter({ hasText: 'Unset' });
+    await inputs.getByText('SESSION_KEY', { exact: true }).waitFor();
+    await inputs.getByText('ASSET_HOST', { exact: true }).waitFor();
+    assert.equal(await dialog.locator('a').count(), 0);
+    assert(await dialog.locator('#panel').evaluate(panel => panel.scrollWidth === panel.clientWidth));
   }
 
   await page.goto(origin + '/#login=' + ticket);
@@ -368,9 +400,16 @@ try {
   assert.equal(sequence, beforeCompose);
   await click('Cancel', dialog);
   delete plan.compose_file;
+  const approvedInputs = privateInputs;
+  privateInputs = null;
   await click('Start', env('docs'));
-  await dialog.getByText('bin/setup').waitFor();
-  await dialog.getByText('curl localhost:$PORT').waitFor();
+  await dialog.getByText('Private inputs could not be verified.').waitFor();
+  assert.equal(await by('Start environment', dialog).count(), 0);
+  await click('Cancel', dialog);
+  privateInputs = approvedInputs;
+  await click('Start', env('docs'));
+  await checkStartPlan();
+  await dialog.getByText('setup · Runs once for fresh data').waitFor();
   assert.equal(writes.length, 3);
   await click('Cancel', dialog);
   assert.equal(writes.length, 3);
@@ -824,6 +863,12 @@ try {
   const url = endpoint.tailnet_candidate = 'https://app-abcdef2345.example.test';
   await page.reload();
   await env('storefront').getByText('Host only').waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await click('Start', env('docs'));
+  await checkStartPlan();
+  await dialog.getByText('setup · Already complete, skipped on start').waitFor();
+  await click('Cancel', dialog);
+  await page.setViewportSize({ width: 1366, height: 900 });
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(await page.locator('a[href*=".example.test"]').count(), 0);
   await env('storefront').locator('.disclosure').click();

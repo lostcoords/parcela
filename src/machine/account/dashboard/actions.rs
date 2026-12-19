@@ -4,7 +4,7 @@ use super::{
     Agent,
     browser::Session,
     confirmation::{Intent, Pending},
-    policy, retirement, worktree,
+    retirement, worktree,
 };
 use crate::{
     machine::{
@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
+
+mod plan;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -108,29 +110,7 @@ impl Agent {
         let item = Catalog::open(&self.account, false)?.get(id)?;
         match action {
             "logs" => operation::tail(&self.account, id, None, 200),
-            "plan" => {
-                let (document, manifest) = item.checkout.confirmed(None)?;
-                let services: Vec<_> = manifest.processes.iter().map(|(name, p)| {
-                    if let Some(compose) = &p.compose {
-                        json!({"name":name,"command":format!("Review {} and run parcela up in your terminal. Private Compose dependencies have no host ports.", compose.file),
-                            "stop":"Stop recorded containers by ID. Retain volumes.","depends_on":[]})
-                    } else {
-                        json!({"name":name,"command":p.command,"working_dir":p.working_dir,"stop":p.stop,
-                            "depends_on":p.depends_on,"healthcheck":p.healthcheck})
-                    }
-                }).collect();
-                let hooks: Vec<_> = manifest
-                    .hooks
-                    .iter()
-                    .map(|(name, hook)| json!({"name":name,"command":hook.command}))
-                    .collect();
-                let preview = data::preview(&self.account, &item.checkout.resource(), &manifest)?;
-                Ok(json!({
-                    "workspace":id,"digest":policy::digest(document.as_bytes()),"source":item.checkout.source,
-                    "project":item.checkout.project_id,"revision":item.revision,"services":services,"hooks":hooks,"ports":manifest.ports,"data":preview,"declared":manifest.data,
-                    "compose_file": manifest.compose().map(|c| &c.file),
-                }))
-            }
+            "plan" => plan::review(&self.account, &item),
             _ => bail!("unknown_action"),
         }
     }

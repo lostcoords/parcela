@@ -1220,11 +1220,12 @@
       for (const item of review.commands) {
         panel.append(element('h3', '', clean(item.name)), element('pre', 'command', clean(item.command)));
       }
+      if (action === 'up' && !review.environment) throw new Error('Private inputs could not be verified.');
       if (review.environment && (review.environment.set.length || review.environment.unset.length)) {
         const names = list => list.map(clean).join(', ') || 'None';
         panel.append(element('h3', '', 'Private inputs'), fields({
           Set: code(names(review.environment.set)), Unset: code(names(review.environment.unset))
-        }), note('All commands in this workspace receive these settings. Values stay private.'));
+        }), note('These settings override project and service variables for every command. Values stay private.'));
       }
       if (!review.approval) throw new Error('Review the current state and try again.');
       footer.append(button(label, () => save(workspacePath(ws, action),
@@ -1393,21 +1394,46 @@
 
   const literal = value => typeof value === 'string' ? value : JSON.stringify(value);
 
+  function commandRole(item, plan) {
+    if (item.role === 'http') return item.name === plan.default_service ? 'HTTP (default)' : 'HTTP';
+    if (item.role === 'worker') return 'Worker';
+    if (item.role === 'compose') return 'Compose';
+    if (item.name === 'prestart') return 'Every start';
+    if (item.name === 'setup') {
+      const status = plan.data.resource?.setup.status;
+      if (status === 'complete') return 'Already complete, skipped on start';
+      if (status === 'pending') return 'Interrupted, review required';
+      return 'Runs once for fresh data';
+    }
+    throw new Error('Unknown command in this plan.');
+  }
+
   function commands(plan) {
+    const names = list => code(list.map(clean).join(', ') || 'None declared');
+    panel.append(fields({
+      'Readiness timeout': noun(plan.readiness_timeout_seconds, 'second') + ' excluding hook time',
+      'Named ports': names(plan.ports),
+      'Project variables': names(plan.environment_names)
+    }));
     for (const [title, commands] of [['Services', plan.services], ['Hooks', plan.hooks]]) {
       panel.append(element('h3', '', title));
       if (!commands.length) panel.append(note('None declared'));
       for (const item of commands) {
-        const entry = div('plan', element('strong', '', clean(item.name)),
+        const entry = div('plan', element('strong', '', clean(item.name) + ' · ' + commandRole(item, plan)),
           element('pre', 'command', clean(literal(item.command))));
         if (item.working_dir) entry.append(note('Working directory · ' + clean(item.working_dir)));
         if (item.depends_on?.length) entry.append(note('Requires · ' + item.depends_on.map(clean).join(', ')));
-        if (item.healthcheck) entry.append(note('Health check'), element('pre', 'command', clean(item.healthcheck)));
+        if (item.environment_names?.length) entry.append(element('p', 'muted', 'Service variables · ', names(item.environment_names)));
+        if (item.role === 'http') {
+          entry.append(element('p', 'muted', 'Ready when ', code('GET ' + clean(item.readiness_path)), ' returns 2xx'));
+        } else if (item.role === 'worker') {
+          if (item.healthcheck) entry.append(note('Ready when this command exits with status 0'), element('pre', 'command', clean(item.healthcheck)));
+          else entry.append(note('Ready when the process starts'));
+        }
         if (item.stop) entry.append(note('Stop'), element('pre', 'command', clean(literal(item.stop))));
         panel.append(entry);
       }
     }
-    panel.append(element('h3', '', 'Named ports'), note(plan.ports.join(', ') || 'None declared'));
   }
 
   function inspectionLabel(ws) {

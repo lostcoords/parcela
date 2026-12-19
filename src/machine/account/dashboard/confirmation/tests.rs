@@ -1,5 +1,6 @@
 use super::super::{Browser, browser};
 use super::*;
+use crate::{machine::account::Target, state::private};
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 
@@ -16,14 +17,16 @@ impl Fixture {
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         let state = root.path().canonicalize()?;
-        let mut catalog = Catalog::fixture(&state)?;
+        let mut machine = policy::tests::fixture();
+        let account = &mut machine.accounts[0];
+        account.fixture_state = Some(state.clone());
+        let mut catalog = Catalog::open(account, true)?;
         fs::write(
             state.join("parcela.yaml"),
             "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo hello'}\n",
         )?;
         let item = catalog.register(&state, None)?;
-        let machine = policy::tests::fixture();
-        let agent = Agent::new(machine.accounts[0].clone(), machine);
+        let agent = Agent::new(account.clone(), machine);
         Ok(Self {
             agent,
             catalog,
@@ -68,6 +71,68 @@ fn login(browser: &Browser, previous: Option<&str>) -> Result<String> {
     let mut headers = hyper::HeaderMap::new();
     headers.insert("cookie", cookie.split(';').next().unwrap().parse()?);
     browser::cookie(&headers).context("missing session")
+}
+
+#[tokio::test]
+async fn a_changed_probe_or_input_invalidates_start_approval() -> Result<()> {
+    let f = Fixture::new()?;
+    let agent = &f.agent;
+    let workspace = f.item.checkout.id;
+    let path = f.item.checkout.source.join("parcela.yaml");
+    let document = r#"version: 1
+project: demo
+env: {APP_MODE: mode-secret}
+services:
+  web: {command: bin/web, http: {healthcheck: /ready}}
+"#;
+    let digest = policy::digest(document.as_bytes());
+    let inputs = catalog::runtime(&agent.account, workspace).join("environment.json");
+    let id = login(&agent.browser, None)?;
+    let session = || Session::Local(id.clone());
+    let request = serde_json::to_vec(&json!({
+        "revision": f.item.revision,
+        "command": {"action":"up", "params":{"digest":digest}}
+    }))?;
+    // A variable name or value change invalidates the plan even though no
+    // displayed command changed.
+    for (before, after) in [("APP_MODE", "OTHER_MODE"), ("mode-secret", "edited")] {
+        fs::write(&path, document.replace(before, after))?;
+        let error = agent
+            .prepare(workspace, session(), &request)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("plan_changed"));
+    }
+    fs::write(&path, document)?;
+    for expected in ["environment_changed", "plan_changed"] {
+        private::write_json(
+            &inputs,
+            &json!({"SESSION_KEY":"private-secret","APP_MODE":null}),
+        )?;
+        let review = agent.prepare(workspace, session(), &request).await?;
+        assert_eq!(
+            review["environment"],
+            json!({"set":["SESSION_KEY"],"unset":["APP_MODE"]})
+        );
+        assert!(!review.to_string().contains("-secret"));
+        let approval = review["approval"].as_str().unwrap();
+        let pending = agent
+            .browser
+            .consume(session(), workspace, "up", approval)?;
+        if expected == "environment_changed" {
+            private::write_json(&inputs, &json!({"SESSION_KEY":"changed","APP_MODE":null}))?;
+        } else {
+            fs::write(&path, document.replace("/ready", "/health"))?;
+        }
+        let error = agent
+            .start(&Target::Id(workspace), Some((pending.stamp, &digest)))
+            .await
+            .err()
+            .context("stale approval allowed a start")?;
+        assert!(error.to_string().contains(expected), "{error:#}");
+        assert!(f.catalog.get(workspace)?.lease.is_none());
+    }
+    Ok(())
 }
 
 #[tokio::test]
