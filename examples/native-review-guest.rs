@@ -80,16 +80,11 @@ async fn main() -> anyhow::Result<()> {
         ],
         _ => anyhow::bail!("unsupported offline recipe"),
     };
-    let recipe = supervisor::literal(
-        "app",
-        &command,
-        &[
-            ("PORT".into(), APP_PORT.to_string()),
-            ("TMPDIR".into(), "/runtime".into()),
-        ]
-        .into(),
-        Path::new("/app"),
-    );
+    let mut inputs = std::collections::BTreeMap::from([("PORT".into(), APP_PORT.to_string())]);
+    if mode == "vite-hmr-v1" {
+        inputs.insert("TMPDIR".into(), "/runtime".into());
+    }
+    let recipe = supervisor::literal("app", &command, &inputs, Path::new("/app"));
     let mut supervisor = Supervisor::new(vec![recipe], Path::new("/runtime"))?;
     let mut tick = interval(Duration::from_millis(40));
     let listener = timeout(Duration::from_secs(5), async {
