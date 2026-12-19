@@ -155,3 +155,14 @@ Deadline tests use paused time. No private GitHub repository, actual Mac,
 tailnet, operator DNS, production image, persistent budget or crash
 reconciliation has been established by this test. Browser scripts can
 retain delivered data after the guest ends. Keep B10–B12 and N10 open.
+
+### Cancellation during startup
+
+The Stop control remains available from the boot request onward. In
+the combined Linux KVM check on 19 December 2026, the browser stopped
+a verified running emulator before admission. Chromium took 207 ms
+and Brave 202 ms. Neither received a ticket. A different synthetic
+operator session could not stop a running guest. After admission,
+cancellation and confirmed exit took 92 ms and 142 ms respectively.
+The channel check also rejected a guest-initiated open with the
+emulator still running. These tests use the offline controller above.

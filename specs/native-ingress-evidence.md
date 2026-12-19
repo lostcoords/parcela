@@ -102,3 +102,25 @@ separate listener, machine, certificate, Vite and dashboard checks as
 well. The unprivileged macOS release, native, listener and trust fixtures
 passed. Their temporary keychains and loopback probes do not verify the
 system installation, system trust, or concurrent installed logins.
+
+## E · Private access integration on 19 December 2026
+
+The following checks exercise independent parts of the design. The installed
+build still provides local access only at this revision.
+
+| Check | Result | Boundary |
+| --- | --- | --- |
+| [N6 and N7](native-budget-evidence.md#integrated-rerun-at-31998a8d) | Passed on the installed Linux guest with two UIDs | Loopback |
+| N2 at `a0980215` | 100 installed cycles in 88.9 seconds. Chromium and Brave each received 888 Rails Live events and 12 Vite edits. Neither reloaded or reconnected. | Isolated Linux KVM |
+| [Visitor pairing](native-browser-approval.md) | Two profiles in each browser, per-visitor denial, approval, stream revocation and full withdrawal | Synthetic private peer |
+| [B9](native-late-evidence.md) at `760ab57d` | Both browsers kept the same verified Rails and Vite processes. An unconfigured Host returned the application's 403. | Synthetic device listener in KVM |
+| [Embedded network](embedded-tsnet.md) | Two test nodes, exact private peer and destination, returning peer lost the old grant | Isolated control plane. Real tailnet administration is unverified. |
+| [N12 ceremony](native-passkey-evidence.md) | Both Linux browsers used virtual authenticators and a temporary trust store. | No installed remote account agent. Channel restart, durable commit and disconnect evidence still need independent checks. |
+| [B10 and B11](native-review-channel.md) | Both browsers opened the guest at its root. Early Stop, ticket replay denial, sibling traffic, withdrawal and exit passed. | Fixed offline images and synthetic approval. No GitHub or live private device. |
+
+At `f013a8b2`, Linux passed the released and native checks, including 161
+native library tests with seven ignored, 27 HTTP cases, the separate
+listener and 17 additional machine tests. The integrated macOS checks
+passed under an unprivileged account with temporary state. Machine
+installation, service management, trust and concurrent logins on macOS
+still require a disposable system. No optional capability is released.

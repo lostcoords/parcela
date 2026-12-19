@@ -59,3 +59,17 @@ Both runs returned to 15 descriptors in the edge and 11 in Alice's active agent 
 ## Scope
 
 This run covers installed Linux loopback HTTP/1.1 with explicit CA verification. The measurements do not establish all possible queue bounds, HTTP/2 behavior, sharing or browser-grant revocation. The released v0.14 same-rig comparison, macOS and other architectures remain separate checks.
+
+## Integrated rerun at 31998a8d
+
+On the same rig, 19 December 2026, the quiet baseline p99 was 2.261 ms.
+With 32 held streams it measured 2.147 ms for the other account and
+2.872 ms with 38 concurrent start and stop cycles. The limit was
+14.522 ms. The client received 1,800 valid responses and 743 consecutive
+events. The longest stop and drain took 470 ms, rounded up. Descriptor
+counts returned to their original values for all three processes.
+
+For 1,000 warm requests, p95 was 0.157 ms direct and 0.872 ms through
+the edge. The 256 MiB upload and download added at most 1,028 KiB on
+this sample. Both disconnect checks completed in under 1 ms. These
+measurements cover the installed Linux loopback path only.
