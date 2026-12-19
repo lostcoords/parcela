@@ -99,22 +99,27 @@ func (a machineIdentity) matches(b machineIdentity) bool {
 // Admission of a particular account or browser is still the Rust edge's job.
 // Never use an HTTP header, DNS name or login name as proof of identity.
 type peerIdentity struct {
-	Node tailcfg.StableNodeID `json:"node"`
-	User tailcfg.UserID       `json:"user"`
+	Node        tailcfg.StableNodeID `json:"node"`
+	User        tailcfg.UserID       `json:"user"`
+	Incarnation uint64               `json:"incarnation"`
+}
+
+func eligiblePeer(n *tailcfg.Node) bool {
+	return n != nil && n.StableID != "" && n.User > 0 && n.Sharer == 0 && !n.IsTagged() && !n.IsWireGuardOnly &&
+		n.MachineAuthorized && n.Hostinfo.Valid() && !n.Hostinfo.ShareeNode() && !n.Expired &&
+		(n.KeyExpiry.IsZero() || time.Now().Before(n.KeyExpiry))
 }
 
 func peerFor(who *apitype.WhoIsResponse, src netip.Addr) (peerIdentity, error) {
-	if who == nil || who.Node == nil || who.UserProfile == nil || !validIP(src) {
+	if who == nil || !eligiblePeer(who.Node) || who.UserProfile == nil || !validIP(src) {
 		return peerIdentity{}, errPeer
 	}
 	n := who.Node
-	if n.StableID == "" || n.User <= 0 || who.UserProfile.ID != n.User || n.Sharer != 0 || n.IsTagged() || n.IsWireGuardOnly ||
-		!n.MachineAuthorized || !n.Hostinfo.Valid() || n.Hostinfo.ShareeNode() || n.Expired ||
-		(!n.KeyExpiry.IsZero() && !time.Now().Before(n.KeyExpiry)) ||
+	if who.UserProfile.ID != n.User ||
 		!slices.Contains(n.Addresses, netip.PrefixFrom(src, src.BitLen())) {
 		return peerIdentity{}, errPeer
 	}
-	return peerIdentity{n.StableID, n.User}, nil
+	return peerIdentity{Node: n.StableID, User: n.User}, nil
 }
 
 type serviceRequest struct {

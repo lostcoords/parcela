@@ -4,11 +4,13 @@
 use super::{Destination, Device, KeyPair, Naming, Peer, Publication};
 use anyhow::{Context, Result, ensure};
 use parcela::ingress::{
-    Access, Backend, Channel, Grant, Lease, Opening, Publication as Run, tailnet,
+    Access, Backend, Channel, Claim, Grant, Lease, Opening, Publication as Run,
+    grant::{Pairing, VisitorState},
+    tailnet,
 };
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
-    server::ResolvesServerCertUsingSni,
+    server::{ClientHello, ResolvesServerCert, ResolvesServerCertUsingSni},
     sign::CertifiedKey,
 };
 use serde::Deserialize;
@@ -17,7 +19,7 @@ use std::{
     mem::ManuallyDrop,
     net::IpAddr,
     num::NonZeroU64,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 use tokio::{
@@ -33,6 +35,43 @@ struct Route {
     publication: Option<Publication>,
     ips: Option<Vec<IpAddr>>,
     wildcard: Option<KeyPair>,
+}
+
+impl Route {
+    fn verify_service(&self, device: &Device) -> Result<tailnet::Service> {
+        let publication = self.publication.context("missing Service activation")?;
+        let active = device.service(publication)?;
+        ensure!(
+            active.fqdn == self.name
+                && Some(&active.ips) == self.ips.as_ref()
+                && active.sole_host == device.status(None)?.node,
+            "changed Service binding"
+        );
+        Ok(tailnet::Service {
+            publication: publication.0,
+            ips: active.ips,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Certificates(RwLock<ResolvesServerCertUsingSni>);
+
+impl Certificates {
+    fn install(&self, name: &str, chain: &str, key: &str) -> Result<()> {
+        let key = PrivateKeyDer::from_pem_slice(key.as_bytes())?;
+        let chain = CertificateDer::pem_slice_iter(chain.as_bytes()).collect::<Result<_, _>>()?;
+        let key =
+            CertifiedKey::from_der(chain, key, &rustls::crypto::aws_lc_rs::default_provider())?;
+        self.0.write().expect("certificates").add(name, key)?;
+        Ok(())
+    }
+}
+
+impl ResolvesServerCert for Certificates {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.0.read().ok()?.resolve(hello)
+    }
 }
 
 #[derive(Deserialize)]
@@ -55,6 +94,17 @@ enum Command {
     Withdraw {
         name: String,
     },
+    Reactivate {
+        route: Route,
+    },
+    Pair {
+        name: String,
+    },
+    Confirm {
+        name: String,
+        peer: Peer,
+        code: String,
+    },
     Stop,
 }
 
@@ -62,7 +112,10 @@ struct Fixture {
     // Go keeps the real transport alive across the edge-restart test.
     device: ManuallyDrop<Device>,
     listener: tailnet::Listener,
+    claims: HashMap<String, Claim>,
+    certs: Arc<Certificates>,
     leases: HashMap<String, Lease>,
+    pairings: HashMap<String, Pairing>,
     grants: HashMap<u32, Grant>,
     tasks: JoinSet<()>,
     runtime: Runtime,
@@ -76,7 +129,7 @@ impl Fixture {
         });
         let identity = device.status(None)?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut certs = ResolvesServerCertUsingSni::new();
+        let certs = Arc::new(Certificates(RwLock::new(ResolvesServerCertUsingSni::new())));
         let mut bindings = Vec::new();
         let mut zones = HashMap::new();
         for route in routes {
@@ -86,12 +139,8 @@ impl Fixture {
             );
             let owner = Uuid::new_v4();
             let (chain, key, service) = if let Some(p) = route.publication {
-                ensure!(device.status(Some(p))? == identity, "different device");
+                let service = route.verify_service(&device)?;
                 let cert = device.certificate(Some(p))?;
-                let service = tailnet::Service {
-                    publication: p.0,
-                    ips: route.ips.context("missing Service addresses")?,
-                };
                 (cert.chain, cert.key, Some(service))
             } else {
                 let (_, zone) = route.name.split_once('.').context("missing test zone")?;
@@ -99,10 +148,7 @@ impl Fixture {
                 let cert = route.wildcard.context("missing private wildcard")?;
                 (cert.chain, zeroize::Zeroizing::new(cert.key), None)
             };
-            let key = PrivateKeyDer::from_pem_slice(key.as_bytes())?;
-            let chain =
-                CertificateDer::pem_slice_iter(chain.as_bytes()).collect::<Result<_, _>>()?;
-            certs.add(&route.name, CertifiedKey::from_der(chain, key, &provider)?)?;
+            certs.install(&route.name, &chain, &key)?;
             bindings.push((owner, route.name, service));
         }
         let naming = match naming {
@@ -116,7 +162,7 @@ impl Fixture {
                 ips: identity.ips,
             },
             naming,
-            Arc::new(certs),
+            certs.clone(),
             provider,
         )?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -124,6 +170,7 @@ impl Fixture {
             .enable_all()
             .build()?;
         let mut leases = HashMap::new();
+        let mut claims = HashMap::new();
         for (owner, name, service) in bindings {
             let claim = listener.reserve(&name, owner, Uuid::new_v4(), 1, service)?;
             let app = Arc::new(App(name.clone()));
@@ -137,12 +184,16 @@ impl Fixture {
                     "unpaired route admitted"
                 );
             }
-            leases.insert(name, claim.bind(run, app, Access::Paired)?);
+            leases.insert(name.clone(), claim.bind(run, app, Access::Paired)?);
+            claims.insert(name, claim);
         }
         Ok(Self {
             device,
             listener,
+            claims,
+            certs,
             leases,
+            pairings: HashMap::new(),
             grants: HashMap::new(),
             tasks: JoinSet::new(),
             runtime,
@@ -154,7 +205,10 @@ impl Fixture {
         while let Some(result) = self.tasks.try_join_next() {
             result?;
         }
-        ensure!(self.leases.values().all(Lease::renew), "test route expired");
+        ensure!(
+            self.leases.values().all(Lease::renew) && self.pairings.values().all(Pairing::renew),
+            "test route expired"
+        );
         match command {
             Command::Accept => {
                 let stream = self.device.accept()?.context("no verified connection")?;
@@ -163,7 +217,11 @@ impl Fixture {
                     Destination::Service { publication, fqdn } => Some((publication.0, fqdn)),
                 };
                 let evidence = tailnet::Evidence {
-                    peer: self.listener.peer(&stream.peer.node, stream.peer.user)?,
+                    peer: self.listener.peer(
+                        &stream.peer.node,
+                        stream.peer.user,
+                        stream.peer.incarnation,
+                    )?,
                     source: stream.source,
                     destination: stream.destination,
                     service,
@@ -173,7 +231,9 @@ impl Fixture {
             }
             Command::Approve { name, peer, grant } => {
                 let lease = self.leases.get(&name).context("missing route")?;
-                let peer = self.listener.peer(&peer.node, peer.user)?;
+                let peer = self
+                    .listener
+                    .peer(&peer.node, peer.user, peer.incarnation)?;
                 ensure!(!self.grants.contains_key(&grant), "duplicate test grant");
                 let token = format!("{grant:032}");
                 self.grants.insert(
@@ -186,8 +246,52 @@ impl Fixture {
                 self.runtime.block_on(grant.revoke())?;
             }
             Command::Withdraw { name } => {
+                if let Some(pairing) = self.pairings.remove(&name) {
+                    self.runtime.block_on(pairing.withdraw())?;
+                } else {
+                    let lease = self.leases.remove(&name).context("missing route")?;
+                    self.runtime.block_on(lease.withdraw())?;
+                }
+            }
+            Command::Pair { name } => {
                 let lease = self.leases.remove(&name).context("missing route")?;
-                self.runtime.block_on(lease.withdraw())?;
+                self.pairings
+                    .insert(name, lease.pairing(Duration::from_secs(60))?);
+            }
+            Command::Confirm { name, peer, code } => {
+                let pairing = self.pairings.get(&name).context("missing pairing")?;
+                let id = self
+                    .listener
+                    .peer(&peer.node, peer.user, peer.incarnation)?
+                    .identity();
+                let visitor = pairing
+                    .visitors()?
+                    .into_iter()
+                    .find(|v| {
+                        v.state == VisitorState::Requested
+                            && v.peer == id
+                            && v.code.as_ref() == Some(&code)
+                    })
+                    .context("no matching request and comparison code")?;
+                pairing.approve(visitor.id)?;
+            }
+            Command::Reactivate { route } => {
+                ensure!(!self.leases.contains_key(&route.name), "withdraw first");
+                let binding = route.verify_service(&self.device)?;
+                let run = Run {
+                    run: 1,
+                    revision: binding.publication.get(),
+                };
+                let cert = self.device.certificate(route.publication)?;
+                let claim = self
+                    .claims
+                    .get_mut(&route.name)
+                    .context("unknown Service")?;
+                self.certs.install(&route.name, &cert.chain, &cert.key)?;
+                *claim = self.listener.reactivate_service(claim, binding)?;
+                let app = Arc::new(App(route.name.clone()));
+                self.leases
+                    .insert(route.name, claim.bind(run, app, Access::Paired)?);
             }
             _ => anyhow::bail!("unexpected fixture command"),
         }

@@ -47,7 +47,7 @@ pub struct Identity {
     pub ips: Vec<IpAddr>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Service {
     pub fqdn: String,
     /// Exact administrator-verified addresses, IPv4 then IPv6 when both are present.
@@ -64,6 +64,8 @@ pub struct Publication(NonZeroU64);
 pub struct Peer {
     pub node: String,
     pub user: u64,
+    /// Valid only while the embedded client continuously verifies this peer.
+    pub incarnation: NonZeroU64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -160,6 +162,7 @@ struct Response {
     device: Option<NonZeroU64>,
     identity: Option<Identity>,
     publication: Option<Publication>,
+    service: Option<Service>,
     stream: Option<Metadata>,
     certificate: Option<KeyPair>,
 }
@@ -259,6 +262,19 @@ impl Device {
             None,
         )?
         .publication
+        .ok_or_else(protocol_error)
+    }
+
+    /// Recheck the active advertisement and its exact approved binding.
+    pub fn service(&self, publication: Publication) -> Result<Service> {
+        call(
+            Request::Status {
+                device: self.generation.get(),
+                publication: Some(publication),
+            },
+            None,
+        )?
+        .service
         .ok_or_else(protocol_error)
     }
 
@@ -367,6 +383,7 @@ mod tests {
         assert_eq!(stream.fqdn, "app-abcdef2345.tail-test.ts.net");
         assert_eq!(stream.peer.node, "client");
         assert_eq!(stream.peer.user, 27);
+        assert_eq!(stream.peer.incarnation.get(), 14);
         assert_eq!(stream.service, 7);
         assert!(stream.source.is_ipv6());
         assert_eq!(stream.destination.port(), 443);

@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
+	"tailscale.com/types/key"
 	"tailscale.com/types/views"
 )
 
@@ -88,6 +90,57 @@ func TestPeerRequiresExactUserOwnedNode(t *testing.T) {
 	}
 }
 
+func TestPeerIncarnationNeverSurvivesEvidenceLoss(t *testing.T) {
+	v4 := netip.MustParseAddr("100.64.1.4")
+	v6 := netip.MustParseAddr("fd7a:115c:a1e0::44")
+	p := tailcfg.Node{ID: 13, Key: key.NewNode().Public(), User: 3, StableID: "user-node",
+		MachineAuthorized: true, Hostinfo: (&tailcfg.Hostinfo{}).View(),
+		Addresses: []netip.Prefix{netip.PrefixFrom(v4, 32), netip.PrefixFrom(v6, 128)}}
+	who := &apitype.WhoIsResponse{Node: &p, UserProfile: &tailcfg.UserProfile{ID: p.User}}
+	var peers peerBook
+	for _, loss := range []func(){
+		func() { peers.observe(ipn.Notify{PeersRemoved: []tailcfg.NodeID{p.ID}}) },
+		func() {
+			tagged := p
+			tagged.Tags = []string{"tag:changed"}
+			peers.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&tagged}})
+			peers.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&p}})
+		},
+		func() {
+			replacement := p
+			replacement.ID++
+			replacement.StableID = "replacement"
+			_, err := peers.verify(&apitype.WhoIsResponse{Node: &replacement, UserProfile: who.UserProfile}, v4)
+			check(t, err)
+		},
+		func() {
+			if _, err := peers.verify(nil, v6); err != errPeer {
+				t.Fatal("unavailable peer lookup succeeded")
+			}
+		},
+	} {
+		before, err := peers.verify(who, v4)
+		check(t, err)
+		peers.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&p}})
+		dual, err := peers.verify(who, v6)
+		check(t, err)
+		if before != dual || before.identity.Incarnation == 0 {
+			t.Fatal("valid dual-stack peer changed identity")
+		}
+		loss()
+		select {
+		case <-before.lost:
+		default:
+			t.Fatal("lost identity retained")
+		}
+		after, err := peers.verify(who, v4)
+		check(t, err)
+		if after.identity == before.identity {
+			t.Fatal("rejoined peer inherited its prior incarnation")
+		}
+	}
+}
+
 func TestServiceProof(t *testing.T) {
 	st := testStatus()
 	id, err := identify(st, fixtureName)
@@ -156,7 +209,7 @@ var streamFixture []byte
 
 func TestStreamABI(t *testing.T) {
 	message := result{Stream: &metadata{
-		Peer:        peerIdentity{Node: "client", User: 27},
+		Peer:        peerIdentity{Node: "client", User: 27, Incarnation: 14},
 		Source:      netip.MustParseAddrPort("[fd7a:115c:a1e0::2]:44513"),
 		Destination: netip.MustParseAddrPort("[fd7a:115c:a1e0::88]:443"),
 		Service:     7, FQDN: "app-abcdef2345.tail-test.ts.net",

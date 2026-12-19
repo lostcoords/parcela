@@ -44,6 +44,7 @@ type node struct {
 	accepted     chan offer
 	slots        chan struct{}
 	certificates chan struct{}
+	peers        peerBook
 
 	change   sync.Mutex // serializes the two LocalClient advertisement operations
 	device   *endpoint
@@ -116,6 +117,10 @@ func attach(srv *tsnet.Server, c config, st *ipnstate.Status, expected *machineI
 		policy: c, identity: id, generation: generation.Add(1), accepted: make(chan offer),
 		slots: make(chan struct{}, 128), certificates: make(chan struct{}, 2),
 		services: make(map[uint64]*endpoint), stopped: make(chan struct{})}
+	if expected != nil && n.watchPeers() != nil {
+		cancel()
+		return nil, errIdentity
+	}
 	if expected != nil && (c.Dashboard || c.Names == "domains") {
 		n.device, err = n.listen(nil)
 		if err != nil {
@@ -174,6 +179,7 @@ func (n *node) watch() {
 		case <-n.ctx.Done():
 			return
 		case <-ticker.C:
+			n.peers.expire()
 			n.change.Lock()
 			ctx, cancel := context.WithTimeout(n.ctx, time.Second)
 			st, err := n.status(ctx)

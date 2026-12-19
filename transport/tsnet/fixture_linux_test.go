@@ -43,8 +43,16 @@ func (f testNetwork) startEdge(t *testing.T, routes ...edgeRoute) {
 	t.Cleanup(func() { rust(t, "stop") })
 }
 
-func (f testNetwork) peerID() peerIdentity {
-	return peerIdentity{Node: f.peer.Self.ID, User: f.peer.Self.UserID}
+func (f testNetwork) session(t *testing.T) *peerSession {
+	t.Helper()
+	id := f.control.Node(f.peer.Self.PublicKey).ID
+	f.n.peers.Lock()
+	defer f.n.peers.Unlock()
+	s := f.n.peers.current[id]
+	if s == nil || s.identity.Node != f.peer.Self.ID || s.identity.User != f.peer.Self.UserID {
+		t.Fatal("missing verified transport peer")
+	}
+	return s
 }
 
 func approve(t *testing.T, name string, peer peerIdentity, grant int) {
@@ -169,20 +177,27 @@ func (b browser) stream(t *testing.T, grant int) *http.Response {
 	return resp
 }
 
-func cancelled(t *testing.T, resp *http.Response) {
+func revokeWithin(t *testing.T, resp *http.Response, action func()) {
 	t.Helper()
 	done := make(chan error, 1)
+	start := time.Now()
 	go func() {
 		_, err := io.Copy(io.Discard, resp.Body)
 		done <- err
 	}()
+	action()
 	select {
 	case err := <-done:
 		if err == nil || errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("retained stream: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(2*time.Second - time.Since(start)):
 		t.Fatal("stream retained after revocation")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("revocation acknowledgement and stream cancellation took %s", elapsed)
+	} else {
+		t.Logf("acknowledgement and stream cancellation in %s", elapsed)
 	}
 }
 
@@ -214,13 +229,13 @@ func TestRustServiceAdmission(t *testing.T) {
 	two := f.browser(t, ctx, b.IPs[1], b.Name, false)
 	one.get(t, a.Name, 0, 403)
 	one.get(t, a.Name, 1, 403)
-	approve(t, a.Name, f.peerID(), 1)
-	approve(t, a.Name, f.peerID(), 2)
-	approve(t, b.Name, f.peerID(), 3)
-	wrongUser := f.peerID()
+	approve(t, a.Name, f.session(t).identity, 1)
+	approve(t, a.Name, f.session(t).identity, 2)
+	approve(t, b.Name, f.session(t).identity, 3)
+	wrongUser := f.session(t).identity
 	wrongUser.User++
 	approve(t, a.Name, wrongUser, 4)
-	wrongNode := f.peerID()
+	wrongNode := f.session(t).identity
 	wrongNode.Node += "-changed"
 	approve(t, a.Name, wrongNode, 5)
 	one.get(t, a.Name, 4, 403)
@@ -237,20 +252,37 @@ func TestRustServiceAdmission(t *testing.T) {
 	held := one.stream(t, 1)
 	one.get(t, a.Name, 2, 429)
 	two.get(t, b.Name, 3, 200)
-	rust(t, "revoke", "grant", 1)
-	cancelled(t, held)
+	revokeWithin(t, held, func() { rust(t, "revoke", "grant", 1) })
 	one.get(t, a.Name, 1, 403)
 	one.get(t, a.Name, 2, 200)
 
 	// Even a stale edge that still knows the old approval cannot accept
 	// the same VIP and SNI under a new Service publication.
 	held = one.stream(t, 2)
-	check(t, f.n.withdraw(a.Publication))
-	cancelled(t, held)
+	revokeWithin(t, held, func() { check(t, f.n.withdraw(a.Publication)) })
 	assertAds(t, f.n, second)
 	two.get(t, b.Name, 3, 200)
 	replacement := publish(first)
 	f.denyTLS(t, ctx, replacement.IPs[0], replacement.Name)
+	// A fresh activation updates just this reservation on the running edge.
+	rust(t, "withdraw", "name", a.Name)
+	rust(t, "reactivate", "route", replacement)
+	again := f.browser(t, ctx, a.IPs[0], a.Name, true)
+	again.get(t, a.Name, 2, 403)
+	approve(t, a.Name, f.session(t).identity, 7)
+	again.get(t, a.Name, 7, 200)
+	two.get(t, b.Name, 3, 200)
+	held = again.stream(t, 7)
+	revokeWithin(t, held, func() {
+		rust(t, "withdraw", "name", a.Name)
+		check(t, f.n.withdraw(replacement.Publication))
+	})
+	assertAds(t, f.n, second)
+	replacement = publish(first)
+	rust(t, "reactivate", "route", replacement)
+	again = f.browser(t, ctx, a.IPs[0], a.Name, true)
+	again.get(t, a.Name, 7, 403)
+	two.get(t, b.Name, 3, 200)
 	rust(t, "stop")
 	// An edge starting empty must refuse even a lingering advertisement.
 	f.startEdge(t, []edgeRoute{}...)
@@ -260,14 +292,19 @@ func TestRustServiceAdmission(t *testing.T) {
 	f.startEdge(t, replacement, b)
 	fresh := f.browser(t, ctx, a.IPs[0], a.Name, true)
 	fresh.get(t, a.Name, 2, 403)
-	approve(t, a.Name, f.peerID(), 6)
+	approve(t, a.Name, f.session(t).identity, 6)
 	fresh.get(t, a.Name, 6, 200)
 	held = fresh.stream(t, 6)
-	f.control.SetNodeCapMap(f.hostKey, serviceCaps(t, second))
-	cancelled(t, held)
+	revokeWithin(t, held, func() { f.control.SetNodeCapMap(f.hostKey, serviceCaps(t, second)) })
 	assertAds(t, f.n, second)
 	check(t, f.n.withdraw(b.Publication))
 	assertAds(t, f.n)
+}
+
+func wildcard(t *testing.T, zone string) edgeRoute {
+	t.Helper()
+	_, _, chain, key := fixtureIssuer.issue(t, "*."+zone)
+	return edgeRoute{Name: "shop-abcdefghij." + zone, Wildcard: &certificate{string(chain), string(key)}}
 }
 
 func TestRustDomainAdmission(t *testing.T) {
@@ -276,11 +313,7 @@ func TestRustDomainAdmission(t *testing.T) {
 	f := domainNetwork(t, ctx)
 	other := f
 	other.client, other.peer = startTestNode(t, ctx, f.control, "other-client", 32481)
-	wildcard := func(zone string) edgeRoute {
-		_, _, chain, key := fixtureIssuer.issue(t, "*."+zone)
-		return edgeRoute{Name: "shop-abcdefghij." + zone, Wildcard: &certificate{string(chain), string(key)}}
-	}
-	a, b := wildcard("dev-a.example"), wildcard("dev-b.example")
+	a, b := wildcard(t, "dev-a.example"), wildcard(t, "dev-b.example")
 	f.startEdge(t, a, b)
 	ip4, ip6 := f.n.identity.IPs[0], f.n.identity.IPs[1]
 	for _, name := range []string{"other.dev-a.example", "shop.localhost", f.n.identity.FQDN, "app-abcdefghij.tail-test.ts.net"} {
@@ -288,40 +321,90 @@ func TestRustDomainAdmission(t *testing.T) {
 	}
 	one := f.browser(t, ctx, ip4, a.Name, true)
 	two := f.browser(t, ctx, ip6, b.Name, true)
-	approve(t, a.Name, f.peerID(), 1)
-	approve(t, b.Name, f.peerID(), 2)
+	approve(t, a.Name, f.session(t).identity, 1)
+	approve(t, b.Name, f.session(t).identity, 2)
 	two.get(t, b.Name, 1, 403)
 	one.get(t, b.Name, 2, 421)
 	one.get(t, a.Name, 1, 200)
 	two.get(t, b.Name, 2, 200)
 	visitor := other.browser(t, ctx, ip4, a.Name, true)
 	visitor.get(t, a.Name, 1, 403)
-	approve(t, a.Name, other.peerID(), 3)
+	approve(t, a.Name, other.session(t).identity, 3)
 	visitor.get(t, a.Name, 3, 200)
 	held := visitor.stream(t, 3)
-	rust(t, "withdraw", "name", a.Name)
-	cancelled(t, held)
+	revokeWithin(t, held, func() { rust(t, "withdraw", "name", a.Name) })
+	check(t, visitor.cc.Close())
 	one.get(t, a.Name, 1, 503)
 	f.denyTLS(t, ctx, ip4, a.Name)
 	two.get(t, b.Name, 2, 200)
 	held = two.stream(t, 2)
-	changed := f.control.Node(f.peer.Self.PublicKey)
-	changed.Tags = []string{"tag:changed"}
-	f.control.UpdateNode(changed)
-	cancelled(t, held)
+	revokeWithin(t, held, func() { f.disqualify(t) })
+	f.restore(t, ctx)
+	rejoined := f.browser(t, ctx, ip4, b.Name, true)
+	rejoined.get(t, b.Name, 2, 403)
+	approve(t, b.Name, f.session(t).identity, 5)
+	rejoined.get(t, b.Name, 5, 200)
+	f.disconnect(t, rejoined)
+	// No stream remains to run the per-connection identity poll.
+	f.disqualify(t)
+	f.restore(t, ctx)
+	rejoined = f.browser(t, ctx, ip6, b.Name, true)
+	rejoined.get(t, b.Name, 5, 403)
+	approve(t, b.Name, f.session(t).identity, 6)
+	rejoined.get(t, b.Name, 6, 200)
 	survivor := other.browser(t, ctx, ip4, b.Name, true)
 	survivor.get(t, b.Name, 2, 403)
-	approve(t, b.Name, other.peerID(), 4)
+	approve(t, b.Name, other.session(t).identity, 4)
 	survivor.get(t, b.Name, 4, 200)
 	held = survivor.stream(t, 4)
 	host := f.control.Node(f.hostKey)
 	host.StableTailnetID = "changed"
-	f.control.UpdateNode(host)
-	cancelled(t, held)
-	select {
-	case <-f.n.stopped:
-	case <-time.After(3 * time.Second):
-		t.Fatal("device retained after losing the enrolled tailnet")
-	}
+	revokeWithin(t, held, func() {
+		f.control.UpdateNode(host)
+		select {
+		case <-f.n.stopped:
+		case <-time.After(2 * time.Second):
+			t.Fatal("device retained after losing the enrolled tailnet")
+		}
+	})
 	assertAds(t, f.n)
+}
+
+func (f testNetwork) disconnect(t *testing.T, b browser) {
+	t.Helper()
+	check(t, b.cc.Close())
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for len(f.n.slots) != 0 {
+		check(t, ctx.Err())
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (f testNetwork) disqualify(t *testing.T) {
+	t.Helper()
+	session := f.session(t)
+	changed := f.control.Node(f.peer.Self.PublicKey)
+	changed.Tags = []string{"tag:changed"}
+	f.control.UpdateNode(changed)
+	select {
+	case <-session.lost:
+	case <-time.After(2 * time.Second):
+		t.Fatal("disqualified peer kept its approvals")
+	}
+}
+
+func (f testNetwork) restore(t *testing.T, ctx context.Context) {
+	t.Helper()
+	changed := f.control.Node(f.peer.Self.PublicKey)
+	changed.Tags = nil
+	f.control.UpdateNode(changed)
+	for {
+		p, err := f.n.client.PeerByID(ctx, changed.ID)
+		check(t, err)
+		if eligiblePeer(p) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

@@ -34,6 +34,7 @@ type result struct {
 	Identity    *machineIdentity `json:"identity,omitempty"`
 	Device      uint64           `json:"device,omitempty"`
 	Publication uint64           `json:"publication,omitempty"`
+	Service     *serviceRequest  `json:"service,omitempty"`
 	Stream      *metadata        `json:"stream,omitempty"`
 	Certificate *certificate     `json:"certificate,omitempty"`
 	Error       string           `json:"error,omitempty"`
@@ -127,6 +128,7 @@ func dispatch(req request, fd int) (result, error) {
 			if e == nil || e.ctx.Err() != nil || e.service.approved(st) != nil {
 				return result{}, errBinding
 			}
+			return result{Identity: &n.identity, Service: e.service}, nil
 		}
 		return result{Identity: &n.identity}, nil
 	default:

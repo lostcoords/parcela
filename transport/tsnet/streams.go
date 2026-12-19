@@ -37,7 +37,7 @@ type offer struct {
 
 type delivery struct {
 	conn net.Conn
-	peer peerIdentity
+	peer *peerSession
 }
 
 func (n *node) listen(s *serviceRequest) (*endpoint, error) {
@@ -99,14 +99,14 @@ func (e *endpoint) serve(ln net.Listener, dst netip.AddrPort) {
 	}
 }
 
-func (e *endpoint) peer(src, dst netip.AddrPort) (peerIdentity, error) {
+func (e *endpoint) peer(src, dst netip.AddrPort) (*peerSession, error) {
 	ctx, cancel := context.WithTimeout(e.ctx, time.Second)
 	defer cancel()
 	who, err := e.n.client.WhoIsForIP(ctx, src.String(), dst.Addr())
-	if err != nil {
-		return peerIdentity{}, errPeer
+	if err != nil && e.ctx.Err() != nil {
+		return nil, errClosed
 	}
-	return peerFor(who, src.Addr())
+	return e.n.peers.verify(who, src.Addr())
 }
 
 func (e *endpoint) receive(c net.Conn, dst netip.AddrPort) {
@@ -136,8 +136,7 @@ func (e *endpoint) receive(c net.Conn, dst netip.AddrPort) {
 		if e.ctx.Err() != nil {
 			return
 		}
-		meta.Peer = rust.peer
-		e.transfer(c, rust.conn, meta)
+		e.transfer(c, rust.conn, meta, rust.peer)
 	case <-ctx.Done():
 		return
 	}
@@ -145,7 +144,7 @@ func (e *endpoint) receive(c net.Conn, dst netip.AddrPort) {
 
 // Both copies are interrupted even when the peer or Rust has stopped reading.
 // Neither a disconnect nor a cancelled stream waits for another body poll.
-func (e *endpoint) transfer(c, rust net.Conn, m metadata) {
+func (e *endpoint) transfer(c, rust net.Conn, m metadata, peer *peerSession) {
 	done := make(chan struct{}, 2)
 	copyTo := func(dst, src net.Conn) {
 		_, _ = io.Copy(dst, src)
@@ -164,8 +163,10 @@ loop:
 			break loop
 		case <-e.ctx.Done():
 			break loop
+		case <-peer.lost:
+			break loop
 		case <-ticker.C:
-			if got, err := e.peer(m.Source, m.Destination); err != nil || got != m.Peer {
+			if got, err := e.peer(m.Source, m.Destination); err != nil || got != peer {
 				break loop
 			}
 		}
@@ -202,10 +203,12 @@ func (n *node) take(ctx context.Context, rust net.Conn) (metadata, error) {
 		if err != nil || o.ctx.Err() != nil {
 			return metadata{}, errIdle
 		}
-		o.meta.Peer = peer
+		o.meta.Peer = peer.identity
 		select {
 		case o.writer <- delivery{rust, peer}:
 			return o.meta, nil
+		case <-peer.lost:
+			return metadata{}, errIdle
 		case <-o.ctx.Done():
 			return metadata{}, errIdle
 		case <-ctx.Done():

@@ -1,7 +1,9 @@
 //! Private app ingress. Compiled only for the isolated transport check.
 //! The trusted adapter supplies the enrolled device and the original,
 //! verified stream metadata. No account, project or HTTP input reaches here.
-use super::{Binding, Claim, Edge, Names, Reservation, ServerLifetime, Source, issuer, policy};
+use super::{
+    Binding, Claim, Edge, Entry, Names, Reservation, ServerLifetime, Source, issuer, policy,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
@@ -34,6 +36,7 @@ pub struct Peer {
     tailnet: String,
     node: String,
     user: NonZeroU64,
+    incarnation: NonZeroU64,
 }
 
 impl Peer {
@@ -45,9 +48,13 @@ impl Peer {
         self.user.get()
     }
 
-    /// Both addresses of a dual-stack peer represent the same grant.
+    /// Both address families share an identity only while the transport
+    /// continuously verifies it. A rejoining peer must pair again.
     pub fn identity(&self) -> String {
-        format!("tsnet/{}/{}/{}", self.tailnet, self.node, self.user)
+        format!(
+            "tsnet/{}/{}/{}/{}",
+            self.tailnet, self.node, self.user, self.incarnation
+        )
     }
 }
 
@@ -67,7 +74,7 @@ pub struct Listener {
 }
 
 fn valid_id(id: &str) -> bool {
-    (1..=128).contains(&id.len())
+    (1..=100).contains(&id.len())
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
@@ -140,12 +147,13 @@ impl Listener {
         })
     }
 
-    pub fn peer(&self, node: &str, user: u64) -> Result<Peer> {
+    pub fn peer(&self, node: &str, user: u64, incarnation: NonZeroU64) -> Result<Peer> {
         ensure!(valid_id(node), "invalid peer node");
         Ok(Peer {
             tailnet: self.device.tailnet.clone(),
             node: node.into(),
             user: NonZeroU64::new(user).context("invalid peer user")?,
+            incarnation,
         })
     }
 
@@ -197,6 +205,44 @@ impl Listener {
         self.edge.routes.retire(claim)
     }
 
+    /// The hostname and approved VIPs stay reserved to the same owner.
+    /// Only the embedded device's monotonically increasing activation ID
+    /// changes. An old handle or TLS connection cannot use the new slot.
+    pub fn reactivate_service(&self, claim: &Claim, verified: Service) -> Result<Claim> {
+        let mut names = self.edge.routes.names.write().expect("route directory");
+        let old = names
+            .entries
+            .get(&claim.name)
+            .filter(|entry| entry.owned_by(claim))
+            .context("retired binding")?;
+        let Binding::Tailnet(Target::Service(previous)) = &old.binding else {
+            anyhow::bail!("expected Service binding");
+        };
+        ensure!(
+            previous.ips == verified.ips && previous.publication < verified.publication,
+            "changed VIPs or stale Service activation"
+        );
+        ensure!(
+            old.reservation.current().is_none(),
+            "Service still published"
+        );
+        let target = Target::Service(verified);
+        target.check_unique(&names, &claim.name)?;
+        let next = Arc::new(Entry::new(
+            Binding::Tailnet(target),
+            old.id,
+            old.account,
+            old.limits.clone(),
+        ));
+        let updated = Claim {
+            reservation: Arc::downgrade(&next.reservation),
+            ..claim.clone()
+        };
+        old._lifetime.send_replace(());
+        names.entries.insert(claim.name.clone(), next);
+        Ok(updated)
+    }
+
     /// Bound queued handshakes before spawning work. Only an adapter-owned
     /// connected socket pair carries TLS. Never listen on a host address.
     pub fn accept(
@@ -228,10 +274,12 @@ pub(super) enum Target {
 }
 
 impl Target {
-    pub(super) fn check_unique(&self, names: &Names) -> Result<()> {
+    pub(super) fn check_unique(&self, names: &Names, hostname: &str) -> Result<()> {
         if let Self::Service(service) = self {
-            for entry in names.entries.values() {
-                if let Binding::Tailnet(Self::Service(other)) = &entry.binding {
+            for (name, entry) in &names.entries {
+                if name != hostname
+                    && let Binding::Tailnet(Self::Service(other)) = &entry.binding
+                {
                     ensure!(
                         service.publication != other.publication
                             && !service.ips.iter().any(|ip| other.ips.contains(ip)),
@@ -392,7 +440,8 @@ mod tests {
         let Binding::Tailnet(target) = &entry.binding else {
             panic!("expected private target")
         };
-        let peer = || apps.peer("peer", 27).unwrap();
+        let incarnation = NonZeroU64::new(5).unwrap();
+        let peer = || apps.peer("peer", 27, incarnation).unwrap();
         let _grant = lease
             .approve(
                 &peer().identity(),
@@ -421,9 +470,35 @@ mod tests {
             apps.accept(tls, evidence(7, FIRST, "100.64.0.2:1443"))
                 .is_err()
         );
-        assert!(apps.peer("peer", 0).is_err());
-        assert!(apps.peer("other/peer", 27).is_err());
+        assert!(apps.peer("peer", 0, incarnation).is_err());
+        assert!(apps.peer("other/peer", 27, incarnation).is_err());
+        assert_ne!(
+            peer().identity(),
+            apps.peer("peer", 27, NonZeroU64::new(6).unwrap())
+                .unwrap()
+                .identity()
+        );
+        assert!(
+            apps.reactivate_service(&claim, service(8, "100.64.0.2").unwrap())
+                .is_err()
+        );
         drop(lease);
         assert!(!admits(evidence(7, FIRST, "100.64.0.2:443")));
+        for stale in [
+            service(7, "100.64.0.2"),
+            service(6, "100.64.0.2"),
+            service(8, "100.64.0.3"),
+        ] {
+            assert!(apps.reactivate_service(&claim, stale.unwrap()).is_err());
+        }
+        let updated = apps
+            .reactivate_service(&claim, service(8, "100.64.0.2").unwrap())
+            .unwrap();
+        assert!(!apps.retire(&claim));
+        assert!(
+            apps.reactivate_service(&claim, service(9, "100.64.0.2").unwrap())
+                .is_err()
+        );
+        assert!(apps.retire(&updated));
     }
 }

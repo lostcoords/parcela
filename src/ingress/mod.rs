@@ -115,6 +115,26 @@ struct Entry {
     _lifetime: watch::Sender<()>,
 }
 
+impl Entry {
+    fn new(binding: Binding, id: Uuid, account: Uuid, limits: Arc<Limits>) -> Self {
+        let (lifetime, stopped) = watch::channel(());
+        Self {
+            binding,
+            reservation: Arc::new(Reservation::new(account, stopped)),
+            id,
+            account,
+            limits,
+            _lifetime: lifetime,
+        }
+    }
+
+    fn owned_by(&self, claim: &Claim) -> bool {
+        self.id == claim.id
+            && self.account == claim.account
+            && claim.reservation.ptr_eq(&Arc::downgrade(&self.reservation))
+    }
+}
+
 #[derive(Default)]
 struct Names {
     retired: HashSet<String>,
@@ -177,7 +197,7 @@ impl Registry {
             Binding::Loopback(purpose) => *purpose,
             #[cfg(feature = "tailnet-fixture")]
             Binding::Tailnet(target) => {
-                target.check_unique(&names)?;
+                target.check_unique(&names, hostname)?;
                 Some(Access::Paired)
             }
         };
@@ -206,36 +226,25 @@ impl Registry {
             limits.streams.limit() == streams,
             "account quota changed without policy reload"
         );
-        let (lifetime, stopped) = watch::channel(());
-        let reservation = Arc::new(Reservation::new(account, stopped));
+        let entry = Arc::new(Entry::new(binding, id, account, limits));
         if purpose == Some(Access::Dashboard) {
-            let mut current = limits.dashboard.current.write().expect("dashboard");
+            let mut current = entry.limits.dashboard.current.write().expect("dashboard");
             ensure!(
                 current
                     .as_ref()
                     .is_none_or(|(_, slot)| slot.upgrade().is_none_or(|r| r.current().is_none())),
                 "active dashboard already reserved"
             );
-            *current = Some((hostname.to_owned(), Arc::downgrade(&reservation)));
+            *current = Some((hostname.to_owned(), Arc::downgrade(&entry.reservation)));
         }
         let claim = Claim {
             purpose,
             name: hostname.into(),
             id,
             account,
-            reservation: Arc::downgrade(&reservation),
+            reservation: Arc::downgrade(&entry.reservation),
         };
-        names.entries.insert(
-            hostname.to_owned(),
-            Arc::new(Entry {
-                binding,
-                reservation,
-                id,
-                account,
-                limits,
-                _lifetime: lifetime,
-            }),
-        );
+        names.entries.insert(hostname.to_owned(), entry);
         Ok(claim)
     }
 
@@ -271,13 +280,11 @@ impl Registry {
 
     fn detach(&self, claim: &Claim, tombstone: bool) -> bool {
         let mut names = self.names.write().expect("route directory");
-        if !names.entries.get(&claim.name).is_some_and(|entry| {
-            entry.id == claim.id
-                && entry.account == claim.account
-                && claim
-                    .reservation
-                    .ptr_eq(&Arc::downgrade(&entry.reservation))
-        }) {
+        if !names
+            .entries
+            .get(&claim.name)
+            .is_some_and(|entry| entry.owned_by(claim))
+        {
             return false;
         }
         if let Some(entry) = names.entries.remove(&claim.name) {
