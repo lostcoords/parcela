@@ -61,6 +61,8 @@ pub struct Launch {
     pub tailnet_candidates: std::collections::BTreeMap<String, String>,
     pub document: String,
     pub inputs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_digest: Option<String>,
     pub boot: String,
 }
 

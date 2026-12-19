@@ -239,6 +239,15 @@ try {
   await confirm('Stop environment', '/api/workspaces/' + workspaceId(1) + '/down', { run: workspaceId(101) });
 
   const docs = '/api/workspaces/' + workspaceId(4) + '/';
+  plan.compose_file = 'compose.yaml';
+  const beforeCompose = sequence;
+  await click('Start', env('docs'));
+  await dialog.getByText(/Start this checkout from your terminal/).waitFor();
+  await dialog.getByText('compose.yaml', {exact:true}).waitFor();
+  assert.equal(await by('Start environment', dialog).count(), 0);
+  assert.equal(sequence, beforeCompose);
+  await click('Cancel', dialog);
+  delete plan.compose_file;
   await click('Start', env('docs'));
   await dialog.getByText('bin/setup').waitFor();
   await dialog.getByText('curl localhost:$PORT').waitFor();

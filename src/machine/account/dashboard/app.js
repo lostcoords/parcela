@@ -1230,7 +1230,12 @@
           note('Optional. Save a JSON object here with permissions 600. Strings set variables and null removes them. Trusted commands can read every value. Stop and start to apply edits.'));
       }
       const ready = dataReview(ws, plan);
-      if (ready) {
+      if (plan.compose_file) {
+        panel.append(div('warning', icon('issues'),
+          'Start this checkout from your terminal. Docker access is privileged. Review ',
+          code(clean(plan.compose_file)), ' and your private DOCKER_HOST before running ',
+          code('parcela up'), '. Named volumes stay on the selected engine.'));
+      } else if (ready) {
         await prepare(ws, 'up', { digest }, 'Start environment', 'Start requested', { glyph: 'start', classes: 'primary' });
       }
     } catch (error) {

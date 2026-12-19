@@ -1,0 +1,149 @@
+# Private Compose dependencies for a trusted Linux checkout
+
+**B8 candidate.** The native account supervisor supports a small offline
+subset of Compose. It can start a local application that runs commands
+inside dependencies and consumes their results. Each dependency uses
+[Docker's `none` network](https://docs.docker.com/engine/network/drivers/none/).
+There is no host TCP address or forwarding for a container. Keep a database
+that needs a host TCP connection in the separate loopback recipe. This
+feature is disabled on macOS.
+
+## Before granting access
+
+[Docker daemon access is privileged](https://docs.docker.com/engine/security/).
+Use a trusted account, project and preloaded images on an engine the account
+is already allowed to operate. Giving the project access to this engine also
+allows its own commands to control Docker. The checks here protect the
+identity of resources managed by Parcela. Use a disposable VM for untrusted
+code. The edge, issuer and review guests need no Docker socket.
+
+For the Linux candidate install `/usr/bin/docker` and the system Compose
+plugin separately. The operator starts and manages the daemon. Parcela
+never grants Docker group access, starts Docker, pulls or builds images.
+Docker has its own storage, account and backup policies.
+
+Review both project files in the checkout. Run `parcela init --inputs`
+there. In the owner-only JSON file it names, set `DOCKER_HOST` explicitly.
+Use mode 600. This example selects the trusted local machine daemon.
+
+```json
+{"DOCKER_HOST":"unix:///run/docker.sock"}
+```
+
+A rootless daemon at `unix:///run/user/UID/docker.sock` is a separate
+selection. Substitute your numeric account ID. Rootless Docker still needs
+a live acceptance run. The candidate accepts no remote socket, context
+alias or additional Docker or Compose environment overrides. Reusing the
+checkout on a different engine requires inspecting the old resources first.
+
+## Example with a private named volume
+
+This example assumes a trusted, preloaded `shop-fixtures:local` image with
+`/usr/bin/bash`, `/usr/bin/sleep` and `/usr/bin/cat`. Put `compose.yaml`
+at the checkout root.
+
+```yaml
+services:
+  writer:
+    image: shop-fixtures:local
+    network_mode: none
+    command: [/usr/bin/sleep, '900']
+    volumes: [records:/data]
+  reader:
+    image: shop-fixtures:local
+    network_mode: none
+    command: [/usr/bin/sleep, '900']
+    volumes: [records:/data:ro]
+volumes:
+  records: {}
+```
+
+In `parcela.yaml`, list every dependency and use its verified container
+ID from the host process or hook. Here `bin/web` is the project's own
+foreground server. It must listen on `127.0.0.1:$PORT` and answer at `/`.
+The example dependencies exit after 15 minutes, which also stops this graph.
+
+```yaml
+version: 1
+project: shop
+hooks:
+  setup:
+    depends_on: [dependencies]
+    command: |
+      set -eu
+      docker exec "$PARCELA_COMPOSE_WRITER_ID" /usr/bin/bash -c 'printf ready > /data/seed'
+      test "$(docker exec "$PARCELA_COMPOSE_READER_ID" /usr/bin/cat /data/seed)" = ready
+services:
+  dependencies:
+    compose:
+      file: compose.yaml
+      services: [writer, reader]
+  web:
+    depends_on: [dependencies]
+    command: exec bin/web
+    http:
+      healthcheck: /
+```
+
+Run `parcela up` from the owner terminal. Only the owner terminal can
+start a Compose workspace. The dashboard can review and stop it. Ordinary
+setup and prestart hooks wait for all selected container processes and any
+image health checks. Each process receives `PARCELA_COMPOSE_<SERVICE>_ID`.
+Letters become uppercase and dots and hyphens become underscores. Names
+must stay unique after that conversion.
+
+Only the fields shown in `compose.yaml` are accepted. The argument list
+and private named volumes are optional. Use up to eight services and
+sixteen named volumes. Every volume defined by an image must have an
+explicit named mount. There are no file includes, overrides, interpolation,
+builds, published ports, privileged options or bind mounts in the generated
+configuration. The Compose node must be independent. A host command is
+required.
+
+## What happens on start and stop
+
+After machine port reservation, the account supervisor verifies the local
+socket and engine ID. It reserves a random claim and a Compose project name
+based on the workspace UUID. It sends a generated document through a
+private descriptor to [Compose create](https://docs.docker.com/reference/cli/docker/compose/create/)
+with building, pulling and recreation disabled. It checks every stopped
+object and records the exact IDs before starting a container. Labels, the
+image and command fingerprint, named volumes, mount destinations and access
+modes, network isolation and the original engine must agree.
+
+Use `parcela down` to stop the host graph and then the recorded containers.
+The supervisor checks the engine and IDs again. Containers and named
+volumes stay on the daemon between runs. Parcela never runs `compose down`
+or removes volumes. Parcela data snapshots only cover declared project
+files and SQLite data. Back up Docker volumes separately.
+
+The owner can inspect `~/.local/share/parcela/resources/WORKSPACE.json`
+and compare the stored daemon, IDs and retained volumes with the original
+engine. The inventory stays outside disposable settings. Do not disclose
+its contents, edit it or delete it to bypass a check. An interrupted
+creation or a changed Compose file requires inspection. An interrupted
+launch retains the stop obligation until the original daemon proves which
+containers started. After correcting an unavailable engine, inspect
+`parcela status` and retry `parcela -w WORKSPACE down --if-run RUN`
+when requested. A retry cannot select an identically named replacement.
+
+## Isolated evidence
+
+`scripts/check-compose-vm` boots a disposable Linux KVM guest with no
+network adapter, a local daemon and an image assembled from signed guest
+packages. Supply signed Arch bootstrap, Docker, Compose, containerd,
+runc, libpathrs, Python and any required shared-library packages in that
+order. Their detached signatures must be adjacent.
+
+The installed test exercises two same-label HTTPS checkouts, setup through
+exact writer and reader IDs, agent-side refusal of dashboard start, a
+killed workspace owner, a changed file and context, stale stop, withdrawal
+after a dependency exits and stop with a missing checkout. A replacement
+daemon on the original socket must leave cleanup pending. The original
+daemon and exact run can finish it. Independent stopped-resource tests
+cover foreign labels, cross-project network modes, interrupted cleanup
+and retained volume bytes.
+
+This proof uses an unprivileged account with explicit access to the
+guest's rootful Docker daemon. It covers neither Docker Desktop nor
+rootless execution. Container port publication remains unavailable.

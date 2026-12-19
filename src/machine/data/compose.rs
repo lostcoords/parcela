@@ -1,10 +1,14 @@
-//! Ownership checks for stopped Compose resources. Nothing here starts an
-//! image, publishes a port or runs "compose down". Native Compose launch
-//! remains gated on proving container port ownership. A volume is always
-//! retained, even when all of its observable properties match.
+//! Trusted account only. Compose may create stopped offline dependencies.
+//! Start and stop use the recorded IDs after checking the daemon, immutable
+//! ownership, mounts and network scope. A volume is always retained.
+
+mod recipe;
+mod runtime;
 use super::{Account, Inventory, Manifest, Resource, Workspace};
 use crate::{process, project::compose::service_name, state::private::Identity};
 use anyhow::{Context, Result, ensure};
+pub(in crate::machine) use recipe::Project;
+pub(in crate::machine) use runtime::{Session, stop};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -12,7 +16,7 @@ use std::{
     fs,
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -37,6 +41,8 @@ pub struct Binding {
     networks: BTreeSet<String>,
     volumes: BTreeSet<String>,
     observed: Option<Cleanup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program: Option<runtime::Program>,
     #[serde(default)]
     pub(super) cleanup_started: bool,
 }
@@ -90,21 +96,31 @@ impl Client {
     }
 
     fn query(&self, args: &[&str]) -> Result<String> {
+        self.execute(args, Stdio::null(), 5)
+    }
+
+    fn execute(&self, args: &[&str], input: Stdio, seconds: u64) -> Result<String> {
         ensure!(self.socket.matches(&self.path), "Docker socket changed");
         let mut cmd = Command::new("/usr/bin/docker");
         cmd.current_dir("/")
             .env_clear()
             .env("PATH", "/usr/bin")
             .env("HOME", "/nonexistent")
+            .env("COMPOSE_DISABLE_ENV_FILE", "1")
             .args(["--config", "/nonexistent", "--host"])
             .arg(format!("unix://{}", self.path.display()))
             .args(args);
         let timeout = self.deadline.saturating_duration_since(Instant::now());
         ensure!(!timeout.is_zero(), "Docker inspection timed out");
-        let output = process::capture(&mut cmd, timeout.min(Duration::from_secs(5)), 4_000_000)?;
+        let output = process::capture_with_input(
+            &mut cmd,
+            timeout.min(Duration::from_secs(seconds)),
+            4_000_000,
+            input,
+        )?;
         ensure!(
             self.socket.matches(&self.path) && output.status.success(),
-            "Docker inspection failed"
+            "Docker command failed or socket changed"
         );
         Ok(String::from_utf8(output.stdout)?.trim().to_owned())
     }
@@ -156,6 +172,14 @@ impl Client {
 impl Binding {
     fn reserve(resource: &Resource, manifest: &Manifest, context: Engine) -> Result<Self> {
         let compose = manifest.compose().context("no Compose service declared")?;
+        Self::reserve_spec(resource, compose, context)
+    }
+
+    fn reserve_spec(
+        resource: &Resource,
+        compose: &crate::project::config::Compose,
+        context: Engine,
+    ) -> Result<Self> {
         ensure!(
             !compose.started.is_empty() && compose.ports.is_empty() && compose.routes.is_empty(),
             "only resolved Compose projects without published ports can be inspected"
@@ -189,6 +213,7 @@ impl Binding {
             volumes: names(&compose.volumes)?,
             networks: names(&compose.networks)?,
             observed: None,
+            program: None,
             cleanup_started: false,
         })
     }
@@ -260,6 +285,14 @@ impl Binding {
     }
 
     fn inspect(&self, record: &Resource) -> Result<Cleanup> {
+        self.observe(record, true).map(|(scope, _)| scope)
+    }
+
+    fn observe(
+        &self,
+        record: &Resource,
+        stopped: bool,
+    ) -> Result<(Cleanup, BTreeMap<String, runtime::State>)> {
         ensure!(
             self.resource == record.id
                 && self.enrollment == record.enrollment
@@ -308,19 +341,26 @@ impl Binding {
                 "unverified Compose network"
             );
         }
+        let mut states = BTreeMap::new();
         for id in client.objects("container", &self.project)? {
             let container = client.inspect("container", &id)?;
             let key = self.key(&container["Config"]["Labels"], "service")?;
             ensure!(
                 self.services.contains(&key)
                     && container["Id"] == id
-                    && matches!(
-                        container["State"]["Status"].as_str(),
-                        Some("created" | "exited")
-                    )
+                    && id.len() == 64
+                    && id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && (!stopped
+                        || matches!(
+                            container["State"]["Status"].as_str(),
+                            Some("created" | "exited")
+                        ))
                     && self.private_network(&container, &result.networks),
                 "Compose container must be stopped and private"
             );
+            if let Some(program) = &self.program {
+                states.insert(key.clone(), program.state(&key, &container)?);
+            }
             for mount in container["Mounts"]
                 .as_array()
                 .context("missing container mounts")?
@@ -339,7 +379,7 @@ impl Binding {
             );
         }
         ensure!(client.daemon()? == self.daemon, "Docker engine changed");
-        Ok(result)
+        Ok((result, states))
     }
 
     fn verify(&self, scope: &Cleanup) -> Result<()> {
@@ -420,6 +460,13 @@ impl Inventory {
         ensure!(
             matches!(action, Inspection::Record) == binding.observed.is_none(),
             "incomplete or already recorded Compose assignment"
+        );
+        ensure!(
+            !binding
+                .program
+                .as_ref()
+                .is_some_and(runtime::Program::active),
+            "stop Compose dependencies before inspecting cleanup"
         );
         let scope = binding.inspect(&record)?;
         binding.verify(&scope)?;

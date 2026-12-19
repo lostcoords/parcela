@@ -130,9 +130,14 @@ impl Agent {
         };
         let (document, manifest) = item.checkout.confirmed(digest)?;
         ensure!(
-            manifest.compose().is_none(),
-            "compose_unavailable: this installation cannot yet verify published container ports"
+            digest.is_none() || manifest.compose().is_none(),
+            "compose_cli_required: review the Compose file and start from the owner terminal"
         );
+        let project = data::compose::Project::read(
+            &item.checkout.resource(),
+            &manifest,
+            &inputs.launch.environment,
+        )?;
         ensure!(
             manifest.services.values().all(|s| !s.wildcard),
             "wildcard routes are unavailable"
@@ -180,11 +185,12 @@ impl Agent {
                 tailnet_candidates,
                 document,
                 inputs: inputs.fingerprint,
+                compose_digest: project.as_ref().map(|p| p.digest.clone()),
                 boot: process::boot_id()?,
             };
             launch.candidates(&mut inputs.launch)?;
             native::plan(
-                &manifest,
+                project.as_ref().map_or(&manifest, |p| &p.host),
                 &launch.workspace(&manifest),
                 &root,
                 &launch.services(),

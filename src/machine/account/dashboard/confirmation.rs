@@ -248,11 +248,17 @@ impl Agent {
                 launch_hash = Some(policy::digest(record.document.as_bytes()));
                 if let Intent::Restart { service, .. } = &command {
                     item.checkout.confirmed(launch_hash.as_deref())?;
+                    ensure!(
+                        manifest.compose().is_none(),
+                        "compose_cli_required: restart this workspace from the owner terminal"
+                    );
                     let process = manifest.processes.get(service).context("unknown service")?;
                     commands.push(json!({"name":service,"command":process.command}));
                 } else {
                     for (name, p) in manifest.processes {
-                        if let Some(stop) = p.stop {
+                        if p.compose.is_some() {
+                            commands.push(json!({"name":name,"command":"Stop recorded containers by ID. Retain volumes."}));
+                        } else if let Some(stop) = p.stop {
                             commands.push(json!({"name":name,"command":stop}));
                         }
                     }
@@ -271,6 +277,10 @@ impl Agent {
             | Intent::Setup { digest, .. } => {
                 ensure!(item.lease.is_none(), "stop the workspace first");
                 let (_, manifest) = item.checkout.confirmed(Some(digest))?;
+                ensure!(
+                    !matches!(command, Intent::Up { .. }) || manifest.compose().is_none(),
+                    "compose_cli_required: review the Compose file and run parcela up in your terminal"
+                );
                 if let Intent::Restore { name, .. } = &command {
                     origin = Some(data::review_source(
                         &self.account,

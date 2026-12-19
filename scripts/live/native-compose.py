@@ -1,0 +1,202 @@
+"""Installed account proof inside the networkless Docker fixture only."""
+import importlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import ssl
+import sys
+import subprocess
+
+guest = importlib.import_module("native-accounts")
+MANIFEST = """version: 1
+project: samples
+ports: [cache]
+hooks:
+  setup:
+    depends_on: [dependencies]
+    command: |
+      set -eu
+      test -n "$PARCELA_COMPOSE_WRITER_ID"
+      test "$(docker exec "$PARCELA_COMPOSE_READER_ID" /usr/bin/cat /data/value)" = available
+      printf 'setup\\n' >> setup-count
+services:
+  web:
+    depends_on: [dependencies]
+    command: exec /usr/bin/python -u /native-app.py
+    http: {healthcheck: /}
+  dependencies:
+    compose:
+      file: compose.yaml
+      services: [reader, writer]
+"""
+COMPOSE = """services:
+  writer:
+    image: parcela-fixture:offline
+    network_mode: none
+    command: [/usr/bin/bash, -c, "printf available >/data/value; exec /usr/bin/sleep 900"]
+    volumes: [items:/data]
+  reader:
+    image: parcela-fixture:offline
+    network_mode: none
+    command: [/usr/bin/sleep, '900']
+    volumes: [items:/data:ro]
+volumes:
+  items: {}
+"""
+
+
+def cli(path, *command, success=True):
+    selector = ["-C", str(path)] if path else []
+    data = guest.run("alice", "env", "DOCKER_HOST=unix:///run/must-not-use.sock",
+                     "DOCKER_CONTEXT=must-not-use", "/usr/local/bin/parcela", "--json",
+                     *selector, *command, success=success)
+    return json.loads(data)
+
+
+def docker(*args):
+    return subprocess.check_output(["docker", *args], timeout=15, text=True).strip()
+
+
+def owned(path, content):
+    path.write_text(content)
+    path.chmod(0o600)
+    shutil.chown(path, "alice", "alice")
+
+
+def prepare(name):
+    source = Path("/home/alice") / name
+    source.mkdir(mode=0o700)
+    shutil.chown(source, "alice", "alice")
+    owned(source / "parcela.yaml", MANIFEST)
+    owned(source / "compose.yaml", COMPOSE)
+    owned(source / "compose.override.yaml", "unsupported: must-not-load\n")
+    owned(source / ".env", "DOCKER_HOST=unix:///run/must-not-use.sock\n")
+    private = Path(cli(source, "init", "--inputs")["environment_file"])
+    assert "compose_context" in cli(source, "up", success=False)["error"]
+    owned(private, '{"DOCKER_HOST":"unix:///run/docker.sock"}')
+    return source
+
+
+def inventory(workspace):
+    filename = Path("/home/alice/.local/share/parcela/resources") / (workspace + ".json")
+    assert filename.stat().st_mode & 0o777 == 0o600
+    return json.loads(filename.read_text())["compose"]
+
+
+def verify(source, status):
+    assert status["ready"] and not status["shares"]
+    assert (source / "setup-count").read_text() == "setup\n"
+    project = inventory(status["workspace"])
+    assert project["program"]["active"]["run"] == status["run"]
+    assert project["project"] == "parcela-" + status["workspace"].replace("-", "")
+    ids = project["observed"]["containers"]
+    assert set(ids) == {"reader", "writer"}
+    containers = json.loads(docker("container", "inspect", *ids.values()))
+    for item in containers:
+        assert item["State"]["Running"] and item["HostConfig"]["NetworkMode"] == "none"
+        assert not item["HostConfig"]["PortBindings"] and not item["NetworkSettings"]["Ports"]
+        assert item["Mounts"][0]["Name"] == project["project"] + "_items"
+    response, body = guest.request(status["endpoints"][0]["url"])
+    assert response.status == 200 and json.loads(body)["url"] == status["endpoints"][0]["url"]
+    return ids
+
+
+def exercise():
+    a, b = prepare("left"), prepare("right")
+    settings = a / "compose.yaml"
+    owned(settings, COMPOSE.replace("    command:", "    ports: ['5432']\n    command:"))
+    assert "compose_config" in cli(a, "up", success=False)["error"]
+    assert not (a / "setup-count").exists() and not docker("ps", "-q")
+    owned(settings, COMPOSE)
+    guest.CHECKOUT = "left"
+    origin, headers = guest.dashboard("alice")
+    item = cli(a, "status")
+    api = "/api/workspaces/" + item["workspace"]
+    _, body = guest.request(origin, api + "/plan", headers=headers)
+    plan = json.loads(body)
+    assert plan["compose_file"] == "compose.yaml" and b"docker compose up" not in body
+    command = {"action": "up", "params": {"digest": plan["digest"]}}
+    guest.request(origin, api + "/prepare", {"revision": item["revision"], "command": command},
+                  headers=headers, status=409)
+    assert not (a / "setup-count").exists() and not docker("ps", "-q")
+    print("PASS owner-only context, dashboard start refused and no published ports before setup", flush=True)
+    first = cli(a, "up")
+    ids = verify(a, first)
+    second = cli(b, "up")
+    other = verify(b, second)
+    assert first["name"] == second["name"] and first["workspace"] != second["workspace"]
+    assert not set(ids.values()).intersection(other.values())
+    docker("exec", ids["writer"], "/usr/bin/bash", "-c", "printf mine >/data/only-here")
+    docker("exec", other["reader"], "/usr/bin/bash", "-c", "test ! -e /data/only-here")
+    print("PASS two same-label HTTPS workspaces use independent private Compose volumes before setup", flush=True)
+    os.kill(first["owner_pid"], signal.SIGKILL)
+    guest.poll(lambda: cli(a, "status")["owner_pid"] not in (None, first["owner_pid"]))
+    recovered = cli(a, "status", "--wait")
+    assert recovered["run"] == first["run"] and verify(a, recovered) == ids
+    assert verify(b, cli(b, "status")) == other
+    print("PASS owner crash recovers the same running dependencies without setup replay", flush=True)
+    stopped = cli(a, "down", "--if-run", first["run"])
+    assert stopped["state"] == "stopped" and not stopped["active"] and not stopped["release_pending"]
+    assert not inventory(first["workspace"])["program"]["active"]
+    assert verify(b, cli(b, "status")) == other
+    private = Path(first["environment_file"])
+    uid = a.stat().st_uid
+    owned(private, json.dumps({"DOCKER_HOST": f"unix:///run/user/{uid}/docker.sock"}))
+    assert "compose_changed" in cli(a, "up", success=False)["error"]
+    guest.poll(lambda: not cli(a, "status")["active"])
+    owned(private, '{"DOCKER_HOST":"unix:///run/docker.sock"}')
+    owned(settings, COMPOSE.replace("available", "different"))
+    failure = cli(a, "up", success=False)["error"]
+    assert "compose_changed" in failure, failure
+    guest.poll(lambda: not cli(a, "status")["active"])
+    owned(settings, COMPOSE)
+    again = cli(a, "up")
+    assert verify(a, again) == ids and again["run"] != first["run"]
+    assert docker("exec", ids["reader"], "/usr/bin/cat", "/data/only-here") == "mine"
+    assert "run_changed" in cli(a, "down", "--if-run", first["run"], success=False)["error"]
+    print("PASS pinned configuration, stale stop, exact IDs and volume bytes across runs", flush=True)
+    docker("container", "stop", "--timeout", "1", ids["reader"])
+    guest.poll(lambda: not cli(a, "status")["active"], seconds=24)
+    assert all(not item["State"]["Running"] for item in json.loads(docker("inspect", *ids.values())))
+    assert verify(b, cli(b, "status")) == other
+    b.rename(b.with_name("missing"))
+    assert cli(None, "-w", second["workspace"], "down", "--if-run", second["run"])["state"] == "stopped"
+    assert not docker("ps", "-q")
+    print("PASS lost dependency stops its graph and checkout-independent stop preserves data", flush=True)
+
+
+def recover(phase):
+    a = Path("/home/alice/left")
+    if phase == "activate":
+        active = cli(a, "up")
+        verify(a, active)
+        return
+    guest.poll(lambda: cli(a, "status")["cleanup_failed"], seconds=20)
+    active = cli(a, "status")
+    assert active["active"] and not active["ready"]
+    if phase == "denied":
+        assert not docker("ps", "-aq")
+        response = cli(a, "down", "--if-run", active["run"], success=False)
+        assert "cleanup_failed" in response["error"], response
+        assert not docker("ps", "-aq")
+        assert inventory(active["workspace"])["program"]["active"]["run"] == active["run"]
+        print("PASS changing the daemon during a live run retains the stop obligation", flush=True)
+        return
+    assert phase == "settle"
+    stopped = cli(a, "down", "--if-run", active["run"])
+    assert not stopped["active"] and not stopped["cleanup_failed"] and not docker("ps", "-q")
+    assert inventory(active["workspace"])["program"]["active"] is None
+    assert (a / "setup-count").read_text() == "setup\n"
+    print("PASS only the original daemon and reviewed run release interrupted cleanup", flush=True)
+
+
+if __name__ == "__main__":
+    assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
+    assert os.listdir("/sys/class/net") == ["lo"] and Path(__file__) == Path("/native-compose.py")
+    guest.TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
+    if len(sys.argv) == 1:
+        exercise()
+    else:
+        recover(sys.argv[1])

@@ -4,10 +4,13 @@
 set -Eeuo pipefail
 [[ $EUID == 0 && $PPID == 1 && $0 == /check ]] && grep -qw parcelavm /proc/cmdline || exit 2
 trap 'echo "FAILED line $LINENO"; tail -20 /run/compose.log 2>/dev/null || true' ERR
-export PATH=/usr/bin HOME=/root PARCELA_NO_TRUST=1 DO_NOT_TRACK=1
+export PYTHON_COLORS=0 PATH=/usr/local/bin:/usr/bin HOME=/root PARCELA_NO_TRUST=1 DO_NOT_TRACK=1
 mkdir -p /var/tmp /var/lib /var/log
 chmod 1777 /tmp /var/tmp
 ip link set lo up
+for module in /inet_diag.ko /tcp_diag.ko; do
+    if [[ -f $module ]]; then insmod "$module"; fi
+done
 getent group docker >/dev/null || groupadd -r docker
 useradd -G docker -m alice
 start_engine() {
@@ -42,11 +45,14 @@ phase() {
 cd /
 start_engine first
 docker compose version --short
-# An empty offline image is sufficient to create stopped container metadata.
-# No test ever executes an image or publishes a container port.
-dd if=/dev/zero bs=1024 count=1 status=none | docker import - parcela-fixture:offline
+# Import only guest package files, with no registry, host files or network.
+tools=(/usr/bin/bash /usr/bin/cat /usr/bin/sleep)
+mapfile -t libraries < <(ldd "${tools[@]}" | awk '/=> \// {print $3} $1 ~ /^\// && $1 !~ /:$/ {print $1}' | sort -u)
+tar --dereference -cf - "${tools[@]}" "${libraries[@]}" | docker import - parcela-fixture:offline
+/opt/parcela/staging/parcela install --account alice --port 32443 >/run/install.json
 echo
 echo 'PASS offline Docker and Compose running in disposable KVM guest'
+python -u /native-compose.py
 phase create
 [[ -z $(docker ps -q) ]]
 volume=parcela-00000000000000000000000000000002_items
@@ -54,12 +60,15 @@ path=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
 [[ $path == "/var/lib/daemon-first/volumes/$volume/_data" && -d $path && ! -L $path ]]
 printf 'retained-row\n' >"$path/fixture"
 echo 'PASS distinct assignments, unowned volume denial and interrupted cleanup'
+python -u /native-compose.py activate
 stop_engine
 start_engine replacement
 phase switch
+python -u /native-compose.py denied
 echo 'PASS same socket with a new engine rejected'
 stop_engine
 start_engine first
+python -u /native-compose.py settle
 phase reopen
 echo 'PASS foreign labels and cross-project container networks rejected'
 [[ -z $(docker ps -q) ]]

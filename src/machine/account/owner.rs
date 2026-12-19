@@ -55,6 +55,8 @@ pub struct Report {
     pub observed: u64,
     pub phase: Phase,
     pub reached_ready: bool,
+    #[serde(default)]
+    compose_owed: bool,
     pub children: BTreeMap<String, Child>,
     pub processes: Value,
     pub waiting: Vec<String>,
@@ -67,6 +69,14 @@ impl Report {
     pub fn load(root: &Path, run: Uuid) -> Result<Option<Self>> {
         Ok(catalog::optional::<Self>(&root.join("owner.json"))?.filter(|record| record.run == run))
     }
+    fn stop_dependencies(&mut self, account: &Account, id: Uuid) -> Result<()> {
+        if self.compose_owed {
+            data::compose::stop(account, id, self.run)?;
+            self.compose_owed = false;
+        }
+        Ok(())
+    }
+
     pub fn alive(&self, root: &Path) -> bool {
         self.owner.alive() && self.lock.locked(&root.join("owner.lock")).unwrap_or(false)
     }
@@ -80,6 +90,13 @@ impl Report {
         if let Some(graph) = graph {
             self.children = graph.children();
             self.processes = graph.list();
+            if self.compose_owed
+                && let Some(services) = self.processes["services"].as_array_mut()
+            {
+                for service in services {
+                    service["restartable"] = Value::Bool(false);
+                }
+            }
             self.waiting = graph.waiting();
         }
         self.observed = ipc::stamp()?;
@@ -170,6 +187,7 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
         observed: ipc::stamp()?,
         phase: Phase::Starting,
         reached_ready: false,
+        compose_owed: false,
         children: BTreeMap::new(),
         processes: Value::Null,
         waiting: Vec::new(),
@@ -181,6 +199,7 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
         report.children = p.children;
         report.processes = p.processes;
         report.reached_ready = p.reached_ready;
+        report.compose_owed = p.compose_owed;
         if !retry {
             report.error = p.error;
         }
@@ -201,10 +220,12 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
     if let Err(error) = result {
         // This also handles a missing checkout and an enrollment being
         // disabled mid-run. A signal requires a matching session identity.
-        let cleanup = native::rescue(&report.children);
-        report.phase = if cleanup.is_err() {
+        let rescue = native::rescue(&report.children);
+        let uncertain = rescue.is_err();
+        let cleanup = rescue.and_then(|()| report.stop_dependencies(&account, workspace));
+        report.phase = if uncertain {
             Phase::Uncertain
-        } else if stop_owed(&launch, &report) {
+        } else if cleanup.is_err() || stop_owed(&launch, &report) {
             Phase::CleanupFailed
         } else {
             Phase::Failed
@@ -245,14 +266,19 @@ fn supervise(
     launch.candidates(&mut inputs.launch)?;
     let workspace = launch.workspace(&manifest);
     let endpoints = launch.services();
-    let make_graph = |setup| {
+    let project = data::compose::Project::read(&workspace, &manifest, &inputs.launch.environment)?;
+    ensure!(
+        project.as_ref().map(|p| &p.digest) == launch.compose_digest.as_ref(),
+        "compose_changed: review the Compose file and start a new run"
+    );
+    let make_graph = |setup, env: &native::Inputs| {
         native::plan(
-            &manifest,
+            project.as_ref().map_or(&manifest, |p| &p.host),
             &workspace,
             root,
             &endpoints,
             &launch.allocation.ports,
-            &inputs.launch,
+            env,
             setup,
         )
     };
@@ -260,19 +286,48 @@ fn supervise(
         report.phase = Phase::Stopped;
         return report.save(root, None);
     }
+    // Reject unsupported services before creating inventory. Reserve all
+    // ports before invoking Docker and verify dependencies before setup.
+    if !recover {
+        make_graph(false, &inputs.launch)?;
+    }
+    let mut dependencies = None;
+    if let Some(project) = project.as_ref().filter(|_| report.phase != Phase::Stopping) {
+        let active = data::compose::Session::open(
+            account,
+            &workspace,
+            &manifest,
+            project,
+            report.run,
+            recover,
+            || {
+                ensure!(
+                    signals.received() == 0 && !stopping(root, report.run)?,
+                    "start cancelled"
+                );
+                let current = Machine::load()?;
+                ensure!(
+                    current.account(account.uid)?.id == account.id,
+                    "account_disabled"
+                );
+                account.proof()?;
+                report.compose_owed = true;
+                report.save(root, None)
+            },
+        )?;
+        active.export(&mut inputs.launch.environment)?;
+        dependencies = Some(active);
+    }
     let start = if recover {
         data::recover(account, &workspace, &manifest)?
     } else {
-        // Reject unsupported services before creating inventory or scheduling
-        // setup. All declared ports have already been reserved.
-        make_graph(false)?;
         data::begin(account, &workspace, &manifest)?
     };
     let setup = start.setup();
     if recover && setup && !report.children.contains_key("setup") {
         anyhow::bail!("setup_uncertain: inspect the saved data before retrying");
     }
-    let nodes = make_graph(setup)?;
+    let nodes = make_graph(setup, &inputs.launch)?;
     let mut graph = if recover {
         Supervisor::adopt(nodes, root, &report.children)
     } else {
@@ -306,6 +361,15 @@ fn supervise(
                 report.save(root, Some(&graph))?;
             }
         }
+        if report.phase != Phase::Stopping
+            && let Some(session) = &mut dependencies
+            && let Err(error) = session.tick()
+        {
+            graph.stop();
+            report.phase = Phase::Stopping;
+            report.error = Some(format!("{error:#}"));
+            report.save(root, Some(&graph))?;
+        }
         let mut changed = match graph.tick(|state| report.save(root, Some(state))) {
             Ok(changed) => changed,
             Err(error) if report.phase != Phase::Stopping => {
@@ -338,6 +402,14 @@ fn supervise(
         }
         if report.phase == Phase::Stopping {
             if graph.finished().is_some() {
+                if report.compose_owed {
+                    report.save(root, Some(&graph))?;
+                    if let Err(error) = report.stop_dependencies(account, launch.checkout.id) {
+                        report.error = Some(format!("compose_cleanup: {error:#}"));
+                        report.phase = Phase::CleanupFailed;
+                        return report.save(root, Some(&graph));
+                    }
+                }
                 report.phase = if let Some(failure) = graph.stop_failure() {
                     report.error = Some(failure);
                     Phase::CleanupFailed

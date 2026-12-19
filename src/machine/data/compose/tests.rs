@@ -14,6 +14,7 @@ fn binding() -> Binding {
         networks: BTreeSet::new(),
         volumes: BTreeSet::from(["db".into()]),
         observed: None,
+        program: None,
         cleanup_started: false,
     }
 }
@@ -250,5 +251,144 @@ fn isolated_engine() -> Result<()> {
         }
         _ => anyhow::bail!("unknown phase"),
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn project_never_passes_release_scripts_or_ambient_context_to_the_graph() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let ws = Workspace::fixture(crate::state::registry::Workspace {
+        id: Uuid::new_v4().to_string(),
+        project_id: "sample".into(),
+        source: root.path().to_owned(),
+        label: "example".into(),
+        role: Role::Primary,
+        hostname: "example.localhost".into(),
+        generation: 1,
+        vcs: "none".into(),
+    })?;
+    let text = "version: 1
+project: sample
+services:
+  worker: {command: 'echo healthy', depends_on: [cache]}
+  cache: {compose: {file: compose.yaml, services: [items]}}
+hooks:
+  setup: {command: 'do-setup', depends_on: [cache]}
+";
+    let manifest = Manifest::parse(text)?;
+    let source = ws.context.source.join("compose.yaml");
+    let body = "services:\n  items:\n    image: demo:local\n    network_mode: none\n    volumes: [items:/data]\nvolumes: {items: {}}\n";
+    fs::write(&source, body)?;
+    for target in [
+        None,
+        Some("unix:///tmp/someone.sock"),
+        Some("tcp://engine:2375"),
+        Some("unix:///run/user/0/docker.sock/../evil.sock"),
+    ] {
+        let inputs = BTreeMap::from([("DOCKER_HOST".into(), target.map(str::to_owned))]);
+        assert!(Project::read(&ws, &manifest, &inputs).is_err());
+    }
+    let mut inputs =
+        BTreeMap::from([("DOCKER_HOST".into(), Some("unix:///run/docker.sock".into()))]);
+    let read =
+        |variables: &BTreeMap<String, Option<String>>| Project::read(&ws, &manifest, variables);
+    let project = read(&inputs)?.unwrap();
+    assert_eq!(project.spec.volumes, ["items"]);
+    assert!(project.host.compose().is_none());
+    assert!(project.host.processes["worker"].depends_on.is_empty());
+    assert!(
+        project
+            .host
+            .hooks
+            .setup
+            .as_ref()
+            .unwrap()
+            .depends_on
+            .is_empty()
+    );
+    assert!(
+        project
+            .host
+            .processes
+            .values()
+            .all(|p| !p.command.contains("docker"))
+    );
+    assert!(manifest.compose().is_some());
+    inputs.insert("DOCKER_CONTEXT".into(), Some("whatever".into()));
+    assert!(read(&inputs).is_err());
+    inputs.remove("DOCKER_CONTEXT");
+    for field in [
+        "privileged: true",
+        "command: []",
+        "ports: ['127.0.0.1:5432:5432']",
+        "container_name: other",
+        "build: .",
+        "image: overridden",
+        "env_file: .env",
+        "labels: {unrelated: x}",
+        "restart: always",
+        "post_start: [{command: setup}]",
+        "profiles: [docker]",
+    ] {
+        fs::write(
+            &source,
+            body.replace("    image:", &format!("    {field}\n    image:")),
+        )?;
+        assert!(read(&inputs).is_err(), "{field}");
+    }
+    for candidate in [
+        body.replace("none", "host"),
+        body.replace("items:/data", "/run/docker.sock:/docker.sock"),
+        body.replace("items:/data", "items:/data:shared"),
+        body.replace("items:/data", "items:/data/../system"),
+        body.replace("items: {}", "items: {external: true}"),
+        body.replace("items: {}", "items: {name: elsewhere}"),
+        body.replace("demo:local", "$VARIABLE"),
+        body.replace("items:/data", "other:/data"),
+        format!("{body}include: [other.yaml]"),
+        format!("{body}#{}", "a".repeat(65536)),
+    ] {
+        fs::write(&source, candidate)?;
+        assert!(read(&inputs).is_err());
+    }
+    let old = ws.context.source.join("old.yaml");
+    fs::write(&old, body)?;
+    fs::remove_file(&source)?;
+    symlink(old, &source)?;
+    assert!(read(&inputs).is_err());
+    Ok(())
+}
+
+#[test]
+fn pin_covers_command_and_exact_volume_access_without_saving_arguments() -> Result<()> {
+    let original = json!({
+        "Image":"sha256:sample",
+        "Config":{"Cmd":["private-command"],"Entrypoint":["boot"]},
+        "Mounts":[
+            {"Type":"volume","Destination":"/data","Name":"project_items","RW":false},
+            {"Type":"volume","Destination":"/out","Name":"project_logs","RW":true}
+        ]
+    });
+    let digest = recipe::inspect(&original)?;
+    assert!(!digest.contains("private-command"));
+    let mut changed = original.clone();
+    changed["Mounts"].as_array_mut().unwrap().reverse();
+    assert_eq!(recipe::inspect(&changed)?, digest);
+    for (field, value) in [
+        ("/Image", json!("sha256:other")),
+        ("/Config/Cmd", json!(["another"])),
+        ("/Config/Entrypoint", json!(["override"])),
+        ("/Mounts/0/Name", json!("project_logs")),
+        ("/Mounts/0/RW", json!(true)),
+        ("/Mounts/0/Destination", json!("/mnt")),
+    ] {
+        let mut changed = original.clone();
+        *changed.pointer_mut(field).unwrap() = value;
+        assert_ne!(recipe::inspect(&changed)?, digest);
+    }
+    changed["Mounts"][0]["Type"] = json!("bind");
+    assert!(recipe::inspect(&changed).is_err());
     Ok(())
 }

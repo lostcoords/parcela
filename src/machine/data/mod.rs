@@ -140,9 +140,13 @@ pub(super) fn reconnect(
 
 /// A read-only check, repeated under the inventory lock by begin().
 pub fn preflight(account: &Account, workspace: &Workspace, manifest: &Manifest) -> Result<()> {
-    Inventory::open(account)?
-        .inspect(workspace, manifest)?
-        .allow_start()
+    let view = Inventory::open(account)?.inspect(workspace, manifest)?;
+    view.allow_start()?;
+    ensure!(
+        manifest.compose().is_some() || view.resource.is_none_or(|r| r.compose.is_none()),
+        "compose_retained: inspect this workspace's recorded dependencies before removing Compose"
+    );
+    Ok(())
 }
 
 /// Call exactly once on a fresh run after port assignment and configuration

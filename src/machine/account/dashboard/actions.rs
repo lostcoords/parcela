@@ -113,10 +113,15 @@ impl Agent {
             "logs" => operation::tail(&self.account, id, None, 200),
             "plan" => {
                 let (document, manifest) = item.checkout.confirmed(None)?;
-                let services:Vec<_>=manifest.processes.iter().map(|(name,p)|json!({
-                    "name":name,"command":p.command,"working_dir":p.working_dir,"stop":p.stop,
-                    "depends_on":p.depends_on,"healthcheck":p.healthcheck
-                })).collect();
+                let services: Vec<_> = manifest.processes.iter().map(|(name, p)| {
+                    if let Some(compose) = &p.compose {
+                        json!({"name":name,"command":format!("Review {} and run parcela up in your terminal. Private Compose dependencies have no host ports.", compose.file),
+                            "stop":"Stop recorded containers by ID. Retain volumes.","depends_on":[]})
+                    } else {
+                        json!({"name":name,"command":p.command,"working_dir":p.working_dir,"stop":p.stop,
+                            "depends_on":p.depends_on,"healthcheck":p.healthcheck})
+                    }
+                }).collect();
                 let hooks: Vec<_> = manifest
                     .hooks
                     .iter()
@@ -126,6 +131,7 @@ impl Agent {
                 Ok(json!({
                     "workspace":id,"digest":policy::digest(document.as_bytes()),"source":item.checkout.source,
                     "project":item.checkout.project_id,"revision":item.revision,"services":services,"hooks":hooks,"ports":manifest.ports,"data":preview,"declared":manifest.data,
+                    "compose_file": manifest.compose().map(|c| &c.file),
                 }))
             }
             _ => bail!("unknown_action"),
