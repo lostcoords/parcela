@@ -1,7 +1,7 @@
 //! Explicit HTTP/2 stream ownership. Waiting on flow control must not keep
 //! a revoked upstream alive or prevent RST_STREAM on an idle response.
 use super::{
-    forward::{self, Connection, FramePoll, Payload},
+    forward::{self, Connection, FramePoll, Interim, Payload},
     lease::Operation,
     output::{Flush, Wire},
 };
@@ -101,6 +101,13 @@ async fn flushed(completions: &Completions) {
     }
 }
 
+fn send_interim(respond: &mut SendResponse<Bytes>, hint: Interim) -> Result<(), h2::Error> {
+    if hint.op.active() {
+        respond.send_informational(hint.response)?;
+    }
+    Ok(())
+}
+
 async fn serve_stream(
     req: Request<RecvStream>,
     mut respond: SendResponse<Bytes>,
@@ -116,12 +123,12 @@ async fn serve_stream(
         tokio::select! {
             biased;
             _ = poll_fn(|cx| respond.poll_reset(cx)) => return,
-            Some(hint) = hints.recv() => if respond.send_informational(hint).is_err() { return },
+            Some(hint) = hints.recv() => if send_interim(&mut respond, hint).is_err() { return },
             reply = &mut task => break reply,
         }
     };
     while let Ok(hint) = hints.try_recv() {
-        if respond.send_informational(hint).is_err() {
+        if send_interim(&mut respond, hint).is_err() {
             return;
         }
     }

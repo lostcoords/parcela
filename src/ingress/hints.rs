@@ -1,14 +1,19 @@
 //! Hyper's HTTP/1 server does not expose an interim response API. Serialize
 //! only a fixed 103 and validated Link fields, before yielding the final
 //! response to Hyper. HTTP/2 uses its own native informational API.
-use hyper::{Response, header};
+#[cfg(test)]
+mod tests;
+
+use super::forward::Interim;
+use hyper::{StatusCode, header};
 use std::{
+    future::poll_fn,
     io,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::{Arc, Mutex},
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
 };
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWrite;
 
 pub(super) struct Writer<T>(Arc<Mutex<T>>);
 impl<T> Writer<T> {
@@ -40,8 +45,8 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Writer<T> {
 }
 
 impl<T: AsyncWrite + Unpin> Writer<T> {
-    pub async fn write_hint(&mut self, response: Response<()>) -> io::Result<()> {
-        if response.status().as_u16() != 103 {
+    pub async fn write_hint(&mut self, Interim { op, response }: Interim) -> io::Result<()> {
+        if response.status() != StatusCode::EARLY_HINTS || !op.active() {
             return Ok(());
         }
         let mut encoded = b"HTTP/1.1 103 Early Hints\r\n".to_vec();
@@ -51,7 +56,26 @@ impl<T: AsyncWrite + Unpin> Writer<T> {
             encoded.extend_from_slice(b"\r\n");
         }
         encoded.extend_from_slice(b"\r\n");
-        self.write_all(&encoded).await?;
-        self.flush().await
+        // The request future isn't polled while writing a hint. Check before
+        // every write and flush, even across short writes in the same poll.
+        let mut revoked = pin!(op.revoked());
+        let mut remaining = encoded.as_slice();
+        poll_fn(|cx| {
+            loop {
+                if revoked.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+                }
+                let writer = Pin::new(&mut *self);
+                if remaining.is_empty() {
+                    return writer.poll_flush(cx);
+                }
+                let n = ready!(writer.poll_write(cx, remaining))?;
+                if n == 0 {
+                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                }
+                remaining = &remaining[n..];
+            }
+        })
+        .await
     }
 }

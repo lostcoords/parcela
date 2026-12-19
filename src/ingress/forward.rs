@@ -29,8 +29,14 @@ use tokio::{
 
 pub(super) type Payload = UnsyncBoxBody<Bytes, io::Error>;
 pub(super) type Reply = Response<Payload>;
-pub(super) type Interim = mpsc::Sender<Response<()>>;
 pub(super) type FramePoll = Poll<Option<io::Result<Frame<Bytes>>>>;
+
+// A queued informational response belongs to the original admission, even
+// if the forwarding future has since completed or the route was replaced.
+pub(super) struct Interim {
+    pub op: Arc<Operation>,
+    pub response: Response<()>,
+}
 
 pub(super) struct Connection {
     pub name: policy::Sni,
@@ -177,7 +183,7 @@ fn unavailable(req: &Request<Payload>, conn: &Connection) -> Reply {
 pub(super) async fn handle(
     mut req: Request<Payload>,
     conn: Arc<Connection>,
-    interim: Option<Interim>,
+    interim: Option<mpsc::Sender<Interim>>,
 ) -> Reply {
     if let Err(code) = policy::authorize(&req, &conn.name, conn.port) {
         return empty(code);
@@ -230,7 +236,11 @@ pub(super) async fn handle(
         {
             let mut response = Response::new(());
             *response.status_mut() = StatusCode::CONTINUE;
-            if tx.try_send(response).is_err() {
+            let reply = Interim {
+                op: op.clone(),
+                response,
+            };
+            if tx.try_send(reply).is_err() {
                 return empty(StatusCode::SERVICE_UNAVAILABLE);
             }
         }
@@ -355,7 +365,7 @@ async fn send(
     mut req: Request<Payload>,
     op: Arc<Operation>,
     deadline: Duration,
-    interim: Option<Interim>,
+    interim: Option<mpsc::Sender<Interim>>,
 ) -> Result<(Response<Incoming>, oneshot::Sender<()>), StatusCode> {
     let stream = timeout(Duration::from_secs(3), op.route.open())
         .await
@@ -370,19 +380,20 @@ async fn send(
     if !op.active() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let upload = op.clone();
+    let driver_op = op.clone();
     tokio::spawn(async move {
         tokio::select! {
             biased;
             _ = closed => {},
-            _ = op.revoked() => {},
+            _ = driver_op.revoked() => {},
             _ = conn.with_upgrades() => {}
         }
     });
     if let Some(interim) = interim {
+        let op = op.clone();
         let hints = std::sync::atomic::AtomicU8::new(0);
         hyper::ext::on_informational(&mut req, move |response| {
-            if response.status().as_u16() != 103 {
+            if response.status() != StatusCode::EARLY_HINTS {
                 return;
             }
             if hints
@@ -406,17 +417,16 @@ async fn send(
                 hint.headers_mut().append(header::LINK, link.clone());
             }
             // Hints are optional. Never delay the actual response behind them.
-            let _ = interim.try_send(hint);
+            let _ = interim.try_send(Interim {
+                op: op.clone(),
+                response: hint,
+            });
         });
     }
     let (sent, complete) = oneshot::channel();
     let request = req.map(|body| {
         let sent = (!body.is_end_stream()).then_some(sent);
-        Upload {
-            op: upload,
-            body,
-            sent,
-        }
+        Upload { op, body, sent }
     });
     let request = sender.send_request(request);
     tokio::pin!(request);
