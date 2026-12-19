@@ -247,7 +247,7 @@ async fn drive(
             }
             "hold" => provider.hold_contents(true),
             "renewal" => provider.hold_user(),
-            "postboot" => provider.hold_after_boot(budget.clone()),
+            "postboot" | "preboot" => provider.hold_boot_check(budget.clone(), line == "postboot"),
             "shutdown" => control.shutdown().await?,
             "release" => provider.hold_contents(false),
             "head" => provider.change_head(),

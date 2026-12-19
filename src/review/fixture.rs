@@ -156,12 +156,13 @@ impl Provider {
     }
 
     #[cfg(feature = "private-ingress")]
-    pub(crate) fn hold_after_boot(&self, budget: super::budget::Budget) {
+    pub(crate) fn hold_boot_check(&self, budget: super::budget::Budget, running: bool) {
         self.state.lock().unwrap().hold_user = Some(Box::new(move || {
-            budget
-                .pending()
-                .unwrap()
-                .is_some_and(|p| matches!(p.phase, super::budget::Phase::Running { .. }))
+            budget.pending().unwrap().is_some_and(|p| match p.phase {
+                super::budget::Phase::Running { .. } => running,
+                super::budget::Phase::Reserved => !running,
+                _ => false,
+            })
         }));
     }
 

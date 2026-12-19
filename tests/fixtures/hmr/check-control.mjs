@@ -213,6 +213,8 @@ async function launch(context, page) {
     await waiting.close();
     await waitForState('1 1 false false');
   }
+  if (mode === 'confirm') assert.equal(await line('renewal'), 'ok');
+  if (mode === 'preboot') assert.equal(await line('preboot'), 'ok');
   const [progress] = await Promise.all([
     context.waitForEvent('page'),
     button(page, 'Launch and open').click()
@@ -231,6 +233,20 @@ async function deliver(context, page) {
   const beforeDelivery = ['withdraw', 'changed'].includes(mode);
   if (beforeDelivery) assert.equal(await line('postboot'), 'ok');
   const app = await launch(context, page);
+  if (mode === 'confirm' || mode === 'preboot') {
+    const confirm = mode === 'confirm';
+    await waitForState(confirm ? '1 1 false true' : '2 2 true true', 25000);
+    const start = Date.now();
+    await button(page, 'Stop preview').click();
+    await page.getByRole('heading', { name: 'Preview stopped' }).waitFor({ timeout: 2400 });
+    const elapsed = Date.now() - start;
+    assert(elapsed < 2600);
+    assert.equal(await line('state'), confirm ? '1 1 false true' : '2 2 false true');
+    assert.equal(postbacks.length, 0);
+    assert.equal(await line('release'), 'ok');
+    console.log('PASS Stop during held ' + mode + ' verification finished in ' + elapsed + ' ms');
+    return;
+  }
   if (beforeDelivery) {
     await waitForState('2 2 true true', 38000);
     if (mode === 'withdraw') {

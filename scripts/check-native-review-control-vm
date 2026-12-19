@@ -36,7 +36,7 @@ set -- "$(realpath -e "$1")" "$(realpath -e "$2")" "$(realpath -e "$3")"
 cargo build --locked --offline --features native --example native-review-guest
 # shellcheck source=scripts/live/native-review-channel-image.sh
 source "$base/scripts/live/native-review-channel-image.sh"
-for step in listing stop tabs hold inbox token changed withdraw head access dismiss logout peer renewal shutdown; do
+for step in listing stop tabs hold confirm preboot inbox token changed withdraw head access dismiss logout peer renewal shutdown; do
     echo "Control case: $step"
     mkdir -m700 "$step"
     ln kernel initrd manifest.json "$step/"
