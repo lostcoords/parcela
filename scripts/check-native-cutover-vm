@@ -34,4 +34,4 @@ if ! run_guest 330 3 || ! grep -q '^PARCELA-CUTOVER-COMPLETE' "$tmp/log"; then
     exit 1
 fi
 grep -E '^(PASS |GUEST )' "$tmp/log"
-[[ $(grep -c '^PASS ' "$tmp/log") == 13 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == 15 ]]

@@ -228,8 +228,8 @@ impl Agent {
                             &name,
                             &origin.context("review the snapshot source")?,
                         )?,
-                        Intent::Fresh { digest, retained } => {
-                            data::choose_fresh(account, &w, &approved(&digest)?, &retained)?
+                        Intent::Fresh { digest, review } => {
+                            data::choose_fresh(account, &w, &approved(&digest)?, &review)?
                         }
                         Intent::Setup {
                             digest,

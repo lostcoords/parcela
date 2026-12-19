@@ -65,7 +65,7 @@ pub(super) enum Intent {
     },
     Fresh {
         digest: String,
-        retained: Vec<String>,
+        review: String,
     },
     Setup {
         digest: String,

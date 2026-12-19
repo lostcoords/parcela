@@ -54,6 +54,24 @@ pub(super) struct Notice {
     digest: String,
 }
 
+fn valid_identity(identity: &str) -> bool {
+    let mut parts = identity.split(':');
+    let (Some(kind), Some(first), Some(second), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let number = |value: &str| value.parse::<u64>().is_ok_and(|n| n.to_string() == value);
+    number(first)
+        && match kind {
+            "born" => second
+                .parse::<u128>()
+                .is_ok_and(|n| n.to_string() == second),
+            "device" => number(second),
+            _ => false,
+        }
+}
+
 impl Notice {
     pub(super) fn read(path: &Path) -> Result<Self> {
         ensure!(
@@ -72,13 +90,14 @@ impl Notice {
         // archived data need not even be mounted in this installation.
         let absolute = |p: &Path| {
             p.is_absolute()
+                && !p.as_os_str().as_encoded_bytes().contains(&0)
                 && p.parent().is_some()
                 && !p.components().any(|part| part == Component::ParentDir)
         };
         ensure!(
             record.schema == 1
-                && !record.project.is_empty()
-                && !record.checkout_identity.is_empty()
+                && crate::project::config::dns_label(&record.project).is_ok()
+                && valid_identity(&record.checkout_identity)
                 && absolute(&record.source)
                 && absolute(&record.data),
             "invalid retention notice {}",

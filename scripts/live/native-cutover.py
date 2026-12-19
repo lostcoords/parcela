@@ -197,6 +197,8 @@ data:
         assert len(unapproved["blocked"]) == len(expected)
         for path in expected:
             self.args.extend(["--reviewed", path, checksum(path)])
+        if preview:
+            self.snapshot_without_registration()
         result = self.inventory()
         assert result["workspaces"][self.workspace]["status"] == "stopped"
         self.old_ca = certificate(self.root)
@@ -212,6 +214,43 @@ data:
         assert self.root.with_suffix(".key") in self.kept and self.data in self.kept and self.marker in self.kept
         assert self.state / "snapshots/demo/archive/data/app.sqlite3" in self.kept
         assert self.project / "parcela.yaml" in self.kept and self.home / ".config/integration/key.pem" in self.kept
+
+    def snapshot_without_registration(self):
+        # Reproduce the released CLI sequence. No cleanup in the candidate
+        # is authorized to infer ownership from backup contents.
+        source = self.home / "orphan"
+        run(self.login, "mkdir", source)
+        manifest = source / "parcela.yaml"
+        manifest.write_text("version: 1\nproject: orphan\nservices:\n  web: {command: 'exit 1'}\n"
+                            "data:\n  files: [saved.txt]\n")
+        shutil.chown(manifest, self.login, self.login)
+
+        def old(*args):
+            run(self.login, REF / "parcela", "--json", "--path", source, *args)
+
+        old("register")
+        with sqlite3.connect(f"file:{self.database}?mode=ro", uri=True) as db:
+            key, = db.execute("SELECT id FROM workspaces WHERE project_id='orphan'").fetchone()
+        db.close()
+        runtime = self.state / "environments" / key
+        run(self.login, *PYTHON, "-c", "from pathlib import Path; import sys, os; os.umask(0o077); "
+            "d=Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True); "
+            "(d / 'saved.txt').write_text('keep')", runtime / "data")
+        old("snapshot", "last")
+        old("rm", "--data")
+        assert not runtime.exists()
+        project = self.state / "snapshots/orphan"
+        saved = project / "last/data/saved.txt"
+        assert saved.read_text() == "keep"
+        before = snapshot(self.home)
+        result = self.inventory(blocked=True)
+        assert result["blocked"] == [f"review snapshots without a registered checkout {project}"]
+        assert snapshot(self.home) == before
+        # Independent owner action in this expendable guest only.
+        archived = self.home / "reviewed-backup"
+        run(self.login, "mv", project, archived)
+        assert (archived / "last/data/saved.txt").read_text() == "keep"
+        print("PASS last v0.14 checkout removal leaves snapshots and blocks retirement until owner review")
 
     def mixed_records(self, runtime):
         # Alter the files *before* review. Even checksums for those exact bytes
@@ -476,23 +515,46 @@ data:
             {"external": True, "id": path.stem, **{k: json.loads(self.notices[path])[k]
                                                    for k in ("source", "project", "data")}}
             for path in sorted(self.notices)]
-        ids = [item["id"] for item in matches]
+        review = plan["data"]["retention_review"]
+        assert len(review) == 64
 
-        def choose(retained, status):
+        def choose(review, status):
             proposal = {"revision": inspect()["revision"], "command": {
-                "action": "fresh", "params": {"digest": plan["digest"], "retained": retained}}}
+                "action": "fresh", "params": {"digest": plan["digest"], "review": review}}}
             reply = accounts.request(origin, path + "/prepare", proposal, headers=headers)[1]
             accounts.request(origin, path + "/fresh", {"approval": json.loads(reply)["approval"]},
                              headers=headers, status=status)
 
-        choose(ids[:-1], 409)
+        choose(review[:-1], 409)
         assert inspect()["data"]["resource"] is None
         self.verify()
-        choose(ids, 200)
+        choose(review, 200)
         after = inspect()["data"]
         data = Path(after["resource"]["data"])
         assert data != self.data.parent and list(data.iterdir()) == []
-        assert after["retained"] == matches and not cli("status")["active"]
+        assert after["retained"] == matches and not after["retention_review"]
+        assert not cli("status")["active"]
+        self.verify()
+
+        # The earlier review cannot cover storage discovered before setup.
+        example = json.loads(next(iter(self.notices.values())))
+        example["data"] = str(self.home / "offline-store")
+        raw = json.dumps(example, sort_keys=True)
+        notice = self.resources / (sha256(raw.encode()).hexdigest() + ".retained")
+        run(self.login, *PYTHON, "-c", "import os, sys; from pathlib import Path; "
+            "os.umask(0o077); Path(sys.argv[1]).write_text(sys.argv[2])", notice, raw)
+        self.kept[notice] = fingerprint(notice)
+        directory = data.stat().st_ino
+        denied = cli("up", success=False)
+        assert "retained_data" in denied["error"], denied
+        choose(review, 409)
+        changed = inspect()["data"]
+        assert len(changed["retained"]) == len(matches) + 1
+        assert changed["resource"] == after["resource"]
+        choose(changed["retention_review"], 200)
+        assert not inspect()["data"]["retention_review"]
+        assert data.stat().st_ino == directory and list(data.iterdir()) == []
+        assert not cli("status")["active"]
         self.verify()
 
     def verify(self):
@@ -558,6 +620,7 @@ def fresh(accounts_before):
     for account in accounts_before:
         account.original_checkout()
     print("PASS retained_data before setup, exact account dashboard notices and explicit empty data decision")
+    print("PASS both accounts reject stale approvals after reservation and preserve the directory on review")
 
 
 def exercise():

@@ -83,7 +83,7 @@ def registry(data, report):
         for key, source, host, status in db.execute("""
                 SELECT id,source,hostname,status FROM workspaces
                 LEFT JOIN sessions ON environment_id=id ORDER BY id"""):
-            require(str(uuid.UUID(key)) == key and Path(source).is_absolute()
+            require(str(uuid.UUID(key)) == key and Path(source).is_absolute() and '\x00' not in source
                     and ".." not in Path(source).parts
                     and status in (None, "starting", "ready", "stopping", "interrupted", "stopped"),
                     "unrecognized workspace")
@@ -332,13 +332,25 @@ class Review:
             self.report["blocked"].append(f"live sockets under {prefix}")
 
     def plan_retention(self):
+        # v0.14 rm --data forgets a checkout but leaves its snapshots.
+        # Compare project directory names only. Do not enter snapshot data.
+        snapshots = self.state / "snapshots"
+        if self.exists(snapshots):
+            registered = {run["project_id"] for run in self.runs.values()}
+            for project in sorted(os.listdir(self.directory(snapshots))):
+                if project not in registered:
+                    self.report["blocked"].append(
+                        f"review snapshots without a registered checkout {snapshots / project}")
         # Bind each notice to the old registry row. Never copy sessions,
         # launch commands or settings into the new inventory.
         for key, run in self.runs.items():
             require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", run["project_id"])
                     and type(run["identity"]) is str
-                    and re.fullmatch(r"(born|device):[0-9]+:[0-9]+", run["identity"]),
+                    and re.fullmatch(r"(born|device):(0|[1-9][0-9]*):(0|[1-9][0-9]*)", run["identity"]),
                     f"missing or invalid checkout identity for {key}")
+            kind, first, second = run["identity"].split(":")
+            require(int(first) < 2**64 and int(second) < 2**(128 if kind == "born" else 64),
+                    f"out of range checkout identity for {key}")
             record = {"schema": 1, "project": run["project_id"], "source": run["source"],
                       "checkout_identity": run["identity"],
                       "data": str(self.state / "environments" / key / "data")}

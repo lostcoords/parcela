@@ -24,7 +24,37 @@ pub(super) struct View {
     pub retained: Vec<Retained>,
 }
 
+pub(super) struct Review {
+    pub matches: String,
+    pub token: String,
+}
+
 impl View {
+    /// Bind consent to the exact list the owner saw. A newly reserved
+    /// directory, restore, or intervening run also invalidates the dialog.
+    pub fn review(&self) -> Result<Option<Review>> {
+        if self.retained.is_empty()
+            || self
+                .resource
+                .as_ref()
+                .is_some_and(|r| r.setup != Setup::Fresh)
+        {
+            return Ok(None);
+        }
+        let digest = crate::machine::policy::digest;
+        let matches = digest(&serde_json::to_vec(&self.retained)?);
+        if self
+            .resource
+            .as_ref()
+            .and_then(|r| r.reviewed_retention.as_ref())
+            == Some(&matches)
+        {
+            return Ok(None);
+        }
+        let token = digest(&serde_json::to_vec(&(self.id, &self.resource, &matches))?);
+        Ok(Some(Review { matches, token }))
+    }
+
     pub fn allow_start(&self) -> Result<()> {
         if let Some(resource) = &self.resource {
             ensure!(
@@ -37,10 +67,11 @@ impl View {
                 "Compose cleanup is pending, inspect resource {} before starting",
                 self.id
             );
-        } else if let Some(first) = self.retained.first() {
+        }
+        if self.review()?.is_some() {
             anyhow::bail!(
-                "retained_data: review {} in the dashboard and confirm empty workspace data before setup",
-                first.filename()
+                "retained_data: review {} and all matching records in the dashboard before setup",
+                self.retained[0].filename()
             );
         }
         Ok(())
@@ -300,6 +331,7 @@ impl Inventory {
             data,
             declared: manifest.data.clone(),
             setup: Setup::Fresh,
+            reviewed_retention: None,
             generation: 0,
             snapshots: Default::default(),
             restored_from: restored.map(str::to_owned),

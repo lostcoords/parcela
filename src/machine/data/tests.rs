@@ -206,19 +206,16 @@ fn replacement_stops_before_setup_until_owner_selects_empty_data() -> Result<()>
     assert!(inv.inspect(&new, &f.manifest)?.allow_start().is_err());
     assert!(inv.clone().begin(&new, &f.manifest).is_err());
     assert!(inv.review_and_restore(&new, &f.manifest, "backup").is_err());
-    assert!(
-        inv.choose_fresh(&new, &f.manifest, &[Uuid::new_v4().to_string()])
-            .is_err()
-    );
+    assert!(inv.choose_fresh(&new, &f.manifest, "stale").is_err());
     let fresh = inv.runtime(Uuid::parse_str(&new.context.id)?).join("data");
     assert!(!fresh.exists());
-    inv.choose_fresh(&new, &f.manifest, &[old.id.to_string()])?;
+    let view = inv.inspect(&new, &f.manifest)?;
+    assert_eq!(view.retained[0].id, old.id.to_string());
+    let choice = view.review()?.unwrap().token;
+    inv.choose_fresh(&new, &f.manifest, &choice)?;
     assert!(inv.clone().begin(&new, &f.manifest)?.setup());
     assert_eq!(fs::read_dir(&fresh)?.count(), 0);
-    assert!(
-        inv.choose_fresh(&new, &f.manifest, &[old.id.to_string()])
-            .is_err()
-    );
+    assert!(inv.choose_fresh(&new, &f.manifest, &choice).is_err());
     assert!(saved.path.starts_with(old_state) && saved.path.is_dir());
     assert_eq!(
         fs::read_to_string(data.join("uploads/file.txt"))?,
@@ -273,16 +270,67 @@ fn retained_notices_match_path_project_or_checkout_without_opening_external_data
     }
     let mut updated = other;
     updated["source"] = serde_json::json!(a.context.source);
-    let (before, stale) = put_notice(inv, &updated)?;
+    let (before, _) = put_notice(inv, &updated)?;
+    let review =
+        || -> Result<String> { Ok(inv.inspect(&a, &f.manifest)?.review()?.unwrap().token) };
+    let stale = review()?;
     fs::remove_file(before)?;
     updated["data"] = serde_json::json!("/different/backup");
-    let (after, current) = put_notice(inv, &updated)?;
-    assert!(inv.choose_fresh(&a, &f.manifest, &[stale]).is_err());
+    let (after, _) = put_notice(inv, &updated)?;
+    assert!(inv.choose_fresh(&a, &f.manifest, &stale).is_err());
     assert!(!data.exists());
-    inv.choose_fresh(&a, &f.manifest, &[current])?;
+    let current = review()?;
+    inv.choose_fresh(&a, &f.manifest, &current)?;
+    let reserved = checkout_identity(&data)?;
+    assert!(inv.inspect(&a, &f.manifest)?.review()?.is_none());
+    updated["data"] = serde_json::json!("/another/backup");
+    let (extra, _) = put_notice(inv, &updated)?;
+    let both = review()?;
+    assert!(inv.inspect(&a, &f.manifest)?.allow_start().is_err());
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
+    assert!(inv.choose_fresh(&a, &f.manifest, &current).is_err());
+    fs::remove_file(extra)?;
+    assert!(inv.choose_fresh(&a, &f.manifest, &both).is_err());
+    inv.inspect(&a, &f.manifest)?.allow_start()?;
+    put_notice(inv, &updated)?;
+    inv.choose_fresh(&a, &f.manifest, &review()?)?;
+    assert_eq!(checkout_identity(&data)?, reserved);
     assert!(inv.clone().begin(&a, &f.manifest)?.setup());
     assert!(after.is_file() && data.is_dir());
     assert_eq!(fs::read_dir(data)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn later_setup_after_a_run_without_a_hook_requires_review_and_keeps_existing_data() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let mut a = f.workspace("existing")?;
+    let mut no_hook = Manifest::parse(MANIFEST)?;
+    no_hook.hooks.setup = None;
+    assert!(!inv.clone().begin(&a, &no_hook)?.setup());
+    let data = inv.runtime(a.context.id.parse()?).join("data");
+    fs::write(data.join("preserve"), "original")?;
+    a.context.generation += 1;
+    let mut notice = serde_json::json!({
+        "schema":1, "project":"shop", "source":"/gone",
+        "checkout_identity":"device:10:200", "data":"/archived"
+    });
+    let (path, _) = put_notice(inv, &notice)?;
+    let view = inv.inspect(&a, &f.manifest)?;
+    assert!(view.allow_start().is_err());
+    let confirm = view.review()?.unwrap().token;
+    inv.choose_fresh(&a, &f.manifest, &confirm)?;
+    fs::remove_file(path)?;
+    notice["data"] = serde_json::json!("/other");
+    put_notice(inv, &notice)?;
+    assert!(inv.clone().begin(&a, &f.manifest).is_err());
+    assert!(inv.choose_fresh(&a, &f.manifest, &confirm).is_err());
+    let view = inv.inspect(&a, &f.manifest)?;
+    let next = view.review()?.unwrap().token;
+    inv.choose_fresh(&a, &f.manifest, &next)?;
+    assert_eq!(fs::read_to_string(data.join("preserve"))?, "original");
+    assert!(inv.clone().begin(&a, &f.manifest)?.setup());
     Ok(())
 }
 
@@ -299,6 +347,23 @@ fn invalid_retention_notice_blocks_setup_instead_of_disappearing() -> Result<()>
     assert!(inv.clone().begin(&a, &f.manifest).is_err());
     fs::remove_file(&path)?;
     notice.as_object_mut().unwrap().remove("commands");
+    for (field, value) in [
+        ("project", "Demo"),
+        ("project", "-bad-label"),
+        ("checkout_identity", "born:bad"),
+        ("checkout_identity", "born:1:02"),
+        ("checkout_identity", "device:1:2:3"),
+        ("checkout_identity", "device:1:-4"),
+        ("checkout_identity", "volume:1:2"),
+        ("source", "/gone\0tail"),
+        ("data", "/old/../other"),
+    ] {
+        let mut invalid = notice.clone();
+        invalid[field] = serde_json::json!(value);
+        let (path, _) = put_notice(inv, &invalid)?;
+        assert!(inv.clone().begin(&a, &f.manifest).is_err(), "{field}");
+        fs::remove_file(path)?;
+    }
     let (path, _) = put_notice(inv, &notice)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
     assert!(inv.clone().begin(&a, &f.manifest).is_err());

@@ -1128,7 +1128,7 @@
   function dataReview(ws, plan) {
     const { resource, retained, usage, teardown_declared } = plan.data;
     const pending = resource?.setup.status === 'pending';
-    const chooseFresh = !resource && retained.length > 0;
+    const review = plan.data.retention_review;
     const digest = plan.digest;
     const writable = canStart(ws);
     panel.append(element('h3', '', 'Current snapshot policy'), policy(plan.declared), element('h3', '', 'Workspace data'));
@@ -1143,7 +1143,7 @@
         Snapshots: Object.keys(resource.snapshots).map(clean).join(', ') || 'None',
         'Restored from': resource.restored_from || '—'
       }));
-    } else if (!chooseFresh) {
+    } else if (!review) {
       panel.append(note('The first start will create a new data directory for this checkout.'));
     }
     if (teardown_declared) panel.append(note('This project declares a teardown hook.'));
@@ -1165,15 +1165,18 @@
         decision === 'retry' ? 'Allow retry' : 'Mark completed', 'setup', { digest, generation, decision }, 'Setup decision saved');
       panel.append(div('warning', icon('issues'), 'Setup was interrupted. Inspect this generation’s logs and data before choosing a recovery action.'),
         div('actions', button('Allow retry', () => resolve('retry')), button('Mark completed', () => resolve('completed'))));
-    } else if (chooseFresh) {
-      panel.append(note('Parcela will leave these resources untouched. Check any setup commands that use external data.'),
-        button('Use empty data', () => confirmAction(ws, 'Use empty workspace data?',
-          'Keep every listed resource untouched and reserve new, empty data for this checkout. Setup can run on the next start.',
-          'Use empty data', 'fresh', { digest, retained: retained.map(r => r.id) }, 'Empty data reserved')));
+    } else if (review) {
+      const action = resource ? 'Keep workspace data' : 'Use empty data';
+      const detail = resource
+        ? 'Keep the current workspace directory and its contents. Setup can run on the next start.'
+        : 'Reserve new, empty data for this checkout. Setup can run on the next start.';
+      panel.append(note('Check the listed resources and any setup commands that use external data.'),
+        button(action, () => confirmAction(ws, action + '?', detail, action, 'fresh', { digest, review },
+          resource ? 'Retained resources reviewed' : 'Empty data reserved')));
     } else {
       panel.append(button(resource ? 'Save snapshot' : 'Restore snapshot', () => snapshot(ws, plan, !resource)));
     }
-    return writable && !pending && !chooseFresh;
+    return writable && !pending && !review;
   }
 
   const literal = value => typeof value === 'string' ? value : JSON.stringify(value);

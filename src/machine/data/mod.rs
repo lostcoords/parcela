@@ -55,6 +55,8 @@ pub struct Resource {
     pub data: PathBuf,
     pub declared: Data,
     pub setup: Setup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed_retention: Option<String>,
     pub snapshots: BTreeMap<String, String>,
     pub restored_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +78,7 @@ impl Resource {
 pub struct Preview {
     pub resource: Option<Resource>,
     pub retained: Vec<Retained>,
+    pub retention_review: Option<String>,
     pub usage: Option<Usage>,
     pub teardown_declared: bool,
 }
@@ -170,6 +173,7 @@ pub fn preview(account: &Account, workspace: &Workspace, manifest: &Manifest) ->
     let view = Inventory::open(account)?.inspect(workspace, manifest)?;
     let usage = view.resource.as_ref().map(|r| usage(&r.data));
     Ok(Preview {
+        retention_review: view.review()?.map(|r| r.token),
         resource: view.resource,
         retained: view.retained,
         usage,
@@ -177,15 +181,15 @@ pub fn preview(account: &Account, workspace: &Workspace, manifest: &Manifest) ->
     })
 }
 
-/// After showing every retained record to the owner, reserve a new, empty data
-/// directory on explicit confirmation. Never move or consume the old record.
+/// Record the owner's review of all matching storage. Reserve a new directory
+/// only on the first decision. Never replace existing data or run setup.
 pub fn choose_fresh(
     account: &Account,
     workspace: &Workspace,
     manifest: &Manifest,
-    retained: &[String],
+    review: &str,
 ) -> Result<()> {
-    Inventory::open(account)?.choose_fresh(workspace, manifest, retained)
+    Inventory::open(account)?.choose_fresh(workspace, manifest, review)
 }
 
 pub fn snapshot(
@@ -308,17 +312,19 @@ impl Inventory {
         &self,
         workspace: &Workspace,
         manifest: &Manifest,
-        expected: &[String],
+        expected: &str,
     ) -> Result<()> {
         let _lock = self.lock()?;
         let view = self.inspect(workspace, manifest)?;
-        ensure!(
-            view.resource.is_none()
-                && !view.retained.is_empty()
-                && view.retained.iter().map(|r| &r.id).eq(expected.iter()),
-            "retained data changed, inspect it again before choosing a fresh workspace"
-        );
-        let record = self.claim(workspace, manifest, None)?;
+        let review = view
+            .review()?
+            .filter(|r| r.token == expected)
+            .context("retained data changed, inspect it again before confirming")?;
+        let mut record = match view.resource {
+            Some(record) => record,
+            None => self.claim(workspace, manifest, None)?,
+        };
+        record.reviewed_retention = Some(review.matches);
         self.save(&record)
     }
 

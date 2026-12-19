@@ -265,6 +265,7 @@ try {
   await confirm('Restore snapshot', docs + 'restore', { digest: plan.digest, name: 'initial' });
   const notice = {id: 'a'.repeat(64), project: 'shop', source: '/home/ari/moved', data: '/backup/retained', external: true};
   plan.data.retained = [resource, notice];
+  plan.data.retention_review = 'selection-1';
   await click('Start', env('docs'));
   await dialog.getByText(resource.id, { exact: true }).waitFor();
   await dialog.getByText(/Unmanaged data may belong/).waitFor();
@@ -272,7 +273,17 @@ try {
   assert.equal(await by('Start environment', dialog).count(), 0);
   assert.equal(await by('Restore snapshot', dialog).count(), 0);
   await click('Use empty data', dialog);
-  await confirm('Use empty data', docs + 'fresh', { digest: plan.digest, retained: [resource.id, notice.id] });
+  await confirm('Use empty data', docs + 'fresh', { digest: plan.digest, review: 'selection-1' });
+  plan.data.retention_review = 'selection-2';
+  plan.data.retained = [notice];
+  plan.data.resource = { ...resource, setup: { status: 'fresh' } };
+  await click('Start', env('docs'));
+  await dialog.getByText(notice.data, { exact: true }).waitFor();
+  assert.equal(await by('Start environment', dialog).count(), 0);
+  assert.equal(await by('Use empty data', dialog).count(), 0);
+  await click('Keep workspace data', dialog);
+  await confirm('Keep workspace data', docs + 'fresh', { digest: plan.digest, review: 'selection-2' });
+  plan.data.retention_review = null;
   plan.data.retained = [];
   plan.data.resource = resource;
   await click('Start', env('docs'));
