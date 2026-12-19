@@ -40,6 +40,7 @@ struct Namespace {
     // also has ordinary app shares with different quotas on this device.
     service: Uuid,
     connections: Pool,
+    cancellations: Pool,
     approvals: Mutex<HashMap<String, Arc<Approval>>>,
     used: Mutex<HashSet<Uuid>>,
 }
@@ -51,6 +52,7 @@ pub struct Reviewer {
     reviews: Reviews,
     approval: Arc<Approval>,
     control: Option<Arc<coverage::Binding>>,
+    cancellation_only: bool,
 }
 
 struct Approval {
@@ -125,7 +127,10 @@ impl Listener {
             generation: self.generation.clone(),
             routes: self.edge.routes.clone(),
             service: Uuid::new_v4(),
-            connections: Pool::new(24, 6, 8),
+            // Keep the same total, node and user limits. Overflow stays
+            // on ordinary device streams, outside the dashboard reserve.
+            connections: Pool::new(20, 4, 6),
+            cancellations: Pool::new(4, 2, 2),
             approvals: Mutex::default(),
             used: Mutex::default(),
         }));
@@ -172,6 +177,7 @@ impl Reviews {
             reviews: self.clone(),
             approval,
             control: None,
+            cancellation_only: false,
         })
     }
 
@@ -185,12 +191,17 @@ impl Reviews {
         {
             return None;
         }
+        let (permit, cancellation_only) = match self.0.connections.take(peer) {
+            Ok(permit) => (permit, false),
+            Err(_) => (self.0.cancellations.take(peer).ok()?, true),
+        };
         let reviewer = Reviewer {
             reviews: self.clone(),
             approval,
             control: Some(control),
+            cancellation_only,
         };
-        Some((reviewer, self.0.connections.take(peer).ok()?))
+        Some((reviewer, permit))
     }
 }
 

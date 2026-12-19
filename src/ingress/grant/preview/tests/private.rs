@@ -1,5 +1,7 @@
 //! Real TLS over the adapter's connected Unix socket. No DNS, host listener,
 //! login, installed keys or guest process is involved.
+mod deadlines;
+
 use super::*;
 use crate::ingress::{
     Channel, Opening,
@@ -37,6 +39,7 @@ struct DeviceFixture {
     site: Reviews,
     reviewer: Reviewer,
     tls: ClientConfig,
+    certs: Arc<Certificates>,
     coverage: Coverage,
     _control: CoverageLease,
     _operator: TestOperator,
@@ -66,7 +69,7 @@ impl DeviceFixture {
         )?;
         let site = device.reviews(CONTROL, ZONE)?;
         let coverage = operator
-            .coverage(&site, certs)?
+            .coverage(&site, certs.clone())?
             .with_test_dns(|_| vec!["100.64.0.1".parse().unwrap()])?;
         let control = coverage.control().await?;
         let reviewer = site.approve(&device.peer("visitor", 12, NonZeroU64::MIN)?, account)?;
@@ -79,6 +82,7 @@ impl DeviceFixture {
             site,
             reviewer,
             tls,
+            certs,
             calls: Arc::default(),
             coverage,
             _operator: operator,
@@ -101,16 +105,9 @@ impl DeviceFixture {
         evidence: Evidence,
         alpn: &[u8],
     ) -> Result<TlsStream<tokio::net::UnixStream>> {
-        let (edge, client) = UnixStream::pair()?;
         let calls = self.calls.clone();
-        tokio::spawn(self.device.accept_device_with_reviews(
-            edge,
-            evidence,
-            |mut stream, _| async move {
-                let _ = stream.write_all(b"dashboard").await;
-                let _ = stream.shutdown().await;
-            },
-            move |peer, request| {
+        let (stream, _) = self
+            .connect(name, evidence, alpn, move |peer, request| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 async move {
                     Response::new(Bytes::from(format!(
@@ -121,19 +118,47 @@ impl DeviceFixture {
                         String::from_utf8_lossy(request.body())
                     )))
                 }
+            })
+            .await?;
+        Ok(stream)
+    }
+
+    async fn connect<H, T>(
+        &self,
+        name: &str,
+        evidence: Evidence,
+        alpn: &[u8],
+        review: H,
+    ) -> Result<(
+        TlsStream<tokio::net::UnixStream>,
+        tokio::task::JoinHandle<()>,
+    )>
+    where
+        H: Fn(Reviewer, Request<Bytes>) -> T + Send + Sync + 'static,
+        T: Future<Output = Response<Bytes>> + Send + 'static,
+    {
+        let (edge, client) = UnixStream::pair()?;
+        let job = tokio::spawn(self.device.accept_device_with_reviews(
+            edge,
+            evidence,
+            |mut stream, _| async move {
+                let _ = stream.write_all(b"dashboard").await;
+                let _ = stream.shutdown().await;
             },
+            review,
         )?);
         let mut config = self.tls.clone();
         if !alpn.is_empty() {
             config.alpn_protocols.push(alpn.to_vec());
         }
         client.set_nonblocking(true)?;
-        Ok(TlsConnector::from(Arc::new(config))
+        let stream = TlsConnector::from(Arc::new(config))
             .connect(
                 ServerName::try_from(name.to_owned())?,
                 tokio::net::UnixStream::from_std(client)?,
             )
-            .await?)
+            .await?;
+        Ok((stream, job))
     }
 
     async fn request(&self, host: &str, req: Request<Bytes>) -> Result<Response<Bytes>> {

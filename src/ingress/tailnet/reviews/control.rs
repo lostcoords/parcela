@@ -13,7 +13,29 @@ use hyper::{
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use std::{convert::Infallible, os::unix::net::UnixStream, pin::Pin, sync::Arc, time::Duration};
-use tokio::time::timeout;
+use tokio::{sync::watch, time::timeout};
+
+const IDLE: Duration = Duration::from_secs(5);
+const STREAMS: u32 = 8;
+
+// Control replies are finite and already in memory. Only a complete
+// request being handled can pause the deadline. Partial headers, PINGs
+// and blocked writes cannot keep a connection permit indefinitely.
+struct Handling(watch::Sender<u32>);
+
+impl Drop for Handling {
+    fn drop(&mut self) {
+        self.0.send_modify(|active| *active -= 1);
+    }
+}
+
+async fn idle(mut activity: watch::Receiver<u32>) {
+    while activity.wait_for(|n| *n == 0).await.is_ok() {
+        if timeout(IDLE, activity.changed()).await.is_err() {
+            return;
+        }
+    }
+}
 
 pub(in crate::ingress::tailnet) type Control =
     Box<dyn FnOnce(Reviewer, Channel, bool) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
@@ -47,15 +69,17 @@ where
 {
     let control = Arc::new(review);
     let owner = peer.clone();
+    let (active, activity) = watch::channel(0);
     let handler = service_fn(move |request| {
         let control = control.clone();
         let peer = owner.clone();
+        let active = active.clone();
         async move {
             // HTTP/2 can run a request on a separate executor task.
             let mut reply = tokio::select! {
                 biased;
                 _ = peer.revoked() => denied(StatusCode::FORBIDDEN),
-                reply = handle(&peer, request, control.as_ref()) => reply,
+                reply = handle(&peer, request, control.as_ref(), active) => reply,
             };
             reply.headers_mut().insert(
                 header::CACHE_CONTROL,
@@ -67,21 +91,35 @@ where
     let connection = async move {
         let io = TokioIo::new(stream);
         if h2 {
-            let _ = http2::Builder::new(TokioExecutor::new())
-                .max_concurrent_streams(8)
+            let session = http2::Builder::new(TokioExecutor::new())
+                .timer(TokioTimer::new())
+                .keep_alive_interval(Duration::from_secs(10))
+                .keep_alive_timeout(IDLE)
+                .max_concurrent_streams(STREAMS)
+                .max_pending_accept_reset_streams(STREAMS as usize)
                 .max_header_list_size(32 * 1024)
                 .max_send_buf_size(64 * 1024)
-                .serve_connection(io, handler)
-                .await;
+                .serve_connection(io, handler);
+            tokio::pin!(session);
+            tokio::select! {
+                _ = &mut session => {},
+                _ = idle(activity) => {
+                    session.as_mut().graceful_shutdown();
+                    let _ = timeout(Duration::from_millis(250), session).await;
+                }
+            }
         } else {
-            let _ = http1::Builder::new()
+            let session = http1::Builder::new()
                 .timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(5))
+                .header_read_timeout(IDLE)
                 .keep_alive(false)
                 .max_headers(80)
                 .max_buf_size(32 * 1024)
-                .serve_connection(io, handler)
-                .await;
+                .serve_connection(io, handler);
+            tokio::select! {
+                _ = session => {},
+                _ = idle(activity) => {},
+            }
         }
     };
     tokio::select! {
@@ -97,7 +135,12 @@ fn denied(status: StatusCode) -> Response<Bytes> {
     reply
 }
 
-async fn handle<H, T>(peer: &Reviewer, request: Request<Incoming>, control: &H) -> Response<Bytes>
+async fn handle<H, T>(
+    peer: &Reviewer,
+    request: Request<Incoming>,
+    control: &H,
+    active: watch::Sender<u32>,
+) -> Response<Bytes>
 where
     H: Fn(Reviewer, Request<Bytes>) -> T,
     T: Future<Output = Response<Bytes>>,
@@ -125,12 +168,22 @@ where
             return denied(StatusCode::FORBIDDEN);
         }
     }
-    let Ok(Ok(body)) = timeout(
-        Duration::from_secs(5),
-        Limited::new(body, 64 * 1024).collect(),
-    )
-    .await
-    else {
+    // Keep room on a reused HTTP/2 connection as well as across new
+    // connections. The controller still verifies the session and action.
+    let cancellation = parts.method == Method::POST
+        && parts.uri.query().is_none()
+        && matches!(parts.uri.path(), "/stop" | "/logout");
+    if !active.send_if_modified(|n| {
+        if !cancellation && (peer.cancellation_only || *n >= STREAMS - 2) {
+            return false;
+        }
+        *n += 1;
+        true
+    }) {
+        return denied(StatusCode::TOO_MANY_REQUESTS);
+    }
+    let _handling = Handling(active);
+    let Ok(Ok(body)) = timeout(IDLE, Limited::new(body, 64 * 1024).collect()).await else {
         return denied(StatusCode::PAYLOAD_TOO_LARGE);
     };
     if body.trailers().is_some() || !peer.active() {
