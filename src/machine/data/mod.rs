@@ -487,6 +487,19 @@ impl Inventory {
         name: &str,
         expected: &SnapshotOrigin,
     ) -> Result<()> {
+        let publish = self.prepare_restore(workspace, manifest, name, expected)?;
+        publish()
+    }
+
+    /// Stage the copy without holding the inventory lock. The returned
+    /// action rechecks its original source and destination before publication.
+    fn prepare_restore(
+        &self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+        name: &str,
+        expected: &SnapshotOrigin,
+    ) -> Result<impl FnOnce() -> Result<()>> {
         let view = self.inspect(workspace, manifest)?;
         view.allow_start()?;
         ensure!(
@@ -503,24 +516,24 @@ impl Inventory {
         let pinned = checkout_identity(&runtime)?;
         let destination = checkout_identity(&parent)?;
         let staged = snapshot.stage_restore(&parent, manifest)?;
-        // Hold the account inventory lock only across revalidation and
-        // publication. Copying a large database need not block other starts.
-        let _lock = self.lock()?;
-        let current = self.inspect(workspace, manifest)?;
-        current.allow_start()?;
-        ensure!(
-            current.resource.is_none()
-                && checkout_identity(&runtime)? == pinned
-                && checkout_identity(&parent)? == destination,
-            "workspace changed during restore, no data restored"
-        );
-        ensure!(
-            &self.source(workspace, &snapshot, name)? == expected,
-            "snapshot ownership changed during restore"
-        );
-        staged.publish()?;
-        let record = self.claim(workspace, manifest, Some(name))?;
-        self.save(&record)
+        Ok(move || {
+            let _lock = self.lock()?;
+            let current = self.inspect(workspace, manifest)?;
+            current.allow_start()?;
+            ensure!(
+                current.resource.is_none()
+                    && checkout_identity(&runtime)? == pinned
+                    && checkout_identity(&parent)? == destination,
+                "workspace changed during restore, no data restored"
+            );
+            ensure!(
+                &self.source(workspace, &snapshot, name)? == expected,
+                "snapshot ownership changed during restore"
+            );
+            staged.publish()?;
+            let record = self.claim(workspace, manifest, Some(name))?;
+            self.save(&record)
+        })
     }
 }
 

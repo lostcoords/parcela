@@ -644,9 +644,34 @@ fn replaced_home_destination_cannot_receive_an_in_progress_restore() -> Result<(
     restore_while_replacing(true)
 }
 
-fn restore_while_replacing(home: bool) -> Result<()> {
-    use std::time::{Duration, Instant};
+#[test]
+fn restore_neither_publishes_nor_removes_a_replacement_staging_directory() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let original = f.workspace("original")?;
+    let _data = f.seeded(&original)?;
+    inv.snapshot(&original, &f.manifest, "baseline")?;
+    let target = f.workspace("target")?;
+    let snapshot = Snapshot::open(&inv.state, &f.manifest, "baseline")?;
+    let source = inv.source(&target, &snapshot, "baseline")?;
+    let publish = inv.prepare_restore(&target, &f.manifest, "baseline", &source)?;
+    let runtime = inv.runtime(target.context.id.parse()?);
+    let path = fs::read_dir(&runtime)?.next().unwrap()?.path();
+    fs::rename(&path, runtime.join("saved"))?;
+    private::directory(&path)?;
+    fs::write(path.join("owner-file"), "preserve")?;
+    let err = publish().unwrap_err();
+    assert!(
+        err.to_string().contains("staging directory changed"),
+        "{err:#}"
+    );
+    assert_eq!(fs::read_to_string(path.join("owner-file"))?, "preserve");
+    assert!(!runtime.join("data").exists());
+    assert!(inv.get(target.context.id.parse()?)?.is_none());
+    Ok(())
+}
 
+fn restore_while_replacing(home: bool) -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;
     let a = f.workspace("first")?;
@@ -656,31 +681,28 @@ fn restore_while_replacing(home: bool) -> Result<()> {
     b.data_home = home.then(|| inv.home.clone());
     let parent = inv.prepare_parent(&b, b.context.id.parse()?)?;
     let replace = if home { &parent } else { &b.context.source };
-    let guard = inv.lock()?;
-    std::thread::scope(|scope| -> Result<()> {
-        let restoring = scope.spawn(|| inv.review_and_restore(&b, &f.manifest, "baseline"));
-        // Hold publication at the inventory lock until staging has started.
-        let end = Instant::now() + Duration::from_secs(3);
-        while fs::read_dir(&parent)?.next().is_none() {
-            ensure!(
-                Instant::now() < end && !restoring.is_finished(),
-                "restore did not stage"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        fs::rename(replace, replace.with_file_name("moved"))?;
-        private::directory(replace)?;
-        drop(guard);
-        let err = restoring.join().unwrap().unwrap_err();
-        let reason = if home {
-            "workspace changed during restore"
-        } else {
-            "checkout_replaced"
-        };
-        assert!(err.to_string().contains(reason), "{err:#}");
-        Ok(())
-    })?;
-    assert_eq!(fs::read_dir(&parent)?.count(), 0);
+    let snapshot = Snapshot::open(&inv.state, &f.manifest, "baseline")?;
+    let source = inv.source(&b, &snapshot, "baseline")?;
+    let publish = inv.prepare_restore(&b, &f.manifest, "baseline", &source)?;
+    let staged = fs::read_dir(&parent)?.next().unwrap()?.path();
+    fs::rename(replace, replace.with_file_name("moved"))?;
+    private::directory(replace)?;
+    let reason = if home {
+        // Failure must not clean up a different directory at the old path.
+        private::directory(&staged)?;
+        fs::write(staged.join("keep"), "unrelated")?;
+        "workspace changed during restore"
+    } else {
+        "checkout_replaced"
+    };
+    let err = publish().unwrap_err();
+    assert!(err.to_string().contains(reason), "{err:#}");
+    if home {
+        assert_eq!(fs::read_to_string(staged.join("keep"))?, "unrelated");
+    } else {
+        assert_eq!(fs::read_dir(&parent)?.count(), 0);
+    }
+    assert!(!parent.join("data").exists());
     assert!(inv.get(Uuid::parse_str(&b.context.id)?)?.is_none());
     Ok(())
 }

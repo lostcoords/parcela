@@ -65,12 +65,36 @@ pub struct Info {
 /// destination absent if checkout ownership changed during the copy.
 pub(crate) struct StagedRestore {
     staging: tempfile::TempDir,
+    original: File,
     destination: PathBuf,
 }
 
 impl StagedRestore {
-    pub(crate) fn publish(self) -> Result<()> {
-        private::publish(self.staging.path(), &self.destination)
+    fn verify(&self) -> Result<()> {
+        let held = self.original.metadata()?;
+        let path = fs::symlink_metadata(self.staging.path())?;
+        ensure!(
+            path.is_dir() && held.dev() == path.dev() && held.ino() == path.ino(),
+            "snapshot staging directory changed"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn publish(mut self) -> Result<()> {
+        self.verify()?;
+        private::publish(self.staging.path(), &self.destination)?;
+        self.staging.disable_cleanup(true);
+        Ok(())
+    }
+}
+
+impl Drop for StagedRestore {
+    fn drop(&mut self) {
+        // A moved parent can leave a new directory under the old temporary
+        // name. Never ask TempDir to remove that directory on failure.
+        if self.verify().is_err() {
+            self.staging.disable_cleanup(true);
+        }
     }
 }
 
@@ -160,10 +184,15 @@ impl Snapshot {
             .prefix(".restore-")
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(runtime)?;
+        let restore = StagedRestore {
+            original: File::open(staging.path())?,
+            staging,
+            destination,
+        };
         for entry in &self.metadata.entries {
             let relative = config::data_path(entry.path())?;
             let source = checked(&self.path.join("data"), relative)?;
-            let target = staging.path().join(relative);
+            let target = restore.staging.path().join(relative);
             match entry {
                 Entry::Directory { .. } => {
                     ensure!(
@@ -184,10 +213,7 @@ impl Snapshot {
                 }
             }
         }
-        Ok(StagedRestore {
-            staging,
-            destination,
-        })
+        Ok(restore)
     }
 }
 
