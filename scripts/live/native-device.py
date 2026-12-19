@@ -151,7 +151,7 @@ def prepare():
 
 
 class Browser:
-    def __init__(self, login, host, peer):
+    def __init__(self, login, host, peer, app="", slot=0):
         self.login = login
         self.peer = peer
         binary = "/opt/brave-bin/brave" if login == "alice" else "/usr/lib/chromium/chromium"
@@ -159,7 +159,7 @@ class Browser:
             ["setpriv", "--reuid=observer", "--regid=observer", "--init-groups",
              "env", "-i", "HOME=/home/observer", "USER=observer", "PATH=/usr/bin",
              "PARCELA_CHROMIUM_EXECUTABLE=" + binary, "node",
-             "/suite/check-device-installed.mjs", host, str(peer), login],
+             "/suite/check-device-installed.mjs", host, str(peer), login, app, str(slot)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/home/observer", text=True)
 
     def step(self, op):
@@ -210,6 +210,8 @@ class Terminal:
 
     def __exit__(self, *error):
         os.close(self.fd)
+        if error[0] and self.proc.poll() is None:
+            self.proc.terminate()
         self.proc.wait(timeout=12)
 
 

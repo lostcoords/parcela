@@ -40,7 +40,7 @@ export function testProfile(dir) {
       verify(ca);
       for (const db of stores) nss(db, '-D', '-n', identity(ca));
     },
-    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer } = {}) {
+    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer, deviceApp, serviceSlot } = {}) {
       if (loopbackHost !== undefined && (nativeResolution || guestAdapter || !/^[a-z0-9.-]+$/.test(loopbackHost))) {
         throw new Error('Expected one loopback test hostname');
       }
@@ -51,11 +51,19 @@ export function testProfile(dir) {
           !/^[a-z0-9-]+\.tail-test\.ts\.net$/.test(loopbackHost))) {
         throw new Error('Expected one isolated device peer');
       }
+      let application = '';
+      if (deviceApp) {
+        const valid = serviceSlot === '0' ? /^[a-z0-9-]+\.private\.example$/.test(deviceApp)
+          : /^[1-4]$/.test(serviceSlot) && /^app-[a-z2-7]{10}\.tail-test\.ts\.net$/.test(deviceApp);
+        if (!valid || !devicePeer) throw new Error('Expected one guest app assignment');
+        const port = serviceSlot === '0' ? '3644' : '365' + serviceSlot;
+        application = 'MAP ' + deviceApp + ' 127.0.0.1:' + port + devicePeer + ', ';
+      }
       const target = lanHost ? lanHost + ' 192.168.52.1' : (loopbackHost ?? '*.localhost') + ' 127.0.0.1' + (devicePeer ? ':3644' + devicePeer : '');
       return chromium.launchPersistentContext(join(home, 'profile'), {
         headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined, env,
         args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync',
-          ...(nativeResolution ? [] : ['--host-resolver-rules=MAP ' + target + ', ' +
+          ...(nativeResolution ? [] : ['--host-resolver-rules=MAP ' + target + ', ' + application +
             (guestAdapter ? 'MAP *.dev.example 127.0.0.1:34568, ' : '') + 'MAP * ~NOTFOUND'])]
       });
     }

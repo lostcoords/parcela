@@ -1,8 +1,13 @@
 #!/bin/bash
 # No network adapter. Real installed Linux roles and browsers, synthetic SDK.
 set -euo pipefail
+phases=(install reboot)
+if [[ ${1:-} == --apps ]]; then
+    phases=(install)
+    shift
+fi
 [[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage: $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage: $0 [--apps] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
 base=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,6 +19,10 @@ source "$base/scripts/live/arch-vm.sh"
 source "$base/scripts/live/native-browser-runtime.sh"
 guest_memory_mb=6144
 install -m644 "$base"/scripts/live/native-{app,device}.py "$root/"
+if (( ${#phases[@]} == 1 )); then
+    mv "$root/native-device.py" "$root/device.py"
+    install -m644 "$base/scripts/live/native-private-apps.py" "$root/native-device.py"
+fi
 install -m644 "$base/scripts/live/native-accounts.py" "$root/accounts.py"
 for module in inet_diag tcp_diag; do
     file="$(dirname "$kernel")/kernel/net/ipv4/$module.ko.zst"
@@ -28,7 +37,7 @@ install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
 pack_guest
 cd "$tmp"
 truncate -s 128M task.raw
-for phase in install reboot; do
+for phase in "${phases[@]}"; do
     mkdir "$phase"
     if ! run_guest 260 4 "$tmp/$phase" '' "device-$phase" "$(( $(boot_centiseconds) + 26000 ))" ||
         ! grep -q "^PARCELA-DEVICE-$phase-COMPLETE" "$phase/log"; then

@@ -5,12 +5,12 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { testProfile } from './browser.mjs';
 
-const [host, peer, account] = process.argv.slice(2);
+const [host, peer, account, deviceApp, serviceSlot] = process.argv.slice(2);
 assert(readFileSync('/proc/cmdline', 'utf8').trim().split(/\s+/).includes('parcelavm'));
 assert(['alice', 'bob'].includes(account));
 const profile = testProfile(mkdtempSync('/tmp/guest-profile-'));
 profile.install('/device-root.crt');
-const context = await profile.open({ loopbackHost: host, devicePeer: peer });
+const context = await profile.open({ loopbackHost: host, devicePeer: peer, deviceApp, serviceSlot });
 const origin = 'https://' + host;
 const page = await context.newPage();
 page.setDefaultTimeout(7000);
@@ -44,7 +44,11 @@ async function state() {
   assert(body.workspaces.every(w => w.path.startsWith('/home/' + account + '/')));
   return body;
 }
+const application = deviceApp && (await import('./private-app-installed.mjs'))
+  .application(context, page, deviceApp, state);
+
 async function step(op) {
+  if (op.startsWith('app-') && application) return application(op);
   switch (op) {
     case 'start': {
       await visit('/');
