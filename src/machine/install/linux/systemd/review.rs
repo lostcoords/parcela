@@ -51,6 +51,9 @@ InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/a
         ));
     }
     if executable {
+        // Bubblewrap must limit further user namespaces from inside its
+        // own user namespace. Directory lookup selects that namespace's
+        // limits. The service UID has no write rights to host sysctls.
         // PrivateDevices remains enabled. If prerequisites are absent the
         // service can still read the inbox. It must probe before offering a VM.
         restrictions.push_str(
@@ -58,6 +61,7 @@ InaccessiblePaths=-{MAINTENANCE} -{SIGNER} -{EDGE_STATE} -{APPROVALS} -{STATE}/a
 BindPaths=-/dev/kvm
 DeviceAllow=/dev/kvm rw
 ReadWritePaths=-/var/lib/parcela/review/budget
+ReadWritePaths=/proc/sys/user
 NoExecPaths=-/var/lib/parcela/review/budget /run/parcela/review /tmp /var/tmp
 TasksMax=128
 CPUQuota=200%

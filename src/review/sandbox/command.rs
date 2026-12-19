@@ -54,8 +54,8 @@ fn sandbox_command(
             "--symlink",
             "usr/bin",
             "/bin",
-            "--proc",
-            "/proc",
+            // The controller checks process identity from outside. The
+            // emulator needs no view of procfs, including the host's.
             "--dev",
             "/dev",
             "--dev-bind",

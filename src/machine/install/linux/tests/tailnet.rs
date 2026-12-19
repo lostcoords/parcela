@@ -109,6 +109,7 @@ fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory()
             "NoExecPaths=-/var/lib/parcela/review/budget /run/parcela/review /tmp /var/tmp",
             "MemoryMax=2304M",
             "ReadWritePaths=-/var/lib/parcela/review/budget",
+            "ReadWritePaths=/proc/sys/user",
         ] {
             assert!(execution.lines().any(|v| v == line), "missing {line}");
         }

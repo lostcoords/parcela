@@ -159,6 +159,7 @@ fn probe_mounts_the_runtime_without_guest_inputs_or_emulator_launch() -> Result<
     let (mounts, probe) = args.split_at(args.iter().position(|arg| *arg == "--").unwrap());
     assert!(mounts.contains(&"--unshare-all"));
     assert!(mounts.contains(&"--disable-userns"));
+    assert!(!mounts.contains(&"--proc") && !mounts.contains(&"/proc"));
     assert!(
         mounts
             .windows(3)
