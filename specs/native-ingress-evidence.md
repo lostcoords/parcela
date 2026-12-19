@@ -2,6 +2,24 @@
 
 The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–N12. A reference result records current behavior, including failures. Only a successful test against the replacement counts towards its gate. Installation and trust changes are confined to disposable guests, private filesystem roots and temporary browser profiles. No deployment or network enrollment is part of these checks.
 
+## Release decision
+
+**Keep the current release.** Local testing uses a separately built
+candidate. Passing one column below never enables another capability.
+Do not switch Tower, publish a package, replace real machine state or
+enable an external audience based on a fixture.
+
+| Gate | Evidence available | Still required |
+| --- | --- | --- |
+| A · Baseline | Pinned v0.14.0 reference, six broken streams, counted behavior checks and required native CI | Keep running the reference separately until cutover |
+| B · Forwarding | [Rails, Vite and H2](native-rails-evidence.md), HTTP cases, cancellation and [two-account budgets](native-budget-evidence.md) on Linux | Keep HTML unchanged. Gate optional widget injection independently |
+| C · Trust | [Exact issuer, chain rotation and selective removal](native-ingress-issuer.md), temporary Linux browser trust, read-only Apple policy | Confirm system approval and retirement on disposable macOS. Verify the distribution-specific tools before claiming support |
+| D · Installation | [Installed Linux lifecycle](native-lifecycle-evidence.md), [listener ownership](native-listener-evidence.md), [worktrees](native-worktrees.md), [Compose](native-compose.md) and [boot](native-headless-boot.md) | Exercise clean multi-user macOS installation, launchd, logout, recovery and removal. Test actual platform sleep separately |
+| E · Dashboard | [Real Mac browser and local session](native-private-access.md#offline-mac-browser-and-local-dashboard), no-login Linux boot and revocation over a synthetic device | Verify direct private DNS, the public certificate, a real passkey and live peer loss after SSH closes |
+| E · Sharing | [LAN](native-lan.md), [device](native-private-access.md) and both private naming strategies in isolated tests | Verify the real tailnet, both naming strategies, direct and relayed paths, renewal, withdrawal and retirement on supported hosts |
+| E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, installed crash recovery and resource limits. Optional write reporting stays disabled |
+| F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
+
 ## A · Linux reference on 19 December 2026
 
 Tower ran Arch Linux x86-64, kernel 7.2.11-arch1-1, AMD Ryzen 7 5800X with 16 logical CPUs and 31 GiB RAM. The test used Rust 1.95.0, Node 26.8.2, Chromium 155.0.8059.84, Caddy 2.11.9 and a checksum-verified published v0.14.0 Linux x86-64 archive. The reference executable is from the release archive. The Rust counts use a debug build of local main at `9d7203aa`.
@@ -183,3 +201,29 @@ The [control and role checks](native-review-control.md#reproduce) at `8928281c` 
 The cases covered a listing without execution, an approved source download, fresh root-path handoff, POST, reload, cookies, WebSockets and SSE. A second review tab could not replace a running preview. Stop interrupted the GitHub check before boot. Losing approval between boot and publication prevented delivery. Loss of a peer, login, head, permission, positive renewal or approval closed the grant. Unconfirmed token revocation discarded both inbox and source results. Authentication, provider responses, DNS, certificates and peer metadata were fixtures.
 
 The independent [read-only private PR check](native-review-github.md#private-repository-check) at `29b1e77f` verified the exact revisions again, rejected the unapproved author and revoked the inbox, metadata and source tokens. The [Mac client preflight](native-private-access.md#optional-mac-client-and-disposable-device) used headless Brave and a test adapter without a live enrollment key. These checks establish neither an independently approved private launch nor live Mac-to-Tower connectivity. Gate E stays closed.
+
+## Installed inbox and two dashboard sessions on 19 December 2026 UTC
+
+- At `5bc85426` the Linux and macOS arm64 source snapshots matched.
+  Both passed `scripts/check` and `scripts/check-native`. Linux separately
+  passed the listener, isolated trust, issuer, dashboard and HMR tests.
+  The combined Linux network and review run passed 391 tests and left 13
+  opt-in tests ignored. The nested [three-user review check](native-review-control.md#reproduce)
+  passed 17 cases per browser. These suites overlap.
+- In the signed Linux VM `scripts/check-native-device-vm --reviews` passed
+  14 groups. The review account had no KVM device. Only the edge could
+  reach its control socket. An assigned peer initiated the pinned login
+  redirect. The test stopped before GitHub sign-in. Two boots tested
+  interrupted installation, restored policy, restart and withdrawal.
+- The Mac proof kept one local native session alive beside a remote session
+  through Start, Stop, reboot without a desktop login, a new sign-in and
+  targeted revocation. Opening the local page last left WebAuthn without
+  an active remote document. Opening the remote page last fixed the test.
+  The local process used an empty account and temporary loopback listeners.
+  The Linux VM had no network adapter. Its synthetic TLS stream travelled
+  over SSH. No machine trust, device registration or real passkey changed.
+- The installed Linux checks at `03687a17` passed all 38 groups including
+  status actions from a sibling Git or jj checkout and rejection of a stale
+  stop command. The [installed retention decisions](native-cutover.md)
+  passed in Chromium and Brave. The site passed 24 Rails tests with 1,513
+  assertions, nine JavaScript tests, export, cards and the Chromium check.
