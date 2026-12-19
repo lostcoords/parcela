@@ -1102,6 +1102,71 @@ try {
   await confirm('End sharing', manage + 'unshare', end);
   workspaces[0].shares = [];
   workspaces[0].endpoints[0].share = null;
+
+  // Observe the same ready workspace through asynchronous publication,
+  // partial withdrawal and cleanup, without issuing any dashboard writes.
+  const lan = { ...exampleShare, state: 'announcing' };
+  const tailnet = { ...exampleShare, id: workspaceId(904), service: 'api', audience: 'tailnet',
+    url: 'https://api.private.example', state: 'verifying' };
+  const api = { ...checkout(8, 'other', 'storefront', 'ready').endpoints[0], service: 'api',
+    tailnet_candidate: tailnet.url };
+  const sharing = { ...storefront, endpoints: [web, api], shares: [lan, tailnet],
+    services: [...storefront.services, { name: 'api', status: 'running', pid: 65434, restartable: true }] };
+  const beforeWarnings = writes.length;
+  state.workspaces = [sharing];
+  await click('Refresh');
+  await page.locator('#nav-issues').click();
+  const none = page.getByText('No issues reported');
+  const issuesCount = page.locator('#nav-issues .count');
+  await none.waitFor();
+  assert(await issuesCount.isHidden());
+  lan.state = 'mdns_conflict';
+  // No manual refresh. The regular state poll must surface a later failure.
+  const conflict = page.locator('.warning').filter({ hasText: 'already in use' });
+  await conflict.waitFor({ timeout: 7000 });
+  assert.match(await conflict.innerText(), /web.*Private LAN/);
+  assert.equal(await issuesCount.innerText(), '1');
+  assert.equal(await page.getByText(/Inspect the service logs/).count(), 0);
+  await click('Inspect');
+  await conflict.waitFor();
+  await target.getByText('Ready', { exact: true }).waitFor();
+  await target.getByText('Sharing issue', { exact: true }).waitFor();
+  assert.equal(await target.locator('a[href="' + web.url + '"]').count(), 2);
+  assert.equal(await by('Copy URL', target).count(), 2);
+  await click('Manage access', conflict);
+  await page.getByText('This name is already in use', { exact: false }).waitFor();
+  assert.equal(await page.locator('main a').count(), 0);
+  await page.locator('#nav-issues').click();
+  lan.state = 'mdns_timeout';
+  tailnet.state = 'tailnet_withdrawal_pending';
+  tailnet.expires_at = 1;
+  await click('Refresh');
+  await page.getByText(/Check Avahi/).waitFor();
+  const pendingShare = page.locator('.warning').filter({ hasText: 'not confirmed withdrawal' });
+  assert.match(await pendingShare.innerText(), /api.*Private tailnet/);
+  assert.equal(await by('Manage access').count(), 2);
+  assert.equal(await issuesCount.innerText(), '1');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await click('Manage access', pendingShare);
+  assert.equal(await page.locator('section h2').first().innerText(), 'storefront · api');
+  await page.locator('#nav-issues').click();
+  sharing.shares = [tailnet];
+  tailnet.state = 'tailnet_withdrawal_failed';
+  sharing.checkout_state = 'missing';
+  await click('Refresh');
+  await page.getByText(/could not confirm withdrawal/).waitFor();
+  await page.getByText(/The checkout is missing/).waitFor();
+  assert.equal(await by('Manage access').count(), 1);
+  sharing.checkout_state = 'verified';
+  tailnet.state = 'ended';
+  sharing.shares.push({ ...lan, run: workspaceId(720) });
+  await click('Refresh');
+  await none.waitFor();
+  assert(await issuesCount.isHidden());
+  assert.equal(writes.length, beforeWarnings);
+  state.workspaces = workspaces;
   state.capabilities.lan = false;
   state.capabilities.tailnet = false;
   workspaces[0].name = bad;
@@ -1212,8 +1277,16 @@ try {
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
+  workspaces[0].shares = [{ ...exampleShare, audience: 'tailnet', url, state: 'private_certificate_unavailable' }];
+  await click('Refresh');
+  const certificateIssue = page.getByText(/check the private certificate chain/);
+  await certificateIssue.waitFor();
+  await noOverflow();
+  assert.equal(await copy.count(), 0);
+  assert.equal(await page.locator('main a').count(), 0);
   workspaces[0].shares = [{ ...exampleShare, audience: 'tailnet', url }];
   await click('Refresh');
+  await certificateIssue.waitFor({ state: 'detached' });
   await page.getByText(url, { exact: true }).waitFor();
   await click('Manage access');
   await page.getByText('HTTP 200', { exact: true }).waitFor();

@@ -98,7 +98,7 @@ def stop_grant(login, run, slot, host, pid):
     same_local(login, pid)
 
 
-def browser_access(host, login, assignment, slot):
+def browser_access(host, login, assignment, slot, *, zone=None):
     name, pid, run = assignment
     peer = 1 if login == "alice" else 2
     with Browser(login, host, peer, name, slot) as owner:
@@ -109,6 +109,14 @@ def browser_access(host, login, assignment, slot):
             # The new edge requires the existing credential to sign in again.
             owner.step("restore")
             owner.step("login")
+            install_leaf(zone, "*.elsewhere.example")
+            share(login, "private_certificate_unavailable")
+            assert unavailable(slot, name) and request(slot, host) == 200
+            owner.step("app-certificate-issue")
+            assert not status(login)["shares"]
+            same_local(login, pid)
+            print("PASS paired dashboard reports the wrong certificate and clears only the failed share")
+            install_leaf(zone, "*.private.example")
         owner.step("app-share")
         current = expect(login)
         assert current["url"] == "https://" + name
@@ -240,15 +248,11 @@ def main():
     cli("alice", "down")
     domain = app("alice")
     assert domain[0].endswith(".private.example") and unavailable(0, domain[0])
-    for wrong in [None, "*.elsewhere.example"]:
-        if wrong:
-            install_leaf(zone, wrong)
-        share("alice", "private_certificate_unavailable")
-        assert unavailable(0, domain[0]) and request(0, host) == 200
-        stop_grant("alice", domain[2], 0, domain[0], domain[1])
-    print("PASS missing and wrong operator certificates close only the private app")
-    install_leaf(zone, "*.private.example")
-    browser_access(host, "alice", domain, 0)
+    share("alice", "private_certificate_unavailable")
+    assert unavailable(0, domain[0]) and request(0, host) == 200
+    stop_grant("alice", domain[2], 0, domain[0], domain[1])
+    print("PASS missing operator certificate closes only the private app")
+    browser_access(host, "alice", domain, 0, zone=zone)
     assert all(closed(i) for i in range(1, 5))
     cli("alice", "down")
     print("PASS operator wildcard uses the device listener with zero Service listeners")

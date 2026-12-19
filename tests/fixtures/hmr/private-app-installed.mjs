@@ -31,6 +31,21 @@ export function application(context, page, host, state, get) {
   }
   return async op => {
     switch (op) {
+      case 'app-certificate-issue': {
+        await page.locator('#nav-issues').click();
+        const warning = page.locator('.warning').filter({ hasText: 'private certificate chain' });
+        await warning.waitFor();
+        assert.match(await warning.innerText(), /web.*Private tailnet/);
+        await button(warning, 'Manage access').click();
+        await page.getByText(origin, { exact: true }).waitFor();
+        assert.equal(await page.locator('main a').count(), 0);
+        await button(page, 'Clear notice').click();
+        await confirm('Clear notice');
+        await page.locator('#nav-issues').click();
+        await page.getByText('No issues reported').waitFor();
+        await page.locator('#nav-environments').click();
+        break;
+      }
       case 'app-share': {
         const workspace = (await state()).workspaces[0];
         assert(workspace.ready && workspace.shares.length === 0);

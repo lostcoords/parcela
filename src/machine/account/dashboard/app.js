@@ -250,8 +250,12 @@
     document.addEventListener('visibilitychange', poll, { signal: session.signal });
   }
 
-  function hasIssue(ws) {
+  function hasLocalIssue(ws) {
     return ws.checkout_state !== 'verified' || ws.release_pending || !!ws.reason || ['uncertain', 'failed', 'unavailable'].includes(ws.state);
+  }
+
+  function hasIssue(ws) {
+    return hasLocalIssue(ws) || sharingIssues(ws).length > 0;
   }
 
   function failedService(ws) {
@@ -560,8 +564,9 @@
     } else {
       actions.append(button('Inspect', () => review(ws, 'inspect'), { key: 'inspect-' + key }));
     }
+    const status = workspaceBadge(ws);
     const row = div('row environment', disclosure(key, clean(ws.name), clean(ws.path), projectMark(ws)),
-      workspaceBadge(ws), urls, actions);
+      sharingIssues(ws).length ? div('stack', status, text('Sharing issue', 'badge busy')) : status, urls, actions);
     const item = element('article', open ? 'expanded' : '', row);
     if (open) item.append(details(ws));
     return item;
@@ -573,7 +578,7 @@
 
   function details(ws) {
     const body = div('details');
-    if (hasIssue(ws)) body.append(div('warning', icon('issues'), remedy(ws)));
+    if (hasLocalIssue(ws)) body.append(div('warning', icon('issues'), remedy(ws)));
     body.append(fields({
       Project: ws.project,
       Checkout: code(clean(ws.path)),
@@ -794,17 +799,29 @@
 
   const expiry = seconds => new Date(seconds * 1000).toLocaleString();
   const live = share => share && ['announcing', 'verifying', 'published'].includes(share.state);
-  const grantsFor = (ws, ep) => (ws.shares || []).filter(s => s.service === ep.service && s.run === ws.run);
+  const currentGrants = ws => (ws.shares || []).filter(s => ws.active && s.run === ws.run);
+  const grantsFor = (ws, ep) => currentGrants(ws).filter(s => s.service === ep.service);
   const audience = grant => grant.audience === 'tailnet' ? 'Private tailnet' : 'Private LAN';
 
+  // The edge reports clean expiry or completed withdrawal as "ended".
+  // A pending withdrawal still needs attention after its deadline.
+  const needsAttention = share => !live(share) && !['ended', 'expired'].includes(share.state);
+  const sharingIssues = ws => currentGrants(ws).filter(needsAttention);
+
+  function manageAccess(share) {
+    const action = button('Manage access', () => navigate('access', null, share.id),
+      { glyph: 'access', key: 'access-' + share.id });
+    if (!needsAttention(share)) return action;
+    const problem = label(clean(share.state)).replace(/^Mdns /, 'mDNS ').replace(/^Lan /, 'LAN ');
+    return div('warning', icon('issues'), div('',
+      element('strong', '', clean(share.service) + ' · ' + audience(share) + ' · ' + problem),
+      element('p', '', shareAdvice(share)), div('actions', action)));
+  }
+
   function shareButton(ws, ep) {
-    const grants = grantsFor(ws, ep);
+    const [grant] = grantsFor(ws, ep);
+    if (grant) return manageAccess(grant);
     const controls = div('actions');
-    if (grants.length) {
-      const [grant] = grants;
-      return button('Manage access', () => navigate('access', null, grant.id),
-        { glyph: 'access', key: 'access-' + grant.id });
-    }
     if (ws.ready && ep.route === 'published') {
       for (const network of ['lan', 'tailnet']) {
         if (!state.capabilities[network]) continue;
@@ -930,6 +947,34 @@
     return link;
   }
 
+  function shareAdvice(share) {
+    switch (share.state) {
+      case 'announcing': return 'Waiting for the local network to confirm this name.';
+      case 'verifying': return 'Checking the device, route and certificate. Wait for publication before sending the link.';
+      case 'service_approval_required':
+        return 'Ask the administrator to confirm TCP 443, the assigned addresses and ' +
+          clean(state.health.service_host) + ' as the sole host for this Service. The local app is unchanged.';
+      case 'private_certificate_unavailable':
+        return 'Ask the administrator to check the private certificate chain, hostname and expiry.';
+      case 'private_route_timeout':
+      case 'private_route_lost':
+      case 'private_route_unavailable':
+      case 'device_unavailable':
+        return 'Check the private device and DNS assignment with the administrator before sharing again.';
+      case 'tailnet_withdrawal_failed':
+        return 'Admission has closed. The device could not confirm withdrawal. Check the device before sharing again.';
+      case 'drain_pending':
+      case 'mdns_withdrawal_pending':
+      case 'tailnet_withdrawal_pending':
+        return 'Admission has closed. The network has not confirmed withdrawal yet.';
+      case 'mdns_conflict':
+        return 'This name is already in use on the network. Resolve the conflict before sharing again.';
+      case 'lan_interface_lost': return 'Check the configured LAN address before sharing again.';
+      default: return share.state.startsWith('mdns_') ? 'Check Avahi on the configured network before trying again.'
+        : 'Access has ended. Check the network and local route before sharing again.';
+    }
+  }
+
   function grantCard(ws, share) {
     const card = section(clean(ws.name) + ' · ' + clean(share.service),
       div('actions', badge(share.state), text(clean(ws.project), 'muted')), grantFields(share));
@@ -945,23 +990,8 @@
       requests.grant = { ws, share };
       card.append(requests);
       queueMicrotask(() => updateVisitors(requests));
-    } else if (share.state === 'verifying') {
-      card.append(note('Checking the device, route and certificate. Wait for publication before sending the link.'));
-    } else if (share.state === 'service_approval_required') {
-      card.append(note('Ask the administrator to confirm TCP 443, the assigned addresses and ' +
-        clean(state.health.service_host) + ' as the sole host for this Service. The local app is unchanged.'));
-    } else if (share.state === 'private_certificate_unavailable') {
-      card.append(note('Ask the administrator to check the private certificate chain, hostname and expiry.'));
-    } else if (share.state === 'tailnet_withdrawal_failed') {
-      card.append(note('Admission has closed. The device could not confirm withdrawal. Check the device before sharing again.'));
-    } else if (['drain_pending', 'mdns_withdrawal_pending', 'tailnet_withdrawal_pending'].includes(share.state)) {
-      card.append(note('Admission has closed. The network has not confirmed withdrawal yet.'));
-    } else if (share.state === 'announcing') {
-      card.append(note('Waiting for the local network to confirm this name.'));
     } else {
-      card.append(note(share.state === 'mdns_conflict' ? 'This name is already in use on the network. Resolve the conflict before sharing again.'
-        : share.state.startsWith('mdns_') ? 'Check Avahi on the configured network before trying again.'
-        : 'Access has ended. Check the network and local route before sharing again.'));
+      card.append(note(shareAdvice(share)));
     }
     const end = live(share) ? 'End sharing' : 'Clear notice';
     card.append(button(end, () => confirmAction(ws, end + '?',
@@ -1042,7 +1072,7 @@
   }
 
   function access() {
-    const entries = state.workspaces.flatMap(ws => (ws.shares || []).map(share => ({ ws, share })));
+    const entries = state.workspaces.flatMap(ws => currentGrants(ws).map(share => ({ ws, share })));
     entries.sort((a, b) => Number(b.share.id === expanded) - Number(a.share.id === expanded));
     const cards = div('cards');
     if ((state.capabilities.lan || state.capabilities.tailnet) && !entries.length) {
@@ -1123,14 +1153,15 @@
         button('View settings', () => navigate('settings'), { glyph: 'settings' })));
     }
     for (const ws of state.workspaces.filter(hasIssue)) {
+      const local = hasLocalIssue(ws);
       const actions = div('actions', button('Inspect', () => navigate('environments', null, ws.workspace),
         { glyph: 'environments', key: 'issue-' + ws.workspace }));
-      if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
+      if (local && ws.run && !preparationPending(ws)) actions.append(logButton(ws));
       if (ws.release_pending && canStop(ws)) actions.append(button('Finish stop', () => stop(ws), { glyph: 'stop', key: 'finish-' + ws.run }));
       else if (canStart(ws)) actions.append(button('Review plan', () => review(ws, 'inspect'), { key: 'review-' + ws.workspace }));
       list.append(section(div('project-title', clean(ws.name), workspaceBadge(ws)), code(clean(ws.path)),
         ws.reason ? element('pre', 'reason', clean(ws.reason)) : null,
-        note(remedy(ws)), actions));
+        local ? note(remedy(ws)) : null, ...sharingIssues(ws).map(manageAccess), actions));
     }
     return list.childElementCount ? list : empty('No issues reported', 'The agent has no environment or edge errors to investigate.', null, 'check');
   }
