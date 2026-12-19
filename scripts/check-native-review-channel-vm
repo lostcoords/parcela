@@ -13,6 +13,15 @@ cargo build --offline --locked --features native --example native-review-channel
 test_driver=$(realpath "${CARGO_TARGET_DIR:-target}/debug/examples/native-review-channel")
 # shellcheck source=scripts/live/native-review-channel-image.sh
 source "$base/scripts/live/native-review-channel-image.sh"
+# Each negative test uses a distinct, locally pinned guest recipe. The
+# broker receives no test-only option and always sends the true digest.
+for recipe in unsolicited-open-v1 wrong-digest-v1; do
+    sed "s/python-http-v1/$recipe/" manifest.json >"$recipe.json"
+    chmod 400 "$recipe.json"
+done
+PARCELA_TEST_OPEN_HASH=$(sha256sum unsolicited-open-v1.json | cut -d' ' -f1)
+PARCELA_TEST_DIGEST_HASH=$(sha256sum wrong-digest-v1.json | cut -d' ' -f1)
+export PARCELA_TEST_OPEN_HASH PARCELA_TEST_DIGEST_HASH
 mkdir -m700 budget
 export PARCELA_TEST_REVIEW_BUDGET="$PWD/budget"
 "$test_driver" --provision

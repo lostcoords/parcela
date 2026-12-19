@@ -73,3 +73,34 @@ pub fn command() -> Result<bool> {
     }
     Ok(true)
 }
+
+/// Simulate independent peer loss without withdrawing the channel first.
+/// Pin the current fixture's exact recorded emulator before signalling it.
+pub fn interrupt(run: Uuid) -> Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let pending = Budget::open(&root()?)?
+        .pending()?
+        .context("missing review")?;
+    ensure!(pending.approved.run == run, "wrong review");
+    let Phase::Running { emulator, .. } = pending.phase else {
+        anyhow::bail!("missing emulator")
+    };
+    // SAFETY: pidfd_open takes integer arguments and returns an owned fd.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, emulator.pid, 0) };
+    ensure!(fd >= 0, "missing review process");
+    // SAFETY: pidfd_open succeeded and transferred ownership.
+    let process = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    ensure!(emulator.alive(), "review process changed");
+    // SAFETY: use the verified pidfd without a siginfo or flags.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            process.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    ensure!(result == 0, "guest interruption failed");
+    Ok(())
+}

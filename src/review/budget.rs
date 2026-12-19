@@ -354,18 +354,43 @@ impl Budget {
 }
 
 impl Reservation {
+    /// A cloned approval could exist in another installation. Capture both
+    /// identities before giving a worker mutable access to the reservation.
+    pub(super) fn binding(&self) -> (private::Identity, Uuid) {
+        (self.budget.identity.clone(), self.record.approved.run)
+    }
+
     /// A cancelled reservation still exists in memory. Only the exact
     /// outstanding record owned by this process may stage guest inputs.
-    pub(super) fn reserved(&self) -> Result<&Approved> {
+    fn current(&self) -> Result<()> {
         let pending = self.budget.pending()?.context("review reservation lost")?;
         ensure!(
-            matches!(self.record.phase, Phase::Reserved)
-                && serde_json::to_string(&pending)? == serde_json::to_string(&self.record)?
-                && Identity::read(std::process::id())?.as_ref() == Some(&self.record.controller)
-                && elapsed()? < self.record.confirm_by,
+            serde_json::to_string(&pending)? == serde_json::to_string(&self.record)?
+                && Identity::read(std::process::id())?.as_ref() == Some(&self.record.controller),
+            "review reservation changed"
+        );
+        Ok(())
+    }
+
+    pub(super) fn reserved(&self) -> Result<&Approved> {
+        self.current()?;
+        ensure!(
+            matches!(self.record.phase, Phase::Reserved) && elapsed()? < self.record.confirm_by,
             "review reservation changed"
         );
         Ok(&self.record.approved)
+    }
+
+    /// Require the same durable reservation on both sides of a broker handoff.
+    pub(super) fn started(&self, run: Uuid) -> Result<()> {
+        self.current()?;
+        ensure!(
+            self.record.approved.run == run
+                && matches!(self.record.phase, Phase::Starting)
+                && elapsed()? < self.record.guest_until.context("missing guest deadline")?,
+            "review start changed"
+        );
+        Ok(())
     }
 
     fn save(&mut self, phase: Phase, end: Option<Duration>) -> Result<()> {

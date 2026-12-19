@@ -38,6 +38,14 @@ export GNUPGHOME=$tmp/gpg
 root=$tmp/root
 mkdir -m700 "$GNUPGHOME" "$root"
 chmod 755 "$root" # The guest UID must be able to traverse its own root.
+# Cargo can replace its unqualified example paths during a default build.
+# Keep these exact native binaries throughout all cases and recovery checks.
+install -m500 "${test_driver:?missing native review driver}" "$tmp/driver"
+test_driver="$tmp/driver"
+(
+    cd "$base"
+    install -m755 "${CARGO_TARGET_DIR:-target}/debug/examples/native-review-guest" "$root/launcher"
+)
 gpg --batch --dearmor -o "$tmp/arch.gpg" /usr/share/pacman/keyrings/archlinux.gpg
 for package in "$@"; do
     gpgv --keyring "$tmp/arch.gpg" "$package.sig" "$package"
@@ -56,10 +64,6 @@ for module in inet_diag tcp_diag; do
 done
 firmware="$(dirname "$kernel")/kernel/drivers/firmware/qemu_fw_cfg.ko.zst"
 if [[ -r $firmware ]]; then zstd -dc "$firmware" >"$root/qemu_fw_cfg.ko"; fi
-(
-    cd "$base"
-    install -m755 "${CARGO_TARGET_DIR:-target}/debug/examples/native-review-guest" "$root/launcher"
-)
 install -m755 "$base/scripts/live/native-review-channel-init.sh" "$root/init"
 (
     cd "$root"
@@ -79,6 +83,8 @@ chmod 400 "$tmp/initrd"
 # Fixture will hash the sealed copies again immediately before launch.
 cd "$tmp"
 export PARCELA_TEST_QEMU_USR="$emulator"
+PARCELA_TEST_QEMU_HASH=$(sha256sum "$emulator/bin/qemu-system-x86_64" | cut -d' ' -f1)
+export PARCELA_TEST_QEMU_HASH
 # This synthetic manifest is local evidence only. Neither source revision
 # nor recipe selection is supplied by a browser or an application.
 cat >manifest.json <<EOF

@@ -50,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
         "expected two test ports"
     );
     let issuer = pki::authority(Some("review.localhost"))?;
-    let mut controller = Control::new(control, u64::from(pull))?;
+    let mut controller = Control::new(control, u64::from(pull), repository::Fault::None)?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     // The private pipe is the only link between the synthetic control site
     // and the broker. No decision, cookie or ticket goes to a log.
@@ -92,7 +92,7 @@ async fn main() -> anyhow::Result<()> {
     let mut serving = tokio::spawn(listener.run());
     let start = Instant::now();
     let controller = Arc::new(controller);
-    let pending = vm::Fixture::start_until(
+    let pending = vm::start_until(
         controller.clone(),
         decision,
         slot,
@@ -117,11 +117,6 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         },
         || println!("booting"),
-        if controller.pause == control::Pause::LateAttachment {
-            vm::Fault::SlowPreface
-        } else {
-            vm::Fault::None
-        },
     )
     .await?;
     let Some(mut fixture) = pending else {
@@ -134,11 +129,11 @@ async fn main() -> anyhow::Result<()> {
     // A negative first check and a later authorization failure both need
     // verified guest destruction. A failed drain keeps the slot occupied.
     let ready = launch.start_check().and_then(|check| {
-        controller.recheck(&mut fixture.decision)?;
+        controller.recheck(&mut fixture)?;
         launch.ready(
             &claim,
-            fixture.channel.clone(),
-            check.cap_at(fixture.decision.valid_until()),
+            fixture.channel()?,
+            check.cap_at(fixture.valid_until()),
         )
     });
     let (mut owner, ticket) = match ready {
@@ -162,7 +157,7 @@ async fn main() -> anyhow::Result<()> {
                 _ = login.revoked() => break,
                 _ = approval_signal.revoked() => break,
                 _ = heartbeat.tick() => {
-                    if signals.received() != 0 || !fixture.decision.live() || !owner.heartbeat() { break; }
+                    if signals.received() != 0 || !fixture.live() || !owner.heartbeat() { break; }
                     continue;
                 },
                 outcome = &mut serving => { outcome??; anyhow::bail!("listener exited") },
@@ -172,8 +167,8 @@ async fn main() -> anyhow::Result<()> {
             match Command::parse(&line)? {
                 Command::Refresh => {
                     let check = owner.start_check()?;
-                    controller.recheck(&mut fixture.decision)?;
-                    owner.verified(check.cap_at(fixture.decision.valid_until()))?;
+                    controller.recheck(&mut fixture)?;
+                    owner.verified(check.cap_at(fixture.valid_until()))?;
                     println!("checked");
                 }
                 Command::Inspect { proof } => println!("{}", controller.inspect(proof)?),
@@ -186,7 +181,7 @@ async fn main() -> anyhow::Result<()> {
                 Command::LoseAccess => {
                     controller.change(Command::LoseAccess)?;
                     ensure!(
-                        controller.recheck(&mut fixture.decision).is_err() && login.ended(),
+                        controller.recheck(&mut fixture).is_err() && login.ended(),
                         "membership loss not observed"
                     );
                 }
@@ -202,7 +197,7 @@ async fn main() -> anyhow::Result<()> {
     }
     .await;
     let stop = Instant::now();
-    fixture.decision.stop();
+    fixture.revoke();
     owner.withdraw().await?;
     fixture.stop().await?;
     result?;

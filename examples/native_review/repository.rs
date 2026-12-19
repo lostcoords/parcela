@@ -26,12 +26,28 @@ pub fn open(name: &str) -> Result<File> {
     Ok(file)
 }
 
-pub fn manifest() -> Result<Manifest> {
+pub enum Fault {
+    None,
+    Open,
+    Digest,
+}
+
+pub fn manifest(fault: Fault) -> Result<Manifest> {
+    let (name, pin) = match fault {
+        Fault::None => ("manifest.json", "PARCELA_TEST_REVIEW_HASH"),
+        Fault::Open => ("unsolicited-open-v1.json", "PARCELA_TEST_OPEN_HASH"),
+        Fault::Digest => ("wrong-digest-v1.json", "PARCELA_TEST_DIGEST_HASH"),
+    };
     let mut data = Vec::new();
-    open("manifest.json")?.take(8193).read_to_end(&mut data)?;
-    let result = Manifest::verify(&data, &env::var("PARCELA_TEST_REVIEW_HASH")?)?;
+    open(name)?.take(8193).read_to_end(&mut data)?;
+    let result = Manifest::verify(&data, &env::var(pin)?)?;
     ensure!(
-        result.root() == "web" && result.recipe() == RECIPE,
+        result.root() == "web"
+            && match fault {
+                Fault::None => matches!(result.recipe(), RECIPE | "slow-preface-v1"),
+                Fault::Open => result.recipe() == "unsolicited-open-v1",
+                Fault::Digest => result.recipe() == "wrong-digest-v1",
+            },
         "wrong offline recipe"
     );
     Ok(result)

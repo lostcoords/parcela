@@ -146,16 +146,34 @@ impl Drop for Sandbox {
 }
 
 #[test]
+fn worker_handoff_cannot_substitute_another_installation_or_run() -> Result<()> {
+    let (_first, first) = setup()?;
+    let (_second, second) = setup()?;
+    let request = approved();
+    let slot = first.reserve(request.clone())?.unwrap();
+    let duplicate = second.reserve(request)?.unwrap();
+    assert_ne!(slot.binding(), duplicate.binding());
+    slot.cancel()?;
+    let successor = first.reserve(approved())?.unwrap();
+    assert_ne!(slot.binding(), successor.binding());
+    Ok(())
+}
+
+#[test]
 fn requires_bound_processes_drain_and_verified_exit() -> Result<()> {
     let (dir, budget) = setup()?;
     let request = approved();
     let mut slot = budget.reserve(request.clone())?.unwrap();
     assert!(slot.drained().is_err());
     assert!(slot.finish().is_err());
+    assert!(slot.started(request.run).is_err());
     slot.starting()?;
+    assert!(slot.started(Uuid::new_v4()).is_err());
+    slot.started(request.run)?;
     assert!(slot.cancel().is_err());
     assert!(slot.starting().is_err());
     let mut sandbox = Sandbox::launch(dir.path(), &mut slot)?;
+    assert!(slot.started(request.run).is_err());
     let unrelated = Identity::read(std::process::id())?.unwrap();
     assert!(slot.running(&unrelated).is_err());
     slot.running(&sandbox.emulator)?;

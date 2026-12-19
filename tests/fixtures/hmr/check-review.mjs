@@ -75,6 +75,7 @@ async function test() {
     env: { PATH: process.env.PATH, HOME: process.cwd(), PARCELA_NO_TRUST: '1',
       PARCELA_TEST_REVIEW_BUDGET: process.env.PARCELA_TEST_REVIEW_BUDGET,
       PARCELA_TEST_QEMU_USR: process.env.PARCELA_TEST_QEMU_USR,
+      PARCELA_TEST_QEMU_HASH: process.env.PARCELA_TEST_QEMU_HASH,
       PARCELA_TEST_REVIEW_HASH: process.env.PARCELA_TEST_REVIEW_HASH }
   });
   const lines = createInterface({ input: driver.stdout })[Symbol.asyncIterator]();
@@ -161,7 +162,7 @@ async function test() {
       assert.match(offer.image, /^[0-9a-f]{64}$/);
       assert.equal(offer.image, process.env.PARCELA_TEST_REVIEW_HASH);
       assert.equal(offer.root, 'web');
-      assert.equal(offer.recipe, 'python-http-v1');
+      assert.equal(offer.recipe, mode === '--late-attach' ? 'slow-preface-v1' : 'python-http-v1');
       assert.equal(offer.repository, 'acme/shop');
       assert.equal(offer.branch, 'main');
       assert.equal(offer.pull, pull);

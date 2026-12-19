@@ -203,7 +203,7 @@ pub struct Confirmed {
 }
 
 impl Control {
-    pub fn new(port: u16, pull: u64) -> Result<Self> {
+    pub fn new(port: u16, pull: u64, fault: repository::Fault) -> Result<Self> {
         let control = format!("review.localhost:{port}");
         let source = Source::new(pull)?;
         let alternate = Source::new(if pull == 42 { 43 } else { 42 })?;
@@ -232,7 +232,7 @@ impl Control {
             logins: HashMap::new(),
             stale_at_boot: false,
             pause: Pause::None,
-            manifest: repository::manifest()?,
+            manifest: repository::manifest(fault)?,
         })
     }
 
@@ -465,11 +465,8 @@ impl Control {
         })
     }
 
-    pub fn recheck(&self, launch: &mut Launch) -> Result<()> {
-        self.authority
-            .recheck(launch, self.peer, self.manifest.inputs())?;
-        ensure!(launch.live(), "review expired");
-        Ok(())
+    pub fn recheck(&self, guest: &mut parcela::review::sandbox::Guest) -> Result<()> {
+        guest.recheck(&self.authority, self.peer, self.manifest.inputs())
     }
 
     pub fn change(&mut self, command: Command) -> Result<()> {

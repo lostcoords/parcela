@@ -22,10 +22,12 @@ pub mod vm;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     use anyhow::{Context, Result, ensure};
+    use parcela::review::sandbox::Guest;
     use parcela::{
         ingress::{Backend, Channel},
         review::channel::{MAX_STREAMS, ReviewChannel},
     };
+    use repository::Fault;
     use serde_json::Value;
     use std::sync::Arc;
     use std::{
@@ -37,7 +39,6 @@ async fn main() -> anyhow::Result<()> {
         task::JoinSet,
         time::{sleep, timeout},
     };
-    use vm::Fault;
 
     const HOST: &str = "shop.preview.example";
     const LIMIT: Duration = Duration::from_secs(2);
@@ -101,31 +102,26 @@ async fn main() -> anyhow::Result<()> {
         .map_err(Into::into)
     }
 
-    async fn attempt(
-        pull: u64,
-        fault: Fault,
-    ) -> Result<(Arc<control::Control>, Option<vm::Fixture>)> {
-        let mut control = control::Control::new(14443, pull)?;
+    async fn guest(pull: u64, fault: Fault) -> Result<(Arc<control::Control>, Guest)> {
+        let mut control = control::Control::new(14443, pull, fault)?;
         let confirmed = control.channel_fixture()?;
         let slot = capacity::reserve(confirmed.approval)?;
         let control = Arc::new(control);
-        let fixture = vm::Fixture::start_until(
+        let mut guest = vm::start_until(
             control.clone(),
             confirmed.launch,
             slot,
             std::future::pending(),
             || {},
-            fault,
         )
-        .await?;
-        Ok((control, fixture))
-    }
-
-    async fn guest(pull: u64, fault: Fault) -> Result<(Arc<control::Control>, vm::Fixture)> {
-        let (control, fixture) = attempt(pull, fault).await?;
-        let mut fixture = fixture.context("unexpected boot cancellation")?;
-        control.recheck(&mut fixture.decision)?;
-        Ok((control, fixture))
+        .await?
+        .context("unexpected boot cancellation")?;
+        ensure!(
+            guest.channel().is_err(),
+            "channel usable before post-boot approval"
+        );
+        control.recheck(&mut guest)?;
+        Ok((control, guest))
     }
 
     fn exact(reply: &Value, pull: u64) -> Result<()> {
@@ -142,10 +138,10 @@ async fn main() -> anyhow::Result<()> {
     if capacity::command()? {
         return Ok(());
     }
-    let (_owner, mut first) = guest(42, Fault::None).await?;
-    exact(&api(&first.channel).await?, 42)?;
+    let (_owner, first) = guest(42, Fault::None).await?;
+    let backend = &first.channel()?;
+    exact(&api(backend).await?, 42)?;
     println!("PASS verified PR 42 Python and binary seed under UID 1501 in empty scratch");
-    let backend = &first.channel;
     let mut slow = fill(backend).await?;
     println!("PASS {MAX_STREAMS} streams, refusal at capacity, cancellation and reuse");
 
@@ -223,10 +219,11 @@ async fn main() -> anyhow::Result<()> {
         start.elapsed().as_millis()
     );
 
-    let (_owner2, mut second) = guest(43, Fault::None).await?;
-    let mut active = get(&second.channel, "/events").await?;
+    let (_owner2, second) = guest(43, Fault::None).await?;
+    let backend = &second.channel()?;
+    let mut active = get(backend, "/events").await?;
     until(&mut active, b"data: ready\n\n").await?;
-    let other = api(&second.channel).await?;
+    let other = api(backend).await?;
     exact(&other, 43)?;
     ensure!(other["source"] != echo["source"]);
     ensure!(
@@ -236,19 +233,26 @@ async fn main() -> anyhow::Result<()> {
             && other["cancelled"] == false
             && other["state"] == serde_json::json!([false, false, false])
     );
-    second.interrupt()?;
-    timeout(LIMIT, second.channel.closed()).await?;
-    ensure!(active.read_u8().await.is_err() && second.channel.open().await.is_err());
+    capacity::interrupt(second.decision().run())?;
+    timeout(LIMIT, backend.closed()).await?;
+    ensure!(active.read_u8().await.is_err() && backend.open().await.is_err());
     second.stop().await?;
     println!("PASS no file, SQLite row or environment marker reused and peer loss closed streams");
-    let (_owner3, mut bad) = guest(42, Fault::Open).await?;
+    let (_owner3, bad) = guest(42, Fault::Open).await?;
+    let backend = &bad.channel()?;
     ensure!(
-        matches!(timeout(LIMIT, bad.channel.open()).await?, Err(e) if e.kind() == io::ErrorKind::ConnectionAborted)
+        matches!(timeout(LIMIT, backend.open()).await?, Err(e) if e.kind() == io::ErrorKind::ConnectionAborted)
     );
-    timeout(LIMIT, bad.channel.closed()).await?;
-    ensure!(!bad.channel.available() && bad.alive());
+    timeout(LIMIT, backend.closed()).await?;
+    ensure!(!backend.available() && bad.alive());
     bad.stop().await?;
     println!("PASS broker rejected a guest-initiated OPEN while QEMU remained alive");
-    ensure!(attempt(42, Fault::Digest).await?.1.is_none());
+    let (_owner4, refusal) = guest(42, Fault::Digest).await?;
+    let mut diagnostic = timeout(LIMIT, refusal.channel()?.open()).await??;
+    let mut marker = [0; 8];
+    timeout(LIMIT, diagnostic.read_exact(&mut marker)).await??;
+    ensure!(&marker == b"BADHASH!", "missing source digest rejection");
+    refusal.stop().await?;
+    println!("PASS guest refused mismatched source digest before writing files");
     Ok(())
 }

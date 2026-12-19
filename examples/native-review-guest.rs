@@ -24,9 +24,7 @@ async fn main() -> anyhow::Result<()> {
     let boot = fs::read_to_string("/proc/cmdline")?;
     ensure!(
         std::env::args_os().len() == 1
-            && boot
-                .split_whitespace()
-                .any(|s| s == "parcela_review_fixture")
+            && boot.split_whitespace().any(|s| s == "parcela_review")
             && fs::read_dir("/sys/class/net")?.count() == 1
             && Path::new("/sys/class/net/lo").exists()
             && Path::new("/dev/vport0p1").exists()
@@ -34,10 +32,24 @@ async fn main() -> anyhow::Result<()> {
             && !Path::new("/usr/bin/caddy").exists(),
         "requires the isolated review guest"
     );
-    extract(&boot)?;
-    if boot.split_whitespace().any(|s| s == "unsolicited_open") {
-        // Deliberately invert the first OPEN from a real guest. Keep the
-        // port alive until the broker has detected the protocol violation.
+    let mut recipes = boot
+        .split_whitespace()
+        .filter_map(|field| field.strip_prefix("parcela_recipe="));
+    let mode = recipes.next().context("missing offline recipe")?;
+    ensure!(
+        recipes.next().is_none()
+            && matches!(
+                mode,
+                "python-http-v1" | "slow-preface-v1" | "unsolicited-open-v1" | "wrong-digest-v1"
+            ),
+        "unsupported offline recipe"
+    );
+    let mismatch = mode == "wrong-digest-v1";
+    extract(&boot, mismatch)?;
+    if mode == "unsolicited-open-v1" || mismatch {
+        // These two test recipes run no application. Echo OPEN as a
+        // protocol violation, or send proof of the rejected digest on
+        // the first broker-initiated stream after a regular handshake.
         use std::io::{Read, Write};
         let mut port = fs::OpenOptions::new()
             .read(true)
@@ -49,7 +61,16 @@ async fn main() -> anyhow::Result<()> {
         port.write_all(&challenge)?;
         let mut open = [0; 23];
         port.read_exact(&mut open)?;
-        port.write_all(&open)?;
+        ensure!(open[20..] == [1, 0, 0], "expected broker OPEN");
+        if mismatch {
+            open[20] = 2; // READY
+            port.write_all(&open)?;
+            open[20..].copy_from_slice(&[3, 0, 8]); // DATA
+            port.write_all(&open)?;
+            port.write_all(b"BADHASH!")?;
+        } else {
+            port.write_all(&open)?;
+        }
         return std::future::pending().await;
     }
     let recipe = supervisor::literal(
@@ -79,7 +100,7 @@ async fn main() -> anyhow::Result<()> {
         }
     })
     .await??;
-    if boot.split_whitespace().any(|s| s == "slow_preface") {
+    if mode == "slow-preface-v1" {
         // This case starts with at most two seconds of approval left.
         // Even a fast boot must not finish the handshake before expiry.
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -105,7 +126,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
-fn extract(boot: &str) -> anyhow::Result<()> {
+fn extract(boot: &str, mismatch: bool) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use parcela::review::source::MAX_BUNDLE;
     use std::{
@@ -152,14 +173,10 @@ fn extract(boot: &str) -> anyhow::Result<()> {
     let input = unsafe { File::from_raw_fd(3) };
     let mut data = Vec::new();
     input.take(MAX_BUNDLE as u64 + 1).read_to_end(&mut data)?;
-    if boot.split_whitespace().any(|s| s == "wrong_digest") {
-        verify_mismatch(&data, expected)?;
+    if mismatch {
+        verify_mismatch(&data, &mismatch::flip_bit(expected)?)?;
         ensure!(app.read_dir()?.next().is_none(), "scratch changed");
-        OpenOptions::new()
-            .write(true)
-            .open("/dev/vport0p1")?
-            .write_all(b"BADHASH!")?;
-        anyhow::bail!("refused deliberate test digest mismatch");
+        return Ok(());
     }
     let files = recipe(&data, expected)?;
     // No project process exists yet. Both directories are new, private

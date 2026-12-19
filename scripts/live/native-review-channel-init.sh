@@ -4,7 +4,7 @@ set -eu
 [[ $$ == 1 && $EUID == 0 ]] || exit 2
 export PATH=/usr/bin
 mount -t proc proc /proc
-grep -qw parcela_review_fixture /proc/cmdline || exit 2
+grep -qw parcela_review /proc/cmdline || exit 2
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 for module in /inet_diag.ko /tcp_diag.ko /qemu_fw_cfg.ko; do

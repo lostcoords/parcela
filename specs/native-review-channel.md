@@ -1,6 +1,6 @@
-# Private review channel prototype
+# Private review VM broker and channel
 
-**PARC-107 · B11 · Gate E stays closed.** This check exercises one
+**PARC-107 · B11 and B12 · Gate E stays closed.** The fixtures exercise one
 [edge backend](../src/ingress/backend.rs) and one synthetic app per disposable
 KVM guest. Neither CLI starts it. The channel check uses synthetic consent
 and [verified source](native-review-source.md). The browser check also
@@ -8,15 +8,65 @@ exercises real HTTPS, explicit consent and private admission. The
 [review contract](native-ingress-contract.md#one-execution-path-for-pull-requests)
 still applies to any deployment.
 
+## Broker contract
+
+The [sandbox library](../src/review/sandbox.rs) runs on Linux x86-64 with
+the native feature. An administrator must provide the dedicated unprivileged
+service account, a protected runtime and an independent SHA-256 pin for QEMU.
+Never accept these from a project, browser, account agent or PR. Keep the
+host OS, Bubblewrap, Python, libraries and firmware under trusted package
+management. A digest for the emulator does not authenticate its dependencies.
+
+1. Open [`Runtime`](../src/review/sandbox/runtime.rs) with the service
+   UID, an absolute installation prefix, the executable pin and a positive
+   lifetime of at most five minutes. The real, effective, saved and filesystem
+   UIDs must all match the configured non-root identity. The service must
+   have no permitted, effective or ambient capabilities. The runtime pins
+   `bin/qemu-system-x86_64` (at most 128 MiB), `lib` and `share/qemu`
+   under that prefix. Symlinks and unprotected components fail closed.
+   Keep these files and their contents immutable while serving reviews.
+2. After confirmation, reserve the [machine slot](native-review-budget.md).
+   Give `Runtime::start_until` the exact launch, reservation, blocking
+   preparation function, cancellation signal and registration callback.
+   The worker follows the [source protocol](native-review-source.md#broker-sequence).
+   It must honor revocation and return the sealed `Boot` from
+   `Authorized::start`. The runtime binds the database inode and run across
+   that handoff. It checks the durable start record, revision, manifest,
+   session and peer again before spawn. The registration callback means
+   the process identities are on record. It grants no access.
+3. Call `Guest::recheck` with the authority, authenticated peer and pinned
+   inputs before handing `Guest::channel` to the edge. Repeat before every
+   renewal. Cap the edge lease at `Guest::valid_until` and monitor Stop,
+   logout, approval and peer loss throughout. A separate task closes the
+   channel on approval expiry or decision revocation, including copies held
+   by the edge. The private watchdog limits the VM even if the broker stalls.
+4. Revoke the decision, withdraw the edge route, await stream drain, then
+   call `Guest::stop`. This consumes the handle, so even a failed audit
+   invokes the process guard. The library closes and drains its channel,
+   records the drain, reaps its own child and checks both recorded identities
+   before completing the slot. A failed startup before the durable start cancels
+   the reservation. An interruption after that boundary, a dropped guest
+   or uncertain cleanup leaves the slot occupied for explicit recovery.
+
 ## What crosses the boundary
 
-The trusted test driver creates a Unix socket pair and passes one end as
-QEMU's virtio-serial character device. It checks the emulator executable,
-parent process tree, private network namespace and empty TCP tables before
-returning a backend. Only the broker opens streams. No message can request
-a destination, file, command or additional service.
+The [broker](../src/review/sandbox/command.rs) creates a Unix socket pair
+and passes one end on stdin as QEMU's virtio-serial character device.
+The child starts with fixed PATH and HOME values and no other inherited
+environment. Only the socket, null output, three sealed inputs and three
+runtime handles cross exec. The child sets no-new-privileges.
+Bubblewrap mounts the pinned emulator, libraries and firmware read-only.
+The sandbox has a new session, private namespaces, KVM and a 32 MiB
+temporary directory. No host path or socket is exposed to guest code.
 
-The trusted launcher extracts the approved files into empty scratch and
+[Process verification](../src/review/sandbox/process.rs) checks the
+launcher, emulator identity, live ancestry, private socket inode, network,
+PID, mount and user namespaces and empty TCP tables. After attachment it
+also checks QEMU's UID, capabilities, seccomp and no-new-privileges state.
+Only the broker opens streams. No message can request a destination, file,
+command or additional service.
+
+The fixture guest launcher extracts the approved files into empty scratch and
 starts the offline Python recipe under the foreground supervisor as guest
 UID 1501. The bridge pins the supervisor's process identity
 and checks each accepted TCP connection with `VerifiedListener`. The one
@@ -65,40 +115,49 @@ stay open.
 
 ## Reproduce on a disposable Linux x86-64 host
 
-Use a non-root account with KVM access, Bubblewrap with user namespaces,
-QEMU with seccomp, the matching Arch kernel and modules including
-`qemu_fw_cfg` support, the Arch keyring and locally available signed archives
-with adjacent `.sig` files. The
-check builds the two trusted examples offline. It needs no installation,
-machine trust change, checkout inside the guest or network access.
+Use a non-root account with KVM access, Bubblewrap with `--ro-bind-fd`
+and user namespaces, QEMU with seccomp, Python with `pidfd_open` and the
+matching Arch kernel and modules including `qemu_fw_cfg`. The host must
+support `close_range` with `CLOSE_RANGE_CLOEXEC`, the
+[required memfd seals](native-review-source.md#descriptor-format-and-isolation)
+and trusted procfs. Supply the Arch keyring and local signed archives with
+adjacent `.sig` files. The check builds the two trusted examples offline.
+It needs no installation, machine trust change, checkout inside the guest
+or network access.
 
 ```sh
-cargo test --offline --locked --features native --lib -- review::channel
+cargo test --offline --locked --features native --lib -- review::channel review::sandbox review::budget
 scripts/check-native-review-channel-vm "$ARCH_BOOTSTRAP" "$PYTHON_PACKAGE" "$OPENSSL_PACKAGE"
 ```
 
-The [image script](../scripts/live/native-review-channel-image.sh) verifies
-the three package signatures, then stages the launcher, runtime and kernel
-modules. The [test driver](../examples/native_review/vm.rs) reserves a
-[durable slot](native-review-budget.md), checks the boot files against the
-local manifest and seals the kernel, initrd and selected source separately.
-It supplies the [source bytes via QEMU firmware](native-review-source.md#executing-the-offline-fixture)
-after rechecking authorization. QEMU runs inside Bubblewrap with one vCPU,
-1 GiB of RAM, a 3 GiB address space limit and a 60-second watchdog using
-the boot clock.
+The [image script](../scripts/live/native-review-channel-image.sh) copies
+the native driver and guest launcher into the private staging directory so
+another Cargo build cannot replace a running test's binaries. It verifies
+the three package signatures before extracting the guest runtime and
+adding kernel modules. The [test driver](../examples/native_review/vm.rs)
+uses the operator's non-root test UID, local emulator digest and a
+separately hashed test manifest. It calls the same runtime as a broker after reserving
+a [durable slot](native-review-budget.md). The worker seals the kernel,
+initrd and selected source separately before rechecking authorization.
+QEMU supplies the [source bytes via firmware](native-review-source.md#executing-the-offline-fixture)
+and the approved recipe ID and digest via the kernel command line.
+QEMU runs inside Bubblewrap with one vCPU, 1 GiB of RAM, a 3 GiB
+address space limit and a 60-second watchdog using the boot clock.
 No host directory, disk, NIC or host port is passed to the VM. All guest
 writes disappear with its RAM. The driver accepts neither an external
 repository nor a project command.
 
 ## Evidence and limits
 
+The sandbox tests cover the runtime pin, process identity policy, unsafe
+paths, changed files, descriptor allowlist, expired boot and channel clocks.
 The 13 channel tests use local socket pairs and the same Rust broker as
 the VM check. They exercise boot and frame deadlines, wrong identities,
 invalid frames, excess credit, stale IDs, half-close, RESET, unread data
 and peer loss. Controlled guest checks hold verification open to test
 concurrent traffic, cancellation, late results and the independent limit.
 
-On 2026-12-19 the debug fixture passed all nine live checks across four
+On 2026-12-20 the debug fixture passed all nine live checks across four
 boots on Linux 7.2.11 x86-64, KVM, QEMU 11.1.4, Rust 1.95.0 and Python
 3.14.8. These are single-run observations.
 
@@ -107,12 +166,20 @@ boots on Linux 7.2.11 x86-64, KVM, QEMU 11.1.4, Rust 1.95.0 and Python
 | Approval and transfer | PR 42 ran the exact Python source and binary seed under UID 1501. Scratch was initially empty. |
 | Capacity and release | Sixteen streams opened. The next was refused. Cancellation allowed reuse. |
 | Concurrent assets | Eight requests crossed a barrier while SSE stayed live and the 8 MiB download stalled. |
-| Client cancellation | The guest app recorded the SSE disconnect after 119 ms. |
+| Client cancellation | The guest app recorded the SSE disconnect after 121 ms. |
 | Request and response | A 256 KiB POST echoed byte-for-byte after a half-close and retained the escaped query. |
-| Upgrade and withdrawal | A masked WebSocket echo passed. Withdrawal through verified QEMU exit took 173 ms. |
+| Upgrade and withdrawal | A masked WebSocket echo passed. Withdrawal through verified QEMU exit took 102 ms. |
 | Fresh VM and peer loss | PR 43 ran different source with no file, SQLite row or environment marker from PR 42. Losing QEMU closed an active stream and rejected new opens. |
 | Protocol failure | A third guest reflected OPEN. The broker rejected it and closed the channel while QEMU was still alive. |
 | Wrong digest | The fourth launcher rejected a deliberately flipped digest, validated the unchanged bytes with that bit restored and verified empty scratch. Timeout, parser failure or early exit fails the test. |
+
+The normal and negative checks use separate pinned fixture recipes.
+Only the guest test launcher flips a bit of the supplied digest, then
+requires rejection and verifies the original digest against the same bytes.
+It may return the fixed rejection marker on a normal broker-initiated stream
+only after checking empty scratch. No application runs in that case.
+The production launcher has no fault switch, diagnostic handshake or
+caller-supplied command line.
 
 The channel check uses offline provider responses and programmatic
 consent to a known fixture. Direct HTTP, SSE and a WebSocket echo go
@@ -154,12 +221,12 @@ guest state are disposable.
    These cases exercise the earlier approval deadline. They do not measure
    the watchdog in isolation. Withdrawal drains streams before destruction.
 
-On 19 December 2026 Chromium 155 and Brave 1.98.60 confirmed the
-cross-site POST, root HTML, JavaScript, API, escaped query, login redirect,
-host-only session cookie, deep reload, WebSocket and SSE on Linux. The
-browser checked the exact revisions, script digest and binary seed against
-the fixture. A second clean profile could not open the copied URL.
-Unauthenticated navigation receives a plain-text denial.
+On 20 December 2026 Chromium 155 and Brave 1.98.60 each passed all 14
+cases on Linux, including cross-site POST, root HTML, JavaScript, API,
+escaped query, login redirect, host-only session cookie, deep reload,
+WebSocket and SSE. Each browser checked the exact revisions, script digest
+and binary seed against the fixture. A second clean profile could not open
+the copied URL. Unauthenticated navigation receives a plain-text denial.
 
 The [browser cases and timings](native-review-authority.md#browser-authorization-and-guest-together)
 cover session checks, real elapsed expiry and a
@@ -174,9 +241,10 @@ The same Stop control works while the inputs are sealed, during the final
 approval check, while joining the worker, during verified emulator startup
 and after streaming begins. The driver polls Stop until the worker returns,
 checks the decision again before spawn and checks the absolute boot clock
-in the child before exec. Polling continues through identity discovery
-and attachment. An outstanding registration must finish even after Stop,
-so that cleanup can prove which emulator exited.
+in the child before exec and in the private watchdog before starting QEMU.
+Polling continues through identity discovery and attachment. An outstanding
+registration must finish even after Stop, so that cleanup can prove which
+emulator exited.
 
 Two test pauses, after sealing and after provider approval, verify that
 the unstarted slot stays reserved. Another process cannot take or reconcile

@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if (os.getuid() != 1501 or os.getcwd() != '/app' or
         os.listdir('/sys/class/net') != ['lo'] or
-        'parcela_review_fixture' not in open('/proc/cmdline').read().split()):
+        'parcela_review' not in open('/proc/cmdline').read().split()):
     raise SystemExit('requires the review guest')
 
 source = Path(__file__)
