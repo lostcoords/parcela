@@ -1,6 +1,7 @@
 """N6 and N7 on one installed HTTPS listener with two real account agents."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
+import ctypes
 from functools import cache
 import http.client
 import json
@@ -9,7 +10,9 @@ import os
 from pathlib import Path
 import platform
 import pwd
+import select
 import ssl
+import struct
 import sys
 from threading import Event
 import time
@@ -376,9 +379,89 @@ def fairness(alice, bob, pids):
     print("PASS N6 holds, denials, renewal, stop, slow worker probes and quota recovery")
 
 
-def damaged_allocation():
+@contextmanager
+def hold_scan(launch, agent):
+    # Mark just the guest's run.json inode. No CLI or dashboard requests
+    # are in flight when the agent's next observation opens the file.
+    FAN_CLASS_CONTENT, FAN_CLOEXEC, FAN_MARK_ADD, FAN_OPEN_PERM = 4, 1, 1, 0x10000
+    metadata = struct.Struct("=IBBHQii")  # struct fanotify_event_metadata
+    libc = ctypes.CDLL(None, use_errno=True)
+    group = libc.fanotify_init(FAN_CLASS_CONTENT | FAN_CLOEXEC, os.O_RDONLY | os.O_CLOEXEC)
+    if group < 0:
+        raise OSError(ctypes.get_errno(), "fanotify_init")
+    try:
+        if libc.fanotify_mark(group, FAN_MARK_ADD, ctypes.c_uint64(FAN_OPEN_PERM), -1, os.fsencode(launch)):
+            raise OSError(ctypes.get_errno(), "fanotify_mark", launch)
+        assert select.select([group], [], [], 3)[0], "agent did not open run.json"
+        _, version, _, _, mask, fd, pid = metadata.unpack(os.read(group, metadata.size))
+        try:
+            assert (version, mask, pid) == (3, FAN_OPEN_PERM, agent)
+            assert os.path.samestat(os.fstat(fd), launch.stat())
+            yield
+        finally:
+            os.close(fd)
+    finally:
+        # Closing the group allows outstanding opens even on test failure.
+        os.close(group)
+
+
+def stalled_scan(launch, healthy, active, other, origin, headers):
+    def check_run(state, previous):
+        assert state["ready"] and state["endpoints"][0]["route"] == "published"
+        assert all(state[k] == previous[k] for k in ("run", "generation", "agent_pid", "owner_pid"))
+        assert {s["name"]: s["pid"] for s in state["services"]} == {
+            s["name"]: s["pid"] for s in previous["services"]}
+
+    app = active["endpoints"][0]["url"]
+    assert active["agent_pid"] == healthy["agent_pid"]
+    guest.request(app)
+
+    def dashboard():
+        started = time.monotonic()
+        _, data = guest.request(origin, "/api/state", headers=headers)
+        times.append((time.monotonic() - started) * 1000)
+        rows = {row["workspace"]: row for row in json.loads(data)["workspaces"]}
+        assert rows[healthy["workspace"]]["ready"]
+        return rows[active["workspace"]]
+
+    times = []
+    with hold_scan(launch, active["agent_pid"]):
+        started = time.monotonic()
+        renewals = set()
+        ages = []
+        # Stay blocked beyond a full five-second edge lease. A cached route
+        # must not let the sibling pass without fresh observations.
+        for tick in range(7):
+            time.sleep(max(0, started + tick - time.monotonic()))
+            request(other, "alice")
+            row = guest.cli("alice", "status")
+            check_run(row, healthy)
+            renewals.add(row["last_renewal_ms"])
+            ages.append(row["observed_ms"] - row["last_renewal_ms"])
+            if tick >= 2:
+                guest.request(app, status=503)
+            if tick in (2, 5):
+                slow = dashboard()
+                assert slow["state"] == "uncertain" and slow["run"] == active["run"]
+                assert slow["reason"].startswith("status_unavailable:")
+                assert not slow["ready"] and not slow["endpoints"] and not slow["shares"]
+        assert len(renewals) > 1 and max(ages) < 5000
+        plan = "/api/workspaces/" + healthy["workspace"] + "/plan"
+        _, data = guest.request(origin, plan, headers=headers)
+        assert json.loads(data)["workspace"] == healthy["workspace"]
+    check_run(guest.cli("alice", "-w", active["workspace"], "status", "--wait"), active)
+    guest.request(app)
+    request(other, "alice")
+    assert dashboard()["ready"]
+    assert max(times) < 1000, times
+    record("stalled-scan", checks=len(ages), renewals=len(renewals), maxAgeMs=max(ages),
+           dashboardMs=[round(t, 1) for t in times])
+    print("PASS stalled run.json withdraws only its own route and recovers without restarting")
+
+
+def sibling_isolation():
     # Exercise an account-wide pulse after the performance samples. A
-    # damaged but parseable launch must only withdraw its own bindings.
+    # blocked or damaged launch must only withdraw its own bindings.
     healthy = start("alice")
     churn = guest.home("alice").with_name("churn")
     active = json.loads(guest.run("alice", "parcela", "--json", "-C", churn, "up"))
@@ -408,6 +491,7 @@ def damaged_allocation():
         staged.replace(launch)
 
     with closing(guest.connect(healthy["endpoints"][0]["url"])) as other:
+        stalled_scan(launch, healthy, active, other, origin, headers)
         for field in ("endpoints", "binding", "boot"):
             plan = {"revision": active["revision"], "command": {
                 "action": "restart", "params": {"run": run, "service": "worker"}}}
@@ -457,10 +541,11 @@ def main(edge):
     assert alice["endpoints"][0]["url"] != bob["endpoints"][0]["url"]
     performance(alice, {"edge": edge, "alice": alice["agent_pid"]})
     fairness(alice, bob, {"edge": edge, "alice": alice["agent_pid"], "bob": bob["agent_pid"]})
-    damaged_allocation()
+    sibling_isolation()
 
 
 if __name__ == "__main__":
-    assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
-    assert Path(__file__) == Path("/native-budget.py") and os.getppid() > 1
+    if (not __debug__ or os.geteuid() or "parcelavm" not in Path("/proc/cmdline").read_text().split()
+            or Path(__file__) != Path("/native-budget.py") or os.getppid() <= 1):
+        raise SystemExit(2)
     main(int(sys.argv[1]))

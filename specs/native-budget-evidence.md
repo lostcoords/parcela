@@ -8,7 +8,7 @@ scripts/check-native-budget-vm "$VM"/archlinux-bootstrap-x86_64.tar.zst \
   /var/cache/pacman/pkg/openssl-3.6.5-1-x86_64.pkg.tar.zst
 ```
 
-The harness verifies the signatures and builds `cargo build --locked --features native --bin parcela --release`. It boots a RAM-only systemd guest with no network adapter, shared disk or host ports. All installation, account creation and removal happen inside the guest. The client verifies the exact leaf name with the guest's exported CA. No system trust is added. The installed listener pair uses port 32443 and the backend range is 28000–28100.
+The guest kernel needs fanotify permission events for the blocked file check. To test an existing core archive, put `--archive "$CORE_ARCHIVE"` before the bootstrap path. By default the harness verifies the signatures and builds `cargo build --locked --features native --bin parcela --release`. It boots a RAM-only systemd guest with no network adapter, shared disk or host ports. All installation, account creation and removal happen inside the guest. The client verifies the exact leaf name with the guest's exported CA. No system trust is added. The installed listener pair uses port 32443 and the backend range is 28000–28100.
 
 ## Rig
 
@@ -95,3 +95,40 @@ sample. Both cancellation checks completed in under 1 ms.
 A blocked checkout had previously stalled the dashboard for four seconds under an installed test. The replacement gives status reads a shared time budget and retains at most one pending read per checkout. A controlled worker delay returned `status_unavailable` for the slow checkout. A sibling remained visible and both returned after the delay. A separate worker test covered renewal. These tests do not reproduce an actual blocked filesystem after the fix.
 
 On the installed Linux fixture without the injected delay, Bob received all 1,800 responses and 743 events. The unloaded p99 was 2.167 ms. The samples with quota exhaustion and with concurrent mutations measured 3.153 and 2.690 ms against a 14.335 ms limit. The test completed 38 mutations and descriptor counts returned to baseline. Across 1,000 warm requests the p95 was 0.164 ms direct and 0.905 ms through the proxy. The largest observed RSS increase across both transfers and cancellation checks was 1,112 KiB.
+
+## A blocked file in the installed pilot build
+
+On 20 December 2026 UTC, `scripts/check-native-budget-vm --archive`
+exercised the Linux x86-64 core at [`223c49e3892e`](native-ingress-evidence.md#linux-candidate-at-223c49e3892e).
+The guest used Linux 7.2.11, four virtual CPUs and 3 GiB of memory.
+The executable matched Tower. The two test accounts and their data
+existed only in the guest.
+
+The guest used Linux fanotify to block reads of one checkout's
+`run.json` beyond a five-second route lease. The dashboard
+returned the slow row as `uncertain` with reason `status_unavailable`
+and no endpoints. Two reads took 246.8 and 50.0 ms. The slow route
+returned 503. A second checkout under the same account served requests
+across seven fresh renewals. Its oldest sampled proof was 406 ms old.
+After the guest released the file, the dashboard took 46.1 ms to report
+both ready. Neither checkout needed a new run or process.
+
+The two N6 samples below used the same executable and thresholds.
+Times are p99 in milliseconds. Each row covers 1,800 requests and a
+continuous event stream.
+
+| Host conditions | Unloaded | Quota | Quota with mutations | Limit | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Concurrent host work | 2.833 | 14.060 | 22.819 | 15.667 | Failed |
+| Repeat after host work ended | 2.527 | 2.293 | 2.282 | 15.053 | Passed |
+
+The guest counted 17,190 ms of aggregate vCPU wait in the first
+mutation sample and 100 ms in the repeat. Both runs kept the stream
+and returned to the original descriptor counts. The first stopped at
+the latency assertion before the blocked-file check. The repeat passed
+that check and N7. Across 1,000 warm requests, p95 was 0.173 ms
+direct and 0.919 ms through the proxy. The largest measured memory
+increase was 1,156 KiB.
+
+The quieter run passed. The candidate missed the latency target
+under heavy host contention.
