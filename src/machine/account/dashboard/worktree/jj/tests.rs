@@ -66,6 +66,13 @@ fn records_only_the_reviewed_revision_in_a_stopped_sibling() -> Result<()> {
         assert_eq!(fs::read_to_string(&legacy)?, "# fixture\n");
         assert!(!repo.join(".jj/repo/config-id").exists());
         fs::remove_file(legacy)?;
+        let ids = [
+            repo.join(".jj/repo/config-id"),
+            repo.join(".jj/workspace-config-id"),
+        ];
+        for id in &ids {
+            fs::write(id, "acbd1234567890abcdef")?;
+        }
         let plan = review("trial")?;
         let sibling = root.join("demo-trial");
         assert_eq!(plan.view["commit"], recorded);
@@ -110,6 +117,9 @@ fn records_only_the_reviewed_revision_in_a_stopped_sibling() -> Result<()> {
         assert_eq!(further.view["commit"], json!(child.jj_commit));
         assert_eq!(further.view["root"], json!(root.join("demo-another")));
         further.register(&account, &linked.checkout)?;
+        for id in &ids {
+            assert_eq!(fs::read_to_string(id)?, "acbd1234567890abcdef");
+        }
     }
     Ok(())
 }

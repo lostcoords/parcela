@@ -58,7 +58,7 @@ Use **New worktree** on the expanded source checkout in **Projects** or in the G
 
 Choose **New workspace** for jj. The dashboard pins the recorded source revision and checks the committed project file. It pins the current operation ID, then runs `workspace add` at that exact operation. Only the newly reserved sibling receives files. A symbolic head can snapshot the source. jj 0.47 rejects `--ignore-working-copy` on `workspace add` because it must write the new workspace. The source workspace keeps its unrecorded edits. The CLI still uses the current working copy and can record edits. Both dashboards recheck the owner and any paired peer before approving a change.
 
-The user service isolates the tool environment, including home and configuration paths. It refuses jj repositories with local repository or workspace configuration markers. Use your own terminal for a checkout that requires those settings.
+The user service gives jj a private temporary home for each operation. Repository and workspace IDs work without reading your personal settings. Parcela discards the temporary metadata when the operation finishes. If the checkout still has a legacy `config.toml` or `workspace-config.toml` inside `.jj`, migrate it with jj in a terminal first.
 
 Opening the list or choosing **Refresh list** asks the account agent to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
 

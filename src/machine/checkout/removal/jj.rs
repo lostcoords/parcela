@@ -6,6 +6,7 @@ use super::{
     missing, process, tree,
 };
 use anyhow::{Context, Result, anyhow, ensure};
+use discovery::DashboardJj;
 use std::{fs, path::Path, time::Duration};
 
 const SAVED: &str =
@@ -15,11 +16,12 @@ const LINKED: &str = "Only a clean, linked jj workspace without a .git directory
 pub(super) fn review(checkout: &Checkout) -> Result<WorktreeRemoval> {
     let (root, git, files) = linked(checkout).map_err(|_| anyhow!(LINKED))?;
     tree::check_sizes(&files)?;
-    let (name, commit) = target(root).map_err(|_| anyhow!(CHANGED))?;
-    disposable(root, &name, &commit)?;
-    compare(root, &git, &commit, &files)?;
+    let session = DashboardJj::new(root).map_err(|_| anyhow!(CHANGED))?;
+    let (name, commit) = target(&session).map_err(|_| anyhow!(CHANGED))?;
+    disposable(&session, &name, &commit)?;
+    compare(&session, &git, &commit, &files)?;
     ensure!(
-        target(root).is_ok_and(|(n, c)| n == name && c == commit)
+        target(&session).is_ok_and(|(n, c)| n == name && c == commit)
             && linked(checkout).is_ok_and(|(_, store, current)| store == git && current == files),
         "{CHANGED}"
     );
@@ -84,8 +86,9 @@ fn linked(checkout: &Checkout) -> Result<(&Path, std::path::PathBuf, tree::Files
     Ok((root, git, files))
 }
 
-fn target(root: &Path) -> Result<(String, String)> {
-    let inventory = discovery::dashboard(root, "jj")?;
+fn target(session: &DashboardJj<'_>) -> Result<(String, String)> {
+    let root = session.root;
+    let inventory = session.inventory()?;
     ensure!(!inventory.incomplete, "{CHANGED}");
     let mut selected = None;
     for entry in inventory.entries {
@@ -115,8 +118,8 @@ fn target(root: &Path) -> Result<(String, String)> {
     selected.context(CHANGED)
 }
 
-fn inspect(root: &Path, args: &[&str]) -> Result<String> {
-    let mut command = discovery::dashboard_jj(root).map_err(|_| anyhow!(CHANGED))?;
+fn inspect(session: &DashboardJj<'_>, args: &[&str]) -> Result<String> {
+    let mut command = session.command().map_err(|_| anyhow!(CHANGED))?;
     command
         .args(["--ignore-working-copy", "--at-op=@"])
         .args(args);
@@ -129,11 +132,11 @@ fn inspect(root: &Path, args: &[&str]) -> Result<String> {
     String::from_utf8(output.stdout).map_err(|_| anyhow!(CHANGED))
 }
 
-fn disposable(root: &Path, name: &str, commit: &str) -> Result<()> {
+fn disposable(session: &DashboardJj<'_>, name: &str, commit: &str) -> Result<()> {
     // The target must be the only workspace on this leaf. Its sole parent
     // preserves the complete tree after jj abandons the empty commit.
     let record = inspect(
-        root,
+        session,
         &[
             "log",
             "--no-graph",
@@ -158,9 +161,9 @@ fn disposable(root: &Path, name: &str, commit: &str) -> Result<()> {
     Ok(())
 }
 
-fn compare(root: &Path, git: &Path, commit: &str, files: &tree::Files) -> Result<()> {
+fn compare(session: &DashboardJj<'_>, git: &Path, commit: &str, files: &tree::Files) -> Result<()> {
     let listing = inspect(
-        root,
+        session,
         &[
             "file",
             "list",
@@ -189,13 +192,14 @@ fn compare(root: &Path, git: &Path, commit: &str, files: &tree::Files) -> Result
             "{CHANGED}"
         );
     }
-    tree::compare(root, git, commit, files, recorded)
+    tree::compare(session.root, git, commit, files, recorded)
 }
 
 pub(super) fn remove(root: &Path, name: &str) -> Result<()> {
     // jj requires a writable working copy here. Run only against the target
     // itself, refusing automatic stale updates and divergent operation heads.
-    let mut command = discovery::dashboard_jj(root).map_err(|_| anyhow!(CHANGED))?;
+    let session = DashboardJj::new(root).map_err(|_| anyhow!(CHANGED))?;
+    let mut command = session.command().map_err(|_| anyhow!(CHANGED))?;
     command.args([
         "--at-op=@",
         "--config=snapshot.auto-update-stale=false",

@@ -7,7 +7,7 @@ use std::{
     collections::BTreeSet,
     fs::OpenOptions,
     io::{ErrorKind, Read},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -76,7 +76,16 @@ pub fn discover(source: &Path) -> Result<Vec<Checkout>> {
             git: None,
         }]);
     };
-    Ok(list(root, root.join(".jj").is_dir(), false)?.entries)
+    if root.join(".jj").is_dir() {
+        let mut command = Command::new("jj");
+        command
+            .arg("--repository")
+            .arg(root)
+            .args(["--color=never", "--no-pager"]);
+        Ok(jj_inventory(command, false)?.entries)
+    } else {
+        git_entries(super::git(root))
+    }
 }
 
 pub(crate) struct Inventory {
@@ -88,9 +97,21 @@ pub(crate) struct Inventory {
 /// the caller's shell, private project inputs, or per-user tool configuration.
 pub(crate) fn dashboard(root: &Path, vcs: &str) -> Result<Inventory> {
     ensure!(matches!(vcs, "git" | "jj"), "not_a_repository");
-    let mut inventory = list(root, vcs == "jj", true)?;
-    inventory.incomplete |= !inventory.entries.iter().any(|entry| entry.source == root);
-    Ok(inventory)
+    if vcs == "jj" {
+        return DashboardJj::new(root)?.inventory();
+    }
+    let mut command = super::git(root);
+    isolate_agent_tool(&mut command);
+    command
+        .arg("--git-dir")
+        .arg(root.join(".git"))
+        .arg("--work-tree")
+        .arg(root);
+    let entries = git_entries(command)?;
+    Ok(Inventory {
+        incomplete: !entries.iter().any(|entry| entry.source == root),
+        entries,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -156,14 +177,34 @@ fn check_jj_config(root: &Path) -> Result<()> {
     ensure!(store.symlink_metadata()?.is_dir(), "invalid jj store");
     for path in [
         workspace.join("workspace-config.toml"),
-        workspace.join("workspace-config-id"),
         store.join("config.toml"),
-        store.join("config-id"),
     ] {
         ensure!(
             path.symlink_metadata()
                 .is_err_and(|e| e.kind() == ErrorKind::NotFound),
-            "dashboard operations require a jj repository and workspace without local configuration"
+            "use jj in a terminal to migrate legacy repository or workspace settings"
+        );
+    }
+    // Modern jj keeps settings outside the checkout. Only regular, bounded
+    // config IDs are allowed. jj resolves them in a disposable directory.
+    for path in [
+        workspace.join("workspace-config-id"),
+        store.join("config-id"),
+    ] {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        ensure!(file.metadata()?.is_file(), "invalid jj configuration ID");
+        let mut id = Vec::new();
+        file.take(21).read_to_end(&mut id)?;
+        ensure!(
+            id.len() == 20 && id.iter().all(u8::is_ascii_hexdigit),
+            "invalid jj configuration ID"
         );
     }
     Ok(())
@@ -217,74 +258,86 @@ fn jj_executable() -> Result<Command> {
     }
 }
 
-/// Account operations never use a shell's jj configuration. In particular,
-/// repository configuration must not select a Git, signing or monitor helper.
-pub(crate) fn dashboard_jj(root: &Path) -> Result<Command> {
-    check_jj_config(root)?;
-    let mut command = jj_executable()?;
-    isolate_agent_tool(&mut command);
-    command.arg("--repository").arg(root).args([
-        "--color=never",
-        "--no-pager",
-        r#"--config=git.executable-path="/dev/null""#,
-        r#"--config=signing.behavior="drop""#,
-        r#"--config=fsmonitor.backend="none""#,
-    ]);
-    Ok(command)
+/// One review or mutation. jj may write secure-config metadata even while
+/// listing workspaces. Keep that metadata private to this operation, including
+/// the inventory and subsequent strict, warning-free deletion checks.
+pub(crate) struct DashboardJj<'a> {
+    pub root: &'a Path,
+    home: tempfile::TempDir,
 }
 
-fn list(root: &Path, jj: bool, dashboard: bool) -> Result<Inventory> {
-    let mut command = if jj && dashboard {
-        dashboard_jj(root)?
-    } else if jj {
-        let mut command = Command::new("jj");
-        command
-            .arg("--repository")
-            .arg(root)
-            .args(["--color=never", "--no-pager"]);
-        command
-    } else {
-        super::git(root)
-    };
-    if jj {
-        command.args([
-            "--ignore-working-copy",
-            "--at-op=@",
-            "workspace",
-            "list",
-            "--template",
-            if dashboard {
-                r#"self.name() ++ "\0" ++ self.root() ++ "\0" ++ self.target().commit_id() ++ "\0""#
-            } else {
-                r#"name ++ "\0" ++ root ++ "\0""#
-            },
-        ]);
-    } else {
-        if dashboard {
-            isolate_agent_tool(&mut command);
-            command
-                .arg("--git-dir")
-                .arg(root.join(".git"))
-                .arg("--work-tree")
-                .arg(root);
-        }
-        command.args(["worktree", "list", "--porcelain", "-z"]);
+impl<'a> DashboardJj<'a> {
+    pub fn new(root: &'a Path) -> Result<Self> {
+        let home = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .prefix("parcela-jj-")
+            .tempdir()?;
+        Ok(Self { root, home })
     }
+
+    pub fn command(&self) -> Result<Command> {
+        let root = self.root;
+        check_jj_config(root)?;
+        let mut command = jj_executable()?;
+        isolate_agent_tool(&mut command);
+        for key in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            command.env(key, self.home.path());
+        }
+        command.arg("--repository").arg(root).args([
+            "--color=never",
+            "--no-pager",
+            r#"--config=git.executable-path="/dev/null""#,
+            r#"--config=signing.behavior="drop""#,
+            r#"--config=fsmonitor.backend="none""#,
+        ]);
+        Ok(command)
+    }
+
+    pub fn inventory(&self) -> Result<Inventory> {
+        let mut inventory = jj_inventory(self.command()?, true)?;
+        inventory.incomplete |= !inventory
+            .entries
+            .iter()
+            .any(|entry| entry.source == self.root);
+        Ok(inventory)
+    }
+}
+
+fn jj_inventory(mut command: Command, dashboard: bool) -> Result<Inventory> {
+    command.args([
+        "--ignore-working-copy",
+        "--at-op=@",
+        "workspace",
+        "list",
+        "--template",
+        if dashboard {
+            r#"self.name() ++ "\0" ++ self.root() ++ "\0" ++ self.target().commit_id() ++ "\0""#
+        } else {
+            r#"name ++ "\0" ++ root ++ "\0""#
+        },
+    ]);
+    parse_jj(&output(command, "jj")?, dashboard)
+}
+
+fn git_entries(mut command: Command) -> Result<Vec<Checkout>> {
+    command.args(["worktree", "list", "--porcelain", "-z"]);
+    parse_git(&output(command, "Git")?)
+}
+
+fn output(mut command: Command, tool: &str) -> Result<Vec<u8>> {
     let output = process::capture(&mut command, Duration::from_secs(3), 512000)?;
     ensure!(
         output.status.success(),
-        "{} discovery unavailable (jj needs workspace root templates, tested with 0.40): {}",
-        if jj { "jj" } else { "Git" },
+        "{tool} discovery unavailable: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    if jj {
-        parse_jj(&output.stdout, dashboard)
-    } else {
-        Ok(Inventory {
-            entries: parse_git(&output.stdout)?,
-            incomplete: false,
-        })
-    }
+    Ok(output.stdout)
 }
 
 fn parse_jj(bytes: &[u8], dashboard: bool) -> Result<Inventory> {
@@ -379,7 +432,11 @@ fn parse_git(bytes: &[u8]) -> Result<Vec<Checkout>> {
 }
 #[cfg(test)]
 mod tests {
-    use std::{ffi::OsStr, fs, os::unix::fs::symlink};
+    use std::{
+        ffi::OsStr,
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
 
     #[test]
     fn trusted_jj_rejects_config_before_spawn_in_main_and_linked_workspaces() -> anyhow::Result<()>
@@ -393,7 +450,10 @@ mod tests {
         fs::create_dir_all(linked.join(".jj"))?;
         fs::write(linked.join(".jj/repo"), "../../main/.jj/repo")?;
         for root in [&main, &linked] {
-            let command = super::dashboard_jj(root)?;
+            let session = super::DashboardJj::new(root)?;
+            let command = session.command()?;
+            let scratch = session.home.path().to_owned();
+            assert_eq!(fs::metadata(&scratch)?.permissions().mode() & 0o777, 0o700);
             for name in [
                 "HOME",
                 "XDG_CONFIG_HOME",
@@ -403,8 +463,12 @@ mod tests {
                 "JJ_CONFIG",
             ] {
                 let value = command.get_envs().find(|(key, _)| *key == name).unwrap().1;
-                let expected = if name == "JJ_CONFIG" { "" } else { "/dev/null" };
-                assert_eq!(value, Some(OsStr::new(expected)));
+                let expected = if name == "JJ_CONFIG" {
+                    OsStr::new("")
+                } else {
+                    scratch.as_os_str()
+                };
+                assert_eq!(value, Some(expected));
             }
             for marker in [
                 store.join("config.toml"),
@@ -415,12 +479,14 @@ mod tests {
                 // The helper must refuse even to construct a command. A
                 // failed subprocess could already have migrated a config.
                 fs::write(&marker, "# fixture")?;
-                assert!(super::dashboard_jj(root).is_err());
+                assert!(session.command().is_err());
                 fs::remove_file(&marker)?;
                 symlink("missing-target", &marker)?;
-                assert!(super::dashboard_jj(root).is_err());
+                assert!(session.command().is_err());
                 fs::remove_file(&marker)?;
             }
+            drop(session);
+            assert!(!scratch.exists());
         }
         Ok(())
     }
@@ -438,7 +504,7 @@ mod tests {
             fs::write(&pointer, format!("../{target}"))?;
             assert_eq!(super::git_pointer(&pointer, "")?, store);
             assert!(super::jj_pointer(&pointer).is_err());
-            assert!(super::dashboard_jj(&root).is_err());
+            assert!(super::DashboardJj::new(&root)?.command().is_err());
         }
         Ok(())
     }

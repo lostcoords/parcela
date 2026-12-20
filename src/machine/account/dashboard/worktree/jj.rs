@@ -7,6 +7,7 @@ use crate::{
     state::workspace::checkout_identity,
 };
 use anyhow::{Context, Result, ensure};
+use discovery::DashboardJj;
 use std::{
     collections::HashSet,
     fs,
@@ -23,8 +24,8 @@ pub(super) struct JjSibling {
     pub fingerprint: String,
 }
 
-fn recorded(root: &Path) -> Result<Command> {
-    let mut command = discovery::dashboard_jj(root)?;
+fn recorded(session: &DashboardJj<'_>) -> Result<Command> {
+    let mut command = session.command()?;
     command.args(["--ignore-working-copy", "--at-op=@"]);
     Ok(command)
 }
@@ -38,8 +39,8 @@ fn run(command: &mut Command) -> Result<String> {
 // A concrete operation ID reads the recorded repository state without
 // snapshotting the source. The symbolic head (@) is writable. jj 0.47 also
 // requires workspace add to be able to populate the new working copy.
-fn operation(root: &Path) -> Result<String> {
-    let id = run(recorded(root)?.args([
+fn operation(session: &DashboardJj<'_>) -> Result<String> {
+    let id = run(recorded(session)?.args([
         "op",
         "log",
         "--limit",
@@ -55,8 +56,8 @@ fn operation(root: &Path) -> Result<String> {
     Ok(id)
 }
 
-fn inventory(root: &Path) -> Result<Vec<discovery::Checkout>> {
-    let inventory = discovery::dashboard(root, "jj")?;
+fn inventory(session: &DashboardJj<'_>) -> Result<Vec<discovery::Checkout>> {
+    let inventory = session.inventory()?;
     let mut roots = HashSet::new();
     ensure!(
         !inventory.incomplete
@@ -69,8 +70,12 @@ fn inventory(root: &Path) -> Result<Vec<discovery::Checkout>> {
     Ok(inventory.entries)
 }
 
-fn available(root: &Path, directory: &Path, name: &str) -> Result<Vec<discovery::Checkout>> {
-    let entries = inventory(root)?;
+fn available(
+    session: &DashboardJj<'_>,
+    directory: &Path,
+    name: &str,
+) -> Result<Vec<discovery::Checkout>> {
+    let entries = inventory(session)?;
     ensure!(
         !entries
             .iter()
@@ -84,7 +89,8 @@ impl JjSibling {
     pub fn review(source: &Checkout, name: &str, registered: &[PathBuf]) -> Result<Self> {
         let directory = sibling_directory(&source.source, name, registered)?;
         let root = Repository::locate(&source.source)?.root;
-        let entries = available(root, &directory, name)?;
+        let session = DashboardJj::new(root)?;
+        let entries = available(&session, &directory, name)?;
         let current = entries
             .into_iter()
             .find(|row| row.source == root)
@@ -95,7 +101,7 @@ impl JjSibling {
         // A file path may name a directory, a symlink or conflict. Check its
         // type first and override repository templates when reading its bytes.
         let file = source.source.join("parcela.yaml");
-        let kind = run(recorded(root)?
+        let kind = run(recorded(&session)?
             .args([
                 "file",
                 "list",
@@ -110,7 +116,7 @@ impl JjSibling {
             kind == format!("file {}", file.strip_prefix(root)?.display()),
             "missing regular jj manifest"
         );
-        let document = run(recorded(root)?
+        let document = run(recorded(&session)?
             .args([
                 "file",
                 "show",
@@ -142,12 +148,14 @@ impl JjSibling {
             sibling_directory(&source.source, name, &[])? == *destination,
             "checkout parent changed"
         );
-        let operation_id = operation(root)?;
-        self.check_source(&available(root, destination, name)?, root)?;
-        ensure!(operation(root)? == operation_id, "jj operation changed");
+        let session = DashboardJj::new(root)?;
+        let operation_id = operation(&session)?;
+        self.check_source(&available(&session, destination, name)?, root)?;
+        ensure!(operation(&session)? == operation_id, "jj operation changed");
         fs::DirBuilder::new().mode(0o700).create(destination)?;
         let identity = checkout_identity(destination)?;
-        run(discovery::dashboard_jj(root)?
+        run(session
+            .command()?
             .args([
                 "--at-op",
                 &operation_id,
@@ -173,7 +181,7 @@ impl JjSibling {
                 && repo.includes(&linked),
             "wrong jj repository"
         );
-        self.check_child(root, name)?;
+        self.check_child(&session, name)?;
         let relative = source.source.strip_prefix(root)?;
         let mut path = destination.clone();
         if !relative.as_os_str().is_empty() {
@@ -197,15 +205,16 @@ impl JjSibling {
         Ok(())
     }
 
-    fn check_child(&self, root: &Path, name: &str) -> Result<()> {
-        let entries = inventory(root)?;
-        self.check_source(&entries, root)?;
+    fn check_child(&self, session: &DashboardJj<'_>, name: &str) -> Result<()> {
+        let entries = inventory(session)?;
+        self.check_source(&entries, session.root)?;
         let child = entries
             .into_iter()
             .find(|entry| entry.source == self.directory && entry.name.as_deref() == Some(name))
             .and_then(|entry| entry.jj_commit)
             .context("missing new jj workspace")?;
-        let target = run(recorded(&self.directory)?.args([
+        let child_session = DashboardJj::new(&self.directory)?;
+        let target = run(recorded(&child_session)?.args([
             "log", "--no-graph", "--revision", "@", "--template",
             r#"self.commit_id() ++ " " ++ self.parents().map(|p| p.commit_id()).join(" ") ++ " " ++ self.empty()"#,
         ]))?;

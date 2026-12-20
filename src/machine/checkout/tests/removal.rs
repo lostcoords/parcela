@@ -431,6 +431,8 @@ fn jj_removes_only_the_clean_linked_target_and_preserves_main_edits() -> Result<
     let before = fs::read(&main_state)?;
     fs::write(repo.project.join("src/readme"), "unsaved")?;
     fs::write(repo.root.join("untracked"), "important")?;
+    let id = repo.root.join(".jj/repo/config-id");
+    fs::write(&id, "0123456789abcdef0123")?;
     let plan = WorktreeRemoval::review(&linked)?;
     assert_eq!(plan.jj_workspace.as_deref(), Some("task"));
     assert_eq!(plan.commit, current);
@@ -438,6 +440,8 @@ fn jj_removes_only_the_clean_linked_target_and_preserves_main_edits() -> Result<
     assert_eq!(plan.root, repo.destination("task"));
     plan.remove(&linked)?;
     assert!(!plan.root.exists());
+    assert_eq!(fs::read_to_string(&id)?, "0123456789abcdef0123");
+    fs::remove_file(id)?;
     assert_eq!(revision("@"), parent);
     assert_eq!(fs::read(&main_state)?, before);
     assert_eq!(fs::read(repo.project.join("src/readme"))?, b"unsaved");
