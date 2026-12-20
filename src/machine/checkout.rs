@@ -3,7 +3,7 @@ mod inspection;
 pub(super) mod plan;
 mod repository;
 mod worktrees;
-use super::account::catalog::document;
+use super::account::catalog::{Sibling, document};
 use crate::project::{
     checkout,
     config::{self, Manifest},
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 pub(super) use worktrees::{inspect_worktrees, worktrees};
 
@@ -154,14 +154,37 @@ fn project_manifest(source: &Path) -> Result<Manifest> {
 #[derive(Args)]
 #[command(
     about = "Create a sibling Git worktree or jj workspace without starting it",
-    after_help = "Git uses a detached checkout of local HEAD. Commit parcela.yaml first. jj uses the current working copy. Use Git or jj directly to select another branch or revision."
+    after_help = "Git checks out detached local HEAD. Commit a valid parcela.yaml for the same project first. Creating a jj workspace can record current edits. Use Git or jj directly to select another branch or revision."
 )]
 pub struct Create {
     /// Lowercase name for the new checkout, such as signup.
     name: String,
 }
 
-pub fn create(path: &Path, args: Create, registered: &[std::path::PathBuf]) -> Result<Value> {
+#[derive(Debug)]
+pub(super) struct Created {
+    pub sibling: Sibling,
+    root: PathBuf,
+    revision: String,
+}
+
+impl Created {
+    pub fn report(&self) -> Value {
+        let checkout = &self.sibling.checkout;
+        json!({
+            "name": checkout.label, "path": checkout.source, "root": self.root,
+            "vcs": checkout.vcs, "revision": self.revision, "workspace": checkout.id,
+            "next": "Review the new checkout and its data bindings, then run parcela up there.",
+        })
+    }
+}
+
+pub(super) fn create(
+    path: &Path,
+    args: Create,
+    registered: &[PathBuf],
+    home: Option<PathBuf>,
+) -> Result<Created> {
     let path = path.canonicalize()?;
     let repo = Repository::locate(&path)?;
     ensure!(
@@ -170,23 +193,25 @@ pub fn create(path: &Path, args: Create, registered: &[std::path::PathBuf]) -> R
     );
     let source = checkout::native_project_root(&path)?
         .context("no parcela.yaml in this checkout. Preview a project with parcela init")?;
-    let created = if repo.vcs == "git" {
+    let (created, git) = if repo.vcs == "git" {
         let current = project_manifest(&source)?;
         let plan =
             checkout::GitSibling::for_cli(&source, &current.project.id, &args.name, registered)?;
         let created = plan.create(&source, &args.name)?;
-        document(&created.source)
-            .and_then(|text| plan.verify_manifest(&text))
-            .with_context(|| format!("checkout retained at {}", created.root.display()))?;
-        created
+        (created, Some(plan))
     } else {
-        checkout::create_jj_sibling(&source, &args.name, registered)?
+        (
+            checkout::create_jj_sibling(&source, &args.name, registered)?,
+            None,
+        )
     };
-    Ok(json!({
-        "name": args.name, "path": created.source, "root": created.root,
-        "vcs": created.vcs, "revision": created.revision,
-        "next": "Review the new checkout and its data bindings, then run parcela up there.",
-    }))
+    let sibling = Sibling::prepare(&created.source, Some(&args.name), git.as_ref(), home)
+        .with_context(|| format!("checkout retained at {}", created.root.display()))?;
+    Ok(Created {
+        sibling,
+        root: created.root,
+        revision: created.revision,
+    })
 }
 
 #[cfg(test)]

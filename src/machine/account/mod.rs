@@ -15,7 +15,7 @@ mod restart;
 mod routes;
 mod scans;
 mod settings;
-pub(super) use settings::Settings;
+use settings::Settings;
 mod sharing;
 #[cfg(test)]
 mod status_contract;
@@ -652,7 +652,28 @@ pub(super) fn input_file(account: &Account, path: &std::path::Path) -> Result<st
     Ok(inputs::path(&catalog::runtime(account, id)))
 }
 
-pub fn register(account: &Account, path: &std::path::Path, label: Option<&str>) -> Result<Uuid> {
+pub(super) fn create(
+    account: &Account,
+    path: &std::path::Path,
+    args: super::checkout::Create,
+) -> Result<Value> {
+    // Check settings and reserved paths before the VCS creates anything.
+    let home = Settings::load(account)?.data_home;
+    let registered = Catalog::registrations(account)?
+        .into_iter()
+        .map(|i| i.checkout.source)
+        .collect::<Vec<_>>();
+    let created = super::checkout::create(path, args, &registered, home)?;
+    created.sibling.register(account).with_context(|| {
+        format!(
+            "checkout retained at {}",
+            created.sibling.checkout.source.display()
+        )
+    })?;
+    Ok(created.report())
+}
+
+fn register(account: &Account, path: &std::path::Path, label: Option<&str>) -> Result<Uuid> {
     let settings = Settings::load(account)?;
     let item = Catalog::open(account, true)?.register_at(path, label, settings.data_home)?;
     private::directory(&catalog::runtime(account, item.checkout.id))?;

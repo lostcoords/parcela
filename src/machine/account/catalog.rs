@@ -9,7 +9,10 @@ use super::super::{
 };
 use crate::{
     environment::{native, supervisor::Node},
-    project::config::{self, Manifest},
+    project::{
+        checkout::GitSibling,
+        config::{self, Manifest},
+    },
     state::{
         private,
         workspace::{Endpoint, Role, checkout_identity},
@@ -347,6 +350,43 @@ impl Launch {
     }
 }
 
+/// Carry the exact checkout and document reviewed by the terminal or
+/// dashboard until registration. Neither caller may adopt a concurrent row.
+#[derive(Debug)]
+pub(in crate::machine) struct Sibling {
+    pub checkout: Checkout,
+    pub(super) fingerprint: String,
+}
+
+impl Sibling {
+    pub fn prepare(
+        path: &Path,
+        name: Option<&str>,
+        git: Option<&GitSibling>,
+        home: Option<PathBuf>,
+    ) -> Result<Self> {
+        let identity = checkout_identity(path)?;
+        let text = document(path)?;
+        if let Some(plan) = git {
+            plan.verify_manifest(&text)?;
+        }
+        let manifest = Manifest::parse_native(&text)?;
+        Ok(Self {
+            checkout: Checkout::candidate(path, identity, name, home, &manifest)?,
+            fingerprint: digest(text.as_bytes()),
+        })
+    }
+
+    pub fn register(&self, account: &Account) -> Result<()> {
+        self.checkout.confirmed(Some(&self.fingerprint))?;
+        ensure!(
+            Catalog::open(account, true)?.insert_new(&self.checkout)?,
+            "workspace_changed"
+        );
+        private::directory(&runtime(account, self.checkout.id))
+    }
+}
+
 pub struct Catalog(Connection);
 
 impl Catalog {
@@ -532,8 +572,7 @@ impl Catalog {
         })
     }
 
-    /// A dashboard confirmation must never select a concurrent registration.
-    pub(super) fn insert_new(&self, checkout: &Checkout) -> Result<bool> {
+    fn insert_new(&self, checkout: &Checkout) -> Result<bool> {
         checkout.validate()?;
         let source_text = checkout
             .source

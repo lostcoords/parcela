@@ -313,7 +313,13 @@ impl Repo {
     }
 
     fn create(&self, name: &str) -> Result<Value> {
-        create(&self.project.join("src"), Create { name: name.into() }, &[])
+        Ok(create(
+            &self.project.join("src"),
+            Create { name: name.into() },
+            &[],
+            None,
+        )?
+        .report())
     }
 }
 
@@ -387,6 +393,37 @@ fn git_siblings_require_a_usable_manifest_for_the_same_project_in_head() -> Resu
     }
     repo.commit("restore manifest");
     repo.create("signup")?;
+    Ok(())
+}
+
+#[test]
+fn a_created_worktree_is_bound_to_the_reviewed_file_and_new_registration() -> Result<()> {
+    let repo = Repo::new(false);
+    let created = create(
+        &repo.project,
+        Create {
+            name: "signup".into(),
+        },
+        &[],
+        None,
+    )?;
+    let path = &created.sibling.checkout.source;
+    let mut account = crate::machine::policy::tests::fixture().accounts.remove(0);
+    account.fixture_state = Some(repo._tmp.path().join("state"));
+    crate::state::private::directory(&account.state())?;
+    let file = path.join("parcela.yaml");
+    let original = fs::read_to_string(&file)?;
+    fs::write(&file, format!("{original}\n# edited after checkout\n"))?;
+    let error = created.sibling.register(&account).unwrap_err();
+    assert!(error.to_string().contains("plan_changed"), "{error}");
+    assert!(Catalog::registrations(&account)?.is_empty());
+    fs::write(&file, original)?;
+    let mut db = Catalog::open(&account, true)?;
+    let first = db.register(path, None)?;
+    let error = created.sibling.register(&account).unwrap_err();
+    assert!(error.to_string().contains("workspace_changed"), "{error}");
+    assert_eq!(db.by_path(path)?.unwrap().checkout, first.checkout);
+    assert!(file.exists());
     Ok(())
 }
 
@@ -497,8 +534,10 @@ fn colocated_jj_creates_a_jj_sibling_from_the_current_working_copy() {
             name: "second".into(),
         },
         &[],
+        None,
     )
-    .unwrap();
+    .unwrap()
+    .report();
     assert_eq!(
         second["path"],
         json!(repo.destination("second").join("apps/web"))
@@ -612,6 +651,7 @@ fn worktree_inventory_keeps_dirty_git_edits_and_joins_moves_by_identity() -> Res
             name: "signup".into(),
         },
         std::slice::from_ref(&project),
+        None,
     )
     .unwrap_err();
     assert!(error.to_string().contains("path_conflict"));

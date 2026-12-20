@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{
     io::{IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 use uuid::Uuid;
 
@@ -41,9 +41,6 @@ enum Command {
     /// Review the current project or preview a new parcela.yaml.
     Init(checkout::Init),
     /// Create a sibling Git worktree or jj workspace without starting it.
-    ///
-    /// Git uses detached local HEAD. Commit a valid parcela.yaml for the same project first.
-    /// Creating a jj workspace can record current edits.
     Create(checkout::Create),
     /// Reconnect a stopped workspace (-w ID) after moving its original checkout.
     Reconnect {
@@ -688,21 +685,7 @@ fn run(cli: Cli) -> Result<()> {
             ensure!(cli.workspace.is_none(), "create takes a checkout directory");
             policy::require_installed_executable()?;
             let account = ipc::account()?;
-            // Reject invalid owner defaults before creating a sibling.
-            account::Settings::load(&account)?;
-            let registered = account::catalog::Catalog::registrations(&account)?
-                .into_iter()
-                .map(|i| i.checkout.source)
-                .collect::<Vec<_>>();
-            let mut created = checkout::create(&directory()?, args, &registered)?;
-            let id = account::register(
-                &account,
-                Path::new(created["path"].as_str().context("missing new path")?),
-                created["name"].as_str(),
-            )
-            .with_context(|| format!("checkout retained at {}", created["path"]))?;
-            created["workspace"] = json!(id);
-            return output(created, json);
+            return output(account::create(&account, &directory()?, args)?, json);
         }
         Command::Reconnect { path } => {
             let id = cli.workspace.context("use parcela -w ID reconnect PATH")?;

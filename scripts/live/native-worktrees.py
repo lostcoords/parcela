@@ -292,7 +292,6 @@ def checkout(tool):
     path = Path(created["path"])
     if tool == "git":
         assert path == root.with_name(root.name + "-feature")
-        print("PASS Git preflight leaves no worktree for invalid or mismatched HEAD and permits retry")
     assert created["vcs"] == tool and not cli("-C", path, "status")["active"]
     fallback = cli("-C", root, "status", "--worktrees", no_tools=True)
     assert fallback["warning"] and any(row["workspace"] == created["workspace"] for row in fallback["worktrees"])
@@ -328,4 +327,5 @@ if __name__ == "__main__":
         if shutil.which(tool):
             checkout(tool)
             verified.append(tool)
-    print(f"PASS verified moves preserve dirty files, setup, data and HTTPS bookmarks ({', '.join(verified)})")
+    git = ", Git HEAD preflight and retry" if "git" in verified else ""
+    print(f"PASS verified moves preserve dirty files, setup, data and HTTPS bookmarks ({', '.join(verified)}{git})")

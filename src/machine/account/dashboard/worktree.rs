@@ -5,17 +5,16 @@ use crate::{
     machine::{
         account::{
             Settings,
-            catalog::{self, Catalog, Checkout, Item},
+            catalog::{self, Catalog, Checkout, Item, Sibling},
         },
         checkout::{Repository, inspect_worktrees},
         policy::{Account, digest},
     },
-    project::{checkout::GitSibling, config::Manifest},
-    state::{
-        private::{self, Lock},
-        workspace::checkout_identity,
-    },
+    project::checkout::GitSibling,
+    state::private::Lock,
 };
+#[cfg(test)]
+use crate::{project::config::Manifest, state::private};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,7 +41,7 @@ pub(super) struct Plan {
 
 enum Action {
     Create(GitSibling, String, Option<PathBuf>),
-    Register(Checkout, String),
+    Register(Sibling),
 }
 
 fn verified_sibling(
@@ -50,9 +49,14 @@ fn verified_sibling(
     path: &Path,
     created: Option<(&GitSibling, &str)>,
     home: Option<PathBuf>,
-) -> Result<(Checkout, String)> {
+) -> Result<Sibling> {
     source.validate()?;
-    let identity = checkout_identity(path)?;
+    let new = Sibling::prepare(
+        path,
+        created.map(|(_, name)| name),
+        created.map(|(git, _)| git),
+        home,
+    )?;
     let repo = Repository::locate(&source.source)?;
     let sibling = Repository::locate(path)?;
     ensure!(
@@ -61,17 +65,11 @@ fn verified_sibling(
             && source.source.strip_prefix(repo.root)? == path.strip_prefix(sibling.root)?,
         "wrong sibling"
     );
-    let text = catalog::document(path)?;
-    let name = if let Some((git, name)) = created {
-        git.verify_manifest(&text)?;
-        Some(name)
-    } else {
-        None
-    };
-    let manifest = Manifest::parse_native(&text)?;
-    ensure!(manifest.project.id == source.project_id, "project_changed");
-    let candidate = Checkout::candidate(path, identity, name, home, &manifest)?;
-    Ok((candidate, digest(text.as_bytes())))
+    ensure!(
+        new.checkout.project_id == source.project_id,
+        "project_changed"
+    );
+    Ok(new)
 }
 
 impl Plan {
@@ -123,21 +121,19 @@ impl Plan {
                     })
                     .context("Worktree changed. Refresh the list and review again.")?;
                 let path = Path::new(row["path"].as_str().context("missing checkout")?);
-                let (candidate, document) =
-                    verified_sibling(source, path, None, home).map_err(|_| {
-                        anyhow!(
-                            "Verify the checkout, project ID and parcela.yaml in your terminal."
-                        )
-                    })?;
+                let new = verified_sibling(source, path, None, home).map_err(|_| {
+                    anyhow!("Verify the checkout, project ID and parcela.yaml in your terminal.")
+                })?;
+                let candidate = &new.checkout;
                 let evidence = digest(&serde_json::to_vec(&(
                     &candidate.identity,
                     &candidate.repository,
-                    &document,
+                    &new.fingerprint,
                 ))?);
                 let view = json!({"path":candidate.source,"root":row["root"],"name":candidate.label,"vcs":candidate.vcs,
                     "commit":row["git"]["head"].as_str().or(row["jj_commit"].as_str()),"branch":row["git"]["branch"],
                     "jj_workspace":row["jj_workspace"],"data_location":storage,"create":false});
-                (view, Action::Register(candidate, document), evidence)
+                (view, Action::Register(new), evidence)
             }
         };
         source.validate()?;
@@ -150,21 +146,16 @@ impl Plan {
     }
 
     fn register(self, account: &Account, source: &Checkout) -> Result<Value> {
-        let (new, fingerprint) = match self.action {
-            Action::Register(checkout, document) => (checkout, document),
+        let new = match self.action {
+            Action::Register(sibling) => sibling,
             Action::Create(git, name, home) => {
                 source.validate()?;
                 let created = git.create(&source.source, &name)?;
                 verified_sibling(source, &created.source, Some((&git, &name)), home)?
             }
         };
-        new.confirmed(Some(&fingerprint))?;
-        ensure!(
-            Catalog::open(account, true)?.insert_new(&new)?,
-            "workspace_changed"
-        );
-        private::directory(&catalog::runtime(account, new.id))?;
-        Ok(json!({"workspace":new.id,"path":new.source}))
+        new.register(account)?;
+        Ok(json!({"workspace":new.checkout.id,"path":new.checkout.source}))
     }
 }
 
