@@ -44,7 +44,9 @@ printf '%s\n' '<h1>Second copy</h1>' > public/index.html
 parcela up
 ```
 
-Open the new address in a second tab. The first tab still shows **First copy** after you refresh it. To see the port and URL for each server, run `parcela ui` and open **Routes**.
+Open the new address in a second tab. The first tab still shows **First copy** after you refresh it.
+
+Run `parcela ui` and choose `hello` under **Projects**. Use the paths ending in `/hello` and `/second` to match each server to its URL.
 
 ## Stop them independently
 

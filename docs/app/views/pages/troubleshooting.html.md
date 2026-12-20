@@ -48,7 +48,7 @@ When the fingerprints match, use [the certificate steps](/docs/getting-started#o
 | --- | --- |
 | Connection refused | Use the exact host and port from `parcela status`. Check the two listener results in `doctor`. |
 | Name won't resolve | Check that the client resolves the full `.localhost` name on this machine. A phone or second computer needs a [shared address](/docs/sharing). |
-| A stopped page or 503 | A reserved name can outlive its service. Check **Routes** and review the current checkout before starting it. |
+| A stopped page or 503 | A stopped checkout can keep its URL. In **Projects**, press `/` and search for the hostname. Check the path and review the commands before you restart it. |
 | A readiness timeout | Check the server binds `127.0.0.1:$PORT` and that its health path returns 2xx without signing in. |
 | HTTP 403 | Check which component refused the request. The app may reject the hostname. A visitor may still need approval. |
 | A page loads but hot updates fail | Check the WebSocket destination in the browser. Use the external HTTPS host and port for the browser connection. |

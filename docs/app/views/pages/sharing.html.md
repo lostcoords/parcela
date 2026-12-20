@@ -13,9 +13,11 @@ parcela up
 parcela --json status --wait
 ```
 
-Look at the service names in `endpoints`. In the examples below the service is `web`. Run one sharing command for the network you intend to use.
-
 A development server can expose source code or let a visitor change data. Use disposable inputs and only approve people you trust with the app's normal actions.
+
+In the [dashboard](/docs/dashboard), open **Projects** and select a name. Check the checkout path and find the service you want to share. If your account has permission, choose **Share on LAN** or **Share on tailnet**. Review the address before confirming.
+
+To use the terminal instead, find the service name in `endpoints`. The examples use `web`. Run one sharing command for the network you intend to use.
 
 ## Share on the LAN
 
@@ -55,7 +57,7 @@ Copying the URL doesn't transfer an approval. Even a [paired dashboard browser](
 
 ## Check the response
 
-In **Routes**, choose **Shared** and open **Manage access**. **Last app response** shows the latest status the app returned to that browser. A background request counts too. Ask the visitor to confirm the page they wanted actually opened.
+In **Projects**, find the shared service and choose **Manage access**. **Last app response** shows the latest status the app returned to that browser. A background request counts too. Ask the visitor to confirm the page they wanted actually opened.
 
 A 403 before approval can come from Parcela. If **Last app response** shows 403 after approval, check the app's host rules and sign-in requirements.
 

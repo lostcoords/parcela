@@ -6,21 +6,24 @@ A one-use `.localhost` link works only on the server. To sign in from your Mac, 
 
 ## Find your checkout
 
-Open **Environments**. Press `/` to search for a name, a directory or a workspace ID. If you have several projects and more than one checkout of a project, use **All projects** to narrow the list. Check the path before using **Stop**.
+In **Projects**, choose a name to see every checkout registered for that project. Each checkout lists its services. A web service shows its local URL and, if you shared it, its LAN or Tailscale address. A worker without an HTTP server has no URL.
 
-Expand a row to see the services in that checkout. A green **Ready** state means the app checks passed and the local HTTP routes are live. When one server fails, a healthy sibling can still have a working link. Open **Technical details** for workspace and run IDs or a worktree command you can paste into the terminal.
+Press `/` to search. Try a directory, service name or port. If you have a URL, paste the hostname to find the checkout that owns it. You can also search by workspace or run ID.
+
+**Ready** means the app checks passed and the local HTTP routes are live. If one server fails, another in the same checkout can still have a working link. Check the path before using **Stop**.
 
 | You want to | Where to look |
 | --- | --- |
-| Find a sibling in the same repository | Expand the source checkout. Choose **Browse Git worktrees** or **Browse jj workspaces**. |
-| Get a full address | In **Routes**, expand the published route. Choose **Open** or **Copy URL**. |
+| Open a local app | On the host, choose **Open** or **Copy URL** beside the running service. |
+| Find a checkout you haven't registered | Find a checkout in the same repository. Choose **Browse Git worktrees** or **Browse jj workspaces**. |
+| Match a run to your terminal | Open **Technical details** for the workspace and run IDs. |
 | Find the first failure | In **Issues**, open the affected checkout. Check **Logs** for that service. |
 | Check an access request | In **Browser access**, compare the code with the person who asked to connect. |
 | Check the HTTPS port or CA fingerprint | **Settings** shows machine policy and your account limits. |
 
 ## Add a checkout
 
-For a new project, open its directory in your usual terminal on the host. Run `parcela init` and review `parcela.yaml`. Run `parcela up` so later starts can find the tools on your PATH. Refresh **Environments** to see the checkout.
+For a new project, open its directory in your usual terminal on the host. Run `parcela init` and review `parcela.yaml`. Run `parcela up` so later starts can find the tools on your PATH. Refresh **Projects** and choose the project name.
 
 To register a checkout without running its commands, use `parcela init --inputs`. **Add checkout** shows both options.
 
@@ -46,7 +49,9 @@ To apply edits to the manifest or private inputs, stop the run and review a new 
 
 The [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) uses the installation's embedded Tailscale device. Run `ssh -t HOST parcela ui --pair` with your server's SSH name. Open the address on your Mac. Compare the code before approving. Use the bookmark in the same browser profile on that Mac for later visits.
 
-A **Host only** app opens on the server. If you’ve shared an app over the tailnet, choose **Open shared app** from its row. Each app requires [separate access](/docs/sharing).
+Each installation gets a Tailscale device name starting with `parcela-` and a random ID. Your browser approval belongs to the exact dashboard address. A [custom domain for shared apps](/docs/sharing#share-on-a-tailnet) leaves the dashboard address unchanged.
+
+On your Mac, **Host only** marks a local URL that opens on the server. For a service shared over Tailscale, choose **Open shared app** under its project. Each app requires [separate access](/docs/sharing).
 
 **Pull requests** appears only when the administrator has configured a read-only inbox. Open it and sign in with GitHub to see reviews.
 

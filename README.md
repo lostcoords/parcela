@@ -51,7 +51,9 @@ parcela up
 parcela ui
 ```
 
-Open the app address from `up`. The one-use dashboard link from `ui` is for a browser on the same computer. Keep it private. Use the dashboard to check a failed service, read its logs or open a second checkout. If the browser warns about HTTPS, [verify the installation's CA](docs/app/views/pages/getting-started.html.md#open-the-https-address) before you trust it.
+Open the app address from `up`. The one-use dashboard link from `ui` is for a browser on the same computer. Keep it private. If the browser warns about HTTPS, [verify the installation's CA](docs/app/views/pages/getting-started.html.md#open-the-https-address) before you trust it.
+
+In the [dashboard](docs/app/views/pages/dashboard.html.md), choose `shop` under **Projects** to find the `web` URL and read the `jobs` logs.
 
 Start in the terminal where your usual tools work. Parcela remembers [eligible directories on your PATH](docs/app/views/pages/configuration.html.md#how-parcela-finds-tools) for later dashboard starts. It gives the app its own home directory. The app still runs with your account's file permissions.
 

@@ -13,7 +13,9 @@ parcela status --worktrees
 
 The first command shows what the project would run. The second lists the checkouts Git or jj knows about and any matching registrations. It doesn't start your user service, register a directory or snapshot working changes.
 
-In the local dashboard, expand the checkout in **Environments**. Choose **Browse Git worktrees** or **Browse jj workspaces**. Check the full path and revision before choosing **Register checkout**. Registration leaves the checkout stopped.
+In the [dashboard](/docs/dashboard), choose the project under **Projects**. If the checkout you want is missing, choose **Browse Git worktrees** or **Browse jj workspaces** on a checkout in the same repository.
+
+Use the local dashboard on the host to register a checkout. Check the full path and revision before choosing **Register checkout**. Registration leaves the checkout stopped.
 
 ## Create a checkout
 
@@ -28,7 +30,7 @@ The command prints the new directory. Change to that directory to review `parcel
 | Git | A detached worktree at local `HEAD`. Commit a valid `parcela.yaml` first. Uncommitted changes in the original directory stay there. |
 | jj | A workspace based on the current working copy. Creating it can record pending edits. Review the working copy first. |
 
-For Git, expand the source checkout in **Environments** on the host. Choose **New worktree** to see the source commit and destination before Parcela creates anything. For jj, use the CLI. To choose a particular branch or revision, create it with your version control tool and register it afterward.
+For Git, select a name under **Projects** on the host. Find the source checkout by its path. Choose **New worktree** to review the commit and destination before Parcela creates anything. For jj, use the CLI. To choose a particular branch or revision, create it with your version control tool and register it afterward.
 
 If registration fails after creation, inspect the new directory before trying again. Parcela leaves the checkout on disk.
 

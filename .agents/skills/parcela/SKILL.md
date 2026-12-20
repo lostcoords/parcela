@@ -27,6 +27,8 @@ An existing `parcela.yaml` gets an offline review. Check commands, hooks, workin
 
 Use `parcela status` for a quick look at state and local URLs. In a terminal, `parcela status -v` shows full workspace IDs and commands for a specific run. Scripts should use `--json` for full details.
 
+For a dashboard handoff, ask the owner to select the project under **Projects** and match the checkout path. Each web service lists its local URL and any shared address. The owner can confirm the workspace and run IDs in **Technical details**.
+
 A single workspace result has a `workspace` ID. Keep it as `WORKSPACE`. Outside a project, `parcela --json status` lists the account's registrations. A workspace can be stopped and still show its last run. Check `active` before using `run` as `RUN`.
 
 ### Create or find a sibling
