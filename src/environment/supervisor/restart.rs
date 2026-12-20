@@ -55,14 +55,16 @@ impl Supervisor {
     }
 
     fn check_dependencies(&self, index: usize) -> Result<()> {
-        for (name, _) in &self.nodes[index].depends_on {
+        for (name, condition) in &self.nodes[index].depends_on {
             let dependency = self.position(name).context("missing dependency")?;
+            let slot = &self.slots[dependency];
             if self.nodes[dependency].kind == Kind::Service {
                 ensure!(
-                    matches!(self.slots[dependency].state, State::Running(_)),
+                    matches!(slot.state, State::Running(_)),
                     "dependency {name} has stopped"
                 );
             }
+            ensure!(slot.satisfies(*condition), "dependency {name} is not ready");
         }
         Ok(())
     }

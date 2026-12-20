@@ -425,6 +425,14 @@ struct Slot {
 }
 
 impl Slot {
+    fn satisfies(&self, condition: Condition) -> bool {
+        match condition {
+            Condition::Started => self.started,
+            Condition::Healthy => self.healthy,
+            Condition::Completed => matches!(self.state, State::Exited(Some(0))),
+        }
+    }
+
     /// Return whether the owner should publish a new readiness observation.
     fn probe_http(
         &mut self,
@@ -744,19 +752,13 @@ impl Supervisor {
                 return Some(true);
             };
             let slot = &self.slots[position];
-            let terminal = matches!(slot.state, State::Exited(_) | State::Skipped);
-            let (met, never) = match condition {
-                Condition::Started => (slot.started, terminal && !slot.started),
-                Condition::Healthy => (slot.healthy, terminal && !slot.healthy),
-                Condition::Completed => (
-                    matches!(slot.state, State::Exited(Some(0))),
-                    terminal && !matches!(slot.state, State::Exited(Some(0))),
-                ),
-            };
-            if never {
+            if slot.satisfies(*condition) {
+                continue;
+            }
+            if matches!(slot.state, State::Exited(_) | State::Skipped) {
                 return Some(true);
             }
-            waiting |= !met;
+            waiting = true;
         }
         waiting.then_some(false)
     }
@@ -1432,6 +1434,85 @@ mod tests {
         run_until(&mut supervisor, |s| s.finished().is_some());
         assert_eq!(std::fs::read_to_string(&order).unwrap(), "web\ndb\n");
         assert_eq!(supervisor.finished(), Some(0));
+    }
+
+    #[test]
+    fn a_dependent_restart_requires_fresh_readiness_after_adoption() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let ready = temp.path().join("ready");
+        std::fs::write(&ready, "").unwrap();
+        let mut db = node("db", "exec sleep 30", &[]);
+        db.working_dir = temp.path().to_owned();
+        db.probe = Some(Probe::Exec("test -f ready".into()));
+        let mut worker = node(
+            "worker",
+            "echo started >> starts",
+            &[("db", Condition::Healthy)],
+        );
+        worker.working_dir = temp.path().to_owned();
+        let mut first = Supervisor::new(vec![db, worker], temp.path()).unwrap();
+        run_until(&mut first, |s| {
+            matches!(s.slots[1].state, State::Exited(Some(0)))
+        });
+
+        std::fs::remove_file(&ready).unwrap();
+        let mut recovered = Supervisor::adopt(first.nodes.clone(), temp.path(), &first.children());
+        run_until(&mut recovered, |s| s.slots[0].probe.is_some());
+        run_until(&mut recovered, |s| s.slots[0].probe.is_none());
+        assert_eq!(recovered.list()["services"][0]["status"], "running");
+        assert_eq!(recovered.list()["services"][1]["restartable"], false);
+        assert!(recovered.prepare_restart("worker").is_err());
+
+        std::fs::write(ready, "").unwrap();
+        run_until(&mut recovered, |s| s.slots[0].healthy);
+        assert_eq!(recovered.list()["services"][1]["restartable"], true);
+        let mut restart = recovered.prepare_restart("worker").unwrap();
+        // A dependency can lose readiness while the old group drains.
+        recovered.slots[0].healthy = false;
+        assert_eq!(
+            recovered
+                .advance_restart(&mut restart)
+                .unwrap_err()
+                .to_string(),
+            "dependency db is not ready"
+        );
+        assert!(!restart.spawned);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("starts")).unwrap(),
+            "started\n"
+        );
+
+        run_until(&mut recovered, |s| s.slots[0].healthy);
+        let mut retry = recovered.prepare_restart("worker").unwrap();
+        recovered.advance_restart(&mut retry).unwrap();
+        run_until(&mut recovered, |s| {
+            matches!(s.slots[1].state, State::Exited(Some(0)))
+        });
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("starts")).unwrap(),
+            "started\nstarted\n"
+        );
+        first.stop();
+        run_until(&mut first, |s| s.finished().is_some());
+    }
+
+    #[test]
+    fn a_started_service_must_still_be_running_for_a_dependent_restart() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut supervisor = Supervisor::new(
+            vec![
+                node("db", "exit 0", &[]),
+                node("worker", "exit 0", &[("db", Condition::Started)]),
+            ],
+            temp.path(),
+        )
+        .unwrap();
+        run_until(&mut supervisor, |s| s.finished().is_some());
+        assert_eq!(supervisor.children()["worker"].exit, Some(0));
+        assert_eq!(
+            supervisor.restart_index("worker").unwrap_err().to_string(),
+            "dependency db has stopped"
+        );
     }
 
     #[test]
