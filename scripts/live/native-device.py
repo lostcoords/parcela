@@ -321,6 +321,40 @@ def approvals(host):
     print("PASS Brave and Chromium independently paired to two accounts, old session and key rejected on another peer")
 
 
+def paired_worktrees(browser):
+    source = home("alice")
+    sibling = source.with_name("sample-paired")
+    commit = run("alice", "git", "-C", source, "rev-parse", "HEAD")
+    browser.step("git-create")
+    first = cli("alice", "-C", sibling, "status")
+    assert not first["active"] and first["run"] is None and not first["endpoints"]
+    assert run("alice", "git", "-C", sibling, "rev-parse", "HEAD") == commit
+    assert not (sibling / "setup-count").exists()
+    browser.step("git-keep")
+    assert (sibling / "parcela.yaml").read_text() == MANIFEST
+    browser.step("git-register")
+    second = cli("alice", "-C", sibling, "status")
+    assert second["workspace"] != first["workspace"] and second["run"] is None
+    print("PASS paired Brave creates a stopped worktree, keeps its folder and registers a fresh workspace")
+
+    # Pause between review and confirmation. Only Alice edits this synthetic checkout.
+    browser.step("git-review")
+    marker = sibling / ".env"
+    run("alice", "python", "-c",
+        'import sys; open(sys.argv[1], "x").write("PRIVATE=paired-fixture-only")', marker)
+    browser.step("git-refuse")
+    assert marker.read_text() == "PRIVATE=paired-fixture-only"
+    assert cli("alice", "-C", sibling, "status")["workspace"] == second["workspace"]
+    run("alice", "unlink", marker)
+    browser.step("git-delete")
+    assert not os.path.lexists(sibling)
+    assert (source / "parcela.yaml").read_text() == MANIFEST
+    assert run("alice", "git", "-C", source, "rev-parse", "main") == commit
+    listed = run("alice", "git", "-C", source, "worktree", "list", "--porcelain")
+    assert [line for line in listed.splitlines() if line.startswith("worktree ")] == [f"worktree {source}"]
+    print("PASS a changed folder survives stale approval, then a fresh review deletes only the clean sibling")
+
+
 def reopen(host):
     stopped = cli("alice", "status")
     assert not stopped["active"] and not stopped["shares"] and stopped["state"] == "stopped"
@@ -334,6 +368,10 @@ def reopen(host):
         alice.step("down")
         assert cli("alice", "status")["state"] == "stopped"
         print("PASS no automatic run, confirmed start and stop from the private dashboard")
+        if shutil.which("git"):
+            paired_worktrees(alice)
+        else:
+            print("SKIP paired worktree checks require signed Git and its runtime dependencies")
 
         service = "parcela-agent-" + str(pwd.getpwnam("alice").pw_uid) + ".service"
         alice.step("park")
@@ -462,6 +500,14 @@ def main():
     serial = Path("/sys/block/vda/serial").read_text().strip()
     if serial == "device-install":
         host = prepare()
+        # Only the two-boot dashboard fixture needs a repository. Other modes
+        # import prepare() and must keep their ordinary directory checkouts.
+        if shutil.which("git"):
+            repo = ("git", "-C", home("alice"))
+            run("alice", *repo, "init", "--quiet", "--initial-branch=main")
+            run("alice", *repo, "add", "parcela.yaml")
+            run("alice", *repo, "-c", "user.name=Alice", "-c", "user.email=alice@example.test",
+                "commit", "--quiet", "-m", "Fixture application")
         approvals(host)
         shutil.copytree(ZONE, SAVED)
     else:

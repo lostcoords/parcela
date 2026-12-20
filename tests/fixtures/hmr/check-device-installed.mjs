@@ -61,10 +61,83 @@ try {
     return 'ok';
   }
 
+  async function worktree(op) {
+    assert.equal(account, 'alice');
+    const main = '/home/alice/sample';
+    const sibling = main + '-paired';
+    const dialog = page.getByRole('dialog');
+    const button = (where, name) => where.getByRole('button', { name, exact: true });
+    const row = path => page.getByRole('article').filter({ has: page.getByText(path, { exact: true }) });
+    const confirm = async name => {
+      await dialog.getByText(sibling, { exact: true }).first().waitFor();
+      await button(dialog, name).click();
+      await dialog.waitFor({ state: 'hidden' });
+    };
+    const review = async () => {
+      await button(row(sibling), 'Remove checkout').click();
+      await button(dialog, 'Review folder deletion').click();
+      await button(dialog, 'Delete worktree and folder').waitFor();
+      await dialog.getByText(sibling, { exact: true }).first().waitFor();
+    };
+    switch (op) {
+      case 'git-create':
+        await dialog.waitFor({ state: 'hidden' });
+        await button(page, 'sample').click();
+        await button(row(main), 'New worktree').click();
+        await dialog.getByLabel('Worktree name').fill('paired');
+        await button(dialog, 'Review worktree').click();
+        await confirm('Create worktree');
+        break;
+      case 'git-keep':
+        await button(row(sibling), 'Remove checkout').click();
+        await confirm('Remove from Parcela');
+        break;
+      case 'git-register':
+        await button(row(main), 'Browse Git worktrees').click();
+        await button(dialog.locator('.worktree').filter({ hasText: sibling }), 'Register checkout').click();
+        await confirm('Register checkout');
+        break;
+      case 'git-review':
+        await review();
+        break;
+      case 'git-refuse': {
+        const workspace = (await state()).workspaces.find(w => w.path === sibling);
+        const response = page.waitForResponse(r => r.request().method() === 'POST' &&
+          r.url().endsWith('/' + workspace.workspace + '/delete_worktree'));
+        await button(dialog, 'Delete worktree and folder').click();
+        assert.equal((await response).status(), 409);
+        await dialog.locator('#failure').waitFor();
+        assert(!(await dialog.innerText()).includes('paired-fixture-only'));
+        assert.equal(await button(dialog, 'Delete worktree and folder').count(), 0);
+        await button(dialog, 'Cancel').click();
+        break;
+      }
+      case 'git-delete':
+        await review();
+        await confirm('Delete worktree and folder');
+        break;
+      default:
+        throw new Error('Unknown worktree step');
+    }
+    const { workspaces } = await state();
+    assert(workspaces.every(w => w.state === 'stopped' && !w.active && !w.shares.length));
+    assert(!JSON.stringify(workspaces).includes('paired-fixture-only'));
+    if (op === 'git-keep' || op === 'git-delete') {
+      await row(sibling).waitFor({ state: 'detached' });
+      assert.deepEqual(workspaces.map(w => w.path), [main]);
+    } else {
+      assert.equal(workspaces.length, 2);
+      const linked = workspaces.find(w => w.path === sibling);
+      assert(linked.run === null && !linked.endpoints.length && linked.checkout_state === 'verified');
+      if (op !== 'git-review') await button(row(sibling), 'Start').waitFor();
+    }
+    return 'ok';
+  }
+
   input = createInterface({ input: process.stdin });
   for await (const op of input) {
     const run = op === 'restore-tabs' ? restoreTabs : op === 'revoke-other' ? revokeOther :
-      op.startsWith('app-') && application ? application : step;
+      op.startsWith('git-') ? worktree : op.startsWith('app-') && application ? application : step;
     console.log(JSON.stringify(await run(op)));
   }
 } catch (error) {
