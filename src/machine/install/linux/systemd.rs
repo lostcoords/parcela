@@ -214,6 +214,10 @@ fn network_stream(value: &str) -> Option<SocketAddr> {
 }
 
 fn parse_units(output: &str) -> BTreeMap<String, Unit> {
+    parse_with_default(output, timeout_default)
+}
+
+fn parse_with_default(output: &str, verified: impl Fn(&Path) -> bool) -> BTreeMap<String, Unit> {
     let mut units = BTreeMap::new();
     for block in output.split("\n\n") {
         let mut unit = Unit::default();
@@ -242,10 +246,8 @@ fn parse_units(output: &str) -> BTreeMap<String, Unit> {
         if !name.is_empty() {
             // systemd uses WatchdogSignal for abort-mode stop timeouts.
             // Never permit a timed-out service to dump its process memory.
-            let verified_default = name.ends_with(".service")
-                && abort
-                && kill
-                && timeout_default(Path::new(overrides));
+            let verified_default =
+                name.ends_with(".service") && abort && kill && verified(Path::new(overrides));
             unit.overrides = !overrides.is_empty() && !verified_default;
             units.insert(name.to_owned(), unit);
         }
@@ -784,6 +786,13 @@ mod tests {
 
     #[test]
     fn timeout_defaults_require_a_service_and_the_verified_effective_signal() {
+        let installed = format!(
+            "Id={EDGE_JOB}\nDropInPaths={TIMEOUT_DEFAULT}\nWatchdogSignal={}\nTimeoutStopFailureMode=abort\n",
+            libc::SIGKILL
+        );
+        let verified = parse_with_default(&installed, |path| path == Path::new(TIMEOUT_DEFAULT));
+        assert!(!verified[EDGE_JOB].overrides);
+        assert!(parse_with_default(&installed, |_| false)[EDGE_JOB].overrides);
         for (name, overrides, mode, signal) in [
             (EDGE_JOB, TIMEOUT_DEFAULT, "abort", libc::SIGABRT),
             (EDGE_JOB, TIMEOUT_DEFAULT, "terminate", libc::SIGKILL),
