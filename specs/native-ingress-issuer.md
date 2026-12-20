@@ -35,7 +35,7 @@ On Linux the helper detects one supported system store and verifies the extracte
 
 The candidate uses the System keychain and an administrator TLS trust rule. It records a protected, fingerprint-specific public receipt only after the import succeeds and both the administrator TLS policy and the exact System keychain entry match. If interruption leaves material without this receipt, an administrator must inspect it. Parcela refuses to claim or remove that material automatically. A conflicting rule or an existing unmanaged certificate blocks changes. The helper checks the administrator domain through Security.framework and selects certificates by exact digest in the fixed System keychain.
 
-On macOS 26.7.3 arm64, `scripts/check-native-trust-macos` passed the synthetic rule checks and four Rust tests, including a read-only lookup of a newly generated, absent CA. The tests made no Keychain changes. Real approval, cancellation, installation, browser validation and selective removal still require a disposable macOS guest. Until then use `trust --export` and keep Gate C open.
+On 21 December 2026, `scripts/check-native-trust-macos` passed the synthetic rule checks and four Rust tests on macOS 26.7.3 arm64, including a read-only lookup of a newly generated, absent CA. Both the login’s temporary directory and a private directory under `/private/tmp` passed. The isolated issuer uses the process group ID because new folders can inherit the parent’s group. The tests made no Keychain changes. Real approval, cancellation, installation, browser validation and selective removal still require a disposable macOS guest. Until then use `trust --export` and keep Gate C open.
 
 ## Linux checks on 19 December 2026
 

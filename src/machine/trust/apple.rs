@@ -220,8 +220,11 @@ mod tests {
         for path in [&private, &signer] {
             fs::DirBuilder::new().mode(0o700).create(path)?;
         }
-        let anchor =
-            crate::ingress::issuer::provision(&private, &signer, root.path().metadata()?.gid())?;
+        // On macOS a directory under /private/tmp can inherit the wheel group.
+        // The private issuer fixture runs as the current user and group.
+        // SAFETY: getegid takes no arguments and cannot fail.
+        let gid = unsafe { libc::getegid() };
+        let anchor = crate::ingress::issuer::provision(&private, &signer, gid)?;
         Ok((root, anchor))
     }
 
