@@ -1,11 +1,22 @@
 //! Terminal colors, shown when the stream is a terminal or `CLICOLOR_FORCE`/`FORCE_COLOR` asks
 //! for them, and never when `NO_COLOR` is set.
+use clap::builder::styling::{AnsiColor, Styles};
 use std::io::{IsTerminal, Write};
 use std::time::Instant;
 
+/// Keep the same accent on help headings and commands.
+pub const HELP_STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Cyan.on_default().bold())
+    .usage(AnsiColor::Cyan.on_default().bold())
+    .literal(AnsiColor::Cyan.on_default().bold())
+    .placeholder(AnsiColor::Cyan.on_default())
+    .error(AnsiColor::Red.on_default().bold())
+    .valid(AnsiColor::Green.on_default())
+    .invalid(AnsiColor::Yellow.on_default());
+
 #[derive(Clone, Copy)]
 pub struct Paint {
-    color: bool,
+    pub(crate) color: bool,
 }
 
 /// `CLICOLOR_FORCE` or `FORCE_COLOR` set to anything but empty or `0`.
@@ -24,7 +35,11 @@ impl Paint {
     }
     fn new(terminal: bool) -> Self {
         Self {
-            color: std::env::var_os("NO_COLOR").is_none() && (terminal || forced()),
+            color: std::env::var_os("NO_COLOR").is_none()
+                && (forced()
+                    || (terminal
+                        && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
+                        && std::env::var_os("CLICOLOR").is_none_or(|setting| setting != "0"))),
         }
     }
     pub fn paint(self, code: &str, text: &str) -> String {
@@ -98,7 +113,7 @@ impl Spinner {
         let frame = paint.paint("36", FRAMES[self.frame % FRAMES.len()]);
         self.frame += 1;
         let elapsed = paint.paint("2", &format!("{}s", self.started.elapsed().as_secs()));
-        let width = terminal_width().saturating_sub(12);
+        let width = terminal_width(libc::STDERR_FILENO).saturating_sub(12);
         let text: String = text.chars().take(width).collect();
         let mut err = std::io::stderr().lock();
         let _ = write!(err, "\r\x1b[2K{frame} {text} {elapsed}");
@@ -123,10 +138,10 @@ impl Drop for Spinner {
     }
 }
 
-fn terminal_width() -> usize {
+pub(crate) fn terminal_width(fd: libc::c_int) -> usize {
     // SAFETY: TIOCGWINSZ fills a winsize struct we own; failure leaves the default.
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-    let ok = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
+    let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) } == 0;
     if ok && size.ws_col > 0 {
         usize::from(size.ws_col)
     } else {

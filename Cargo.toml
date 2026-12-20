@@ -16,7 +16,7 @@ dist = true
 
 [features]
 # Build the gated replacement separately. No runtime backend selection.
-native = ["dep:zeroize"]
+native = ["dep:zeroize", "clap/wrap_help"]
 # Share private ingress policy between the SDK adapter and isolated wire fixture.
 private-ingress = ["native", "dep:psl"]
 tailnet-fixture = ["private-ingress"]
@@ -61,6 +61,7 @@ sha2 = "0.11"
 serde-saphyr = { version = "2.1", default-features = false, features = ["deserialize"] }
 uuid = { version = "1.24", features = ["v4", "serde"] }
 tempfile = "3.27"
+unicode-width = "0.2"
 clap_complete = "4.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]

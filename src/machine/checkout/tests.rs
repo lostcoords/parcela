@@ -138,7 +138,7 @@ hooks:
         plan::commands(&Manifest::parse_native(source)?)
     );
     assert!(review.get("yaml").is_none());
-    let summary = plan::summary(&review);
+    let summary = crate::machine::cli::review_text(&review);
     for term in ["private-value", "service-secret"] {
         assert!(!summary.contains(term) && !review.to_string().contains(term));
     }
@@ -183,7 +183,7 @@ fn review_escapes_terminal_controls_in_all_declared_commands() {
     let review = json!({"project": "demo", "path": "/tmp/\n", "plan": {
         "services": [{"name":"web", "role":"http", "command":"echo \\n\n\u{1b}[2J\r\u{202e}"}]
     }});
-    let summary = plan::summary(&review);
+    let summary = crate::machine::cli::review_text(&review);
     assert!(!summary.contains(['\u{1b}', '\r', '\u{202e}']));
     assert!(summary.contains(r"echo \\n\n"));
 }

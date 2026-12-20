@@ -400,7 +400,10 @@ pub(super) enum Operation<'a> {
     Uninstall(&'a super::Uninstall),
 }
 
-pub(super) fn reconcile(operation: Operation<'_>) -> Result<Value> {
+pub(super) fn reconcile(
+    operation: Operation<'_>,
+    on_change: impl FnOnce(&Value) -> Result<()>,
+) -> Result<Value> {
     let (opts, plan) = match operation {
         Operation::Install(opts) => (Some(opts), opts.plan),
         Operation::Uninstall(opts) => (None, opts.plan),
@@ -498,16 +501,13 @@ pub(super) fn reconcile(operation: Operation<'_>) -> Result<Value> {
         check_activity(&journal, resume, plan.then_some(&preview))?;
         return Ok(preview);
     }
-    eprintln!(
-        "{}",
-        serde_json::to_string_pretty(&report(
-            &journal,
-            &retirement,
-            check.changes,
-            check.resume,
-            true
-        )?)?
-    );
+    on_change(&report(
+        &journal,
+        &retirement,
+        check.changes,
+        check.resume,
+        true,
+    )?)?;
     let _lock = installer_lock()?;
     ensure!(
         Journal::read()? == previous,

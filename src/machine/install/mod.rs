@@ -145,28 +145,28 @@ pub struct Uninstall {
     plan: bool,
 }
 
-pub fn install(opts: Install) -> Result<Value> {
+pub fn install(opts: Install, on_change: impl FnOnce(&Value) -> Result<()>) -> Result<Value> {
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     if opts.enroll_tailnet {
         return enrollment::operator(opts.plan);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    return provision::reconcile(provision::Operation::Install(&opts));
+    return provision::reconcile(provision::Operation::Install(&opts), on_change);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = opts;
+        let _ = (opts, on_change);
         anyhow::bail!(
             "native installation requires a supported systemd Linux or launchd macOS host"
         )
     }
 }
 
-pub fn uninstall(opts: Uninstall) -> Result<Value> {
+pub fn uninstall(opts: Uninstall, on_change: impl FnOnce(&Value) -> Result<()>) -> Result<Value> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    return provision::reconcile(provision::Operation::Uninstall(&opts));
+    return provision::reconcile(provision::Operation::Uninstall(&opts), on_change);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = opts;
+        let _ = (opts, on_change);
         anyhow::bail!("native removal requires a supported systemd Linux or launchd macOS host")
     }
 }

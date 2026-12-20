@@ -480,7 +480,7 @@ impl Agent {
                 let _slot = waiting.then(|| waiters.try_acquire_owned());
                 let response = if req.protocol != ipc::VERSION || req.enrollment != agent.account.id
                 {
-                    Err("incompatible_agent: reinstall or restart the account agent".to_owned())
+                    Err("incompatible_agent: reinstall or restart the user service".to_owned())
                 } else if matches!(_slot, Some(Err(_))) {
                     Err("too_many_waiters: retry shortly".to_string())
                 } else {
@@ -562,7 +562,7 @@ pub async fn run(boot: Option<Uuid>) -> Result<()> {
             }
         })
         .await
-        .context("previous agent still owns the account")??
+        .context("previous user service still owns the account")??
     } else {
         Lock::acquire(&path)?
     };

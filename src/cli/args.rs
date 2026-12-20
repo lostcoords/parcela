@@ -1,16 +1,5 @@
-use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-
-/// Keep the same accent on help headings and commands.
-const STYLES: Styles = Styles::styled()
-    .header(AnsiColor::Cyan.on_default().bold())
-    .usage(AnsiColor::Cyan.on_default().bold())
-    .literal(AnsiColor::Cyan.on_default().bold())
-    .placeholder(AnsiColor::Cyan.on_default())
-    .error(AnsiColor::Red.on_default().bold())
-    .valid(AnsiColor::Green.on_default())
-    .invalid(AnsiColor::Yellow.on_default());
 
 const QUICK_START: &str = "Run local services with a separate HTTPS URL for each worktree
 
@@ -37,7 +26,7 @@ Commands:
 Run parcela with no command for this checkout, or parcela help <command> for details.";
 
 #[derive(Parser)]
-#[command(version = env!("PARCELA_VERSION"), styles = STYLES,
+#[command(version = env!("PARCELA_VERSION"), styles = parcela::paint::HELP_STYLES,
     about = QUICK_START, long_about = REFERENCE,
     help_template = "{usage-heading} {usage}\n\n{about}\n\nOptions:\n{options}")]
 pub struct Args {

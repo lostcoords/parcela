@@ -1,5 +1,12 @@
 //! The release candidate is a separate build, with one HTTPS implementation.
 //! Administrative commands run before any account or project discovery.
+mod access;
+mod admin;
+mod doctor;
+mod project;
+mod status;
+mod view;
+
 use super::edge::protocol::Audience;
 use super::{
     account::{self, Command as UserCommand, Target},
@@ -14,9 +21,12 @@ use std::{
     path::PathBuf,
 };
 use uuid::Uuid;
+pub(super) use view::{View, safe};
 
 #[derive(Parser)]
-#[command(name="parcela",version=ipc::RELEASE,about="Run each checkout on its own local HTTPS origin")]
+#[command(name="parcela",version=ipc::RELEASE,styles=crate::paint::HELP_STYLES,max_term_width=100,
+    about="Run each checkout at its own local HTTPS address",
+    after_help="Without a command, parcela shows status.\n\nFirst run\n  parcela init          Review the checkout and commands\n  parcela up            Start with this terminal's tools\n  parcela ui            Open the local dashboard")]
 struct Cli {
     /// Select a checkout by directory.
     #[arg(
@@ -42,12 +52,12 @@ enum Command {
     Init(checkout::Init),
     /// Create a sibling Git worktree or jj workspace without starting it.
     Create(checkout::Create),
-    /// Reconnect a stopped workspace (-w ID) after moving its original checkout.
+    /// Reconnect a stopped workspace (-w ID) after moving its checkout.
     Reconnect {
         /// Physical path to the moved directory containing parcela.yaml.
         path: PathBuf,
     },
-    /// Start locally and wait for the app and its HTTPS routes to be ready.
+    /// Start locally and wait for the app and HTTPS routes.
     ///
     /// Start inside the checkout with your usual tools active. A new run saves
     /// eligible directories from PATH for dashboard starts. Starting from
@@ -66,8 +76,11 @@ enum Command {
         #[arg(long, requires = "if_run")]
         confirm_previous_stop: bool,
     },
-    /// Show the selected workspace, or all workspaces outside a project.
+    /// Show this workspace, or list all workspaces outside a checkout.
     Status {
+        /// Show full paths, workspace and run IDs, and commands for the selected run.
+        #[arg(short = 'v', long)]
+        verbose: bool,
         /// Wait for fresh readiness and route confirmation for this run.
         #[arg(long)]
         wait: bool,
@@ -79,10 +92,15 @@ enum Command {
     Logs {
         /// A service name or hooks_teardown for a final hook.
         service: Option<String>,
+        /// Show up to this many recent lines per service (maximum 1000).
         #[arg(short = 'n', long, default_value_t = 100)]
         lines: usize,
     },
-    /// Print a short-lived one-use link to the account dashboard.
+    /// Get a one-use link to the local dashboard.
+    ///
+    /// Keep the link private. A .localhost link from an SSH session points
+    /// at the machine running the browser. Check parcela doctor for private
+    /// dashboard access before connecting from a different device.
     Ui {
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         /// Pair a private dashboard device in this terminal.
@@ -102,8 +120,9 @@ enum Command {
         after_help = "Optional ~/.config/parcela/config.yaml (directory 0700, file 0600) requires version: 1. Set max_runs to lower your run limit or choose data_location (installation or home) for new registrations. Existing checkouts keep their data location."
     )]
     Doctor,
-    /// Share one live HTTP service on an approved private network. Each visitor needs approval.
+    /// Share one live HTTP service. Approve each visitor separately.
     Share {
+        /// Choose an enabled LAN or Tailscale network. Check parcela doctor first.
         #[arg(value_enum)]
         audience: Audience,
         /// Required with --json or without a terminal. Omit to select interactively.
@@ -122,7 +141,7 @@ enum Command {
     Install(install::Install),
     /// Remove the machine services and retain account data.
     Uninstall(install::Uninstall),
-    /// Inspect the installation CA or approve trust at a system password prompt.
+    /// Inspect the local CA or approve system trust.
     Trust(trust::Trust),
     #[command(name = "_trust", hide = true)]
     TrustAdmin(trust::TrustAdmin),
@@ -168,149 +187,6 @@ fn emit(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn expiry(value: &Value) -> String {
-    value
-        .as_i64()
-        .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
-        .map(|d| {
-            format!(
-                "{} {:02}:{:02}:{:02} UTC",
-                d.date(),
-                d.hour(),
-                d.minute(),
-                d.second()
-            )
-        })
-        .unwrap_or_default()
-}
-
-fn summary(value: &Value) -> String {
-    if let Some(items) = value.as_array() {
-        if items.is_empty() {
-            return "No registered workspaces. Review a checkout with parcela init, then run parcela up.".into();
-        }
-        return items.iter().map(summary).collect::<Vec<_>>().join("\n");
-    }
-    let field = |k: &str| value[k].as_str().unwrap_or("");
-    let mut lines = vec![format!(
-        "{}  {}  {}",
-        field("name"),
-        field("state"),
-        field("path").escape_debug()
-    )];
-    if let Some(outcome) = value["teardown"].as_str() {
-        lines.push(format!(
-            "  Teardown {outcome}. Inspect the log and any external effects."
-        ));
-    }
-    if let Some(detail) = value["teardown_error"].as_str()
-        && detail != field("reason")
-    {
-        lines.push(format!("  {}", detail.escape_debug()));
-    }
-    for key in ["reason", "warning"] {
-        if !field(key).is_empty() {
-            lines.push(format!("  {}", field(key)));
-        }
-    }
-    if let Some(waiting) = value["waiting"].as_array() {
-        for row in waiting.iter().filter_map(Value::as_str) {
-            lines.push(format!("  {}", row.escape_debug()));
-        }
-    }
-    if let Some(state) = value["checkout_state"].as_str()
-        && state != "verified"
-    {
-        lines.push(format!("  Checkout {state}"));
-    }
-    if let Some(endpoints) = value["endpoints"].as_array() {
-        for ep in endpoints {
-            lines.push(format!(
-                "  {}  {}  {}",
-                ep["service"].as_str().unwrap_or(""),
-                ep["url"].as_str().unwrap_or(""),
-                ep["route"].as_str().unwrap_or("")
-            ));
-        }
-    }
-    if let Some(shares) = value["shares"].as_array() {
-        for share in shares {
-            let get = |key: &str| share[key].as_str().unwrap_or("");
-            lines.push(format!(
-                "  {}  {}  {}  {}  expires {}",
-                get("service"),
-                get("audience"),
-                get("url"),
-                get("state"),
-                expiry(&share["expires_at"])
-            ));
-            if let (Some(workspace), Some(run), Some(grant)) = (
-                value["workspace"].as_str(),
-                share["run"].as_str(),
-                share["id"].as_str(),
-            ) {
-                lines.push(format!(
-                    "  parcela -w {workspace} unshare --grant {grant} --if-run {run}"
-                ));
-            }
-            if let Some(certificate) = share.get("certificate") {
-                lines.push(format!(
-                    "  App certificate expires {}",
-                    expiry(&certificate["expires_at"])
-                ));
-                if certificate["state"] == "renewal_pending" {
-                    lines.push("  Renewal pending. Ask the administrator to check the replacement certificate and key before expiry.".into());
-                }
-            }
-            let hint = match get("state") {
-                "published" => {
-                    "Compare visitor codes under Browser access in parcela ui. Check the app in the visitor browser."
-                }
-                "verifying" => {
-                    "Checking device, private route and HTTPS. Wait for published in parcela status."
-                }
-                "private_route_timeout"
-                | "private_route_lost"
-                | "private_route_unavailable"
-                | "device_unavailable" => {
-                    "Check the private device and DNS assignment with the administrator, then share again."
-                }
-                "private_certificate_unavailable" => {
-                    "Check the exact private name, certificate chain and validity with the administrator."
-                }
-                "private_dns_unavailable" => {
-                    "Ask the administrator to check that this name resolves only to the embedded device, then share again."
-                }
-                "service_approval_required" => {
-                    "Ask the administrator to check approval of this exact Service, TCP 443, the assigned IPs and the sole device host."
-                }
-                "mdns_withdrawal_pending" | "tailnet_withdrawal_pending" | "drain_pending" => {
-                    lines.push(format!(
-                        "  Admission has closed. Recheck with parcela -w {} status. For this grant only, open parcela ui and choose Manage access, then Clear notice.",
-                        field("workspace")
-                    ));
-                    continue;
-                }
-                "tailnet_withdrawal_failed" => {
-                    "The private advertisement could not be withdrawn. Ask the administrator to check the device before retrying."
-                }
-                "announcing" => "Waiting for mDNS. Check parcela status before sharing the link.",
-                "mdns_conflict" => {
-                    "Another device uses this name. End access and resolve the conflict before sharing again."
-                }
-                "mdns_unavailable" | "mdns_timeout" => {
-                    "Check Avahi on the selected interface, then share again."
-                }
-                "lan_interface_lost" => "Check the installed LAN address, then share again.",
-                _ => "Access ended. Share again to issue a new grant.",
-            };
-            lines.push(format!("  {hint}"));
-        }
-    }
-    lines.push(format!("  {}  ·  {}", field("workspace"), field("next")));
-    lines.join("\n")
-}
-
 fn select_http(
     current: &Value,
     service: Option<String>,
@@ -344,7 +220,10 @@ fn select_http(
         interactive,
         "choose a service with parcela share {network} SERVICE ({choices})"
     );
-    eprint!("Share which service ({choices})? ");
+    let view = View::stderr();
+    eprintln!("{}", view.title(&format!("Share on {network}")));
+    eprintln!("  Available services  {}", view.accent(&safe(&choices)));
+    eprint!("Service name  ");
     std::io::stderr().flush()?;
     let mut input = String::new();
     std::io::stdin().read_line(&mut input)?;
@@ -352,148 +231,51 @@ fn select_http(
     Ok(input.trim().to_owned())
 }
 
-#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-fn device_summary(value: &Value) -> Result<String> {
-    if let Some(node) = value["revoked"].as_str() {
-        return Ok(format!("Revoked control device {node}."));
-    }
-    if let Some(node) = value["suspended"].as_str() {
-        let next = value["next"]
-            .as_str()
-            .context("missing removal instructions")?;
-        return Ok(format!(
-            "Suspended {node} locally. Removal is pending.\n{next}"
-        ));
-    }
-    let url = value["dashboard"]
-        .as_str()
-        .context("missing dashboard address")?;
-    let mut lines = vec![format!("Private dashboard  {url}")];
-    if value["connected"] != true {
-        lines.push("Control channel disconnected. Showing saved approvals only.".into());
-    }
-    let devices = value["devices"]
-        .as_array()
-        .context("missing device inventory")?;
-    if devices.is_empty() {
-        lines.push("No saved devices.".into());
-    }
-    let mut suspended = false;
-    for device in devices {
-        let node = device["node"].as_str().context("missing device")?;
-        let state = if device["active"] == true {
-            "approved"
-        } else {
-            suspended = true;
-            "suspended"
-        };
-        lines.push(format!("  {node}  user {}  {state}", device["user"]));
-    }
-    if suspended {
-        lines.push(
-            "With the control channel connected, run parcela ui --revoke NODE to finish removal."
-                .into(),
-        );
-    }
-    if let Some(history) = value["history"].as_array().filter(|h| !h.is_empty()) {
-        lines.push("Recent decisions (UTC)".into());
-        for event in history.iter().rev() {
-            let timestamp = event["at_unix"].as_i64().context("missing decision time")?;
-            let time = time::OffsetDateTime::from_unix_timestamp(timestamp)?;
-            let node = event["node"].as_str().context("missing device")?;
-            let decision = match event["decision"].as_str() {
-                Some("owner_suspended") => "owner requested revocation",
-                Some("identity_lost") => "peer identity lost",
-                Some("edge_suspended") => "approval suspended by the edge",
-                Some("removed") => "credential removed",
-                _ => bail!("unknown control device decision"),
-            };
-            lines.push(format!(
-                "  {} {:02}:{:02}:{:02}  {node}  user {}  {decision}",
-                time.date(),
-                time.hour(),
-                time.minute(),
-                time.second(),
-                event["user"]
-            ));
-        }
-    }
-    Ok(lines.join("\n"))
+fn structured(value: &Value) -> Result<()> {
+    emit(&serde_json::to_string_pretty(value)?)
 }
 
-fn output(value: Value, json: bool) -> Result<()> {
-    if !json {
-        if let Some(text) = value.as_str() {
-            return emit(text);
-        }
-        if let Some(items) = value["worktrees"].as_array() {
-            if let Some(warning) = value["warning"].as_str() {
-                emit(warning)?;
-            }
-            for item in items {
-                let name = item["git"]
-                    .as_object()
-                    .and_then(|_| crate::project::discovery::git_label(item))
-                    .or_else(|| item["jj_workspace"].as_str().map(str::to_owned))
-                    .or_else(|| item["name"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                let path = item["path"].as_str().unwrap_or_default();
-                let state = item["state"].as_str().unwrap_or_default();
-                let next = item["next"].as_str().unwrap_or_default();
-                let active = if item["active"] == true {
-                    " · active"
-                } else {
-                    ""
-                };
-                emit(&format!(
-                    "{}  {state}{active}  {}\n  {next}",
-                    name.escape_debug(),
-                    path.escape_debug()
-                ))?;
-            }
-            return Ok(());
-        }
-        if let Some(path) = value["path"].as_str()
-            && value.get("vcs").is_some()
-            && value.get("root").is_some()
-        {
-            let id = value["workspace"]
-                .as_str()
-                .context("missing workspace ID")?;
-            let next = value["next"]
-                .as_str()
-                .context("missing checkout guidance")?;
-            return emit(&format!(
-                "Created {}\n  Workspace {id}\n{next}",
-                path.escape_debug()
-            ));
-        }
-        if value.get("workspace").is_some() || value.is_array() {
-            return emit(&summary(&value));
-        }
-        if let Some(url) = value["launch"].as_str() {
-            return emit(url);
-        }
-        if value["plan"].is_object() && value["written"] == false {
-            return emit(&checkout::plan::summary(&value));
-        }
-        if let Some(yaml) = value["yaml"].as_str() {
-            emit(yaml)?;
-            if value["written"] == false {
-                return emit(
-                    "Preview only. Review the command, then use parcela init --write --command '…'. Use --prompt for setup guidance.",
-                );
-            }
-            return emit(&format!(
-                "Saved {}. Review with parcela init. Start with parcela up.",
-                value["path"]
-                    .as_str()
-                    .unwrap_or("parcela.yaml")
-                    .escape_debug()
-            ));
-        }
+fn present(value: Value, json: bool, render: impl FnOnce(View, &Value) -> String) -> Result<()> {
+    if json {
+        return structured(&value);
     }
-    emit(&serde_json::to_string_pretty(&value)?)
+    let text = render(View::stdout(), &value);
+    if text.is_empty() {
+        return Ok(());
+    }
+    emit(&text)
+}
+
+// Existing scripts redirect the administrator's JSON receipts, including
+// the plan recorded on stderr immediately before an actual change.
+fn before_apply(plan: &Value, json: bool) -> Result<()> {
+    let text = if json || !std::io::stderr().is_terminal() {
+        serde_json::to_string_pretty(plan)?
+    } else {
+        admin::applying(View::stderr(), plan)
+    };
+    writeln!(std::io::stderr().lock(), "{text}")?;
+    Ok(())
+}
+
+fn dashboard(view: View, value: &Value) -> String {
+    let url = value["launch"].as_str().unwrap_or_default();
+    if !std::io::stdout().is_terminal() {
+        return url.to_owned();
+    }
+    let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    let private = policy::Machine::load().is_ok_and(|policy| {
+        policy.account(ipc::uid()).is_ok_and(|account| {
+            policy
+                .tailnet
+                .as_ref()
+                .is_some_and(|t| t.dashboard.contains(&account.id))
+        })
+    });
+    #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+    let private = false;
+    access::launch(view, value, ssh, private)
 }
 
 fn doctor(json: bool) -> Result<()> {
@@ -505,180 +287,14 @@ fn doctor(json: bool) -> Result<()> {
     })?;
     let account = policy.account(ipc::uid())?;
     let diagnosis = service(account::diagnose(&policy, account))?;
-    if json {
-        output(diagnosis, true)
-    } else {
-        emit(&doctor_summary(&diagnosis))
-    }
-}
-
-fn doctor_summary(report: &Value) -> String {
-    let field = |key: &str| report[key].as_str().unwrap_or("unknown");
-    let role = |key: &str, version: &str| {
-        let state = field(key).replace('_', " ");
-        match report[version].as_str() {
-            Some(v) => format!("{state} · {v}"),
-            None => state,
-        }
-    };
-    let usage = |key: &str| {
-        report["usage"][key]
-            .as_u64()
-            .map_or("?".into(), |n| n.to_string())
-    };
-    let listener = |key: &str| match report["listeners"][key].as_str() {
-        Some("verified") => "TLS verified",
-        Some("tcp_reachable") => "TCP only",
-        Some("tls_failed") => "TLS failed",
-        Some("unavailable") => "unavailable",
-        _ => "unknown",
-    };
-    let expires = |seconds: &Value| {
-        seconds
-            .as_i64()
-            .and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok())
-            .map_or(String::new(), |date| {
-                format!(" · expires {} UTC", date.date())
-            })
-    };
-    let trust = &report["trust"];
-    let trusted = match trust["system_trusted"].as_bool() {
-        Some(true) => "trusted by the system",
-        Some(false) => "not in system trust",
-        None => "system trust unknown",
-    };
-    let mut lines = vec![
-        format!(
-            "{} · {} · Parcela {} · protocol {}",
-            if report["ready"] == true {
-                "Ready"
-            } else {
-                "Needs attention"
-            },
-            field("account"),
-            field("cli_version"),
-            report["protocol"]
-        ),
-        format!("Edge      {}", role("edge", "edge_version")),
-        format!(
-            "HTTPS     :{} · 127.0.0.1 {} · [::1] {}",
-            report["https_port"],
-            listener("ipv4"),
-            listener("ipv6")
-        ),
-        format!(
-            "Issuer    {}{}",
-            role("issuer", "issuer_version"),
-            expires(&report["issuer_expires_at"])
-        ),
-        format!(
-            "Agent     {}{}",
-            role("agent", "agent_version"),
-            if report["headless"] == true {
-                " · starts at boot"
-            } else {
-                ""
-            }
-        ),
-        format!(
-            "Policy    revision {} · {}/{} runs · {}/{} names · {}/{} app streams · {}/{} dashboard streams",
-            report["revision"],
-            usage("runs"),
-            report["max_runs"],
-            usage("names"),
-            report["max_names"],
-            usage("streams"),
-            report["streams"],
-            usage("control_streams"),
-            report["control_streams"]
-        ),
-        format!("Root CA   {trusted}{}", expires(&trust["expires_at"])),
-        format!(
-            "SHA-256   {}",
-            trust["sha256"].as_str().unwrap_or("unavailable")
-        ),
-    ];
-    let settings = &report["account_settings"];
-    if settings["status"] == "configured" {
-        lines.push(format!(
-            "Account   up to {} active runs · new checkout data in {}",
-            settings["max_runs"],
-            if settings["data_location"] == "home" {
-                "your home directory"
-            } else {
-                "installation state"
-            }
-        ));
-    }
-    if let Some(limit) = settings["personal_limit"].as_u64() {
-        lines.push(format!(
-            "Reserved  {} / {limit} personal slots including pending and closing runs",
-            settings["reserved_runs"]
-                .as_u64()
-                .map_or_else(|| "unknown".into(), |n| n.to_string())
-        ));
-    }
-    if let Some(withdrawals) = report["private_withdrawals"].as_object() {
-        for (name, reason) in withdrawals {
-            lines.push(format!(
-                "  {name}  {}",
-                reason.as_str().unwrap_or("unknown")
-            ));
-        }
-    }
-    if let Some(warnings) = report["warnings"].as_array() {
-        lines.extend(warnings.iter().filter_map(Value::as_str).map(String::from));
-    }
-    if let Some(link) = report["lan"].as_object() {
-        lines.push(format!(
-            "Private LAN sharing available on {} ({}). Approve each visitor in parcela ui.",
-            link["interface"].as_str().unwrap_or("unknown"),
-            link["address"].as_str().unwrap_or("unknown")
-        ));
-    }
-    if let Some(host) = report["review_inbox"]["host"].as_str() {
-        lines.push(format!(
-            "Private PR inbox  https://{host}/ · sign in with GitHub from an assigned device"
-        ));
-    }
-    if let Some(names) = report["tailnet_apps"].as_str() {
-        lines.push(format!(
-            "Private apps  {names} · share a running service with parcela share tailnet"
-        ));
-    }
-    if let Some(remote) = report["remote_dashboard"].as_object() {
-        if let Some(url) = remote["url"].as_str() {
-            lines.push(format!(
-                "Private dashboard  {url} · approve a device with parcela ui --pair"
-            ));
-        } else {
-            let problem = match remote["reason"].as_str() {
-                Some("private_agent_unavailable") => {
-                    "the account agent has not connected. Check the boot service and credential store."
-                }
-                Some("certificate_unavailable") => {
-                    "the device certificate is unavailable. Check HTTPS approval and issuance."
-                }
-                _ => {
-                    "the private device is unavailable. Check the edge, its enrolled identity and network access."
-                }
-            };
-            lines.push(format!("Private dashboard unavailable · {problem}"));
-        }
-    } else if report["lan"].is_null() && report["tailnet_apps"].is_null() {
-        lines.push("Local only. Sharing, remote dashboards and review guests are disabled.".into());
-    }
-    if trust["system_trusted"] == false && trust["valid"] == true {
-        lines.push("Use parcela trust --export for a client CA file or parcela trust to approve system trust.".into());
-    }
-    lines.push(field("next").to_owned());
-    lines.join("\n")
+    present(diagnosis, json, doctor::summary)
 }
 
 fn run(cli: Cli) -> Result<()> {
     let json = cli.json;
     let command = cli.command.unwrap_or(Command::Status {
         wait: false,
+        verbose: false,
         worktrees: false,
     });
     let directory = || -> Result<PathBuf> {
@@ -694,11 +310,25 @@ fn run(cli: Cli) -> Result<()> {
         Ok(native_project_root(&directory()?)?.map(Target::Path))
     };
     let selected = || target()?.context("no parcela.yaml here, run parcela init or select -w ID");
+    let verbose = matches!(command, Command::Status { verbose: true, .. });
+    let terminal = std::io::stdout().is_terminal();
     let action = match command {
-        Command::Install(args) => return output(install::install(args)?, json),
-        Command::Uninstall(args) => return output(install::uninstall(args)?, json),
-        Command::Trust(args) => return output(trust::trust(args)?, json),
-        Command::TrustAdmin(args) => return output(trust::apply_trust(args)?, json),
+        Command::Install(args) => {
+            return present(
+                install::install(args, |plan| before_apply(plan, json))?,
+                json || !terminal,
+                admin::install,
+            );
+        }
+        Command::Uninstall(args) => {
+            return present(
+                install::uninstall(args, |plan| before_apply(plan, json))?,
+                json || !terminal,
+                admin::uninstall,
+            );
+        }
+        Command::Trust(args) => return present(trust::trust(args)?, json, admin::trust),
+        Command::TrustAdmin(args) => return present(trust::apply_trust(args)?, json, admin::trust),
         Command::Doctor => return doctor(json),
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         Command::EnrollTailnet { name } => return install::enroll_tailnet_worker(&name),
@@ -723,20 +353,28 @@ fn run(cli: Cli) -> Result<()> {
                 if !json {
                     return emit(path.to_str().context("non-UTF-8 input path")?);
                 }
-                return output(json!({"environment_file":path}), true);
+                return structured(&json!({"environment_file":path}));
             }
-            return output(checkout::init(&directory()?, args)?, json);
+            return present(checkout::init(&directory()?, args)?, json, project::init);
         }
         Command::Create(args) => {
             ensure!(cli.workspace.is_none(), "create takes a checkout directory");
             policy::require_installed_executable()?;
             let account = ipc::account()?;
-            return output(account::create(&account, &directory()?, args)?, json);
+            return present(
+                account::create(&account, &directory()?, args)?,
+                json,
+                project::created,
+            );
         }
         Command::Reconnect { path } => {
             let id = cli.workspace.context("use parcela -w ID reconnect PATH")?;
             policy::require_installed_executable()?;
-            return output(account::reconnect(&ipc::account()?, id, &path)?, json);
+            return present(
+                account::reconnect(&ipc::account()?, id, &path)?,
+                json,
+                project::reconnected,
+            );
         }
         Command::Up => {
             let target = selected()?;
@@ -761,7 +399,11 @@ fn run(cli: Cli) -> Result<()> {
                 Some(id) => Target::Id(id),
                 None => Target::Path(directory()?),
             };
-            return output(checkout::worktrees(&ipc::account()?, target)?, json);
+            return present(
+                checkout::worktrees(&ipc::account()?, target)?,
+                json,
+                |view, value| status::worktrees(view, value, verbose),
+            );
         }
         Command::Status { wait, .. } => UserCommand::Status(target()?, wait),
         Command::Logs { service, lines } => UserCommand::Logs(selected()?, service, lines),
@@ -835,26 +477,45 @@ fn run(cli: Cli) -> Result<()> {
         },
     };
     let logs = matches!(action, UserCommand::Logs(..));
+    let ui = matches!(action, UserCommand::Ui);
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     let devices = matches!(action, UserCommand::Devices(_));
+    let withdrawing = matches!(
+        action,
+        UserCommand::Unshare(..) | UserCommand::UnshareGrant { .. }
+    );
+    if terminal && !json && std::io::stderr().is_terminal() {
+        let progress = match &action {
+            UserCommand::Up(..) => Some("Checking services and HTTPS routes…"),
+            UserCommand::Down(..) => Some("Stopping this run…"),
+            UserCommand::Status(_, true) => Some("Waiting for fresh readiness checks…"),
+            UserCommand::Share(..) => Some("Checking the private route…"),
+            _ if withdrawing => Some("Withdrawing access…"),
+            _ => None,
+        };
+        if let Some(message) = progress {
+            eprintln!("{}", View::stderr().dim(message));
+        }
+    }
     let value = service(account::call(action))?;
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     if devices && !json {
-        return emit(&device_summary(&value)?);
+        return emit(&access::devices(View::stdout(), &value)?);
     }
-    if logs && !json {
-        if let Some(services) = value.as_object() {
-            for (service, lines) in services {
-                if let Some(lines) = lines.as_array() {
-                    for line in lines {
-                        emit(&format!("{service}  {}", line.as_str().unwrap_or_default()))?;
-                    }
-                }
+    present(value, json, |view, value| {
+        if logs {
+            project::logs(view, value, terminal)
+        } else if ui {
+            dashboard(view, value)
+        } else {
+            let report = status::summary(view, value, verbose);
+            if withdrawing && value["shares"].as_array().is_some_and(Vec::is_empty) {
+                format!("{report}\n{}", view.good("No active shares."))
+            } else {
+                report
             }
         }
-        return Ok(());
-    }
-    output(value, json)
+    })
 }
 
 fn error_report(error: &anyhow::Error) -> Value {
@@ -870,6 +531,22 @@ fn error_report(error: &anyhow::Error) -> Value {
     report
 }
 
+fn human_error(view: View, error: &anyhow::Error) -> String {
+    let label = view.bad("parcela:");
+    if error
+        .chain()
+        .any(|e| e.to_string().starts_with("cannot read enrollment proof"))
+        && error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    {
+        return format!(
+            "{label} This session cannot read your enrollment proof.\n  Sign in again. Over SSH, reconnect outside any existing tmux session.\n  If access still fails, ask the administrator to check your enrollment."
+        );
+    }
+    format!("{label} {}", safe(&format!("{error:#}")))
+}
+
 pub fn main() {
     let cli = Cli::parse();
     let structured = cli.json;
@@ -882,17 +559,89 @@ pub fn main() {
                 .downcast_ref::<install::ActiveRuns>()
                 .and_then(|active| active.preview.as_ref())
             {
-                eprintln!("{preview:#}");
+                if std::io::stderr().is_terminal() {
+                    eprintln!("{}", admin::install(View::stderr(), preview));
+                } else {
+                    eprintln!("{preview:#}");
+                }
             }
-            eprintln!("parcela: {error:#}");
+            eprintln!("{}", human_error(View::stderr(), &error));
         }
         std::process::exit(1)
     }
 }
 
 #[cfg(test)]
+pub(super) fn review_text(review: &Value) -> String {
+    project::summary(
+        View {
+            width: 100,
+            color: false,
+        },
+        review,
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    fn summary(value: &Value) -> String {
+        status::summary(
+            View {
+                width: 100,
+                color: false,
+            },
+            value,
+            false,
+        )
+    }
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    fn device_summary(value: &Value) -> Result<String> {
+        access::devices(
+            View {
+                width: 100,
+                color: false,
+            },
+            value,
+        )
+    }
+
+    #[test]
+    fn old_login_sessions_get_a_recovery_step_without_exposing_the_proof_path() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let error = anyhow::Error::from(denied)
+            .context("open /host/accounts/private/proof")
+            .context("cannot read enrollment proof; sign in again after enrollment");
+        let text = human_error(
+            View {
+                width: 80,
+                color: false,
+            },
+            &error,
+        );
+        assert!(text.contains("tmux") && !text.contains("/host/accounts"));
+        assert!(
+            error_report(&error)["error"]
+                .as_str()
+                .unwrap()
+                .contains("/host/accounts")
+        );
+    }
+
+    #[test]
+    fn log_lines_are_safe_on_a_terminal_and_literal_in_a_pipe() {
+        let value = json!({"web":["ok\\n", "\u{1b}[2J\r\u{202e}text"]});
+        let view = View {
+            width: 80,
+            color: false,
+        };
+        let display = project::logs(view, &value, true);
+        assert!(display.contains("web | ") && !display.contains(['\x1b', '\r', '\u{202e}']));
+        assert_eq!(
+            project::logs(view, &value, false),
+            "web  ok\\n\nweb  \u{1b}[2J\r\u{202e}text\n"
+        );
+    }
 
     #[test]
     fn confirming_a_previous_stop_requires_an_exact_run() {
@@ -1041,8 +790,16 @@ mod tests {
             ]
         }))?;
         assert!(listing.contains("Control channel disconnected"));
-        assert!(listing.contains("mobile  user 12  suspended"));
-        assert!(listing.contains("desktop  user 12  approved"));
+        assert!(listing.lines().any(|line| line.split_whitespace().eq([
+            "mobile",
+            "12",
+            "suspended"
+        ])));
+        assert!(
+            listing
+                .lines()
+                .any(|line| line.split_whitespace().eq(["desktop", "12", "approved"]))
+        );
         assert!(listing.contains("1970-01-01 00:00:03"));
         assert!(
             listing.find("credential removed").unwrap()

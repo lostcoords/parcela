@@ -470,13 +470,13 @@ fn problem(
     if agent == "unresponsive" {
         return Some((
             "agent_unresponsive",
-            "The account agent did not answer a compatible request. Check the login session and agent version before retrying.",
+            "The user service did not respond. Check your login session and the installed version, then try again.",
         ));
     }
     if linked == Some(false) {
         return Some((
             "agent_disconnected",
-            "The agent has no recent lease renewal. Retry shortly, then check parcela status.",
+            "The user service has no recent lease renewal. Retry shortly, then check parcela status.",
         ));
     }
     None
@@ -530,7 +530,7 @@ pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -
         .or_else(|| {
             (account.headless && agent == "not_running").then_some((
                 "boot_agent_unavailable",
-                "Ask the administrator to check the account service and run parcela install again.",
+                "Ask the administrator to check the user service and run parcela install again.",
             ))
         })
         .or_else(|| owner.home.map(|message| ("home_unavailable", message)));

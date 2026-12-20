@@ -3,7 +3,7 @@
 use super::*;
 
 const UNAVAILABLE: &str =
-    "control_store_unavailable: check the account service and retry parcela ui --devices";
+    "control_store_unavailable: check the user service and retry parcela ui --devices";
 
 fn report(store: &Store, connected: bool) -> Value {
     let mut inventory = store.inventory();
