@@ -78,6 +78,8 @@ fn fingerprint(value: &str) -> Result<String, String> {
     }
 }
 
+const TERMINAL_REQUIRED: &str = "run parcela trust directly in a terminal to approve system trust";
+
 fn terminal() -> Result<()> {
     ensure!(
         env::var_os("PARCELA_NO_TRUST").is_none(),
@@ -85,7 +87,7 @@ fn terminal() -> Result<()> {
     );
     ensure!(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
-        "run parcela trust directly in a terminal to approve system trust"
+        "{TERMINAL_REQUIRED}"
     );
     Ok(())
 }
@@ -157,10 +159,7 @@ pub fn trust(args: Trust) -> Result<Value> {
         .args(request.command(helper))
         .stdin(Stdio::null())
         .output()?;
-    ensure!(
-        probe.status.code() == Some(1) && password_required(&probe.stderr),
-        "system trust requires sudo with a fresh password challenge for this operation"
-    );
+    check_challenge(probe.status.code(), &probe.stderr, helper)?;
     let status = sudo()
         .args(request.command(helper))
         .stdin(Stdio::inherit())
@@ -179,10 +178,23 @@ pub fn trust(args: Trust) -> Result<Value> {
     Ok(store.report(&request, after, after != before))
 }
 
-fn password_required(message: &[u8]) -> bool {
-    matches!(
-        message,
-        b"sudo: a password is required\n" | b"sudo-rs: a password is required\n"
+fn check_challenge(code: Option<i32>, message: &[u8], helper: &str) -> Result<()> {
+    if code == Some(1)
+        && matches!(
+            message,
+            b"sudo: a password is required\n" | b"sudo-rs: a password is required\n"
+        )
+    {
+        return Ok(());
+    }
+    // Reaching the helper's terminal check means sudo ran it without a password.
+    if String::from_utf8_lossy(message).contains(TERMINAL_REQUIRED) {
+        anyhow::bail!(
+            "sudo ran the trust helper without a password. Ask your administrator to require a password for `{helper} _trust` (check NOPASSWD rules), then retry as your regular user"
+        );
+    }
+    anyhow::bail!(
+        "could not verify that sudo requires a fresh password for `{helper} _trust`. Check your permissions with `sudo -l`"
     )
 }
 
