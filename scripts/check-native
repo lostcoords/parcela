@@ -35,7 +35,7 @@ cargo clippy --locked --features native --all-targets -- -D warnings
 cargo test --locked --features native --lib -- ingress:: machine:: review:: environment::native:: project::config::native:: process::verified:: process::darwin::
 # Exercise the native executable's private supervisor protocol. The
 # released CLI rejects that entry point in scripts/check.
-cargo test --locked --features native --test native_supervisor --test native_listener
+cargo test --locked --features native --test native_supervisor --test native_listener --test native_examples
 cargo test --locked --features native --example native-review-guest --example native-review-browser
 if [ "$(uname -sm)" = "Linux x86_64" ]; then
     cargo clippy --locked --features private-ingress --all-targets -- -D warnings

@@ -122,17 +122,26 @@ External databases need their own isolation and backup policy. [Check the connec
 
 ## Compose
 
-The Linux pilot can run a limited offline dependency from a Compose file at the checkout root. It uses preloaded images and containers with networking disabled. There's no container port for a host app to dial.
+The Linux pilot can start a Compose dependency for a host process. Parcela requires at least one command that runs on the host. The containers use preloaded images with networking disabled.
+
+This example assumes `compose.yaml` at the checkout root defines a service named `writer`. Your `bin/web` command runs on the host and waits for `writer` to start.
 
 ```yaml
+version: 1
+project: shop
 services:
   fixtures:
     compose:
       file: compose.yaml
       services: [writer]
+  web:
+    depends_on: [fixtures]
+    command: bin/web --host 127.0.0.1 --port "$PORT"
+    http:
+      healthcheck: /
 ```
 
-Set `DOCKER_HOST` in the private inputs to the approved local Docker socket. Use `PARCELA_COMPOSE_WRITER_ID` to address the selected container from an authorized command. Engine access gives project commands control over that engine. See the [supported Compose file and limits](https://github.com/lostcoords/parcela/blob/main/specs/native-compose.md).
+Set `DOCKER_HOST` in the private inputs to the approved local Docker socket. A host command can use `PARCELA_COMPOSE_WRITER_ID` with `docker exec`. The container has no TCP port for your app to connect to. Engine access gives project commands control over that engine. See the [supported Compose file and limits](https://github.com/lostcoords/parcela/blob/main/specs/native-compose.md).
 
 ## Tasks
 
