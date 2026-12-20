@@ -16,10 +16,28 @@ changes to another installation or a public release.
 | B · Forwarding | [Rails, Vite and H2](native-rails-evidence.md), HTTP cases, cancellation and [two-account budgets](native-budget-evidence.md) on Linux | Keep HTML unchanged. Gate optional widget injection independently |
 | C · Trust | [Exact issuer, chain rotation and selective removal](native-ingress-issuer.md), temporary Linux browser trust, read-only Apple policy | Confirm system approval and retirement on disposable macOS. Verify the distribution-specific tools before claiming support |
 | D · Installation | [Installed Linux lifecycle](native-lifecycle-evidence.md), [listener ownership](native-listener-evidence.md), [worktrees](native-worktrees.md), [Compose](native-compose.md) and [boot](native-headless-boot.md) | Exercise clean multi-user macOS installation, launchd, logout, recovery and removal. Verify physical sleep separately from guest S3 |
-| E · Dashboard | [Browser approval](native-browser-approval.md) and [previous live HTTPS check](native-private-access.md#live-dashboard-result) | Verify the current browser profile flow over SSH, live peer loss and certificate renewal |
+| E · Dashboard | [Browser approval](native-browser-approval.md), [pilot update](#private-dashboard) and [previous live HTTPS check](native-private-access.md#live-dashboard-result) | Verify the owner’s first live SSH comparison and return visit, peer loss and certificate renewal |
 | E · Sharing | [LAN](native-lan.md), [device](native-private-access.md) and both private naming strategies in isolated tests | Verify both app naming strategies on real devices, direct and relayed paths, renewal, withdrawal and retirement on supported hosts |
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
+
+## Browser approval at `731e09f10ebc`
+
+The Linux x86-64 `native-lan,native-tailnet` archive has SHA-256
+`0099f2fa292b77b01dea4e409d5fe3ed674f607cd9dc3fc5873837f1ddf3392b`.
+Guests built from signed packages use the packaged executable for installation and
+upgrades. The [five device modes](native-private-access.md#run-the-disposable-checks)
+use their own synthetic SDK and private test issuer.
+
+| Scope | Observed on 20 December 2026 |
+| --- | --- |
+| Repository | `scripts/check`, `scripts/check-native` and `scripts/check-native --private` passed, including the status schema. The forwarding check ran 100 cycles without reconnects, covered 27 HTTP cases and withdrew active streams. Opt-in Rust cases stay separate. The Linux Python run skipped two zsh cases. All 12 skill installation tests passed on macOS, including those two. |
+| Installation | All 46 installation groups passed. The 16 headless checks over four boots used the previously installed Tower executable and this archive. They confirmed recovery, account replacement, old-session refusal and removal. A terminal with all streams attached can request a local link. With no private dashboard, plain SSH returns an error and no ticket. |
+| Browser | The [account verifier](native-browser-approval.md) passed 22 Rust and 12 browser checks. Chromium and Brave ran the packaged scripts against the dashboard fixture. Eight simultaneous tabs used one proof. Sign-out waited for a pending preference save, paused automatic opening across tabs and handled quota and read-only storage errors. The client did not resubmit an interrupted write. |
+| Installed device | Two accounts on a Linux guest used separate profiles. A first check failed because Brave restored other tabs and the driver watched only the foreground tab. The final check rejected the old cookie before reopening three tabs per profile, counted proofs across the whole profile and required one successful sign-in. It also exercised targeted removal, peer change and certificate expiry. |
+| Sharing and reviews | Both Service and wildcard names required independent approval. The app checks covered cookie isolation, SSE, withdrawal, DNS loss and renewal. An interrupted host wrapper was rerun to completion. The five installed modes passed 16 dashboard, 16 app, 14 inbox, 13 logout and 8 recovery groups. This is synthetic transport evidence. |
+| Mac client | Apple silicon Clippy and 47 focused tests passed. The opt-in local dashboard fixture ran through the Mac client driver. Headless Brave passed 21 checks over SSH to a networkless guest, including bookmark return after cold boot, revocation and continued access to the separate local dashboard. The five transport driver tests passed. |
+| Site | Rails passed 25 tests with 1,583 assertions. All nine worker tests, the production build, browser check, social cards and SEO checks passed. Brave decoded the six architecture diagrams at desktop and phone widths. |
 
 ## Linux candidate at `223c49e3892e`
 
@@ -58,6 +76,31 @@ network, live review and release requirements in the table above open.
 ## Tower pilot on 20 December 2026 UTC
 
 ### Private dashboard
+
+The update to `731e09f10ebc` replaced the sign-in flow on the existing
+installation. No browsers were enrolled. Before either pilot stopped,
+the new plan identified one restart for the approved user service.
+It matched the idle plan after both stops by workspace and run ID. The
+installer kept both enrollments, the device receipt, the local root CA,
+loopback listeners and existing access policy. A second plan showed no
+changes. Both accounts passed `parcela doctor`. Only the selected login
+received a private address. Three other services kept their certificates.
+
+On the authorized Mac, `ssh tower parcela ui` returned just the private
+bookmark. The terminal menu showed the same address and **Pair a browser**.
+Brave verified HTTPS on the live dashboard and displayed **Pair this browser**
+with the one-time SSH command. The owner makes that decision. No approval
+was recorded on the owner's behalf. The separate [Mac guest check](#browser-approval-at-731e09f10ebc)
+covers automatic return and revocation using a synthetic peer.
+
+Wariwari and the docs reopened at their existing local URLs with new run
+IDs and no shares. All four services used Ruby 4.0.2. The two private tool
+lists had mode `0600` and resolved Node 22.12.0 for Wariwari and 26.8.2
+for the docs. Brave on Tower opened both apps, the six architecture diagrams
+and the dashboard at widths of 390 and 1,376 pixels. The local checks
+used temporary certificate pins. System trust stayed unchanged.
+
+### Earlier private dashboard
 
 This records the earlier `f56594e1fc41` pilot. [Browser profile approval](native-browser-approval.md) subsequently replaced the passkey flow.
 

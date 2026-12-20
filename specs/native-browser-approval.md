@@ -75,5 +75,6 @@ The cases cover mismatched profiles and origins, purpose, replay,
 terminal loss, wrong comparison, stale identity, interrupted activation,
 login without a credential rewrite, certificate rotation, disconnects
 and revocation. The [guest checks](native-private-access.md) exercise
-the installed UI and a separate browser. A live result for an earlier
-sign-in method does not verify this one.
+the installed UI and a separate browser. The [current pilot](native-ingress-evidence.md#private-dashboard)
+reached the live approval page in Brave on the Mac. A live comparison
+and return from the owner's normal browser still need confirmation.
