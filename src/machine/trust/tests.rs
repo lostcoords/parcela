@@ -30,25 +30,24 @@ fn accepts_only_one_operation_and_an_exact_lowercase_fingerprint() {
 }
 
 #[test]
-fn passwordless_or_unknown_sudo_responses_are_not_approval() {
-    let required = b"sudo: a password is required\n";
-    check_challenge(Some(1), required, EXECUTABLE).unwrap();
-    check_challenge(Some(1), b"sudo-rs: a password is required\n", EXECUTABLE).unwrap();
-    assert!(check_challenge(Some(0), required, EXECUTABLE).is_err());
-    let refusal = format!("parcela: {TERMINAL_REQUIRED}\n");
-    let error = check_challenge(Some(1), refusal.as_bytes(), EXECUTABLE).unwrap_err();
-    assert!(error.to_string().contains("NOPASSWD"));
-    for response in [
-        b"".as_slice(),
-        b"sudo: command not allowed\n",
-        b"sudo: a password is required\nmore output",
-    ] {
-        let error = check_challenge(Some(1), response, EXECUTABLE).unwrap_err();
-        assert!(error.to_string().contains("sudo -l"));
-    }
-    let cmd = sudo();
+fn sudo_authorizes_the_exact_helper_operation_interactively() {
+    let request = TrustAdmin {
+        action: Action::Install,
+        fingerprint: "ab".repeat(32),
+    };
+    let cmd = request.sudo_command(EXECUTABLE);
     assert_eq!(cmd.get_program(), SUDO);
-    assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-k"]);
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [
+            "-k",
+            "--",
+            EXECUTABLE,
+            "_trust",
+            "install",
+            &request.fingerprint
+        ]
+    );
     assert_eq!(cmd.get_current_dir(), Some(Path::new("/")));
     assert_eq!(
         cmd.get_envs().map(|(k, _)| k).collect::<Vec<_>>(),

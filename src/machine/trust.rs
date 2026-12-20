@@ -78,8 +78,6 @@ fn fingerprint(value: &str) -> Result<String, String> {
     }
 }
 
-const TERMINAL_REQUIRED: &str = "run parcela trust directly in a terminal to approve system trust";
-
 fn terminal() -> Result<()> {
     ensure!(
         env::var_os("PARCELA_NO_TRUST").is_none(),
@@ -87,7 +85,7 @@ fn terminal() -> Result<()> {
     );
     ensure!(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
-        "{TERMINAL_REQUIRED}"
+        "run parcela trust directly in a terminal to approve system trust"
     );
     Ok(())
 }
@@ -102,7 +100,7 @@ fn current() -> Result<Anchor> {
 }
 
 /// Read-only current root inspection works without a terminal. Installation
-/// and retirement require a fresh password challenge and explicit consent.
+/// and retirement require sudo authorization and explicit consent.
 pub fn trust(args: Trust) -> Result<Value> {
     ensure!(
         [args.print, args.export, args.remove.is_some()]
@@ -151,17 +149,8 @@ pub fn trust(args: Trust) -> Result<Value> {
         store.label,
         request.fingerprint,
     );
-    // -k alone still permits passwordless sudo rules. Ask for the exact same
-    // command noninteractively first. Both input and stderr are non-terminals,
-    // so even a passwordless rule can never pass the helper's terminal check.
-    let probe = sudo()
-        .arg("-n")
-        .args(request.command(helper))
-        .stdin(Stdio::null())
-        .output()?;
-    check_challenge(probe.status.code(), &probe.stderr, helper)?;
-    let status = sudo()
-        .args(request.command(helper))
+    let status = request
+        .sudo_command(helper)
         .stdin(Stdio::inherit())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -176,32 +165,6 @@ pub fn trust(args: Trust) -> Result<Value> {
         "system trust did not reach the requested state"
     );
     Ok(store.report(&request, after, after != before))
-}
-
-fn check_challenge(code: Option<i32>, message: &[u8], helper: &str) -> Result<()> {
-    if code == Some(1)
-        && matches!(
-            message,
-            b"sudo: a password is required\n" | b"sudo-rs: a password is required\n"
-        )
-    {
-        return Ok(());
-    }
-    // Reaching the helper's terminal check means sudo ran it without a password.
-    if String::from_utf8_lossy(message).contains(TERMINAL_REQUIRED) {
-        anyhow::bail!(
-            "sudo ran the trust helper without a password. Ask your administrator to require a password for `{helper} _trust` (check NOPASSWD rules), then retry as your regular user"
-        );
-    }
-    anyhow::bail!(
-        "could not verify that sudo requires a fresh password for `{helper} _trust`. Check your permissions with `sudo -l`"
-    )
-}
-
-fn sudo() -> Command {
-    let mut command = system_command(SUDO);
-    command.arg("-k");
-    command
 }
 
 fn validate_sudo() -> Result<()> {
@@ -278,6 +241,14 @@ impl TrustAdmin {
             self.action.name(),
             &self.fingerprint,
         ]
+    }
+
+    // Ignore cached credentials, but let sudo decide whether a password is
+    // required. The helper always asks for fingerprint confirmation.
+    fn sudo_command(&self, helper: &str) -> Command {
+        let mut command = system_command(SUDO);
+        command.arg("-k").args(self.command(helper));
+        command
     }
 
     fn confirm(&self) -> Result<()> {
