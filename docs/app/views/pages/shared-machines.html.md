@@ -45,7 +45,7 @@ Open the server's dashboard directly in Brave on your Mac. You need SSH for the 
 
 The administrator installs the Linux `native-tailnet` build, [enrolls the server's own device](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) and enables dashboard access and startup at boot for your login. The Mac needs Tailscale and permission to reach that device over HTTPS. You don't need a custom domain, a shared app or a copy of Parcela on the Mac.
 
-Live access from a Mac and sign-in with a hardware passkey still need verification.
+Tailscale identifies your Mac. The passkey confirms who can use the dashboard from that Mac. A session lasts up to eight hours and ends if the user service restarts. The [Mac browser check](https://github.com/lostcoords/parcela/blob/main/specs/native-private-access.md#live-dashboard-result) used a virtual authenticator. Hardware passkeys still need verification.
 
 ![Compare the code in the SSH terminal with Brave. Later dashboard sessions use a passkey. App visitors request access separately.](../diagrams/native-private.mmd)
 

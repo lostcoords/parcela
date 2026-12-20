@@ -42,7 +42,7 @@ To apply edits to the manifest or private inputs, stop the run and review a new 
 
 ## Use a different computer
 
-The [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) uses the installation's embedded Tailscale device. Run `parcela ui` over SSH and choose **Pair a device**. Open the device address on your Mac and compare the code before approving. Use your passkey for later visits. Live access from a Mac still needs verification.
+The [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) uses the installation's embedded Tailscale device. Run `ssh -t HOST parcela ui` with your server's SSH name and choose **Pair a device**. Open the device address on your Mac and compare the code before approving. Sign in with your passkey when the session ends.
 
 App links marked **Host only** are local to the server. To open an app from your Mac, request [separate access](/docs/sharing).
 

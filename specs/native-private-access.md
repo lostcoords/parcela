@@ -1,6 +1,6 @@
 # Private dashboard and app access
 
-The Linux candidate runs on a disposable installation. The ordinary native
+Use a disposable Linux installation for these checks. The ordinary native
 build works offline. It has no embedded network dependency. An operator can
 build `native-headless` for user services that start at boot, `native-lan` for a
 private link, or `native-tailnet` for a single installation device and
@@ -11,8 +11,8 @@ requires explicit policy. None is enabled by a checkout.
 
 The [local setup](native-installation.md), [boot policy](native-headless-boot.md)
 and [device enrollment](native-tailnet-enrollment.md) precede browser
-approval. Use a **fresh candidate installation** for private access. The
-unreleased account credential snapshot and edge dispatch catalog now use
+approval. Start with a fresh installation or [upgrade from a local core build](native-headless-boot.md#reproduce-in-isolation).
+The unreleased account credential snapshot and edge dispatch catalog use
 version 2. Dashboard authorizations have their own generation. Older
 experimental device approvals are incompatible. Never delete an existing
 account or device registry to bypass a refusal.
@@ -29,7 +29,7 @@ name and use the installation device name for the remote one.
 2. Run `parcela ui` in the interactive SSH terminal. Press `p` then Enter to
    pair a device, or use `parcela ui --pair` directly. In Brave
    visit the exact HTTPS device origin shown. Check the certificate.
-   Choose **Pair this device** and create a passkey.
+   Expand **First visit on this device?**, choose **Pair this device** and create a passkey.
 3. In the terminal, verify the account and tailnet. Check the node and user
    number against the Mac's Tailscale identity. Compare the hostname and code
    in Brave with those in the terminal. Type the code to approve. Press
@@ -52,9 +52,9 @@ decisions. `parcela ui --revoke NODE` suspends access when the private
 channel is unavailable. A `pending` result requires the same command after
 reconnection to confirm removal. A pending suspension grants no access.
 
-The [installed proof](#run-the-disposable-checks) uses a guest terminal
-and virtual authenticators in Linux browsers. It does not establish that a
-physical Mac, a live tailnet or the SSH workflow has passed N12.
+The [networkless proof](#run-the-disposable-checks) uses Linux browsers.
+The [live check](#live-dashboard-result) uses Brave on a Mac. Both use a
+virtual authenticator and a guest terminal.
 
 ## Share an app deliberately
 
@@ -185,12 +185,9 @@ scripts/check-install-vm --archive "$ARCHIVE" "$BOOTSTRAP" "$PYTHON" "$SUDO_PACK
 
 Supply `--previous GUEST_BINARY` immediately after `--logout` to exercise a real upgrade before removal. Use an earlier, separately built [synthetic guest executable](../tests/fixtures/embedded/README.md#stage-a-dedicated-build) with the same fixture protocol. The guest first verifies that the staged replacement cannot uninstall the older device.
 
-N9 and N12 remain closed. Required external checks include a dedicated
-tailnet with a real operator, approved direct and relayed connections,
-actual private DNS, live issuance and renewal, logout, a host with its own
-network identity, and a fresh approved Mac browser on a separate machine.
-No administrator action on a personal host is required to run these
-isolated checks.
+N9 and N12 remain closed. The live dashboard check does not establish app
+sharing, both direct and relayed paths, renewal or physical passkey use.
+The isolated checks need no administrator action on a personal host.
 
 ## Offline Mac browser and local dashboard
 
@@ -243,6 +240,34 @@ and build output after testing. This proves client coexistence under the
 fixture. SSH supplies the test transport. Direct device routing, physical
 passkeys, macOS service installation and a real cold boot still require
 separate verification.
+
+## Live dashboard result
+
+On 20 December 2026, the third authorized disposable Linux installation
+passed the two-boot check with the `f56594e1fc41` archive. A separate Mac
+ran headless Brave with a fresh profile and virtual authenticator. A
+temporary network rule limited access to that Mac on TCP 443. The Mac
+verified the installation's peer identity and reached its private DNS name
+over trusted HTTPS without a tunnel or changes to browser trust.
+
+The first attempt exposed a cross-signed four-certificate path. The second
+exposed an assumption that the SDK includes its own machine approval flag
+on remote peers. The corrected verifier accepts the complete validated
+chain, and the transport checks the live connection and peer identity.
+Both failed installations signed out and were removed before a retry.
+
+The final run checked a declined pairing, approval in the guest terminal,
+sign-in, app start and stop, and a cold boot. The browser lost its old
+session, signed in again and lost access on revocation. A new sign-in also
+failed. Uninstall signed out the device. The operator removed the expired
+entry and restored the original policy after each attempt. The Mac and
+administration console confirmed that no test device remained.
+
+This verifies a dashboard reachable directly in the browser. It does not
+distinguish the underlying direct and relayed network paths. A guest
+terminal and virtual authenticator leave the physical sign-in experience
+unverified. The [Tower pilot](native-ingress-evidence.md#private-dashboard)
+records the separate operator installation.
 
 ## Optional Mac client and disposable device
 

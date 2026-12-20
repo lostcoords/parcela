@@ -66,7 +66,7 @@ Run `parcela logs` in either checkout to see its output. Run `parcela down` in t
 
 Local apps listen on loopback. Other users on the same computer can reach them. [Each OS account](docs/app/views/pages/shared-machines.html.md) has its own user service. It starts projects with that account's permissions and controls access to its dashboard and logs.
 
-If you run `parcela ui` over SSH, the link still points to the server's loopback address. To manage the server from a Mac, ask the administrator to enable the [private dashboard pilot](docs/app/views/pages/shared-machines.html.md#pair-a-browser-over-ssh) for your login, then pair your browser. Live Mac access still needs verification.
+A `.localhost` link opens on the computer running your browser. To manage the server from a Mac, enable the [private dashboard pilot](docs/app/views/pages/shared-machines.html.md#pair-a-browser-over-ssh) for your login. Run `ssh -t HOST parcela ui`, choose **Pair a device** and follow the instructions in Brave. Bookmark the Tailscale address for later visits. The Mac browser check used a virtual authenticator. Sign-in with a hardware passkey still needs verification.
 
 [Private sharing](docs/app/views/pages/sharing.html.md) requires an optional build, an approved network and an explicit action for one service. A link alone doesn't approve a visitor.
 

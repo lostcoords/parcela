@@ -90,4 +90,4 @@ The browser runs the returned JavaScript. The preview uses a separate site and r
 | Command environment and service checks | [Run supervisor](https://github.com/lostcoords/parcela/tree/main/src/environment) |
 | Approval and guest lifetime | [Review service](https://github.com/lostcoords/parcela/tree/main/src/review) |
 
-The [release checklist](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) separates installed checks from tests with synthetic devices. The full macOS install, live private network and independent PR approval still need verification.
+The [release checklist](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) separates installed checks from tests with synthetic devices. Brave on a Mac reached a live private dashboard on Linux. The full macOS installation, live app sharing and independent PR approval still need verification.

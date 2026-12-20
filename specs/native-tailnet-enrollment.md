@@ -1,6 +1,6 @@
 # Embedded device enrollment and operator policy
 
-This Linux candidate requires `native-tailnet`, which includes `native-headless`. N9 and N12 still require disposable live-tailnet and browser evidence. The released backend stays unchanged.
+This Linux candidate requires `native-tailnet`, which includes `native-headless`. The [live dashboard check](native-private-access.md#live-dashboard-result) covers enrollment and HTTPS. N9 and N12 still have open checks. The released backend stays unchanged.
 
 ## Enroll once
 
@@ -20,7 +20,7 @@ Run the following command with a protected descriptor on stdin. An administrator
 
 The installer checks the current executable, service accounts, policy and private state location. It serializes enrollment with other installation work. It saves a random `parcela-` name with 16 lowercase Base32 characters in the root-only installation journal before transmitting the key. A short-lived process runs as the dedicated edge UID without supplementary groups. It authenticates a private Unix socket from its root parent, receives the key through that socket and creates `/var/lib/parcela/edge/tsnet` with mode 0700. Only the edge identity opens that store. The helper uses a scrubbed environment and discards stdout and stderr. The key never enters the journal. Enrollment alone authorizes no app, browser, certificate or persistent network access.
 
-**Check the identity independently.** Compare the returned node, tailnet, ordered IP addresses and exact MagicDNS name with the admin console. DNS collisions can add a numeric suffix to the assigned hostname. Keep the generated name unchanged. Repeating the command after success prints the saved receipt without checking live status.
+**Check the identity independently.** Compare the returned node, tailnet, set of IP addresses and exact MagicDNS name with the admin console. Preserve the receipt's address order when copying it into the policy. DNS collisions can add a numeric suffix to the assigned hostname. Keep the generated name unchanged. Repeating the command after success prints the saved receipt without checking live status.
 
 **Interrupted enrollment.** Run the same command again without a key. After the journal records an attempt, retries can only inspect the offline marker. A missing, corrupt or mismatched record blocks approval. Even a crash before key delivery can leave an attempt pending. Check the tailnet for a partially enrolled device and revoke unused credentials. Preserve the store and journal for investigation. This candidate has no automatic reset or second enrollment path.
 
@@ -107,4 +107,4 @@ Only an enabled policy removes the edge unit's local IP restriction to permit DN
 
 ## Evidence boundary
 
-The focused tests use policy documents, in-memory installation transactions and a local Unix socket pair with synthetic data. They cover conflicting options, disabled features, bounded input, refusal of shared descriptors, redaction, lost replies, receipt pinning, account replacement, CT approval, Service VIPs, operator paths, systemd unit generation and maintenance scope. Disposable SQLite tests cover clean and interrupted opens after a missed withdrawal, a failed policy transaction, staged approvals and unaffected owners. They never call a live SDK. Real registration, public certificate issuance, remote peer checks, revocation and reboot behavior on a disposable tailnet remain release checks.
+The focused tests use policy documents, in-memory installation transactions and a local Unix socket pair with synthetic data. They cover conflicting options, disabled features, bounded input, refusal of shared descriptors, redaction, lost replies, receipt pinning, account replacement, CT approval, Service VIPs, operator paths, systemd unit generation and maintenance scope. Disposable SQLite tests cover clean and interrupted opens after a missed withdrawal, a failed policy transaction, staged approvals and unaffected owners. They never call a live SDK. A [separate live check](native-private-access.md#live-dashboard-result) exercised registration, public certificate issuance, peer checks, revocation, reboot and sign-out. App sharing and certificate renewal still need live verification.

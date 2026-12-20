@@ -1,14 +1,14 @@
 # Native release evidence
 
-The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–N12. A reference result records current behavior, including failures. Only a successful test against the replacement counts towards its gate. Installation and trust changes are confined to disposable guests, private filesystem roots and temporary browser profiles. No deployment or network enrollment is part of these checks.
+The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–N12. A reference result records current behavior, including failures. Only a successful test against the replacement counts towards its gate. The offline checks use disposable guests, private filesystem roots and temporary browser profiles. The live device test and Tower pilot below had separate operator approval.
 
 ## Release decision
 
 **Keep the published CLI on Caddy.** Local testing uses a separately
 built candidate. Each capability needs its own evidence. The authorized
-Tower pilot runs the Linux core on loopback only. Its results are listed
-separately from guest checks. They do not authorize deployment elsewhere,
-a public release or network access.
+Tower pilot runs the Linux candidate with one private dashboard and two
+local apps. Its results apply only to that installation. They do not authorize
+changes to another installation or a public release.
 
 | Gate | Evidence available | Still required |
 | --- | --- | --- |
@@ -16,8 +16,8 @@ a public release or network access.
 | B · Forwarding | [Rails, Vite and H2](native-rails-evidence.md), HTTP cases, cancellation and [two-account budgets](native-budget-evidence.md) on Linux | Keep HTML unchanged. Gate optional widget injection independently |
 | C · Trust | [Exact issuer, chain rotation and selective removal](native-ingress-issuer.md), temporary Linux browser trust, read-only Apple policy | Confirm system approval and retirement on disposable macOS. Verify the distribution-specific tools before claiming support |
 | D · Installation | [Installed Linux lifecycle](native-lifecycle-evidence.md), [listener ownership](native-listener-evidence.md), [worktrees](native-worktrees.md), [Compose](native-compose.md) and [boot](native-headless-boot.md) | Exercise clean multi-user macOS installation, launchd, logout, recovery and removal. Verify physical sleep separately from guest S3 |
-| E · Dashboard | [Real Mac browser and local session](native-private-access.md#offline-mac-browser-and-local-dashboard), no-login Linux boot and revocation over a synthetic device | Verify direct private DNS, the public certificate, a real passkey and live peer loss after SSH closes |
-| E · Sharing | [LAN](native-lan.md), [device](native-private-access.md) and both private naming strategies in isolated tests | Verify the real tailnet, both naming strategies, direct and relayed paths, renewal, withdrawal and retirement on supported hosts |
+| E · Dashboard | [Mac Brave over a live device](native-private-access.md#live-dashboard-result), HTTPS, pairing with a virtual authenticator, boot and revocation | Verify a person's complete approval over SSH, platform passkey, live peer loss and certificate renewal |
+| E · Sharing | [LAN](native-lan.md), [device](native-private-access.md) and both private naming strategies in isolated tests | Verify both app naming strategies on real devices, direct and relayed paths, renewal, withdrawal and retirement on supported hosts |
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
 
@@ -56,6 +56,39 @@ These runs cover the local Linux build. They leave the macOS, private
 network, live review and release requirements in the table above open.
 
 ## Tower pilot on 20 December 2026 UTC
+
+### Private dashboard
+
+The verified Linux `native-lan,native-tailnet` archive at `f56594e1fc41`
+passed 46 installation checks. A separate [four-boot upgrade](native-headless-boot.md#reproduce-in-isolation)
+used Tower's existing core executable. The [live dashboard check](native-private-access.md#live-dashboard-result)
+then passed with the same archive on a disposable installation.
+
+On Tower, the installer first refused to replace the binary while the two
+pilot runs were active. The operator stopped each by workspace and run ID.
+The plan matched the original preview. Applying it retained both logins,
+the CA and both loopback sockets. Only one login starts at boot. A second
+plan showed no changes.
+
+The operator checked the new device receipt on the Mac before granting
+dashboard access to that login alone. The tailnet permits only the Mac to
+reach this device on TCP 443. The other login's local dashboard stayed
+available. It received no private URL. Both accounts passed `parcela doctor`.
+A repeat policy plan showed no changes. The app, Service and LAN grant lists
+were empty.
+
+Brave on the Mac opened the sign-in page with a trusted HTTPS connection.
+An SSH terminal from that Mac displayed the same bookmark and the pairing
+option. Exiting the menu disclosed no local ticket. The owner retains control
+of pairing. No approval or passkey was created on their behalf.
+
+Both local checkouts returned to the same URLs with fresh run IDs and
+no shares. Brave on Tower opened Wariwari, the docs, all six architecture
+diagrams and the dashboard at 390 and 1,376 pixels without horizontal
+overflow. The certificate fingerprints of three unrelated services matched
+their pre-upgrade values.
+
+### Earlier loopback installation
 
 The administrator replaced the executable at `23be81e91383` with the
 verified `223c49e3892e` core build above. The plan listed no other

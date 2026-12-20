@@ -5,7 +5,8 @@ is a separate Rust crate. The Linux `native-tailnet` feature links it for
 [edge dispatch checks](native-dispatch-evidence.md). The released CLI and
 ordinary native build offer no remote pairing or dashboard listener. The
 [remote dashboard contract](native-ingress-contract.md#remote-dashboard)
-defines the remaining work.
+defines the remaining work. The [live Mac check](native-private-access.md#live-dashboard-result)
+used a virtual authenticator. The results below describe the isolated verifier.
 
 ## Boundaries
 
