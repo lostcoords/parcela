@@ -223,6 +223,59 @@ impl Report {
         Ok(())
     }
 
+    /// A reboot ends host processes, but cannot prove what a service stop
+    /// did outside the process tree. Never turn the saved command into a
+    /// new launch, or mistake a damaged manifest for permission to release.
+    pub(super) fn previous_stop(&self, launch: &Launch) -> Result<Option<String>> {
+        ensure!(
+            self.owner
+                .previous_boot(self.children.values().flat_map(|c| c.identities()))?,
+            "cleanup_uncertain: inconsistent boot identities"
+        );
+        let pending = pending_stops(launch, self)?;
+        if pending.is_empty() && !self.compose_owed {
+            return Ok(None);
+        }
+        ensure!(
+            launch.teardown.is_none() && (!self.compose_owed || launch.compose_digest.is_some()),
+            "cleanup_uncertain: inconsistent Compose assignment"
+        );
+        let target = format!("parcela -w {}", launch.checkout.id);
+        let mut advice = format!("Inspect {target} logs.");
+        if !pending.is_empty() {
+            let services = if pending.len() <= 32 {
+                pending.join(", ")
+            } else {
+                format!(
+                    "all {} services with unconfirmed stops in the saved run",
+                    pending.len()
+                )
+            };
+            advice.push_str(&format!(
+                " Verify external cleanup for {services}. Parcela will not replay service stops."
+            ));
+        }
+        if launch.compose_digest.is_some() {
+            advice.push_str(" Parcela will verify and stop the assigned Compose containers.");
+        }
+        advice.push_str(&format!(
+            " Then run {target} down --if-run {} --confirm-previous-stop",
+            self.run
+        ));
+        Ok(Some(advice))
+    }
+
+    pub(super) fn confirm_previous_stop(&mut self, root: &Path) -> Result<()> {
+        // Keep the actual child evidence, including any missing stop receipts.
+        // The owner's decision is not proof that a stop command succeeded.
+        self.phase = Phase::Stopped;
+        self.compose_owed = false;
+        self.processes = None;
+        self.waiting.clear();
+        self.error = None;
+        self.save(root, None)
+    }
+
     pub fn alive(&self, root: &Path) -> bool {
         self.owner.alive() && self.lock.locked(&root.join("owner.lock")).unwrap_or(false)
     }
@@ -420,17 +473,30 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn stop_owed(launch: &Launch, report: &Report) -> bool {
+fn stop_owed(launch: &Launch, report: &Report) -> bool {
+    !pending_stops(launch, report).is_ok_and(|pending| pending.is_empty())
+}
+
+fn pending_stops<'a>(launch: &Launch, report: &'a Report) -> Result<Vec<&'a str>> {
     if launch.teardown.is_some() {
         // A service may also be called teardown. Its stop command has no
         // relationship to the one-shot hook.
-        return false;
+        return Ok(Vec::new());
     }
-    Manifest::parse_native(&launch.document).map_or(true, |m| {
-        report.children.iter().any(|(key, child)| {
-            !child.stopped && m.processes.get(key).is_some_and(|p| p.stop.is_some())
+    let manifest = Manifest::parse_native(&launch.document)
+        .map_err(|_| anyhow::anyhow!("cleanup_uncertain: cannot read saved service stops"))?;
+    Ok(report
+        .children
+        .iter()
+        .filter_map(|(key, child)| {
+            (!child.stopped
+                && manifest
+                    .processes
+                    .get(key)
+                    .is_some_and(|p| p.stop.is_some()))
+            .then_some(key.as_str())
         })
-    })
+        .collect())
 }
 
 pub(super) fn approved_commands(root: &Path, launch: &Launch) -> Result<(Manifest, Inputs)> {

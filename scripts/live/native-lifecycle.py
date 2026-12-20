@@ -321,7 +321,7 @@ import os, signal, sqlite3, sys
 path = Path(sys.argv[1])
 db = sqlite3.connect(path)
 assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
-assert db.execute("SELECT count(*) FROM runs WHERE plan IS NOT NULL").fetchone()[0] == 3
+assert db.execute("SELECT count(*) FROM runs WHERE plan IS NOT NULL").fetchone()[0] == 4
 db.executescript('''
     PRAGMA synchronous=FULL;
     PRAGMA cache_size=1;
@@ -337,6 +337,47 @@ os.kill(os.getpid(), signal.SIGKILL)
                              "--init-groups", "python", "-c", code, REGISTRY], timeout=10)
     assert writer.returncode == -signal.SIGKILL
     assert REGISTRY.with_suffix(".sqlite3-journal").stat().st_size > 512
+
+
+def strand_stop():
+    folder = fixture.home("bob").with_name("stop-check")
+    manifest = """version: 1
+project: stop-check
+services:
+  worker:
+    command: exec /usr/bin/sleep 900
+    stop: 'echo attempt >> stop-count; test -e allow-stop'
+"""
+    fixture.run("bob", "mkdir", "-m", "700", folder)
+    fixture.run("bob", "sh", "-c", 'printf "%s" "$1" >"$2"', "sh", manifest, folder / "parcela.yaml")
+    started = fixture.cli("bob", "-C", folder, "up")
+    stop = ("-w", started["workspace"], "down", "--if-run", started["run"])
+    assert "cleanup_failed" in fixture.cli("bob", *stop, success=False)["error"]
+    fixture.cli("bob", *stop, "--confirm-previous-stop", success=False)
+    assert fixture.cli("bob", "-w", started["workspace"], "status")["cleanup_failed"]
+    assert (folder / "stop-count").read_text() == "attempt\n"
+    return {"workspace": started["workspace"], "run": started["run"]}
+
+
+def release_previous_stop(old):
+    folder = fixture.home("bob").with_name("stop-check")
+    target = ("-w", old["workspace"])
+    stop = (*target, "down", "--if-run", old["run"])
+    confirm = (*stop, "--confirm-previous-stop")
+    status = fixture.cli("bob", *target, "status")
+    assert status["active"] and status["reason"].startswith("previous_stop_pending")
+    assert "worker" in status["next"] and " ".join(confirm) in status["next"]
+    assert "previous_stop_pending" in fixture.cli("bob", *stop, success=False)["error"]
+    fixture.run("bob", "touch", folder / "allow-stop")
+    released = fixture.cli("bob", *confirm)
+    assert not released["active"] and released["state"] == "stopped"
+    assert (folder / "stop-count").read_text() == "attempt\n"
+    fresh = fixture.cli("bob", *target, "up")
+    assert fresh["run"] != old["run"]
+    assert "run_changed" in fixture.cli("bob", *confirm, success=False)["error"]
+    assert fixture.cli("bob", *target, "status")["ready"]
+    fixture.cli("bob", *target, "down", "--if-run", fresh["run"])
+    assert (folder / "stop-count").read_text() == "attempt\nattempt\n"
 
 
 def interrupt_teardown(origin, headers):
@@ -418,6 +459,7 @@ def prepare():
         saved[login] = {"workspace": value["workspace"], "url": value["endpoints"][0]["url"],
                         "run": value["run"], "dashboard": origin, "headers": headers}
     saved["final"] = interrupt_teardown(saved["alice"]["dashboard"], saved["alice"]["headers"])
+    saved["stop"] = strand_stop()
     SAVED.write_text(json.dumps(saved))
     dirty_registry()
     print("PASS both accounts left running with authenticated dashboards before power-off")
@@ -620,6 +662,8 @@ def reboot():
         fixture.cli(login, "down", "--if-run", value["run"])
     print("PASS cold boot drops both sessions and runs while retaining workspace, URL, CA and setup state")
     retire_teardown(saved["final"]["workspace"])
+    release_previous_stop(saved["stop"])
+    print("PASS owner released only the previous boot's failed stop without replaying its command")
     stopped_port_change()
     begin_disable()
 

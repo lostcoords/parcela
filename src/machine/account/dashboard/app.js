@@ -1116,6 +1116,7 @@
   }
 
   function remedy(ws) {
+    if (ws.reason?.startsWith('previous_stop_pending')) return ws.next;
     if (ws.state === 'uncertain') {
       const inspect = 'Process ownership is uncertain. Inspect the owner and logs on the host before retrying.';
       return ws.active && ws.run && (state.capabilities.lan || state.capabilities.tailnet)

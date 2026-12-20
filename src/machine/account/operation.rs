@@ -83,15 +83,24 @@ pub fn tail(account: &Account, id: Uuid, name: Option<&str>, lines: usize) -> Re
 pub(super) struct Evidence {
     run: Option<Uuid>,
     launch: Option<Launch>,
-    report: Option<Report>,
+    pub(super) report: Option<Report>,
     stopping: bool,
+    pub(super) previous_stop: Option<String>,
 }
 
 impl Evidence {
+    fn require_no_previous_stop(&self) -> Result<()> {
+        if let Some(next) = &self.previous_stop {
+            bail!("previous_stop_pending: {next}");
+        }
+        Ok(())
+    }
+
     /// The edge may still hold a grant when the saved records become
     /// unreadable. Ending that grant never depends on this check.
     pub(super) fn for_action(account: &Account, item: &Item) -> Result<()> {
         let evidence = Self::read(account, item)?;
+        evidence.require_no_previous_stop()?;
         ensure!(
             evidence
                 .report
@@ -120,17 +129,30 @@ impl Evidence {
             .filter(|r| Some(r.run) == run);
         let stop = owner::stop_request(&root)
             .map_err(|_| anyhow!("cleanup_uncertain: cannot read saved stop request"))?;
+        let mut previous_stop = None;
         if let Some(boot) = &item.activated_boot {
+            let launch = launch
+                .as_ref()
+                .context("cleanup_uncertain: missing saved launch")?;
+            let report = report
+                .as_ref()
+                .context("cleanup_uncertain: missing saved supervisor")?;
             ensure!(
-                report.is_some() && launch.as_ref().is_some_and(|l| &l.boot == boot),
+                &launch.boot == boot
+                    && report.owner.recorded_on(boot)
+                    && item.retiring == launch.teardown.is_some(),
                 "cleanup_uncertain: missing or mismatched saved supervisor or launch"
             );
+            if boot != &process::boot_id()? {
+                previous_stop = report.previous_stop(launch)?;
+            }
         }
         Ok(Self {
             run,
             launch,
             report,
             stopping: run.is_some() && stop == run,
+            previous_stop,
         })
     }
 }
@@ -252,6 +274,7 @@ impl Agent {
         let item = fresh;
         item.require_live_registration()?;
         let evidence = Evidence::read(&self.account, &item)?;
+        evidence.require_no_previous_stop()?;
         if let Some(run) = item.lease {
             ensure!(
                 approved.is_none(),
@@ -412,6 +435,50 @@ impl Agent {
         .context("owner_start_timeout")?
     }
 
+    /// An explicit owner decision for one stranded run. Do not leave a
+    /// reusable authorization behind if the edge or the agent goes away.
+    pub(super) async fn confirm_previous_stop(&self, target: &Target, run: Uuid) -> Result<Value> {
+        let item = target.get(&Catalog::open(&self.account, false)?)?;
+        let id = item.checkout.id;
+        let root = catalog::runtime(&self.account, id);
+        let _op = stop_lock(&root.join("operation.lock")).await?;
+        let fresh = Catalog::open(&self.account, false)?.get(id)?;
+        ensure!(
+            item.checkout == fresh.checkout && item.lease == Some(run) && fresh.lease == Some(run),
+            "run_changed"
+        );
+        let _pin = Lock::try_acquire(&root.join("owner.lock"))?.context("owner_busy")?;
+        let evidence = Evidence::read(&self.account, &fresh)?;
+        ensure!(
+            evidence.previous_stop.is_some(),
+            "no pending stop from a previous boot"
+        );
+        let mut report = evidence.report.context("missing supervisor evidence")?;
+        let launch = evidence.launch.context("missing saved launch")?;
+        ensure!(
+            matches!(self.link.request(Action::Close(run)).await?, Applied::Done),
+            "close_pending"
+        );
+        // Recheck the pinned assignment even if a prior attempt finished
+        // Compose cleanup but lost the final catalog write.
+        if launch.compose_digest.is_some() {
+            let account = self.account.clone();
+            tokio::task::spawn_blocking(move || data::compose::stop(&account, id, run)).await??;
+        }
+        launch.verify_active(&self.account)?;
+        self.link.finish(run).await?;
+        report.confirm_previous_stop(&root)?;
+        let released = {
+            let db = Catalog::open(&self.account, true)?;
+            db.release(id, run)?;
+            db.get(id)?
+        };
+        let mut status = self.view(&released).await?;
+        status["warning"] =
+            json!("Owner confirmed cleanup after reboot. No service stops were replayed.");
+        Ok(status)
+    }
+
     pub(super) async fn down(
         &self,
         target: &Target,
@@ -431,6 +498,7 @@ impl Agent {
             );
             ensure!(expected.is_none() || expected == fresh.lease, "run_changed");
             let evidence = Evidence::read(&self.account, &fresh)?;
+            evidence.require_no_previous_stop()?;
             let Some(run) = fresh.lease else {
                 drop(order);
                 return self.view(&fresh).await;
@@ -626,6 +694,14 @@ impl Agent {
         owner_alive: bool,
         checkout_state: &str,
     ) -> Result<Status> {
+        if let Some(next) = evidence.previous_stop {
+            let mut status = self.uncertain(
+                item,
+                "previous_stop_pending: cleanup needs confirmation after reboot",
+            )?;
+            status.row["next"] = Value::String(next);
+            return Ok(status);
+        }
         let checkout = &item.checkout;
         let root = catalog::runtime(&self.account, checkout.id);
         let run = evidence.run;
@@ -819,6 +895,166 @@ mod tests {
         Ok((home, agent, id))
     }
 
+    fn interrupted(agent: &Agent, id: Uuid, boot: String) -> Result<(Launch, Value)> {
+        let db = Catalog::open(&agent.account, true)?;
+        let run = Uuid::new_v4();
+        db.intent(id, run)?;
+        let launch = Launch {
+            checkout: db.get(id)?.checkout,
+            allocation: store::Allocation {
+                workspace: id,
+                run,
+                generation: 1,
+                endpoints: Default::default(),
+                ports: Default::default(),
+            },
+            local_port: 1443,
+            default_service: None,
+            lan_candidate: false,
+            tailnet_candidates: Default::default(),
+            document: "version: 1\nproject: demo\nservices:\n  worker: {command: start, stop: PRIVATE_STOP}\n".into(),
+            inputs: None,
+            compose_digest: None,
+            teardown: None,
+            boot,
+        };
+        launch.save(&agent.account)?;
+        let root = catalog::runtime(&agent.account, id);
+        let lock = Lock::acquire(&root.join("owner.lock"))?;
+        let mut report = json!(Report::starting(run, &lock)?);
+        report["owner"]["boot"] = json!(launch.boot);
+        report["phase"] = json!("ready");
+        report["children"]["worker"] = json!({"identity": report["owner"], "restarts": 0});
+        private::write_json(&root.join("owner.json"), &report)?;
+        db.activate(id, run, &launch.boot, false)?;
+        Ok((launch, report))
+    }
+
+    #[tokio::test]
+    async fn previous_stop_requires_a_fresh_owner_decision_for_this_run() -> Result<()> {
+        let (_home, agent, id) = registered()?;
+        let (launch, mut report) = interrupted(&agent, id, Uuid::new_v4().to_string())?;
+        let run = launch.allocation.run;
+        let root = catalog::runtime(&agent.account, id);
+        let db = Catalog::open(&agent.account, true)?;
+        let target = Target::Id(id);
+        let next = format!("parcela -w {id} down --if-run {run} --confirm-previous-stop");
+        for phase in ["ready", "stopping", "cleanup_failed", "uncertain"] {
+            report["phase"] = json!(phase);
+            private::write_json(&root.join("owner.json"), &report)?;
+            agent.reconcile(db.get(id)?, false).await?;
+            let status = agent.view(&db.get(id)?).await?;
+            assert_eq!(status["state"], "uncertain");
+            assert!(status["next"].as_str().unwrap().contains(&next));
+            assert!(status["next"].as_str().unwrap().contains("worker"));
+            assert!(!status.to_string().contains("PRIVATE_STOP"));
+            let err = timeout(Duration::from_secs(1), agent.down(&target, Some(run), None))
+                .await?
+                .unwrap_err();
+            assert!(err.to_string().contains(&next));
+            assert_eq!(owner::stop_request(&root)?, None);
+        }
+        let stale = agent
+            .confirm_previous_stop(&target, Uuid::new_v4())
+            .await
+            .unwrap_err();
+        assert_eq!(stale.to_string(), "run_changed");
+        assert_eq!(db.get(id)?.lease, Some(run));
+        assert_eq!(
+            private::read_json::<Value>(&root.join("owner.json"))?,
+            report
+        );
+
+        // The same run ID is insufficient if any recorded process is
+        // from this boot, or the pinned launch was replaced.
+        report["children"]["worker"]["identity"]["boot"] = json!(process::boot_id()?);
+        private::write_json(&root.join("owner.json"), &report)?;
+        let err = agent.confirm_previous_stop(&target, run).await.unwrap_err();
+        assert!(err.to_string().contains("inconsistent boot"));
+        let row = agent.view(&db.get(id)?).await?;
+        assert!(
+            !row["next"]
+                .as_str()
+                .unwrap()
+                .contains("--confirm-previous-stop")
+        );
+        private::write_json(&root.join("run.json"), &json!({}))?;
+        let err = agent.confirm_previous_stop(&target, run).await.unwrap_err();
+        assert!(err.to_string().contains("saved launch"));
+        assert_eq!(db.get(id)?.lease, Some(run));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn previous_stop_never_overrides_current_boot_evidence() -> Result<()> {
+        let (_home, agent, id) = registered()?;
+        let (launch, _) = interrupted(&agent, id, process::boot_id()?)?;
+        let run = launch.allocation.run;
+        let err = agent
+            .confirm_previous_stop(&Target::Id(id), run)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("no pending stop from a previous boot")
+        );
+        assert_eq!(
+            Catalog::open(&agent.account, false)?.get(id)?.lease,
+            Some(run)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn previous_stop_distinguishes_compose_teardown_and_completed_commands() -> Result<()> {
+        let (_home, agent, id) = registered()?;
+        let (mut launch, mut saved) = interrupted(&agent, id, Uuid::new_v4().to_string())?;
+        let report: Report = serde_json::from_value(saved.clone())?;
+        launch.teardown = Some("review".into());
+        assert!(report.previous_stop(&launch)?.is_none());
+        launch.teardown = None;
+        saved["children"]["worker"]["stopped"] = json!(true);
+        let report: Report = serde_json::from_value(saved.clone())?;
+        assert!(report.previous_stop(&launch)?.is_none());
+        saved["compose_owed"] = json!(true);
+        let report: Report = serde_json::from_value(saved)?;
+        assert!(report.previous_stop(&launch).is_err());
+        launch.compose_digest = Some("pinned".into());
+        let advice = report.previous_stop(&launch)?.unwrap();
+        assert!(advice.contains("Compose") && !advice.contains("worker"));
+        launch.document.clear();
+        assert!(report.previous_stop(&launch).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn previous_stop_does_not_turn_an_interrupted_release_into_a_stop_receipt() -> Result<()>
+    {
+        let (_home, agent, id) = registered()?;
+        let (mut launch, saved) = interrupted(&agent, id, Uuid::new_v4().to_string())?;
+        let run = launch.allocation.run;
+        let db = Catalog::open(&agent.account, true)?;
+        let root = catalog::runtime(&agent.account, id);
+        let mut report: Report = serde_json::from_value(saved)?;
+        report.confirm_previous_stop(&root)?;
+        let saved = Report::load(&root, run)?.unwrap();
+        assert!(!saved.children["worker"].stopped);
+        assert!(
+            agent.view(&db.get(id)?).await?["next"]
+                .as_str()
+                .unwrap()
+                .contains("--confirm-previous-stop")
+        );
+        launch.compose_digest = Some("pinned".into());
+        assert!(saved.previous_stop(&launch)?.unwrap().contains("Compose"));
+        db.release(id, run)?;
+        let status = agent.view(&db.get(id)?).await?;
+        assert_eq!(status["state"], "stopped");
+        assert_eq!(status["active"], false);
+        assert!(status["reason"].is_null());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn damaged_history_blocks_changes_without_masking_registry_errors() -> Result<()> {
         let (home, agent, id) = registered()?;
@@ -886,6 +1122,7 @@ mod tests {
                 launch: None,
                 report: Some(serde_json::from_value(report.clone())?),
                 stopping: false,
+                previous_stop: None,
             };
             let status = agent.describe(&item, evidence, false, "verified")?;
             assert_eq!(status.row["reason"], json!(failure));
@@ -920,6 +1157,7 @@ mod tests {
                 launch: None,
                 report: Some(serde_json::from_value(report.clone())?),
                 stopping: false,
+                previous_stop: None,
             };
             agent.describe(&item, evidence, true, "verified")
         };

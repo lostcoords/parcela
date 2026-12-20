@@ -69,7 +69,7 @@ for phase in install reboot disable uninstall; do
     grep '^PASS ' "$phase/log"
     case $suite-$phase in
         lifecycle-install) count=9 ;;
-        lifecycle-reboot) count=8 ;;
+        lifecycle-reboot) count=9 ;;
         lifecycle-disable|lifecycle-uninstall) count=4 ;;
         headless-install) count=5 ;;
         headless-reboot) count=5 ;;

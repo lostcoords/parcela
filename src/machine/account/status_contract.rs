@@ -59,7 +59,7 @@ async fn samples() -> Result<Value> {
         inputs: None,
         compose_digest: None,
         teardown: None,
-        boot: "boot".into(),
+        boot: process::boot_id()?,
     };
     launch.save(account)?;
     let lock = Lock::acquire(&root.join("owner.lock"))?;

@@ -64,6 +64,7 @@ pub enum Command {
     Share(Target, Uuid, String, Audience),
     Unshare(Target, Option<Uuid>),
     Down(Target, Option<Uuid>),
+    ConfirmPreviousStop(Target, Uuid),
     Status(Option<Target>, bool),
     Logs(Target, Option<String>, usize),
     Ui,
@@ -220,34 +221,16 @@ impl Agent {
             return Ok(());
         }
         if let Some(boot) = &item.activated_boot {
-            let launch = Launch::read(&self.account, &item)?
-                .context("cleanup_uncertain: missing saved run")?;
-            ensure!(
-                launch.allocation.run == run && &launch.boot == boot,
-                "cleanup_uncertain: launch changed"
-            );
-            let mut report = Report::load(&root, run)?
-                .context("cleanup_uncertain: missing supervisor evidence")?;
-            ensure!(
-                report.owner.recorded_on(boot) && item.retiring == launch.teardown.is_some(),
-                "cleanup_uncertain: inconsistent supervisor or launch"
-            );
-            let same_boot = boot == &process::boot_id()?;
-            if !same_boot {
-                ensure!(
-                    report
-                        .owner
-                        .previous_boot(report.children.values().flat_map(|c| c.identities()))?,
-                    "cleanup_uncertain: boot identity changed"
-                );
-                ensure!(
-                    !owner::stop_owed(&launch, &report),
-                    "cleanup_uncertain: outstanding stop from a previous boot"
-                );
+            let evidence = operation::Evidence::read(&self.account, &item)?;
+            if evidence.previous_stop.is_some() {
+                return Ok(());
+            }
+            let mut report = evidence.report.context("missing supervisor evidence")?;
+            if boot != &process::boot_id()? {
                 // The hook cannot be retried. Its processes are gone, but
                 // reboot cannot prove how much of its work took effect.
                 // Save that distinction *before* releasing the last lease.
-                if launch.teardown.is_some() && !report.phase.done() {
+                if item.retiring && !report.phase.done() {
                     report.phase = Phase::Failed;
                     report.teardown_exit = None;
                     report.error = Some(
@@ -407,6 +390,9 @@ impl Agent {
                 Ok(status)
             }
             Command::Down(target, expected) => self.down(&target, expected, None).await,
+            Command::ConfirmPreviousStop(target, run) => {
+                self.confirm_previous_stop(&target, run).await
+            }
             Command::Status(target, wait) => {
                 if let Some(target) = target {
                     let item = target.get(&Catalog::open(&self.account, false)?)?;

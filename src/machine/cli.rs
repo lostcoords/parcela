@@ -54,6 +54,10 @@ enum Command {
         /// Refuse to stop a different or later run.
         #[arg(long, value_name = "ID")]
         if_run: Option<Uuid>,
+        /// After reboot, confirm external cleanup without replaying service
+        /// commands. Parcela still checks and stops assigned Compose containers.
+        #[arg(long, requires = "if_run")]
+        confirm_previous_stop: bool,
     },
     /// Show the selected workspace, or all workspaces outside a project.
     Status {
@@ -697,7 +701,16 @@ fn run(cli: Cli) -> Result<()> {
             return output(account::reconnect(&ipc::account()?, id, &path)?, json);
         }
         Command::Up => UserCommand::Up(selected()?),
-        Command::Down { if_run } => UserCommand::Down(selected()?, if_run),
+        Command::Down {
+            if_run,
+            confirm_previous_stop,
+        } => {
+            if confirm_previous_stop {
+                UserCommand::ConfirmPreviousStop(selected()?, if_run.context("missing --if-run")?)
+            } else {
+                UserCommand::Down(selected()?, if_run)
+            }
+        }
         Command::Status {
             worktrees: true, ..
         } => {
@@ -831,6 +844,22 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirming_a_previous_stop_requires_an_exact_run() {
+        assert!(Cli::try_parse_from(["parcela", "down", "--confirm-previous-stop"]).is_err());
+        let run = Uuid::new_v4().to_string();
+        assert!(
+            Cli::try_parse_from([
+                "parcela",
+                "down",
+                "--if-run",
+                &run,
+                "--confirm-previous-stop"
+            ])
+            .is_ok()
+        );
+    }
 
     #[test]
     fn device_commands_require_the_installed_transport() {
