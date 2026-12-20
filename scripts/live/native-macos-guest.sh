@@ -1,6 +1,7 @@
 #!/bin/bash -p
 # Disposable Apple Virtualization.framework guest ONLY. Discard the VM after
-# the test. The guest image supplies ordinary local accounts parcelaalice and
+# the test. Use scripts/package-native --macos-guest on the builder.
+# The guest image supplies ordinary local accounts parcelaalice and
 # parcelabob. Stage this file, two distinct verified native builds named
 # parcela and parcela-next, and the compiled native-macos-app.rs fixture under
 # /opt/parcela/staging (root:wheel, 0755). For this guest boot only, place
@@ -116,6 +117,16 @@ echo 'PASS preflight, unprivileged refusal and idle launchd conflict'
 
 "$first" "${install_args[@]}" >"$results/install"
 [[ $(field "$results/install" changed) == true ]]
+# Test the public CA contract without adding anything to the Keychain.
+root=$(field "$results/install" trust.fingerprint)
+for user in "$alice" "$bob"; do
+    [[ $(as_user "$user" "$cli" trust --print) == "$config/root.crt" ]]
+    as_user "$user" "$cli" trust --export >"$results/$user.crt"
+    cmp "$config/root.crt" "$results/$user.crt"
+    reject 'PARCELA_NO_TRUST' as_user "$user" "$cli" trust
+    reject 'PARCELA_NO_TRUST' as_user "$user" "$cli" trust --remove "$root"
+done
+echo 'PASS both users export the installed CA and refuse guarded trust changes'
 a_id=$(field "$config/machine.yaml" accounts.0.id)
 b_id=$(field "$config/machine.yaml" accounts.1.id)
 [[ $a_id != "$b_id" && ${#a_id} == 36 && ${#b_id} == 36 ]]
@@ -419,18 +430,19 @@ reject '' "$first" install --account "$alice"
 as_user "$bob" "$cli" --json -w "$b_ws" down --if-run "$b_run" >/dev/null
 echo 'PASS daemon recovery, retained app PIDs and account-specific withdrawal'
 
-root=$(field "$results/install" trust.fingerprint)
 "$second" install >"$results/upgrade"
 cmp "$exe" "$second"
 [[ ! -e $saved && $(stat -f '%d:%i' "$exe") != "$original" ]]
 [[ $(field "$results/upgrade" changed) == true && $(field "$results/upgrade" trust.fingerprint) == "$root" ]]
 "$second" install --rotate-intermediate >"$results/rotation"
 [[ $(field "$results/rotation" trust.fingerprint) == "$root" ]]
+as_user "$bob" "$cli" trust --export | cmp "$results/$bob.crt" -
 "$second" install --port 38437 >"$results/port"
 [[ $(field "$config/machine.yaml" local.port) == 38437 ]]
 as_user "$alice" "$stage/native-macos-app" --probe-loopback 38436
 "$second" uninstall >"$results/removed"
 [[ ! -e $exe && ! -L /usr/local/bin/parcela && ! -e $config/machine.yaml && -f $config/anchors/$root.crt ]]
+cmp "$results/$alice.crt" "$config/anchors/$root.crt"
 for label in "$edge" "$issuer"; do
     if launchctl print "system/$label" >/dev/null 2>&1; then exit 1; fi
 done
@@ -439,7 +451,12 @@ as_user "$alice" "$stage/native-macos-app" --probe-loopback 38437
 [[ $(field "$results/noop" changed) == false ]]
 "$second" "${install_args[@]}" >"$results/reinstalled"
 [[ $(field "$results/reinstalled" trust.fingerprint) != "$root" ]]
+as_user "$alice" "$cli" trust --export >"$results/new-root.crt"
+cmp "$config/root.crt" "$results/new-root.crt"
+cmp "$results/$alice.crt" "$config/anchors/$root.crt"
 "$second" uninstall >"$results/final"
+cmp "$results/new-root.crt" "$config/anchors/$(field "$results/reinstalled" trust.fingerprint).crt"
+cmp "$results/$alice.crt" "$config/anchors/$root.crt"
 as_user "$alice" "$stage/native-macos-app" --probe-loopback 38436
 as_user "$alice" /bin/test -f "$a_dir/parcela.yaml"
 as_user "$bob" /bin/test -f "$b_dir/parcela.yaml"

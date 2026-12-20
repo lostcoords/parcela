@@ -47,6 +47,65 @@ class Candidate(unittest.TestCase):
             with self.subTest(target=target, features=features), self.assertRaises(ValueError):
                 package.verify(self.path, target, features, revision)
 
+    def mac_archive(self, name, revision, binary):
+        path = self.root / name
+        files = dict(self.files, parcela=binary)
+        record = json.loads(files[package.MANIFEST])
+        record.update(target=MAC, revision=revision)
+        record["sha256"]["parcela"] = package.sha256(binary)
+        files[package.MANIFEST] = json.dumps(record).encode()
+        package.write_archive(path, files)
+        return path
+
+    def test_macos_guest_stages_both_builds_in_order_and_only_the_two_fixtures(self):
+        previous = self.mac_archive("previous build", REVISION, b"first")
+        new = self.mac_archive("new build", "c" * 40, b"second")
+        dest = self.root / "guest"
+        args = [str(SCRIPT), "--macos-guest", str(previous), str(new), "--extract-to", str(dest)]
+        # Exercise the real fixture compiler on the builder's own architecture.
+        run = package.run
+
+        def compile_fixture(*cmd):
+            self.assertEqual(cmd[:5], ("rustc", "--edition=2024", "-O", "--target", MAC))
+            self.assertEqual(cmd[5], SCRIPT.parent / "live/native-macos-app.rs")
+            if sys.platform == "darwin" and os.uname().machine == "arm64":
+                return run(*cmd)
+            return run(*cmd[:3], *cmd[5:])
+
+        with (patch.object(sys, "argv", args), patch.object(sys, "stdout", new_callable=io.StringIO) as out,
+              patch.object(package.os, "geteuid", return_value=1000),
+              patch.object(package, "host", return_value=MAC),
+              patch.object(package, "run", side_effect=compile_fixture)):
+            package.main()
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["revisions"], {"parcela": REVISION, "parcela-next": "c" * 40})
+        self.assertEqual((dest / "parcela").read_bytes(), b"first")
+        self.assertEqual((dest / "parcela-next").read_bytes(), b"second")
+        self.assertEqual((dest / "native-macos-guest.sh").read_bytes(),
+                         (SCRIPT.parent / "live/native-macos-guest.sh").read_bytes())
+        self.assertEqual({p.name for p in dest.iterdir()},
+                         {"parcela", "parcela-next", "native-macos-guest.sh", "native-macos-app"})
+        self.assertEqual(report["sha256"], {p.name: package.sha256(p.read_bytes()) for p in dest.iterdir()})
+        for path in dest.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o755)
+
+    def test_macos_guest_rejects_wrong_host_duplicate_or_changed_build_before_compiling(self):
+        previous = self.mac_archive("previous", REVISION, b"first")
+        other = self.mac_archive("other", "c" * 40, b"first")
+        dest = self.root / "guest"
+        package.write_archive(self.path, self.files)
+        with patch.object(package, "run") as compile_fixture:
+            for target, second, reason in [(LINUX, other, "Apple silicon"),
+                                           (MAC, self.path, "provenance"),
+                                           (MAC, other, "distinct")]:
+                with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    package.macos_guest([previous, second], dest, target)
+            other.write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                package.macos_guest([previous, other], dest, MAC)
+            compile_fixture.assert_not_called()
+        self.assertFalse(dest.exists())
+
     def test_checks_both_file_and_archive_digests(self):
         self.files["parcela"] = b"substitution"
         package.write_archive(self.path, self.files)

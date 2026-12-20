@@ -232,15 +232,54 @@ def verify(path, target, features, expected=None):
     return files
 
 
+def extract(directory, files, permissions):
+    directory.mkdir(mode=0o700)
+    for name, data in files.items():
+        with (directory / name).open("xb") as out:
+            out.write(data)
+            os.fchmod(out.fileno(), permissions(name))
+
+
+def macos_guest(archives, directory, target):
+    require(target == "aarch64-apple-darwin", "prepare the Apple VM on an Apple silicon Mac")
+    files, revisions = {}, {}
+    for name, path in zip(("parcela", "parcela-next"), archives):
+        candidate = verify(path, target, ["native"])
+        files[name] = candidate["parcela"]
+        revisions[name] = json.loads(candidate[MANIFEST])["revision"]
+    require(files["parcela"] != files["parcela-next"], "two distinct native builds required")
+
+    # Compile only the checked-in app. Never execute either archive's contents
+    # on the builder or create the guest administrator's boot approval here.
+    live = ROOT / "scripts/live"
+    files["native-macos-guest.sh"] = (live / "native-macos-guest.sh").read_bytes()
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "native-macos-app"
+        run("rustc", "--edition=2024", "-O", "--target", target,
+            live / "native-macos-app.rs", "-o", app)
+        files[app.name] = app.read_bytes()
+    extract(directory, files, lambda _: 0o755)
+    return dict(target=target, revisions=revisions,
+                sha256={name: sha256(data) for name, data in files.items()})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--features", default="native", help="Linux options, comma-separated: " + ", ".join(sorted(OPTIONAL)))
     parser.add_argument("--revision", help="full source commit, required for exported sources")
-    parser.add_argument("--verify", type=Path, metavar="ARCHIVE", help="verify an archive instead of building")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--macos-guest", type=Path, nargs=2, metavar=("PREVIOUS", "NEXT"),
+                           help="prepare two verified core builds and fixtures for a disposable Apple VM")
+    operation.add_argument("--verify", type=Path, metavar="ARCHIVE", help="verify an archive instead of building")
     parser.add_argument("--extract-to", type=Path, metavar="NEW_DIRECTORY", help="extract only after verification")
     args = parser.parse_args()
     require(os.geteuid() != 0, "run as an unprivileged user")
-    require(args.verify or not args.extract_to, "--extract-to requires --verify")
+    if args.macos_guest:
+        require(args.extract_to and not args.revision and args.features == "native",
+                "--macos-guest requires --extract-to and two native core archives")
+        print(json.dumps(macos_guest(args.macos_guest, args.extract_to, host()), indent=2))
+        return
+    require(args.verify or not args.extract_to, "--extract-to requires --verify or --macos-guest")
     require(args.revision is None or re.fullmatch("[0-9a-f]{40}", args.revision),
             "--revision requires 40 lowercase hexadecimal characters")
     target = host()
@@ -250,12 +289,7 @@ def main():
         return
     files = verify(args.verify, target, features, args.revision)
     if args.extract_to:
-        args.extract_to.mkdir(mode=0o700)
-        for name, data in files.items():
-            destination = args.extract_to / name
-            with destination.open("xb") as out:
-                out.write(data)
-                os.fchmod(out.fileno(), mode(name))
+        extract(args.extract_to, files, mode)
     sys.stdout.buffer.write(files[MANIFEST])
 
 

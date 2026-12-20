@@ -25,7 +25,17 @@ scripts/check-native-browser-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
 
 The candidate stages the same executable under `/opt/parcela`. On macOS it uses LaunchDaemons, two non-login service identities, a generated policy at `/Library/Application Support/Parcela/machine.yaml`, and private state under `/private/var/db/parcela`. Enrollment checks a login's directory identity and grants directory access to that identity. A reused numeric UID must never inherit another user's permissions.
 
-Only the unprivileged checks have run. Use `scripts/check-native-listener` and `scripts/check-native-trust-macos` on an unprivileged builder. Full provisioning requires a disposable Apple virtual machine, two test logins and two distinct verified artifacts. Follow the staging and per-boot approval instructions in [the guest test](../scripts/live/native-macos-guest.sh). The guest fixture excludes Keychain writes. The [system trust procedure](native-ingress-issuer.md#mac-trust-status) remains unverified.
+Only the unprivileged checks have run. Use `scripts/check-native-listener` and `scripts/check-native-trust-macos` on an unprivileged builder. Full provisioning requires a disposable Apple virtual machine and the two ordinary local accounts `parcelaalice` and `parcelabob`.
+
+On an Apple silicon Mac, prepare two distinct native core archives from trusted builds. Keep each archive's `.sha256` file beside it. Pass the older archive first and choose a new output directory.
+
+```sh
+scripts/package-native --macos-guest "$PREVIOUS" "$NEXT" --extract-to "$GUEST_FILES"
+```
+
+The command checks both archives, compiles the test app and prints the two source revisions and four file digests. Compare those revisions with the builds you selected. Transfer the four files to the disposable VM and verify their digests before staging. Follow the ownership and per-boot approval instructions in [the guest test](../scripts/live/native-macos-guest.sh). The builder never creates the approval marker.
+
+The guest checks both users' CA exports and compares the archived certificates after removal and reinstallation. It keeps `PARCELA_NO_TRUST=1` throughout. The [system trust procedure](native-ingress-issuer.md#mac-trust-status) requires separate approval and remains unverified.
 
 ## Inside a clean systemd guest
 
