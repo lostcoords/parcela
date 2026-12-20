@@ -49,9 +49,12 @@ enum Command {
     },
     /// Start locally and wait for the app and its HTTPS routes to be ready.
     ///
-    /// A new run from this checkout saves eligible tool directories from PATH
-    /// for its dashboard starts. Other shell variables stay private. Override
-    /// PATH for this checkout in the file shown by parcela init --inputs.
+    /// Start inside the checkout with your usual tools active. A new run saves
+    /// eligible directories from PATH for dashboard starts. Starting from
+    /// elsewhere uses the checkout's saved list or /usr/local/bin:/usr/bin:/bin.
+    ///
+    /// Apps use a separate HOME. Parcela doesn't copy the rest of your shell
+    /// environment. To override PATH, use the file shown by parcela init --inputs.
     Up,
     /// Stop this run. Cancelling a final hook cannot undo its effects.
     Down {

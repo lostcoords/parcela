@@ -58,7 +58,7 @@ const state = {
   preferences: { theme: 'auto', compact: false },
   health: { agent_pid: 59089, port: 32761, edge: 'connected', trusted: true, trust_fingerprint: '1a2b3c4d'.repeat(8),
     version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
-    edge_version: '2.3.0-native.1', protocol: 9, issuer: 'reachable', issuer_version: '2.3.0-native.1',
+    edge_version: '2.3.0-native.1', protocol: 10, issuer: 'reachable', issuer_version: '2.3.0-native.1',
     dashboard_certificate: { state: 'ready', expires_at: 1893456000 }, issuer_expires_at: 1903456000,
     revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2, control_streams: 1 },
     max_runs: 10, max_names: 50, streams: 120, control_streams: 8 },

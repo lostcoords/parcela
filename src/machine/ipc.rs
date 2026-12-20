@@ -15,9 +15,9 @@ use tokio::{
     time::timeout,
 };
 
-// v9 carries a checkout-scoped tool search path. Reject incompatible peers
-// at the handshake, before an unknown request could break a live lease.
-pub const VERSION: u32 = 9;
+// v10 lets the CLI end a specific grant. Reject older peers at the
+// handshake so the owner never sends a request the agent cannot scope.
+pub const VERSION: u32 = 10;
 pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
 const LIMIT: usize = 256 * 1024;
 

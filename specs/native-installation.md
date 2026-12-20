@@ -130,7 +130,7 @@ The unshipped account catalog uses version 4. It pins the exact launch
 record before starting a supervisor. Activating an optional final hook
 prevents another start on that registration. A separate retirement
 decision commits before the account asks the edge to retire the names.
-IPC version 9 adds a checkout's tool directories to owner start requests.
+IPC version 10 carries checkout tool directories and lets the CLI end one\nexact sharing grant. An older peer cannot accept these commands.
 **Routes** lists all of the account's reserved names.
 Expand a published local route for **Open** and **Copy URL**. On a paired
 device, a loopback URL is marked **Host only**. An inactive name from an
