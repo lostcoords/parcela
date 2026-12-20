@@ -29,4 +29,7 @@ if ! run_guest 450 4 || ! grep -q '^PARCELA-NATIVE-COMPLETE' "$tmp/log"; then
     exit 1
 fi
 grep '^PASS ' "$tmp/log"
-[[ $(grep -c '^PASS ' "$tmp/log") == 42 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == 44 ]]
+for login in alice bob; do
+    grep -q "^PASS checkout-local tool lookup, browser reuse, shell isolation and stop after removal for $login" "$tmp/log"
+done
