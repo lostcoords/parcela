@@ -51,10 +51,12 @@ fn passwordless_or_unknown_sudo_responses_are_not_approval() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "Arch or Debian with unshare, chroot, subordinate UID/GID ranges and system CA tools"]
+#[ignore = "Arch, Debian or Fedora with unshare, chroot, subordinate IDs and system CA tools"]
 fn linux_trust_store() -> Result<()> {
     if env::var_os("PARCELA_TRUST_FIXTURE").is_none() {
         let fixture = r#"
+                # The isolated signer fixture requires group traversal even under umask 077.
+                umask 022
                 mount --make-rprivate /
                 exec 3<"$1"
                 mount -t tmpfs -o mode=0755 tmpfs /tmp
@@ -72,7 +74,7 @@ fn linux_trust_store() -> Result<()> {
                     etc/ssl/certs/java etc/parcela/anchors
                 ln -s usr/bin bin
                 install -m755 /usr/bin/{bash,mkdir,ln,find,cat,openssl} usr/bin
-                if [[ $2 == arch || $2 == redhat-stub ]]; then
+                if [[ $2 == arch || $2 == redhat* ]]; then
                     install -m755 /usr/bin/trust usr/bin
                     install -m644 /usr/share/p11-kit/modules/p11-kit-trust.module usr/share/p11-kit/modules
                 fi
@@ -96,6 +98,11 @@ fn linux_trust_store() -> Result<()> {
                             > usr/sbin/update-ca-certificates
                         chmod 755 usr/sbin/update-ca-certificates
                         ;;
+                    redhat)
+                        mkdir -p etc/pki/ca-trust/{source/{anchors,blocklist},extracted/{edk2,java,openssl,pem}} \
+                            etc/pki/tls/certs usr/share/pki/ca-trust-source/anchors
+                        install -m755 /usr/bin/{sh,basename,readlink,rm,update-ca-trust} usr/bin
+                        ;;
                     redhat-stub)
                         mkdir -p etc/pki/ca-trust/{source/anchors,extracted/pem}
                         sed -i 's|^x-init-reserved:.*|x-init-reserved: paths=/etc/pki/ca-trust/source|' \
@@ -115,6 +122,8 @@ fn linux_trust_store() -> Result<()> {
                 "#;
         let drivers: &[&str] = if Path::new("/usr/sbin/update-ca-certificates").is_file() {
             &["debian"]
+        } else if Path::new("/etc/pki/ca-trust/source/anchors").is_dir() {
+            &["redhat"]
         } else {
             &["arch", "debian-stub", "redhat-stub"]
         };
