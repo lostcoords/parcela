@@ -1,12 +1,15 @@
 //! Pin directories that survive branch changes and VCS-managed moves.
 //! Routine checks must work without a Git or jj executable in the agent.
-use crate::state::workspace::{Role, checkout_identity};
-use anyhow::{Context, Result, bail, ensure};
+pub(super) use crate::project::discovery::git_pointer as pointer;
+use crate::{
+    project::discovery,
+    state::workspace::{Role, checkout_identity},
+};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
-    io::{ErrorKind, Read},
-    os::unix::fs::OpenOptionsExt,
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -171,12 +174,7 @@ impl<'a> Repository<'a> {
             let jj = root.join(".jj");
             if let Some(marker) = kind(&jj)? {
                 ensure!(marker.is_dir(), "invalid .jj directory");
-                let repo = jj.join("repo");
-                let (store, linked) = match kind(&repo)? {
-                    Some(k) if k.is_file() => (pointer(&repo, "")?, true),
-                    Some(k) if k.is_dir() => (repo, false),
-                    _ => bail!("invalid jj repository pointer"),
-                };
+                let (store, linked) = discovery::jj_store(&jj)?;
                 return Self::new(root, "jj", &jj.join("working_copy"), &store, linked);
             }
             let marker = root.join(".git");
@@ -232,28 +230,4 @@ fn kind(path: &Path) -> Result<Option<fs::FileType>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("inspect {}", path.display())),
     }
-}
-
-pub(super) fn pointer(path: &Path, prefix: &str) -> Result<PathBuf> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .with_context(|| format!("inspect {}", path.display()))?;
-    ensure!(file.metadata()?.is_file(), "expected a regular VCS pointer");
-    let mut text = String::new();
-    file.take(8193).read_to_string(&mut text)?;
-    let target = text
-        .strip_prefix(prefix)
-        .context("invalid VCS pointer")?
-        .trim_end_matches(['\r', '\n']);
-    ensure!(
-        !target.is_empty() && text.len() <= 8192,
-        "invalid VCS pointer"
-    );
-    path.parent()
-        .context("missing VCS pointer directory")?
-        .join(target)
-        .canonicalize()
-        .with_context(|| format!("unresolved VCS link at {}", path.display()))
 }

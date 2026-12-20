@@ -463,10 +463,7 @@ pub fn main_checkout(source: &Path) -> Option<PathBuf> {
         if pointer.is_dir() {
             return Some(root.to_path_buf());
         }
-        let repo = jj
-            .join(fs::read_to_string(pointer).ok()?.trim())
-            .canonicalize()
-            .ok()?;
+        let repo = super::discovery::jj_pointer(&pointer).ok()?;
         return repo.parent()?.parent().map(Path::to_path_buf);
     }
     let git = root.join(".git");

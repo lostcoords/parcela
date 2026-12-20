@@ -14,6 +14,9 @@ fn fixture_jj(root: &Path, args: &[&str]) -> Result<()> {
         .current_dir(root)
         .env_clear()
         .env("HOME", root.parent().unwrap())
+        .env("XDG_CONFIG_HOME", root.parent().unwrap().join("config"))
+        .env("XDG_DATA_HOME", root.parent().unwrap().join("data"))
+        .env("XDG_CACHE_HOME", root.parent().unwrap().join("cache"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("JJ_CONFIG", "")
         .args(args)
@@ -53,15 +56,13 @@ fn records_only_the_reviewed_revision_in_a_stopped_sibling() -> Result<()> {
         fs::write(&file, &dirty)?;
         fs::write(repo.join("tracked"), "edited")?;
         fs::write(repo.join("untracked"), "private")?;
-        fs::write(
-            repo.join(".jj/repo/config.toml"),
-            r#"
-templates.file_show = '"unexpected"'
-git.executable-path = "/nonexistent"
-signing.behavior = "force"
-"#,
-        )?;
         let review = |name: &str| Plan::review(&account, &item, &Request::Create(name.into()));
+        let legacy = repo.join(".jj/repo/config.toml");
+        fs::write(&legacy, "# fixture\n")?;
+        assert!(review("trial").is_err());
+        assert_eq!(fs::read_to_string(&legacy)?, "# fixture\n");
+        assert!(!repo.join(".jj/repo/config-id").exists());
+        fs::remove_file(legacy)?;
         let plan = review("trial")?;
         let sibling = root.join("demo-trial");
         assert_eq!(plan.view["commit"], recorded);

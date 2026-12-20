@@ -3,7 +3,7 @@
 //! revision and compare the entire disk tree without taking a snapshot.
 use super::{
     CHANGED, Checkout, DIRTY, Repository, UNSUPPORTED, WorktreeRemoval, discovery, linked_root,
-    missing, pointer, process, tree,
+    missing, process, tree,
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use std::{fs, path::Path, time::Duration};
@@ -34,7 +34,7 @@ pub(super) fn review(checkout: &Checkout) -> Result<WorktreeRemoval> {
 fn linked(checkout: &Checkout) -> Result<(&Path, std::path::PathBuf, tree::Files)> {
     let repo = linked_root(checkout)?;
     let root = repo.root;
-    let store = pointer(&root.join(".jj/repo"), "")?;
+    let store = discovery::jj_pointer(&root.join(".jj/repo"))?;
     let main = store.parent().and_then(Path::parent).context(CHANGED)?;
     ensure!(
         repo.vcs == "jj"
@@ -45,7 +45,7 @@ fn linked(checkout: &Checkout) -> Result<(&Path, std::path::PathBuf, tree::Files
     );
     let source = Repository::locate(main)?;
     ensure!(!source.linked && source.includes(&repo), "{CHANGED}");
-    let git = pointer(&store.join("store/git_target"), "")?;
+    let git = discovery::jj_pointer(&store.join("store/git_target"))?;
     ensure!(
         (git == store.join("store/git") || git == main.join(".git"))
             && [

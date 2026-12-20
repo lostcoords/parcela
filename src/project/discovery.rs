@@ -5,6 +5,9 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
+    fs::OpenOptions,
+    io::{ErrorKind, Read},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -93,6 +96,79 @@ pub(crate) fn dashboard(root: &Path, vcs: &str) -> Result<Inventory> {
 #[cfg(target_os = "macos")]
 mod darwin;
 
+pub(crate) fn git_pointer(path: &Path, prefix: &str) -> Result<PathBuf> {
+    resolve_pointer(path, Some(prefix))
+}
+
+pub(crate) fn jj_pointer(path: &Path) -> Result<PathBuf> {
+    resolve_pointer(path, None)
+}
+
+fn resolve_pointer(path: &Path, git_prefix: Option<&str>) -> Result<PathBuf> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .with_context(|| format!("inspect {}", path.display()))?;
+    ensure!(file.metadata()?.is_file(), "expected a regular VCS pointer");
+    let mut text = String::new();
+    file.take(8193).read_to_string(&mut text)?;
+    let target = if let Some(prefix) = git_prefix {
+        text.strip_prefix(prefix)
+            .context("invalid Git pointer")?
+            .trim_end_matches(['\r', '\n'])
+    } else {
+        // jj resolves the whole file as a path. Trimming even a final LF
+        // could inspect one store and let jj operate on another.
+        ensure!(!text.contains(['\r', '\n']), "invalid jj pointer");
+        text.as_str()
+    };
+    ensure!(
+        !target.is_empty() && text.len() <= 8192,
+        "invalid VCS pointer"
+    );
+    path.parent()
+        .context("missing VCS pointer directory")?
+        .join(target)
+        .canonicalize()
+        .with_context(|| format!("unresolved VCS link at {}", path.display()))
+}
+
+pub(crate) fn jj_store(workspace: &Path) -> Result<(PathBuf, bool)> {
+    let marker = workspace.join("repo");
+    let kind = marker.symlink_metadata()?;
+    if kind.is_dir() {
+        return Ok((marker, false));
+    }
+    ensure!(kind.is_file(), "invalid jj repository pointer");
+    Ok((jj_pointer(&marker)?, true))
+}
+
+// Even a read-only jj command can migrate a legacy config into the owner's
+// home. Check both config generations before spawning any dashboard command.
+fn check_jj_config(root: &Path) -> Result<()> {
+    let workspace = root.join(".jj");
+    ensure!(
+        root.canonicalize()? == root && workspace.symlink_metadata()?.is_dir(),
+        "invalid jj workspace"
+    );
+    let (store, _) = jj_store(&workspace)?;
+    ensure!(store.symlink_metadata()?.is_dir(), "invalid jj store");
+    for path in [
+        workspace.join("workspace-config.toml"),
+        workspace.join("workspace-config-id"),
+        store.join("config.toml"),
+        store.join("config-id"),
+    ] {
+        ensure!(
+            path.symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound),
+            "dashboard operations require a jj repository and workspace without local configuration"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn isolate_agent_tool(command: &mut Command) {
     command
         .current_dir("/")
@@ -106,6 +182,13 @@ pub(crate) fn isolate_agent_tool(command: &mut Command) {
             },
         )
         .env("LANG", "C.UTF-8")
+        // An absent HOME permits a passwd lookup. Explicitly deny per-user
+        // storage even if metadata changes between the check and the command.
+        .env("HOME", "/dev/null")
+        .env("XDG_CONFIG_HOME", "/dev/null")
+        .env("XDG_DATA_HOME", "/dev/null")
+        .env("XDG_CACHE_HOME", "/dev/null")
+        .env("XDG_STATE_HOME", "/dev/null")
         .env("JJ_CONFIG", "")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -137,6 +220,7 @@ fn jj_executable() -> Result<Command> {
 /// Account operations never use a shell's jj configuration. In particular,
 /// repository configuration must not select a Git, signing or monitor helper.
 pub(crate) fn dashboard_jj(root: &Path) -> Result<Command> {
+    check_jj_config(root)?;
     let mut command = jj_executable()?;
     isolate_agent_tool(&mut command);
     command.arg("--repository").arg(root).args([
@@ -295,6 +379,70 @@ fn parse_git(bytes: &[u8]) -> Result<Vec<Checkout>> {
 }
 #[cfg(test)]
 mod tests {
+    use std::{ffi::OsStr, fs, os::unix::fs::symlink};
+
+    #[test]
+    fn trusted_jj_rejects_config_before_spawn_in_main_and_linked_workspaces() -> anyhow::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().canonicalize()?;
+        let main = home.join("main");
+        let linked = home.join("linked");
+        let store = main.join(".jj/repo");
+        fs::create_dir_all(&store)?;
+        fs::create_dir_all(linked.join(".jj"))?;
+        fs::write(linked.join(".jj/repo"), "../../main/.jj/repo")?;
+        for root in [&main, &linked] {
+            let command = super::dashboard_jj(root)?;
+            for name in [
+                "HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_STATE_HOME",
+                "JJ_CONFIG",
+            ] {
+                let value = command.get_envs().find(|(key, _)| *key == name).unwrap().1;
+                let expected = if name == "JJ_CONFIG" { "" } else { "/dev/null" };
+                assert_eq!(value, Some(OsStr::new(expected)));
+            }
+            for marker in [
+                store.join("config.toml"),
+                store.join("config-id"),
+                root.join(".jj/workspace-config.toml"),
+                root.join(".jj/workspace-config-id"),
+            ] {
+                // The helper must refuse even to construct a command. A
+                // failed subprocess could already have migrated a config.
+                fs::write(&marker, "# fixture")?;
+                assert!(super::dashboard_jj(root).is_err());
+                fs::remove_file(&marker)?;
+                symlink("missing-target", &marker)?;
+                assert!(super::dashboard_jj(root).is_err());
+                fs::remove_file(&marker)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jj_never_trims_a_pointer_to_a_different_store() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let store = root.join("store");
+        let pointer = root.join(".jj/repo");
+        fs::create_dir(&store)?;
+        fs::create_dir(root.join(".jj"))?;
+        for target in ["store\n", "store\r", "store\r\n"] {
+            fs::create_dir(root.join(target))?;
+            fs::write(&pointer, format!("../{target}"))?;
+            assert_eq!(super::git_pointer(&pointer, "")?, store);
+            assert!(super::jj_pointer(&pointer).is_err());
+            assert!(super::dashboard_jj(&root).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn nul_inventory_preserves_paths_and_detached_state() {
         let rows = super::parse_git(b"worktree /tmp/with\nnewline\0HEAD abc0123456789abcdef0123456789abcdef01234\0branch refs/heads/main\0\0worktree /tmp/detached\0HEAD def0123456789abcdef0123456789abcdef01234\0detached\0\0").unwrap();
