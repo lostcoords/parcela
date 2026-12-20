@@ -29,6 +29,15 @@ pub const EDGE_JOB: &str = "parcela-edge.service";
 pub const ISSUER_JOB: &str = "parcela-issuer.service";
 pub const JOBS: [&str; 3] = [SOCKET, EDGE_JOB, ISSUER_JOB];
 const UNITS: &str = "/etc/systemd/system";
+// Fedora 44's global service default contains only TimeoutStopFailureMode=abort.
+// Pin the vendor file, including its protected location. Never apply this
+// exception to a unit-specific override or a different distribution revision.
+const TIMEOUT_DEFAULT: &str = "/usr/lib/systemd/system/service.d/10-timeout-abort.conf";
+const TIMEOUT_DIGEST: &str = "ae6b234f92bc22f1201a7572b59b454c9809f33c80d13f361b9674e1801acc37";
+
+fn timeout_default(path: &Path) -> bool {
+    path == Path::new(TIMEOUT_DEFAULT) && files::artifact_at(path, TIMEOUT_DIGEST).unwrap_or(false)
+}
 pub const SWITCH: &str = "/var/lib/parcela/switching";
 pub const TMPFILES: &str = "/etc/tmpfiles.d/parcela.conf";
 
@@ -110,6 +119,7 @@ ConditionPathExists=!{SWITCH}
 {dependencies}
 [Service]
 Type=exec
+WatchdogSignal=SIGKILL
 User={user}
 Group={user}
 UMask=0027
@@ -208,6 +218,9 @@ fn parse_units(output: &str) -> BTreeMap<String, Unit> {
     for block in output.split("\n\n") {
         let mut unit = Unit::default();
         let mut name = "";
+        let mut overrides = "";
+        let mut abort = false;
+        let mut kill = false;
         for (key, value) in block.lines().filter_map(|line| line.split_once('=')) {
             match key {
                 "Id" => name = value,
@@ -219,12 +232,21 @@ fn parse_units(output: &str) -> BTreeMap<String, Unit> {
                     unit.active = matches!(value, "active" | "activating" | "reloading")
                 }
                 "FragmentPath" => unit.path = value.into(),
-                "DropInPaths" => unit.overrides = !value.is_empty(),
+                "DropInPaths" => overrides = value,
+                "TimeoutStopFailureMode" => abort = value == "abort",
+                "WatchdogSignal" => kill = value.parse().ok() == Some(libc::SIGKILL),
                 "Listen" => unit.listen.extend(network_stream(value)),
                 _ => {}
             }
         }
         if !name.is_empty() {
+            // systemd uses WatchdogSignal for abort-mode stop timeouts.
+            // Never permit a timed-out service to dump its process memory.
+            unit.overrides = !overrides.is_empty()
+                && !(name.ends_with(".service")
+                    && abort
+                    && kill
+                    && timeout_default(Path::new(overrides)));
             units.insert(name.to_owned(), unit);
         }
     }
@@ -324,7 +346,7 @@ fn reject_dropins(directory: &Path) -> Result<()> {
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
         ensure!(
-            path.extension().is_none_or(|s| s != "conf"),
+            path.extension().is_none_or(|s| s != "conf") || timeout_default(&path),
             "unexpected systemd override at {}",
             path.display()
         );
@@ -361,7 +383,7 @@ impl Jobs {
         )?;
         let mut query = vec![
             "show",
-            "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths,MainPID,User,Group",
+            "--property=Id,ActiveState,Listen,FragmentPath,DropInPaths,MainPID,User,Group,TimeoutStopFailureMode,WatchdogSignal",
             "--",
         ];
         let enabled = enabled_sockets(&files);
@@ -751,6 +773,32 @@ mod tests {
         assert_eq!(units["a.socket"].listen.len(), 2);
         assert!(!units["unused.socket"].active);
         assert!(units["unused.socket"].listen[0].ip().is_unspecified());
+    }
+
+    #[test]
+    fn timeout_defaults_require_a_service_and_the_verified_effective_signal() {
+        for (name, overrides, mode, signal) in [
+            (EDGE_JOB, TIMEOUT_DEFAULT, "abort", libc::SIGABRT),
+            (EDGE_JOB, TIMEOUT_DEFAULT, "terminate", libc::SIGKILL),
+            (SOCKET, TIMEOUT_DEFAULT, "abort", libc::SIGKILL),
+            (
+                ISSUER_JOB,
+                "/etc/systemd/system/service.d/10-timeout-abort.conf",
+                "abort",
+                libc::SIGKILL,
+            ),
+            (
+                EDGE_JOB,
+                &format!("{TIMEOUT_DEFAULT} /etc/systemd/system/service.d/extra.conf"),
+                "abort",
+                libc::SIGKILL,
+            ),
+        ] {
+            let units = parse_units(&format!(
+                "DropInPaths={overrides}\nWatchdogSignal={signal}\nTimeoutStopFailureMode={mode}\nId={name}\n"
+            ));
+            assert!(units[name].overrides);
+        }
     }
 
     #[test]

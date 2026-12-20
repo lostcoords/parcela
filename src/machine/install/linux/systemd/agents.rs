@@ -25,6 +25,7 @@ ConditionPathExists=!{switch}
 
 [Service]
 Type=notify
+WatchdogSignal=SIGKILL
 NotifyAccess=main
 User={uid}
 WorkingDirectory=/
