@@ -260,7 +260,6 @@ fn only_an_exact_suspended_binding_can_be_replaced_or_removed() -> Result<()> {
     alice.activate(&proof_a, &next)?;
     assert!(alice.suspend(&first).is_err());
     assert!(alice.unbind(&first).is_err());
-    assert!(reg.retire_disabled(&next).is_err());
     assert_eq!(reg.lookup(NET, &p)?, Some(ALICE));
     alice.suspend(&next)?;
     alice.unbind(&next)?;
@@ -395,7 +394,7 @@ fn disabling_or_replacing_the_enrollment_requires_fresh_pairing() -> Result<()> 
     assert!(reg.attach(ALICE, session()).is_err());
     assert!(reg.lookup(NET, &p).is_err());
     assert!(reg.monitors()? == [q.clone()]);
-    assert!(bob.snapshot()? == [good]);
+    assert!(bob.snapshot()? == [good.clone()]);
     assert_eq!(reg.lookup(NET, &q)?, Some(BOB));
     assert!(
         bob.stage(&proof(&bob, &p, 1), None, &bind(BOB, &p, 3))
@@ -408,24 +407,71 @@ fn disabling_or_replacing_the_enrollment_requires_fresh_pairing() -> Result<()> 
     enabled.revision = disabled.revision + 1;
     let reg = Registry::open(dir.path(), enabled.clone())?;
     reg.restore_monitors(std::slice::from_ref(&q))?;
+    let restored_bob = reg.attach(BOB, session())?;
+    assert!(restored_bob.reconcile(&[status(&good)])?.is_empty());
     let alice = reg.attach(ALICE, session())?;
     assert!(alice.reconcile(&[status(&b)])? == [b.clone()]);
     assert!(reg.lookup(NET, &p).is_err());
     disabled.revision = enabled.revision + 1;
     let replacement = Uuid::new_v4();
+    disabled.enrollments.remove(&ALICE);
+    disabled.enrollments.insert(replacement);
     disabled.grants.insert(replacement, Uuid::new_v4());
     reg.sync_policy(disabled)?;
     let new = connect(&reg, replacement);
     assert!(new.snapshot()?.is_empty());
     assert!(new.suspend(&b).is_err());
-    assert!(reg.retire_disabled(&bind(ALICE, &p, 8)).is_err());
-    reg.retire_disabled(&b)?;
+    assert_eq!(reg.lookup(NET, &p)?, None);
+    assert_eq!(reg.lookup(NET, &q)?, Some(BOB));
     assert!(
         new.stage(&proof(&new, &p, 1), None, &bind(replacement, &p, 1))
             .is_err()
     );
     activate(&new, &p, 3);
     assert_eq!(reg.lookup(NET, &p)?, Some(replacement));
+    Ok(())
+}
+
+#[test]
+fn cold_open_after_replacement_releases_only_retired_peers_and_never_their_credentials()
+-> Result<()> {
+    let (dir, reg) = fixture();
+    let alice = connect(&reg, ALICE);
+    let bob = connect(&reg, BOB);
+    let p = monitor(1);
+    let q = monitor(2);
+    let old = activate(&alice, &p, 1);
+    let retained = activate(&bob, &q, 2);
+    reg.shutdown()?;
+    drop(reg);
+
+    // The device missed the disable, replacement and fresh authorization.
+    let mut next = policy();
+    let replacement = Uuid::new_v4();
+    next.revision += 3;
+    next.enrollments.remove(&ALICE);
+    next.enrollments.insert(replacement);
+    next.grants.remove(&ALICE);
+    next.grants.insert(replacement, Uuid::new_v4());
+    let reg = Registry::open(dir.path(), next)?;
+    assert!(reg.monitors()? == [q.clone()]);
+    reg.restore_monitors(std::slice::from_ref(&q))?;
+    assert_eq!(reg.lookup(NET, &p)?, None);
+    assert!(reg.attach(ALICE, session()).is_err());
+    assert!(reg.lookup(NET, &q).is_err());
+    let bob = reg.attach(BOB, session())?;
+    assert!(bob.reconcile(&[status(&retained)])?.is_empty());
+    let successor = connect(&reg, replacement);
+    let proof = proof(&successor, &p, 2);
+    assert!(successor.stage(&proof, None, &old).is_err());
+    assert!(
+        successor
+            .stage(&proof, None, &bind(replacement, &p, 1))
+            .is_err()
+    );
+    activate(&successor, &p, 3);
+    assert_eq!(reg.lookup(NET, &p)?, Some(replacement));
+    assert_eq!(reg.lookup(NET, &q)?, Some(BOB));
     Ok(())
 }
 

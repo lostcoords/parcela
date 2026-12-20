@@ -42,6 +42,10 @@ pub struct Policy {
     tailnet: String,
     device: String,
     fqdn: String,
+    // Includes disabled accounts until the installer explicitly replaces
+    // their already retired enrollment. A dashboard withdrawal alone must
+    // never make its peer available to a second account.
+    enrollments: BTreeSet<Uuid>,
     grants: BTreeMap<Uuid, Uuid>,
 }
 
@@ -62,6 +66,7 @@ impl Policy {
             tailnet: device.tailnet.clone(),
             device: device.node.clone(),
             fqdn: device.fqdn.clone(),
+            enrollments: machine.accounts.iter().map(|a| a.id).collect(),
             grants: policy.dashboard.grants().clone(),
         })
     }
@@ -305,18 +310,6 @@ impl Registry {
             ensure!(slot.monitor == *monitor, "wrong_peer");
             s.suspend(&slot.binding)?;
             Ok(Some(slot.binding))
-        })
-    }
-
-    /// Only the trusted recovery path may finalize a removed enrollment.
-    /// Require confirmed local credential retirement before invoking this.
-    pub fn retire_disabled(&self, binding: &Binding) -> Result<()> {
-        State::run(&self.0, |s| {
-            ensure!(
-                !s.policy.grants.contains_key(&binding.scope().enrollment()),
-                "enrollment_enabled"
-            );
-            s.database.unbind(&s.policy, binding)
         })
     }
 

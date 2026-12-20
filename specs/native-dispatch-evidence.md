@@ -71,9 +71,11 @@ transport incarnations are written to the edge database.
    `identity_lost` durably suspends the exact peer even without a live agent.
    For owner revocation call `suspend` during account deletion. Only after
    that deletion succeeds may `unbind` release the node. A disconnected
-   or uncertain removal stays reserved. `retire_disabled` is restricted
-   to the trusted recovery path for a disabled enrollment after credential
-   retirement. Never expose these coordinator calls directly to accounts.
+   or uncertain removal stays reserved. A disabled enrollment remains in
+   machine policy. On re-enrollment the installer retires its private store
+   and replaces the enrollment ID. The next dispatch startup can then
+   release the old suspended node binding, retaining the credential digest.
+   Never expose these coordinator calls directly to accounts.
 6. **Shutdown.** Call `interrupt` on monitoring gaps. Mark clean with
    `shutdown` only after stopping admission, handling pending losses and
    closing the device successfully. A failed database commit stops dispatch.

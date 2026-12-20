@@ -356,6 +356,35 @@ def reopen(host):
         print("PASS new authentication after reboot, stale cookies rejected and revocation isolated to the owner")
 
 
+def replace_enrollment(host):
+    policy = json.loads(APPROVED.read_text())["tailnet"]
+    with Browser("alice", host, 1) as former, Browser("bob", host, 2) as bob:
+        approve(former, host)
+        approve(bob, host)
+        unchanged = devices("bob")
+        assert unchanged and devices("alice")
+        disabled = operator("--disable", "alice")
+        old = Path(next(a["state"] for a in disabled["accounts"] if a["login"] == "alice"))
+        assert not old.exists()
+        assert (Path("/var/lib/parcela/retired") / old.parent.name / "state/passkeys").is_dir()
+        operator("--reenroll", "alice")
+        provision(policy)
+        for login in PEERS:
+            wait_ready(login, host)
+        former.step("denied")
+        former.step("reject")
+        assert not devices("alice")
+        bob.step("denied")
+        bob.step("login")
+        assert devices("bob") == unchanged
+        with Browser("alice", host, 1) as replacement:
+            approve(replacement, host)
+            former.step("reject")
+            bob.step("state")
+            replacement.step("state")
+        print("PASS replacement account must pair afresh while the other account retains its passkey")
+
+
 def main():
     assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
     assert os.listdir("/sys/class/net") == ["lo"]
@@ -375,6 +404,7 @@ def main():
         assert not list(Path("/run/systemd/sessions").glob("[0-9]*"))
         assert leaf(host)
         reopen(host)
+        replace_enrollment(host)
         print("PASS no-login cold boot reopens the same protected device and agent channels")
 
 

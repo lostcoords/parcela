@@ -188,6 +188,25 @@ fn apply_policy(tx: &Transaction<'_>, p: &Policy) -> Result<bool> {
             params![p.revision, next],
         )?;
     }
+    // Disabling an enrollment keeps its ID in root's machine policy.
+    // Only a subsequent explicit re-enrollment can remove that ID, after
+    // the old proof is gone and the entire account store was retired.
+    // This also works if the device was offline for both policy changes.
+    // Keep credentials as tombstones so an old passkey can never be reused.
+    let mut counts = HashMap::new();
+    for slot in list(tx, p, None)? {
+        let owner = slot.binding.scope().enrollment();
+        let count = counts.entry(owner).or_insert(0);
+        *count += 1;
+        ensure!(*count <= MAX_DEVICES, "invalid_device_count");
+        if !p.enrollments.contains(&owner) {
+            ensure!(
+                !p.grants.contains_key(&owner) && slot.phase == Phase::Suspended,
+                "unconfirmed_enrollment_retirement"
+            );
+            remove_suspended(tx, p, &slot.binding)?;
+        }
+    }
     Ok(dirty)
 }
 
@@ -254,13 +273,6 @@ impl Database {
             "corrupt_dispatch_store"
         );
         let interrupted = apply_policy(&tx, p)?;
-        let slots = list(&tx, p, None)?;
-        let mut counts = HashMap::new();
-        for slot in slots {
-            let count = counts.entry(slot.binding.scope().enrollment()).or_insert(0);
-            *count += 1;
-            ensure!(*count <= MAX_DEVICES, "invalid_device_count");
-        }
         tx.execute("UPDATE machine SET dirty=1", [])?;
         tx.commit()?;
         File::open(dir)?.sync_all()?;
@@ -451,27 +463,9 @@ impl Database {
         Ok(())
     }
 
-    fn change(&mut self, p: &Policy, binding: &Binding, sql: &str) -> Result<()> {
-        let owner = binding.scope().enrollment();
-        ensure!(binding.scope() == &p.scope(owner)?, "wrong_scope");
-        // A single guarded statement is the compare-and-swap transaction.
-        ensure!(
-            self.conn.execute(
-                sql,
-                params![
-                    owner.to_string(),
-                    binding.node(),
-                    binding.user().to_string(),
-                    binding.digest()
-                ]
-            )? == 1,
-            "binding_conflict"
-        );
-        Ok(())
-    }
-
     pub fn activate(&mut self, p: &Policy, binding: &Binding) -> Result<()> {
-        self.change(
+        change(
+            &self.conn,
             p,
             binding,
             "UPDATE bindings SET phase='active'
@@ -480,7 +474,8 @@ impl Database {
     }
 
     pub fn suspend(&mut self, p: &Policy, binding: &Binding) -> Result<()> {
-        self.change(
+        change(
+            &self.conn,
             p,
             binding,
             "UPDATE bindings SET phase='suspended'
@@ -489,11 +484,35 @@ impl Database {
     }
 
     pub fn unbind(&mut self, p: &Policy, binding: &Binding) -> Result<()> {
-        self.change(
-            p,
-            binding,
-            "DELETE FROM bindings
-            WHERE owner=?1 AND node=?2 AND user_id=?3 AND digest=?4 AND phase='suspended'",
-        )
+        remove_suspended(&self.conn, p, binding)
     }
+}
+
+fn change(conn: &Connection, p: &Policy, binding: &Binding, sql: &str) -> Result<()> {
+    let owner = binding.scope().enrollment();
+    ensure!(binding.scope() == &p.scope(owner)?, "wrong_scope");
+    // A single guarded statement is the compare-and-swap transaction.
+    ensure!(
+        conn.execute(
+            sql,
+            params![
+                owner.to_string(),
+                binding.node(),
+                binding.user().to_string(),
+                binding.digest()
+            ]
+        )? == 1,
+        "binding_conflict"
+    );
+    Ok(())
+}
+
+fn remove_suspended(conn: &Connection, p: &Policy, binding: &Binding) -> Result<()> {
+    change(
+        conn,
+        p,
+        binding,
+        "DELETE FROM bindings
+        WHERE owner=?1 AND node=?2 AND user_id=?3 AND digest=?4 AND phase='suspended'",
+    )
 }
