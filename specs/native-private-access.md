@@ -304,6 +304,10 @@ A guest pseudo-terminal and a virtual passkey do not prove the physical SSH
 or hardware authenticator experience. The test never changes host trust,
 host services, tailnet policy or existing Serve rules.
 
+A dashboard timeout reports a readiness reason from the guest. A failed
+Brave connection reports a recognized network error when available. Both
+fail the proof. Check the retirement result independently of the failure.
+
 On interruption preserve the exact build and private disk. Use
 `python3 -I -S scripts/live/native-live-host.py retire BUILD STATE` to
 resume cleanup of that pinned device. The driver never supplies a second

@@ -192,10 +192,16 @@ try {
   }
   if (offline) assert(finished);
 } catch (error) {
-  // Only test source locations. Never include exception messages, traces,
-  // URLs, comparison codes, or browser credentials.
+  // Distinguish a failed connection from a rejected certificate. Never
+  // print the message, host, invitation, credential or browser trace.
+  const network = [
+    'ERR_NAME_NOT_RESOLVED', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_RESET',
+    'ERR_CONNECTION_REFUSED', 'ERR_ADDRESS_UNREACHABLE', 'ERR_TIMED_OUT',
+    'ERR_CERT_AUTHORITY_INVALID', 'ERR_CERT_COMMON_NAME_INVALID', 'ERR_CERT_DATE_INVALID',
+    'ERR_CERTIFICATE_TRANSPARENCY_REQUIRED', 'ERR_SSL_PROTOCOL_ERROR', 'ERR_HTTP2_PROTOCOL_ERROR',
+  ].find(code => error?.message?.includes('net::' + code));
   const at = error?.stack?.match(/native-(?:mac-(?:fixture|local)|live-browser)\.mjs:\d+/)?.[0];
-  console.error('The isolated Brave step failed', at ?? '');
+  console.error('The isolated Brave step failed', at ?? '', network ?? '');
   process.exitCode = 1;
 } finally {
   clearTimeout(deadline);
