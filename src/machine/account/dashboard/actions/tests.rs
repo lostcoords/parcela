@@ -84,6 +84,14 @@ async fn dashboard_reads_only_the_selected_log_even_in_large_workspaces() -> Res
     assert!(read("/worker").await.is_err());
     fs::remove_file(&dir)?;
     fs::rename(stored, &dir)?;
+    let workspaces = state.join("workspaces");
+    let backup = state.join("backup");
+    fs::rename(&workspaces, &backup)?;
+    std::os::unix::fs::symlink(&backup, &workspaces)?;
+    assert!(read("").await.is_err());
+    assert!(read("/worker").await.is_err());
+    fs::remove_file(&workspaces)?;
+    fs::rename(backup, workspaces)?;
     for i in 0..512 {
         logs::open(&dir, &format!("job-{i}"))?;
     }

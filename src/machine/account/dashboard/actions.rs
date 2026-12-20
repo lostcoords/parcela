@@ -119,6 +119,7 @@ impl Agent {
         let (id, action) = workspace(path)?;
         let item = Catalog::open(&self.account, false)?.get(id)?;
         if action == "logs" || action.starts_with("logs/") {
+            private::existing_directory(&self.account.state().join("workspaces"))?;
             return service_logs::read(
                 &catalog::runtime(&self.account, id),
                 &item,
