@@ -35,7 +35,7 @@ A single workspace result has a `workspace` ID. Keep it as `WORKSPACE`. Outside 
 
 Use `parcela -C "$CHECKOUT" --json status --worktrees` for read-only Git or jj discovery. For a terminal listing with full IDs, use `parcela status --worktrees -v`. Match the full path and revision. Never snapshot a working copy during discovery.
 
-With authorization, run `parcela -C "$CHECKOUT" --json create trial`. Git creates a detached worktree from the checked commit. jj creates a workspace from the working copy. Follow the returned path to the new stopped checkout. Review it again before starting. After an approved move, reconnect only the original stopped directory with `parcela -w "$WORKSPACE" reconnect "$CHECKOUT"`.
+With authorization, run `parcela -C "$CHECKOUT" --json create trial`. Git creates a detached worktree from the checked commit. jj creates a workspace from the working copy. Follow the returned path to the new stopped checkout. Review it again before starting. A local or paired owner can use **New worktree** for Git or **New workspace** for jj. Dashboard jj creation uses the recorded revision and leaves pending edits out. After an approved move, reconnect only the original stopped directory with `parcela -w "$WORKSPACE" reconnect "$CHECKOUT"`.
 
 ### Check data and tools
 
@@ -59,9 +59,11 @@ Use the workspace ID from `up` if this is the first registration. Check the resu
 - `application_ready` describes the application. `ready` includes its local routes. Check `endpoints[].route` for each assigned URL. A reserved address can be inactive.
 - For an HTTP check, use the returned hostname and port, the intended path and the verified installation CA. Report browser trust separately. Never bypass verification or install trust for a test.
 - For workers, check `services`, `waiting`, `reason`, `exit_issue` and `exit_code`. A server that exits successfully can still leave its URL unavailable.
-- Use `parcela -w "$WORKSPACE" logs "$SERVICE" -n 40` for a bounded excerpt. Redact secrets. Keep the original output private.
+- Use `parcela -w "$WORKSPACE" logs "$SERVICE" -n 40` for a bounded excerpt. Redact secrets. Keep the original output private. In the dashboard, **Logs** beside a service opens its output. **Older** and **Newer** navigate retained pages. **Follow** pauses when you scroll up. Filter searches the current page.
 
 ### Stop or recover
+
+**Stop** keeps the registration. **Remove checkout** opens a review. **Remove from Parcela** keeps the folder and releases the local addresses. Never infer permission to delete a folder or run a final teardown from a request to stop or unregister. **Review folder deletion** and **Delete worktree and folder** apply to the entire linked folder. An interrupted deletion is never repeated by **Finish retirement**.
 
 ```sh
 parcela -w "$WORKSPACE" down --if-run "$RUN"

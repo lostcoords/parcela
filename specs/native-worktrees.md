@@ -56,7 +56,9 @@ On the local or paired dashboard, choose **Register checkout** for an existing u
 
 Use **New worktree** on the expanded source checkout in **Projects** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
 
-For jj, use `parcela create NAME` from the host terminal. A new workspace can record edits in the working copy, so keep that decision with the developer looking at those files. The paired dashboard can register an existing jj workspace. Both registration and Git creation check the approved peer again before committing the change.
+Choose **New workspace** for jj. The dashboard pins the recorded source revision and checks the committed project file. It runs `workspace add` without updating any working copy, then materializes files only in the new, empty destination. The source workspace keeps its unrecorded edits. The CLI still uses the current working copy and can record edits. Both dashboards recheck the owner and any paired peer before approving a change.
+
+The user service isolates the tool environment, including home and configuration paths. It refuses jj repositories with local repository or workspace configuration markers. Use your own terminal for a checkout that requires those settings.
 
 Opening the list or choosing **Refresh list** asks the account agent to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
 
@@ -94,7 +96,7 @@ The JSON fields `teardown` and `teardown_error` distinguish the result from `ret
 
 ## Retire a registration
 
-Stop the workspace, expand it under **Projects** and choose **Retire checkout**. Review the path and registration ID, especially when two worktrees have the same label. If you moved the checkout and want to keep its URLs, cancel and reconnect the original directory.
+Stop the workspace, expand it under **Projects** and choose **Remove checkout**. Review the path and registration ID, especially when two worktrees have the same label. If you moved the checkout and want to keep its URLs, cancel and reconnect the original directory.
 
 The review checks the directory identity and shows the repository check from the last status report. Opening the review alone reads no files inside the checkout and runs no Git, jj or Docker commands. It works even if the path is missing, redirected or replaced, or the manifest no longer parses.
 
@@ -108,13 +110,18 @@ alone. These are point-in-time observations. Refresh after making changes.
 
 Check **Reserved local URLs** for every address the edge holds for this registration, including services from earlier runs. The review shows when no URLs were reserved or the edge already retired them. If the list is unavailable or changes, use **Refresh review** before confirming. Also check the last recorded teardown declaration, saved data paths, snapshot names and Compose inventory. A missing or unverifiable record cannot establish what remains on disk or on a Docker engine.
 
-Confirmation permanently retires the registration and **all** its reserved local URLs, including names absent from the last run. It runs no hooks and leaves source, data, snapshots, containers, networks and volumes untouched. A new registration gets new IDs and origins. The inventory at `~/.local/share/parcela/resources/<workspace-id>.json` identifies retained data. Treat private inputs and logs in the retained runtime as sensitive. A fresh registration requires a separate decision before setup.
+**Remove from Parcela** permanently retires the registration and **all** its reserved local URLs, including names absent from the last run. It runs no hooks and leaves source, data, snapshots, containers, networks and volumes untouched. A new registration gets new IDs and origins. The inventory at `~/.local/share/parcela/resources/<workspace-id>.json` identifies retained data. Treat private inputs and logs in the retained runtime as sensitive. A fresh registration requires a separate decision before setup.
 
-If retirement loses its reply, the registration stays reserved. **Finish
-retirement** fetches the current identity for a fresh confirmation. While
-this is pending you cannot start, reconnect or change the registered
-data. Completing the same decision is safe if the edge already retired
-the names.
+If the reply is interrupted, check which files remain. While retirement is pending you cannot start, reconnect or change the registered data. **Finish retirement** confirms only the remaining registration and URL changes. It cannot authorize a hook or delete a folder.
+
+### Delete a linked folder
+
+**Review folder deletion** is a new request with its own approval. Check the entire path under **Folder to delete**, especially for a nested project. **Delete worktree and folder** also retires the registration and all its names. It leaves the main checkout, Git branches, Parcela data, snapshots and dependency resources in place.
+
+- Stop processes that can write to the folder. The user service excludes competing Parcela starts, registrations and moves while deleting. Another program under the same login can still write during the last VCS command.
+- A main checkout, plain directory, missing folder or overlapping registration cannot be deleted this way. Move aside changes, untracked or ignored files and empty directories. Save any commits still reachable only through this worktree. A Git branch or tag can keep a detached commit reachable.
+- For jj, select a non-colocated linked workspace backed by Git. Leave a clean, empty working-copy commit with one parent. Every working-copy file, symlink and executable bit must agree with the recorded tree. Both paths need Git to verify that the object store can return the recorded bytes. A file over 64 MiB or a checkout over 256 MiB needs manual inspection.
+- The browser sends a one-use approval bound to the checkout, revision and name reservation review. The user service checks the physical folder and files again, commits retirement intent and uses the VCS without force. If any check fails or the VCS cannot confirm removal, inspect the folder before continuing. There is no recursive filesystem fallback.
 
 To distinguish similar checkout labels, paste a workspace or run ID in
 **Projects**. Expand the checkout to see its source type. Open **Technical details**

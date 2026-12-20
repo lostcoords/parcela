@@ -1,6 +1,6 @@
 # Service logs in the dashboard
 
-When a service fails, choose **Logs** and check the selected service.
+When a service fails, choose **Logs** beside its name. The checkout's **Logs** button also has a service picker.
 Use **Older** to find what happened before the error. **Newer** takes you
 forward through the same output. **Filter this page** matches the text on
 screen, ignoring case and color codes. A long line can span two pages.

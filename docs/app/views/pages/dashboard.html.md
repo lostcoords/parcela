@@ -27,7 +27,9 @@ For a new project, open its directory in your usual terminal on the host. Run `p
 
 To register a checkout without running its commands, use `parcela init --inputs`. **Add checkout** shows both options.
 
-For a registered project, [browse a sibling or create a Git worktree](/docs/worktrees#find-a-sibling). A new registration is stopped. A private input file belongs to one checkout, so review its required variables before the first run.
+For a project already in **Projects**, choose **New worktree** for Git or **New workspace** for jj. Check the source path, the commit and the folder Parcela will create. Your pending edits stay in the original folder. You can also [register a checkout that already exists](/docs/worktrees#find-a-sibling).
+
+New checkouts stay stopped. Each has its own private inputs. Review the required variables before the first start.
 
 ## Check what Start will run
 
@@ -35,15 +37,31 @@ Choose **Start** to review the checkout. Read **Commands & data**. Check the wor
 
 The confirmation lists variable names. Only the owner supplies [private values](/docs/configuration#private-inputs). If you change the file while the confirmation is open, review the new plan before starting.
 
+## Read service logs
+
+Choose **Logs** beside a service to open its latest output. Colors distinguish common log levels and preserve supported terminal colors. The service picker also lists logs from hooks. Check for secrets before copying any output.
+
+- **Older** and **Newer** page through the output Parcela still has for this run. A very long line can continue onto the next page.
+- **Filter this page** searches the visible page, ignoring case and color codes.
+- **Follow** checks for new output every two seconds while the tab is visible. Scroll up to pause. **Refresh logs** returns to the latest output.
+
+Starting a new run clears the previous logs. Save any output you need before starting again.
+
 ## Restart one service
 
-Open the logs for the failed service. Fix the cause, then choose **Restart** next to that service when available. The run supervisor checks its dependencies again. Other services can continue running.
+After fixing a problem, choose **Restart** beside the service if the button is available. The run supervisor checks its dependencies again. Other services can continue running.
 
 To apply edits to the manifest or private inputs, stop the run and review a new start. Repeating `parcela up` on a running checkout can return the saved plan.
 
+## Share a service
+
+On a running service, choose **Share on LAN** or **Share on Tailscale** if your administrator enabled it. Check the address, audience and duration. [Approve the visitor](/docs/sharing) under **Manage access**. **End sharing** closes that address and leaves the app running on the host.
+
 ## Stop or retire
 
-**Stop** ends the run and its shares. You can reopen the same checkout later. **Retire checkout** gives up its registration and every reserved name. A final teardown command, if the project has one, needs its own approval and can delete data. [Review cleanup choices](/docs/worktrees#retire-a-checkout).
+**Stop** ends the run and its shares. The checkout keeps its local addresses for next time.
+
+For a stopped checkout, **Remove checkout** opens a review. **Remove from Parcela** gives up its registration and addresses while keeping the folder. If you also want to delete the folder, [review the separate deletion step](/docs/worktrees#retire-a-checkout). A final teardown command needs its own approval and can delete data.
 
 ## Use a different computer
 

@@ -61,7 +61,9 @@ The edge stops admitting requests before the run supervisor releases the backend
 
 After a lost connection, the user service checks the saved process identities and the ownership lock. If evidence is missing, it keeps the reservation and reports the uncertainty. An interrupted external stop command may have already taken effect. [Recovery after reboot](/docs/troubleshooting#an-old-stop-is-still-pending) requires a separate owner decision.
 
-A normal stop keeps workspace data and names. Retirement gives up the names. A final hook can have permanent effects and needs a separate local confirmation. See [Retire a checkout](/docs/worktrees#retire-a-checkout).
+A normal stop keeps workspace data and names. Removing a registration gives up its names. A final hook can have permanent effects and needs a separate local confirmation.
+
+Deleting a linked folder takes another review. The user service checks the entire worktree against the recorded files, rejects overlapping registrations and records the pending retirement before asking Git or jj to remove the folder. Recovery can finish the registration change. It never retries file deletion. See [Retire a checkout](/docs/worktrees#retire-a-checkout).
 
 ## Browser access
 

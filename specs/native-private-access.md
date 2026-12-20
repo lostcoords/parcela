@@ -149,6 +149,14 @@ scripts/check-native-device-vm --reviews "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" 
 transport/tsnet/check --edge
 ```
 
+To exercise worktree actions in paired Brave, add the signed Git package and its dependencies to the first command.
+
+```sh
+scripts/check-native-device-vm "$BOOTSTRAP" "$PYTHON" "$SUDO_PACKAGE" "$OPENSSL" "$GIT_PACKAGE" "$ZLIB_NG"
+```
+
+Check for two additional passes. Brave creates a stopped sibling, removes its registration and registers the same folder again. A change on disk invalidates approval to delete it. A fresh confirmation removes only the clean worktree. The [installed checkout fixture](native-worktrees.md) covers jj separately.
+
 The guest has no external interface. Its separate build uses a
 [synthetic SDK archive](../tests/fixtures/embedded/README.md), a test
 certificate verifier and accelerated dashboard renewal. The normal build

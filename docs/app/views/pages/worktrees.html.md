@@ -19,18 +19,24 @@ You can register a checkout in a local or paired browser. Check the full path an
 
 ## Create a checkout
 
+In your local or paired dashboard, open **Projects** and choose the project. Match the source folder, especially if several checkouts have the same name.
+
+| Repository | What to choose | What Parcela creates |
+| --- | --- | --- |
+| Git | **New worktree** | A detached worktree at the commit you reviewed. Your original branch stays where it is. |
+| jj | **New workspace** | A workspace based on the last recorded revision. Edits jj hasn't recorded stay in the source folder. |
+
+Enter a name such as `signup`. Review the destination, project and revision before you confirm. That revision must include `parcela.yaml`. The new checkout stays stopped until you start it.
+
+From a terminal, run the following command.
+
 ```sh
 parcela create signup
 ```
 
-The command prints the new directory. Change to that directory to review `parcela init`, set any [private inputs](/docs/configuration#private-inputs) and start the app with `parcela up`.
+The command prints the new directory. With jj, the terminal command uses the working copy and can record pending edits. Check your changes first. For a particular branch or revision, create the checkout with Git or jj and register it afterward.
 
-| Repository | Starting point |
-| --- | --- |
-| Git | A detached worktree at local `HEAD`. Commit a valid `parcela.yaml` first. Uncommitted changes in the original directory stay there. |
-| jj | A workspace based on the current working copy. Creating it can record pending edits. Review the working copy first. |
-
-For Git, choose the project in your local or paired dashboard. Find the source checkout by its path. Choose **New worktree** to review the commit and destination before Parcela creates anything. For jj, use the CLI. To choose a particular branch or revision, create it with your version control tool and register it afterward.
+Change to the new directory to review `parcela init`, set any [private inputs](/docs/configuration#private-inputs) and start the app with `parcela up`.
 
 If registration fails after creation, inspect the new directory before trying again. Parcela leaves the checkout on disk.
 
@@ -100,7 +106,16 @@ For a break, use `parcela down`. For permanent cleanup, open the stopped checkou
 
 If the project has a final hook, read it first. **Review teardown** shows the exact command and data paths. **Run teardown** can permanently change or delete data. Save anything you need before approving it. Once activated, this registration can't start another run, even if the hook fails.
 
-Choose **Retire checkout** to release the registration and all its names. Retirement runs no hooks. It leaves the source and stored data on disk. If the reply is interrupted, review **Finish retirement** before confirming again.
+For a stopped checkout, choose **Remove checkout**. Check the path, workspace ID and every address that will stop working.
+
+- **Remove from Parcela** releases the registration and its names. It keeps the folder and your edits. Registering that folder again gives it new addresses.
+- **Review folder deletion** checks a linked Git worktree or jj workspace. Check **Folder to delete** carefully. For a project inside a larger repository, the entire linked folder goes away. **Delete worktree and folder** confirms that choice.
+
+Both choices skip teardown and keep Parcela's stored data and snapshots. A main checkout and a plain directory stay on disk.
+
+To delete a linked folder, stop other programs writing to it first. Move or save any changes, including ignored files. Parcela checks the files against the recorded revision and refuses to remove a folder shared with another registration. A jj workspace needs an empty working-copy commit and a separate, linked folder. Both deletion checks need Git to verify the stored files. If the check fails, keep the folder and inspect it on the host.
+
+If a removal gets interrupted, check which files still exist. **Finish retirement** completes the registration change. It never retries folder deletion.
 
 ## Share with another device
 
