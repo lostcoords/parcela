@@ -849,7 +849,8 @@
       header.append(badge(service.status));
       if (detail) header.append(text(detail, 'muted'));
       if (ws.run && !preparationPending(ws)) {
-        const show = button('Logs', () => logs(ws, name),
+        const stream = ws.teardown && name === 'teardown' ? 'hooks_teardown' : name;
+        const show = button('Logs', () => logs(ws, stream),
           { glyph: 'logs', classes: 'quiet service-logs', key: 'service-logs-' + ws.run + '-' + name });
         show.setAttribute('aria-label', 'View ' + clean(name) + ' logs');
         const actions = div('actions', show);
@@ -2283,7 +2284,8 @@
     async function load(refresh, cursor = null, live = false) {
       clearTimeout(timer);
       const turn = ++request;
-      const current = () => turn === request && id === modal && state && (!live || following);
+      const ownsView = () => turn === request && id === modal && state;
+      const current = () => ownsView() && (!live || following);
       const fromTop = !!cursor && cursor === page?.newer;
       $('#failure').hidden = true;
       if (!live) {
@@ -2336,7 +2338,7 @@
           fail(cursor ? new Error('This log page is unavailable. Refresh logs to see the latest output.') : error);
         }
       } finally {
-        if (current()) {
+        if (ownsView()) {
           reload.disabled = false;
           search.disabled = !page;
           schedule();

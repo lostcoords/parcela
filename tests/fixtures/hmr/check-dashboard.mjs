@@ -645,6 +645,8 @@ try {
   await click('Stop', env('storefront'));
   await confirm('Stop environment', '/api/workspaces/' + workspaceId(1) + '/down', { run: workspaceId(101) });
 
+  const runningServices = workspaces[0].services;
+  workspaces[0].services = [{ name: 'teardown', status: 'running', restartable: false }];
   workspaces[0].teardown = 'running';
   await click('Refresh');
   await click('Stop', env('storefront'));
@@ -659,7 +661,12 @@ try {
   await dialog.getByRole('combobox').selectOption('teardown');
   await dialog.getByText('old service').waitFor();
   await click('Done', dialog);
+  await click('View teardown logs', env('storefront'));
+  await dialog.getByText('final hook').waitFor();
+  assert.deepEqual(logReads, ['hooks_teardown', 'teardown', 'hooks_teardown']);
+  await click('Done', dialog);
   logList = usualLogs;
+  workspaces[0].services = runningServices;
   delete workspaces[0].teardown;
   await click('Refresh');
 
@@ -1545,6 +1552,18 @@ try {
   assert.equal(await follow.getAttribute('aria-pressed'), 'false');
   await finishLive({ json: latest });
   assert.equal(await output.innerText(), history.lines.join('\n'));
+  // A failed poll clears its page and disables filtering until a fresh read.
+  await click('Follow', dialog);
+  await dialog.getByText('Page 2 of 2').waitFor();
+  const failPoll = await holdLog('web', () => {});
+  await failPoll({ status: 409, json: { error: 'log changed' } });
+  await dialog.locator('#failure').waitFor();
+  assert.equal(await follow.getAttribute('aria-pressed'), 'false');
+  assert(await filter.isDisabled());
+  assert.equal(await output.innerText(), '');
+  await click('Refresh logs', dialog);
+  await dialog.getByText('Page 2 of 2').waitFor();
+  assert(await filter.isEnabled());
   await page.unroute(logRoute, pages);
   await page.setViewportSize({ width: 1366, height: 900 });
   await click('Done', dialog);
