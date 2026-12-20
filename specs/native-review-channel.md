@@ -255,6 +255,16 @@ The provider and peer are simulated. No private GitHub repository, actual
 Mac, tailnet, operator DNS or production image was involved. Browser scripts
 can retain delivered data after the guest ends. Keep B10–B12 and N10 open.
 
+### Static sites with multiple assets
+
+At `99b7bcae` the channel check verified GET and HEAD against the approved
+HTML, JavaScript module, stylesheet and nested image. Chromium and Brave
+on Linux each passed all 15 browser cases, including rendering the four
+files together from synthetic PR 44. On Stop, the guest exited and the
+slot became available in 180 ms and 179 ms respectively. The tests used
+local certificates, synthetic approval and an isolated guest. They did
+not exercise a GitHub reviewer or a public certificate.
+
 ### Vite hot updates inside the guest
 
 Run the optional browser workload on Linux x86-64 after seeding the npm
@@ -283,7 +293,9 @@ It fails any missed update without retrying. With this spacing, Chromium
 connection. Each update required both a Vite module frame and a changed
 value in the original document. Stop closed the socket, reaped the VM
 and released the slot in 158 and 229 ms respectively. Both runs used
-local test certificates, simulated peers and synthetic approval.
+local test certificates, simulated peers and synthetic approval. At
+`99b7bcae` the same HMR workload passed again. Stop closed the socket,
+reaped the guest and released the slot in 206 ms and 239 ms respectively.
 
 ### Cancellation during startup
 

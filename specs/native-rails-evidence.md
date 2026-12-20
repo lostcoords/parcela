@@ -8,6 +8,22 @@ The second run passed all 15 groups, including explicit checks on the form token
 
 The native candidate was based on `52982be8`. The test used Linux 7.2.11, QEMU 11.1.4 with KVM, Ruby 3.4.10, Rails 8.1.4.1, Puma 8.2.0 and Vite 8.4.4.
 
+## A service exits between reports
+
+A two-listener regression failed at `227d73ee`. The API closed its socket
+while its owner still reported both services ready. The agent withdrew
+the web service too. At `877512b3` the same test preserved the web
+service's handle through both the old report and the next degraded
+report. Named port ownership and listener identity checks still apply.
+
+At `7ead9674` the installed Chromium dashboard kept the original Rails
+Live stream through a Vite restart, a Vite exit with code 23 and recovery.
+The test checks for fresh events after each transition and rejects
+reconnection. In the separate two-account workload, Chromium and Brave
+received 905 and 903 events respectively over 100 cycles in 90.4 seconds.
+Both browsers applied all 12 edits. There were no page reloads or WSS,
+SSE or HTTP/2 reconnects.
+
 ## One login and two Git worktrees
 
 With the `317a3c30` Linux x86-64 core archive and the `680f16f3` fixture,

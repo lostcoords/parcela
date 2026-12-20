@@ -60,4 +60,18 @@ All three fixtures passed. They called the store code directly after checking th
 
 When extraction wrote a new bundle and then failed, Parcela withdrew the new source and refreshed again. It detected a simulated successful rollback that left the root trusted. A failed removal left the source absent and retrying cleared the stale bundle.
 
-The interactive sudo challenge and confirmation, actual Debian and Red Hat utilities, real sleep and boot, macOS, deployed domain rotation and integration with machine enrollment remain unverified here. The fixtures never modify host trust, install a service or connect to a remote network.
+The same test at `011691d6` also passed with Debian's actual
+`/usr/sbin/update-ca-certificates` inside a Debian 13.8 arm64 guest
+running under QEMU system emulation. Run the command above as an
+unprivileged Debian user with subordinate ID ranges, `uidmap`, `util-linux`,
+`ca-certificates` and OpenSSL. The test copies the utility and its shell
+tools into the disposable root. It starts with an empty configuration
+and copies no administrator anchors or update hooks. The nested root
+passed the same selection, failure, rollback and retirement checks.
+The outer guest's CA bundle digest was unchanged. The Arch run with its
+two additional driver stubs passed separately.
+
+The interactive sudo challenge and confirmation, actual Red Hat utility,
+macOS approval and deployed domain rotation remain unverified here.
+The fixtures never modify host trust, install a service or connect to a
+remote network.

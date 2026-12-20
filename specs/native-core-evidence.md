@@ -1,4 +1,4 @@
-# N1 · Native core on Linux x86-64
+# N1 · Native core installation
 
 [Installation contract](native-ingress-contract.md#what-one-installation-includes) · [Disposable guest guide](native-installation.md)
 
@@ -112,3 +112,57 @@ published or installed on a working computer.
 The table omits Linux arm64 and macOS x86-64. Their native builds have
 not been verified. N1 still requires clean macOS hosts, system trust and
 the remaining target installations.
+
+## Linux archives at `dc3bd4a0f199`
+
+On 20 December 2026 UTC both Linux x86-64 archives passed verification.
+The binaries referenced glibc symbols up to `GLIBC_2.39`. Check the host
+runtime before using an archive on a different distribution. No result
+here establishes compatibility with an older C library.
+
+| Options | Bytes | Rust source links | Archive SHA-256 |
+| --- | ---: | ---: | --- |
+| Core | 7,714,989 | 136 | `10d33d4e07e3f38f5efd9f816bc4d9cb59d111d4be709c311dff0f695523f597` |
+| LAN and embedded tailnet | 18,641,148 | 244 | `af38120330e7790202b3615778a6c2b2a99d40359d6faf5252cb44ea8e86db52` |
+
+The core archive passed all seven installation and upgrade groups in
+the networkless Arch guest. The two Git worktrees kept their original
+connections through 100 cycles in 89.3 seconds. Chromium and Brave each
+received 893 consecutive Rails events and applied 12 Vite updates. All 20
+cutover checks passed, including browser decisions about retained data
+and preservation of the independent Caddy process and listener.
+
+## Additional architecture checks
+
+On an Apple silicon Mac, the `531ad6b0` debug binary built for
+`x86_64-apple-darwin` ran under Rosetta. The targeted native library
+selection passed 250 tests with six ignored. Listener checks and
+read-only trust checks passed. The Rust processes ran as Intel binaries.
+The C test harness was compiled for Apple silicon. This covers neither an
+Intel Mac installation nor an administrator-approved trust change.
+
+A frozen Linux arm64 cross-build at `b18a746b` used the Rust 1.95.0
+target library checked against the local toolchain manifest and signed
+Arch cross-compiler packages. The build ran in a networkless user
+namespace. ELF inspection identified an AArch64 executable. The earlier
+`531ad6b0` build ran `--version` under QEMU user mode. The targeted
+user-mode library run at `227d73ee` had 52 passes, one ignored case and
+a failure in
+`native_status_v1_fields`. That test passed under a full arm64 Linux
+kernel in the following guest. The cause of the user-mode difference
+was not established.
+
+QEMU 11.1.4 system emulation booted a disposable Debian 13.8 arm64
+initramfs from packages checked against the signed Debian release index.
+The kernel was `6.12.117+deb13-cloud-arm64` with systemd 257.13. The VM
+had four virtual CPUs, 2,600 MiB of RAM and no network adapter. The
+release executable had SHA-256
+`313c8818ab42ede2ca255a8aa5692a8798e5fe5ac5c952c8c3b8cf221cba498d`.
+
+The guest provisioned Alice and Bob on HTTPS port 32443 and backend
+ports 38300–38331. Both logins ran `init` and `up` concurrently. Process
+UIDs, application PIDs and the exact certificate name matched over
+IPv4 and IPv6 using the exported CA. Bob could not stop Alice's
+workspace. When Alice stopped, Bob's run and response stayed unchanged.
+Removal retained both project files and a repeated removal was a no-op.
+The archive builder and native hardware remained outside this check.
