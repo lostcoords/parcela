@@ -2,8 +2,8 @@ Kiln.configure do |config|
   config.output = Rails.root.join("../target/docs").to_s
   config.url = "https://parcela.run"
   config.not_found = "/404"
-  # The installer and the schema live at the site root.
-  config.files = { "install.sh" => "install.sh", "schema/v1.json" => "schema/v1.json" }
+  # Development and the static build use the same committed schemas.
+  config.files = Downloads::ROOT.to_h { |url, source| [ url.delete_prefix("/"), "../#{source}" ] }
 end
 
 Kiln.pages do

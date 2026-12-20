@@ -89,9 +89,20 @@ module ApplicationHelper
 
     images = JSON.parse(output)
     blocks.each_with_index do |(block, title, code), index|
-      image = tag.img(src: images.fetch(index), alt: title, loading: "lazy")
+      image = images.fetch(index)
+      # The column can be narrow even on a large screen with both sidebars
+      # open. The figure chooses one layout based on available inline space.
+      picture = tag.div(class: "diagram-art") do
+        wide = tag.img(src: image.fetch("src"), alt: title)
+        if image["narrow"]
+          safe_join([ wide, tag.img(src: image["narrow"], alt: title) ])
+        else
+          wide
+        end
+      end
       source = lc_collapsible(title: "Mermaid source", variant: :plain) { tag.pre(code) }
-      block.replace(tag.figure(safe_join([ tag.div(image, class: "diagram-scroll", tabindex: 0), source ]), class: "mermaid").to_s)
+      caption = tag.figcaption(title, aria: { hidden: true })
+      block.replace(tag.figure(safe_join([ picture, caption, source ]), class: "mermaid").to_s)
     end
   end
 end

@@ -9,10 +9,10 @@
         <%= lc_text "Switch branches in the example to see the local HTTPS names for both services.", tone: :muted %>
       <% end %>
       <%= lc_tabs id: "print-preview", label: "Example worktree" do |tabs| %>
-        <% HomeHelper::SHOP_PREVIEWS.each do |branch, host| %>
+        <% HomeHelper::SHOP_PREVIEWS.each do |branch, (host, api)| %>
           <% tabs.panel branch do %>
             <dl class="branch-preview">
-              <% { "Storefront" => "#{host}.localhost:1443/prints", "API" => "api-#{host}.localhost:1443" }.each do |service, address| %>
+              <% { "Storefront" => "#{host}.localhost:1443/prints", "API" => "#{api}.localhost:1443" }.each do |service, address| %>
                 <div>
                   <dt><%= service %></dt>
                   <dd><%= lucide("lock") %><code><%= address %></code></dd>
@@ -28,7 +28,7 @@
     <%= lc_card as: :article, padding: :lg, class: "tile" do %>
       <%= lc_stack gap: :tight do %>
         <%= lc_heading "Find a failing service", level: 3 %>
-        <%= lc_text "Check what’s running and read the logs for just this worktree.", tone: :muted %>
+        <%= lc_text "Open the dashboard and check the logs for the service that failed.", tone: :muted %>
       <% end %>
       <%= lc_tabs id: "process-preview", label: "Example environment" do |tabs| %>
         <% tabs.panel "Status" do %>
@@ -46,13 +46,13 @@
           </div>
         <% end %>
       <% end %>
-      <%= lc_link "Inspect a running app", "/docs/cli#ui", class: "mt-auto" %>
+      <%= lc_link "Inspect a running app", "/docs/dashboard", class: "mt-auto" %>
     <% end %>
 
     <%= lc_card as: :article, padding: :lg, class: "tile" do %>
       <%= lc_stack gap: :tight do %>
         <%= lc_heading "Start with the same data", level: 3 %>
-        <%= lc_text "Copy a stopped worktree’s declared files and SQLite data into a fresh checkout to reproduce a bug.", tone: :muted %>
+        <%= lc_text "Save a snapshot of the files and SQLite databases the project lists. Restore it in a fresh checkout to reproduce a bug.", tone: :muted %>
       <% end %>
       <div class="snapshot-sample" aria-hidden="true">
         <code>shop</code><%= lucide("arrow-right") %><code>snapshot</code><%= lucide("arrow-right") %><code>fix</code>
@@ -62,14 +62,14 @@
 
     <%= lc_card as: :article, padding: :lg, class: "tile wide" do %>
       <%= lc_stack gap: :tight do %>
-        <%= lc_heading "Put a timer on a preview", level: 3 %>
-        <%= lc_text "Start a local review worktree. After an hour, Parcela stops its services and keeps your code and data.", tone: :muted %>
+        <%= lc_heading "Give a change its own checkout", level: 3 %>
+        <%= lc_text "Create a worktree called review. It stays stopped until you check its commands and start the app.", tone: :muted %>
       <% end %>
-      <div class="timed-command">
-        <code id="review-example">parcela create review --up --no-share --ttl 1h</code>
-        <%= lc_copy_button "Copy timed preview command", source: "review-example", icon_only: true, size: :sm %>
+      <div class="checkout-command">
+        <code id="review-example">parcela create review</code>
+        <%= lc_copy_button "Copy worktree command", source: "review-example", icon_only: true, size: :sm %>
       </div>
-      <%= lc_link "Set a time limit", "/docs/cli#time-limits-for-previews", class: "mt-auto" %>
+      <%= lc_link "Create a checkout", "/docs/worktrees#create-a-checkout", class: "mt-auto" %>
     <% end %>
   </div>
 </section>

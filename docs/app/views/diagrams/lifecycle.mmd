@@ -1,0 +1,9 @@
+flowchart TD
+    Up(["parcela up"]) --> Reserve["Reserve names and ports"]
+    Reserve --> Start["Run setup if needed<br/>Start services in order"]
+    Start --> Check{"Ready?"}
+    Check --> Ready("Ready<br/>Open HTTPS routes")
+    Check --> Timeout["Startup timeout<br/>Stop services"]
+    Ready --> Stop["parcela down<br/>Close routes and stop"]
+    Timeout --> Keep(["Keep names and data"])
+    Stop --> Keep

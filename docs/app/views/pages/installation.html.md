@@ -1,0 +1,79 @@
+# Install Parcela for a machine
+
+One administrator installs the native build and enrolls each developer's existing login. After that, developers run Parcela as themselves. The installation owns HTTPS. The application runs with the permissions of the developer who started it.
+
+**The native build is a Linux pilot.** Its archives are unsigned. Use a clean test machine and a trusted build. The [published CLI](/docs/released) has its own installer. A full native macOS installation still needs verification.
+
+![Both logins use the same HTTPS listener. Each owner has a separate agent and private state.](../diagrams/native-ownership.mmd)
+
+## Check the machine
+
+Use a Linux host with systemd and a filesystem that records directory creation times. Check which executable each login finds with `type -a parcela`. Check both loopback addresses for port 1443. An existing listener blocks installation.
+
+If another version is already running, preserve its projects and data. Identify its active processes and any private sharing rules before arranging a maintenance window. The native installer can't import an old registry. The [retirement procedure](https://github.com/lostcoords/parcela/blob/main/specs/native-cutover.md) covers a specific Linux 0.14 layout. Don't apply it to other versions.
+
+## Build and verify an archive
+
+Work as a regular user on the target platform. Start with a trusted source revision, a Rust toolchain and a C compiler. The [package instructions](https://github.com/lostcoords/parcela/blob/main/specs/native-package.md) list the Python, jj and cargo-about prerequisites.
+
+```sh
+cargo fetch --locked
+archive=$(scripts/package-native)
+scripts/package-native --verify "$archive" --extract-to target/inspect-native
+target/inspect-native/parcela --version
+```
+
+The output directory must be new. Check the source revision in `provenance.json` and the hashes against your trusted build record. A checksum stored beside the archive can detect damage. Anyone able to replace both files could also change the checksum.
+
+Stage the verified executable at `/opt/parcela/staging/parcela`. The administrator must own the file and every parent directory. Other accounts must have no write access to them. Check the staged digest again before running it with elevated privileges.
+
+## Enroll developers
+
+Replace `alice` and `bob` with participating local logins. Keep project deployment accounts out of the list. Run these commands as administrator. Read the plan before applying it.
+
+```sh
+/opt/parcela/staging/parcela install --account alice --account bob --plan
+/opt/parcela/staging/parcela install --account alice --account bob
+```
+
+The plan lists both exact loopback sockets, the accounts and the service files. A new account shows a provisional path until installation assigns its permanent ID. The default port is 1443. To choose 443, supply `--port 443` to both commands. Both addresses must be free.
+
+The installer places the executable in `/opt/parcela/bin` and links it from `/usr/local/bin`. It starts the HTTPS socket and two services under separate identities. The issuer signs local certificates. The edge accepts browser requests.
+
+## Check both logins
+
+Record the CA fingerprint from the installation result. Ask each developer to open a fresh login and run the following commands.
+
+```sh
+type -a parcela
+parcela --version
+parcela --json doctor
+```
+
+Check `ready` and `next`. An old terminal or editor may still have the groups it inherited before enrollment. Check the output of `id -Gn` in that session. Open a new one before changing file permissions.
+
+A new installation doesn't add the root CA to system trust. Each developer can [check the fingerprint and choose how to trust it](/docs/getting-started#open-the-https-address).
+
+## Manage a policy file
+
+To repeat an installation, store the intended policy in a separate administrator-owned file. Check the [policy schema](/schema/native/policy-v1.json). Keep the generated machine file under `/etc/parcela` under installer control.
+
+```yaml
+schema: 1
+local:
+  port: 1443
+accounts:
+  - login: alice
+    max_runs: 4
+  - login: bob
+```
+
+Use `parcela install --policy /etc/parcela-policy.yaml --plan`. After review, repeat the command without `--plan`. Omitting a login keeps its enrollment. To withdraw one, plan `parcela install --disable alice --plan`. A disabled account keeps its private state locked. Explicit re-enrollment starts with an empty account.
+
+The standard archive is local only. Boot activation, LAN sharing and a private network device each require an [optional build and policy](/docs/shared-machines). A project can't turn them on.
+
+## Upgrade or remove Parcela
+
+Preview an upgrade with the new, verified executable and `install --plan`. If a run blocks maintenance, the plan names its owner and returns an error. Have the owner stop that run before continuing. A port change also changes browser origins, so update bookmarks.
+
+For removal, run `parcela uninstall --plan` as administrator. Check the paths and affected accounts. Then run `parcela uninstall`. It keeps account data. Removing trust is a [separate decision](/docs/cli#trust). Record the old CA fingerprint before removing the installation.

@@ -1,72 +1,43 @@
 # How it works
 
-Run `parcela up --detach` in the main checkout of a web project named `shop`. By default, its URL is `https://shop.localhost:1443`. The URL stays the same when you restart, even if the web server gets a different port. Parcela runs the processes and tells Caddy which port belongs to each name.
-
-## Where Parcela runs
-
-The first HTTP environment starts a background server under your OS user. `parcela ui` can start it too and gives you a private dashboard link. `parcela server` reports its status without starting it. You need no Parcela account.
-
-A [shared machine](/docs/shared-machines) can have one CLI installation and a server per user. Each account manages its own Caddy. A separate front proxy is optional. [Compare the listeners](/docs/shared-machines#how-the-listeners-fit-together) before choosing how to share.
+Start two worktrees and each server can listen on a different port. The browser uses one HTTPS port for both. The hostname selects the checkout.
 
 ## The pieces
 
-Each running environment has one supervisor, called its **owner**. It holds `owner.lock`, runs your hooks and services, and checks readiness. The account’s server supervises Caddy, renews HTTP routes and serves the dashboard. Stopping one environment leaves the others running.
+![A project can have two checkouts. Each has its own workspace ID, data directory and running services.](../diagrams/ownership.mmd)
 
-![The CLI starts an owner for this checkout. The owner runs services and publishes routes to the shared Caddy process.](../diagrams/ownership.mmd)
+A **project** describes how to start your app. A **workspace** records one checkout and its data location. Each start creates a **run**. A run can include a web server, a worker or any other foreground command the project needs.
 
-Each HTTP service gets its own `$PORT`, normally between 20000 and 29999. A worker without HTTP needs no port. You can run a project made up entirely of workers without starting Caddy.
-
-Use [`parcela config`](/docs/cli#config) to manage the proxy, trust, sharing defaults and the `ports.backend` range. The default settings file is `~/.config/parcela/config.yaml`. Parcela keeps its runtime state separately, by default in `~/.local/state/parcela`.
-
-| Path under the state directory | What it holds |
-| --- | --- |
-| `registry.sqlite3` | Projects, environments, names, sessions and port leases |
-| `environments/<id>/` | The owner record, process logs, opened URLs in `opens.json` and project data |
-| `proxy/` | Caddy configuration, route leases and the local certificate authority |
+A workspace can exist without a run. You can change branches in the same directory and keep its local addresses. A sibling directory gets a different identity.
 
 ## Names
 
-Suppose `shop` has a web service and an API with `http.subdomain: api`. You create a jj workspace or Git worktree called `signup` alongside the main checkout.
+| What you open | Example host |
+| --- | --- |
+| Main checkout | `shop-k4h7nv2q5z.localhost` |
+| Signup worktree | `signup-shop-p3v6wc4m7h.localhost` |
+| API in the signup worktree | `api-signup-shop-b5w3mg36n4.localhost` |
 
-| Checkout | Service | Hostname |
-| --- | --- | --- |
-| Main | Web | `shop.localhost` |
-| Main | API | `api-shop.localhost` |
-| Signup | Web | `signup-shop.localhost` |
-| Signup | API | `api-signup-shop.localhost` |
-| All checkouts | Dashboard | `parcela-dashboard.localhost` |
+Each HTTP service gets a reserved name. The readable part helps you recognize it. The suffix distinguishes reservations, even when two developers chose the same label. Read the complete URL from `parcela status`. The default installation adds `:1443`.
 
-Browsers resolve `.localhost` to loopback without DNS configuration or changes to `/etc/hosts`. Parcela joins the service, environment and project names with hyphens. That keeps each app name one label deep, so one wildcard such as `*.dev.example.com` covers all four app hostnames when you share a domain.
+The service without a subdomain owns the main address. Workers have no browser address. The dashboard has a separate hostname and its own sign-in.
 
 ## A request
 
-By default Caddy accepts HTTPS at `127.0.0.1:1443`. Its local certificate authority signs the certificates. If you install the optional [relay](/docs/cli#relay), a system service managed by launchd or systemd forwards port 443 to Caddy. You can then use `https://shop.localhost` without typing the port.
+![The browser sends HTTPS to the edge. Only a current route reaches the verified server through its owner's agent.](../diagrams/request.mmd)
 
-![Caddy terminates HTTPS, then sends page loads through the badge injector and other app requests directly to the web server.](../diagrams/request.mmd)
+The HTTPS edge checks the requested name against an active registration. The account agent checks the server listening on the assigned port. A different process that takes over the port can't inherit the old route.
 
-Caddy uses the hostname to find the app. With the badge enabled, top-level page loads pass through the injector so it can add the debug menu. Requests for the menu under `/_parcela/` and the dashboard go to a private Unix socket. Assets, API calls and WebSockets go straight to the app.
-
-Every second, the proxy renews a short lease for each active route. Five seconds after the last renewal, Caddy stops forwarding requests for that route. A local app URL without a working route returns HTTP 503.
-
-All local accounts can reach the app's loopback ports. The dashboard requires a private sign-in link from `parcela ui`. Each local app needs separate approval for its project controls. See [Shared machines](/docs/shared-machines) for the two-account setup.
+Parcela forwards the hostname the browser used. Configure your app to accept that host. For links and callbacks, use the public HTTPS origin in `PARCELA_URL`.
 
 ## Sharing
 
-Sharing is off by default. Choose a flag for the run or set a default with `parcela config`. Use `--no-share` to disable all sharing for a new run. For an existing shared environment, use `parcela restart --detach --no-share`.
+![Starting a local app leaves it private. Sharing one service and approving one visitor are separate decisions.](../diagrams/sharing.mmd)
 
-![The LAN, domain and tailnet routes reach the same app. Approval is required for LAN and optional for domain routes.](../diagrams/sharing.mmd)
-
-- **`--lan`** advertises `shop.local` over mDNS using Bonjour or Avahi. Each browser needs approval. Use the account’s port (1443 by default), the macOS redirect or a [shared Linux LAN relay](/docs/shared-machines#share-on-the-lan) on port 443.
-- **`--domain dev.example.com`** publishes `shop.dev.example.com`. A [front proxy](/docs/shared-machines#route-a-shared-domain) can forward HTTP to `127.0.0.1:1480`. With a [Tailscale Service](/docs/shared-machines#use-a-tailscale-service), encrypted traffic goes straight to your account’s Caddy. Either way, you can require [browser approval](/docs/shared-machines#choose-who-can-open-the-app).
-- **`--tailscale`** runs Tailscale Serve for each HTTP service. Tailnet devices use the returned `.ts.net` URLs. Caddy checks the requested host and the current run’s lease on a private socket before forwarding traffic. Tailnet policy controls access. Parcela never uses Funnel.
+A private network address in the launch plan tells the app which origin it may need to accept. Publishing the address requires a [share grant](/docs/sharing). Opening the app also requires browser approval.
 
 ## Lifecycle
 
-1. **Register.** `parcela up` finds `parcela.yaml` and reserves names for the checkout. A ready environment is reused.
-2. **Prepare.** For HTTP services, Parcela starts your account’s server if needed. The owner leases ports and starts the services required by hooks. It runs `setup` when due, then `prestart`.
-3. **Serve.** The owner starts the remaining services in dependency order and waits for readiness checks. It verifies the app owns its listener before publishing routes. A detached start prints the URLs once ready.
-4. **Stop.** `parcela down` withdraws routes and stops dependents first. The owner runs each configured stop command, sends SIGTERM to the process group, then sends SIGKILL after 10 seconds if needed. It marks the session stopped when shutdown succeeds. Source and runtime data stay in place.
+`parcela down` ends the run. The reserved name stays in your account so a later run can use it again. The dashboard can show a reserved name even when there's no process behind it.
 
-After a reboot, the registry can still show the previous session as ready even though the owner is gone. If you enabled [autostart](/docs/cli#autostart), Parcela runs `up --detach` at login for environments left running, with their previous sharing flags. Otherwise, start them when you need them.
-
-See [Architecture](/docs/architecture) for the locks, recovery rules, proxy updates and a map of the source code.
+Stopping an app leaves its data in place. To give up a name permanently, [retire the registration](/docs/worktrees#retire-a-checkout). For the underlying permission checks, see [Architecture](/docs/architecture).

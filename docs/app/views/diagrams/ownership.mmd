@@ -1,10 +1,12 @@
 flowchart TD
-    Start["parcela up --detach"] -->|"starts"| Owner["Environment owner"]
-    CLI["parcela status or down"] -->|"Unix control socket"| Owner
-    Start -->|"reuses or starts"| Proxy["Parcela proxy"]
-    Owner -->|"leases ports"| Registry["SQLite registry"]
-    Owner -->|"runs"| Services["Hooks and services"]
-    Services -->|"project writes"| Data["PARCELA_DATA_DIR"]
-    Owner -->|"private refresh socket"| Proxy
-    Proxy -->|"verifies generation"| Registry
-    Proxy -->|"private admin socket"| Caddy["Account Caddy"]
+    Project(["shop · parcela.yaml"])
+    subgraph A["Main"]
+        Main["Workspace A<br/>Private files"]
+        Main --> Original("Run A<br/>Web + worker")
+    end
+    subgraph B["Signup"]
+        Signup["Workspace B<br/>Private files"]
+        Signup --> Preview("Run B<br/>Web + worker")
+    end
+    Project --> Main
+    Project --> Signup

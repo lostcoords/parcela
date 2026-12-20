@@ -41,9 +41,9 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
       if (await heading.count()) {
         const lines = await heading.evaluate(el => el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight));
         assert.ok(lines < 2.1, `Hero wraps at ${width}px`);
-        const commands = await page.locator('.install-command').all();
+        const commands = await page.locator('.version-command').all();
         assert.equal(commands.length, 2);
-        for (const sample of await page.locator('.demo-address, .demo-branch, .terminal:visible .line, .bento article, .service-sample:visible, .snapshot-sample, .branch-preview:visible, .timed-command').all()) {
+        for (const sample of await page.locator('.demo-address, .demo-branch, .terminal:visible .line, .bento article, .service-sample:visible, .snapshot-sample, .branch-preview:visible, .checkout-command').all()) {
           assert.ok(await sample.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
             `Example clipped at ${width}px in ${await sample.getAttribute('class')}`);
         }
@@ -53,8 +53,18 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
             const button = el.querySelector('button').getBoundingClientRect();
             return text.scrollWidth <= text.clientWidth && text.getBoundingClientRect().right <= button.left &&
               button.right <= el.getBoundingClientRect().right;
-          }), `Install command overlaps or clips at ${width}px`);
+          }), `Version command overlaps or clips at ${width}px`);
         }
+      }
+      for (const figure of await page.locator('figure.mermaid').all()) {
+        const image = figure.locator('img:visible');
+        assert.equal(await image.count(), 1, `Expected one layout at ${width}px`);
+        await image.scrollIntoViewIfNeeded();
+        assert.ok(await image.evaluate(async img => {
+          await img.decode();
+          return img.naturalWidth > 0 && img.naturalHeight > 0 &&
+            img.width <= img.parentElement.clientWidth;
+        }), `Broken or clipped diagram at ${width}px`);
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         `${page.url()} overflows at ${width}px`);
@@ -89,10 +99,10 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   }
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const command = page.locator('.hero .install-command');
-  await command.getByRole('button', { name: 'Copy install command' }).press('Enter');
+  const command = page.locator('.hero .version-command');
+  await command.getByRole('button', { name: 'Copy version command' }).press('Enter');
   await page.waitForFunction(() => window.copied && window.copied === window.copyEvent);
-  assert.equal(await page.evaluate(() => window.copied), 'curl -fsSL https://parcela.run/install.sh | sh');
+  assert.equal(await page.evaluate(() => window.copied), 'parcela --version');
   assert.equal(await page.evaluate(() => window.copied), await command.locator('code').textContent());
   const terminal = page.getByRole('tablist', { name: 'Compare startup commands' });
   const results = page.locator('.terminal:visible .result');
@@ -103,16 +113,16 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
 
   const worktree = page.getByRole('tablist', { name: 'Example worktree' });
   await worktree.getByRole('tab', { name: 'main' }).press('ArrowRight');
-  await page.locator('.branch-preview:visible').getByText('gallery-shop.localhost:1443/prints', { exact: true }).waitFor();
-  await page.getByText('api-gallery-shop.localhost:1443', { exact: true }).waitFor();
+  await page.locator('.branch-preview:visible').getByText('gallery-shop-p3v6wc4m7h.localhost:1443/prints', { exact: true }).waitFor();
+  await page.getByText('api-gallery-shop-b5w3mg36n4.localhost:1443', { exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Logs', exact: true }).click();
   await page.getByText('Redis connection refused', { exact: false }).waitFor();
   await checkWidths();
   await page.getByRole('tab', { name: 'Status', exact: true }).click();
   await page.getByText('Failed', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Copy timed preview command' }).click();
-  await page.waitForFunction(() => window.copied === 'parcela create review --up --no-share --ttl 1h');
-  const question = page.locator('.questions details').filter({ hasText: 'Does it work with my project?' });
+  await page.getByRole('button', { name: 'Copy worktree command' }).click();
+  await page.waitForFunction(() => window.copied === 'parcela create review');
+  const question = page.locator('.questions details').filter({ hasText: 'Can I use my existing server?' });
   await question.locator('summary').press('Enter');
   assert.ok(await question.locator('p').isVisible());
   await question.locator('summary').press('Space');
@@ -131,8 +141,8 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await menu.locator('summary').click();
   await menu.getByRole('link', { name: 'How it works' }).click();
   await page.waitForURL('**/docs/how-it-works');
-  assert.equal(await page.locator('figure.mermaid img').count(), 3);
-  for (const image of await page.locator('figure.mermaid img').all()) {
+  assert.equal(await page.locator('figure.mermaid img:visible').count(), 3);
+  for (const image of await page.locator('figure.mermaid img:visible').all()) {
     await image.scrollIntoViewIfNeeded();
     await image.evaluate(img => img.decode());
   }
@@ -164,11 +174,17 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   assert.equal((await page.locator('pre').first().textContent()).trim(), copied.trim());
   assert.deepEqual(errors, []);
 
+  await page.goto('https://parcela.run/docs/architecture');
+  await checkWidths();
+  await page.goto('https://parcela.run/docs/sharing');
+  await checkWidths();
+  assert.deepEqual(errors, []);
+
   const plain = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 320, height: 720 } });
   await plain.route('**/*', serveBuild);
   await plain.goto('https://parcela.run/');
   assert.ok(await plain.getByRole('link', { name: 'Install with your agent' }).isVisible());
-  assert.equal(await plain.locator('.agent-install button:visible, .install-command button:visible').count(), 0);
-  assert.equal(await plain.locator('.hero .install-command code').textContent(), 'curl -fsSL https://parcela.run/install.sh | sh');
+  assert.equal(await plain.locator('.agent-install button:visible, .version-command button:visible').count(), 0);
+  assert.equal(await plain.locator('.hero .version-command code').textContent(), 'parcela --version');
   assert.ok(await plain.locator('.hero .agent[data-state=current]').isVisible());
 });

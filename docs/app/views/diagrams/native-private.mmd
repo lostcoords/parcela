@@ -1,10 +1,14 @@
 flowchart TD
-    Terminal["Owner terminal"] -->|"compare peer and code"| Agent["Account agent"]
-    Owner["Paired browser"] -->|"device name and passkey"| Edge["Private HTTPS edge"]
-    Edge -->|"current peer and session"| Agent
-    Agent -->|"approve one visitor"| Gate["App admission"]
-    Visitor["App visitor"] -->|"Service or operator domain"| Edge
-    Edge -->|"exact app destination"| Gate
-    Gate -->|"approved browser only"| Service["Verified app connection"]
-    Gate -.->|"last app status for this browser"| Agent
-    Agent -.->|"withdraw one grant"| Gate
+    Device(["Private HTTPS"])
+    subgraph Owner["Owner"]
+        Peer["Pair over SSH<br/>Compare codes"]
+        Peer --> Key["Sign in with<br/>a passkey"]
+        Key --> Controls("Dashboard")
+    end
+    subgraph App["Visitor"]
+        Visitor["Open the link<br/>Request access"]
+        Visitor --> Code["Owner checks<br/>the code"]
+        Code --> View("Shared app")
+    end
+    Device --> Peer
+    Device --> Visitor

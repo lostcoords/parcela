@@ -1,12 +1,9 @@
 flowchart TD
-    Browser["Reviewer's browser"] <-->|"Exact inbox hostname"| Edge["Private HTTPS edge"]
-    Edge <-->|"Authenticated control stream"| Review["Review service on its own account"]
-    Review <-->|"Sign-in, approval and read-only source"| GitHub["GitHub App"]
-    subgraph Test["Isolated launch test only"]
-        Budget["One durable slot per installation"]
-        Guest["Disposable VM without a network adapter"]
+    Author(["Reviewer"]) --> Site["Trusted review site<br/>Verify reviewer"]
+    Site --> Service["Review service<br/>Check commit and consent"]
+    subgraph Disposable["VM"]
+        Guest["Run in a disposable VM<br/>No network adapter"]
     end
-    Review -->|"Confirm launch"| Budget
-    Review <-->|"Private channel"| Guest
-    Browser <-->|"Fresh preview name on a separate wildcard site"| Edge
-    Edge <-->|"Admitted app streams"| Review
+    Service --> Guest
+    Guest --> Channel["Private channel<br/>to the HTTPS edge"]
+    Channel --> Preview("New browser tab<br/>Fresh app origin")

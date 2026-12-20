@@ -31,29 +31,35 @@ module Docs
 
   GROUPS = [
     Group.new("Start here", [
-      Page.new("docs", "Documentation", "Run each checkout at its own HTTPS URL. Start with the task you need."),
-      Page.new("getting-started", "Get started", "Start your existing app at a named HTTPS URL, with a coding agent or by hand.")
+      Page.new("docs", "Documentation", "Check your Parcela build and find the guide for the task in front of you."),
+      Page.new("getting-started", "Get started", "Review the commands your project runs, start it locally and open its HTTPS address."),
+      Page.new("tutorial", "Run two copies of a site", "Run two small sites with Python and see which page changes when you edit a file.")
     ]),
     Group.new("Guides", [
-      Page.new("frameworks", "Configure your app", "Put the commands your app already uses in parcela.yaml. Configure data once so every checkout can start with parcela up."),
-      Page.new("worktrees", "Worktrees and agents", "Start with a configured project. Give each agent its own checkout, then run the same parcela.yaml in each one."),
-      Page.new("shared-machines", "Shared machines", "Run two local proxies under separate user accounts. Choose HTTPS ports and check who can read logs and start your apps."),
-      Page.new("troubleshooting", "Troubleshooting", "What to check when an environment does not start, a URL does not load or the browser does not trust the certificate, starting with parcela doctor and parcela status --current.")
+      Page.new("dashboard", "Use the dashboard", "Find the right checkout, see which service failed and restart it from your browser."),
+      Page.new("worktrees", "Worktrees and agents", "Create a Git worktree or jj workspace, give an agent its own copy and keep local data separate."),
+      Page.new("frameworks", "Configure your app", "Use your project's own server and worker commands. Set up a health check and decide where each checkout writes data."),
+      Page.new("shared-machines", "Shared machines", "Run several developers' projects on one HTTPS port. Learn who can open an app and who can control it."),
+      Page.new("sharing", "Share one service", "Choose a network, approve a visitor's browser and see how to withdraw a share."),
+      Page.new("reviews", "Pull request previews", "Follow a reviewed commit into a disposable virtual machine and check which parts still need verification."),
+      Page.new("troubleshooting", "Troubleshooting", "Find out why an app won't start, a browser rejects a certificate or a service won't stop.")
     ]),
     Group.new("Reference", [
-      Page.new("cli", "CLI reference", "parcela [GLOBAL OPTIONS] COMMAND acts on the current checkout unless another target is selected. With no command, it shows checkout status or the next setup step."),
-      Page.new("configuration", "Configuration", "Parcela reads parcela.yaml from the root of your checkout. Commands look for it in the current directory, or --path, and then in each parent directory."),
-      Page.new("how-it-works", "How it works", "Parcela is a CLI, one supervisor process per running environment, and one shared proxy. Caddy does TLS and routing; Parcela tells it what to route."),
-      Page.new("faq", "FAQ", "Parcela stores its registry, logs, certificates, and environment data in a private state directory. The default is ~/.local/state/parcela."),
-      Page.new("telemetry", "Telemetry", "What Parcela's anonymous usage data contains, where it goes, and how to see or turn it off.")
+      Page.new("cli", "CLI reference", "Select a checkout, run Parcela commands and check the current run before stopping it from a script."),
+      Page.new("configuration", "Configuration", "Look up service fields, hook timing and runtime variables. Choose private settings for a checkout or an account."),
+      Page.new("installation", "Installation", "Verify a native Linux archive, preview the machine policy and enroll operating system accounts."),
+      Page.new("how-it-works", "How it works", "See why a checkout keeps its address after a restart and where a browser request goes."),
+      Page.new("architecture", "Architecture", "Trace the native HTTPS edge, certificate issuer and per-account supervisors from startup to recovery."),
+      Page.new("faq", "FAQ", "Find answers about laptop setup, language runtimes, database access and upgrades."),
+      Page.new("telemetry", "Telemetry", "Check which builds send command events, what the events include and how to turn them off.")
     ]),
     Group.new("More", [
-      Page.new("tutorial", "Example app", "Run the example app in two worktrees, check each HTTPS URL and SQLite database, then remove both environments."),
-      Page.new("contributing", "Contribute to Parcela", "Parcela's Rust CLI supervises local development processes. Caddy handles HTTPS and routing. Read Architecture before changing lifecycle, routing, state, or process ownership.", REPOSITORY.join("CONTRIBUTING.md"))
+      Page.new("released", "Published CLI 0.14.x", "Install, upgrade and use the published Caddy build on Linux or macOS."),
+      Page.new("contributing", "Contribute to Parcela", "Find the relevant code, choose an isolated test and record what you verified.", REPOSITORY.join("CONTRIBUTING.md"))
     ])
   ].freeze
 
-  HOME = Page.new("index", "Local HTTPS for every Git worktree", "Run your app on multiple branches at once. Parcela gives each Git worktree or jj workspace its own ports and local HTTPS URL on macOS and Linux.")
+  HOME = Page.new("index", "Local HTTPS for every Git worktree", "Run your app on multiple branches at once. Each Git worktree or jj workspace gets its own processes and local HTTPS address.")
 
   INFO = [
     Page.new("about", "About Parcela", "Who builds Parcela, what runs on your computer and how to check the source and license."),
@@ -66,9 +72,8 @@ module Docs
     HOME,
     *INFO,
     *GROUPS.flat_map(&:pages),
-    Page.new("operating-skill", "Operating skill", "The instructions parcela --skill prints for a coding agent: how to pick a checkout, start and stop it, read URLs and logs and share it.", REPOSITORY.join(".agents/skills/parcela/SKILL.md")),
-    Page.new("architecture", "Architecture", "Parcela turns one checkout's configuration into a supervised environment. It owns identity, process lifecycle, and reservations."),
-    Page.new("docs-site", "Build the documentation site", "https://parcela.run is a small Rails app that Kiln renders to static files, styled with lostcoords-ui. The pages come from Kiln Markdown views.", Rails.root.join("README.md"))
+    Page.new("operating-skill", "Operating skill", "Instructions for coding agents working with the native and published builds. Check the version before starting a checkout.", REPOSITORY.join(".agents/skills/parcela/SKILL.md")),
+    Page.new("docs-site", "Build the documentation site", "Edit the guides, preview a page and check the static Rails build before publishing.", Rails.root.join("README.md"))
   ].freeze
 
   class << self
@@ -83,20 +88,24 @@ module Docs
 
         ## When to use Parcela
 
-        Use Parcela to run several Git worktrees or jj workspaces side by side without port conflicts.
-        Each checkout has its own processes and URLs. Configure separate databases and queues in the app.
-        Parcela runs locally. There is no hosted API for controlling a checkout.
+        Use Parcela to run several checkouts side by side. Each one gets its own processes and local HTTPS addresses.
+        Review the project commands and choose separate databases and queues before starting a second copy.
 
-        ## CLI
+        ## Check the version
 
-        Install with `brew install lostcoords/tap/parcela`. Check the [setup guide](#{Kiln.config.url}/docs/getting-started.md) for prerequisites.
-        For a new project integration, print `parcela init --prompt`. Read `parcela --skill` for the installed version. Inspect `parcela --json status`, `parcela doctor` and `parcela sharing` first.
-        Review parcela.yaml and the project's data policy. With permission to run its commands, use `parcela up --detach --no-share` for local access only.
-        Get the URL from `parcela url`. Run `parcela down` to stop the checkout.
+        Run `parcela --version` on the machine that holds the checkout. Match the commands to the installed build.
+
+        - For `-native`, read [Get started](#{Kiln.config.url}/docs/getting-started.md). Review `parcela init` and `parcela doctor`.
+          With permission, run `parcela up` in the checkout with the project's usual tools on PATH. Check `parcela --json status --wait` for readiness and addresses.
+          A new run starts locally. Sharing needs a separate grant.
+        - For the [published CLI](#{Kiln.config.url}/docs/released.md), check `parcela --skill` and `parcela sharing`.
+          With permission, run `parcela up --detach --no-share` for a local start and `parcela url` for its address.
+
+        Keep credentials and dashboard links private. Stop only the intended run. See the [operating skill](#{Kiln.config.url}/docs/operating-skill.md).
 
         ## Documentation
 
-        #{PAGES.excluding(HOME).map { "- [#{it.title}](#{it.catalog_entry[:markdown_url]}): #{it.description}" }.join("\n")}
+        #{PAGES.excluding(HOME).map { "- [#{it.title}](#{it.catalog_entry[:markdown_url]}) · #{it.description}" }.join("\n")}
 
         ## Read-only API
 

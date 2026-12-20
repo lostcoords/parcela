@@ -1,119 +1,84 @@
-
 # Get started
 
-Set up Parcela so `parcela up` starts your app. Open it at a local HTTPS URL such as `https://shop.localhost:1443`.
+Run `parcela --version` in a terminal on the computer that has your checkout. If the version contains `-native`, you can use the steps below. Other versions use the [published CLI](/docs/released).
 
-Start with a project you can already run locally on macOS or Linux. Use the agent prompt below, or [follow the manual steps](#install-it-by-hand).
+## Install it by hand
 
-This guide covers the released CLI. The [native installation under development](/docs/architecture#native-installation-under-development) has a separate test procedure.
+On a machine with Parcela already installed, ask the administrator to enroll your operating system login. Sign in again to pick up the new permissions. If you're setting up the machine yourself, follow the [native installation guide](/docs/installation).
 
-You need no Parcela account or server installation. On a [shared computer](/docs/shared-machines), check for an existing CLI with `parcela --version` and choose a separate HTTPS port for your user.
-
-No project handy? [Try the example app in five minutes](/docs/tutorial). Run two checkouts on local HTTPS, read a different SQLite greeting in each, then remove both.
+Run `parcela doctor`. Check the login and the HTTPS port. A stopped account agent is normal before the first run. [Check certificate trust](#open-the-https-address) separately.
 
 ## Install it with your agent
 
-Open your project in your coding agent. Copy the prompt below and paste it into a new session. If you already have Parcela, `parcela init --prompt` prints the same instructions for your installed version. It reads no project files and writes nothing.
+Paste this prompt in a trusted checkout. It works with either build. If you have the native CLI, `parcela init --prompt` also prints instructions for the installed version.
 
 ```text
 Set up Parcela for this repository so I can run two worktrees side by side.
 
-Read the repository instructions and how the app starts today. Check the
-README, dev scripts, process files, Compose and example configuration.
-Don't read secrets, print credentials or copy .env files.
+Read the repository instructions and the development scripts. Check
+parcela --version and parcela --help. If it isn't installed, explain
+the options before changing the machine. Never change system trust,
+expose a service or copy credentials. Don't read private input files.
 
-Read https://parcela.run/docs/getting-started.md and
-https://parcela.run/docs/frameworks.md and consult
-https://parcela.run/docs/configuration.md for the YAML format.
-If Parcela is installed, check its version and read parcela --skill.
-Otherwise confirm the installation method with me first.
+Use https://parcela.run/docs/frameworks.md and
+https://parcela.run/docs/configuration.md. Identify each foreground
+command and its readiness check. Show where PostgreSQL data, uploads,
+queues and caches live. Point out effects on other checkouts.
+Use checkout-specific locations under PARCELA_DATA_DIR where suitable.
 
-Before changing anything, show me a short plan. For each service and
-dependency, say what can be shared, what needs a separate instance or
-namespace, how each checkout reaches it, and what cleanup would remove.
-Check PostgreSQL, Redis, queues, uploads, local ports and external APIs.
-Prefer one local PostgreSQL server with a database per environment when
-compatible. Check the actual connection target before any data changes.
+For a version containing -native, read parcela init --prompt.
+Inspect an existing manifest with parcela init. Otherwise propose
+parcela.yaml using the project's own commands. Bind each HTTP server
+to 127.0.0.1 on its own $PORT. Keep tasks in the project tools.
+List the names of any private inputs the owner needs to supply.
+With approval, start locally with parcela up and check parcela status --wait.
 
-If parcela.yaml is missing, preview the suggested configuration with
-parcela init --dry-run. Review it before writing. Preserve existing files.
-Reuse the project's commands. Create or update parcela.yaml and any
-small project scripts needed. Bind HTTP services to 127.0.0.1:$PORT.
-Separate runtime files with PARCELA_DATA_DIR. Use PARCELA_ENVIRONMENT_ID
-for unique external resource names. Keep setup repeatable. Never drop
-data on teardown by default.
+For the published Caddy CLI, read https://parcela.run/docs/released.md
+and parcela --skill. Check parcela sharing. Preview a missing manifest
+with parcela init --dry-run. Use PARCELA_ENVIRONMENT_ID for separate
+external resources. With approval, run parcela up --detach --no-share.
 
-Ask before creating worktrees, provisioning or migrating databases,
-seeding, starting workers with external effects or changing trust or
-sharing. Never use production data. Preview the plan with parcela context.
-Run parcela doctor and parcela sharing. Check who can reach a shared URL
-before enabling it. In a new checkout, inspect preview defaults
-with parcela sharing --name review before registration.
-With approval, start locally using parcela up --detach --no-share.
-Verify two checkouts have different URLs and independent data using
-a disposable test record. Stop one and check the other still works.
-Show the files changed, what you verified, what remains running and
-how to stop and clean up safely. Report any steps you couldn't verify.
+Show the proposed changes first. Ask before running project commands.
+Report the exact URL, what you verified and how to stop this checkout.
 ```
 
-For example, a web process and its worker often need the **same database within one checkout**. A second checkout needs its own database so a migration on one branch cannot change the other branch's tables. Review [how to separate PostgreSQL data](/docs/frameworks#postgresql) before approving the plan.
+## Review the project
 
-## Install it by hand
+In the checkout, run `parcela init`. With an existing `parcela.yaml`, it shows what will run without starting services or reading private inputs. Review the hooks too. A setup script may create a database or contact an external service.
 
-1. If Parcela is already installed, skip to step 2. The installer writes to `~/.local/bin` without `sudo` and installs Caddy when needed.
+If there's no file yet, [configure your app](/docs/frameworks) or [try the Python example](/docs/tutorial).
 
-   ```sh
-   curl -fsSL https://parcela.run/install.sh | sh
-   ```
+Select the runtime you normally use in this terminal. Parcela remembers this checkout's [tool directories](/docs/configuration#how-parcela-finds-tools) for the dashboard. Give the app any required secrets through [private inputs](/docs/configuration#private-inputs).
 
-   With Homebrew, use `brew install lostcoords/tap/parcela` instead. For a nightly build, add `sh -s -- --nightly` to the installer command. For a source build, use `cargo install --git https://github.com/lostcoords/parcela --locked` and install [Caddy](https://caddyserver.com/docs/install) separately.
+## Start locally
 
-2. From your project root, preview the configuration.
+```sh
+parcela up
+parcela status --wait
+```
 
-   ```sh
-   parcela init --dry-run
-   ```
+The terminal returns when startup finishes. You can close it without stopping the app. Copy the exact address from the output. A typical address looks like `https://shop-k4h7nv2q5z.localhost:1443`.
 
-   This prints the proposed `parcela.yaml` without writing files or running your project. Review it, then run `parcela init` to create the file. If the file already exists, review it directly. Parcela can suggest commands for Vite, Next.js, Rails and Django. If it cannot detect a command, supply one with `parcela init --command 'your command here'`. Each HTTP service must listen on `127.0.0.1:$PORT` and answer its `http.healthcheck` path with a 2xx response.
+## Open the HTTPS address
 
-3. Check the configuration and tools.
+Open the address on the same computer. The browser needs to trust this installation's certificate authority (CA). Compare the fingerprint in `parcela doctor` with the one your administrator recorded.
 
-   ```sh
-   parcela doctor
-   parcela sharing
-   ```
+If you want to trust the CA on this machine, run `parcela trust` in a terminal and review the operating system prompt. Some browsers keep their own trust settings. If the fingerprints differ, stop and [check the installation](/docs/troubleshooting#the-browser-warns-about-the-certificate).
 
-   Fix any failed checks before starting. [Configure your app](/docs/frameworks) covers workers, databases, and setup hooks. Separate URLs do not separate data.
+To check one request without changing system trust, save the certificate in a new directory. Replace the example URL with yours.
 
-4. Start locally. The `--no-share` flag disables network sharing for this run, even if your account has saved sharing defaults. Other users of this machine can still reach loopback services.
+```sh
+certdir=$(mktemp -d)
+parcela trust --export > "$certdir/root.crt"
+curl --cacert "$certdir/root.crt" https://shop-k4h7nv2q5z.localhost:1443/
+```
 
-   ```sh
-   parcela up --detach --no-share
-   ```
+## See what started
 
-   Open the HTTPS URL in the output. The first `up` in a terminal offers to trust the local certificate authority behind your system's password prompt. Scripts and agents never change trust. If your browser warns, run `parcela trust` in a terminal, then restart the browser. For a command-line check without system trust, use `curl --cacert "$(parcela trust --print)" "$(parcela url)"`.
+Run `parcela ui` in a private terminal. Open the one-use link in a browser on this computer. In [Environments](/docs/dashboard), expand the checkout to see the services behind the URL. Keep the sign-in link out of chat and logs.
 
-5. Run `parcela ui` to get a private [dashboard link](/docs/cli#ui). Open it within five minutes. Expand your worktree under **Environments** to see its services and logs.
+## Stop the app
 
-6. To inspect logs and stop the environment from the terminal, run these commands.
+Run `parcela down` in the same checkout. The services stop. Your files, data and reserved names stay in place for the next run.
 
-   ```sh
-   parcela logs
-   parcela down
-   ```
-
-   `down` stops this checkout’s processes and keeps your source and data. The local server stays available for the dashboard and other worktrees.
-
-## Everyday commands
-
-| Goal | Command |
-| --- | --- |
-| Check the local HTTPS server | `parcela server` |
-| Check this environment | `parcela status --current` |
-| Read one service's output | `parcela logs web --tail 50` |
-| Apply configuration changes locally | `parcela restart --detach --no-share` |
-| Run a configured task | `parcela task test` |
-| Print an API URL | `parcela url api` |
-| List checkouts | `parcela status` |
-
-[Configure your app](/docs/frameworks) to add services and data. [Worktrees and agents](/docs/worktrees) covers parallel copies. For a complete example, follow the [tutorial](/docs/tutorial). Upgrades and removal are in the [FAQ](/docs/faq#upgrade-parcela).
+To compare two changes side by side, [create a second checkout](/docs/worktrees).

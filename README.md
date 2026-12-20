@@ -1,115 +1,81 @@
 <p align="center">
-  <img src="assets/brand/logo.png" alt="Parcela Fence Buddy mascot" width="150">
+  <img src="assets/brand/logo.png" alt="Fence Buddy, the Parcela mascot" width="132">
 </p>
 
 <h1 align="center">Parcela</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-experimental-e8b44f" alt="Status: experimental">
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/built_with-Rust-b45d3c?logo=rust&amp;logoColor=white" alt="Built with Rust"></a>
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-57966f" alt="Platforms: macOS and Linux">
-  <a href="https://github.com/lostcoords/parcela/actions/workflows/check.yml"><img src="https://github.com/lostcoords/parcela/actions/workflows/check.yml/badge.svg" alt="Rust checks"></a>
+  Run a different checkout in each browser tab.
 </p>
 
 <p align="center">
-  One local HTTPS environment per Git worktree or jj workspace.
+  <a href="docs/app/views/pages/getting-started.html.md">Get started</a> ·
+  <a href="docs/app/views/pages/tutorial.html.md">Try two checkouts</a> ·
+  <a href="docs/app/views/pages/architecture.html.md">Architecture</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-<p align="center">
-  <a href="https://parcela.run/docs">Documentation</a> ·
-  <a href="https://parcela.run/docs/getting-started">Getting started</a> ·
-  <a href="https://parcela.run/docs/faq">FAQ</a>
-</p>
+Keep your main branch running while you try a change in a Git worktree or jj workspace. Parcela starts the servers and workers in each checkout, waits for them to respond and prints an HTTPS address for each web service. Stop one checkout and the other keeps running.
 
-Parcela starts your app, API and workers together. Keep your main checkout at `https://shop.localhost:1443` and test an agent’s branch at `https://signup-shop.localhost:1443`. Each checkout gets separate processes, ports and logs.
+## Which build do you have?
 
-Parcela is experimental and supports macOS and Linux. The released CLI supervises native processes and uses [Caddy](https://caddyserver.com) for TLS and routing.
+Run `parcela --version` on the machine with your code.
 
-**Testing the native replacement?** Follow the [disposable guest guide](specs/native-installation.md). One administrator installs Parcela, and each enrolled user runs their own projects. The candidate serves local HTTPS directly with a Rust proxy. The optional Linux builds exercise [LAN sharing](specs/native-lan.md) and [private dashboard and app access](specs/native-private-access.md). On Linux x86-64 the [private PR inbox](specs/native-review-control.md) is read-only. Only the [isolated installation test](specs/native-review-control.md#installed-vm-check) and its supporting fixtures can launch review VMs. Read the [release checklist](specs/native-ingress.md#delivery-and-release-gates) and [test results](specs/native-ingress-evidence.md) before testing. Keep using the released instructions below on development machines.
+| Version | How to get started |
+| --- | --- |
+| Contains `-native` | Follow the [Linux pilot guide](docs/app/views/pages/installation.html.md). An administrator installs Parcela once and enrolls each developer's login. The built-in Rust proxy serves HTTPS. |
+| Published 0.14.x | Use the [published CLI guide](docs/app/views/pages/released.html.md) for Homebrew, the download script and upgrades from 0.13. This build uses Caddy on Linux and macOS. |
 
-**Upgrading from 0.13 or earlier?** [Stop running HTTP environments before installing 0.14](https://parcela.run/docs/faq#upgrade-parcela). Each account then refreshes its server and starts the checkouts it needs.
+The commands below use the native build. Its archives are unsigned. See the [release checklist](specs/native-ingress-evidence.md) for the checks still open, including installation on macOS.
 
-## Start an existing app
+## Start an app
 
-**Using a coding agent?** [Copy the setup prompt](https://parcela.run/docs/getting-started#install-it-with-your-agent) and paste it into your agent in the project root. If Parcela is already installed, run `parcela init --prompt`. The agent inspects the app and proposes how to separate your databases, jobs and uploads. For PostgreSQL, try [one development server with a database per worktree](examples/shared-postgres).
-
-To configure the app by hand, run the following commands.
-
-```sh
-curl -fsSL https://parcela.run/install.sh | sh
-cd /path/to/your/project
-parcela init
-```
-
-If Parcela cannot detect a dev server, adapt `parcela init --command 'bin/web --host 127.0.0.1 --port $PORT'` to your app.
-
-Review the generated `parcela.yaml` and [configure separate data](https://parcela.run/docs/frameworks#separate-data) before starting your app.
-
-```sh
-parcela doctor
-parcela up --detach --no-share
-```
-
-Open the URL in the output. `--no-share` keeps this run on the machine even if you saved sharing defaults. The first terminal `up` offers CA trust behind the system password prompt. Scripts and agents never change system trust.
-
-`parcela logs` shows process output. `parcela down` stops the environment and retains source and data.
-
-For [other installation methods](https://parcela.run/docs/getting-started#install-it-by-hand) and [upgrades](https://parcela.run/docs/faq#upgrade-parcela), see the guides.
-
-## Describe the whole stack
+In a trusted checkout, run `parcela doctor` to check your enrollment. Run `parcela init` to see what the project will execute. If the project has no `parcela.yaml`, try the [Python example](examples/native) or adapt this one.
 
 ```yaml
 version: 1
 project: shop
-
 services:
   web:
-    command: bin/rails server -p $PORT -b 127.0.0.1
+    command: bin/web --host 127.0.0.1 --port $PORT
     http:
       healthcheck: /up
   jobs:
     command: bin/jobs
-
-hooks:
-  setup:
-    command: bin/setup
 ```
 
-Each HTTP service receives a leased port through `PORT`. Routes open after readiness checks pass. Setup runs until it succeeds once in each environment. Your configuration decides how to install dependencies and separate databases, queues, and uploads.
-
-## Manage and share environments
-
-Run `parcela ui` for a private dashboard link. From there you can create worktrees, inspect routes, follow logs and restart a service. Use `parcela server` to check your account’s local server without starting it.
-
-On a [shared machine](docs/app/views/pages/shared-machines.html.md), install the CLI once and choose a different HTTPS port per user. Each user runs a separate server on demand. Other local users can reach app and backend ports.
-
-To let someone try an app, [share the app URL](https://parcela.run/docs/worktrees#share-with-another-device). Keep your dashboard link private. `parcela sharing` previews the next start. Saved sharing defaults apply to primary checkouts unless you include previews.
-
-## Give an agent its own environment
-
-From a trusted project, create and start a named checkout.
+Use commands that run in the foreground. Change `/up` to a path your server answers. Check where both commands write data before starting. Two checkouts can still use the same database.
 
 ```sh
-parcela create experiment --up --no-share
-parcela -w experiment status
-parcela -w experiment down
+parcela up
+parcela status --wait
+parcela ui
 ```
 
-In Git, add `--new-branch feature/experiment` to work on a new branch or `--branch feature/experiment` for an existing local branch. Otherwise Parcela creates a detached Git worktree. In a jj repository, it creates a jj workspace. Omit `--up` and the sharing flags to leave it stopped. Try the [two-worktree example](https://parcela.run/docs/tutorial) to see each checkout use a different SQLite file.
+Open the app address from `up`. The dashboard link from `ui` signs you in once. Keep it private. Use the dashboard to check a failed service, read its logs or open a second checkout. If the browser warns about HTTPS, [verify the installation's CA](docs/app/views/pages/getting-started.html.md#open-the-https-address) before you trust it.
 
-With [declared data](https://parcela.run/docs/configuration#data), `snapshot` and `create --from` reproduce a stopped environment's dataset from explicitly declared files, with consistent SQLite backups. See [worktrees and agents](https://parcela.run/docs/worktrees#reproduce-a-test-dataset).
+Start in the terminal where your usual tools work. Parcela remembers [eligible directories on your PATH](docs/app/views/pages/configuration.html.md#how-parcela-finds-tools) for later dashboard starts. It gives the app its own home directory. The app still runs with your account's file permissions.
 
-For pull requests, use the [GitHub inbox and offline VM preview](https://parcela.run/docs/worktrees#reviewing-an-agents-pull-request). A worktree runs code as your OS user. Only start one from a revision you trust.
+## Compare two checkouts
 
-Parcela sends anonymous command telemetry unless disabled. Run `parcela telemetry disable` to turn it off. [Telemetry](https://parcela.run/docs/telemetry) lists the fields and controls.
+Run `parcela create signup`. Open the directory it prints, review the commands and give the new checkout its own [data settings](docs/app/views/pages/frameworks.html.md#separate-data). Run `parcela up` there to get a second address.
 
-## Documentation
+Run `parcela logs` in either checkout to see its output. Run `parcela down` in the one you're finished with. Its files, data and local address stay available for next time.
 
-- [Get started](https://parcela.run/docs/getting-started) with your app, or [build the tutorial app](https://parcela.run/docs/tutorial).
-- [Configure a project](https://parcela.run/docs/frameworks#services-and-setup) and [run parallel worktrees](https://parcela.run/docs/worktrees).
-- Look up [CLI commands](https://parcela.run/docs/cli) and [configuration fields](https://parcela.run/docs/configuration).
-- Read [environment boundaries](https://parcela.run/docs/worktrees#names-and-isolation) and the [FAQ](https://parcela.run/docs/faq).
-- [Contribute](CONTRIBUTING.md), inspect the [architecture](https://parcela.run/docs/architecture), or read the [changelog](CHANGELOG.md).
+## Decide who can connect
+
+Local apps listen on loopback. Other users on the same computer can reach them. The [account dashboard](docs/app/views/pages/shared-machines.html.md) requires its own sign-in.
+
+[Private sharing](docs/app/views/pages/sharing.html.md) requires an optional build, an approved network and an explicit action for one service. A link alone doesn't approve a visitor.
+
+Only run code you trust in a worktree. The [pull request review](docs/app/views/pages/reviews.html.md) pilot uses disposable virtual machines. Preview launches still have open release checks.
+
+## Reference
+
+- [Project configuration](docs/app/views/pages/configuration.html.md) and [CLI commands](docs/app/views/pages/cli.html.md)
+- [Worktrees and coding agents](docs/app/views/pages/worktrees.html.md) and [operating skill](.agents/skills/parcela/SKILL.md)
+- [Troubleshooting](docs/app/views/pages/troubleshooting.html.md) and [telemetry by build](docs/app/views/pages/telemetry.html.md)
+- [Published documentation](https://parcela.run/docs) and [changelog](CHANGELOG.md)
 
 ## License
 

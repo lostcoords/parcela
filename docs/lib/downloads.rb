@@ -13,7 +13,14 @@ class Downloads
   end
 
   # Copied to the site root by config.files in a build; served from here in development.
-  ROOT = { "/install.sh" => "docs/install.sh", "/schema/v1.json" => "docs/schema/v1.json" }.freeze
+  NATIVE_SCHEMAS = %w[account inputs policy project status].to_h do |name|
+    [ "/schema/native/#{name}-v1.json", "specs/schema/#{name}-v1.json" ]
+  end.freeze
+  ROOT = {
+    "/install.sh" => "docs/install.sh",
+    "/schema/v1.json" => "docs/schema/v1.json",
+    **NATIVE_SCHEMAS
+  }.freeze
 
   def call(env)
     path = env["PATH_INFO"]

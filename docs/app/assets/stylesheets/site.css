@@ -45,16 +45,47 @@ html {
   fill: currentColor;
 }
 
-.mermaid .diagram-scroll {
-  overflow: auto;
-  background: #101923;
+.mermaid {
+  margin: 1.75rem 0;
+}
+
+.mermaid .diagram-art {
+  container-type: inline-size;
+  display: grid;
+  place-items: center;
+  background-color: #101b25;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Ccircle cx='1' cy='1' r='.85' fill='%23253a45'/%3E%3C/svg%3E");
+  padding: 0.625rem 0;
   border: 1px solid var(--border);
   border-radius: 14px;
 }
 
 .mermaid img {
-  margin: 0 auto;
-  max-width: none;
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+}
+
+.diagram-art img + img {
+  display: none;
+}
+
+@container (width < 38rem) {
+  .diagram-art img:first-child:not(:only-child) {
+    display: none;
+  }
+
+  .diagram-art img + img {
+    display: block;
+  }
+}
+
+.mermaid figcaption {
+  margin-top: 0.75rem;
+  line-height: 1.55;
+  font-size: 0.9375rem;
+  color: var(--muted-foreground);
 }
 
 .mermaid summary {

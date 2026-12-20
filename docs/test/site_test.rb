@@ -26,6 +26,8 @@ class SiteTest < ActiveSupport::TestCase
     assert_equal Docs::PAGES.map(&:slug), catalog.map { it.fetch("slug") }
     guide = output.join("llms.txt").read
     assert_includes guide, "When to use Parcela"
+    assert_includes guide, "parcela --version"
+    assert_includes guide, "parcela --json status --wait"
     assert_includes guide, "--no-share"
     catalog.each do |summary|
       slug = summary.fetch("slug")
@@ -102,15 +104,26 @@ class SiteTest < ActiveSupport::TestCase
     end
     assert_equal Rails.root.join("install.sh").read, output.join("install.sh").read
     assert_equal Rails.root.join("schema/v1.json").read, output.join("schema/v1.json").read
+    assert_equal 5, Downloads::NATIVE_SCHEMAS.size
+    Downloads::NATIVE_SCHEMAS.each do |url, source|
+      bytes = REPOSITORY.join(source).binread
+      assert_equal bytes, output.join(url.delete_prefix("/")).binread
+      status, headers, body = Downloads.new.call("PATH_INFO" => url)
+      assert_equal 200, status
+      assert_equal "application/json", headers["content-type"]
+      assert_equal bytes, body.join
+    end
   end
 
-  test "the homepage names the agents, retains the video and shows working defaults" do
+  test "the homepage separates the native examples from the published installer" do
     page = Nokogiri::HTML5(html(Docs::HOME))
     assert_equal HomeHelper::AGENT_NAMES, page.css(".hero .agent").map { it.text.squish }
     assert_equal 1, page.css('.hero .agent[data-state="current"]').size
-    assert_includes page.at_css(".hero .video-placeholder").text, "Video demo coming soon"
+    assert_includes page.at_css(".hero .demo figcaption").text, "two branches"
+    assert_equal ["parcela --version"] * 2, page.css(".version-command code").map(&:text)
+    assert page.at_css('.hero a[href="/docs/released"]')
     assert_equal %w[main gallery], page.css(".demo-branch code").map(&:text)
-    assert_equal %w[shop.localhost:1443/prints gallery-shop.localhost:1443/prints], page.css(".demo-address code").map(&:text)
+    assert_equal %w[shop-k4h7nv2q5z.localhost:1443/prints gallery-shop-p3v6wc4m7h.localhost:1443/prints], page.css(".demo-address code").map(&:text)
     assert_nil page.at_css("#setup")
     assert_equal %w[worktrees sharing features faq install], page.css(".section-heading").map { it["id"] }
     page.css(".section-heading").each do |heading|
@@ -118,10 +131,11 @@ class SiteTest < ActiveSupport::TestCase
       assert_equal "##{heading["id"]}", heading.at_css("a")["href"]
     end
     assert_equal 3, page.css(".share .print-shop").size
-    assert_includes page.at_css(".share .local").text, "shop.localhost:1443"
+    assert_includes page.at_css(".share .local").text, "shop-k4h7nv2q5z.localhost:1443"
+    assert_equal [ "parcela share lan web", "parcela share tailnet web" ], page.css(".share .flag").map(&:text)
     assert_equal 4, page.css(".bento article").size
-    assert_equal %w[shop.localhost:1443/prints api-shop.localhost:1443 gallery-shop.localhost:1443/prints api-gallery-shop.localhost:1443], page.css(".branch-preview code").map(&:text)
-    assert_equal "parcela create review --up --no-share --ttl 1h", page.at_css("#review-example").text
+    assert_equal %w[shop-k4h7nv2q5z.localhost:1443/prints api-shop-j3wn64v5qz.localhost:1443 gallery-shop-p3v6wc4m7h.localhost:1443/prints api-gallery-shop-b5w3mg36n4.localhost:1443], page.css(".branch-preview code").map(&:text)
+    assert_equal "parcela create review", page.at_css("#review-example").text
   end
 
   test "search covers every searchable page" do
@@ -134,10 +148,12 @@ class SiteTest < ActiveSupport::TestCase
 
   test "the tutorial contains the tested example app" do
     tutorial = Rails.root.join("app/views/pages/tutorial.html.md").read
-    %w[index.html db.py server.py worker.py parcela.yaml].each do |name|
-      example = REPOSITORY.join("examples/docs-demo", name).read.rstrip
-      assert_includes tutorial, "\n#{example}\n```", "the tutorial contains #{name}"
-    end
+    example = REPOSITORY.join("examples/native/parcela.yaml").read.lines.drop(1).join.rstrip
+    assert_includes tutorial, "\n#{example}\n```"
+    assert_includes tutorial, "parcela up"
+    assert_includes tutorial, 'parcela -C "$demo/second" down'
+    assert_includes tutorial, 'parcela -C "$demo/hello" status --wait'
+    assert_includes tutorial, 'parcela -C "$demo/hello" down'
   end
 
   test "the rendered Claude skill install block matches the guide" do
@@ -148,7 +164,7 @@ class SiteTest < ActiveSupport::TestCase
   end
 
   test "shared and inline diagrams render as self-contained images with expandable source" do
-    sources = %w[architecture how-it-works shared-machines].to_h do |slug|
+    sources = %w[architecture how-it-works shared-machines sharing reviews installation worktrees].to_h do |slug|
       page = Nokogiri::HTML5(html(Docs.find(slug)))
       diagrams = page.css("figure.mermaid")
       assert_not_empty diagrams, slug
@@ -156,6 +172,7 @@ class SiteTest < ActiveSupport::TestCase
       code = diagrams.map do |diagram|
         image = diagram.at_css("img")
         assert image["alt"].present?
+        assert_equal image["alt"], diagram.at_css("figcaption").text
         assert image["src"].start_with?("data:image/svg+xml;base64,")
         svg = image["src"].split(",", 2).last.unpack1("m0")
         assert Nokogiri::XML(svg, &:strict).at_css("svg")
@@ -164,7 +181,7 @@ class SiteTest < ActiveSupport::TestCase
       end
       [ slug, code ]
     end
-    %w[ownership request sharing].each do |name|
+    %w[ownership request].each do |name|
       source = Rails.root.join("app/views/diagrams/#{name}.mmd").read.strip
       assert_includes sources["architecture"], source
       assert_includes sources["how-it-works"], source
@@ -173,7 +190,12 @@ class SiteTest < ActiveSupport::TestCase
       native = Rails.root.join("app/views/diagrams/#{name}.mmd").read.strip
       assert_includes sources["architecture"], native
     end
+    assert_includes sources["architecture"].join, "Reserve names and ports"
     assert_includes sources["shared-machines"].first, "flowchart"
+    published = sources.values.flatten.uniq.sort
+    actual = Rails.root.glob("app/views/diagrams/*.mmd").map { it.read.strip }.sort
+    assert_equal actual, published
+    assert_not_includes published.join, "Caddy"
   end
 
   test "diagram references must name a file directly in the diagrams folder" do
@@ -186,7 +208,7 @@ class SiteTest < ActiveSupport::TestCase
   test "how it works keeps its section links and lists hostnames in a table" do
     page = Nokogiri::HTML5(html(Docs.find("how-it-works")))
     %w[the-pieces names a-request sharing lifecycle].each { |id| assert page.at_css("h2##{id}"), id }
-    assert_includes page.css("table td").map(&:text), "api-signup-shop.localhost"
+    assert_includes page.css("table td").map(&:text), "api-signup-shop-b5w3mg36n4.localhost"
     assert_not page.at_css("pre.diagram")
   end
 

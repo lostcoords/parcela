@@ -26,7 +26,8 @@ class StructuredDataTest < ActionDispatch::IntegrationTest
     assert_includes document.at_css("footer").text, publisher.fetch("name")
     assert_includes document.at_css("main").text, "Parcela is an open-source CLI"
     assert_equal document.at_css('link[rel="canonical"]')["href"], app.fetch("url")
-    assert_equal "Homebrew", document.at_css('.cta a[href="/docs/getting-started#install-it-by-hand"]').text
+    assert_equal "Homebrew or the install script", document.at_css('.cta a[href="/docs/released#install-parcela"]').text
+    assert_equal "Linux pilot", document.at_css('.cta a[href="/docs/installation"]').text
     links = document.css("a[href]").map { URI.join(app.fetch("url"), it["href"]).to_s }
     %w[installUrl downloadUrl license sameAs].each { assert_includes links, app.fetch(it) }
     %w[/about /contact /privacy].each { assert document.at_css("footer a[href='#{it}']") }

@@ -3,13 +3,13 @@
     <div class="pitch">
       <%= image_tag "logo.png", alt: "", width: 120, height: 120, class: "mascot" %>
       <div>
-        <%= section_heading "install" do %>Install <%= pen_mark "Parcela" %><% end %>
-        <p class="cta-lead">Install the CLI with the script or <%= lc_link "Homebrew", "/docs/getting-started#install-it-by-hand" %>, then run <code class="inline-code">parcela init</code> in your project.</p>
-        <p class="project-note">Experimental · macOS &amp; Linux · AGPL-3.0-only</p>
+        <%= section_heading "install" do %>Start a <%= pen_mark "project" %><% end %>
+        <p class="cta-lead">Check your version first. A build marked <code class="inline-code">-native</code> uses the <%= lc_link "Linux pilot", "/docs/installation" %>. For <%= lc_link "Homebrew or the install script", "/docs/released#install-parcela" %>, follow the published guide.</p>
+        <p class="project-note">Published CLI for macOS and Linux · AGPL-3.0-only</p>
       </div>
     </div>
     <div class="cta-try">
-      <%= install_command "cta-command" %>
+      <%= version_command "cta-command" %>
       <div class="cta-actions">
         <%= lc_button_link_to "Get started", "/docs/getting-started", size: :lg, icon: "arrow-right", icon_position: :end, data: { umami_event: "get-started", umami_event_place: "cta" } %>
         <%= lc_button_link_to "Read the docs", "/docs", variant: :secondary %>

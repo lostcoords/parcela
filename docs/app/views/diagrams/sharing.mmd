@@ -1,19 +1,7 @@
 flowchart TD
-    subgraph Host["Host"]
-        Local["Account LAN listener"] -->|"Approved device, HTTP"| App["App on loopback"]
-        Relay["Shared LAN relay"] -->|"Encrypted, per-account socket"| Local
-        VIP["Account Tailscale Service"] -->|"Raw TCP to loopback 24443"| TLS["Domain TLS listener"]
-        TLS -->|"Pairing enabled"| Gate
-        TLS -->|"Without pairing"| App
-        Front["Your front proxy"] -->|"HTTP :1480"| Route["Caddy domain route"]
-        Route -->|"Default"| App
-        Route -->|"Pairing enabled"| Gate["Browser approval per host and run"]
-        Gate -->|"Approved, HTTP"| App
-        Serve["Tailscale Serve"] -->|"Private Unix socket"| Check["Caddy checks host and live lease"]
-        Check -->|"HTTP"| App
-    end
-    LAN["LAN device"] -->|"HTTPS :1443"| Local
-    LAN -->|"Optional Linux relay, HTTPS 443"| Relay
-    Peer["Tailnet device"] -->|"Wildcard, HTTPS 443"| VIP
-    Domain["Domain visitor"] -->|"HTTPS"| Front
-    Peer -->|"Temporary HTTPS port"| Serve
+    Local(["Local app"]) --> Grant["Owner shares<br/>one HTTP service"]
+    Grant --> Request["Visitor opens the link<br/>and requests access"]
+    Request --> Compare{"Check code"}
+    Compare --> App("Approve<br/>One browser gets in")
+    Compare --> Deny["Deny<br/>App stays closed"]
+    App --> End["Withdraw access<br/>Close visitor streams"]

@@ -6,8 +6,14 @@ require "action_controller/railtie"
 require "action_view/railtie"
 
 Bundler.require(*Rails.groups)
-# A shared run serves the same live Rails app without the source editor.
-require "tensaku" if Rails.env.development? && ENV["PARCELA_SHARE_HOSTS"].to_s.empty?
+# Another login can open a loopback URL. A candidate host can also become
+# reachable after startup. Keep the source editor off supervised previews.
+module Preview
+  HOSTS = %w[PARCELA_SHARE_HOSTS PARCELA_CANDIDATE_HOSTS].flat_map { |key| ENV.fetch(key, "").split(",") }.uniq.freeze
+  SUPERVISED = HOSTS.any? || !ENV["PARCELA_ENVIRONMENT_ID"].to_s.empty?
+end
+
+require "tensaku" if Rails.env.development? && !Preview::SUPERVISED
 
 require "kiln/content"
 require_relative "../lib/downloads"

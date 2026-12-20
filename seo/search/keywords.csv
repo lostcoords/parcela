@@ -8,9 +8,15 @@ url,lang,keyword,role,must_appear
 /docs/worktrees,en,parallel coding agents,secondary,page
 /docs/frameworks,en,PostgreSQL,primary,page
 /docs/frameworks,en,Redis,secondary,page
-/docs/tutorial,en,SQLite database worktree,primary,page
-/docs/troubleshooting,en,proxy port busy,primary,page
+/docs/tutorial,en,Python site,primary,page
+/docs/troubleshooting,en,service stopped,primary,page
 /docs/troubleshooting,en,certificate,secondary,page
 /docs/configuration,en,parcela.yaml,primary,page
 /docs/cli,en,parcela doctor,primary,page
 /docs/telemetry,en,disable telemetry,primary,page
+/docs/dashboard,en,dashboard,primary,h1
+/docs/installation,en,install Parcela,primary,h1
+/docs/released,en,published CLI,primary,h1
+/docs/sharing,en,share service,primary,h1
+/docs/reviews,en,pull request previews,primary,h1
+/docs/architecture,en,HTTPS edge,primary,page

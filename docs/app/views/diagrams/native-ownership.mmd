@@ -1,18 +1,16 @@
 flowchart TD
-    Admin["Administrator"] -->|"installs policy and jobs"| Edge["Machine HTTPS edge"]
-    Admin -->|"provisions keys"| Issuer["Restricted issuer"]
-    Browser["Local browser"] -->|"HTTPS on loopback"| Edge
-    Edge -->|"exact name and binding"| Issuer
-    CLI["Developer CLI"] -->|"init reads declarations offline"| File["parcela.yaml"]
-    CLI -->|"private socket"| Agent["Account agent"]
-    Agent -->|"verifies before launch"| File
-    Agent -->|"reserves names and ports"| Edge
-    Edge -->|"account channel"| Agent
-    Agent -->|"records launches and retirements"| Catalog["Account catalog"]
-    Agent -->|"approved commands"| Owner["Run supervisor"]
-    Owner -->|"as the developer"| App["Project service"]
-    Owner -.->|"separate local approval, no routes"| Final["Final teardown hook"]
-    Agent -->|"verifies each connection"| App
-    Agent -.->|"explicit share and visitor decisions"| Edge
-    Visitor["Approved LAN browser"] -.->|"optional private link"| Edge
-    Edge -.->|"active name on that link"| Discovery["Avahi"]
+    Browser(["Local browser"])
+    subgraph Machine["Machine"]
+        Issuer["Issuer<br/>Signs certificates"] -.-> Edge("HTTPS edge<br/>Port 1443")
+    end
+    subgraph A["Alice"]
+        Alice["Account agent"] --> First["Supervisor A"]
+        First --> App("Alice's app")
+    end
+    subgraph B["Bob"]
+        Bob["Account agent"] --> Second["Supervisor B"]
+        Second --> Other("Bob's app")
+    end
+    Browser --> Edge
+    Edge --> Alice
+    Edge --> Bob

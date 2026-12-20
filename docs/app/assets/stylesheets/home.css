@@ -109,12 +109,12 @@
 }
 
 /* Reserve space for the copy control even when the command wraps. */
-.install-command {
+.version-command {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  max-width: 480px;
+  width: min(100%, 18rem);
   margin-inline: auto;
   padding: 8px 8px 8px 18px;
   border-radius: 24px;
@@ -122,10 +122,11 @@
   text-align: left;
 }
 
-.install-text {
+.version-text {
   background: transparent;
   padding: 0;
-  font-size: 12px;
+  font-size: 14px;
+  color: var(--foreground);
   line-height: 1.7;
   white-space: normal;
   text-wrap: balance;
@@ -245,7 +246,7 @@
   margin-top: 24px;
 }
 
-.hero .install-command {
+.hero .version-command {
   margin-top: 16px;
 }
 
@@ -257,7 +258,7 @@
 /* The agent link and selectable shell command work without scripts. */
 @media (scripting: none) {
   .agent-install button,
-  .install-command button {
+  .version-command button {
     display: none;
   }
 }
@@ -315,6 +316,17 @@
   color: var(--home-pen);
 }
 
+.demo-address code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.build-note {
+  margin-top: 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+
 .demo .print-shop {
   aspect-ratio: 100 / 57;
 }
@@ -331,6 +343,7 @@
 
 .demo figcaption {
   margin-top: 18px;
+  text-align: center;
   color: var(--muted-foreground);
 }
 
@@ -868,7 +881,7 @@
 .branch-preview,
 .service-sample,
 .snapshot-sample,
-.timed-command {
+.checkout-command {
   border-radius: 14px;
   overflow: hidden;
   background: var(--background);
@@ -959,7 +972,7 @@
 }
 
 .snapshot-sample,
-.timed-command {
+.checkout-command {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -969,7 +982,7 @@
   font-size: 14px;
 }
 
-.timed-command code {
+.checkout-command code {
   overflow-wrap: anywhere;
 }
 
@@ -1023,7 +1036,7 @@
   font-size: 17px;
 }
 
-.cta .install-command {
+.cta .version-command {
   max-width: none;
   background: rgb(0 0 0 / 0.28);
 }
@@ -1196,7 +1209,7 @@
   }
 
   .snapshot-sample,
-  .timed-command,
+  .checkout-command,
   .sample-logs {
     font-size: 12px;
     padding-inline: 10px;
@@ -1246,6 +1259,6 @@
   .snapshot-sample { gap: 2px; padding-inline: 6px; }
   .branch-preview { padding-inline: 8px; }
   .branch-preview dd { gap: 4px; }
-  .install-command { padding-inline: 10px 6px; gap: 4px; }
-  .install-text { font-size: 11px; letter-spacing: -0.02em; }
+  .version-command { padding-inline: 10px 6px; gap: 4px; }
+  .version-text { font-size: 11px; letter-spacing: -0.02em; }
 }

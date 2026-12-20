@@ -1,55 +1,65 @@
 # Build the documentation site
 
-`https://parcela.run` is a small Rails app that [Kiln](https://github.com/davafons/kiln) renders to static files, styled with [lostcoords-ui](https://ui.lostcoords.com). The pages are Kiln Markdown views. Use Ruby 4.0 and Node 22.19 or newer. Run the commands below from `docs`.
+Parcela's site is a Rails app. [Kiln](https://github.com/davafons/kiln) renders the same guides as HTML, Markdown and JSON. The site uses [lostcoords-ui](https://ui.lostcoords.com) for navigation, code blocks and search.
 
-## Find the source
-
-| Source | Purpose |
-| --- | --- |
-| `app/views/pages/*.html.md` | The pages: the documentation index, tasks, reference, the example app and the architecture. |
-| `CONTRIBUTING.md`, `.agents/skills/parcela/SKILL.md`, this README | Pages rendered from files outside `app/views`, as Kiln content entries. The skill is also embedded by `parcela --skill` and offered as a download. |
-| `examples/docs-demo/` | Complete app from the tutorial. |
-| `app/models/docs.rb` | Page registry: routes, navigation groups, titles and descriptions. |
-| `app/models/brands.rb` | Tool-name marks from `config/brands.json`. |
-| `app/views/home/` | The landing page. |
-| `lib/downloads.rb` | Files served under `/assets/` as downloads. |
+Use Ruby 4.0 and Node 22.19 or newer. Run the site commands from `docs` unless a step calls for the repository root.
 
 ## Preview locally
 
-Install dependencies:
+Install the dependencies and start a development server on a free loopback port.
 
 ```sh
 bundle install
 npm ci
+bin/rails tailwindcss:build
+bin/rails server -b 127.0.0.1 -p 3000
 ```
 
-Run `parcela up --detach` from the repository root and open the URL it prints. Its prestart hook builds the CSS and a second service rebuilds it on change. Pages re-render when their Markdown changes.
+Open `http://127.0.0.1:3000`. In this development mode [Tensaku](https://tensaku.lostcoords.com) can edit source files. Use it only on a machine where you trust everyone who can reach the server. Alt-click text and press E to edit it. Alt-Shift-click an element to leave a note. Run `bundle exec tensaku notes` to read notes from the SQLite database in your user data directory.
 
-For a domain preview, use [domain sharing](https://parcela.run/docs/worktrees#share-under-your-own-domain) or your account defaults. Rails accepts the names in `PARCELA_SHARE_HOSTS`. The local and shared URLs use the same Rails process and CSS watcher. When that list has entries, Rails omits the editor and detailed error pages for the whole run. Use `parcela restart --detach --no-share` to edit locally.
+### Preview a checkout with Parcela
 
-On a local-only run, [Tensaku](https://tensaku.lostcoords.com) runs on the pages. Alt-click text and press E to edit its source. Alt+Shift-click an element to leave a note. Tensaku stores notes in a SQLite database in your user data folder. Read them with `bundle exec tensaku notes`.
+From the repository root, run `parcela --version`. On the native build, review `parcela init` and run `parcela up`. For the [published CLI](https://parcela.run/docs/released), run `parcela up --detach --no-share`. Open the HTTPS address the command prints.
 
-Without Parcela, run `bin/rails tailwindcss:build` and then `bin/rails server -p 3000`.
+The project runs the Rails server and a CSS watcher. The setup hook checks gems and runs `npm ci`. The prestart hook builds the CSS. Run `parcela down` to stop both services.
+
+Supervised previews disable Tensaku and detailed error pages, even on loopback. Rails accepts hostnames from `PARCELA_CANDIDATE_HOSTS` and `PARCELA_SHARE_HOSTS`. These lists let Rails recognize the host if you later approve a share. They don't grant access.
+
+## Find the source
+
+| To change | Edit |
+| --- | --- |
+| Home page | `app/views/home/` and `app/helpers/home_helper.rb` |
+| Guides and reference pages | `app/views/pages/*.html.md` |
+| Navigation, titles and descriptions | `app/models/docs.rb` |
+| Architecture diagrams | `app/views/diagrams/*.mmd` and `mermaid.mjs` |
+| Contributor guide, operating skill or site guide | `CONTRIBUTING.md`, `.agents/skills/parcela/SKILL.md` or `docs/README.md` at the repository root |
+| Examples | `examples/native/` for the tutorial and `examples/docs-demo/` for the published CLI fixture |
+| Downloadable files | `lib/downloads.rb` |
+| Tool icons | `config/brands.json` and `app/models/brands.rb` |
 
 ## Add or edit a page
 
-1. Choose a reader need using the [writing guidance](https://parcela.run/docs/contributing#write-documentation).
-2. Edit its view in `app/views/pages/`. For a new page, add `SLUG.html.md` there and a `Page` with its title and description to `GROUPS` in `app/models/docs.rb`.
-3. Link pages by route, such as `/docs/cli#config`, and downloads by their `/assets/` path. The build fails on a broken link or anchor.
-4. Use one H1.
-5. Run the checks.
+1. Choose a task from the [writing guide](https://parcela.run/docs/contributing#write-documentation). Check whether a page already covers it.
+2. Edit `app/views/pages/SLUG.html.md`. Use one H1. For a new guide, add a `Page` to `Docs::GROUPS` with a title and a short description. Update `seo/search/pages.csv` at the repository root.
+3. Link by route, such as `/docs/cli#up`. Use `/assets/` for downloads. The build checks internal links and anchors.
+4. Preview the page at phone and desktop widths. Run the checks below.
 
-A ```` ```mermaid ```` fence renders as an SVG with expandable source in development and in the static build. Use a short flowchart under a descriptive heading. Check the labels at phone width.
+The home page lives at `/` and the guide index at `/docs`. Most guides use `/docs/SLUG`. A new top-level page also needs a Rails route, a page entry, a Worker path and a matching rule in `wrangler.jsonc`. Keep the sitemap limited to HTML.
 
-To share a diagram across pages, save the Mermaid source in `app/views/diagrams/` as a `.mmd` file. Use a standalone Markdown image such as `![Caddy forwards requests to the app](../diagrams/request.mmd)`. Write alt text that explains the diagram for that page.
+### Draw a diagram
 
-Tool names in prose, such as Rails or Claude Code, gain their mark from `config/brands.json`; code, headings and link text stay as written.
+Save a short Mermaid flowchart in `app/views/diagrams/`. Place a Markdown image on its own line. Describe the relationship a reader should take away from the diagram.
 
-The root route `/` is the landing page. `/docs` is the documentation index. Other pages use `/docs/<slug>`.
+```md
+![The edge checks the route before the agent connects to the app.](../diagrams/request.mmd)
+```
+
+For a diagram used only once, you can also use a fenced `mermaid` block. The build embeds the SVG and keeps the source in a disclosure below it. Left-to-right flowcharts switch to a vertical layout when the article column narrows. Check both versions after you edit a label.
 
 ## Check the site
 
-After upgrading lostcoords-ui, run `bin/rails g lostcoords_ui:agents` and include the updated `AGENTS.md` with the lockfile. The Rails suite checks its version. The browser test opens built files in Chromium with the clipboard mocked. Set `PARCELA_CHROMIUM_EXECUTABLE` to use an installed Chromium instead of downloading one.
+Set `PARCELA_CHROMIUM_EXECUTABLE` to the path of an installed Chromium browser. Otherwise install the matching browser with `npx playwright install chromium` in the test environment.
 
 ```sh
 bin/rails tailwindcss:build
@@ -57,46 +67,38 @@ bin/rails test
 npm test
 RAILS_ENV=production bin/rails kiln:build
 npm run cards
-npx playwright install chromium
 npm run test:browser
 ```
 
-`bin/rails test` builds the site into a temporary directory and checks source coverage, headings, metadata, the sitemap, downloads, search, tutorial snippets, code blocks and the rendered Claude skill install block. The build fails on any broken internal link, anchor or importmap module. `npm test` checks the telemetry endpoint's validation and the card size.
+The Rails suite builds to a temporary directory. It checks the page list, metadata, links, import maps, search, diagrams, examples, skill snippet, sitemap and schema downloads. The JavaScript suite checks the Worker, telemetry validation and social card size. Playwright intercepts requests for the built pages and uses a mock clipboard. It checks navigation, search and layout from 320 to 1920 pixels.
 
-`kiln:build` writes the site to `target/docs` at the repository root. `npm run cards` then draws a 1200 by 630 social card per page into `target/docs/og` with resvg (`og.mjs`), from the titles and descriptions the build wrote to `cards.json`.
+The production build writes `target/docs` at the repository root. `npm run cards` reads `cards.json` there and draws a 1200 by 630 image per page under `target/docs/og` using resvg.
 
-For executable behavior, run:
-
-```sh
-scripts/check
-scripts/check-live docs-example
-```
-
-The Python tests execute the Claude install block in a sandbox. The live suite runs the tutorial app through real Caddy in disposable environments with isolated state and test ports. Neither trusts a CA system-wide.
+Run `seo/check` from the repository root to check the search inventory. Run `scripts/check` for the embedded skill and CLI tests. The native installation guest runs the Python example. `scripts/check-live docs-example` runs the published demo with Caddy and isolated state.
 
 ## Style the pages
 
-| Location | Responsibility |
+| Location | Contents |
 | --- | --- |
-| `app/assets/tailwind/application.css` | Tailwind and lostcoords-ui imports, fonts, and the dark palette as lostcoords-ui tokens. |
-| `app/assets/stylesheets/site.css` | Font faces, tool names, diagrams and documentation prose. |
-| `app/assets/stylesheets/highlight.css` | Rouge's GitHub dark theme for code. |
-| `app/views/shared/` | Header, search, sidebar, page outline, pager and footer. |
+| `app/assets/tailwind/application.css` | Tailwind, lostcoords-ui imports and dark theme tokens |
+| `app/assets/stylesheets/site.css` | Fonts, tool icons, diagrams and article text |
+| `app/assets/stylesheets/highlight.css` | Rouge syntax colors |
+| `app/views/shared/` | Header, search, sidebar, page outline, pager and footer |
 
-The site loads `lostcoords/ui/helpers/core` for copy buttons and lazy controllers. The full Rails entry point also imports Turbo, which this static site does not use. Check the search dialog in a browser after a UI upgrade.
+Use `lc_code_block` for code with a copy button. The site loads `lostcoords/ui/helpers/core` for copy actions and lazy controllers. The full entry point includes Turbo, which the static site doesn't use. The first search loads MiniSearch and `/search.json`. The index has an entry for each guide and each H2 or H3 section.
 
-The site is dark only: `<html data-theme="dark">`, with no theme switch, and a `darkreader-lock` meta tag so Dark Reader leaves it alone. Code blocks use `lc_code_block` for the copy button. Opening `lc_search` loads MiniSearch and `/search.json`. The browser indexes one entry per guide and one per h2 or h3 section. The header, favicon, social cards and Apple touch icon (`public/apple-touch-icon.png`, the mascot on `#171717` at 180 px) use Fence Buddy from `assets/brand/logo.png`.
+After a lostcoords-ui upgrade, run `bin/rails g lostcoords_ui:agents`. Include the refreshed `AGENTS.md` with the lockfile and check search in a browser. The Rails suite checks the kit version.
 
-## Publishing pipeline
+The site uses `data-theme="dark"` and `darkreader-lock`. The header, social cards, favicon and Apple touch icon use Fence Buddy from `assets/brand/logo.png`. The touch icon is a 180 px square on `#171717`.
 
-The `Documentation` workflow runs the checks, builds `target/docs` and draws the cards, then deploys when a push to `main` matches its path filters. `wrangler.jsonc` configures the Cloudflare Worker `parcela-site` and its static assets. Deployment uses the `CLOUDFLARE_API_TOKEN` repository secret.
+## Check machine-readable pages
 
-The build copies the installer and the schema to the site root and the downloads to `/assets/`. It also writes `public/_headers` for the installer, `robots.txt`, `sitemap.xml` and `404.html`. The Worker (`worker.mjs`) handles page requests, API routes and missing paths. Cloudflare serves the remaining assets directly.
+Request `/llms.txt` for the agent guide. Follow a page's alternate link or request `Accept: text/markdown`. Check for `Vary: Accept` on the canonical URL and a 404 for an unknown route. The [OpenAPI schema](https://parcela.run/openapi.json) describes the read-only docs catalog. The published CLI sends command events to a separate endpoint.
 
-## Machine-readable pages
+To check the complete Worker, build the site and run Wrangler locally on an unused loopback port without production secrets. Set `PARCELA_DOCS_TEST_PORT` to that port and run `npm test`. The integration test compares the catalog with the served HTML and Markdown.
 
-Kiln renders HTML, Markdown and JSON from the same page list. Add a guide to `Docs::GROUPS` or `Docs::PAGES` and update `seo/search/pages.csv`. For a new top-level page, also update the Rails routes, Worker path list and `wrangler.jsonc`. Keep the sitemap limited to HTML.
+## Publish the site
 
-Request `/llms.txt` for the agent guide. Use the alternate link in the HTML head or send `Accept: text/markdown`. Check for `Vary: Accept` on the canonical URL and a real 404 for a missing page. The [OpenAPI schema](/openapi.json) describes the read-only docs catalog. CLI telemetry has a separate endpoint and accepts only the documented event fields.
+The Documentation workflow checks the site, builds it and draws social cards. A push to `main` that matches its path filters triggers deployment. `wrangler.jsonc` configures the `parcela-site` Worker and static assets. The workflow reads the repository's `CLOUDFLARE_API_TOKEN` secret.
 
-To exercise the complete Worker locally, build the site and start Wrangler in local mode on an unused loopback port with no production secrets. Pass that port to `PARCELA_DOCS_TEST_PORT` when running `npm test`. The integration test checks each catalog entry against the served page and Markdown.
+The site serves the published installer, its schema and the separate native schemas under `/schema/native/`. The build also includes `_headers`, `robots.txt`, `sitemap.xml` and `404.html`. The Worker handles page requests, API routes and missing paths. Cloudflare serves the remaining assets directly.

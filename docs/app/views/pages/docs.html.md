@@ -1,52 +1,35 @@
 # Documentation
 
-Run each checkout at its own HTTPS URL. Start with the task you need.
+To run a second copy of your app, open its checkout and run `parcela up`. Each checkout gets its own processes and local HTTPS addresses. Two copies can still write to the same database.
 
-**Coming from 0.13 or earlier?** [Stop HTTP environments before upgrading to 0.14](/docs/faq#upgrade-parcela).
+## Which build do you have?
 
-## Run a project
+Run `parcela --version`. A version containing `-native` uses the administrator-installed build described here. It's available for testing on Linux. If you installed Parcela with Homebrew or the download script, see the [published CLI guide](/docs/released).
 
-Start with one checkout. In a project named `shop`, the main app gets `https://shop.localhost:1443`. A second checkout named `signup` gets `https://signup-shop.localhost:1443`. Each has its own processes, ports and logs. Your app decides which data they share.
+## Start an app
 
-| I want to… | Start here |
+| What you have | Where to start |
 | --- | --- |
-| Run an existing app | [Install and start](/docs/getting-started) or [give the setup prompt to an agent](/docs/getting-started#install-it-with-your-agent). |
-| Start a web app, API and workers together | [Declare services](/docs/frameworks), [Compose dependencies](/docs/configuration#compose), [hooks](/docs/configuration#hooks) and [tasks](/docs/configuration#tasks). |
-| Give an agent its own checkout | [Create a Git worktree or jj workspace](/docs/worktrees#run-several-agents-at-once), [limit its lifetime](/docs/cli#time-limits-for-previews) and [clean up](/docs/worktrees#clean-up). |
-| Keep test data separate | [Choose a database strategy](/docs/frameworks#separate-data) or [copy a stopped environment’s declared data](/docs/worktrees#reproduce-a-test-dataset). |
-| See what is running | Open the [dashboard](/docs/cli#ui) with `parcela ui` or use the [app widget](/docs/cli#app-widget) for the current checkout. |
-| Return to a stopped app | [Open a local bookmark](/docs/worktrees#start-a-worktree-from-a-bookmark) or [restart a shared bookmark as its owner](/docs/shared-machines#reopen-a-stopped-shared-bookmark). |
-| Fix a failed start or interrupted run | Check [status and recovery](/docs/cli#status), [logs](/docs/cli#logs) and [troubleshooting](/docs/troubleshooting). |
+| An enrolled account and a `parcela.yaml` file | [Check the commands and start the app](/docs/getting-started) |
+| A working development server | [Describe how to run it](/docs/frameworks) |
+| Python 3 and an empty directory | [Try two copies of a small site](/docs/tutorial) |
+| A machine to set up for developers | [Install the native build](/docs/installation) |
 
-## Choose who can open the app
+## Work on a checkout
 
-A fresh install listens on loopback. Other users of the same machine can reach local app ports. Keep your dashboard sign-in link private. Run `parcela sharing` to preview your settings and `parcela status --current` to check the running environment.
+- [Open the dashboard](/docs/dashboard) to see which copy is running and read a service's logs.
+- [Create a worktree](/docs/worktrees) to compare a change with the original.
+- [Keep app data separate](/docs/frameworks#separate-data) before running a second worker.
+- [Find out why a URL stopped working](/docs/troubleshooting) without restarting every project.
 
-| Audience | How to share |
-| --- | --- |
-| This machine only | Use `parcela up --detach --no-share` to override saved defaults. For a running app, use [restart](/docs/cli#restart) with `--no-share`. |
-| A phone on Wi-Fi | [Share on the LAN](/docs/worktrees#share-on-the-same-network) and [approve the browser](/docs/cli#devices). |
-| A colleague on your tailnet | Use a [temporary Tailscale Serve URL](/docs/worktrees#share-on-your-tailnet) or [stable account domains](/docs/shared-machines#use-a-tailscale-service). |
-| Users of a shared development machine | [Assign account ports](/docs/shared-machines), then choose a shared LAN relay or [route your domain through a front proxy](/docs/shared-machines#route-a-shared-domain). |
+## Give someone access
 
-## Review a pull request
+A `.localhost` link always opens on the reader's own computer. [Private sharing](/docs/sharing) needs an optional build and an explicit grant. For a server without a desktop, read about [pairing a browser](/docs/shared-machines#pair-a-browser-over-ssh).
 
-Opening a PR starts no code. Choose the workflow based on whether you trust the revision and who needs to see it.
+[Pull request previews](/docs/reviews) have a separate approval process. The native pilot can't launch a pull request.
 
-- [List open PRs](/docs/worktrees#list-pull-requests-with-a-github-app) without launching anything.
-- For a trusted branch, [create a worktree](/docs/cli#create). Its commands run with your OS permissions.
-- For a revision that needs isolation, [inspect and confirm an offline VM](/docs/worktrees#capture-an-offline-pr-preview) in your private dashboard. The experimental [team viewer](/docs/shared-machines#team-review-workflow) adds separate GitHub sign-in and one read-only observer. Both VM workflows require a prepared Linux x86-64 host.
+## Look up a detail
 
-## Reference
+[CLI reference](/docs/cli) · [Configuration](/docs/configuration) · [How it works](/docs/how-it-works) · [Architecture](/docs/architecture) · [FAQ](/docs/faq)
 
-[CLI](/docs/cli) lists commands and flags. [Configuration](/docs/configuration) lists fields and runtime variables. [FAQ](/docs/faq) covers trust, platforms, upgrades, and removal. [Telemetry](/docs/telemetry) lists privacy controls.
-
-## Example and internals
-
-The [tutorial](/docs/tutorial) builds a page, API, worker, and second environment. [How it works](/docs/how-it-works) follows a request to your app. [Architecture](/docs/architecture) explains process ownership and recovery. [Contributing](/docs/contributing) covers development and verification.
-
-## Read the docs from a tool
-
-Start with the [agent guide](/llms.txt). Append `.md` to a page URL or send `Accept: text/markdown` for the Markdown source. The homepage is [index.md](/index.md).
-
-The [JSON catalog](/api/docs.json) lists the pages and their URLs. Fetch a guide by slug, for example [the CLI reference](/api/docs/cli.json). The [OpenAPI description](/openapi.json) covers both read-only requests. The site has no access to your local environments.
+For a plain text copy, add `.md` to a guide's URL. The [page catalog](/api/docs.json) lists every guide and its Markdown address.

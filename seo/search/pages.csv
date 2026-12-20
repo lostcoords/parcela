@@ -1,6 +1,11 @@
 path,language,family,listing
 /,en,home,listed
 /docs,en,docs,listed
+/docs/dashboard,en,dashboard,listed
+/docs/installation,en,installation,listed
+/docs/released,en,released,listed
+/docs/sharing,en,sharing,listed
+/docs/reviews,en,reviews,listed
 /docs/getting-started,en,getting-started,listed
 /docs/worktrees,en,worktrees,listed
 /docs/frameworks,en,frameworks,listed

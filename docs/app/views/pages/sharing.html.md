@@ -1,0 +1,69 @@
+# Share one service
+
+Start the app locally. When someone needs to open it, choose one HTTP service and approve their browser. A project file can't publish an app.
+
+Private sharing is optional in the Linux pilot. Check `parcela doctor` for the networks your installation supports. The default build serves local apps only.
+
+![An owner publishes a single service. The visitor requests access and the owner checks the code before a request reaches the app.](../diagrams/sharing.mmd)
+
+## Check the app first
+
+```sh
+parcela up
+parcela --json status --wait
+```
+
+Look at the service names in `endpoints`. In the examples below the service is `web`. Run one sharing command for the network you intend to use.
+
+A development server can expose source code or let a visitor change data. Use disposable inputs and only approve people you trust with the app's normal actions.
+
+## Share on the LAN
+
+The administrator chooses a private interface and authorizes your login in a `native-lan` installation. The [LAN procedure](https://github.com/lostcoords/parcela/blob/main/specs/native-lan.md) covers the interface, mDNS and certificate checks.
+
+```sh
+parcela share lan web
+```
+
+Your visitor needs to trust the installation's local CA. Transfer the public certificate through a trusted channel and compare its fingerprint with `parcela doctor`. Never rely on a fingerprint displayed by the same untrusted page.
+
+## Share on a tailnet
+
+The `native-tailnet` build uses one embedded device for the installation. The administrator verifies the device and selects the naming policy. The private dashboard uses the device's own name. App addresses have two options.
+
+| If the operator has | What the app needs |
+| --- | --- |
+| No custom domain | A Tailscale Service for the assigned name. Verify the virtual addresses, TCP 443 and the authorized host. Public certificate logs can reveal that name. |
+| A private domain | An assigned account zone with private DNS and an operator-supplied certificate. The name must resolve to the approved device. |
+
+Neither option changes Tailscale Serve on the host. Parcela doesn't use Funnel. If a required name or certificate is missing, the app stays local. Live private access still needs end-to-end verification.
+
+```sh
+parcela share tailnet web
+```
+
+Check the service's `tailnet_candidate` before sharing. A candidate lets your app prepare its allowed hosts and callback URLs. Changing the planned origin can require a reviewed restart. Parcela preserves the real request hostname.
+
+## Approve a visitor
+
+1. Run `parcela --json status`. Wait for the grant in `shares` to report `published`. An address that's still being verified isn't ready to send.
+2. Send that exact URL privately. The visitor opens it and chooses **Request access**.
+3. In `parcela ui`, open **Browser access**. Check the workspace, service and requesting device. Compare the code with the visitor through a channel you already trust.
+4. Approve the matching request. The visitor chooses **Open app** and signs in to the application if it asks.
+
+Copying the URL doesn't transfer an approval. Even a [paired dashboard browser](/docs/shared-machines#pair-a-browser-over-ssh) needs its own grant for the app.
+
+## Check the response
+
+In **Routes**, choose **Shared** and open **Manage access**. **Last app response** shows the latest status the app returned to that browser. A background request counts too. Ask the visitor to confirm the page they wanted actually opened.
+
+A 403 before approval can come from Parcela. If **Last app response** shows 403 after approval, check the app's host rules and sign-in requirements.
+
+## End access
+
+- **Revoke access** disconnects one browser.
+- **End sharing** withdraws one endpoint. In a terminal, use the [command for that grant](/docs/cli#share-and-unshare) from `parcela status`.
+- `parcela unshare` withdraws every grant on this run and keeps the app running locally.
+- `parcela down` ends the run.
+
+Each endpoint has one external audience at a time. Withdraw its grant before switching networks. Repeating a share keeps its original deadline. If withdrawal is still pending, check **Issues** before trying to reuse the address.

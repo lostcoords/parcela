@@ -2,14 +2,13 @@
   { key: "without", title: "Without Parcela", text: "The first `bin/dev` takes port 3000. The others fail until it stops.", command: "bin/dev",
     results: HomeHelper::WORKTREES.each_index.map { |i| i.zero? ? [true, "Listening on localhost:3000"] : [false, "Port 3000 is already in use"] } },
   { key: "with", title: "With Parcela", text: "`parcela up` picks free ports for each worktree and gives it an HTTPS name.", command: "parcela up",
-    results: HomeHelper::WORKTREES.map { |name, _| [true, "https://#{name}-shop.localhost:1443"] } }
+    results: HomeHelper::WORKTREES.map { |_, _, host| [true, "https://#{host}.localhost:1443"] } }
 ] %>
 <section class="home-section compare" aria-labelledby="worktrees" data-controller="home-entrance">
   <div class="section-head">
     <%= section_heading "worktrees" do %>One app, <%= pen_mark "three agents" %><% end %>
     <p class="section-lead">
-      One agent edits the gallery. Another fixes checkout. A third builds search.
-      Each can start its own copy of the shop without waiting for port 3000.
+      One agent edits the gallery while another fixes checkout. You can open both versions of the shop without stopping the search worktree.
     </p>
     <p class="section-lead">Parcela is an open-source CLI for Git worktrees and jj workspaces. Run <code>parcela up</code> in each checkout to start the services in <code>parcela.yaml</code>.</p>
     <div class="section-actions"><%= lc_button_link_to "Run parallel worktrees", "/docs/worktrees", icon: "arrow-right", icon_position: :end %></div>

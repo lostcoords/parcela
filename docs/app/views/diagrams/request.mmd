@@ -1,6 +1,4 @@
-flowchart TD
-    Browser["Local browser"] -->|"HTTPS"| Caddy["Caddy on 127.0.0.1:1443"]
-    Caddy -->|"Dashboard and menu"| Dashboard["Dashboard socket"]
-    Caddy -->|"Top-level page GET"| Injector["Badge injector socket"]
-    Caddy -->|"Assets, API, WebSockets"| App["App on a loopback port"]
-    Injector -->|"HTTP"| App
+flowchart LR
+    Browser(["Browser<br/>Sends HTTPS"]) --> Edge["HTTPS edge<br/>Checks route"]
+    Edge --> Agent["Owner's agent<br/>Checks listener"]
+    Agent --> Web("App server<br/>Answers on loopback")

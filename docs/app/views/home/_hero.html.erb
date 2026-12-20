@@ -10,7 +10,7 @@
         <% end %>
       </span></span>
     </h1>
-    <p class="section-lead">Parcela runs your app on several branches at once. Each worktree gets its own ports and local HTTPS URL.</p>
+    <p class="section-lead">Keep the original app open while you try a change. Each worktree gets its own ports and local HTTPS address.</p>
     <nav class="hero-actions" aria-label="Get Parcela">
       <%= lc_button_link_to "Get started", "/docs/getting-started", size: :lg, icon: "arrow-right", icon_position: :end, data: { umami_event: "get-started", umami_event_place: "hero" } %>
       <% guide = "/docs/getting-started#install-it-with-your-agent" %>
@@ -21,11 +21,12 @@
         <noscript><%= link_to "Install with your agent", guide %></noscript>
       </div>
     </nav>
-    <%= install_command "hero-command" %>
+    <%= version_command "hero-command" %>
+    <p class="build-note">Using Homebrew or the install script? <%= lc_link "Read the 0.14 guide", "/docs/released" %></p>
   </div>
-  <figure class="demo video-placeholder">
+  <figure class="demo">
     <div class="demo-worktrees">
-      <% HomeHelper::SHOP_PREVIEWS.each do |branch, host| %>
+      <% HomeHelper::SHOP_PREVIEWS.each do |branch, (host, _)| %>
         <div class="demo-worktree">
           <div class="demo-address">
             <%= lucide "lock" %><code><%= host %>.localhost:1443/prints</code>
@@ -38,6 +39,6 @@
         </div>
       <% end %>
     </div>
-    <figcaption><%= lucide("film") %> Video demo coming soon</figcaption>
+    <figcaption>The same print shop on two branches. Each address opens a different checkout.</figcaption>
   </figure>
 </div>

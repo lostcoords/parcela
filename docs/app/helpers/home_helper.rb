@@ -1,6 +1,6 @@
 # Data and small pieces for the landing page.
 module HomeHelper
-  INSTALL_PARTS = [ [ "#B392F0", "curl" ], [ "#79B8FF", " -fsSL" ], [ "#9ECBFF", " https://parcela.run/install.sh" ], [ "#F97583", " |" ], [ "#B392F0", " sh" ] ].freeze
+  VERSION_COMMAND = "parcela --version".freeze
 
   AGENT_COLORS = { "Claude Code" => "#d97757", "Codex" => "#39c99e", "Copilot" => "#b58cff", "Gemini CLI" => "#4796e3" }.freeze
   AGENT_NAMES = [ "Codex", "Claude Code", "Cursor", "Copilot", "Gemini CLI", "OpenCode" ].freeze
@@ -15,20 +15,26 @@ module HomeHelper
     "x" => '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     "git-branch" => '<path d="M6 3v12m12-6a9 9 0 0 1-9 9"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>',
     "lock" => '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
-    "film" => '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>'
   }.freeze
 
   QUESTIONS = [
-    [ "Does it work with my project?", "Parcela runs the commands you put in parcela.yaml. Use it with native web servers, workers, and setup scripts. It supports macOS and Linux, with jj workspaces or Git worktrees." ],
-    [ "How separate are the environments?", "Each checkout gets its own processes, ports, and URLs. Your project configuration decides how databases, queues, and uploads are separated. Services run as native processes on your machine." ],
-    [ "How does local HTTPS work?", "Caddy handles routing and TLS. The default address uses .localhost on port 1443. Your first terminal up offers to trust the local CA behind the system password prompt. Scripts and agents never change system trust." ],
-    [ "What happens when I stop an environment?", "parcela down stops the environment's processes and removes its routes. Source and data are retained. LAN and Tailscale sharing stop with that run." ]
+    [ "Can I use my existing server?", "If you can run it in the foreground, put that command in `parcela.yaml`. Tell it to listen on `127.0.0.1` and the port Parcela assigns." ],
+    [ "Does every branch get a new database?", "Two branches can still use the same database. Give each checkout its own connection string or keep local files under `PARCELA_DATA_DIR`." ],
+    [ "Who can open a local link?", "Anyone on the same computer can reach a loopback app. On another device, a .localhost URL points back to that device." ],
+    [ "What happens when I stop the app?", "Run `parcela down` to stop the processes and close the shared links. Your checkout keeps its files, data and reserved local addresses." ]
   ].freeze
 
-  SHOP_PREVIEWS = { "main" => "shop", "gallery" => "gallery-shop" }.freeze
-  WORKTREES = [ [ "gallery", "Claude Code" ], [ "checkout", "Codex" ], [ "search", "Cursor" ] ].freeze
+  SHOP_PREVIEWS = {
+    "main" => [ "shop-k4h7nv2q5z", "api-shop-j3wn64v5qz" ],
+    "gallery" => [ "gallery-shop-p3v6wc4m7h", "api-gallery-shop-b5w3mg36n4" ]
+  }.freeze
+  WORKTREES = [
+    [ "gallery", "Claude Code", SHOP_PREVIEWS.fetch("gallery").first ],
+    [ "checkout", "Codex", "checkout-shop-pm6k3hqszi" ],
+    [ "search", "Cursor", "search-shop-g4jwrbktcu" ]
+  ].freeze
 
-  # The Get started prompt that installs Parcela with a coding agent, copied by the hero button.
+  # Keep the copy button in sync with the version-aware setup guide.
   def agent_prompt
     guide = Rails.root.join("app/views/pages/getting-started.html.md").read
     guide[/## Install it with your agent\n.*?```text\n(.*?)\n```/m, 1] or raise "getting-started.md has no agent prompt"
@@ -70,11 +76,11 @@ module HomeHelper
     end
   end
 
-  def install_command(id)
-    tag.div(class: "install-command") do
+  def version_command(id)
+    tag.div(class: "version-command") do
       safe_join([
-        tag.code(safe_join(INSTALL_PARTS.map { |color, text| tag.span(text, style: "color: #{color}") }), id:, class: "install-text"),
-        lc_copy_button("Copy install command", source: id, icon_only: true, size: :sm)
+        tag.code(VERSION_COMMAND, id:, class: "version-text"),
+        lc_copy_button("Copy version command", source: id, icon_only: true, size: :sm)
       ])
     end
   end
