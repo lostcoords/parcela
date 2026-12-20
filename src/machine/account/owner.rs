@@ -673,22 +673,21 @@ fn supervise(
         let mut setup_lock = None;
         let mut changed = match graph.tick(|state| {
             // Only a new custom stop can reach the gate while stopping.
-            // Scripts may read project files even on the first down. Check
-            // them after any blocking daemon inspection, including retries.
-            if report.phase == Phase::Stopping {
-                if report.compose_owed {
-                    dependencies
-                        .as_ref()
-                        .context("missing Compose assignment for stop")?
-                        .verify_stop()?;
-                }
+            let stopping = report.phase == Phase::Stopping;
+            if stopping && report.compose_owed {
+                dependencies
+                    .as_ref()
+                    .context("missing Compose assignment for stop")?
+                    .verify_stop()?;
+            }
+            report.save_at(root, Some(state), observed)?;
+            // The process is still gated. Recheck its inputs after any
+            // blocking daemon inspection and the durable owner write.
+            if stopping {
                 checked_plan().context(
                     "restore the original project files and private inputs to run the stop command",
                 )?;
             }
-            report.save_at(root, Some(state), observed)?;
-            // The command is still gated. Recheck after every blocking
-            // verification and durable write before releasing the job.
             let releasing_setup = !setup_permitted && report.children.contains_key("setup");
             if let Some(review) = &launch.teardown {
                 setup_lock = Some(data::authorize_teardown(
@@ -703,8 +702,8 @@ fn supervise(
                         .authorize_setup(&workspace, &manifest)?,
                 );
             }
-            authorize(report.run, report.phase == Phase::Stopping)?;
-            if report.phase != Phase::Stopping && dependencies.is_some() {
+            authorize(report.run, stopping)?;
+            if !stopping && dependencies.is_some() {
                 ensure!(
                     ipc::fresh(observed),
                     "Compose check expired before command release"
