@@ -74,7 +74,7 @@ impl TerminalTools {
                 && !self.path.chars().any(char::is_control)
                 && self.path.split(':').count() <= MAX_DIRS
                 && env::split_paths(&self.path).all(|p| trusted(&p)),
-            "tool_path_unavailable: check PATH and run parcela up inside this checkout, or set a private PATH with parcela init --inputs"
+            "tool_path_unavailable: restore the original tool directories for pending cleanup. For a stopped app, check PATH and run parcela up inside the checkout"
         );
         Ok(&self.path)
     }

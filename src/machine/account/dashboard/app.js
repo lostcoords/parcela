@@ -1442,7 +1442,9 @@
       }
       if (action === 'up' && !review.environment) throw new Error('Private inputs could not be verified.');
       if (review.environment?.terminal_path) {
-        panel.append(note('Tools come from the PATH saved when you ran parcela up in this checkout.'));
+        panel.append(note('The default PATH comes from the last terminal start in this checkout.'));
+      } else if (action === 'up' && !review.environment.set.includes('PATH')) {
+        panel.append(note('This checkout uses the default system PATH. To use your terminal tools, start it with parcela up in its directory.'));
       }
       if (review.environment && (review.environment.set.length || review.environment.unset.length)) {
         const names = list => list.map(clean).join(', ') || 'None';

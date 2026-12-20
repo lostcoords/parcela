@@ -1,4 +1,5 @@
 """Exercise per-workspace inputs only in the no-network systemd test guest."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib
 import json
@@ -196,7 +197,43 @@ def terminal_tools(login):
     assert fixture.cli(login, "down", "--if-run", restarted["run"])["state"] == "stopped"
     assert "tool_path_unavailable" in fixture.cli(login, "up", success=False)["error"]
     assert saved.read_bytes() == data
+    if login == "alice":
+        tools.with_suffix(".moved").rename(tools)
+        delayed_launch(login, directory, expected, saved, data)
     print("PASS checkout-local tool lookup, browser reuse, shell isolation and stop after removal for", login)
+
+
+def delayed_launch(login, directory, expected, saved, data):
+    manifest = directory / "parcela.yaml"
+    contents = manifest.read_text()
+    pause = "  prestart:\n    command: 'touch paused; while ! test -e resume; do sleep 0.1; done'\n"
+    manifest.write_text(contents.replace("services:\n", pause + "services:\n"))
+    before = (directory / "starts").read_bytes()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(fixture.cli, login, "up", success=False)
+        fixture.poll(lambda: (directory / "paused").exists())
+        saved.write_bytes(data.replace(expected.encode(), b"/usr/bin"))
+        (directory / "resume").touch()
+        result = pending.result()
+    assert "environment_changed" in result["error"], result
+    assert (directory / "starts").read_bytes() == before
+    saved.write_bytes(data)
+    fixture.poll(lambda: not fixture.cli(login, "status")["active"])
+
+    # A declared stop cannot run through a different PATH. Recover just
+    # this lease once the original tool directory returns.
+    manifest.write_text(contents + "    stop: 'echo cleaned >> stops'\n")
+    live = fixture.cli(login, "up")
+    tools = Path(expected.split(":")[0])
+    tools.rename(tools.with_suffix(".moved"))
+    stop = ("down", "--if-run", live["run"])
+    fixture.cli(login, *stop, success=False)
+    assert not (directory / "stops").exists()
+    assert fixture.cli(login, "status")["run"] == live["run"]
+    tools.with_suffix(".moved").rename(tools)
+    assert fixture.cli(login, *stop)["state"] == "stopped"
+    assert (directory / "stops").read_text().splitlines() == ["cleaned"]
+    print("PASS a changed tool list blocks delayed services and custom stop waits for its original context")
 
 
 if __name__ == "__main__":

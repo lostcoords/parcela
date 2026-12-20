@@ -342,7 +342,7 @@ try {
     const setup = dialog.locator('.plan').filter({ hasText: 'bin/setup' });
     await setup.getByText('Requires · worker', { exact: true }).waitFor();
     for (const value of ['75 seconds excluding hook time', 'APP_ENV, SESSION_KEY', 'cache', 'Private inputs',
-      'Tools come from the PATH saved when you ran parcela up in this checkout.']) {
+      'The default PATH comes from the last terminal start in this checkout.']) {
       await dialog.getByText(value, { exact: true }).waitFor();
     }
     const inputs = dialog.locator('dl').filter({ hasText: 'Unset' });

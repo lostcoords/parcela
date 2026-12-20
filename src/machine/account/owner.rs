@@ -527,6 +527,9 @@ fn supervise(
         launch.verify_active(account)?;
         enrolled(account)?;
         if !allow_stop {
+            // Setup, dependencies or a durable owner write can leave a new
+            // command waiting. Recheck the input approval at its release.
+            Inputs::resolve(root, &launch.checkout.source, None)?.check(&launch.inputs)?;
             permit_start(root, run, signals.received() != 0)?;
         }
         Ok(())

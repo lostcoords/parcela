@@ -130,7 +130,8 @@ The unshipped account catalog uses version 4. It pins the exact launch
 record before starting a supervisor. Activating an optional final hook
 prevents another start on that registration. A separate retirement
 decision commits before the account asks the edge to retire the names.
-IPC version 8 lets **Routes** list all of the account's reserved names.
+IPC version 9 adds a checkout's tool directories to owner start requests.
+**Routes** lists all of the account's reserved names.
 Expand a published local route for **Open** and **Copy URL**. On a paired
 device, a loopback URL is marked **Host only**. An inactive name from an
 earlier launch still counts toward the quota.
@@ -166,7 +167,7 @@ Select the project's runtime in your terminal and run `parcela up` inside its ch
 
 The owner agent checks the physical source directory. A browser start or an invocation from another checkout uses only the selected workspace's saved list. If no list exists, the default is `/usr/local/bin:/usr/bin:/bin`. An explicit private `PATH` overrides the list and project settings. The CLI never uses a project's tool path to run the agent, the edge or the installer.
 
-Parcela resolves symlinks and skips relative, missing, duplicate and untrusted directories. The ordered list can contain up to 128 directories in 32 KiB. Parcela stores it in an owner-only file keyed by workspace ID. The dashboard reports the choice without displaying directories. A changed list invalidates an outstanding approval. If a saved directory disappears or you reconnect a moved checkout, start in the checkout again.
+Parcela resolves symlinks and skips relative, missing, duplicate and untrusted directories. Each physical directory and its parents must belong to root or the enrolled user. Linux rejects group and public write access, even for private groups. macOS also checks ACLs and permits the administrator group to maintain tools. The ordered list can contain up to 128 directories in 32 KiB. Parcela stores it in an owner-only file keyed by workspace ID. The dashboard reports the choice without displaying directories. A changed list invalidates an outstanding approval. If a saved directory disappears or you reconnect a moved checkout, start the stopped app from its own directory. If a custom stop is still pending, restore the original directories and inputs, then retry `parcela -w ID down --if-run RUN` first.
 
 A project has a private `HOME`, temporary directory and cache. Commands run as the developer and can still read that developer's files. Shell functions, agent sockets and exported credentials stay out of the default command environment. A shim may need settings from the login home. Use the installed runtime directory if that happens. For explicit settings, use `parcela init --inputs` from a configured checkout. This registers the checkout and prints the owner-only path to `environment.json`. It runs no project commands. Both `parcela --json status` and the dashboard show the path.
 
