@@ -176,25 +176,31 @@ impl Replacement {
     ) -> Result<bool> {
         if current.is_none() {
             *current = Self::begin(root, launch, report, graph, limit)?;
-            if let Some(replacement) = current.as_ref() {
-                report.replacing = Some(replacement.service.clone());
-                if launch
-                    .allocation
-                    .endpoints
-                    .contains_key(&replacement.service)
-                {
-                    report.withdrawal = Some(replacement.id);
-                }
-                report.phase = Phase::Degraded;
-                report.save(root, Some(graph))?;
-            }
         }
         let Some(active) = current else {
             return Ok(false);
         };
+        // Register every command, including a dependency check, while the
+        // guardian is still waiting for permission to release it.
+        let register = |report: &mut Report, state: &Supervisor| {
+            report.save(root, Some(state))?;
+            owner::approved_commands(root, launch)?;
+            authorize(report.run)
+        };
         let mut advance = || -> Result<Option<u32>> {
             if Instant::now() >= active.deadline {
                 bail!("replacement failed to become healthy before its deadline");
+            }
+            if report.replacing.is_none() {
+                if !graph.preflight_restart(&mut active.op, |state| register(report, state))? {
+                    return Ok(None);
+                }
+                report.replacing = Some(active.service.clone());
+                if launch.allocation.endpoints.contains_key(&active.service) {
+                    report.withdrawal = Some(active.id);
+                }
+                report.phase = Phase::Degraded;
+                report.save(root, Some(graph))?;
             }
             if let Some(id) = report.withdrawal {
                 if catalog::optional::<Uuid>(&root.join("withdrawn.json"))? != Some(id) {
@@ -202,18 +208,15 @@ impl Replacement {
                 }
                 report.withdrawal = None;
             }
-            graph.advance_registered(&mut active.op, |state| {
-                // Withdrawal, process drain and durable registration can all
-                // block. The replacement still has no command or credentials.
-                report.save(root, Some(state))?;
-                owner::approved_commands(root, launch)?;
-                authorize(report.run)
-            })
+            graph.advance_registered(&mut active.op, |state| register(report, state))
         };
         let outcome = match advance() {
             Ok(None) => return Ok(true),
             Ok(Some(pid)) => Ok(pid),
-            Err(error) => Err(error),
+            Err(error) => {
+                graph.cancel_restart_probe(&mut active.op)?;
+                Err(error)
+            }
         };
         report.replacing = None;
         report.withdrawal = None;

@@ -1,6 +1,8 @@
 //! One explicit replacement, driven by the owner's normal loop. Never put the
 //! slot back into Pending: a crash is not permission for a successor to retry.
-use super::{Kind, Probe, Program, Running, STOP_GRACE, State, Supervisor};
+use super::{
+    Condition, Kind, PROBE_TIMEOUT, Probe, Program, Running, STOP_GRACE, State, Supervisor, native,
+};
 use crate::process::{self, Identity};
 use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
@@ -9,6 +11,9 @@ pub(crate) struct Restart {
     index: usize,
     previous: Vec<Identity>,
     began: Instant,
+    preflighted: bool,
+    next_check: usize,
+    probing: Option<usize>,
     pub(in crate::environment) spawned: bool,
 }
 
@@ -81,8 +86,101 @@ impl Supervisor {
             index,
             previous,
             began: Instant::now(),
+            preflighted: node.launch.is_none(),
+            next_check: 0,
+            probing: None,
             spawned: false,
         })
+    }
+
+    /// Prove the dependencies before withdrawing the current route or
+    /// signalling the old command. Check them again after the drain.
+    pub(crate) fn preflight_restart(
+        &mut self,
+        restart: &mut Restart,
+        mut record: impl FnMut(&Self) -> Result<()>,
+    ) -> Result<bool> {
+        if !restart.preflighted {
+            if !self.probe_dependencies(restart, &mut record)? {
+                return Ok(false);
+            }
+            restart.preflighted = true;
+            restart.next_check = 0;
+            restart.began = Instant::now();
+        }
+        Ok(true)
+    }
+
+    /// These checks belong to this request only. A failed preflight leaves
+    /// existing services, their startup checks and their publications intact.
+    fn probe_dependencies(
+        &mut self,
+        restart: &mut Restart,
+        record: &mut impl FnMut(&Self) -> Result<()>,
+    ) -> Result<bool> {
+        let index = restart.index;
+        self.check_dependencies(index)?;
+        let dependencies = &self.nodes[index].depends_on;
+        while let Some((name, condition)) = dependencies.get(restart.next_check) {
+            if *condition != Condition::Healthy {
+                restart.next_check += 1;
+                continue;
+            }
+            let dependency = self.position(name).context("missing dependency")?;
+            let node = &self.nodes[dependency];
+            let slot = &mut self.slots[dependency];
+            match &node.probe {
+                Some(Probe::Exec(check)) => {
+                    if restart.probing.is_none() {
+                        ensure!(slot.probe.is_none(), "dependency {name} is being checked");
+                        let (task, gate) = native::Task::launch(node, check, None)?;
+                        slot.probe = Some((Running::Native(task), Instant::now()));
+                        restart.probing = Some(dependency);
+                        self.authorize(gate, record)?;
+                        return Ok(false);
+                    }
+                    let (task, began) = slot.probe.as_mut().context("lost dependency check")?;
+                    let Some(code) = task.poll()? else {
+                        ensure!(
+                            began.elapsed() < PROBE_TIMEOUT,
+                            "dependency {name} check timed out"
+                        );
+                        return Ok(false);
+                    };
+                    slot.probe = None;
+                    restart.probing = None;
+                    ensure!(
+                        code == Some(0),
+                        "dependency {name} failed its readiness check"
+                    );
+                }
+                Some(Probe::Http { host, path, .. }) => {
+                    let proof = slot
+                        .listener
+                        .as_ref()
+                        .context("missing dependency listener")?;
+                    ensure!(
+                        matches!(native::probe_status(proof, host, path)?, Some(200..=299)),
+                        "dependency {name} failed its HTTP readiness check"
+                    );
+                }
+                None => anyhow::bail!("missing readiness check for dependency {name}"),
+            }
+            // Give the owner a heartbeat and a cancellation point between
+            // synchronous HTTP requests even for large dependency lists.
+            restart.next_check += 1;
+            return Ok(restart.next_check == dependencies.len());
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn cancel_restart_probe(&mut self, restart: &mut Restart) -> Result<()> {
+        if let Some(index) = restart.probing.take()
+            && let Some((probe, _)) = self.slots[index].probe.take()
+        {
+            probe.abort()?;
+        }
+        Ok(())
     }
 
     /// Reap and probe through normal ticks. The owner persists any new child
@@ -104,6 +202,9 @@ impl Supervisor {
         mut record: impl FnMut(&Self) -> Result<()>,
     ) -> Result<Option<u32>> {
         ensure!(!self.stopping, "stop_in_progress");
+        if !self.preflight_restart(restart, &mut record)? {
+            return Ok(None);
+        }
         let index = restart.index;
         let node = &self.nodes[index];
         let slot = &mut self.slots[index];
@@ -184,7 +285,13 @@ impl Supervisor {
             };
             ensure!(free, "service port {port} is occupied");
         }
-        self.check_dependencies(index)?;
+        if self.nodes[index].launch.is_some() {
+            if !self.probe_dependencies(restart, &mut record)? {
+                return Ok(None);
+            }
+        } else {
+            self.check_dependencies(index)?;
+        }
         self.spawn(index, &mut record)?;
         let slot = &mut self.slots[index];
         slot.restarts = slot.restarts.saturating_add(1);

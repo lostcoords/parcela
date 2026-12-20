@@ -1046,6 +1046,11 @@ impl Supervisor {
                 changed |= slot.check_http(node, &self.logs, now)?;
                 continue;
             }
+            // An already-ready native worker can have a request-specific
+            // probe. Restart polls it, while reap and stop still drain it.
+            if node.launch.is_some() && slot.healthy {
+                continue;
+            }
             if slot.healthy || !awaited || !matches!(slot.state, State::Running(_)) {
                 if let Some((child, _)) = slot.probe.take() {
                     child.abort()?;
