@@ -1176,3 +1176,5 @@ fn inspect_jj_reads_the_recorded_revision_without_snapshotting_edits() -> Result
     );
     Ok(())
 }
+
+mod removal;

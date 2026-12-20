@@ -1,6 +1,7 @@
 //! Local preparation and inspection never run project commands.
 mod inspection;
 pub(super) mod plan;
+mod removal;
 mod repository;
 mod worktrees;
 use super::account::catalog::{Sibling, document};
@@ -11,6 +12,7 @@ use crate::project::{
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 pub(super) use inspection::inspect;
+pub(super) use removal::GitRemoval;
 pub use repository::Workspace;
 pub(super) use repository::{Checkout, Repository};
 use serde_json::{Value, json};

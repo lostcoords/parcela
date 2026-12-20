@@ -230,7 +230,7 @@ fn kind(path: &Path) -> Result<Option<fs::FileType>> {
     }
 }
 
-fn pointer(path: &Path, prefix: &str) -> Result<PathBuf> {
+pub(super) fn pointer(path: &Path, prefix: &str) -> Result<PathBuf> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

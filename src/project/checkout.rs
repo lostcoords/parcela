@@ -243,7 +243,7 @@ impl GitSibling {
     }
 }
 
-fn checkout_git(root: &Path, agent: bool) -> Command {
+pub(crate) fn checkout_git(root: &Path, agent: bool) -> Command {
     let mut command = git(root);
     if agent {
         discovery::isolate_agent_tool(&mut command);
