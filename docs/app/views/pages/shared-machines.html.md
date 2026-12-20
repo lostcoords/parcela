@@ -41,7 +41,7 @@ After a reboot, the user service can answer requests without a desktop login. Ap
 
 ## Pair a browser over SSH
 
-Approve one browser profile on your Mac. After that, open the bookmark in that profile. You can close SSH, quit Brave or restart the server without pairing again.
+Use your usual Brave window on your Mac. Pair it once, then open the bookmark in that same profile. You can close SSH, quit Brave or restart the server without pairing again.
 
 The administrator [enrolls the Linux server](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) and enables the private dashboard and startup at boot for your login. The Mac needs Tailscale and permission to reach the server’s Parcela device over HTTPS. You don’t need to install Parcela on the Mac.
 

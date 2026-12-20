@@ -411,6 +411,9 @@ try {
   }
   await page.getByRole('searchbox').clear();
   await env('storefront').locator('.disclosure').click();
+  const technical = env('storefront').getByText('Technical details');
+  assert.equal(await env('storefront').getByText('Workspace ID', { exact: true }).isVisible(), false);
+  await technical.click();
   await env('storefront').getByText('Home directory', { exact: true }).waitFor();
   await env('storefront').getByText(workspaceId(1), { exact: true }).waitFor();
   await env('storefront').getByText('parcela -w ' + workspaceId(1) + ' status --worktrees', { exact: true }).waitFor();
@@ -529,7 +532,7 @@ try {
   assert.deepEqual(await sourceCheckout.locator('option').evaluateAll(nodes => nodes.map(node => node.value)),
     [1, 2, 3, 4, 5].map(workspaceId));
   await dialog.locator('summary').click();
-  for (const command of ['parcela init', 'parcela init --inputs', 'parcela status --worktrees']) {
+  for (const command of ['parcela init', 'parcela up', 'parcela init --inputs', 'parcela status --worktrees']) {
     await dialog.getByText(command, { exact: true }).waitFor();
   }
   await dialog.locator('summary').click();
@@ -594,6 +597,7 @@ try {
   await click('Refresh list', dialog);
   await find.fill(workspaceId(2));
   await click('View environment', dialog);
+  await env('payments').getByText('Technical details').click();
   await env('payments').getByText(workspaceId(2), { exact: true }).waitFor();
   assert.equal(inventories, 4);
   assert.equal(writes.length, 1);
@@ -805,7 +809,7 @@ try {
   assert.equal(await application.innerText(), 'Readiness unconfirmed');
   await env(web.hostname).locator('.disclosure').click();
   assert.equal(await application.innerText(), 'Ready');
-  await env(web.hostname).getByText('Not verified', { exact: true }).waitFor();
+  assert.equal(await env(web.hostname).getByText('Second device').count(), 0);
   for (const change of [
     { services: null },
     { services: [{ ...running, name: 'worker' }] },
@@ -976,12 +980,17 @@ try {
   await confirm('Retire checkout', '/api/workspaces/' + workspaceId(7) + '/retire', { digest: missing.digest });
   await page.setViewportSize({ width: 1366, height: 900 });
 
-  await nav('Projects');
-  await page.getByRole('heading', { name: 'storefront', exact: true }).waitFor();
+  await nav('Environments');
+  assert.equal(await page.locator('#nav-projects').count(), 0);
+  const projects = page.getByRole('combobox', { name: 'Filter by project' });
+  await projects.selectOption('storefront');
+  assert.equal(await env('billing').count(), 0);
+  await env('payments').locator('.disclosure').click();
   await page.setViewportSize({ width: 360, height: 810 });
-  const projectCard = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'storefront', exact: true }) });
-  await click('New worktree', projectCard);
-  await dialog.getByRole('combobox').selectOption({ index: 1 });
+  await noOverflow();
+  await click('New worktree', env('payments'));
+  await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
+  assert.equal(await dialog.getByRole('combobox').count(), 0);
   await dialog.getByLabel('Worktree name').fill('../escape');
   assert.equal(await by('Review worktree', dialog).isDisabled(), true);
   await dialog.getByLabel('Worktree name').fill('signup');
@@ -993,11 +1002,13 @@ try {
   await noOverflow();
   await confirm('Create worktree', '/api/workspaces/' + workspaceId(2) + '/worktree', { create: 'signup' });
   await page.setViewportSize({ width: 1366, height: 900 });
+  await nav('Environments');
   await search.fill(workspaceId(102));
-  const match = page.locator('button.checkout');
+  const match = page.locator('article');
   assert.equal(await match.count(), 1);
-  assert((await match.innerText()).includes('Preview · Git'));
-  await match.click();
+  await match.locator('.disclosure').click();
+  await match.getByText('Preview · Git', { exact: true }).waitFor();
+  await match.getByText('Technical details').click();
   await page.locator('article.expanded').getByText(workspaceId(2), { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
@@ -1007,13 +1018,13 @@ try {
   assert.equal(await page.locator('article').count(), 1);
   await search.clear();
   await page.locator('article .disclosure').first().click();
-  await page.getByText('Not verified').waitFor();
-  await nav('Pull requests');
-  await page.getByText('Pull request previews unavailable').waitFor();
+  await page.getByText('Private to this machine', { exact: true }).waitFor();
+  await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
   const inboxWrites = writes.length;
   state.health.review_inbox = { host: 'review.parcela.test', read_only: true };
   state.capabilities.review_inbox = true;
   await click('Refresh');
+  await nav('Pull requests');
   const inbox = page.getByRole('link', { name: 'Open review.parcela.test' });
   assert.equal(await inbox.getAttribute('href'), 'https://review.parcela.test/');
   assert.equal(await inbox.getAttribute('rel'), 'noopener noreferrer');
@@ -1021,7 +1032,8 @@ try {
   await page.getByText(/VM previews are disabled/).waitFor();
   state.health.review_inbox.host = 'review.parcela.test@foreign.test/callback';
   await click('Refresh');
-  await page.getByText('Pull request previews unavailable').waitFor();
+  await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
+  await page.locator('#heading:text-is("Environments")').waitFor();
   assert.equal(await inbox.count(), 0);
   assert.equal(writes.length, inboxWrites);
   delete state.health.review_inbox;
@@ -1208,7 +1220,7 @@ try {
   assert.equal(await page.locator('article').count(), 1);
   await page.locator('article .disclosure').click();
   await page.getByText(exampleShare.url, { exact: true }).waitFor();
-  await page.getByText('Not verified', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Second device', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   assert.equal(await openLocal.getAttribute('href'), web.url);
@@ -1455,9 +1467,22 @@ try {
   await click('Refresh');
   await certificateIssue.waitFor({ state: 'detached' });
   await page.getByText(url, { exact: true }).waitFor();
+  await click('Menu');
+  await nav('Environments');
+  const open = page.getByRole('link', { name: 'Open shared app', exact: true });
+  assert.equal(await open.getAttribute('href'), url);
+  assert.equal(await open.getAttribute('rel'), 'noopener noreferrer');
+  await env('storefront').locator('.disclosure').click();
+  assert.equal(await open.count(), 2);
+  assert.equal(await by('New worktree', env('storefront')).count(), 0);
+  await noOverflow();
+  workspaces[0].shares[0].run = workspaceId(720);
+  await click('Refresh');
+  await open.first().waitFor({ state: 'detached' });
+  workspaces[0].shares[0].run = exampleShare.run;
+  await click('Refresh');
   await click('Manage access');
   await page.getByText('HTTP 200', { exact: true }).waitFor();
-  const open = page.getByRole('link', { name: 'Open shared app', exact: true });
   await open.waitFor();
   assert.equal(await copy.count(), 0);
   assert.deepEqual(await copied(), []);

@@ -28,6 +28,10 @@ Yes. Other logins can reach loopback. Your dashboard requires a separate sign-in
 
 A `.localhost` link on the phone points back to the phone. On an installation that supports [private sharing](/docs/sharing), choose a network and one service. Give the visitor the shared URL and check the approval code together.
 
+## Do I need another Brave profile?
+
+Use your usual one. [Pair it once over SSH](/docs/shared-machines#pair-a-browser-over-ssh) and bookmark the address. The approval covers that profile on that Mac. A private window or another user on the Mac won’t inherit it. Anyone using your unlocked profile can manage your projects.
+
 ## Can one CLI manage several machines?
 
 The CLI controls the machine where it runs. Use SSH to run `parcela` on another host. A [paired browser](/docs/shared-machines#pair-a-browser-over-ssh) on an eligible installation can control the account that approved it.

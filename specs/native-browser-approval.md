@@ -4,7 +4,7 @@ One trusted terminal approves one browser profile for an enrolled login.
 [PARC-113](https://vostro.lostcoords.com/i/lostcoords/PARC-113) replaces
 passkey prompts with this comparison. Approving a shared or unlocked
 profile gives anyone using it control of the registered workspaces.
-Use a separate personal profile. A person with only the bookmark or a
+Your usual personal profile works. A person with only the bookmark or a
 different browser on the same computer gets no dashboard session.
 
 ## First visit

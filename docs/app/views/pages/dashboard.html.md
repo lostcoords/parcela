@@ -6,13 +6,13 @@ A one-use `.localhost` link works only on the server. To sign in from your Mac, 
 
 ## Find your checkout
 
-Open **Environments**. Press `/` to search for a name, a directory or a workspace ID. If you have two copies of a project, check the path before using **Stop**.
+Open **Environments**. Press `/` to search for a name, a directory or a workspace ID. If you have several projects and more than one checkout of a project, use **All projects** to narrow the list. Check the path before using **Stop**.
 
-Expand a row to see the services in that checkout. A green **Ready** state means the app checks passed and the local HTTP routes are live. When one server fails, a healthy sibling can still have a working link.
+Expand a row to see the services in that checkout. A green **Ready** state means the app checks passed and the local HTTP routes are live. When one server fails, a healthy sibling can still have a working link. Open **Technical details** for workspace and run IDs or a worktree command you can paste into the terminal.
 
 | You want to | Where to look |
 | --- | --- |
-| Find a sibling in the same repository | **Projects** lists the registered checkouts. Browse Git worktrees or jj workspaces from a local checkout. |
+| Find a sibling in the same repository | Expand the source checkout. Choose **Browse Git worktrees** or **Browse jj workspaces**. |
 | Get a full address | In **Routes**, expand the published route. Choose **Open** or **Copy URL**. |
 | Find the first failure | In **Issues**, open the affected checkout. Check **Logs** for that service. |
 | Check an access request | In **Browser access**, compare the code with the person who asked to connect. |
@@ -20,7 +20,9 @@ Expand a row to see the services in that checkout. A green **Ready** state means
 
 ## Add a checkout
 
-Choose **Add checkout**. For a project that Parcela hasn't seen, open its directory in a terminal. Review `parcela init`, then use `parcela init --inputs` to register it without starting any commands. Refresh the dashboard.
+For a new project, open its directory in your usual terminal on the host. Run `parcela init` and review `parcela.yaml`. Run `parcela up` so later starts can find the tools on your PATH. Refresh **Environments** to see the checkout.
+
+To register a checkout without running its commands, use `parcela init --inputs`. **Add checkout** shows both options.
 
 For a registered project, [browse a sibling or create a Git worktree](/docs/worktrees#find-a-sibling). A new registration is stopped. A private input file belongs to one checkout, so review its required variables before the first run.
 
@@ -44,6 +46,8 @@ To apply edits to the manifest or private inputs, stop the run and review a new 
 
 The [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) uses the installation's embedded Tailscale device. Run `ssh -t HOST parcela ui --pair` with your server's SSH name. Open the address on your Mac. Compare the code before approving. Use the bookmark in the same browser profile on that Mac for later visits.
 
-App links marked **Host only** are local to the server. To open an app from your Mac, request [separate access](/docs/sharing).
+A **Host only** app opens on the server. If you’ve shared an app over the tailnet, choose **Open shared app** from its row. Each app requires [separate access](/docs/sharing).
+
+**Pull requests** appears only when the administrator has configured a read-only inbox. Open it and sign in with GitHub to see reviews.
 
 The **Pull requests** page depends on a separate [review service](/docs/reviews). A listed PR has no running app until the review and launch requirements are met.

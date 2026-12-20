@@ -245,7 +245,7 @@ These rules cover developer apps. [GitHub previews](#github-previews) have separ
 
 ### Dashboard and widget
 
-Keep the [existing dashboard workflows](../docs/app/views/pages/cli.html.md#ui). Show **Environments**, **Projects**, **Routes**, **Browser access**, **Pull requests** and **Settings**. A single expanded route shows owner, service, exact URL, transport, authentication, status, expiry and remedy. Distinguish a ready app, a route published on the host and a link verified from a second device. Never infer the third from the first two.
+Keep the [existing dashboard workflows](../docs/app/views/pages/cli.html.md#ui). Show **Environments**, **Routes**, **Browser access**, **Issues** and **Settings**. Filter environments by project when multiple projects and sibling checkouts coexist. Show **Pull requests** only for a configured, read-only inbox. A single expanded route shows owner, service, exact URL, transport, authentication, status, expiry and remedy. Distinguish app readiness from host publication. On a paired device show only current, explicitly shared app links. Never infer second-device verification from publication.
 
 **Settings** shows read-only machine policy and editable personal preferences. The dashboard never prompts for root. A compact health panel shows service and agent versions, trust fingerprint, certificate expiry, last successful lease renewal and quota usage. **Issues** offers safe actions based on evidence such as resume, inspect logs or complete an interrupted stop. Unknown ownership never becomes a one-click destructive action.
 

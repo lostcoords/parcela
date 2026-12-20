@@ -61,7 +61,7 @@ pub(in crate::machine) async fn pair() -> Result<()> {
     let account = safe(&account);
     let url = view.accent(&format!("https://{host}/"));
     eprintln!(
-        "\n{}\n{}\n\n{url}\n\n1. Open this address in Brave. Check the hostname.\n2. Choose Pair this browser.\n3. Compare the code and identity before approving.\n\nApprove only a profile you trust. Anyone using it can manage your projects.\n\nKeep this terminal open. This invitation expires in five minutes.",
+        "\n{}\n{}\n\n{url}\n\n1. Open this address in your usual Brave window. Check the hostname.\n2. Choose Pair this browser.\n3. Compare the code and identity before approving.\n\nApprove only a profile you trust. Anyone using it can manage your projects.\n\nKeep this terminal open. This invitation expires in five minutes.",
         view.title("Pair a browser"),
         view.fields(&[("Account", account.clone()), ("Tailnet", safe(&tailnet))])
     );

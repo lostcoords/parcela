@@ -28,7 +28,7 @@ The command prints the new directory. Change to that directory to review `parcel
 | Git | A detached worktree at local `HEAD`. Commit a valid `parcela.yaml` first. Uncommitted changes in the original directory stay there. |
 | jj | A workspace based on the current working copy. Creating it can record pending edits. Review the working copy first. |
 
-For Git, **New worktree** in the local dashboard shows the source commit and destination before it creates anything. For jj, use the CLI. To choose a particular branch or revision, create it with your version control tool and register it afterward.
+For Git, expand the source checkout in **Environments** on the host. Choose **New worktree** to see the source commit and destination before Parcela creates anything. For jj, use the CLI. To choose a particular branch or revision, create it with your version control tool and register it afterward.
 
 If registration fails after creation, inspect the new directory before trying again. Parcela leaves the checkout on disk.
 

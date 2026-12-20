@@ -54,7 +54,7 @@ Expand a verified checkout under **Environments**. Choose **Browse Git worktrees
 
 On the local dashboard, choose **Register checkout** for an existing unregistered sibling. Review the physical folder, project path, revision and data location. A fresh one-use confirmation selects that exact checkout. If the repository, checkout or manifest changes, refresh the list and review it again. The dashboard never accepts a destination path from a browser.
 
-Use **New worktree** under **Projects** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
+Use **New worktree** on the expanded source checkout in **Environments** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
 
 For jj, use `parcela create NAME` from the host terminal. A new workspace can record edits in the working copy, so keep that decision with the developer looking at those files. A paired dashboard can browse verified siblings and open a registered environment. Registration and creation require the local dashboard or terminal.
 
@@ -117,8 +117,8 @@ data. Completing the same decision is safe if the edge already retired
 the names.
 
 To distinguish similar checkout labels, paste a workspace or run ID in
-**Projects** or **Environments**. Expand the checkout for its full path,
-source type and both IDs.
+**Environments**. Expand the checkout to see its source type. Open **Technical details**
+for its full path and both IDs.
 
 ## Verification
 
