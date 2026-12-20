@@ -102,7 +102,7 @@ route. The visitor still needs to verify the app.
    its own user login. Never give untrusted people access to a development
    server that can execute project commands.
 
-In **Routes**, choose **Shared** or search for the exact shared address. **Manage access** shows the [latest app response for each active browser](native-private-access.md). An app-side 403 after approval can indicate that the host or user needs permission in the app. Check the exact hostname and the app's log before changing any settings.
+In **Projects**, choose **Shared** or search for the exact shared address. **Manage access** shows the [latest app response for each active browser](native-private-access.md). An app-side 403 after approval can indicate that the host or user needs permission in the app. Check the exact hostname and the app's log before changing any settings.
 
 ## End access
 

@@ -245,7 +245,21 @@ These rules cover developer apps. [GitHub previews](#github-previews) have separ
 
 ### Dashboard and widget
 
-Keep the [existing dashboard workflows](../docs/app/views/pages/cli.html.md#ui). Show **Environments**, **Routes**, **Browser access**, **Issues** and **Settings**. Filter environments by project when multiple projects and sibling checkouts coexist. Show **Pull requests** only for a configured, read-only inbox. A single expanded route shows owner, service, exact URL, transport, authentication, status, expiry and remedy. Distinguish app readiness from host publication. On a paired device show only current, explicitly shared app links. Never infer second-device verification from publication.
+Open **Projects** to see the owner's projects and registered checkouts.
+Selecting a project shows all its worktrees, services, local URLs and
+explicit LAN or Tailscale grants together. Keep inactive reservations
+under their checkout without a link. Search by name, service, address,
+port, path, workspace or run ID. Reveal the matching service even when
+another one is the default. Put visitor approvals and revocation in
+**Browser access**. Show **Pull requests** only for a configured, read-only
+inbox. Keep **Issues** and **Settings** accessible across projects.
+
+Show the exact URL and publication state beside the service. Use
+**Connection details** for ownership, transport, authentication,
+readiness, expiry and the next action. Distinguish app readiness from
+host publication. On a paired browser mark local URLs **Host only**.
+Link only to current, explicitly shared apps the browser can reach
+privately. Never infer second-device verification from publication.
 
 **Settings** shows read-only machine policy and editable personal preferences. The dashboard never prompts for root. A compact health panel shows service and agent versions, trust fingerprint, certificate expiry, last successful lease renewal and quota usage. **Issues** offers safe actions based on evidence such as resume, inspect logs or complete an interrupted stop. Unknown ownership never becomes a one-click destructive action.
 

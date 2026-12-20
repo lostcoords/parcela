@@ -99,6 +99,7 @@ reserved[workspaceId(1)].push(oldStore);
 reserved[workspaceId(4)] = retirement.local_urls.map(url => new URL(url).hostname);
 state.health.usage.names = Object.values(reserved).flat().length;
 let reservationReads = 0;
+let nextCheckout;
 const dir = await mkdtemp(join(tmpdir(), 'parcela-dashboard-browser-'));
 const failures = [];
 const writes = [];
@@ -240,6 +241,12 @@ async function respond(route) {
         await savingPreference.release.promise;
       }
       state.preferences = data;
+    }
+    if (action === 'worktree' && nextCheckout && !stale) {
+      const next = nextCheckout;
+      nextCheckout = null;
+      workspaces.push(next);
+      return ok({ workspace: next.workspace, path: next.path });
     }
     if (path === '/api/logout') authenticated = false;
     if (stale) return route.fulfill({ status: 409, json: { error: 'plan_changed' } });
@@ -768,7 +775,9 @@ try {
     const row = page.locator('article');
     await row.waitFor();
     assert.equal(await row.count(), 1);
-    await row.locator('.disclosure').click();
+    // The address itself is visible in search results, even when the
+    // checkout has a different, live primary app.
+    await row.getByText(url, { exact: true }).waitFor();
     await row.getByText('Technical details').click();
     await row.getByText(ws.workspace, { exact: true }).waitFor();
     const names = row.locator('.reserved');
@@ -1001,8 +1010,15 @@ try {
 
   await nav('Projects');
   assert.equal(await page.locator('.project-link').count(), 3);
+  const lateNames = Promise.withResolvers();
+  await page.route('**/api/reservations', route => lateNames.resolve(route), { times: 1 });
   await click('storefront');
   await page.getByRole('heading', { name: 'Projects storefront' }).waitFor();
+  const primaryOpen = env('storefront').getByRole('link', { name: 'Open', exact: true });
+  await primaryOpen.focus();
+  await (await lateNames.promise).fulfill({ json: { hostnames: reserved } });
+  await fullReserved(oldStore).waitFor();
+  assert(await primaryOpen.evaluate(link => document.activeElement === link));
   assert.equal(await env('billing').count(), 0);
   assert.equal(await page.locator('article.expanded').count(), 3);
   for (const ws of [workspaces[0], workspaces[1], workspaces[6]]) {
@@ -1020,6 +1036,8 @@ try {
   await click('Close', dialog);
   await page.setViewportSize({ width: 360, height: 810 });
   await noOverflow();
+  assert.equal(await by('Inspect', preview).count(), 0);
+  assert((await preview.innerText()).includes('reconnect PATH'));
   await click('New worktree', env('payments'));
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
   assert.equal(await dialog.getByRole('combobox').count(), 0);
@@ -1032,7 +1050,16 @@ try {
   await dialog.getByText('b'.repeat(40)).waitFor();
   await dialog.getByText('Home directory', { exact: true }).waitFor();
   await noOverflow();
+  nextCheckout = { ...checkout(22, 'signup', 'storefront', 'stopped', 'preview'),
+    path: '/tmp/project-signup', run: null, services: null, endpoints: [] };
   await confirm('Create worktree', '/api/workspaces/' + workspaceId(2) + '/worktree', { create: 'signup' });
+  await page.getByRole('heading', { name: 'Projects storefront' }).waitFor();
+  assert.equal(await env('billing').count(), 0);
+  await env('signup').getByText(/has not run yet/).waitFor();
+  assert(await env('signup').locator('h2').evaluate(title => document.activeElement === title));
+  workspaces.pop();
+  await click('Refresh');
+  await env('signup').waitFor({ state: 'detached' });
   await page.setViewportSize({ width: 1366, height: 900 });
   await nav('Projects');
   await search.fill(workspaceId(102));
@@ -1247,12 +1274,23 @@ try {
   await click('Refresh');
   await by('Manage access', target).waitFor();
   assert.equal(await by('Share on tailnet', target).count(), 0);
+  // LAN uses plain text, so expiry must also invalidate views that
+  // have no expiring anchor. Simulate resuming a suspended tab.
+  assert.deepEqual(await page.evaluate(until => {
+    const clock = Date.now;
+    try {
+      Date.now = () => until * 1000;
+      document.dispatchEvent(new Event('visibilitychange'));
+      return [document.querySelector('[data-key="filter-shared"] .count').textContent,
+        document.querySelector('article.expanded .address + .address .badge').textContent];
+    } finally { Date.now = clock; }
+  }, exampleShare.expires_at), ['0', 'Expired']);
   await nav('Projects');
   await search.fill(exampleShare.url);
   await page.locator('[data-key="filter-shared"]').click();
   assert.equal(await page.locator('article').count(), 1);
-  await page.locator('article .disclosure').click();
   await page.getByText(exampleShare.url, { exact: true }).waitFor();
+  assert.equal(await page.locator('.address a[href*=".local:"]').count(), 0);
   assert.equal(await page.getByText('Second device', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
@@ -1331,6 +1369,11 @@ try {
   await conflict.waitFor();
   await target.locator('.row').getByText('Ready', { exact: true }).waitFor();
   await target.getByText('Sharing issue', { exact: true }).waitFor();
+  await search.fill(api.url);
+  await target.getByText(api.url, { exact: true }).waitFor();
+  await search.fill('Tailscale');
+  await target.getByText(tailnet.url, { exact: true }).waitFor();
+  await search.clear();
   assert.equal(await target.locator('a[href="' + web.url + '"]').count(), 1);
   assert.equal(await by('Copy URL', target).count(), 2);
   await click('Manage access', conflict);

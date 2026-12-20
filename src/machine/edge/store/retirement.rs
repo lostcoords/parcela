@@ -18,7 +18,7 @@ pub struct Retirement {
 }
 
 impl Store {
-    /// One owner read for Routes. Use the same scope as the name quota,
+    /// One owner read for the project list. Use the same scope as the name quota,
     /// including previous launches, even after the account limit was lowered.
     pub(in crate::machine::edge) fn reservations(
         &self,

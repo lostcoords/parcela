@@ -124,7 +124,7 @@ deadline changes. Review the files before the next start.
 | `cleanup_uncertain` | Inspect the saved launch and supervisor records. To withdraw an active grant use `parcela -w ID unshare --if-run RUN` on the host. A mismatch blocks commands for that run. |
 | `status_details_omitted` | The service report exceeded the display budget. Inspect `parcela -w ID logs`. |
 | `teardown_active` | Inspect `parcela -w ID logs hooks_teardown`. Stopping this final hook can leave partial effects. |
-| `retirement_pending` | If you ran a [final hook](native-worktrees.md#run-an-optional-final-hook), inspect its outcome first. Open **Environments** and choose **Finish retirement**. Review the ID and all URLs again. The edge may have already retired them. |
+| `retirement_pending` | If you ran a [final hook](native-worktrees.md#run-an-optional-final-hook), inspect its outcome first. Open **Projects** and choose **Finish retirement**. Review the ID and all URLs again. The edge may have already retired them. |
 
 The unshipped account catalog uses version 4. It pins the exact launch
 record before starting a supervisor. Activating an optional final hook
@@ -132,8 +132,8 @@ prevents another start on that registration. A separate retirement
 decision commits before the account asks the edge to retire the names.
 IPC version 10 carries checkout tool directories and lets the CLI end one
 exact sharing grant. An older peer cannot accept these commands.
-**Routes** lists all of the account's reserved names.
-Expand a published local route for **Open** and **Copy URL**. On a paired
+Choose a project in **Projects** to see the URLs assigned to its checkouts.
+A published local URL offers **Open** and **Copy URL** on the host. On a paired
 device, a loopback URL is marked **Host only**. An inactive name from an
 earlier launch still counts toward the quota.
 It has no service to open or share. If the inventory is unavailable, refresh

@@ -9,7 +9,7 @@ still links to each sibling the edge confirms is published. A failed
 service keeps the workspace unready for new sharing.
 
 If an administrator changes the HTTPS port while the workspace is stopped,
-`status` and **Routes** show the reserved hostname on the new port. Update
+`status` and **Projects** show the reserved hostname on the new port. Update
 the bookmark before starting again. Port 443 has no explicit port suffix.
 
 Registration and launch require a filesystem that reports directory creation times for the project and its VCS directories. Parcela checks the saved identities before claiming data, recovering a run, and releasing each command, including readiness probes and stop hooks. If the checkout moves or its repository changes while running, the agent withdraws its routes on the next check. Inspect and stop the run by ID.
@@ -48,13 +48,13 @@ Use your VCS for other branch or revision choices. Review branch code, commands 
 
 ## Browse siblings in the dashboard
 
-Expand a verified checkout under **Environments**. Choose **Browse Git worktrees** or **Browse jj workspaces**. The selected path appears first. Search by branch, workspace name, commit, path or ID. **View environment** opens a verified sibling in the same list. Opening the dialog, searching and following that link never register a checkout or start a run.
+In **Projects**, select a project and find a verified checkout. Choose **Browse Git worktrees** or **Browse jj workspaces**. The selected path appears first. Search by branch, workspace name, commit, path or ID. **View environment** opens a verified sibling in the same list. Opening the dialog, searching and following that link never register a checkout or start a run.
 
 **Active** means a run holds the registration, including during startup and shutdown. **Stopped** means the registration has no active run. Compare the full path and workspace ID when names repeat. Unregistered checkouts have no Parcela ID. A missing, replaced or conflicting checkout needs inspection on the host before it can be used.
 
 On the local dashboard, choose **Register checkout** for an existing unregistered sibling. Review the physical folder, project path, revision and data location. A fresh one-use confirmation selects that exact checkout. If the repository, checkout or manifest changes, refresh the list and review it again. The dashboard never accepts a destination path from a browser.
 
-Use **New worktree** on the expanded source checkout in **Environments** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
+Use **New worktree** on the expanded source checkout in **Projects** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
 
 For jj, use `parcela create NAME` from the host terminal. A new workspace can record edits in the working copy, so keep that decision with the developer looking at those files. A paired dashboard can browse verified siblings and open a registered environment. Registration and creation require the local dashboard or terminal.
 
@@ -84,7 +84,7 @@ Most checkouts need only `down`. If the project declares `hooks.teardown`, **Com
 
 A teardown command runs with the owner's authority. It can permanently delete local or external data. Back up anything you need first. If you want to transfer a snapshot, save it before teardown and restore it to a fresh sibling of the same project under this enrollment, before that sibling's first start. A directory reserved as empty already has a data record and cannot receive a restore.
 
-1. Stop the observed run. In the local dashboard, expand the verified checkout under **Environments** and choose **Commands & data**.
+1. Stop the observed run. In the local dashboard, expand the verified checkout under **Projects** and choose **Commands & data**.
 2. Choose **Review teardown**. Check the command, checkout, resource ID, data path and private input names. This action needs a matching existing data record. A pending setup, an unreviewed storage decision or a current or recorded Compose binding blocks it. A paired browser cannot approve it.
 3. Choose **Run teardown** only if you intend to end this registration. The supervisor uses one run slot. It allocates no service URLs or ports. Only the final command runs, with the current workspace variables and private inputs. Project variables requiring a service URL or an allocated port cannot resolve here.
 4. Check `parcela -w ID status` and `parcela -w ID logs hooks_teardown`. The agent keeps earlier application logs. If the command fails, is stopped or loses its supervisor, check external data and finish any necessary work manually. A zero exit alone cannot prove that an interrupted command completed.
@@ -94,7 +94,7 @@ The JSON fields `teardown` and `teardown_error` distinguish the result from `ret
 
 ## Retire a registration
 
-Stop the workspace, expand it under **Environments** and choose **Retire checkout**. Review the path and registration ID, especially when two worktrees have the same label. If you moved the checkout and want to keep its URLs, cancel and reconnect the original directory.
+Stop the workspace, expand it under **Projects** and choose **Retire checkout**. Review the path and registration ID, especially when two worktrees have the same label. If you moved the checkout and want to keep its URLs, cancel and reconnect the original directory.
 
 The review checks the directory identity and shows the repository check from the last status report. Opening the review alone reads no files inside the checkout and runs no Git, jj or Docker commands. It works even if the path is missing, redirected or replaced, or the manifest no longer parses.
 
@@ -117,7 +117,7 @@ data. Completing the same decision is safe if the edge already retired
 the names.
 
 To distinguish similar checkout labels, paste a workspace or run ID in
-**Environments**. Expand the checkout to see its source type. Open **Technical details**
+**Projects**. Expand the checkout to see its source type. Open **Technical details**
 for its full path and both IDs.
 
 ## Verification

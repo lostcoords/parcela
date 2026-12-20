@@ -50,6 +50,7 @@
   let expanded = null;
   let polling = null;
   let reservations = null;
+  let nextExpiry = Infinity;
   let revision = 0;
   let saving = false;
   let modal = 0;
@@ -270,9 +271,7 @@
       if (document.hidden || !state) return;
       // Expiry can pass while a background tab is asleep. Drop old links
       // before waiting for a response, even when the catalog is unchanged.
-      if (Array.from(document.querySelectorAll('a[data-expires]')).some(link => link.dataset.expires <= Date.now())) {
-        renderContent();
-      }
+      if (Date.now() >= nextExpiry) renderContent();
       refresh();
     }
     const timer = setInterval(poll, 3000);
@@ -380,7 +379,11 @@
     renderContent();
     $('#heading').focus({ preventScroll: true });
     window.scrollTo(0, 0);
-    if (open) $('.expanded')?.scrollIntoView({ block: 'nearest' });
+    if (open && view === 'projects') {
+      const selected = document.getElementById('checkout-' + open);
+      selected?.scrollIntoView({ block: 'nearest' });
+      selected?.querySelector('.disclosure, .checkout-title h2')?.focus({ preventScroll: true });
+    }
   }
 
   function setFilters(entries) {
@@ -403,6 +406,13 @@
 
   function renderContent() {
     const focus = document.activeElement?.dataset.key;
+    // LAN and collapsed shares do not always have a clickable link.
+    nextExpiry = Infinity;
+    for (const ws of state.workspaces) {
+      for (const share of currentGrants(ws)) {
+        if (shareState(share) === 'published') nextExpiry = Math.min(nextExpiry, share.expires_at * 1000);
+      }
+    }
     const pages = {
       projects, access, pulls, issues, settings
     };
@@ -531,6 +541,7 @@
     if (!href) return full ? code(title) : text(value, 'url muted');
     const link = element('a', 'url', full ? 'Open' : value, icon('open'));
     link.title = link.href = href;
+    link.dataset.key = 'open-' + endpoint.hostname;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     if (!full) {
@@ -579,10 +590,20 @@
       reserved.set(ws.workspace, inactive);
     }
 
-    const entries = state.workspaces.filter(ws => (!project || ws.project === project) &&
-      matches(...checkoutFields(ws), ...endpoints(ws).flatMap(e => [e.service, e.url, e.backend_port]),
-        ...currentGrants(ws).flatMap(g => [g.url, audience(g)]), ...reserved.get(ws.workspace),
-        ...Object.values(ws.ports || {}), ...(ws.services || []).map(s => s.name)));
+    // Reveal the actual match. A checkout's primary app may be unrelated
+    // to a secondary service, private address or inactive reservation.
+    const showDetails = new Set();
+    const entries = state.workspaces.filter(ws => {
+      if (project && ws.project !== project) return false;
+      if (!query) return true;
+      if (matches(...endpoints(ws).flatMap(e => [e.service, e.url, e.backend_port]),
+        ...currentGrants(ws).flatMap(g => [g.url, audience(g), networkName(g)]), ...reserved.get(ws.workspace),
+        ...Object.values(ws.ports || {}), ...(ws.services || []).map(s => s.name))) {
+        showDetails.add(ws.workspace);
+        return true;
+      }
+      return matches(...checkoutFields(ws));
+    });
     const groups = {
       all: entries,
       ready: entries.filter(ws => ws.ready),
@@ -591,7 +612,7 @@
     };
     if (state.capabilities.lan || state.capabilities.tailnet || entries.some(ws => currentGrants(ws).length)) {
       groups.shared = entries.filter(ws => currentGrants(ws).some(g =>
-        g.state === 'published' && g.expires_at * 1000 > Date.now() &&
+        shareState(g) === 'published' &&
         endpoints(ws).some(ep => ep.service === g.service && publishedOnHost(ep))));
     }
     if (!groups[filter]) filter = 'all';
@@ -616,7 +637,7 @@
         open.append(icon('expand'));
         table.append(element('h2', 'project-head', open, text(noun(items.length, 'checkout'), 'muted')));
       }
-      for (const ws of items) table.append(checkoutRow(ws, reserved.get(ws.workspace)));
+      for (const ws of items) table.append(checkoutRow(ws, reserved.get(ws.workspace), !!project || showDetails.has(ws.workspace)));
       body.append(table);
     }
     return body;
@@ -657,9 +678,9 @@
   // A retiring checkout may have already released its last endpoint.
   const endpoints = ws => retirementPending(ws) ? [] : ws.endpoints;
 
-  function checkoutRow(ws, reserved) {
+  function checkoutRow(ws, reserved, reveal) {
     const key = ws.workspace;
-    const open = !!project || expanded === key;
+    const open = reveal || expanded === key;
     const local = endpoints(ws);
     const primary = local.find(e => address(ws, e)) || local[0];
     const app = !open && privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
@@ -676,17 +697,23 @@
     } else if (canStop(ws)) {
       actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), { glyph: 'stop', key: 'stop-' + ws.run }));
     } else if (ws.checkout_state !== 'verified' || ws.state === 'uncertain') {
-      actions.append(button('Inspect', () => navigate('projects', project, key), { key: 'inspect-' + key }));
+      if (!open) actions.append(button('Inspect', () => navigate('projects', project, key), { key: 'inspect-' + key }));
     } else {
       actions.append(button('Inspect', () => review(ws, 'inspect'), { key: 'inspect-' + key }));
     }
     const status = workspaceBadge(ws);
-    const title = project
+    const title = reveal
       ? div('checkout-title', projectMark(ws), div('stack', element('h2', '', clean(ws.name)), pathLabel(clean(ws.path))))
       : disclosure(key, clean(ws.name), clean(ws.path), projectMark(ws));
     const row = div('row checkout', title,
       sharingIssues(ws).length ? div('stack', status, text('Sharing issue', 'badge busy')) : status, urls, actions);
     const item = element('article', open ? 'expanded' : '', row);
+    item.id = 'checkout-' + key;
+    if (reveal) {
+      const heading = title.querySelector('h2');
+      heading.tabIndex = -1;
+      heading.dataset.key = 'toggle-' + key;
+    }
     if (open) item.append(details(ws, reserved));
     return item;
   }
@@ -708,7 +735,11 @@
     for (const ep of local) {
       if (!services.has(ep.service)) services.set(ep.service, null);
     }
+    if (!ws.run && canStart(ws) && !services.size) {
+      body.append(note('This checkout has not run yet. Choose Commands & data to review its services.'));
+    }
     if (services.size) {
+      if (!ws.active && !retirementPending(ws)) body.append(element('h3', '', 'Last run'));
       const list = div('services');
       for (const [name, service] of services) {
         list.append(serviceRow(ws, name, service, local.find(ep => ep.service === name)));
@@ -833,7 +864,7 @@
     const local = div('address', div('audience', text(privateDevice ? 'Host only' : 'Local'), badge(ep.route)), urlLabel(ws, ep, true));
     row.append(local);
     if (share) {
-      const shared = div('address', div('audience', text(share.audience === 'lan' ? 'LAN' : 'Tailscale'), badge(share.state)),
+      const shared = div('address', div('audience', text(networkName(share)), badge(shareState(share))),
         div('local-url', code(clean(share.url)), sharedApp(ws, share)));
       row.append(shared);
     }
@@ -847,7 +878,7 @@
       'Backend port': ep.backend_port ?? 'Unavailable',
       Transport: ep.transport === 'loopback' ? 'HTTPS · Loopback only' : 'Unsupported',
       Authentication: ep.admission === 'local' ? 'Local access · No Parcela sign-in' : 'Unknown',
-      Sharing: share ? audience(share) + ' · ' + clean(share.state) : 'Private to this machine',
+      Sharing: share ? audience(share) + ' · ' + clean(shareState(share)) : 'Private to this machine',
       ...(share ? {
         'Browser access': 'Separate approval for each browser. The app may also require sign-in.',
         'Access ends': expiry(share.expires_at)
@@ -864,8 +895,11 @@
 
   const expiry = seconds => new Date(seconds * 1000).toLocaleString();
   const live = share => share && ['announcing', 'verifying', 'published'].includes(share.state);
+  const shareState = share => share.state === 'published' &&
+    !(Number.isSafeInteger(share.expires_at) && share.expires_at * 1000 > Date.now()) ? 'expired' : share.state;
   const currentGrants = ws => (ws.shares || []).filter(s => ws.active && s.run === ws.run);
   const grantsFor = (ws, ep) => currentGrants(ws).filter(s => s.service === ep.service);
+  const networkName = share => share.audience === 'lan' ? 'LAN' : 'Tailscale';
   const audience = grant => grant.audience === 'tailnet' ? 'Private tailnet' : 'Private LAN';
 
   // The edge reports clean expiry or completed withdrawal as "ended".
@@ -1010,6 +1044,8 @@
         !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(url.hostname)) return null;
     const link = element('a', 'url', text('Open shared app'), icon('open'));
     link.href = link.title = url.origin;
+    link.dataset.key = 'open-shared-' + share.id;
+    link.setAttribute('aria-description', clean(ws.name) + ' · ' + clean(share.service) + ' · ' + url.origin);
     link.dataset.expires = share.expires_at * 1000;
     link.addEventListener('click', event => {
       if (Date.now() >= share.expires_at * 1000) {
@@ -1023,6 +1059,7 @@
   }
 
   function shareAdvice(share) {
+    if (shareState(share) === 'expired') return 'This address has expired. Review access before sharing again.';
     if (renewalPending(share)) return 'The current certificate remains valid. Ask the administrator to check the replacement certificate and key before expiry.';
     switch (share.state) {
       case 'announcing': return 'Waiting for the local network to confirm this name.';
@@ -1055,8 +1092,8 @@
 
   function grantCard(ws, share) {
     const card = section(clean(ws.name) + ' · ' + clean(share.service),
-      div('actions', badge(share.state), text(clean(ws.project), 'muted')), grantFields(share));
-    if (share.state === 'published') {
+      div('actions', badge(shareState(share)), text(clean(ws.project), 'muted')), grantFields(share));
+    if (shareState(share) === 'published') {
       if (renewalPending(share)) {
         card.append(div('warning', icon('issues'), div('', element('strong', '', 'Certificate renewal pending'), note(shareAdvice(share)))));
       }
@@ -1417,10 +1454,12 @@
     } else {
       await refresh();
     }
-    if (done && path.endsWith('/worktree') && state?.workspaces.some(ws => ws.workspace === result?.workspace)) {
-      navigate('projects', null, result.workspace);
-      $('.expanded .disclosure')?.focus();
-    }
+    if (done && path.endsWith('/worktree')) showCheckout(result?.workspace);
+  }
+
+  function showCheckout(id) {
+    const target = state?.workspaces.find(ws => ws.workspace === id);
+    if (target) navigate('projects', target.project === project ? project : null, id);
   }
 
   function pauseAutomaticSignIn() {
@@ -1934,8 +1973,7 @@
       entry.append(button('View environment', () => {
         if (!target()) return fail(new Error('This environment changed. Refresh the list.'));
         closeDialog();
-        navigate('projects', null, row.workspace);
-        $('.expanded .disclosure')?.focus();
+        showCheckout(row.workspace);
       }, { glyph: 'projects' }));
     } else if (row.state === 'unregistered' && row.selection && canRegisterSibling(ws)) {
       entry.append(button('Register checkout', () => confirmAction(ws, 'Register checkout?',
