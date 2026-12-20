@@ -67,7 +67,7 @@ The dashboard and apps use different origins. A one-use local link opens a dashb
 
 ![The terminal approves a browser once. Dashboard sign-in and permission to open an app remain separate.](../diagrams/native-private.mmd)
 
-A [shared app](/docs/sharing) has its own grant and visitor decisions. Removing one visitor closes that browser's streams. Ending the grant closes admission even if advertising the name takes longer to undo. A name with uncertain withdrawal stays reserved.
+A [shared app](/docs/sharing) has its own grant and visitor decisions. Removing one visitor closes that browser's streams. When you end a share, Parcela blocks new requests immediately. It keeps the name reserved until it confirms the network has stopped advertising it.
 
 ## Pull request isolation
 

@@ -42,7 +42,7 @@ The installer places the executable in `/opt/parcela/bin` and links it from `/us
 
 ## Check both logins
 
-Record the CA fingerprint from the installation result. Ask each developer to open a fresh login and run the following commands.
+Record the CA fingerprint from the installation result. Ask each developer to sign in again and run the following commands.
 
 ```sh
 type -a parcela
@@ -56,7 +56,7 @@ A new installation doesn't add the root CA to system trust. Each developer can [
 
 ## Manage a policy file
 
-To repeat an installation, store the intended policy in a separate administrator-owned file. Check the [policy schema](/schema/native/policy-v1.json). Keep the generated machine file under `/etc/parcela` under installer control.
+To repeat an installation, store the intended policy in a separate administrator-owned file. Check the [policy schema](/schema/native/policy-v1.json). Let the installer manage the generated file in `/etc/parcela`.
 
 ```yaml
 schema: 1
@@ -68,7 +68,7 @@ accounts:
   - login: bob
 ```
 
-Use `parcela install --policy /etc/parcela-policy.yaml --plan`. After review, repeat the command without `--plan`. Omitting a login keeps its enrollment. To withdraw one, plan `parcela install --disable alice --plan`. A disabled account keeps its private state locked. Explicit re-enrollment starts with an empty account.
+Use `parcela install --policy /etc/parcela-policy.yaml --plan`. After review, repeat the command without `--plan`. Omitting a login keeps its enrollment. To preview disabling Alice's enrollment, run `parcela install --disable alice --plan`. A disabled account keeps its private state locked. Explicit re-enrollment starts with an empty account.
 
 The standard archive is local only. Boot activation, LAN sharing and a private network device each require an [optional build and policy](/docs/shared-machines). A project can't turn them on.
 

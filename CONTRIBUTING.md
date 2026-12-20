@@ -74,7 +74,7 @@ Use `--output DIR` to retain JSON reports and `--caddy PATH` to choose a binary.
 
 ### Check more than one login or device
 
-On Linux, `scripts/check-accounts` runs two accounts behind a front Caddy. It needs unprivileged user namespaces, subordinate UID and GID ranges, `ip` and `setpriv`. The test keeps state, ports and dashboard sessions separate.
+On Linux, `scripts/check-accounts` runs two accounts behind a shared Caddy proxy. It needs unprivileged user namespaces, subordinate UID and GID ranges, `ip` and `setpriv`. The test keeps state, ports and dashboard sessions separate.
 
 `scripts/check-sharing` runs Avahi, D-Bus and Caddy in private namespaces. Install the Avahi daemon, publishing and resolution tools, a working `.local` resolver, `dbus-daemon` and the Tailscale CLI. The test uses a local substitute for the Tailscale daemon to check Serve lifetimes. It can also test an upgrade with `PARCELA_UPGRADE_BINARY`.
 

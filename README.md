@@ -68,7 +68,7 @@ Local apps listen on loopback. Other users on the same computer can reach them. 
 
 [Private sharing](docs/app/views/pages/sharing.html.md) requires an optional build, an approved network and an explicit action for one service. A link alone doesn't approve a visitor.
 
-Only run code you trust in a worktree. The [pull request review](docs/app/views/pages/reviews.html.md) pilot uses disposable virtual machines. Preview launches still have open release checks.
+Only run code you trust in a worktree. The [pull request inbox](docs/app/views/pages/reviews.html.md) is read-only. So far, only isolated tests can launch a PR in a disposable virtual machine.
 
 ## Reference
 

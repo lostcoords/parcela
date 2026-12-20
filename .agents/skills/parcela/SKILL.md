@@ -96,7 +96,7 @@ To end one share, match the service in `shares`. Use its `id` as `GRANT` in `par
 
 For a separately approved administrator action, review `install --plan` or `uninstall --plan` first. A blocked JSON plan reports `preview` and `blocking_accounts` on stderr. Check `boot_changes`. Ask affected owners to review active runs before stopping them.
 
-A previously enrolled device can still need logout on uninstall. Preserve incomplete logout receipts for the administrator. Never certify external removal on someone else's behalf.
+Uninstalling Parcela can require signing out a previously enrolled device. Preserve incomplete logout receipts for the administrator. Never certify external removal on someone else's behalf.
 
 ## Published CLI
 

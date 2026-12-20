@@ -20,16 +20,17 @@ parcela --version and parcela --help. If it isn't installed, explain
 the options before changing the machine. Never change system trust,
 expose a service or copy credentials. Don't read private input files.
 
-Use https://parcela.run/docs/frameworks.md and
-https://parcela.run/docs/configuration.md. Identify each foreground
-command and its readiness check. Show where PostgreSQL data, uploads,
+Identify each foreground command and its readiness check.
+Show where PostgreSQL data, uploads,
 queues and caches live. Point out effects on other checkouts.
 Use checkout-specific locations under PARCELA_DATA_DIR where suitable.
 
-For a version containing -native, read parcela init --prompt.
+If the version includes -native, read parcela init --prompt,
+https://parcela.run/docs/frameworks.md and
+https://parcela.run/docs/configuration.md.
 Inspect an existing manifest with parcela init. Otherwise propose
 parcela.yaml using the project's own commands. Bind each HTTP server
-to 127.0.0.1 on its own $PORT. Keep tasks in the project tools.
+to 127.0.0.1 on its own $PORT. Run one-off tasks with the project's own tools.
 List the names of any private inputs the owner needs to supply.
 With approval, start locally with parcela up and check parcela status --wait.
 
@@ -57,7 +58,7 @@ parcela up
 parcela status --wait
 ```
 
-The terminal returns when startup finishes. You can close it without stopping the app. Copy the exact address from the output. A typical address looks like `https://shop-k4h7nv2q5z.localhost:1443`.
+When your shell prompt reappears, you can close the terminal. Your app keeps running. Copy the exact address from the output. A typical address looks like `https://shop-k4h7nv2q5z.localhost:1443`.
 
 ## Open the HTTPS address
 

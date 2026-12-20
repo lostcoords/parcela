@@ -22,7 +22,7 @@ In isolated tests of native VM previews, the guest has no network adapter. The p
 
 ## Published CLI 0.14.x
 
-By default, the first eligible command prints a notice. Later commands can send [telemetry](/docs/telemetry) to parcela.run. A random ID links events from the same state directory. The site checks the fields before forwarding events to PostHog in the US. Run `parcela telemetry disable` to save your preference or set `DO_NOT_TRACK=1` for a command.
+By default, the first eligible command prints a notice. Later commands can send [telemetry](/docs/telemetry) to parcela.run. A random ID links events from the same state directory. The site checks the fields. If the operator has configured a project key, it forwards accepted events to PostHog in the US. Run `parcela telemetry disable` to save your preference or set `DO_NOT_TRACK=1` for a command.
 
 Some terminal commands also check GitHub for a new release at most once a day. This setting is independent of telemetry. To skip automatic checks, use `parcela config set updates false` or set `PARCELA_NO_UPDATE=1`.
 

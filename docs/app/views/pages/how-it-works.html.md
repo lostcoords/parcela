@@ -32,7 +32,7 @@ Parcela forwards the hostname the browser used. Configure your app to accept tha
 
 ## Sharing
 
-![Starting a local app leaves it private. Sharing one service and approving one visitor are separate decisions.](../diagrams/sharing.mmd)
+![Starting an app doesn't share it over the network. Sharing one service and approving one visitor are separate decisions.](../diagrams/sharing.mmd)
 
 A private network address in the launch plan tells the app which origin it may need to accept. Publishing the address requires a [share grant](/docs/sharing). Opening the app also requires browser approval.
 
