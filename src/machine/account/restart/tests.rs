@@ -8,9 +8,10 @@ use crate::{
     },
 };
 use std::{
+    collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, Write},
-    net::TcpListener,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     os::unix::fs::MetadataExt,
     path::PathBuf,
     thread,
@@ -180,18 +181,29 @@ impl Fixture {
 #[test]
 fn recheck_after_withdrawal() -> Result<()> {
     if std::env::var_os("RESTART_TEST_BINARY").is_some() {
-        let listener = TcpListener::bind(("127.0.0.1", std::env::var("PORT")?.parse::<u16>()?))?;
-        for stream in listener.incoming() {
-            let mut stream = stream?;
+        let address = ("127.0.0.1", std::env::var("PORT")?.parse::<u16>()?);
+        let mut listener = TcpListener::bind(address)?;
+        loop {
+            let (mut stream, _) = listener.accept()?;
             let mut request = BufReader::new(&stream).lines();
-            let stop = request.next().transpose()?.as_deref() == Some("GET /exit HTTP/1.1");
+            let start = request.next().transpose()?.context("no request")?;
             for line in request {
                 if line?.is_empty() {
                     break;
                 }
             }
+            if start == "GET /stream HTTP/1.1" {
+                stream.write_all(b"1")?;
+                stream.read_exact(&mut [0])?;
+                stream.write_all(b"2")?;
+                continue;
+            }
+            if start == "GET /rebind HTTP/1.1" {
+                drop(listener);
+                listener = TcpListener::bind(address)?;
+            }
             stream.write_all(b"HTTP/1.1 204 OK\r\nConnection: close\r\n\r\n")?;
-            if stop {
+            if start == "GET /exit HTTP/1.1" {
                 break;
             }
         }
@@ -359,11 +371,7 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
     })
 }
 
-#[test]
-fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
-    use std::{collections::BTreeMap, net::TcpStream};
-
-    let dir = tempfile::tempdir()?;
+fn two_servers(state: &Path, port: u16) -> Result<(Fixture, Agent)> {
     let approved = json!({"RESTART_TEST_BINARY": std::env::current_exe()?});
     let plan = format!(
         r#"{PLAN}  api:
@@ -371,19 +379,28 @@ fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
     http: {{subdomain: api, healthcheck: /}}
 "#
     );
-    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved, 29500, &plan)?;
-    let account = &f.machine.accounts[0];
-    let agent = Agent::new(account.clone(), f.machine.clone());
-    let item = Catalog::open(account, false)?.get(f.launch.checkout.id)?;
-    let refresh = || -> Result<_> {
-        let observation = Agent::observe(account, &item)?.context("lost the entire run")?;
+    let f = Fixture::start(&state.canonicalize()?, &approved, port, &plan)?;
+    let agent = Agent::new(f.machine.accounts[0].clone(), f.machine.clone());
+    Ok((f, agent))
+}
+
+impl Fixture {
+    fn refresh(&self, agent: &Agent) -> Result<BTreeMap<Uuid, Uuid>> {
+        let item = Catalog::open(&agent.account, false)?.get(self.launch.checkout.id)?;
+        let observation = Agent::observe(&agent.account, &item)?.context("lost the entire run")?;
         let (mut runs, _) = agent.routes.write().unwrap().refresh(vec![observation]);
         Ok(runs.pop().context("no live service")?.bindings)
-    };
+    }
+}
+
+#[test]
+fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut f, agent) = two_servers(dir.path(), 29500)?;
     let endpoints = &f.launch.allocation.endpoints;
     let web = endpoints["web"].0.binding;
     let (api, port) = &endpoints["api"];
-    let before = refresh()?;
+    let before = f.refresh(&agent)?;
     ensure!(before.len() == 2 && before.contains_key(&api.binding));
     let preserved = [(web, before[&web])]
         .into_iter()
@@ -393,11 +410,11 @@ fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
     let mut client = TcpStream::connect(("127.0.0.1", *port))?;
     client.write_all(b"GET /exit HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
     until(|| Ok(!crate::process::VerifiedListener::bound(*port)?))?;
-    let stale_ready = refresh();
+    let stale_ready = f.refresh(&agent);
     f.report.phase = Phase::Degraded;
     f.graph.tick(|_| Ok(()))?;
     f.report.save(&f.root, Some(&f.graph))?;
-    let degraded = refresh();
+    let degraded = f.refresh(&agent);
     f.graph.stop();
     until(|| {
         f.graph.tick(|_| Ok(()))?;
@@ -406,4 +423,52 @@ fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
     assert_eq!(stale_ready?, preserved);
     assert_eq!(degraded?, preserved);
     Ok(())
+}
+
+#[test]
+fn rebind_withdraws_only_the_changed_route_until_an_explicit_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut f, agent) = two_servers(dir.path(), 29750)?;
+    let endpoints = &f.launch.allocation.endpoints;
+    let (web, api) = (endpoints["web"].0.binding, endpoints["api"].0.binding);
+    let before = f.refresh(&agent)?;
+    let worker = f.report.children["worker"].identity.clone().unwrap();
+    let request = |service: &str, path: &str| -> Result<TcpStream> {
+        let mut stream = TcpStream::connect(("127.0.0.1", endpoints[service].1))?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+        Ok(stream)
+    };
+    let mut stream = request("api", "stream")?;
+    let mut byte = [0];
+    stream.read_exact(&mut byte)?;
+    assert_eq!(byte, *b"1");
+    request("web", "rebind")?.read_exact(&mut byte)?;
+
+    // A scan may arrive before the owner notices the new socket.
+    let surviving = [(api, before[&api])].into_iter().collect();
+    assert_eq!(f.refresh(&agent)?, surviving);
+    until(|| {
+        f.graph.tick(|_| Ok(()))?;
+        f.report.phase = Phase::Degraded;
+        f.report.save(&f.root, Some(&f.graph))?;
+        assert!(f.report.children["web"].listener.is_none());
+        assert_eq!(f.refresh(&agent)?, surviving);
+        Ok(f.graph.failure(false).is_some())
+    })?;
+    let id = f.withdraw()?;
+    assert_eq!(f.refresh(&agent)?, surviving);
+    f.acknowledge(id)?.map_err(anyhow::Error::msg)?;
+    let after = f.refresh(&agent)?;
+    assert_ne!(before[&web], after[&web]);
+    assert_eq!(before[&api], after[&api]);
+    assert!(worker.alive());
+    stream.write_all(b"+")?;
+    stream.read_exact(&mut byte)?;
+    assert_eq!(byte, *b"2");
+    f.graph.stop();
+    until(|| {
+        f.graph.tick(|_| Ok(()))?;
+        Ok(f.graph.finished().is_some())
+    })
 }

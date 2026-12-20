@@ -464,8 +464,8 @@ fn validate_bindings(endpoints: &[Endpoint], ports: &BTreeMap<String, u16>) -> R
 /// Reconstruct HTTP proofs for the account agent from the owner's durable
 /// child records. A matching PID and port cannot replace a successful probe.
 /// Bindings and named ports belong to the run. After validating them, omit
-/// absent listeners individually. A process can exit between owner reports
-/// without invalidating the other services' readiness stamps.
+/// unavailable listeners individually. A process can exit or rebind between
+/// owner reports without invalidating the other services' readiness stamps.
 pub fn listeners(
     children: &BTreeMap<String, Child>,
     endpoints: &[Endpoint],
@@ -474,6 +474,7 @@ pub fn listeners(
     validate_bindings(endpoints, ports)?;
     verify_named(children, ports)?;
     let mut result = BTreeMap::new();
+    let mut failed = None;
     for endpoint in endpoints {
         match ready_listener(children.get(&endpoint.service), endpoint) {
             Ok(Some(proof)) => {
@@ -481,10 +482,16 @@ pub fn listeners(
             }
             Ok(None) => {}
             // The leader or socket can vanish at any step in verification.
-            // Ambiguous ownership of a still-bound port remains an error.
-            Err(_) if !VerifiedListener::bound(endpoint.backend_port)? => {}
-            Err(error) => return Err(error),
+            // Omit this binding even if a different listener already took
+            // its place. Keep the diagnostic if no publication survived.
+            Err(_) if matches!(VerifiedListener::bound(endpoint.backend_port), Ok(false)) => {}
+            Err(error) => failed = Some(error),
         }
+    }
+    if result.is_empty()
+        && let Some(error) = failed
+    {
+        return Err(error);
     }
     Ok(result)
 }

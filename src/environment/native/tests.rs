@@ -639,7 +639,12 @@ fn supervisor_revalidates_the_ready_socket() {
             .to_string()
             .contains("since readiness")
     );
-    assert!(supervisor.tick(|_| Ok(())).is_err());
+    until(|| {
+        supervisor.tick(|_| Ok(())).unwrap();
+        assert!(supervisor.children()["web"].listener.is_none());
+        supervisor.failure(false).is_some()
+    });
+    assert!(children["worker"].identity.as_ref().unwrap().alive());
     shutdown(&mut supervisor);
     assert_eq!(
         fs::read_to_string(fixture.file("setup")).unwrap(),
@@ -723,19 +728,19 @@ fn closing_http_withdraws_immediately_and_never_waits_on_an_exited_service() {
         );
 
         if next == "timeout" {
-            until(|| match graph.tick(|_| Ok(())) {
-                Ok(_) => {
-                    assert!(graph.children()["web"].listener.is_none());
-                    false
-                }
-                Err(error) => {
-                    assert!(
-                        error.to_string().contains("lost its ready listener"),
-                        "{error}"
-                    );
-                    true
-                }
+            until(|| {
+                graph.tick(|_| Ok(())).unwrap();
+                assert!(graph.children()["web"].listener.is_none());
+                graph.failure(false).is_some()
             });
+            assert!(worker.alive());
+            let log = crate::environment::logs::directory(&fixture.runtime);
+            assert!(
+                crate::environment::logs::tail(&log, "web", 8)
+                    .unwrap()
+                    .iter()
+                    .any(|line| line.contains("lost its ready listener"))
+            );
             shutdown(&mut graph);
             continue;
         }
@@ -744,14 +749,17 @@ fn closing_http_withdraws_immediately_and_never_waits_on_an_exited_service() {
                 TcpListener::bind(("127.0.0.1", fixture.endpoints[0].backend_port)).unwrap();
             let mut recovered =
                 Supervisor::adopt(fixture.plan().unwrap(), &fixture.runtime, &saved);
-            for current in [&mut graph, &mut recovered] {
-                let error = current.tick(|_| Ok(())).unwrap_err();
-                assert!(
-                    error.to_string().contains("lost its ready listener"),
-                    "{error}"
-                );
-                assert!(current.children()["web"].listener.is_none());
-            }
+            recovered.tick(|_| Ok(())).unwrap();
+            assert!(recovered.children()["web"].listener.is_none());
+            // Only the successor signals. The original fixture still
+            // owns the child handle and can reap the terminal status.
+            until(|| !saved["web"].identity.as_ref().unwrap().alive());
+            until(|| {
+                graph.tick(|_| Ok(())).unwrap();
+                graph.failure(false).is_some()
+            });
+            graph.tick(|_| Ok(())).unwrap();
+            assert!(worker.alive());
             shutdown(&mut graph);
             let _client = TcpStream::connect(stranger.local_addr().unwrap()).unwrap();
             stranger.accept().unwrap();
@@ -1565,6 +1573,8 @@ fn recovery_rejects_a_different_image_in_the_actual_listener_child() {
     assert!(!original["web"].same_binding(&new));
     let err = native::listeners(&children, &fixture.endpoints, &fixture.ports).unwrap_err();
     assert!(err.to_string().contains("since readiness"), "{err}");
-    assert!(supervisor.tick(|_| Ok(())).is_err());
+    supervisor.tick(|_| Ok(())).unwrap();
+    assert!(supervisor.children()["web"].listener.is_none());
+    assert!(children["worker"].identity.as_ref().unwrap().alive());
     shutdown(&mut supervisor);
 }

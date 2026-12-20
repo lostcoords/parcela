@@ -385,6 +385,7 @@ enum Stop {
 #[derive(PartialEq)]
 enum ProbeFailure {
     NoListener(u16),
+    LostListener(u16),
     Http(ListenerStamp, Option<u16>),
     Exec(Option<i32>),
     ExecTimeout,
@@ -394,6 +395,7 @@ impl std::fmt::Display for ProbeFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoListener(port) => write!(f, "no loopback listener on port {port}"),
+            Self::LostListener(port) => write!(f, "lost its ready listener on port {port}"),
             Self::Http(_, Some(code)) => {
                 write!(f, "readiness check returned HTTP {code} (expected 2xx)")
             }
@@ -409,13 +411,31 @@ impl std::fmt::Display for ProbeFailure {
     }
 }
 
+/// A withdrawn HTTP listener cannot become ready again on this command.
+/// Give a closing server one brief chance to exit with its own status.
+struct LostListener {
+    stamp: ListenerStamp,
+    since: Instant,
+    draining: Option<Instant>,
+}
+
+impl LostListener {
+    fn new(stamp: ListenerStamp) -> Self {
+        Self {
+            stamp,
+            since: Instant::now(),
+            draining: None,
+        }
+    }
+}
+
 struct Slot {
     state: State,
     identity: Option<Identity>,
     started: bool,
     healthy: bool,
     listener: Option<VerifiedListener>,
-    lost_listener: Option<(Instant, ListenerStamp)>,
+    lost_listener: Option<LostListener>,
     restarts: u32,
     next_probe: Instant,
     probe: Option<(Running, Instant)>,
@@ -464,6 +484,73 @@ impl Slot {
         let changed = self.probe_failure != failure;
         self.probe_failure = failure;
         Ok(changed)
+    }
+
+    /// Withdraw a changed listener at once. Only the registered guardian
+    /// may stop this command. A new holder of the port is never signalled.
+    fn check_http(&mut self, node: &Node, logs: &Path, now: Instant) -> Result<bool> {
+        let Some(Probe::Http { port, host, path }) = &node.probe else {
+            unreachable!("HTTP service required")
+        };
+        if self.terminated.is_some() || matches!(self.state, State::Exited(_) | State::Skipped) {
+            return Ok(false);
+        }
+        let mut changed = false;
+        if let Some(proof) = &self.listener {
+            if proof.revalidate().is_ok() {
+                return Ok(false);
+            }
+            self.lost_listener = Some(LostListener::new(proof.stamp().clone()));
+            self.listener = None;
+            self.healthy = false;
+            changed = true;
+        }
+        let Some(lost) = &mut self.lost_listener else {
+            // Before launch a conflicting listener still fails preparation.
+            let root = matches!(self.state, State::Running(_))
+                .then_some(self.identity.as_ref())
+                .flatten();
+            let proof = native::pin(&node.name, *port, root)?;
+            return if root.is_some() {
+                self.probe_http(proof, *port, host, path, now)
+            } else {
+                Ok(false)
+            };
+        };
+        self.probe_failure = Some(ProbeFailure::LostListener(*port));
+        let State::Running(Running::Native(task)) = &self.state else {
+            anyhow::bail!("missing supervised command for {}", node.name)
+        };
+        if let Some(sent) = lost.draining {
+            if sent.elapsed() >= STOP_GRACE {
+                task.signal(libc::SIGKILL)?;
+            }
+            return Ok(false);
+        }
+        // A new socket or an unsafe bind ends the grace period immediately.
+        let closing = if self.restarts < node.max_restarts {
+            lost.stamp.closing(*port)
+        } else {
+            VerifiedListener::bound(*port).map(|bound| !bound)
+        };
+        if matches!(closing, Ok(true)) && lost.since.elapsed() < RESTART_BACKOFF {
+            return Ok(changed);
+        }
+        if let Ok(mut log) = crate::environment::logs::open(logs, &node.name) {
+            use std::io::Write;
+            let detail = closing
+                .err()
+                .map(|e| format!(": {e:#}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                log,
+                "[parcela] {} lost its ready listener on port {port}{detail}. Check the loopback bind and restart this service.",
+                node.name
+            );
+        }
+        task.signal(libc::SIGTERM)?;
+        lost.draining = Some(now);
+        Ok(true)
     }
 
     // A native service can be stopped for a live replacement. Never
@@ -583,7 +670,8 @@ impl Supervisor {
                     listener: None,
                     lost_listener: activity
                         .and_then(|a| a.lost_listener.as_ref())
-                        .map(|stamp| (now, stamp.clone())),
+                        .cloned()
+                        .map(LostListener::new),
                     restarts: child.map_or(0, |child| child.restarts),
                     next_probe: now,
                     probe_failure: None,
@@ -652,7 +740,7 @@ impl Supervisor {
                             lost_listener: slot
                                 .lost_listener
                                 .as_ref()
-                                .map(|(_, stamp)| stamp.clone()),
+                                .map(|lost| lost.stamp.clone()),
                             command: match &slot.state {
                                 State::Running(Running::Native(task)) => Some(task.guard.token),
                                 _ => None,
@@ -876,6 +964,10 @@ impl Supervisor {
                 continue;
             };
             changed = true;
+            let listener_fault = slot
+                .lost_listener
+                .as_ref()
+                .is_some_and(|lost| lost.draining.is_some());
             if node.launch.is_some() {
                 slot.identity = None;
                 // A stop command can end the service before we signal it.
@@ -898,6 +990,7 @@ impl Supervisor {
                 slot.healthy = false;
             }
             if !self.stopping
+                && !listener_fault
                 && slot.terminated.is_none()
                 && code != Some(0)
                 && slot.restarts < node.max_restarts
@@ -949,53 +1042,8 @@ impl Supervisor {
                 });
             let node = &self.nodes[index];
             let slot = &mut self.slots[index];
-            if node.launch.is_some()
-                && let Some(Probe::Http { port, host, path }) = &node.probe
-            {
-                if slot.terminated.is_some() {
-                    continue;
-                }
-                let root = matches!(slot.state, State::Running(_))
-                    .then_some(slot.identity.as_ref())
-                    .flatten();
-                // A non-restarting service gets the same brief exit window
-                // only if the port is empty. A live socket with a changed
-                // owner or image must still fail immediately.
-                let closing = |stamp: &ListenerStamp| {
-                    if slot.restarts < node.max_restarts {
-                        stamp.closing(*port)
-                    } else {
-                        VerifiedListener::bound(*port).map(|bound| !bound)
-                    }
-                };
-                if let Some((lost, stamp)) = &slot.lost_listener {
-                    anyhow::ensure!(
-                        lost.elapsed() < RESTART_BACKOFF && closing(stamp)?,
-                        "service {} lost its ready listener on port {port}",
-                        node.name
-                    );
-                    continue;
-                }
-                if let Some(proof) = &slot.listener {
-                    if let Err(error) = proof.revalidate() {
-                        // The app can close its sockets just before its subreaper
-                        // exits. Withdraw immediately and never re-pin this run.
-                        if closing(proof.stamp())? {
-                            slot.lost_listener = Some((now, proof.stamp().clone()));
-                            slot.listener = None;
-                            slot.healthy = false;
-                            changed = true;
-                            continue;
-                        }
-                        anyhow::bail!("service {} port {port}: {error:#}", node.name);
-                    }
-                } else {
-                    // Check for a conflicting listener even before service launch.
-                    let proof = native::pin(&node.name, *port, root)?;
-                    if root.is_some() {
-                        changed |= slot.probe_http(proof, *port, host, path, now)?;
-                    }
-                }
+            if node.launch.is_some() && matches!(node.probe, Some(Probe::Http { .. })) {
+                changed |= slot.check_http(node, &self.logs, now)?;
                 continue;
             }
             if slot.healthy || !awaited || !matches!(slot.state, State::Running(_)) {
