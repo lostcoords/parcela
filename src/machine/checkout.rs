@@ -12,7 +12,7 @@ use crate::project::{
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 pub(super) use inspection::inspect;
-pub(super) use removal::GitRemoval;
+pub(super) use removal::WorktreeRemoval;
 pub use repository::Workspace;
 pub(super) use repository::{Checkout, Repository};
 use serde_json::{Value, json};

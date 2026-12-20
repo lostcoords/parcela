@@ -1,5 +1,6 @@
-//! Delete only a verified Git worktree via Git's own non-forced operation.
+//! Delete only a verified linked checkout via its VCS's non-forced operation.
 //! The caller owns the stopped registration and excludes overlapping checkouts.
+mod jj;
 mod tree;
 
 use super::{Checkout, Repository, repository::pointer};
@@ -17,23 +18,27 @@ use std::{
 use uuid::Uuid;
 
 const CHANGED: &str =
-    "Could not verify this linked Git worktree. Check its path and Git status on the host.";
+    "Could not verify this linked worktree. Check its path and status on the host.";
 const DIRTY: &str =
     "Back up or move changes, untracked and ignored files before deleting this worktree.";
 const UNSUPPORTED: &str =
-    "Only a clean, unlocked, linked Git worktree can be deleted. You can keep the folder instead.";
+    "Only a clean, unlocked, linked worktree can be deleted. You can keep the folder instead.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(in crate::machine) struct GitRemoval {
+pub(in crate::machine) struct WorktreeRemoval {
     pub root: PathBuf,
     pub commit: String,
     pub branch: Option<String>,
+    pub jj_workspace: Option<String>,
     workspace: Uuid,
 }
 
-impl GitRemoval {
+impl WorktreeRemoval {
     pub fn review(checkout: &Checkout) -> Result<Self> {
-        let root = linked_root(checkout).map_err(|_| anyhow!(UNSUPPORTED))?;
+        if checkout.vcs == "jj" {
+            return jj::review(checkout);
+        }
+        let root = linked_git_root(checkout).map_err(|_| anyhow!(UNSUPPORTED))?;
         let git = discovery::dashboard(root, "git").map_err(|_| anyhow!(CHANGED))?;
         let mut selected = git.entries.iter().filter(|entry| {
             entry.source == root || entry.source.canonicalize().is_ok_and(|path| path == root)
@@ -104,6 +109,7 @@ impl GitRemoval {
             root: root.into(),
             commit,
             branch: current.branch,
+            jj_workspace: None,
             workspace: checkout.id,
         })
     }
@@ -113,6 +119,9 @@ impl GitRemoval {
             &Self::review(checkout)? == self,
             "The worktree changed. Review it again."
         );
+        if let Some(name) = &self.jj_workspace {
+            return jj::remove(&self.root, name);
+        }
         let mut git = checkout_git(&self.root, true);
         git.args(["worktree", "remove", "--"]).arg(&self.root);
         let result = process::capture(&mut git, Duration::from_secs(10), 64 * 1024);
@@ -180,10 +189,24 @@ fn missing(path: &Path) -> bool {
         .is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
-fn linked_root(checkout: &Checkout) -> Result<&Path> {
+fn linked_root(checkout: &Checkout) -> Result<Repository<'_>> {
     checkout.validate()?;
     let repo = Repository::locate(&checkout.source)?;
-    ensure!(repo.vcs == "git" && repo.linked, "{UNSUPPORTED}");
+    ensure!(
+        repo.linked
+            && repo
+                .root
+                .ancestors()
+                .skip(1)
+                .all(|p| missing(&p.join(".git")) && missing(&p.join(".jj"))),
+        "{UNSUPPORTED}"
+    );
+    Ok(repo)
+}
+
+fn linked_git_root(checkout: &Checkout) -> Result<&Path> {
+    let repo = linked_root(checkout)?;
+    ensure!(repo.vcs == "git", "{UNSUPPORTED}");
     let root = repo.root;
     let marker = root.join(".git");
     let control = pointer(&marker, "gitdir: ")?;
@@ -195,15 +218,11 @@ fn linked_root(checkout: &Checkout) -> Result<&Path> {
             && control.parent() == Some(store.join("worktrees").as_path())
             && missing(&main.join(".jj"))
             && missing(&control.join("locked"))
-            && !main.starts_with(root)
-            && root
-                .ancestors()
-                .skip(1)
-                .all(|p| missing(&p.join(".git")) && missing(&p.join(".jj"))),
+            && !main.starts_with(root),
         "{UNSUPPORTED}"
     );
     let source = Repository::locate(main)?;
     ensure!(!source.linked && source.includes(&repo), "{CHANGED}");
-    tree::verify(root, &control, main)?;
+    tree::verify(root, main, tree::Layout::Git(&control))?;
     Ok(root)
 }
