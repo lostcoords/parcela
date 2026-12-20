@@ -242,11 +242,11 @@ fn parse_units(output: &str) -> BTreeMap<String, Unit> {
         if !name.is_empty() {
             // systemd uses WatchdogSignal for abort-mode stop timeouts.
             // Never permit a timed-out service to dump its process memory.
-            unit.overrides = !overrides.is_empty()
-                && !(name.ends_with(".service")
-                    && abort
-                    && kill
-                    && timeout_default(Path::new(overrides)));
+            let verified_default = name.ends_with(".service")
+                && abort
+                && kill
+                && timeout_default(Path::new(overrides));
+            unit.overrides = !overrides.is_empty() && !verified_default;
             units.insert(name.to_owned(), unit);
         }
     }
