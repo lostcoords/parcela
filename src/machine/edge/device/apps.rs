@@ -403,7 +403,7 @@ impl Worker {
     async fn monitor(&self) -> Result<()> {
         loop {
             if let Some(domain) = &self.admission.domain {
-                sleep(tailnet::dns::REFRESH).await;
+                sleep(domain.refresh_in()).await;
                 domain.refresh().await?;
             } else {
                 sleep(Duration::from_secs(2)).await;
@@ -534,7 +534,7 @@ impl Service {
         let ticket = self.apps.acquire(grant, binding, &hostname)?;
         let slot = online.certs.reserve(&hostname, binding)?;
         let domain = matches!(assignment, Assignment::Domain(_))
-            .then(|| Arc::new(Domain::new(&hostname, &online.policy.device.ips)));
+            .then(|| Arc::new(Domain::new(owner, &hostname, &online.policy.device.ips)));
         let worker = Worker {
             assignment,
             name: hostname,

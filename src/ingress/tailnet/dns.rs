@@ -45,22 +45,28 @@ impl Resolver {
     }
 }
 
-/// The platform resolver cannot be cancelled. Keep the permit in the
+/// The platform resolver cannot be cancelled. Keep both permits in the
 /// blocking thread until it returns, even after timeout or withdrawal.
 /// Only the async caller may use a timely result to update a binding.
 pub(crate) async fn bounded<T: Send + 'static>(
     workers: &Arc<Semaphore>,
+    account: Option<&Arc<Semaphore>>,
     verify: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let deadline = Deadline::after(TIMEOUT)?;
     let attempt = async {
+        // Never occupy a shared worker while waiting for an account slot.
+        let slot = match account {
+            Some(limit) => Some(limit.clone().acquire_owned().await?),
+            None => None,
+        };
         let permit = workers.clone().acquire_owned().await?;
         ensure!(deadline.live(), "private DNS timed out");
         let (send, result) = oneshot::channel();
         std::thread::Builder::new()
             .name("private-dns".into())
             .spawn(move || {
-                let _permit = permit;
+                let _permits = (slot, permit);
                 let _ = send.send(verify());
             })?;
         result.await?

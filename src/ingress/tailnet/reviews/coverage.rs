@@ -303,7 +303,7 @@ impl Binding {
         let name = self.name.clone();
         let id = self.slot.binding();
         let preview = self.preview.is_some();
-        let material = dns::bounded(&self.policy.workers, move || {
+        let material = dns::bounded(&self.policy.workers, None, move || {
             policy.verify(&name, id, preview)
         })
         .await?;
