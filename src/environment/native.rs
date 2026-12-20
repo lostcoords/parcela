@@ -189,6 +189,9 @@ fn workspace_environment(
             data.to_str().context("non-UTF-8 data path")?.into(),
         );
     }
+    // A cleared environment otherwise leaves programs reading project
+    // files as ASCII. Keep the default independent of the caller's locale.
+    base.insert("LANG".into(), "C.UTF-8".into());
     base.insert(
         "PATH".into(),
         inputs

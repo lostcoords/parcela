@@ -118,7 +118,7 @@ def exercise(login):
 
 def start_here(login, directory, search, *args):
     return json.loads(fixture.run(
-        login, "/usr/bin/env", "-C", str(directory), "PATH=" + search,
+        login, "/usr/bin/env", "-C", str(directory), "PATH=" + search, "LANG=C",
         "/usr/local/bin/parcela", "--json", *args, "up"))
 
 
@@ -149,6 +149,7 @@ def terminal_tools(login):
     def check(started, count):
         app = environment(fixture.check_app(login, started))
         assert app["PATH"] == expected and app["HOME"] != user.pw_dir
+        assert app["LANG"] == "C.UTF-8"
         assert not {MARKER, "SSH_AUTH_SOCK", "PRIVATE_INPUT"} & app.keys()
         assert str(tools) not in environment(started["owner_pid"]).get("PATH", "")
         assert str(tools) not in environment(started["agent_pid"]).get("PATH", "")

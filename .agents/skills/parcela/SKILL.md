@@ -39,7 +39,7 @@ Read `account_settings` in doctor and `data_location` on the workspace. The opti
 
 Two checkouts can still use one database, queue or upload store. Check every destination. Keep credentials out of source control. `parcela init --inputs` registers the checkout and prints the location of an optional private `environment.json`. Use mode `0600`. Never copy private inputs from another checkout or print their values.
 
-Start inside the selected checkout with its usual tools active. A fresh `up` remembers eligible tool directories from the terminal's `PATH`. A start from the dashboard or another directory uses that checkout's saved list. The project may extend `PATH`. A private `PATH` takes precedence. Apps get a separate home directory and cache. Don't load a shell profile or forward the login environment.
+Start inside the selected checkout with its usual tools active. A fresh `up` remembers eligible tool directories from the terminal's `PATH`. A start from the dashboard or another directory uses that checkout's saved list. The project may extend `PATH`. A private `PATH` takes precedence. Apps get a separate home directory and cache. The default locale is `C.UTF-8`. Don't load a shell profile or forward the login environment.
 
 ### Start and verify
 

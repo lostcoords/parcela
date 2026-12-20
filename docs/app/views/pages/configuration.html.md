@@ -92,7 +92,9 @@ Each checkout has its own list. Running `parcela -C ../shop up` from another pro
 
 Parcela keeps the order of existing absolute directories it can verify. It resolves links, skips duplicates and excludes paths that another ordinary user could change. A project can extend that list with `PATH: '${PARCELA_PRIMARY_DIR}/bin:${PATH}'` under `env`. A private `PATH` overrides the project's choice.
 
-Only tool directories carry over from the terminal. Commands run as you with a separate `HOME` and cache for each workspace. This keeps app settings out of your login's dotfiles. A program running as you can still read files you can read. Review the project before starting it.
+Only tool directories carry over from the terminal. Apps default to `LANG=C.UTF-8` so they can read text with accents and other scripts. Set `LANG` in the project or private inputs if you need another locale.
+
+Commands run as you with a separate `HOME` and cache for each workspace. This keeps app settings out of your login's dotfiles. A program running as you can still read files you can read. Review the project before starting it.
 
 ## Private inputs
 

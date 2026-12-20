@@ -174,6 +174,7 @@ fn a_final_hook_gets_only_the_reviewed_workspace_and_account_environment() -> an
     assert_eq!(node.kind, crate::environment::supervisor::Kind::Hook);
     assert!(node.stop.is_none() && node.probe.is_none() && node.depends_on.is_empty());
     assert_eq!(node.env["OWNER_OPTION"], "one");
+    assert_eq!(node.env["LANG"], "C.UTF-8");
     assert!(
         node.env["PARCELA_DATA_DIR"]
             .ends_with(&format!("/workspaces/{}/data", f.workspace.checkout.id))
@@ -249,7 +250,9 @@ services:
 
 #[test]
 fn project_path_extends_the_terminal_default_and_owner_overrides_both() -> anyhow::Result<()> {
-    let fixture = Fixture::new(&format!("{APP}env: {{PATH: '/project/bin:${{PATH}}'}}\n"));
+    let fixture = Fixture::new(&format!(
+        "{APP}env: {{LANG: C, PATH: '/project/bin:${{PATH}}'}}\n"
+    ));
     for private in [false, true] {
         let mut inputs = native::Inputs {
             tool_path: Some("/tools/bin:/usr/bin".into()),
@@ -259,6 +262,7 @@ fn project_path_extends_the_terminal_default_and_owner_overrides_both() -> anyho
             inputs
                 .environment
                 .insert("PATH".into(), Some("/owner/bin".into()));
+            inputs.environment.insert("LANG".into(), None);
         }
         let nodes = native::plan(
             &fixture.manifest,
@@ -271,6 +275,10 @@ fn project_path_extends_the_terminal_default_and_owner_overrides_both() -> anyho
         )?;
         assert_eq!(nodes.len(), 3);
         for node in nodes {
+            assert_eq!(
+                node.env.get("LANG").map(String::as_str),
+                (!private).then_some("C")
+            );
             assert_eq!(
                 node.env["PATH"],
                 if private {
@@ -931,6 +939,7 @@ services:
 set -eu
 test -z "${PARCELA_PARENT_MARKER-}${SSH_AUTH_SOCK-}${GITHUB_TOKEN-}${DOCKER_CONTEXT-}"
 test -z "${PARCELA_CONFIG-}${PARCELA_LAN-}${PARCELA_URL-}${PORT-}${BROWSER-}"
+test "$LANG" = "C.UTF-8"
 test "$HOME" = "$PARCELA_RUNTIME_DIR/home"
 test "$TMPDIR" = "$PARCELA_RUNTIME_DIR/tmp"
 test ! -e /dev/fd/191
