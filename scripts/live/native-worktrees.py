@@ -266,13 +266,33 @@ def checkout(tool):
 
     if tool == "git":
         vcs("init", "--quiet", "-b", "main")
-        vcs("add", "parcela.yaml")
-        vcs("-c", "user.name=Alice", "-c", "user.email=alice@example.invalid", "commit", "-m", "fixture")
+
+        def commit(document):
+            (root / "parcela.yaml").write_text(document)
+            vcs("add", "parcela.yaml")
+            vcs("-c", "user.name=Alice", "-c", "user.email=alice@example.invalid", "commit", "-m", "fixture")
+
+        # A valid working copy can mask a bad HEAD. A failed review must
+        # leave the requested name free both on disk and in the repository.
+        for document, error in [
+            ("version: 1\n", "commit a valid parcela.yaml"),
+            (MANIFEST.replace("project: moved", "project: other"), "differs from this checkout"),
+        ]:
+            commit(document)
+            (root / "parcela.yaml").write_text(MANIFEST)
+            before = subprocess.check_output(["git", "worktree", "list", "--porcelain"], cwd=root)
+            cli("-C", root, "create", "feature", failure=error)
+            assert subprocess.check_output(["git", "worktree", "list", "--porcelain"], cwd=root) == before
+            assert not root.with_name(root.name + "-feature").exists()
+        commit(MANIFEST)
     else:
         vcs("git", "init", "--colocate")
         vcs("describe", "-m", "fixture")
     created = cli("-C", root, "create", "feature")
     path = Path(created["path"])
+    if tool == "git":
+        assert path == root.with_name(root.name + "-feature")
+        print("PASS Git preflight leaves no worktree for invalid or mismatched HEAD and permits retry")
     assert created["vcs"] == tool and not cli("-C", path, "status")["active"]
     fallback = cli("-C", root, "status", "--worktrees", no_tools=True)
     assert fallback["warning"] and any(row["workspace"] == created["workspace"] for row in fallback["worktrees"])

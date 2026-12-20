@@ -41,6 +41,9 @@ enum Command {
     /// Review the current project or preview a new parcela.yaml.
     Init(checkout::Init),
     /// Create a sibling Git worktree or jj workspace without starting it.
+    ///
+    /// Git uses detached local HEAD. Commit a valid parcela.yaml for the same project first.
+    /// Creating a jj workspace can record current edits.
     Create(checkout::Create),
     /// Reconnect a stopped workspace (-w ID) after moving its original checkout.
     Reconnect {
