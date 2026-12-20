@@ -133,7 +133,7 @@
     $('#gate').hidden = false;
     const again = privateDevice
       ? button('Sign in with passkey', () => location.replace('/sign-in'), { classes: 'primary' })
-      : div('sign-in', 'Run ', code('parcela ui'), ' in your terminal and open the private link.');
+      : div('sign-in', 'Run ', code('parcela ui'), ' on this computer and open the one-use link here.');
     $('#connection').replaceChildren(message, again);
     document.title = 'Sign in · Parcela';
   }
@@ -156,7 +156,7 @@
     try {
       response = await fetch('/api' + path, options);
     } catch {
-      throw new Error(body ? 'Lost connection. Check the latest state before trying again.' : 'Cannot reach the account agent.');
+      throw new Error(body ? 'Lost connection. Check the latest state before trying again.' : 'Cannot reach your user service. Run parcela doctor on the host.');
     }
     if (response.status === 401) {
       end('Sign in to manage your environments.');
@@ -194,7 +194,7 @@
       const data = await api('/state');
       if (request !== revision || session.signal.aborted) return;
       if (!data.csrf || !data.account || !data.health || !Array.isArray(data.workspaces)) {
-        throw new Error('Incomplete response from the account agent.');
+        throw new Error('Your user service sent an incomplete response.');
       }
       const first = !state;
       const render = first || !network.hidden || changed(state, data);
@@ -1099,13 +1099,13 @@
     }));
     if (remote.ready) {
       dashboard.append(element('h3', '', 'Pair a device'),
-        note('Run this command in your terminal on the host. Compare the code on both devices before approving.'),
+        note('Run this command on the host, locally or over SSH. Open the HTTPS address it prints on the device you want to pair. Check the device and code before approving.'),
         code('parcela ui --pair'));
     } else {
       dashboard.append(note({
         edge_unavailable: 'The HTTPS edge is unavailable. Run parcela doctor on the host.',
         private_device_unavailable: 'The embedded Tailscale device is offline. Check its connection.',
-        private_agent_unavailable: 'Your account agent is waiting for a private connection.',
+        private_agent_unavailable: 'Your user service is waiting for a private connection.',
         certificate_unavailable: 'The certificate cannot be verified. Check its renewal on the host.'
       }[remote.reason] || 'Check private access with parcela doctor on the host.'));
     }
@@ -1141,7 +1141,7 @@
     }
     cards.append(section('This browser',
       fields({ Account: state.account.alias, Dashboard: code(location.origin), Access: privateDevice ? 'Private device session' : 'Local management session' }),
-      note(privateDevice ? 'Signing out ends this session. Use your passkey to return.' : 'Signing out ends this session. Run parcela ui in a terminal to sign in again.'),
+      note(privateDevice ? 'Signing out ends this session. Use your passkey to return.' : 'Signing out ends this session. Run parcela ui on this computer to sign in again.'),
       button('Sign out', signOut, { glyph: 'logout' })),
     section('Local applications', icon('monitor'),
       note('Other users on this machine can open a published local URL. Applications manage their own sign-in.'),
@@ -1186,10 +1186,10 @@
       return 'Teardown ' + clean(ws.teardown) + '. Inspect the log and external data before finishing retirement. This checkout cannot start again under this registration.';
     }
     if (retirementPending(ws)) return 'Retirement was interrupted. The edge may already have retired the URLs. Finish retirement before registering this checkout again.';
-    if (preparationPending(ws)) return 'Preparation has not reached the supervisor. Check the HTTPS edge in Settings. The account agent checks the reservation again when it reconnects.';
+    if (preparationPending(ws)) return 'Waiting for the run supervisor to start. Check the HTTPS edge in Settings. Your user service checks the reservation again when it reconnects.';
     if (ws.reason?.startsWith('status_details_omitted')) return 'This report is too large to display. Inspect the workspace logs for service details.';
     if (ws.release_pending) return 'The owner finished, but the account still holds a lease. Check logs before finishing the stop.';
-    if (ws.reason === 'owner_unavailable') return 'The owner is unreachable. Check the account agent and inspect logs before retrying.';
+    if (ws.reason === 'owner_unavailable') return 'The run supervisor is unreachable. Check your user service and inspect the logs before retrying.';
     if (ws.checkout_state === 'unavailable') return 'The host cannot read this checkout. Check permissions and try again.';
     if (['missing', 'replaced'].includes(ws.checkout_state)) {
       const problem = ws.checkout_state === 'missing' ? 'The checkout is missing.' : 'This path no longer matches the registered checkout.';
@@ -1209,7 +1209,7 @@
   function issues() {
     const list = div('sections');
     if (state.health.edge !== 'connected') {
-      list.append(section('Edge unavailable', note('The account agent cannot confirm its connection to the HTTPS edge.'),
+      list.append(section('Edge unavailable', note('Your user service cannot confirm its connection to the HTTPS edge.'),
         button('View settings', () => navigate('settings'), { glyph: 'settings' })));
     }
     for (const ws of state.workspaces.filter(hasIssue)) {
@@ -1223,7 +1223,7 @@
         ws.reason ? element('pre', 'reason', clean(ws.reason)) : null,
         local ? note(remedy(ws)) : null, ...sharingIssues(ws).map(manageAccess), actions));
     }
-    return list.childElementCount ? list : empty('No issues reported', 'The agent has no environment or edge errors to investigate.', null, 'check');
+    return list.childElementCount ? list : empty('No issues reported', 'Your user service reports no environment or HTTPS edge errors.', null, 'check');
   }
 
   function renewal() {
@@ -1274,13 +1274,13 @@
         'HTTPS edge': badge(health.edge),
         'Certificate issuer': badge(issuer),
         'Last renewal': renewalTime,
-        'Agent version': health.version,
+        'User service version': health.version,
         'Edge version': health.edge_version,
         'Issuer version': health.issuer_version,
         Protocol: health.protocol
       }), issuerNote ? note(issuerNote) : null, ...(health.warnings || []).map(note)),
       section('Account', fields({
-        Alias: account.alias, Login: account.login, 'User ID': account.uid, 'Agent PID': code(health.agent_pid)
+        Alias: account.alias, Login: account.login, 'User ID': account.uid, 'User service PID': code(health.agent_pid)
       }), button('Browser access', () => navigate('access'), { glyph: 'access' })),
       section('Machine policy', fields({
         Revision: health.revision,
@@ -1400,7 +1400,7 @@
 
   function signOut() {
     openDialog('Sign out of Parcela?');
-    panel.append(note('Your applications will keep running. Use parcela ui to sign in again.'));
+    panel.append(note('Your applications will keep running after you sign out.'));
     footer.append(button('Sign out', () => save('/logout', {}), { classes: 'primary' }));
   }
 

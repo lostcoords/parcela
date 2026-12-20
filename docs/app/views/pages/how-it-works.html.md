@@ -24,9 +24,9 @@ The service without a subdomain owns the main address. Workers have no browser a
 
 ## A request
 
-![The browser sends HTTPS to the edge. Only a current route reaches the verified server through its owner's agent.](../diagrams/request.mmd)
+![The browser sends HTTPS to the edge. The user service checks the app server before connecting.](../diagrams/request.mmd)
 
-The HTTPS edge checks the requested name against an active registration. The account agent checks the server listening on the assigned port. A different process that takes over the port can't inherit the old route.
+The HTTPS edge checks the requested name against an active registration. The owner's user service checks the server listening on the assigned port. A different process that takes over the port can't inherit the old route.
 
 Parcela forwards the hostname the browser used. Configure your app to accept that host. For links and callbacks, use the public HTTPS origin in `PARCELA_URL`.
 

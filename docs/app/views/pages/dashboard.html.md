@@ -2,6 +2,8 @@
 
 Run `parcela ui` on the computer running your app. Open the one-use link in a browser on that computer. It signs you in as the account that requested it. Keep the link private.
 
+If you run `parcela ui` over SSH, the link still points to the server's loopback address. It can't sign you in from your Mac. [Use the private dashboard](#use-a-different-computer) if your administrator has enabled it.
+
 ## Find your checkout
 
 Open **Environments**. Press `/` to search for a name, a directory or a workspace ID. If you have two copies of a project, check the path before using **Stop**.
@@ -30,7 +32,7 @@ The confirmation lists variable names. Only the owner supplies [private values](
 
 ## Restart one service
 
-Open the logs for the failed service. Fix the cause, then choose **Restart** next to that service when available. The supervisor checks its dependencies again. Other services can continue running.
+Open the logs for the failed service. Fix the cause, then choose **Restart** next to that service when available. The run supervisor checks its dependencies again. Other services can continue running.
 
 To apply edits to the manifest or private inputs, stop the run and review a new start. Repeating `parcela up` on a running checkout can return the saved plan.
 
@@ -40,6 +42,8 @@ To apply edits to the manifest or private inputs, stop the run and review a new 
 
 ## Use a different computer
 
-A local sign-in link would open on the wrong machine. The optional [private dashboard](/docs/shared-machines#pair-a-browser-over-ssh) uses a device address and passkey. It labels local app links **Host only**.
+The [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) uses the installation's embedded Tailscale device. Run `parcela ui --pair` in a terminal on the server. Open the device address on your Mac and follow the pairing steps. Use your passkey for later visits. Live access from a Mac still needs verification.
+
+App links marked **Host only** are local to the server. To open an app from your Mac, request [separate access](/docs/sharing).
 
 The **Pull requests** page depends on a separate [review service](/docs/reviews). A listed PR has no running app until the review and launch requirements are met.

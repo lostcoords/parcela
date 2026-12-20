@@ -62,7 +62,7 @@ A 403 before approval can come from Parcela. If **Last app response** shows 403 
 ## End access
 
 - **Revoke access** disconnects one browser.
-- **End sharing** withdraws one endpoint. In a terminal, use the [command for that grant](/docs/cli#share-and-unshare) from `parcela status`.
+- **End sharing** withdraws one endpoint. In a terminal, use the [command for that grant](/docs/cli#share-and-unshare) from `parcela status -v`.
 - `parcela unshare` withdraws every grant on this run and keeps the app running locally.
 - `parcela down` ends the run.
 

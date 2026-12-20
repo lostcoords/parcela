@@ -21,15 +21,17 @@ parcela -C "$CHECKOUT" --json init
 parcela -C "$CHECKOUT" --json status
 ```
 
-Check `ready` and `next` in the doctor output. An account agent can sit idle before the first run. If enrollment changed, a new login may be needed. Look for an older executable with `type -a parcela`. Never change account directories or their permissions to work around an enrollment failure.
+Check `ready` and `next` in the doctor output. The user service for this OS account can be idle before the first run. If enrollment changed, a new login may be needed. Look for an older executable with `type -a parcela`. Never change account directories or their permissions to work around an enrollment failure.
 
 An existing `parcela.yaml` gets an offline review. Check commands, hooks, working directories, readiness, dependencies, variable names and data paths. With no file, use `parcela init --prompt` or preview `parcela init --command 'bin/web --host 127.0.0.1 --port $PORT'`. Add `--write` only to save a reviewed new file.
+
+Use `parcela status` for a quick look at state and local URLs. In a terminal, `parcela status -v` shows full workspace IDs and commands for a specific run. Scripts should use `--json` for full details.
 
 A single workspace result has a `workspace` ID. Keep it as `WORKSPACE`. Outside a project, `parcela --json status` lists the account's registrations. A workspace can be stopped and still show its last run. Check `active` before using `run` as `RUN`.
 
 ### Create or find a sibling
 
-Use `parcela -C "$CHECKOUT" --json status --worktrees` for read-only Git or jj discovery. Match the full path and revision. Never snapshot a working copy during discovery.
+Use `parcela -C "$CHECKOUT" --json status --worktrees` for read-only Git or jj discovery. For a terminal listing with full IDs, use `parcela status --worktrees -v`. Match the full path and revision. Never snapshot a working copy during discovery.
 
 With authorization, run `parcela -C "$CHECKOUT" --json create trial`. Git creates a detached worktree from the checked commit. jj creates a workspace from the working copy. Follow the returned path to the new stopped checkout. Review it again before starting. After an approved move, reconnect only the original stopped directory with `parcela -w "$WORKSPACE" reconnect "$CHECKOUT"`.
 
@@ -77,9 +79,9 @@ Match the run immediately before stopping it. This ends its grants and keeps the
 
 ### Keep access private
 
-Have the owner open `parcela ui` in a private terminal. Its single-use link also appears in the JSON `launch` field. Never include it in a report. A paired dashboard's **Host only** links belong to the remote computer.
+Have the owner run `parcela ui` in a private terminal and open the single-use link on that same computer. Over SSH the link still points to the server's loopback address. Never send it to another device or include it in a report. Keep the JSON `launch` field private too.
 
-An optional device can provide private dashboard access. Only the enrolled owner should use `parcela ui --pair` on the host, compare the device and code, and approve the browser. This grants no app access.
+For the optional private dashboard pilot, the administrator must enable the installation's embedded Tailscale device and approve the owner's account. Check the private dashboard URL and certificate with `parcela doctor` on the host. Only the owner should run `parcela ui --pair` there. Have them create a passkey at the device URL and compare the identity and code before approving the browser. Pairing grants no app access. **Host only** links belong to the server. Live Mac access still needs verification.
 
 For an explicitly authorized share, confirm the installation, network, service, run and audience. Check `lan` or `tailnet_candidate` and `tailnet_apps` in the relevant output. Confirm the operator zone or exact Service assignment with the administrator. Select only the command for the approved audience.
 

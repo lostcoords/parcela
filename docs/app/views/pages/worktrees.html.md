@@ -11,7 +11,7 @@ parcela init
 parcela status --worktrees
 ```
 
-The first command shows what the project would run. The second lists the checkouts Git or jj knows about and any matching registrations. It doesn't start an agent, register a directory or snapshot working changes.
+The first command shows what the project would run. The second lists the checkouts Git or jj knows about and any matching registrations. It doesn't start your user service, register a directory or snapshot working changes.
 
 In the local dashboard, expand the checkout in **Environments**. Choose **Browse Git worktrees** or **Browse jj workspaces**. Check the full path and revision before choosing **Register checkout**. Registration leaves the checkout stopped.
 
@@ -36,7 +36,7 @@ If registration fails after creation, inspect the new directory before trying ag
 
 ![Two checkouts of the same project have independent workspace records, data paths and services.](../diagrams/ownership.mmd)
 
-A new commit or branch name in the same directory keeps the registration. Two directories get separate workspace IDs even if they point at the same revision. Use the ID from `parcela --json status --worktrees` when labels repeat.
+A new commit or branch name in the same directory keeps the registration. Two directories get separate workspace IDs even if they point at the same revision. When labels repeat, match the full path and workspace ID in `parcela status --worktrees -v`.
 
 Each service runs with your operating system permissions. A trusted agent working as you can read files you can read. Give it a separate checkout to prevent conflicting edits. Use a [disposable VM](/docs/reviews) for untrusted changes.
 

@@ -4,7 +4,7 @@ One administrator installs the native build and enrolls each developer's existin
 
 **The native build is a Linux pilot.** Its archives are unsigned. Use a clean test machine and a trusted build. The [published CLI](/docs/released) has its own installer. A full native macOS installation still needs verification.
 
-![Both logins use the same HTTPS listener. Each owner has a separate agent and private state.](../diagrams/native-ownership.mmd)
+![Both logins use the same HTTPS listener. Each account has its own user service and private state.](../diagrams/native-ownership.mmd)
 
 ## Check the machine
 

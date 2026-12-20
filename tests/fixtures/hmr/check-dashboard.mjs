@@ -1061,7 +1061,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   workspaces[5] = { ...damaged, state: 'unavailable', reason: 'preparation_pending' };
   await click('Refresh');
-  const pending = page.locator('section').filter({ hasText: 'Preparation has not reached the supervisor' });
+  const pending = page.locator('section').filter({ hasText: 'Waiting for the run supervisor to start' });
   await pending.waitFor();
   assert.equal(await by('Logs', pending).count(), 0);
   await click('Inspect', pending);
@@ -1079,6 +1079,8 @@ try {
   state.capabilities.lan = false;
   await click('Refresh');
   await nav('Settings');
+  await page.getByText('User service version', { exact: true }).waitFor();
+  await page.getByText('User service PID', { exact: true }).waitFor();
   await page.getByText('4 / 10', { exact: true }).waitFor();
   await page.getByText('7 / 50', { exact: true }).waitFor();
   await page.getByText('2 / 120', { exact: true }).waitFor();

@@ -49,7 +49,7 @@ module Docs
       Page.new("configuration", "Configuration", "Look up service fields, hook timing and runtime variables. Choose private settings for a checkout or an account."),
       Page.new("installation", "Installation", "Verify a native Linux archive, preview the machine policy and enroll operating system accounts."),
       Page.new("how-it-works", "How it works", "See why a checkout keeps its address after a restart and where a browser request goes."),
-      Page.new("architecture", "Architecture", "Trace the native HTTPS edge, certificate issuer and per-account supervisors from startup to recovery."),
+      Page.new("architecture", "Architecture", "See how one HTTPS edge serves several accounts and why each account starts its own run supervisors."),
       Page.new("faq", "FAQ", "Find answers about laptop setup, language runtimes, database access and upgrades."),
       Page.new("telemetry", "Telemetry", "Check which builds send command events, what the events include and how to turn them off.")
     ]),

@@ -11,7 +11,7 @@ parcela -C "$CHECKOUT" --json status
 parcela -w "$WORKSPACE" status
 ```
 
-In the examples, `CHECKOUT` is a directory. `WORKSPACE` and `RUN` are IDs from `parcela --json status`. A workspace can outlive many runs.
+In the examples, `CHECKOUT` is a directory. Find the full `WORKSPACE` and `RUN` IDs with `parcela status -v` or `parcela --json status`. A workspace can outlive many runs.
 
 ## init
 
@@ -33,15 +33,17 @@ In the examples, `CHECKOUT` is a directory. `WORKSPACE` and `RUN` are IDs from `
 
 ## up
 
-`parcela up` starts locally. It waits for readiness and prints the assigned HTTPS addresses. The supervisor keeps running after the command returns. Repeating `up` while a run is active can return the existing plan. To apply edits to startup settings, stop the run first.
+`parcela up` starts locally. It waits for readiness and prints the assigned HTTPS addresses. The run supervisor keeps running after the command returns. Repeating `up` while a run is active can return the existing plan. To apply edits to startup settings, stop the run first.
 
 A new start inside the checkout saves the [tool directories](/docs/configuration#how-parcela-finds-tools) on your terminal's `PATH`. A dashboard start or a start from a different checkout uses the selected checkout's own list.
 
 ## status
 
-`parcela status` reports the selected workspace. Outside a project it lists the current account's registrations. Use `--worktrees` for the current repository's checkout list, including unregistered siblings.
+`parcela status` shows the selected workspace's state and local URLs. Outside a project it lists the current account's registrations.
 
-`parcela status --wait` checks one active run. It waits for a fresh supervisor report and confirmation of the HTTP routes. If the run changes during the wait, use the new status to decide what to do.
+Use `parcela status -v` or `parcela status --verbose` for full workspace IDs and commands for a specific run. To list all checkouts in the repository, including unregistered siblings, use `parcela status --worktrees`. Add `-v` to include full IDs for registered checkouts.
+
+`parcela status --wait` checks one active run. It waits for a fresh report from the run supervisor and confirmation of the HTTP routes. If the run changes during the wait, use the new status to decide what to do.
 
 ### Read JSON in a script
 
@@ -49,7 +51,7 @@ A new start inside the checkout saves the [tool directories](/docs/configuration
 parcela -w "$WORKSPACE" --json status --wait
 ```
 
-Check the exit status before using the result. The [status schema](/schema/native/status-v1.json) describes the selected workspace and account list. Discovery with `--worktrees` has a separate format.
+Check the exit status before using the result. JSON output includes full IDs without `-v`. The [status schema](/schema/native/status-v1.json) describes the selected workspace and account list. Discovery with `--worktrees` has a separate format.
 
 | Field | Meaning |
 | --- | --- |
@@ -82,13 +84,13 @@ The extra `--confirm-previous-stop` flag is only for [a specific recovery after 
 
 ## ui
 
-`parcela ui` prints a one-use link to your [dashboard](/docs/dashboard). Keep the link private, including the `launch` field in JSON.
+`parcela ui` prints a one-use link to your [dashboard](/docs/dashboard). Open it on the computer where the command ran. Over SSH the link still points to that computer's loopback address. Keep the link private, including the `launch` field in JSON.
 
-On an installation with the optional private device, `ui --pair` begins terminal approval. `ui --devices` lists control devices. `ui --revoke NODE` withdraws a device's access. App visitors have separate approvals.
+With the [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) enabled for your account, run `parcela ui --pair` on the host to approve a browser on another device. `ui --devices` lists control devices. `ui --revoke NODE` withdraws a device's access. App visitors have separate approvals.
 
 ## doctor
 
-`parcela doctor` checks the installation, identity and listener. It can report an idle account agent without starting it. With `--json`, read `ready` and `next` even if the command succeeds.
+`parcela doctor` checks the installation, identity and listener. It can report an idle user service without starting it. With `--json`, read `ready` and `next` even if the command succeeds.
 
 ## share and unshare
 

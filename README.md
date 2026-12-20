@@ -52,7 +52,7 @@ parcela status --wait
 parcela ui
 ```
 
-Open the app address from `up`. The dashboard link from `ui` signs you in once. Keep it private. Use the dashboard to check a failed service, read its logs or open a second checkout. If the browser warns about HTTPS, [verify the installation's CA](docs/app/views/pages/getting-started.html.md#open-the-https-address) before you trust it.
+Open the app address from `up`. The one-use dashboard link from `ui` is for a browser on the same computer. Keep it private. Use the dashboard to check a failed service, read its logs or open a second checkout. If the browser warns about HTTPS, [verify the installation's CA](docs/app/views/pages/getting-started.html.md#open-the-https-address) before you trust it.
 
 Start in the terminal where your usual tools work. Parcela remembers [eligible directories on your PATH](docs/app/views/pages/configuration.html.md#how-parcela-finds-tools) for later dashboard starts. It gives the app its own home directory. The app still runs with your account's file permissions.
 
@@ -64,7 +64,9 @@ Run `parcela logs` in either checkout to see its output. Run `parcela down` in t
 
 ## Decide who can connect
 
-Local apps listen on loopback. Other users on the same computer can reach them. The [account dashboard](docs/app/views/pages/shared-machines.html.md) requires its own sign-in.
+Local apps listen on loopback. Other users on the same computer can reach them. [Each OS account](docs/app/views/pages/shared-machines.html.md) has its own user service. It starts projects with that account's permissions and controls access to its dashboard and logs.
+
+If you run `parcela ui` over SSH, the link still points to the server's loopback address. To manage the server from a Mac, ask the administrator to enable the [private dashboard pilot](docs/app/views/pages/shared-machines.html.md#pair-a-browser-over-ssh) for your login, then pair your browser. Live Mac access still needs verification.
 
 [Private sharing](docs/app/views/pages/sharing.html.md) requires an optional build, an approved network and an explicit action for one service. A link alone doesn't approve a visitor.
 

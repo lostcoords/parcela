@@ -6,7 +6,7 @@ Run `parcela --version` in a terminal on the computer that has your checkout. If
 
 On a machine with Parcela already installed, ask the administrator to enroll your operating system login. Sign in again to pick up the new permissions. If you're setting up the machine yourself, follow the [native installation guide](/docs/installation).
 
-Run `parcela doctor`. Check the login and the HTTPS port. A stopped account agent is normal before the first run. [Check certificate trust](#open-the-https-address) separately.
+Run `parcela doctor`. Check the login and the HTTPS port. Your user service may be stopped before the first run. [Check certificate trust](#open-the-https-address) separately.
 
 ## Install it with your agent
 

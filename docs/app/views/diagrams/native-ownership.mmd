@@ -4,11 +4,11 @@ flowchart TD
         Issuer["Issuer<br/>Signs certificates"] -.-> Edge("HTTPS edge<br/>Port 1443")
     end
     subgraph A["Alice"]
-        Alice["Account agent"] --> First["Supervisor A"]
+        Alice["User service<br/>Starts projects"] --> First["Run supervisor<br/>Runs commands"]
         First --> App("Alice's app")
     end
     subgraph B["Bob"]
-        Bob["Account agent"] --> Second["Supervisor B"]
+        Bob["User service<br/>Starts projects"] --> Second["Run supervisor<br/>Runs commands"]
         Second --> Other("Bob's app")
     end
     Browser --> Edge

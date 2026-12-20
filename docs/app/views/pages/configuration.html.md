@@ -62,7 +62,7 @@ A hook takes a `command` and can declare `depends_on`. For example, a migration 
 - `prestart` runs before each new launch. Make it safe to repeat.
 - `teardown` is a [final action](/docs/worktrees#retire-a-checkout) the owner approves separately in the local dashboard. Starting, stopping and retiring a checkout never trigger it automatically.
 
-A service's `stop` command is different. It runs during shutdown. Use it only when that service started something the supervisor can't stop directly.
+A service's `stop` command is different. It runs during shutdown. Use it only when that service started something the run supervisor can't stop directly.
 
 ## Runtime variables
 

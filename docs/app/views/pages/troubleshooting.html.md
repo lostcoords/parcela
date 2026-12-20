@@ -6,7 +6,7 @@ Check `parcela --version` before changing anything. These steps apply to the nat
 
 ```sh
 parcela doctor
-parcela status
+parcela status -v
 parcela logs -n 40
 ```
 
@@ -34,7 +34,7 @@ A private `PATH` overrides that list. If a shim needs your login settings, set a
 
 Open a new login session and check `id -Gn` there. Long-running editors and terminal multiplexers can retain the groups they had when they started. Don't change ownership of a private account directory to make the error disappear.
 
-An idle account agent is normal before first use. If `parcela doctor` reports an incompatible version, ask the administrator to check the installed executable and running services.
+Your user service can be idle before first use. If `parcela doctor` reports an incompatible version, ask the administrator to check the installed executable and running services.
 
 ## The browser warns about the certificate
 
@@ -55,7 +55,7 @@ When the fingerprints match, use [the certificate steps](/docs/getting-started#o
 
 ## A service stopped
 
-Run `parcela logs SERVICE` with the name from `parcela status`. A web server that exits with code zero still leaves its address unavailable. Check `exit_issue` in JSON status. A worker meant to finish once can exit normally.
+Run `parcela logs SERVICE` with the name from `parcela status -v`. A web server that exits with code zero still leaves its address unavailable. Check `exit_issue` in JSON status. A worker meant to finish once can exit normally.
 
 Fix the failed command or its dependencies, then choose **Restart** for that service in the local dashboard. A sibling can still be serving requests. To apply a different startup plan, stop the workspace and start it again.
 
@@ -67,7 +67,7 @@ If `cleanup_uncertain` appears, inspect the saved run and logs. Avoid deleting l
 
 ## An old stop is still pending
 
-After a reboot, the supervisor may have no record of whether a service's external stop command finished. Inspect the resources named in the message. Verify cleanup independently before confirming.
+After a reboot, the run supervisor may have no record of whether a service's external stop command finished. Inspect the resources named in the message. Verify cleanup independently before confirming.
 
 Only when status recommends this exact action for the previous boot, use the command it prints with the recorded IDs.
 

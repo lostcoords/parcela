@@ -52,7 +52,7 @@ The home page lives at `/` and the guide index at `/docs`. Most guides use `/doc
 Save a short Mermaid flowchart in `app/views/diagrams/`. Place a Markdown image on its own line. Describe the relationship a reader should take away from the diagram.
 
 ```md
-![The edge checks the route before the agent connects to the app.](../diagrams/request.mmd)
+![The edge checks the route before the user service connects to the app.](../diagrams/request.mmd)
 ```
 
 For a diagram used only once, you can also use a fenced `mermaid` block. The build embeds the SVG and keeps the source in a disclosure below it. Left-to-right flowcharts switch to a vertical layout when the article column narrows. Check both versions after you edit a label.

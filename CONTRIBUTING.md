@@ -1,6 +1,6 @@
 # Contribute to Parcela
 
-First, identify the build you're changing. The default Cargo build runs the published CLI with Caddy. The `native` feature builds the replacement with a Rust HTTPS proxy, a separate certificate issuer and one agent per enrolled account. Keep both builds working until the [release checks](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) pass.
+First, identify the build you're changing. The default Cargo build runs the published CLI with Caddy. The `native` feature builds the replacement with a Rust HTTPS proxy, a separate certificate issuer and one user service per enrolled OS account. Keep both builds working until the [release checks](https://github.com/lostcoords/parcela/blob/main/specs/native-ingress-evidence.md) pass.
 
 Read [the working agreement](https://github.com/lostcoords/parcela/blob/main/AGENTS.md) and [Architecture](https://parcela.run/docs/architecture) before changing who owns a process, file or listener. Use jj in this repository. Preserve other workspaces and uncommitted changes.
 

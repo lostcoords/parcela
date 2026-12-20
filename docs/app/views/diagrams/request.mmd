@@ -1,4 +1,4 @@
 flowchart LR
     Browser(["Browser<br/>Sends HTTPS"]) --> Edge["HTTPS edge<br/>Checks route"]
-    Edge --> Agent["Owner's agent<br/>Checks listener"]
-    Agent --> Web("App server<br/>Answers on loopback")
+    Edge --> User["User service<br/>Checks listener"]
+    User --> Web("App server<br/>Answers on loopback")
