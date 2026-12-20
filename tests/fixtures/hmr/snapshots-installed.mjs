@@ -37,7 +37,14 @@ async function reviewSnapshot(page, checkout, name, source) {
   const action = source ? 'Restore snapshot' : 'Save snapshot';
   await button(plan, action).click();
   for (const file of ['receipt.txt', 'items.sqlite']) await plan.getByText(file, { exact: true }).waitFor();
-  await plan.getByPlaceholder('Snapshot name').fill(name);
+  const input = plan.getByPlaceholder('Snapshot name');
+  if (source) {
+    await plan.getByRole('combobox', { name: 'Saved snapshots' }).selectOption(name);
+    assert.equal(await input.inputValue(), name);
+    for (const value of [source.path, source.workspace]) await plan.getByText(value, { exact: true }).waitFor();
+  } else {
+    await input.fill(name);
+  }
   await button(plan, 'Review').click();
   await button(plan, action).waitFor();
   for (const value of [name, checkout.path]) await plan.getByText(value, { exact: true }).waitFor();

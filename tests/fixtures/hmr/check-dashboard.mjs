@@ -668,15 +668,43 @@ try {
   plan.digest = 'digest-2';
   await click('Start', env('docs'));
   await confirm('Start environment', docs + 'up', { digest: plan.digest });
+  const snapshots = [
+    { name: 'initial', workspace: workspaceId(44), path: '/home/ari/original' },
+    { name: 'second', workspace: workspaceId(45), path: '/home/ari/' + bad }
+  ];
+  plan.data.restore_options = snapshots;
   await click('Start', env('docs'));
   await dialog.getByText(plan.data.directory, { exact: true }).waitFor();
   await click('Restore snapshot', dialog);
   await dialog.getByText('new-uploads').waitFor();
-  await dialog.getByPlaceholder('Snapshot name').fill('initial');
+  const picker = dialog.getByRole('combobox', { name: 'Saved snapshots' });
+  const snapshotName = dialog.getByPlaceholder('Snapshot name');
+  const beforePick = sequence;
+  assert.equal(await by('Review', dialog).isDisabled(), true);
+  await picker.selectOption('second');
+  assert.equal(await snapshotName.inputValue(), 'second');
+  await dialog.getByText(snapshots[1].path, { exact: true }).waitFor();
+  assert.equal(await dialog.locator('img').count(), 0);
+  await snapshotName.fill('unlisted');
+  assert.equal(await picker.inputValue(), '');
+  assert.equal(await dialog.getByText(snapshots[1].workspace).count(), 0);
+  assert.equal(await by('Review', dialog).isEnabled(), true);
+  await picker.selectOption('initial');
+  assert.equal(await snapshotName.inputValue(), 'initial');
+  await dialog.getByText(snapshots[0].workspace, { exact: true }).waitFor();
+  assert.equal(sequence, beforePick);
   await click('Review', dialog);
   await dialog.getByText('/home/ari/original').waitFor();
   await dialog.getByText(plan.data.directory, { exact: true }).waitFor();
   await confirm('Restore snapshot', docs + 'restore', { digest: plan.digest, name: 'initial' });
+  plan.data.restore_options = [];
+  await click('Start', env('docs'));
+  await click('Restore snapshot', dialog);
+  assert.equal(await picker.count(), 0);
+  await snapshotName.fill('unlisted');
+  await click('Review', dialog);
+  await dialog.getByText(snapshots[0].path, { exact: true }).waitFor();
+  await confirm('Restore snapshot', docs + 'restore', { digest: plan.digest, name: 'unlisted' });
   const notice = {id: 'a'.repeat(64), project: 'shop', source: '/home/ari/moved', data: '/backup/retained', external: true};
   plan.data.retained = [resource, notice];
   plan.data.retention_review = 'selection-1';

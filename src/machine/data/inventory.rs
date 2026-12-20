@@ -23,6 +23,7 @@ pub(super) struct View {
     parent: PathBuf,
     pub resource: Option<Resource>,
     pub retained: Vec<Retained>,
+    pub snapshot_names: Vec<String>,
 }
 
 pub(super) struct Review {
@@ -342,6 +343,7 @@ impl Inventory {
             parent: self.data_parent(workspace)?,
             resource: None,
             retained: Vec::new(),
+            snapshot_names: Vec::new(),
         };
         let (resources, notices) = self.records()?;
         for record in resources {
@@ -366,6 +368,14 @@ impl Inventory {
                 || (record.enrollment != self.enrollment && record.project == checkout.project_id)
             {
                 view.retained.push(Retained::from(record));
+            } else if record.enrollment == self.enrollment && record.project == checkout.project_id
+            {
+                // Bound the number of snapshot manifests the dashboard may open.
+                // A longer inventory still supports review by exact name.
+                const LIMIT: usize = 8;
+                let remaining = LIMIT - view.snapshot_names.len();
+                view.snapshot_names
+                    .extend(record.snapshots.into_keys().take(remaining));
             }
         }
         view.retained

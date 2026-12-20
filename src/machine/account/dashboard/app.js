@@ -1538,12 +1538,36 @@
         title, restore ? 'restore' : 'snapshot', { digest, name }, restore ? 'Snapshot restored' : 'Snapshot saved');
       panel.append(dataDirectory(plan));
     }, { classes: 'primary' });
-    submit.disabled = true;
-    input.addEventListener('input', () => { submit.disabled = !input.value.trim(); });
-    panel.append(element('h3', '', 'Current snapshot policy'), policy(declared),
-      note(restore ? 'Enter the exact name of a saved snapshot from this project.' : 'Choose a unique name for this snapshot.'), input);
+    panel.append(element('h3', '', 'Current snapshot policy'), policy(declared));
+    const options = restore ? plan.data.restore_options || [] : [];
+    const picker = element('select');
+    const source = div('inspection');
+    if (options.length) {
+      picker.setAttribute('aria-label', 'Saved snapshots');
+      picker.append(new Option('Choose a saved snapshot', ''));
+      for (const item of options) picker.append(new Option(clean(item.name) + ' · ' + clean(item.path), item.name));
+      picker.addEventListener('change', () => {
+        input.value = picker.value;
+        update();
+      });
+      panel.append(note('Choose a snapshot from this project or type an unlisted name.'), picker);
+    } else {
+      panel.append(note(restore ? 'Enter the exact name of a saved snapshot from this project.' : 'Choose a unique name for this snapshot.'));
+    }
+    function update() {
+      const name = input.value.trim();
+      submit.disabled = !name;
+      if (!options.length) return;
+      const match = options.find(item => item.name === name);
+      picker.value = match?.name || '';
+      source.replaceChildren();
+      if (match) source.append(fields({ Checkout: code(clean(match.path)), Workspace: code(match.workspace) }));
+    }
+    input.addEventListener('input', update);
+    update();
+    panel.append(input, source);
     footer.append(submit);
-    input.focus();
+    (options.length ? picker : input).focus();
   }
 
   function dataDirectory(plan) {

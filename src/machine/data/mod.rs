@@ -87,6 +87,14 @@ pub struct Preview {
     pub retention_review: Option<String>,
     pub usage: Option<Usage>,
     pub teardown: Option<Teardown>,
+    restore_options: Vec<RestoreOption>,
+}
+
+#[derive(Debug, Serialize)]
+struct RestoreOption {
+    name: String,
+    workspace: Uuid,
+    path: PathBuf,
 }
 
 #[derive(Debug, Serialize)]
@@ -257,16 +265,38 @@ pub fn resolve_setup(
 }
 
 pub fn preview(account: &Account, workspace: &Workspace, manifest: &Manifest) -> Result<Preview> {
-    let view = Inventory::open(account)?.inspect(workspace, manifest)?;
-    let usage = view.resource.as_ref().map(|r| usage(&r.data));
-    Ok(Preview {
-        directory: view.directory(),
-        teardown: view.teardown(manifest)?,
-        retention_review: view.review()?.map(|r| r.token),
-        resource: view.resource,
-        retained: view.retained,
-        usage,
-    })
+    Inventory::open(account)?.preview(workspace, manifest)
+}
+
+impl Inventory {
+    fn preview(&self, workspace: &Workspace, manifest: &Manifest) -> Result<Preview> {
+        let view = self.inspect(workspace, manifest)?;
+        let mut restore_options = Vec::new();
+        if view.resource.is_none() && view.retained.is_empty() {
+            // Suggestions are optional. Review and restore independently recheck
+            // the selected name even if a different snapshot has gone missing.
+            for name in &view.snapshot_names {
+                if let Ok(origin) = self.review_source(workspace, manifest, name) {
+                    restore_options.push(RestoreOption {
+                        name: name.clone(),
+                        workspace: origin.workspace,
+                        path: origin.path,
+                    });
+                }
+            }
+            restore_options.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        let usage = view.resource.as_ref().map(|r| usage(&r.data));
+        Ok(Preview {
+            directory: view.directory(),
+            teardown: view.teardown(manifest)?,
+            retention_review: view.review()?.map(|r| r.token),
+            resource: view.resource,
+            retained: view.retained,
+            usage,
+            restore_options,
+        })
+    }
 }
 
 impl inventory::View {
@@ -350,9 +380,7 @@ pub fn review_source(
     manifest: &Manifest,
     name: &str,
 ) -> Result<SnapshotOrigin> {
-    let inv = Inventory::open(account)?;
-    let snapshot = Snapshot::open(&inv.state, manifest, name)?;
-    inv.source(workspace, &snapshot, name)
+    Inventory::open(account)?.review_source(workspace, manifest, name)
 }
 
 pub fn restore(
@@ -508,6 +536,16 @@ impl Inventory {
         current.snapshots.insert(name.to_owned(), seal);
         self.save(&current)?;
         Ok(info)
+    }
+
+    fn review_source(
+        &self,
+        workspace: &Workspace,
+        manifest: &Manifest,
+        name: &str,
+    ) -> Result<SnapshotOrigin> {
+        let snapshot = Snapshot::open(&self.state, manifest, name)?;
+        self.source(workspace, &snapshot, name)
     }
 
     fn source(

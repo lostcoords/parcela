@@ -637,6 +637,56 @@ fn snapshot_contains_declared_files_and_wal_and_cannot_overwrite() -> Result<()>
 }
 
 #[test]
+fn restore_options_require_a_fresh_target_and_matching_snapshot_origin() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("first")?;
+    let b = f.workspace("second")?;
+    let (_db, _data) = f.seeded(&a)?;
+    inv.snapshot(&a, &f.manifest, "baseline")?;
+    inv.snapshot(&a, &f.manifest, "changed")?;
+    let mut record = inv.get(a.checkout.id)?.unwrap();
+    record.snapshots.insert("missing".into(), "unknown".into());
+    record.snapshots.insert("changed".into(), "stale".into());
+    inv.save(&record)?;
+
+    let options = inv.preview(&b, &f.manifest)?.restore_options;
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].name, "baseline");
+    assert_eq!(options[0].workspace, a.checkout.id);
+    assert_eq!(options[0].path, a.checkout.source);
+    assert!(!inv.runtime(b.checkout.id).join("data").exists());
+    assert!(inv.preview(&a, &f.manifest)?.restore_options.is_empty());
+
+    let different = Manifest::parse(&MANIFEST.replace("uploads", "public"))?;
+    assert!(inv.preview(&b, &different)?.restore_options.is_empty());
+    let mut other = inv.clone();
+    other.enrollment = Uuid::new_v4();
+    assert!(other.preview(&b, &f.manifest)?.restore_options.is_empty());
+    record.project = "unrelated".into();
+    inv.save(&record)?;
+    assert!(inv.preview(&b, &f.manifest)?.restore_options.is_empty());
+    Ok(())
+}
+
+#[test]
+fn restore_options_are_bounded_without_restricting_manual_review() -> Result<()> {
+    let f = Fixture::new()?;
+    let inv = &f.inventory;
+    let a = f.workspace("first")?;
+    let b = f.workspace("second")?;
+    let (_db, _data) = f.seeded(&a)?;
+    for i in 0..9 {
+        inv.snapshot(&a, &f.manifest, &format!("backup-{i}"))?;
+    }
+    let options = inv.preview(&b, &f.manifest)?.restore_options;
+    assert_eq!(options.len(), 8);
+    assert_eq!(options[0].name, "backup-0");
+    assert_eq!(options[7].name, "backup-7");
+    inv.review_and_restore(&b, &f.manifest, "backup-8")
+}
+
+#[test]
 fn tampered_snapshot_cannot_replace_manifest_or_publish_partial_data() -> Result<()> {
     let f = Fixture::new()?;
     let inv = &f.inventory;
@@ -905,7 +955,7 @@ fn retained_postgres() -> Result<()> {
 
 impl Inventory {
     fn review_and_restore(&self, w: &Workspace, m: &Manifest, name: &str) -> Result<()> {
-        let source = self.source(w, &Snapshot::open(&self.state, m, name)?, name)?;
+        let source = self.review_source(w, m, name)?;
         self.restore(w, m, name, &source)
     }
 }
