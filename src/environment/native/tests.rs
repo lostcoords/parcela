@@ -1210,6 +1210,50 @@ services:
     native::rescue(&children).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "native sessions require scripts/check-native-listener"]
+fn polling_an_exiting_session_never_confuses_exit_with_an_owner_change() {
+    use crate::process::{Identity, signal_session};
+    use std::process::Stdio;
+
+    require_private_network(&std::env::var("PARCELA_HOST_NETNS").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    // Closing stdin lets the registered leader exit while the observer
+    // reads /proc. Poll before reaping so that the PID cannot be reused.
+    for _ in 0..32 {
+        let token = format!("parcela-command-{}", uuid::Uuid::new_v4());
+        let mut command = Command::new("/bin/cat");
+        command
+            .arg0(&token)
+            .env_clear()
+            .current_dir(dir.path())
+            .stdin(Stdio::piped());
+        // SAFETY: setsid changes only the new child's session and takes no pointers.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let identity = Identity::read(child.id()).unwrap().unwrap();
+        assert!(signal_session(&identity, &token, 0).unwrap());
+        drop(child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let observed = loop {
+            match signal_session(&identity, &token, 0) {
+                Ok(true) if Instant::now() < deadline => continue,
+                status => break status,
+            }
+        };
+        assert!(child.wait().unwrap().success());
+        assert!(!observed.unwrap());
+    }
+}
+
 #[test]
 fn rescue_rejects_unrelated_sessions_even_with_matching_birth_identity() {
     let fixture = Fixture::new(RECOVERY);

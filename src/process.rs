@@ -565,8 +565,7 @@ pub(crate) fn signal_session(id: &Identity, token: &str, signal: i32) -> Result<
         );
         return Ok(false);
     }
-    let signal_verified = || -> Result<()> {
-        let pidfd = open_pidfd(id.pid)?;
+    let signal_verified = |pidfd: &std::os::fd::OwnedFd| -> Result<()> {
         let p = format!("/proc/{}", id.pid);
         let cmd = std::fs::read(format!("{p}/cmdline"))?;
         // SAFETY: getsid and geteuid have no pointer arguments.
@@ -593,7 +592,22 @@ pub(crate) fn signal_session(id: &Identity, token: &str, signal: i32) -> Result<
         }
         Ok(())
     };
-    match signal_verified() {
+    let result = open_pidfd(id.pid).and_then(|pidfd| {
+        signal_verified(&pidfd).inspect_err(|_| {
+            // During exit Linux can clear cmdline and change /proc ownership
+            // before stat reports a zombie. Give the pinned leader one short
+            // chance to finish. Never retry the signal or infer exit from a
+            // timeout. Only the identity and group checks below prove cleanup.
+            let mut event = libc::pollfd {
+                fd: pidfd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: event is one writable pollfd for a live descriptor.
+            unsafe { libc::poll(&raw mut event, 1, 25) };
+        })
+    });
+    match result {
         Ok(()) => Ok(true),
         Err(_) if Identity::read(id.pid)?.as_ref() != Some(id) && !group_active(id.pid)? => {
             Ok(false)
