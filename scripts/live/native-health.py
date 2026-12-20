@@ -38,7 +38,7 @@ def change_limits(runs, names, streams):
                    check=True, stdout=subprocess.DEVNULL, timeout=22)
 
 
-def installed(*args, width=120, **settings):
+def installed(*args, width=120, interactive=False, no_bookmark=False, **settings):
     # Keep stdin on the terminal even when redirecting stdout. Never include
     # captured output in failures: ui prints a real one-use login link.
     home = fixture.home("bob")
@@ -50,8 +50,12 @@ def installed(*args, width=120, **settings):
         result = subprocess.run(
             ["setpriv", "--reuid=bob", "--regid=bob", "--init-groups", "parcela", *args],
             cwd=home, env=env, stdin=tty, stdout=tty if width else subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=12, check=True)
-        assert not result.stderr, args
+            stderr=tty if interactive else subprocess.PIPE, timeout=12, check=not no_bookmark)
+        if no_bookmark:
+            assert result.returncode and b"No private dashboard configured" in result.stderr
+            assert b"#login=" not in result.stderr and not result.stdout
+        else:
+            assert not result.stderr, args
         if not width:
             return result.stdout.decode()
         os.set_blocking(master, False)
@@ -84,12 +88,18 @@ def check_terminal(running, origin, fingerprint):
     assert "sample" not in health and "#login=" not in health and "parcela status" in health
 
     link = re.escape(origin) + r"/#login=[0-9a-f]{64}"
-    ui = plain(installed("ui", SSH_TTY="/dev/pts/0"))
+    ui = plain(installed("ui", interactive=True, SSH_TTY="/dev/pts/0"))
     assert re.search("^" + link + "$", ui, re.MULTILINE)
     assert "Over SSH, .localhost" in ui and "one-use" in ui and "--pair" not in ui
-    pipe = installed("ui", width=None, SSH_TTY="/dev/pts/0", CLICOLOR_FORCE="1")
+    # A redirected local command may print a one-use ticket. A plain SSH
+    # pipe can only return an enrolled, ready bookmark. This host has none.
+    pipe = installed("ui", width=None, CLICOLOR_FORCE="1")
     assert re.fullmatch(link + "\n", pipe)
-    print("PASS installed terminal status, help, doctor and local dashboard with clean JSON and pipes")
+    assert not installed("ui", width=None, SSH_TTY="/dev/pts/0", no_bookmark=True)
+    assert not installed("ui", width=None, SSH_CONNECTION="test", no_bookmark=True)
+    local = installed("ui", "--json", width=None, SSH_CONNECTION="test")
+    assert re.fullmatch(link, json.loads(local)["launch"])
+    print("PASS installed terminal status, help, doctor and local dashboard with clean JSON and safe SSH pipes")
 
 
 # Charlie has never used the agent. Two probes must not create it or an origin.

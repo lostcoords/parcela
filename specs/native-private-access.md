@@ -167,7 +167,7 @@ scripts/check-install-vm --archive "$ARCHIVE" "$BOOTSTRAP" "$PYTHON" "$SUDO_PACK
 
 | Check | What it exercises |
 | --- | --- |
-| Two boots | Two user services without interactive logins, independent browser credentials, interrupted approval, targeted revocation, offline suspension and cold reconnect |
+| Two boots | Two user services without interactive logins, independent browser credentials, three restored tabs sharing one proof per profile, interrupted approval, targeted revocation, offline suspension and cold reconnect |
 | `--apps` | Two Services, separate browser approvals, cookie boundaries, SSE revocation, two wildcard zones, guest DNS loss, missing and wrong operator PEMs, failed renewal and repair |
 | `--recovery` | Missing Service approval, cancellation during activation, delayed withdrawal, an unaffected sibling event stream and account, failed withdrawal, local reuse and verified device reopen |
 | `--logout` | Busy workspace refusal, interrupted withdrawal, helper parent death, failed sign-out, cold boot during removal, retry, policy disablement, a lost reply and explicit administrator confirmation for the matching device only |

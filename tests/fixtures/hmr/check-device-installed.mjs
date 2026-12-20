@@ -24,12 +24,29 @@ try {
   });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
-  page.on('response', r => trace.push(r.status()));
+  context.on('response', r => trace.push(r.status()));
   page.on('pageerror', () => trace.push('page error'));
   page.on('requestfailed', () => trace.push('request failed'));
   const { step, state, get } = deviceBrowser(page, host, account);
   const application = deviceApp && (await import('./private-app-installed.mjs'))
     .application(context, page, deviceApp, state, get);
+
+  async function restoreTabs() {
+    // Reopen the same saved profile after a cold boot. Any of its tabs can
+    // win the Web Lock. All must open with one proof and the same session.
+    const siblings = await Promise.all([context.newPage(), context.newPage()]);
+    try {
+      await Promise.all([step('bookmark'), ...siblings.map(async sibling => {
+        await sibling.goto('https://' + host + '/', { waitUntil: 'commit' });
+        await sibling.locator('#dashboard').waitFor({ timeout: 12000 });
+        const same = await sibling.evaluate(async () => (await (await fetch('/api/state')).json()).account.login);
+        assert.equal(same, account);
+      })]);
+    } finally {
+      await Promise.all(siblings.map(sibling => sibling.close()));
+    }
+    return 'ok';
+  }
 
   async function revokeOther() {
     const button = name => ({ name, exact: true });
@@ -46,7 +63,8 @@ try {
 
   input = createInterface({ input: process.stdin });
   for await (const op of input) {
-    const run = op.startsWith('app-') && application ? application : op === 'revoke-other' ? revokeOther : step;
+    const run = op === 'restore-tabs' ? restoreTabs : op === 'revoke-other' ? revokeOther :
+      op.startsWith('app-') && application ? application : step;
     console.log(JSON.stringify(await run(op)));
   }
 } catch (error) {
@@ -58,6 +76,12 @@ try {
   input?.close();
   process.stdin.destroy();
   try {
+    if (storage === 'saved' && context) {
+      // Brave can reopen every tab on startup. Preserve cookies and keys,
+      // but keep the old session test ahead of any automatic sign-in.
+      const blank = await context.newPage();
+      for (const tab of context.pages()) if (tab !== blank) await tab.close();
+    }
     await context?.close();
   } catch {
     process.exitCode = 1;

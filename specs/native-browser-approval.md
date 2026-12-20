@@ -43,7 +43,11 @@ eight hours. Signing in reads the public record and rechecks the current
 edge binding without rewriting either. Session, stream and operation
 checks use the live channel. Loss of authority or a restart ends the
 session. Reopening the bookmark in the same profile can create a fresh
-one. Failed operations are never replayed.
+one.
+
+Restored tabs use the browser’s Web Lock to check for an active session
+before asking for a challenge. Only the first tab needs a new proof.
+A failed mutation is never resubmitted after sign-in.
 
 **Sign out** ends the current session and stops automatic sign-in.
 **Open dashboard** resumes access from the approved profile. To remove

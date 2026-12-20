@@ -118,6 +118,7 @@ const exampleVisitors = [
     last_app_response: { status: 403, at_unix: Math.floor(Date.now() / 1000) } }
 ];
 let authenticated = false;
+let savingPreference;
 let stale = false;
 let reloading;
 const logReads = [];
@@ -233,7 +234,13 @@ async function respond(route) {
       return ok({ ok: true });
     }
     if (!authenticated) return expired();
-    if (path === '/api/preferences') state.preferences = data;
+    if (path === '/api/preferences') {
+      if (savingPreference) {
+        savingPreference.started.resolve();
+        await savingPreference.release.promise;
+      }
+      state.preferences = data;
+    }
     if (path === '/api/logout') authenticated = false;
     if (stale) return route.fulfill({ status: 409, json: { error: 'plan_changed' } });
     return ok({ ok: true });
@@ -279,7 +286,7 @@ try {
   });
   await context.route('**/*', route => respond(route).catch(error => {
     failures.push(error);
-    return route.abort();
+    return route.abort().catch(abort => failures.push(abort));
   }));
   // Never touch the system clipboard, including on reload and paired pages.
   await context.addInitScript(() => {
@@ -1475,6 +1482,14 @@ try {
   assert.equal(await open.getAttribute('rel'), 'noopener noreferrer');
   await env('storefront').locator('.disclosure').click();
   assert.equal(await open.count(), 2);
+  assert.equal(await page.evaluate(until => {
+    const clock = Date.now;
+    try {
+      Date.now = () => until * 1000;
+      document.dispatchEvent(new Event('visibilitychange'));
+      return document.querySelectorAll('a[data-expires]').length;
+    } finally { Date.now = clock; }
+  }, exampleShare.expires_at), 0);
   assert.equal(await by('New worktree', env('storefront')).count(), 0);
   await noOverflow();
   workspaces[0].shares[0].run = workspaceId(720);
@@ -1547,14 +1562,24 @@ try {
   await Promise.all(tabs.map(signedIn));
   assert.deepEqual(proofs.splice(0), ['login', 'assert']);
   await nav('Settings');
+  savingPreference = { started: Promise.withResolvers(), release: Promise.withResolvers() };
   await click(state.preferences.compact ? 'Comfortable' : 'Compact');
+  await savingPreference.started.promise;
+  await click('Sign out', page.locator('aside'));
+  assert(await by('Sign out', dialog).isDisabled());
+  assert.equal(await page.evaluate(() => localStorage.getItem('parcela:auto-open')), '1');
+  savingPreference.release.resolve();
+  savingPreference = null;
   await page.getByText('Preferences saved').waitFor();
+  assert(!await by('Sign out', dialog).isDisabled());
 
   // Quota errors must not let an old auto-open preference undo sign-out.
   await page.evaluate(() => {
     Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
   });
-  await logout();
+  await click('Sign out', dialog);
+  await signedOut(page);
+  assert(!authenticated);
   await Promise.all(siblings.map(signedOut));
   await Promise.all(siblings.map(tab => tab.close()));
   await page.reload();

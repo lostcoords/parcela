@@ -327,8 +327,8 @@ def reopen(host):
     with Browser("alice", host, 1, saved=True) as alice, Browser("bob", host, 2, saved=True) as bob:
         for browser in (alice, bob):
             browser.step("denied")
-            browser.step("bookmark")
-        print("PASS cold boot expires both sessions and each saved profile reopens its own bookmark automatically")
+            browser.step("restore-tabs")
+        print("PASS cold boot rejects both old sessions and three tabs per saved profile share one fresh proof")
         alice.step("up")
         assert cli("alice", "status", "--wait")["ready"]
         alice.step("down")

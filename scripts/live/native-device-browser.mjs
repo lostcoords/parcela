@@ -8,7 +8,8 @@ export function deviceBrowser(page, host, account) {
   const pair = page.locator('#pair');
   const login = page.locator('#login');
   const proofs = [];
-  page.on('response', response => {
+  // Tabs in one profile share a session. Only the first needs a proof.
+  page.context().on('response', response => {
     for (const step of ['login', 'assert']) {
       if (response.url() === origin + '/api/device/' + step && response.request().method() === 'POST') {
         proofs.push([step, response.status()]);

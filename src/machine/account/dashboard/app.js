@@ -267,7 +267,15 @@
     }
     await refresh();
     if (!state) return;
-    const poll = () => { if (!document.hidden && state) refresh(); };
+    function poll() {
+      if (document.hidden || !state) return;
+      // Expiry can pass while a background tab is asleep. Drop old links
+      // before waiting for a response, even when the catalog is unchanged.
+      if (Array.from(document.querySelectorAll('a[data-expires]')).some(link => link.dataset.expires <= Date.now())) {
+        renderContent();
+      }
+      refresh();
+    }
     const timer = setInterval(poll, 3000);
     session.signal.addEventListener('abort', () => clearInterval(timer));
     document.addEventListener('visibilitychange', poll, { signal: session.signal });
@@ -1029,6 +1037,13 @@
         !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(url.hostname)) return null;
     const link = element('a', 'url', text('Open shared app'), icon('open'));
     link.href = link.title = url.origin;
+    link.dataset.expires = share.expires_at * 1000;
+    link.addEventListener('click', event => {
+      if (Date.now() >= share.expires_at * 1000) {
+        event.preventDefault();
+        renderContent();
+      }
+    });
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     return link;
@@ -1388,6 +1403,7 @@
   async function save(path, body, success) {
     if (saving || !state) return;
     saving = true;
+    if (path === '/logout' && privateDevice) pauseFailed = !pauseAutomaticSignIn();
     revision++;
     const confirmation = dialog.open;
     const buttons = confirmation ? dialog.querySelectorAll('button, input') : document.querySelectorAll('.options button');
@@ -1415,6 +1431,7 @@
       }
     } finally {
       saving = false;
+      $('#confirm-sign-out')?.removeAttribute('disabled');
       for (const node of buttons) node.disabled = false;
       dialog.removeAttribute('aria-busy');
     }
@@ -1451,10 +1468,10 @@
   function signOut() {
     openDialog('Sign out of Parcela?');
     panel.append(note('Your applications will keep running after you sign out.'));
-    footer.append(button('Sign out', () => {
-      if (privateDevice) pauseFailed = !pauseAutomaticSignIn();
-      save('/logout', {});
-    }, { classes: 'primary' }));
+    const confirm = button('Sign out', () => save('/logout', {}), { classes: 'primary' });
+    confirm.id = 'confirm-sign-out';
+    confirm.disabled = saving;
+    footer.append(confirm);
   }
 
   // Only enable the confirmation after the user service binds this tab's
