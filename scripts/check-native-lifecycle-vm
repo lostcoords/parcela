@@ -7,15 +7,16 @@ base=$(cd "$(dirname "$0")/.." && pwd)
 source "$base/scripts/live/native-vm-archive.sh"
 suite=lifecycle
 usage() {
-    echo "Usage (non-root): $0 [--headless | --archive PATH PREVIOUS_NATIVE_BINARY] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+    echo "Usage (non-root): $0 [--headless | --archive PATH [--headless] PREVIOUS_NATIVE_BINARY] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
+if [[ ${1:-} == --headless ]]; then
+    suite=headless
+    shift
+fi
 if [[ -n $vm_archive ]]; then
     [[ $# -ge 4 && $1 != -* && -f $1 && -s $1 && -x $1 && -r $1 ]] || usage
     previous=$(realpath -e -- "$1")
-    shift
-elif [[ ${1:-} == --headless ]]; then
-    suite=headless
     shift
 fi
 [[ $# -ge 3 && $EUID != 0 && $1 != -* ]] || usage
@@ -26,21 +27,23 @@ source "$base/scripts/live/arch-vm.sh"
 install -m644 "$base"/scripts/live/native-{app,lifecycle}.py "$root/"
 install -m644 "$base/scripts/live/native-accounts.py" "$root/accounts.py"
 install -m644 "$base/scripts/live/native-lifecycle-faults.py" "$root/faults.py"
+stage="$root/opt/parcela/staging"
+if [[ -n $vm_archive ]]; then
+    install -m755 "$previous" "$stage/parcela.older"
+    cmp "$previous" "$stage/parcela.older"
+    sha256sum "$stage"/{parcela.older,parcela}
+fi
 if [[ $suite == headless ]]; then
     install -m644 "$base/scripts/live/native-headless.py" "$root/"
     mv "$root/native-lifecycle.py" "$root/lifecycle.py"
 else
-    stage="$root/opt/parcela/staging"
-    if [[ -n $vm_archive ]]; then
-        install -m755 "$previous" "$stage/parcela.older"
-        cmp "$previous" "$stage/parcela.older"
-    else
+    if [[ -z $vm_archive ]]; then
         # The fast local run exercises replacement with a second image
         # of this build. Never alter either executable in archive mode.
         install -m755 "$stage/parcela" "$stage/parcela.older"
         printf 'earlier-lifecycle-image' >>"$stage/parcela.older"
+        sha256sum "$stage"/{parcela.older,parcela}
     fi
-    sha256sum "$stage"/{parcela.older,parcela}
     # Caddy is a separate incumbent, deliberately outside the candidate's PATH.
     install -Dm755 "$(command -v caddy)" "$root/opt/incumbent/caddy"
 fi
@@ -71,7 +74,8 @@ for phase in install reboot disable uninstall; do
         lifecycle-install) count=9 ;;
         lifecycle-reboot) count=9 ;;
         lifecycle-disable|lifecycle-uninstall) count=4 ;;
-        headless-install) count=5 ;;
+        headless-install)
+            if [[ -n $vm_archive ]]; then count=6; else count=5; fi ;;
         headless-reboot) count=5 ;;
         headless-disable) count=3 ;;
         headless-uninstall) count=2 ;;

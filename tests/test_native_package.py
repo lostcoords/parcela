@@ -179,9 +179,13 @@ class Candidate(unittest.TestCase):
         previous.write_bytes(self.files["parcela"])
         previous.chmod(0o755)
         upgrade = ["--archive", core.name, previous.name, *packages]
+        headless = ["--archive", optional.name, "--headless", previous.name, *packages]
+        check("native-lifecycle", headless, "previous native binary must differ")
         check("native-lifecycle", upgrade, "previous native binary must differ")
         previous.write_bytes(b"earlier candidate")
         check("native-lifecycle", upgrade, stopped, package.sha256(core.read_bytes()))
+        check("native-lifecycle", headless, stopped, package.sha256(optional.read_bytes()))
+        check("native-lifecycle", ["--archive", core.name, "--headless", previous.name, *packages], "candidate provenance")
         check("native-lifecycle", ["--archive", optional.name, previous.name, *packages], "candidate provenance")
         check("native-lifecycle", ["--archive", core.name, *packages], "PREVIOUS_NATIVE_BINARY")
         check("native-lifecycle", ["--archive", core.name, "--headless", *packages], "PREVIOUS_NATIVE_BINARY")

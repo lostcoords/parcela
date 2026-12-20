@@ -28,7 +28,7 @@ revision again before packaging. For an exported source tree without jj metadata
 `--revision` to the verifier to require a particular ID.
 
 The default uses only `native`. Linux allows `native-headless`, `native-lan` and
-`native-tailnet` as explicit comma-separated features. The last includes headless agents,
+`native-tailnet` as explicit comma-separated features. The last includes user services at boot,
 the passkey verifier and the real embedded transport. It requires Go 1.27.5 or later,
 cgo and the pinned module cache. Prepare the cache with `go mod download` inside
 `transport/tsnet` if necessary. The build disables Go module downloads and verifies

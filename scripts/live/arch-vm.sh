@@ -17,9 +17,13 @@ case "${guest##*/}" in
     native-core.sh|native-browser.sh|native-budget.sh|native-suspend.py|native-cutover-guest.sh)
         archive_features=native ;;
     native-lifecycle-guest.sh)
-        # The device and boot suites share this init script but build
-        # their own feature sets. Ignore ambient archive variables there.
-        if [[ ${suite:-} == lifecycle ]]; then archive_features=native; else vm_archive=; fi ;;
+        # The device suite shares this init script but always uses
+        # its own synthetic transport.
+        case ${suite:-} in
+            lifecycle) archive_features=native ;;
+            headless) archive_features=native-lan,native-tailnet ;;
+            *) vm_archive= ;;
+        esac ;;
     native-guest.sh|native-lan-installed.sh|native-live-device-guest.sh)
         archive_features=native-lan,native-tailnet ;;
     *) vm_archive= ;;

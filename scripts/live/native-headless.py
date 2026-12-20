@@ -143,7 +143,8 @@ def blocked_before_enabling():
 
 
 def install():
-    admin(*ENROLL, "--port", str(fixture.PORT))
+    upgrade = Path(OLDER).exists()
+    admin(*ENROLL, "--port", str(fixture.PORT), artifact=OLDER if upgrade else STAGE)
     fixture.TRUST = ssl.create_default_context(cafile=ROOT)
     assert not unit("alice").exists() and not unit("bob").exists()
     assert not processes("alice") and not processes("bob")
@@ -159,6 +160,13 @@ def install():
     assert json.loads(fixture.run("alice", "parcela", "--json", "status")) == []
     assert processes("alice")
     before = enrolled("alice")
+    if upgrade:
+        anchor = ROOT.read_bytes()
+        prior = fixture.cli("alice", "up")
+        fixture.check_app("alice", prior)
+        old_origin, session = fixture.dashboard("alice")
+        refused(APPLY, "stop all affected runs")
+        fixture.cli("alice", "down", "--if-run", prior["run"])
     report = admin(*APPLY, "--plan")
     assert report["changed"] and not unit("alice").exists()
     assert report["boot_changes"] == []
@@ -170,6 +178,12 @@ def install():
     pid = idle_agent("alice")
     check_linked("alice")
     assert not processes("bob")
+    if upgrade:
+        assert ROOT.read_bytes() == anchor
+        fixture.request(old_origin, "/api/state", status=401, headers=session)
+        plan = admin("--json", "install", "--plan", "--enroll-tailnet",
+                     artifact="/opt/parcela/bin/parcela")
+        assert plan["action"] == "one-use-enrollment" and plan["plan"] and plan["device"] is None
     assert "requires_system_service" in fixture.run(
         "alice", "parcela", "__agent", "--boot", before["id"], success=False)
     assert "startup_mode_changed" in fixture.run(
@@ -184,6 +198,11 @@ def install():
         value = fixture.cli(login, "up")
         web = fixture.check_app(login, value)
         origin, headers = fixture.dashboard(login)
+        if login == "alice" and upgrade:
+            assert value["workspace"] == prior["workspace"] and value["run"] != prior["run"]
+            assert value["endpoints"][0]["url"] == prior["endpoints"][0]["url"]
+            assert origin == old_origin
+            print("PASS archive upgrade keeps the CA, app origin, dashboard and setup, expires old sessions and leaves the device unenrolled")
         saved[login] = {"workspace": value["workspace"], "url": value["endpoints"][0]["url"],
                         "run": value["run"], "dashboard": origin, "headers": headers,
                         "owner": value["owner_pid"], "web": web,
@@ -259,17 +278,20 @@ def reboot():
     idle_agent("alice")
     print("PASS CLI cannot take over a missing boot agent and install repairs the stopped service")
 
-    old = main_pid("alice")
-    shutil.copyfile(STAGE, OLDER)
-    os.chmod(OLDER, 0o755)
-    with open(OLDER, "ab") as f:
-        f.write(b"second-headless-image")
-    boot_plan("alice", "restart", "install", artifact=OLDER)
-    admin("install", artifact=OLDER)
-    assert idle_agent("alice") != old
-    check_linked("alice")
-    admin("install")
-    check_linked("alice")
+    if not Path(OLDER).exists():
+        # The archive suite has already upgraded an authentic previous
+        # executable. Reserve the synthetic digest change for source builds.
+        old = main_pid("alice")
+        shutil.copyfile(STAGE, OLDER)
+        os.chmod(OLDER, 0o755)
+        with open(OLDER, "ab") as f:
+            f.write(b"second-headless-image")
+        boot_plan("alice", "restart", "install", artifact=OLDER)
+        admin("install", artifact=OLDER)
+        assert idle_agent("alice") != old
+        check_linked("alice")
+        admin("install")
+        check_linked("alice")
     args = policy(login="alice", headless=False)
     plan = boot_plan("alice", "remove", *args)
     assert admin(*args)["boot_changes"] == plan["boot_changes"]
@@ -278,7 +300,7 @@ def reboot():
     assert not fixture.cli("alice", "status")["active"]
     admin(*policy(login="alice", headless=True))
     idle_agent("alice")
-    print("PASS executable replacement, explicit opt-out, lazy startup and boot reactivation")
+    print("PASS explicit opt-out, lazy startup and boot reactivation")
 
     path = unit("alice")
     original = path.read_bytes()
