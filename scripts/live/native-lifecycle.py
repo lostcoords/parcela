@@ -253,9 +253,27 @@ def upgrade():
     print("PASS late bind conflict rolled back to the original artifact, policy and loopback 443")
     prior = [pid("parcela-edge"), pid("parcela-issuer")]
     initial = BINARY.stat().st_ino
+    # Stop during handover and again while rolling it back, after the old
+    # sockets return but before starting the edge. No HTTPS request may
+    # trigger socket activation while we check the installer's retry.
     writes = [stage("claiming"), *created(FENCE, SWITCH),
-              ("new socket unit", lambda: f":{fixture.PORT}" in SOCKET.read_text()), stage("provisioning")]
+              ("new socket unit", lambda: f":{fixture.PORT}" in SOCKET.read_text()), *removed(SWITCH)]
     cuts(UPDATE, writes)
+    assert pending()["stage"] == "claiming" and FENCE.exists()
+    assert subprocess.check_output(["systemctl", "show", "-P", "ActiveState", EDGE.name]).strip() == b"inactive"
+    override = UNITS / (EDGE.name + ".d") / "operator.conf"
+    override.parent.mkdir()
+    override.write_text("[Service]\n")
+    admin(*UPDATE, error="override")
+    assert override.exists() and FENCE.exists()
+    override.unlink()
+    override.parent.rmdir()
+    # The old deployment must be live again before dropping the fence.
+    cuts(UPDATE, removed(FENCE))
+    assert pid("parcela-edge") != prior[0] and pid("parcela-issuer") == prior[1]
+    assert json.loads(RECEIPT.read_text())["installed"] == before
+    assert json.loads(POLICY.read_text()) == before["machine"] and BINARY.stat().st_ino == initial
+    cuts(UPDATE, [stage("provisioning")])
     admin(*UPDATE, "--plan", artifact=OLDER, error="same staged administrator executable")
     admin("uninstall", "--plan", error="finish the pending install first")
     rest = [stage("ready"), ("new image", lambda: BINARY.stat().st_ino != initial),
@@ -269,7 +287,9 @@ def upgrade():
     assert all(old != pid(role) for old, role in zip(prior, ("parcela-edge", "parcela-issuer")))
     with listener("127.0.0.1", 443), listener("::1", 443):
         assert not admin(*UPDATE)["changed"]
-    print(f"PASS artifact and port update recovered after {len(writes) + len(rest) + 1} writes")
+    # Include fence removal, the provisioning checkpoint and the final receipt.
+    total = len(writes) + len(rest) + 3
+    print(f"PASS rollback restored the idle edge, artifact and port update recovered after {total} writes")
 
 
 def rotate():

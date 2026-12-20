@@ -666,6 +666,9 @@ fn rollback(journal: &mut Journal) -> Result<()> {
         .machine;
     platform::rollback(
         next,
+        #[cfg(target_os = "linux")]
+        journal.installed.as_ref(),
+        #[cfg(target_os = "macos")]
         journal.installed.as_ref().map(|d| &d.machine),
         &pending.original_units,
         #[cfg(target_os = "macos")]

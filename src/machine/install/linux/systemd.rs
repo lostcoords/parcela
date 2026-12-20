@@ -12,6 +12,7 @@ use super::{
     identities::{EDGE, ISSUER},
     policy::*,
 };
+use crate::machine::install::journal::Deployment;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -652,42 +653,57 @@ pub fn reserve(next: &Machine, jobs: &Jobs) -> Result<()> {
 
 /// Restore exact previous unit bytes, not the new build's templates. No
 /// enrollment or key has been created yet, even for a late bind failure.
-pub fn rollback(next: &Machine, previous: Option<&Machine>, backup: &Documents) -> Result<()> {
-    if !switching(next)? {
-        // Either the previous attempt stopped before setting the marker,
-        // or it cleared it and then died while confirming the old service.
-        if previous.is_none() || !backup.is_empty() {
-            ensure!(snapshot()? == *backup, "missing listener handover marker");
-            if let Some(previous) = previous {
-                wait_ready(previous)?;
-            }
-        }
+pub fn rollback(next: &Machine, previous: Option<&Deployment>, backup: &Documents) -> Result<()> {
+    let staged = switching(next)?;
+    if !staged && previous.is_some() && backup.is_empty() {
+        // A policy-only change did not stage a listener or save any units.
         return Ok(());
     }
     verify_unit_paths()?;
-    let staged = units(next);
-    for (name, bytes) in snapshot()? {
-        ensure!(
-            staged.get(&name) == Some(&bytes) || backup.get(&name) == Some(&bytes),
-            "refusing to replace an unexpected unit during rollback: {name}"
-        );
-    }
-    stop_pair(&Jobs::load(true)?)?;
-    for path in staged.keys() {
-        if let Some(original) = backup.get(path) {
-            files::write(Path::new(path), original, 0o644, 0)?;
-        } else {
-            files::remove(Path::new(path))?;
+    if staged {
+        let candidate = units(next);
+        for (name, bytes) in snapshot()? {
+            ensure!(
+                candidate.get(&name) == Some(&bytes) || backup.get(&name) == Some(&bytes),
+                "refusing to replace an unexpected unit during rollback: {name}"
+            );
         }
+        stop_pair(&Jobs::load(true)?)?;
+        for path in candidate.keys() {
+            if let Some(original) = backup.get(path) {
+                files::write(Path::new(path), original, 0o644, 0)?;
+            } else {
+                files::remove(Path::new(path))?;
+            }
+        }
+        control(&["daemon-reload"])?;
     }
-    control(&["daemon-reload"])?;
     ensure!(snapshot()? == *backup, "unit rollback incomplete");
-    if let Some(previous) = previous {
+    if let Some(installed) = previous {
+        // A crash after removing SWITCH can leave PID 1 listening with the
+        // edge still stopped. Revalidate the old deployment before starting
+        // it on either path, without waiting for a browser to activate it.
+        let previous = &installed.machine;
         ensure!(
             Machine::load()? == *previous,
             "previous machine policy changed during handover"
         );
-        control(&["start", SOCKET])?;
+        ensure!(
+            files::check_binary(&[&installed.sha256])?,
+            "previous executable missing during handover"
+        );
+        for name in JOBS {
+            let path = format!("{UNITS}/{name}");
+            ensure!(
+                backup.get(&path).is_some_and(
+                    |bytes| installed.documents.get(&path) == Some(&digest(bytes.as_bytes()))
+                ),
+                "missing or unrecognized previous unit at {path}"
+            );
+        }
+        if staged {
+            control(&["start", SOCKET])?;
+        }
         ensure!(
             Jobs::load(true)?.check_port(previous.local.port, &[previous.local.port])?,
             "previous listener failed to return"
@@ -695,7 +711,7 @@ pub fn rollback(next: &Machine, previous: Option<&Machine>, backup: &Documents) 
         finish_switch(next)?;
         control(&["start", EDGE_JOB])?;
         wait_ready(previous)?;
-    } else {
+    } else if staged {
         ensure!(
             !Jobs::load(true)?.active(SOCKET),
             "staged socket still active"
