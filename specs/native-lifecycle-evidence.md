@@ -10,6 +10,32 @@ Use the [Linux guest prerequisites](native-installation.md#reproduce-the-linux-c
 scripts/check-native-lifecycle-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
 ```
 
+The default test uses two images of the local release build. It appends a
+marker to the first image so the installer detects an executable change.
+For recovery across builds, supply a [verified core archive](native-package.md)
+and a distinct previous native executable. Both run as administrator inside
+the guest. Use trusted Linux x86-64 artifacts and keep each archive's
+`.sha256` file beside it.
+
+```sh
+scripts/package-native --verify "$previous_archive" --extract-to target/previous-native
+scripts/check-native-lifecycle-vm --archive "$core" target/previous-native/parcela \
+  "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
+```
+
+The earlier build must support the same installation journal and report
+`pending_stage` and `retirements` in its plans. The guest exercises interrupted
+provisioning on that build before starting the upgrade. The runner prints
+the archive digest and both executable digests. The guest checks each installed
+binary against the staged file and installation receipt, then checks the new
+image again after reboot. Keep the digests with the results. The separate
+`--headless` suite builds its own candidate.
+
+During the port change the test interrupts both the handover and the rollback.
+It leaves the old sockets open with the edge stopped, checks that an unexpected
+systemd override prevents recovery, then verifies that retrying restores the
+previous edge without an incoming HTTPS request.
+
 ## Observations
 
 The [guest](../scripts/live/native-lifecycle.py) observes its own installer child. At each named checkpoint it terminates that child when it observes a change during a successful sync or completion of an OS helper. It calls the matching plan again, checks that the plan preserves the observed files, and resumes with the same request. The test inspects each directory move in the plan and compares its state with the actual source and destination.

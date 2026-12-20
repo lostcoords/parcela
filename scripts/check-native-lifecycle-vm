@@ -2,13 +2,23 @@
 # A private, disposable ext4 disk carries the same installation through four
 # KVM boots. Only the guests may mount it, manage accounts or run systemd.
 set -euo pipefail
+base=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/live/native-vm-archive.sh
+source "$base/scripts/live/native-vm-archive.sh"
 suite=lifecycle
-if [[ ${1:-} == --headless ]]; then suite=headless; shift; fi
-[[ $# -ge 3 && $EUID != 0 ]] || {
-    echo "Usage (non-root): $0 [--headless] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
+usage() {
+    echo "Usage (non-root): $0 [--headless | --archive PATH PREVIOUS_NATIVE_BINARY] ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE [SIGNED_PACKAGE ...]" >&2
     exit 2
 }
-base=$(cd "$(dirname "$0")/.." && pwd)
+if [[ -n $vm_archive ]]; then
+    [[ $# -ge 4 && $1 != -* && -f $1 && -s $1 && -x $1 && -r $1 ]] || usage
+    previous=$(realpath -e -- "$1")
+    shift
+elif [[ ${1:-} == --headless ]]; then
+    suite=headless
+    shift
+fi
+[[ $# -ge 3 && $EUID != 0 && $1 != -* ]] || usage
 guest="$base/scripts/live/native-lifecycle-guest.sh"
 native_release=1
 # shellcheck source=scripts/live/arch-vm.sh
@@ -20,6 +30,17 @@ if [[ $suite == headless ]]; then
     install -m644 "$base/scripts/live/native-headless.py" "$root/"
     mv "$root/native-lifecycle.py" "$root/lifecycle.py"
 else
+    stage="$root/opt/parcela/staging"
+    if [[ -n $vm_archive ]]; then
+        install -m755 "$previous" "$stage/parcela.older"
+        cmp "$previous" "$stage/parcela.older"
+    else
+        # The fast local run exercises replacement with a second image
+        # of this build. Never alter either executable in archive mode.
+        install -m755 "$stage/parcela" "$stage/parcela.older"
+        printf 'earlier-lifecycle-image' >>"$stage/parcela.older"
+    fi
+    sha256sum "$stage"/{parcela.older,parcela}
     # Caddy is a separate incumbent, deliberately outside the candidate's PATH.
     install -Dm755 "$(command -v caddy)" "$root/opt/incumbent/caddy"
 fi

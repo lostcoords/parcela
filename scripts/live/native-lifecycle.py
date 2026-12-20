@@ -1,12 +1,12 @@
 """Independent KVM boots of the same Linux installation, with a private disk."""
 import contextlib
 import grp
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import pwd
-import shutil
 import signal
 import socket
 import ssl
@@ -212,12 +212,12 @@ def pid(role):
     return value
 
 
+def check_image(source, deployment):
+    expected = hashlib.sha256(Path(source).read_bytes()).hexdigest()
+    assert deployment["sha256"] == expected == hashlib.sha256(BINARY.read_bytes()).hexdigest()
+
+
 def provision():
-    shutil.copyfile(STAGE, OLDER)
-    os.chmod(OLDER, 0o755)
-    # A second executable image of this build, like the account fixture.
-    with open(OLDER, "ab") as f:
-        f.write(b"earlier-lifecycle-image")
     claiming = [stage("claiming"), *created(SWITCH, EDGE, SOCKET, ISSUER), stage("provisioning")]
     cuts(INITIAL, claiming, OLDER)
     machine = pending()["next"]["machine"]
@@ -243,6 +243,7 @@ def provision():
 
 def upgrade():
     before = json.loads(RECEIPT.read_text())["installed"]
+    check_image(OLDER, before)
     with contextlib.ExitStack() as held:
         def collide():
             held.enter_context(listener("::1", fixture.PORT))
@@ -282,6 +283,7 @@ def upgrade():
     cuts(UPDATE, rest)
     finish(UPDATE)
     after = json.loads(RECEIPT.read_text())["installed"]
+    check_image(STAGE, after)
     assert after["sha256"] != before["sha256"] and after["fingerprint"] == before["fingerprint"]
     assert after["machine"]["accounts"] == before["machine"]["accounts"]
     assert all(old != pid(role) for old, role in zip(prior, ("parcela-edge", "parcela-issuer")))
@@ -587,6 +589,7 @@ def stopped_port_change():
 def reboot():
     saved = json.loads(SAVED.read_text())
     assert saved["boot"] != BOOT.read_text()
+    check_image(STAGE, json.loads(RECEIPT.read_text())["installed"])
     assert saved["policy"] == POLICY.read_text() and saved["root"] == ROOT.read_text()
     fixture.TRUST = ssl.create_default_context(cafile=ROOT)
     for unit in ("parcela-issuer", "parcela-edge", "parcela-https.socket"):

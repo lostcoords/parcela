@@ -16,6 +16,10 @@ trap discard_guest EXIT
 case "${guest##*/}" in
     native-core.sh|native-browser.sh|native-budget.sh|native-suspend.py|native-cutover-guest.sh)
         archive_features=native ;;
+    native-lifecycle-guest.sh)
+        # The device and boot suites share this init script but build
+        # their own feature sets. Ignore ambient archive variables there.
+        if [[ ${suite:-} == lifecycle ]]; then archive_features=native; else vm_archive=; fi ;;
     native-guest.sh|native-lan-installed.sh|native-live-device-guest.sh)
         archive_features=native-lan,native-tailnet ;;
     *) vm_archive= ;;
@@ -23,6 +27,10 @@ esac
 if [[ -n $vm_archive ]]; then
     "$base/scripts/package-native" --verify "$vm_archive" --features "$archive_features" \
         --extract-to "$tmp/verified" >/dev/null
+    if [[ ${guest##*/} == native-lifecycle-guest.sh ]] && cmp -s "${previous:?}" "$tmp/verified/parcela"; then
+        echo "The previous native binary must differ from the candidate" >&2
+        exit 2
+    fi
     sha256sum "$vm_archive"
 fi
 kernel=${KERNEL:-/usr/lib/modules/$(uname -r)/vmlinuz}

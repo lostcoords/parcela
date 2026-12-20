@@ -51,6 +51,7 @@ keeps each suite's usual local build.
 | Script | Archive option | Additional arguments |
 | --- | --- | --- |
 | [`scripts/check-native-core-vm`](native-core-evidence.md) | `--archive "$core"` | Previous native executable, then guest packages |
+| [`scripts/check-native-lifecycle-vm`](native-lifecycle-evidence.md#reproduce) | `--archive "$core"` | Compatible previous native executable, then guest packages. Four boots with interrupted recovery |
 | [`scripts/check-native-browser-vm`](native-rails-evidence.md) | `--archive "$core"` | Optional [`--late`](native-late-evidence.md), then guest packages |
 | [`scripts/check-native-budget-vm`](native-budget-evidence.md) | `--archive "$core"` | Guest packages |
 | [`scripts/check-native-suspend-vm`](native-lifecycle-evidence.md) | `--archive "$core"` | Guest packages |

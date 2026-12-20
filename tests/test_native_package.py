@@ -175,12 +175,25 @@ class Candidate(unittest.TestCase):
                 if prefix == "--archive":
                     check(name, args, stopped)
 
+        previous = self.root / "previous native"
+        previous.write_bytes(self.files["parcela"])
+        previous.chmod(0o755)
+        upgrade = ["--archive", core.name, previous.name, *packages]
+        check("native-lifecycle", upgrade, "previous native binary must differ")
+        previous.write_bytes(b"earlier candidate")
+        check("native-lifecycle", upgrade, stopped, package.sha256(core.read_bytes()))
+        check("native-lifecycle", ["--archive", optional.name, previous.name, *packages], "candidate provenance")
+        check("native-lifecycle", ["--archive", core.name, *packages], "PREVIOUS_NATIVE_BINARY")
+        check("native-lifecycle", ["--archive", core.name, "--headless", *packages], "PREVIOUS_NATIVE_BINARY")
+        check("native-lifecycle", ["--headless", *upgrade], "use --archive PATH")
         check("native-lifecycle", packages, stopped)
+        check("native-lifecycle", ["--headless", *packages], stopped)
         check("install", ["--tailnet-archive", *packages], "use --archive PATH")
         check("install", ["--archive", "", *packages], "--archive requires")
         check("native-browser", ["--late", "--archive", core.name, *packages], "use --archive PATH")
         check("native-lan", ["--browsers", "--archive", optional.name, *packages], "use --archive PATH")
         core.write_bytes(core.read_bytes() + b"changed")
+        check("native-lifecycle", upgrade, "checksum mismatch")
         check("native-budget", ["--archive", core.name, *packages], "checksum mismatch")
 
     def test_notices_include_exact_source_and_complete_upstream_attributions(self):
