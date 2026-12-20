@@ -587,12 +587,21 @@ impl Catalog {
         private::Lock::acquire(&self.1).context("Another checkout is changing. Try again.")
     }
 
-    pub(super) fn require_separate_checkout(&self, selected: Uuid, root: &Path) -> Result<()> {
+    pub(super) fn require_separate_checkout(&self, selected: &Checkout, root: &Path) -> Result<()> {
         ensure!(
             self.all(false)?.iter().all(|item| {
                 let other = &item.checkout;
-                other.id == selected
-                    || !(other.source.starts_with(root) || root.starts_with(&other.source))
+                // A worktree move can leave another project registered at the
+                // old path. Its pinned root still identifies this same folder.
+                let same_root = selected
+                    .repository
+                    .as_ref()
+                    .zip(other.repository.as_ref())
+                    .is_some_and(|(a, b)| a.same_root(b));
+                other.id == selected.id
+                    || !(same_root
+                        || other.source.starts_with(root)
+                        || root.starts_with(&other.source))
             }),
             "This folder overlaps another registered checkout. Keep the folder."
         );
@@ -943,17 +952,52 @@ mod tests {
                 "version: 1\nproject: demo\nservices: {web: {command: run}}",
             )?;
         }
-        let selected = db.register(&parent, None)?.checkout.id;
+        let selected = db.register(&parent, None)?.checkout;
         let guard = db.exclude_path_changes()?;
         assert!(other.register(&child, None).is_err());
         assert!(other.by_path(&child)?.is_none());
-        db.require_separate_checkout(selected, &parent)?;
+        db.require_separate_checkout(&selected, &parent)?;
         drop(guard);
         other.register(&sibling, None)?;
-        db.require_separate_checkout(selected, &parent)?;
-        let nested = other.register(&child, None)?.checkout.id;
-        assert!(db.require_separate_checkout(selected, &parent).is_err());
-        assert!(other.require_separate_checkout(nested, &child).is_err());
+        db.require_separate_checkout(&selected, &parent)?;
+        let nested = other.register(&child, None)?.checkout;
+        assert!(db.require_separate_checkout(&selected, &parent).is_err());
+        assert!(other.require_separate_checkout(&nested, &child).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn moving_one_worktree_does_not_orphan_another_registered_project() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let mut db = Catalog::fixture(&root.join("state"))?;
+        let main = root.join("main");
+        let linked = root.join("linked");
+        let control = main.join(".git/worktrees/linked");
+        fs::create_dir_all(&control)?;
+        fs::create_dir_all(linked.join("web"))?;
+        fs::create_dir_all(linked.join("api"))?;
+        fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}", control.display()),
+        )?;
+        fs::write(control.join("commondir"), "../..")?;
+        let back = control.join("gitdir");
+        fs::write(&back, linked.join(".git").as_os_str().as_encoded_bytes())?;
+        let manifest = "version: 1\nproject: demo\nservices: {web: {command: run}}";
+        for project in [&main, &linked.join("web"), &linked.join("api")] {
+            fs::write(project.join("parcela.yaml"), manifest)?;
+        }
+        db.register(&main, None)?;
+        let web = db.register(&linked.join("web"), None)?;
+        // The main checkout shares the object store, but has its own root.
+        db.require_separate_checkout(&web.checkout, &linked)?;
+        db.register(&linked.join("api"), None)?;
+        let moved = root.join("moved");
+        fs::rename(&linked, &moved)?;
+        fs::write(&back, moved.join(".git").as_os_str().as_encoded_bytes())?;
+        let web = db.reconnect(&web, &moved.join("web"), |_, _| Ok(()))?;
+        assert!(db.require_separate_checkout(&web, &moved).is_err());
         Ok(())
     }
 

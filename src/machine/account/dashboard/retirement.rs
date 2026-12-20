@@ -30,6 +30,13 @@ fn review_folder(account: &Account, item: &Item, db: &Catalog) -> Result<Worktre
         item.lease.is_none(),
         "Stop the checkout before removing it."
     );
+    // A clean branch switch can put a different project in the same folder.
+    // Never forward a manifest parser error containing private project data.
+    item.checkout.confirmed(None).map_err(|_| {
+        anyhow::anyhow!(
+            "Check parcela.yaml and the registered project ID before deleting this folder."
+        )
+    })?;
     let plan = WorktreeRemoval::review(&item.checkout)?;
     let root = &plan.root;
     ensure!(
@@ -38,7 +45,7 @@ fn review_folder(account: &Account, item: &Item, db: &Catalog) -> Result<Worktre
             && !account.runtime().starts_with(root),
         "This folder contains personal or Parcela files. Keep the folder."
     );
-    db.require_separate_checkout(item.checkout.id, root)?;
+    db.require_separate_checkout(&item.checkout, root)?;
     Ok(plan)
 }
 
@@ -169,6 +176,38 @@ pub(super) fn review(account: &Account, item: &Item, names: Retirement) -> Resul
         "names_retired":names.retired, "last_teardown":teardown,
         "inventory_available":inventory.is_ok(), "resource":inventory.ok().flatten(),
     }))
+}
+
+#[test]
+fn deletion_requires_the_registered_project_and_redacts_parse_errors() -> Result<()> {
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let source = root.join("source");
+    private::directory(&source.join(".git"))?;
+    let manifest = source.join("parcela.yaml");
+    let document = "version: 1\nproject: shop\nservices: {web: {command: private-command}}";
+    fs::write(&manifest, document)?;
+    let mut account = policy::tests::fixture().accounts.remove(0);
+    account.fixture_state = Some(root.join("state"));
+    let mut db = Catalog::fixture(&account.state())?;
+    let item = db.register(&source, None)?;
+    for replacement in [
+        Some(document.replace("shop", "other")),
+        Some("private-invalid: [".to_owned()),
+        None,
+    ] {
+        match replacement {
+            Some(text) => fs::write(&manifest, text)?,
+            None => fs::remove_file(&manifest)?,
+        }
+        assert_eq!(item.checkout.state(), "verified");
+        let error = review_folder(&account, &item, &db).unwrap_err();
+        assert!(error.to_string().contains("registered project ID"));
+        assert!(!format!("{error:?}").contains("private-"));
+    }
+    Ok(())
 }
 
 #[test]

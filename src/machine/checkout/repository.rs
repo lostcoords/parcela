@@ -20,6 +20,10 @@ pub struct RepositoryId {
 }
 
 impl RepositoryId {
+    pub(in crate::machine) fn same_root(&self, other: &Self) -> bool {
+        self.root == other.root
+    }
+
     pub fn verifiable(&self) -> bool {
         [&self.root, &self.control, &self.store]
             .iter()

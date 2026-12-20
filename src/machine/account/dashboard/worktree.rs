@@ -44,7 +44,18 @@ pub(super) struct Plan {
 enum Action {
     Git(GitSibling, String, Option<PathBuf>),
     Jj(jj::JjSibling, String, Option<PathBuf>),
-    Register(Sibling),
+    Register { sibling: Sibling, selection: String },
+}
+
+fn selected_sibling(item: &Item, items: &[Item], selection: &str) -> Result<Value> {
+    let listing = inspect_worktrees(item, item.revision, items)?;
+    listing["worktrees"]
+        .as_array()
+        .context("inventory unavailable")?
+        .iter()
+        .find(|row| row["state"] == "unregistered" && row["selection"].as_str() == Some(selection))
+        .cloned()
+        .context("Worktree changed. Refresh the list and review again.")
 }
 
 fn verified_sibling(
@@ -127,16 +138,7 @@ impl Plan {
                 }
             }
             Request::Register(selection) => {
-                let listing = inspect_worktrees(item, item.revision, &items)?;
-                let row = listing["worktrees"]
-                    .as_array()
-                    .context("inventory unavailable")?
-                    .iter()
-                    .find(|row| {
-                        row["state"] == "unregistered"
-                            && row["selection"].as_str() == Some(selection)
-                    })
-                    .context("Worktree changed. Refresh the list and review again.")?;
+                let row = selected_sibling(item, &items, selection)?;
                 let path = Path::new(row["path"].as_str().context("missing checkout")?);
                 let new = verified_sibling(source, path, None, None, home).map_err(|_| {
                     anyhow!("Verify the checkout, project ID and parcela.yaml in your terminal.")
@@ -150,7 +152,14 @@ impl Plan {
                 let view = json!({"path":candidate.source,"root":row["root"],"name":candidate.label,"vcs":candidate.vcs,
                     "commit":row["git"]["head"].as_str().or(row["jj_commit"].as_str()),"branch":row["git"]["branch"],
                     "jj_workspace":row["jj_workspace"],"data_location":storage,"create":false});
-                (view, Action::Register(new), evidence)
+                (
+                    view,
+                    Action::Register {
+                        sibling: new,
+                        selection: selection.clone(),
+                    },
+                    evidence,
+                )
             }
         };
         source.validate()?;
@@ -164,7 +173,18 @@ impl Plan {
 
     fn register(self, account: &Account, source: &Checkout) -> Result<Value> {
         let new = match self.action {
-            Action::Register(sibling) => sibling,
+            Action::Register { sibling, selection } => {
+                // Authorization advances the source revision and can wait for
+                // the paired peer. Recheck the selected branch and commit now.
+                let items = Catalog::open(account, false)?.all(false)?;
+                let current = items
+                    .iter()
+                    .find(|item| &item.checkout == source)
+                    .context("workspace_changed")?;
+                current.require_live_registration()?;
+                selected_sibling(current, &items, &selection)?;
+                sibling
+            }
             Action::Jj(plan, name, home) => plan.create(source, &name, home)?,
             Action::Git(git, name, home) => {
                 source.validate()?;
@@ -228,44 +248,86 @@ pub(super) async fn apply(
     }).await?
 }
 
-#[test]
-fn dashboard_git_registration_checks_the_materialized_manifest() -> Result<()> {
-    use std::{fs, process::Command};
+#[cfg(test)]
+fn fixture_git(repo: &Path, args: &[&str]) -> Result<()> {
+    let result = std::process::Command::new("git")
+        .current_dir(repo)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", repo.parent().unwrap())
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()?;
+    ensure!(result.status.success(), "failed to prepare Git fixture");
+    Ok(())
+}
 
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
+#[cfg(test)]
+fn registered_git(root: &Path, document: &str) -> Result<(Account, Catalog, Item)> {
     let repo = root.join("demo");
     private::directory(&repo)?;
-    let git = |args: &[&str]| -> Result<()> {
-        let result = Command::new("git")
-            .current_dir(&repo)
-            .env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("HOME", &root)
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=test@example.invalid",
-            ])
-            .args(args)
-            .output()?;
-        ensure!(result.status.success(), "failed to prepare Git fixture");
-        Ok(())
-    };
-    git(&["init", "--quiet"])?;
-    let document = "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo $Id$'}\n";
-    fs::write(repo.join("parcela.yaml"), document)?;
-    git(&["add", "parcela.yaml"])?;
-    git(&["commit", "-m", "fixture"])?;
-
-    let mut machine = crate::machine::policy::tests::fixture();
-    let account = &mut machine.accounts[0];
+    fixture_git(&repo, &["init", "--quiet"])?;
+    std::fs::write(repo.join("parcela.yaml"), document)?;
+    fixture_git(&repo, &["add", "parcela.yaml"])?;
+    fixture_git(&repo, &["commit", "-m", "fixture"])?;
+    let mut account = crate::machine::policy::tests::fixture().accounts.remove(0);
     let state = root.join("state");
     private::directory(&state)?;
     account.fixture_state = Some(state);
-    let mut db = Catalog::open(account, true)?;
+    let mut db = Catalog::open(&account, true)?;
     let item = db.register(&repo, None)?;
+    Ok((account, db, item))
+}
+
+#[test]
+fn registration_rechecks_the_selected_sibling_after_authorization() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (account, db, item) = registered_git(
+        &root,
+        "version: 1\nproject: demo\nservices: {worker: {command: run}}",
+    )?;
+    let source = &item.checkout;
+    let sibling = root.join("trial");
+    fixture_git(&source.source, &["worktree", "add", "--detach", "../trial"])?;
+    let approve = || -> Result<Plan> {
+        let current = db.get(source.id)?;
+        let listing = inspect_worktrees(&current, current.revision, &db.all(false)?)?;
+        let selection = listing["worktrees"][1]["selection"].as_str().unwrap();
+        let plan = Plan::review(&account, &current, &Request::Register(selection.into()))?;
+        db.advance(source.id, current.revision)?;
+        Ok(plan)
+    };
+
+    // Both a branch switch at the same commit and a new commit with the
+    // same manifest invalidate the selection while authorization waits.
+    let stale = approve()?;
+    fixture_git(&sibling, &["switch", "-c", "feature"])?;
+    assert!(stale.register(&account, source).is_err());
+    let stale = approve()?;
+    fixture_git(&sibling, &["commit", "--allow-empty", "-m", "new commit"])?;
+    assert!(stale.register(&account, source).is_err());
+    assert!(db.by_path(&sibling)?.is_none());
+
+    approve()?.register(&account, source)?;
+    assert!(db.by_path(&sibling)?.is_some_and(|i| i.lease.is_none()));
+    Ok(())
+}
+
+#[test]
+fn dashboard_git_registration_checks_the_materialized_manifest() -> Result<()> {
+    use std::fs;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let document = "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo $Id$'}\n";
+    let (owner, db, item) = registered_git(&root, document)?;
+    let account = &owner;
+    let repo = &item.checkout.source;
     let review = |name: &str| Plan::review(account, &item, &Request::Create(name.into()));
     let attrs = repo.join(".git/info/attributes");
     fs::create_dir_all(attrs.parent().unwrap())?;
