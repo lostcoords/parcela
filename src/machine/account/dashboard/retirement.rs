@@ -1,9 +1,11 @@
-//! Retirement only changes the registration and its reserved names. A
-//! missing checkout, failed launch or unreadable inventory must not prevent it.
-use super::{Agent, policy};
+//! Ordinary retirement only changes the registration and its reserved names.
+//! Only a distinct, one-use approval can remove a clean linked worktree.
+//! Recovery always finishes registration cleanup without deleting files.
+use super::{Agent, confirmation::Stamp, policy};
 use crate::{
     machine::{
-        account::catalog::{self, Checkout, Item, Launch},
+        account::catalog::{self, Catalog, Checkout, Item, Launch},
+        checkout::GitRemoval,
         data,
         edge::{
             protocol::{Action, Applied},
@@ -16,10 +18,72 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::io::ErrorKind;
+use std::{io::ErrorKind, sync::Arc};
+use tokio::{sync::Semaphore, task::spawn_blocking};
 use uuid::Uuid;
 
+static DELETIONS: Semaphore = Semaphore::const_new(1);
+
+fn review_folder(account: &Account, item: &Item, db: &Catalog) -> Result<GitRemoval> {
+    item.require_live_registration()?;
+    ensure!(
+        item.lease.is_none(),
+        "Stop the checkout before removing it."
+    );
+    let plan = GitRemoval::review(&item.checkout)?;
+    let root = &plan.root;
+    ensure!(
+        !account.home()?.starts_with(root)
+            && !account.state().starts_with(root)
+            && !account.runtime().starts_with(root),
+        "This folder contains personal or Parcela files. Keep the folder."
+    );
+    db.require_separate_checkout(item.checkout.id, root)?;
+    Ok(plan)
+}
+
 impl Agent {
+    pub(super) async fn review_deletion(&self, item: Item) -> Result<GitRemoval> {
+        let permit = DELETIONS.try_acquire().context("worktree_busy")?;
+        let account = self.account.clone();
+        spawn_blocking(move || {
+            let _permit = permit;
+            let db = Catalog::open(&account, false)?;
+            let plan = review_folder(&account, &item, &db)?;
+            ensure!(db.get(item.checkout.id)? == item, "workspace_changed");
+            Ok(plan)
+        })
+        .await?
+    }
+
+    // Keep the stopped-workspace locks in the blocking task even if a browser
+    // disconnects. Recheck before consuming authority so edits cancel both actions.
+    pub(super) async fn delete_worktree(
+        self: &Arc<Self>,
+        guards: (private::Lock, private::Lock),
+        stamp: Stamp,
+        item: Item,
+        approved: GitRemoval,
+    ) -> Result<(private::Lock, private::Lock)> {
+        let permit = DELETIONS.try_acquire().context("worktree_busy")?;
+        let agent = self.clone();
+        spawn_blocking(move || {
+            let _permit = permit;
+            let db = Catalog::open(&agent.account, false)?;
+            let _paths = db.exclude_path_changes()?;
+            ensure!(review_folder(&agent.account, &item, &db)? == approved,
+                "The worktree changed. Review the folder again.");
+            agent.enrolled()?;
+            tokio::runtime::Handle::current().block_on(stamp.begin(&agent, &item))?;
+            // From here, the registration is durably closing. A crash cannot
+            // authorize replay against a new folder at the same path.
+            approved.remove(&item.checkout).context(
+                "Removal started. Check the folder on the host, then finish removing the registration. Finishing never deletes files."
+            )?;
+            Ok(guards)
+        }).await?
+    }
+
     pub(super) async fn retirement_names(&self, id: Uuid) -> Result<Retirement> {
         let unavailable = "Reserved local URLs are unavailable. Refresh the review before retiring this checkout.";
         let Applied::Retirement(names) = self

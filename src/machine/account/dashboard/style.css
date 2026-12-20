@@ -70,7 +70,7 @@ button.primary:hover { background: var(--ac-hover) }
 button.danger { color: var(--danger) }
 button.destructive { background: var(--danger); color: var(--surface); border-color: transparent }
 button.destructive:hover { filter: brightness(.93) }
-button[aria-label]:not(.disclosure, .edge) { width: 35px; padding-inline: 0 }
+button[aria-label]:not(.disclosure, .edge, .service-logs) { width: 35px; padding-inline: 0 }
 .quiet, .edge, nav button, #close, .filters button, .options button {
   box-shadow: none;
   background: none;
@@ -262,7 +262,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
 .service-head, .audience { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
 .service-head > code { font-weight: 600; color: var(--ink); font-size: 14px }
 .service-head > .muted { font-size: 12px }
-.service-head > button { margin-left: auto }
+.service-head > .actions { margin-left: auto; gap: 6px }
 .service > button { justify-self: start }
 .service button, .local-url button { font-size: 12px; min-height: 30px; padding: 4px 8px }
 .service .terminal { border: none; padding-top: 0 }
@@ -318,7 +318,7 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   padding: 21px 22px; overflow: auto; overscroll-behavior: contain;
 }
 .instructions, .source-picker, .source-picker label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px }
-.source-picker code { white-space: pre-wrap }
+.source-picker code, .removal-path code { white-space: pre-wrap }
 .terminal { border-top: 1px solid var(--line); padding-top: 15px }
 .terminal summary { cursor: pointer; color: var(--accent); font-weight: 550; font-size: 13px }
 .terminal[open] summary { margin-bottom: 12px }

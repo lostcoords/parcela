@@ -8,6 +8,7 @@ use crate::machine::{
         inputs::Inputs,
         operation::Evidence,
     },
+    checkout::GitRemoval,
     data::{self, Resolution, SnapshotOrigin},
     edge::protocol::{Audience, Decision},
     policy::Account,
@@ -61,6 +62,9 @@ pub(super) enum Intent {
     Retire {
         digest: String,
     },
+    DeleteWorktree {
+        digest: String,
+    },
     Snapshot {
         digest: String,
         name: String,
@@ -95,7 +99,7 @@ impl Intent {
                 decision: Decision::Deny | Decision::Revoke,
                 ..
             } => Effect::Withdraw,
-            Self::Retire { .. } => Effect::Retire,
+            Self::Retire { .. } | Self::DeleteWorktree { .. } => Effect::Retire,
             _ => Effect::Change,
         }
     }
@@ -111,6 +115,7 @@ impl Intent {
             Self::Down { .. } => "down",
             Self::Restart { .. } => "restart",
             Self::Retire { .. } => "retire",
+            Self::DeleteWorktree { .. } => "delete_worktree",
             Self::Snapshot { .. } => "snapshot",
             Self::Restore { .. } => "restore",
             Self::Fresh { .. } => "fresh",
@@ -132,6 +137,7 @@ pub(super) struct Pending {
     pub origin: Option<SnapshotOrigin>,
     pub publication: Option<(Uuid, u64)>,
     pub worktree_proof: Option<String>,
+    pub removal: Option<GitRemoval>,
 }
 
 pub(in crate::machine::account) struct Stamp {
@@ -224,6 +230,7 @@ impl Agent {
         let mut publication = None;
         let mut sharing = Value::Null;
         let mut worktree = None;
+        let mut removal = None;
         match &command {
             Intent::Worktree(request) => {
                 worktree = Some(
@@ -325,8 +332,13 @@ impl Agent {
                 commands.push(json!({"name":"hooks.teardown","command":hook.command}));
                 teardown = Some(review.clone());
             }
-            Intent::Retire { digest } => {
+            Intent::Retire { digest } | Intent::DeleteWorktree { digest } => {
                 self.reviewed_retirement(&item, digest).await?;
+                if matches!(command, Intent::DeleteWorktree { .. }) {
+                    session.recheck().await?;
+                    self.browser.check(&session)?;
+                    removal = Some(self.review_deletion(item.clone()).await?);
+                }
             }
             Intent::Up { digest }
             | Intent::Snapshot { digest, .. }
@@ -377,15 +389,21 @@ impl Agent {
             inputs,
             teardown,
         };
+        let folder = removal.as_ref().map(|plan| {
+            json!({
+                "root": plan.root, "commit":plan.commit, "branch":plan.branch
+            })
+        });
         let approval = self.browser.offer(Pending {
             stamp,
             command,
             origin,
             publication,
             worktree_proof: worktree.as_ref().map(|p| p.proof.clone()),
+            removal,
         })?;
         Ok(
-            json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source,"environment":environment,"sharing":sharing,"worktree":worktree.map(|p|p.view)}),
+            json!({"approval":approval,"expires_in":MAX_AGE/1000,"commands":commands,"source":source,"environment":environment,"sharing":sharing,"worktree":worktree.map(|p|p.view),"removal":folder}),
         )
     }
 }

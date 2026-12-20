@@ -53,6 +53,7 @@ impl Fixture {
             origin: None,
             publication: None,
             worktree_proof: None,
+            removal: None,
         })
     }
 
@@ -235,10 +236,28 @@ async fn local_confirmation_is_owner_bound_single_use_and_revision_fenced() -> R
     };
     assert!(consume(&other, "retire", &first).is_err());
     assert!(consume(&id, "down", &first).is_err());
+    assert!(consume(&id, "delete_worktree", &first).is_err());
+    let delete = f.offer(
+        Session::Local(id.clone()),
+        Intent::DeleteWorktree {
+            digest: "reviewed".into(),
+        },
+    )?;
+    assert!(consume(&other, "delete_worktree", &delete).is_err());
+    assert!(consume(&id, "retire", &delete).is_err());
+    let deleting = consume(&id, "delete_worktree", &delete)?;
+    assert!(consume(&id, "delete_worktree", &delete).is_err());
     browser.logout(&other);
     let pending = consume(&id, "retire", &first)?;
     pending.stamp.authorize(&f.agent, &mut f.catalog).await?;
     assert!(consume(&id, "retire", &first).is_err());
+    assert!(
+        deleting
+            .stamp
+            .authorize(&f.agent, &mut f.catalog)
+            .await
+            .is_err()
+    );
     let pending = consume(&id, "retire", &stale)?;
     assert!(
         pending

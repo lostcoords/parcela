@@ -396,7 +396,7 @@ impl Sibling {
     }
 }
 
-pub struct Catalog(Connection);
+pub struct Catalog(Connection, PathBuf);
 
 impl Catalog {
     #[cfg(test)]
@@ -481,7 +481,7 @@ impl Catalog {
             owner == account.to_string(),
             "account registry belongs to a different enrollment"
         );
-        Ok(Self(c))
+        Ok(Self(c, state.join("checkout-paths.lock")))
     }
 
     fn connect(path: &Path, write: bool) -> Result<Connection> {
@@ -581,7 +581,26 @@ impl Catalog {
         })
     }
 
+    // New and reconnected paths can race a clean worktree removal. Only
+    // deletion needs exclusivity. Never hold a SQLite writer while a VCS runs.
+    pub(super) fn exclude_path_changes(&self) -> Result<private::Lock> {
+        private::Lock::acquire(&self.1).context("Another checkout is changing. Try again.")
+    }
+
+    pub(super) fn require_separate_checkout(&self, selected: Uuid, root: &Path) -> Result<()> {
+        ensure!(
+            self.all(false)?.iter().all(|item| {
+                let other = &item.checkout;
+                other.id == selected
+                    || !(other.source.starts_with(root) || root.starts_with(&other.source))
+            }),
+            "This folder overlaps another registered checkout. Keep the folder."
+        );
+        Ok(())
+    }
+
     fn insert_new(&self, checkout: &Checkout) -> Result<bool> {
+        let _paths = private::Lock::shared_at(&self.1).context("worktree_busy")?;
         checkout.validate()?;
         let source_text = checkout
             .source
@@ -651,6 +670,7 @@ impl Catalog {
             "workspace_busy: run parcela -w {id} down first"
         );
         let path = source.to_str().context("non-UTF-8 checkout path")?;
+        let _paths = private::Lock::shared_at(&self.1).context("worktree_busy")?;
         let (checkout, manifest) = previous.moved(source)?;
         ensure!(
             self.by_path(source)?.is_none(),
@@ -901,6 +921,39 @@ mod tests {
         fs::create_dir(&source)?;
         assert!(Checkout::candidate(&source, identity, None, None, &manifest).is_err());
         Checkout::candidate(&source, checkout_identity(&source)?, None, None, &manifest)?;
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_excludes_registration_and_overlapping_paths() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let state = root.path().canonicalize()?;
+        let account = Uuid::new_v4();
+        let mut db = Catalog::at(&state, account, true)?;
+        let mut other = Catalog::at(&state, account, true)?;
+        let parent = state.join("parent");
+        let child = parent.join("child");
+        let sibling = state.join("sibling");
+        for path in [&parent, &child, &sibling] {
+            fs::create_dir(path)?;
+            fs::write(
+                path.join("parcela.yaml"),
+                "version: 1\nproject: demo\nservices: {web: {command: run}}",
+            )?;
+        }
+        let selected = db.register(&parent, None)?.checkout.id;
+        let guard = db.exclude_path_changes()?;
+        assert!(other.register(&child, None).is_err());
+        assert!(other.by_path(&child)?.is_none());
+        db.require_separate_checkout(selected, &parent)?;
+        drop(guard);
+        other.register(&sibling, None)?;
+        db.require_separate_checkout(selected, &parent)?;
+        let nested = other.register(&child, None)?.checkout.id;
+        assert!(db.require_separate_checkout(selected, &parent).is_err());
+        assert!(other.require_separate_checkout(nested, &child).is_err());
         Ok(())
     }
 

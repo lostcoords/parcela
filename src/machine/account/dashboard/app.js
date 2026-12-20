@@ -454,11 +454,7 @@
     const source = sourcePicker(sources, ws => {
       actions.replaceChildren(browseButton(ws, { classes: 'primary' }));
       hint.textContent = 'Browse to register an existing checkout. New environments stay stopped until you start them.';
-      if (canCreateWorktree(ws)) {
-        actions.append(button('New worktree', () => nameWorktree(ws), { glyph: 'plus' }));
-      } else {
-        hint.append(' To create a jj workspace, run ', code('parcela create NAME'), ' in the project folder on the host.');
-      }
+      actions.append(newWorktreeButton(ws));
     });
     panel.append(source, hint, actions, element('details', 'terminal',
       element('summary', '', 'Add a different project from the terminal'), instructions));
@@ -763,13 +759,12 @@
         footer.replaceChildren(button('Done', closeDialog));
       }, { glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
       actions.append(browseButton(ws, { key: 'inspect-worktrees-' + ws.workspace }));
-      if (canCreateWorktree(ws)) actions.append(button('New worktree', () => nameWorktree(ws),
-        { glyph: 'plus', key: 'new-worktree-' + ws.workspace }));
+      if (canRegisterSibling(ws)) actions.append(newWorktreeButton(ws, { key: 'new-worktree-' + ws.workspace }));
     }
     if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
       actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
     }
-    if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Retire checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
+    if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Remove checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
     body.append(actions);
     const technical = more('technical-' + ws.workspace, 'Technical details');
     if (Object.keys(ws.ports || {}).length) {
@@ -853,8 +848,15 @@
       const detail = exitDetail(service);
       header.append(badge(service.status));
       if (detail) header.append(text(detail, 'muted'));
-      if (canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service.restartable) {
-        header.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', key: 'restart-' + ws.run + '-' + name }));
+      if (ws.run && !preparationPending(ws)) {
+        const show = button('Logs', () => logs(ws, name),
+          { glyph: 'logs', classes: 'quiet service-logs', key: 'service-logs-' + ws.run + '-' + name });
+        show.setAttribute('aria-label', 'View ' + clean(name) + ' logs');
+        const actions = div('actions', show);
+        if (canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service.restartable) {
+          actions.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', key: 'restart-' + ws.run + '-' + name }));
+        }
+        header.append(actions);
       }
     }
     const row = div('service', header);
@@ -1513,6 +1515,8 @@
           [plan.vcs === 'jj' ? 'Recorded commit' : 'Commit']: plan.commit ? code(clean(plan.commit)) : 'No commits',
           'Data location': dataLocation(plan.data_location)
         }));
+      } else if (action === 'delete_worktree') {
+        removalDetails(ws, review.removal);
       } else if (action === 'share') {
         if (!review.sharing || review.sharing.service !== params.service || review.sharing.audience !== params.audience) throw new Error('The selected service changed.');
         panel.append(fields({ Audience: audience(review.sharing), Address: code(clean(review.sharing.url)),
@@ -1841,8 +1845,9 @@
       ws.checkout_state === 'verified' && !retirementPending(ws) && ws.state !== 'uncertain';
   }
 
-  function canCreateWorktree(ws) {
-    return ws.vcs === 'git' && canRegisterSibling(ws);
+  function newWorktreeButton(ws, options) {
+    return button(ws.vcs === 'jj' ? 'New workspace' : 'New worktree',
+      () => nameWorktree(ws), { glyph: 'plus', ...options });
   }
 
   function sourcePicker(sources, choose) {
@@ -1872,19 +1877,24 @@
   }
 
   function nameWorktree(ws) {
-    openDialog('New Git worktree');
+    const jj = ws.vcs === 'jj';
+    const name = jj ? 'Workspace name' : 'Worktree name';
+    openDialog(jj ? 'New jj workspace' : 'New Git worktree');
     const source = fields({ 'Source checkout': code(clean(ws.path)) });
     const input = element('input');
     input.placeholder = 'signup';
     input.maxLength = 63;
     input.autocomplete = 'off';
     input.spellcheck = false;
-    input.setAttribute('aria-label', 'Worktree name');
-    const submit = button('Review worktree', () => {
+    input.setAttribute('aria-label', name);
+    const submit = button(jj ? 'Review workspace' : 'Review worktree', () => {
       const create = input.value.trim();
       if (!create) return;
-      confirmAction(ws, 'Create Git worktree?', 'Git checks out the selected commit with a detached HEAD. Uncommitted changes stay in the original folder. The new environment starts stopped. Review its commands before running it.',
-        'Create worktree', 'worktree', { create }, 'Worktree created');
+      const effect = jj ? 'jj uses the recorded revision. Unrecorded edits stay in the original folder.'
+        : 'Git checks out the selected commit with a detached HEAD. Uncommitted changes stay in the original folder.';
+      confirmAction(ws, jj ? 'Create jj workspace?' : 'Create Git worktree?',
+        effect + ' The new environment starts stopped. Review its commands before running it.',
+        jj ? 'Create workspace' : 'Create worktree', 'worktree', { create }, jj ? 'Workspace created' : 'Worktree created');
     }, { classes: 'primary' });
     submit.disabled = true;
     input.addEventListener('input', () => {
@@ -1896,8 +1906,9 @@
       submit.click();
     });
     panel.append(source,
-      note('Commit parcela.yaml first. Parcela uses the local Git commit and creates a sibling folder.'),
-      element('h3', '', 'Worktree name'), input, note('Use lowercase letters, numbers and internal hyphens.'));
+      note(jj ? 'Include parcela.yaml in the recorded revision. Parcela creates a sibling folder.'
+        : 'Commit parcela.yaml first. Parcela uses the local Git commit and creates a sibling folder.'),
+      element('h3', '', name), input, note('Use lowercase letters, numbers and internal hyphens.'));
     footer.append(submit);
     input.focus();
   }
@@ -1912,7 +1923,7 @@
     const current = openDialog(git ? 'Git worktrees' : 'jj workspaces', true);
     const refresh = button('Refresh list', load, { glyph: 'refresh' });
     footer.replaceChildren(refresh, button('Done', closeDialog));
-    if (canCreateWorktree(ws)) footer.append(button('New worktree', () => nameWorktree(ws), { glyph: 'plus', classes: 'primary' }));
+    if (canRegisterSibling(ws)) footer.append(newWorktreeButton(ws, { classes: 'primary' }));
     load();
 
     async function load() {
@@ -1941,7 +1952,6 @@
         search.addEventListener('input', showMatches);
         showMatches();
         panel.replaceChildren(note('Active includes runs starting or stopping. Local edits are not checked.'));
-        if (!git) panel.append(note('To create a new jj workspace, run parcela create NAME in the project folder on the host.'));
         if (privateDevice) panel.append(note('Paths and terminal commands refer to the host.'));
         if (warning) panel.append(div('warning', icon('issues'), div('', clean(warning),
           element('p', '', code('parcela -w ' + ws.workspace + ' status --worktrees')))));
@@ -1989,7 +1999,30 @@
     return entry;
   }
 
-  function retirementReview(ws, plan) {
+  function canDeleteFolder(ws, plan) {
+    return canRetire(ws) && canRegisterSibling(ws) && ws.role === 'preview' &&
+      plan.source_state === 'verified' && !plan.names_retired;
+  }
+
+  function removalDetails(ws, removal) {
+    const { root, commit, branch, jj_workspace } = removal || {};
+    const safe = text => typeof text === 'string' && text && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
+    if (!safe(root) || !root.startsWith('/') || root.slice(1).split('/').some(part => !part || part === '.' || part === '..') ||
+        !safe(ws.path) || (ws.path !== root && !ws.path.startsWith(root + '/')) ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
+        (ws.vcs === 'jj' ? !safe(jj_workspace) || branch != null : jj_workspace != null || (branch != null && !safe(branch)))) {
+      throw new Error('The folder could not be verified. Close this review and try again.');
+    }
+    const details = fields({
+      'Folder to delete': code(root), ...(ws.path !== root ? { 'Project inside': code(ws.path) } : {}),
+      ...(jj_workspace ? { 'jj workspace': code(jj_workspace) } : { Branch: branch ? code(branch) : 'Detached HEAD' }),
+      Commit: code(commit)
+    });
+    details.className = 'removal-path';
+    panel.querySelector('.deletion').after(details);
+  }
+
+  function retirementReview(ws, plan, deleting) {
     const { source_state, vcs, local_urls, names_retired, last_teardown, resource } = plan;
     if (!Array.isArray(local_urls) || typeof names_retired !== 'boolean') {
       throw new Error('Reserved local URLs are unavailable. Refresh the review before retiring this checkout.');
@@ -1998,10 +2031,13 @@
     const source = { verified: 'Verified', replaced: 'Replaced or redirected', missing: 'Missing' }[source_state];
     const list = items => items.length ? code(items.map(clean).join('\n')) : 'None recorded';
     panel.replaceChildren(
-      div('warning', icon('issues'), names_retired
-        ? 'The edge already recorded retirement. Finish retirement to remove the registration from your dashboard.'
-        : 'Retirement permanently ends this registration and all its local URLs. Registering again creates new URLs.'),
-      note('Parcela leaves source files, edits, data and snapshots untouched. No hooks run.'),
+      deleting ? div('warning deletion', icon('issues'),
+        'This deletes the entire worktree folder, even if your project uses only a subfolder. You cannot undo this in Parcela.')
+        : div('warning', icon('issues'), names_retired
+          ? 'The local URLs have already been retired. Finish retirement to remove the registration from your dashboard.'
+          : 'Removing this checkout ends its local URLs. Registering it again creates new URLs.'),
+      deleting ? note('Parcela retires the local URLs, keeps its data and snapshots, and skips teardown. Stop other programs that write to the folder first.')
+        : note('Parcela leaves source files, edits, data and snapshots untouched. No hooks run.'),
       fields({
         Environment: clean(ws.name), Project: clean(plan.project), 'Registration ID': code(ws.workspace),
         Source: code(clean(plan.source)), 'Directory identity': source || 'Unknown', 'Registered as': kind || 'Unknown',
@@ -2009,7 +2045,7 @@
           'Repository identity': source_state === 'verified' && ws.checkout_state === 'verified' ? 'Verified at last status check' : 'Unknown'
         })
       }));
-    if (['git', 'jj'].includes(vcs)) {
+    if (!deleting && ['git', 'jj'].includes(vcs)) {
       if (source_state === 'verified' && ws.checkout_state === 'verified') checkoutInspection(ws, false);
       else panel.append(note('Local changes are unknown. The checkout could not be verified.'));
     }
@@ -2072,7 +2108,11 @@
     } else if (resource) {
       panel.append(note('No Compose dependencies recorded.'));
     }
+    if (deleting) return;
     panel.append(refreshRetirement(ws));
+    if (canDeleteFolder(ws, plan)) {
+      footer.append(button('Review folder deletion', () => review(ws, 'delete_worktree'), { classes: 'quiet danger' }));
+    }
   }
 
   function refreshRetirement(ws) {
@@ -2081,8 +2121,10 @@
   }
 
   async function review(ws, action) {
-    const retire = action === 'retire';
-    const id = openDialog(retire ? 'Review retirement' : action === 'up' ? 'Review start' : 'Commands & data', true);
+    const deleting = action === 'delete_worktree';
+    const retire = deleting || action === 'retire';
+    const title = deleting ? 'Delete the linked folder?' : retirementPending(ws) ? 'Finish retirement' : 'Remove checkout?';
+    const id = openDialog(retire ? title : action === 'up' ? 'Review start' : 'Commands & data', true);
     panel.append(note('Reading the current plan…'));
     try {
       const plan = await api(workspacePath(ws, retire ? 'retirement' : 'plan'));
@@ -2093,8 +2135,14 @@
       }
       const { digest } = plan;
       if (retire) {
-        retirementReview(ws, plan);
-        await prepare(ws, 'retire', { digest }, retirementPending(ws) ? 'Finish retirement' : 'Retire checkout', 'Checkout retired', { classes: 'destructive' });
+        if (deleting && !canDeleteFolder(ws, plan)) throw new Error('This folder can no longer be deleted from Parcela.');
+        retirementReview(ws, plan, deleting);
+        if (deleting) {
+          await prepare(ws, action, { digest }, 'Delete worktree and folder', 'Worktree and folder deleted', { classes: 'destructive' });
+        } else {
+          await prepare(ws, action, { digest }, retirementPending(ws) ? 'Finish retirement' : 'Remove from Parcela',
+            'Checkout removed', { classes: 'destructive' });
+        }
         return;
       }
       panel.replaceChildren(fields({

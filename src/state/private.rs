@@ -108,6 +108,10 @@ impl Lock {
         Ok(Self { file })
     }
 
+    pub(crate) fn shared_at(path: &Path) -> Result<Self> {
+        Self::shared(file(path)?)
+    }
+
     pub(crate) fn exclusive(file: File) -> Result<Self> {
         file.try_lock()?;
         Ok(Self { file })

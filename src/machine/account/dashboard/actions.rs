@@ -195,8 +195,10 @@ impl Agent {
             origin,
             publication,
             worktree_proof,
+            removal,
         } = self.browser.consume(session, id, action, &approval)?;
         let target = Target::Id(id);
+        let delete_folder = matches!(command, Intent::DeleteWorktree { .. });
         match command {
             Intent::Worktree(request) => {
                 worktree::apply(
@@ -244,11 +246,22 @@ impl Agent {
             }
             Intent::Down { run } => self.down(&target, Some(run), Some(stamp)).await,
             Intent::Restart { run, service } => self.restart(id, run, service, stamp).await,
-            Intent::Retire { digest } => {
-                let _guard = operation::stopped_locks(&self.account, id)?;
+            Intent::Retire { digest } | Intent::DeleteWorktree { digest } => {
+                let guards = operation::stopped_locks(&self.account, id)?;
                 let item = Catalog::open(&self.account, false)?.get(id)?;
                 let digest = self.reviewed_retirement(&item, &digest).await?;
-                stamp.begin(self, &item).await?;
+                let _guards = if delete_folder {
+                    self.delete_worktree(
+                        guards,
+                        stamp,
+                        item,
+                        removal.context("Review folder deletion first.")?,
+                    )
+                    .await?
+                } else {
+                    stamp.begin(self, &item).await?;
+                    guards
+                };
                 // The approval and durable retirement intent committed together.
                 // A retry can only retire this registration and its own names.
                 let pending = "retirement_pending: refresh and finish retirement";

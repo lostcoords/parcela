@@ -126,6 +126,7 @@ const logReads = [];
 const logOutput = { web: ['Listening', bad], worker: ['run complete'], teardown: ['old service'], hooks_teardown: ['final hook'] };
 const usualLogs = { names: ['web', 'worker'], partial: false };
 let logList = usualLogs;
+let deletionRoot;
 
 async function respond(route) {
   const request = route.request();
@@ -207,11 +208,16 @@ async function respond(route) {
         intent === 'share' ? { ...exampleShare, duration: 3600 } : intent === 'unshare' ? exampleShare : null;
       if (intent === 'worktree') {
         assert.deepEqual(params, params.create ? { create: 'signup' } : { register: 'f'.repeat(64) });
-        if (params.create) assert.equal(ws.vcs, 'git');
+        if (params.create) assert(['git', 'jj'].includes(ws.vcs));
         const path = params.create ? '/tmp/project-signup' : '/tmp/waiting';
         return ok({ approval, commands: [], worktree: { create: !!params.create, name: params.create || 'waiting',
           commit: stale ? null : 'b'.repeat(40), vcs: ws.vcs, path, root: path, data_location: 'home',
-          jj_workspace: ws.vcs === 'jj' ? 'waiting' : null } });
+          jj_workspace: ws.vcs === 'jj' ? params.create || 'waiting' : null } });
+      }
+      if (intent === 'delete_worktree') {
+        assert.equal(ws.role, 'preview');
+        return ok({ approval, commands: [], removal: { root: deletionRoot ?? ws.path, commit: 'a'.repeat(40),
+          jj_workspace: ws.vcs === 'jj' ? 'feature' : null } });
       }
       return ok({ approval, sharing, environment: intent === 'up' ? privateInputs : null, commands: intent === 'teardown' ?
         [{ name: 'hooks.teardown', command: plan.data.teardown.command }] : [], source: data.command.action === 'restore' ?
@@ -624,6 +630,11 @@ try {
   await page.setViewportSize({ width: 1366, height: 900 });
   await env('storefront').locator('.disclosure').click();
   assert.equal(await by('Restart', env('storefront')).count(), 1);
+  await click('View worker logs', env('storefront'));
+  await dialog.getByText('run complete').waitFor();
+  assert.equal(await dialog.getByRole('combobox').inputValue(), 'worker');
+  assert.deepEqual(logReads.splice(0), ['worker']);
+  await click('Done', dialog);
   assert.equal(await by('Stop', env('billing')).count(), 0);
   const local = env('storefront').getByRole('link').first();
   assert.equal(await local.getAttribute('rel'), 'noopener noreferrer');
@@ -884,7 +895,7 @@ try {
   await confirm('Run teardown', docs + 'teardown', { digest: plan.digest, review: 'retention-3' });
   plan.data.teardown = null;
   const beforeRetirement = writes.length;
-  await click('Retire checkout', env('docs'));
+  await click('Remove checkout', env('docs'));
   for (const name of [workspaces[3].path, workspaces[3].workspace, 'Git worktree', 'Verified at last status check',
       'Check Git status', ...retirement.local_urls,
       'svc:app-abcdefghij', 'svc:app-bbcdefghij', 'Declared on the last run. Retirement skips it.', resource.data,
@@ -893,6 +904,7 @@ try {
   }
   const urls = name => dialog.getByRole('list', { name }).getByRole('listitem').allTextContents();
   assert.deepEqual(await urls('Reserved local URLs'), retirement.local_urls);
+  assert.equal(await by('Review folder deletion', dialog).count(), 0);
   assert.equal(await dialog.locator('a, .command').count(), 0);
   await dialog.getByText(/No hooks run/).waitFor();
   await click('Check Git status', dialog);
@@ -909,7 +921,7 @@ try {
   await dialog.getByText(/No Docker inventory recorded/).waitFor();
   assert.equal(await dialog.getByText('cache_storage').count(), 0);
   assert.equal(writes.length, beforeRetirement);
-  await confirm('Retire checkout', docs + 'retire', { digest: retirement.digest });
+  await confirm('Remove from Parcela', docs + 'retire', { digest: retirement.digest });
   workspaces[3].reason = 'retirement_pending';
   workspaces[3].revision++;
   await click('Refresh');
@@ -919,12 +931,13 @@ try {
   await click('Finish retirement', env('docs'));
   await dialog.getByText(/Retirement was interrupted/).waitFor();
   assert.deepEqual(await urls('Reserved local URLs'), retirement.local_urls);
+  assert.equal(await by('Review folder deletion', dialog).count(), 0);
   retirement.names_retired = true;
   delete reserved[workspaceId(4)];
   state.health.usage.names = Object.values(reserved).flat().length;
   retirement.digest = 'completed-at-edge';
   await click('Refresh review', dialog);
-  await dialog.getByText(/already recorded retirement/).waitFor();
+  await dialog.getByText(/already been retired/).waitFor();
   assert.deepEqual(await urls('Retired local URLs'), retirement.local_urls);
   assert.equal(await dialog.getByText(/may already have retired/).count(), 0);
   await confirm('Finish retirement', docs + 'retire', { digest: retirement.digest });
@@ -953,9 +966,38 @@ try {
   await dialog.getByText('feature', { exact: true }).waitFor();
   await click('Done', dialog);
   const beforeCheckout = writes.length;
+  await click('New workspace', preview);
+  await dialog.getByLabel('Workspace name').fill('signup');
+  await click('Review workspace', dialog);
+  await dialog.getByText(/Unrecorded edits stay in the original folder/).waitFor();
+  await dialog.getByText('b'.repeat(40), { exact: true }).waitFor();
+  await by('Create workspace', dialog).waitFor();
+  await click('Cancel', dialog);
+
+  // Folder deletion needs a new review, pinned to an unambiguous path.
+  missing.source_state = 'verified';
+  for (const root of ['/tmp/unrelated', '/home/ari/code/..', '/home/ari/code/preview\u202e']) {
+    deletionRoot = root;
+    await click('Remove checkout', preview);
+    await click('Review folder deletion', dialog);
+    await dialog.getByText(/folder could not be verified/).waitFor();
+    assert.equal(await by('Delete worktree and folder', dialog).count(), 0);
+    await click('Cancel', dialog);
+  }
+  deletionRoot = undefined;
+  await click('Remove checkout', preview);
+  assert.equal(await by('Delete worktree and folder', dialog).count(), 0);
+  await click('Review folder deletion', dialog);
+  await by('Delete worktree and folder', dialog).waitFor();
+  await dialog.locator('.removal-path').getByText(workspaces[6].path, { exact: true }).waitFor();
+  await dialog.getByText('feature', { exact: true }).waitFor();
+  assert.equal(await by('Remove from Parcela', dialog).count(), 0);
+  await noOverflow();
+  await click('Cancel', dialog);
+  missing.source_state = 'missing';
   await click('Add checkout');
   assert.equal(await sourceCheckout.inputValue(), workspaceId(7));
-  await dialog.getByText('parcela create NAME', { exact: true }).waitFor();
+  await by('New workspace', dialog).waitFor();
   assert.equal(await by('New worktree', dialog).count(), 0);
   assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
   await click('Browse jj workspaces', dialog);
@@ -975,29 +1017,29 @@ try {
   await click('Refresh');
   await preview.getByText(/no longer matches/).waitFor();
   assert.equal(await by('Start', preview).count(), 0);
-  assert.equal(await by('Retire checkout', preview).count(), 1);
+  assert.equal(await by('Remove checkout', preview).count(), 1);
   workspaces[6].checkout_state = 'missing';
   await click('Refresh');
   await preview.getByText(/checkout is missing/).waitFor();
   missing.revision = workspaces[6].revision + 1;
   const beforeStale = sequence;
-  await click('Retire checkout', preview);
+  await click('Remove checkout', preview);
   await dialog.getByText(/Checkout identity changed/).waitFor();
   assert.equal(sequence, beforeStale);
-  assert.equal(await by('Retire checkout', dialog).count(), 0);
+  assert.equal(await by('Remove from Parcela', dialog).count(), 0);
   await click('Cancel', dialog);
   delete missing.revision;
   stale = true;
-  await click('Retire checkout', preview);
+  await click('Remove checkout', preview);
   await dialog.getByText(/could not verify the registration and its local URLs/).waitFor();
   assert.equal(sequence, beforeStale);
-  assert.equal(await by('Retire checkout', dialog).count(), 0);
+  assert.equal(await by('Remove from Parcela', dialog).count(), 0);
   stale = false;
   missing.local_urls = null;
   await click('Refresh review', dialog);
   await dialog.getByText(/Reserved local URLs are unavailable/).waitFor();
   assert.equal(sequence, beforeStale);
-  assert.equal(await by('Retire checkout', dialog).count(), 0);
+  assert.equal(await by('Remove from Parcela', dialog).count(), 0);
   missing.local_urls = [];
   await click('Refresh review', dialog);
   await dialog.getByText('jj workspace', { exact: true }).waitFor();
@@ -1005,7 +1047,7 @@ try {
   await dialog.getByText('parcela -w ' + workspaces[6].workspace + ' reconnect PATH', { exact: true }).waitFor();
   await dialog.getByText(/could not verify the inventory/).waitFor();
   await dialog.getByText(/No local URLs were reserved/).waitFor();
-  await confirm('Retire checkout', '/api/workspaces/' + workspaceId(7) + '/retire', { digest: missing.digest });
+  await confirm('Remove from Parcela', '/api/workspaces/' + workspaceId(7) + '/retire', { digest: missing.digest });
   await page.setViewportSize({ width: 1366, height: 900 });
 
   await nav('Projects');
