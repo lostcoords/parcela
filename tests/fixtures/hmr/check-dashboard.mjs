@@ -989,6 +989,10 @@ try {
     await click('Review folder deletion', dialog);
     await dialog.getByText(/folder could not be verified/).waitFor();
     assert.equal(await by('Delete worktree and folder', dialog).count(), 0);
+    await dialog.getByText(/The folder stays on disk/).waitFor();
+    await click('Keep folder instead', dialog);
+    await by('Remove from Parcela', dialog).waitFor();
+    assert.equal(await by('Delete worktree and folder', dialog).count(), 0);
     await click('Cancel', dialog);
   }
   deletionRoot = undefined;

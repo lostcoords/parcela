@@ -97,6 +97,8 @@ sed -i -e 's/^After=basic.target$/Wants=multi-user.target\nAfter=multi-user.targ
 for template in getty@ serial-getty@; do ln -s /dev/null "$units/$template.service"; done
 unlink "$root/init"
 install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
+paired_git=0
+if [[ $mode == dashboard && -x $root/usr/bin/git ]]; then paired_git=1; fi
 pack_guest
 cd "$tmp"
 truncate -s "$(guest_disk_limit device-install)" task.raw
@@ -130,6 +132,10 @@ for phase in "${phases[@]}"; do
     fi
     grep '^PASS ' "$phase/log"
 done
+if ((paired_git)); then
+    grep -Fq 'PASS paired Brave creates a stopped worktree, keeps its folder and registers a fresh workspace' reboot/log
+    grep -Fq 'PASS a changed folder survives stale approval, then a fresh review deletes only the clean sibling' reboot/log
+fi
 if [[ $mode == --mac-client ]]; then
     trap discard_guest EXIT
     exec {incoming}>&- {outgoing}>&-

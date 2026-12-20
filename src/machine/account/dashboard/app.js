@@ -1560,7 +1560,17 @@
       footer.append(button(label, () => save(workspacePath(ws, action),
         { approval: review.approval }, success), options));
     } catch (error) {
-      if (view === modal && state) fail(error);
+      if (view !== modal || !state) return;
+      if (action === 'delete_worktree') {
+        // Paired requests deliberately do not forward raw host diagnostics.
+        // Give the owner a safe way back without reusing this approval.
+        panel.querySelector('.deletion').after(note(
+          'The folder stays on disk. Check for edits, ignored files and other projects in this folder. ' +
+          (ws.vcs === 'jj' ? 'Leave an empty jj working-copy commit. ' : 'Keep a branch or tag for detached commits. ') +
+          'Git must be available on the host.'));
+        footer.append(button('Keep folder instead', () => review(ws, 'retire')));
+      }
+      fail(error);
     }
   }
 

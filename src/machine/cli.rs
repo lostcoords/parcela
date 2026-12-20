@@ -62,6 +62,9 @@ enum Command {
     /// Review the current project or preview a new parcela.yaml.
     Init(checkout::Init),
     /// Create a sibling Git worktree or jj workspace without starting it.
+    ///
+    /// Git uses the current commit. The jj command can record pending edits.
+    /// Use New workspace in the dashboard for the last recorded jj revision.
     Create(checkout::Create),
     /// Reconnect a stopped workspace (-w ID) after moving its checkout.
     Reconnect {
@@ -100,6 +103,9 @@ enum Command {
         worktrees: bool,
     },
     /// Show recent service and hook output.
+    ///
+    /// For older pages and live updates, choose Logs beside a service in the
+    /// dashboard. Starting a new run clears the previous logs.
     Logs {
         /// A service name or hooks_teardown for a final hook.
         service: Option<String>,
