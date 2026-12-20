@@ -27,7 +27,7 @@ PEERS = ["alice", "bob"]
 def operator(*args, binary=CURRENT, file=None, success=True):
     proc = subprocess.run([binary, "--json", "install", *args], stdin=file or subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=60)
-    assert (proc.returncode == 0) == success, (args, proc.returncode, proc.stdout[:512], proc.stderr[:230])
+    assert (proc.returncode == 0) == success, (args, proc.returncode)
     if success:
         return json.loads(proc.stdout)
 
@@ -139,7 +139,7 @@ def prepare():
     with Terminal("alice", menu=True) as terminal:
         local = terminal.read("no private dashboard configured")
         assert ".localhost" in local and "#login=" in local and host not in local
-        assert "Pair a device" not in local and terminal.proc.wait(timeout=6) == 0
+        assert "Pair a browser" not in local and terminal.proc.wait(timeout=6) == 0
     certificate(host, "device")
     certificate(host, "device-next")
     policy.update(names="services", dashboard=PEERS)
@@ -156,7 +156,7 @@ def prepare():
 
 
 class Browser:
-    def __init__(self, login, host, peer, app="", slot=0):
+    def __init__(self, login, host, peer, app="", slot=0, *, saved=False):
         self.login = login
         self.peer = peer
         binary = "/opt/brave-bin/brave" if login == "alice" else "/usr/lib/chromium/chromium"
@@ -164,7 +164,8 @@ class Browser:
             ["setpriv", "--reuid=observer", "--regid=observer", "--init-groups",
              "env", "-i", "HOME=/home/observer", "USER=observer", "PATH=/usr/bin",
              "PARCELA_CHROMIUM_EXECUTABLE=" + binary, "node",
-             "/suite/check-device-installed.mjs", host, str(peer), login, app, str(slot)],
+             "/suite/check-device-installed.mjs", host, str(peer), login, app, str(slot),
+             "saved" if saved else "temporary"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/home/observer", text=True)
 
     def step(self, op):
@@ -193,7 +194,8 @@ class Terminal:
             ["setpriv", "--reuid=" + login, "--regid=" + login, "--init-groups",
              "env", "HOME=/home/" + login, "USER=" + login, "PARCELA_NO_TRUST=1",
              "SSH_TTY=/dev/pts/0", "parcela", "ui", *([] if menu else ["--pair"])],
-            stdin=subprocess.DEVNULL if redirect == "stdin" else slave, stdout=slave,
+            stdin=subprocess.DEVNULL if redirect == "stdin" else slave,
+            stdout=subprocess.PIPE if redirect == "stdout" else slave,
             stderr=subprocess.DEVNULL if redirect == "stderr" else slave, cwd=home(login))
         os.close(slave)
 
@@ -216,9 +218,9 @@ class Terminal:
         menu = self.read("Enter to finish")
         assert "#login=" not in menu and ".localhost" not in menu
         if host:
-            assert "https://" + host + "/" in menu and "Pair a device" in menu
+            assert "https://" + host + "/" in menu and "Pair a browser" in menu
         else:
-            assert "parcela doctor" in menu and "Pair a device" not in menu and "https://" not in menu
+            assert "parcela doctor" in menu and "Pair a browser" not in menu and "https://" not in menu
 
     def choose(self, host, choice):
         self.menu(host)
@@ -249,24 +251,34 @@ def approve(browser, host, *, cancel=False, competing=False):
         os.write(terminal.fd, b"wrong\n" if cancel else code.encode() + b"\n")
         assert (terminal.proc.wait(timeout=15) != 0) == cancel
     if not cancel:
-        browser.step("login")
-        browser.step("save")
+        browser.step("approved")
 
 
 def devices(login):
     return cli(login, "ui", "--devices")["devices"]
 
 
+def ssh_bookmark(host):
+    with Terminal("alice", menu=True, redirect="stdout") as terminal:
+        result = terminal.proc.wait(timeout=6)
+        with terminal.proc.stdout as output:
+            if host:
+                assert result == 0 and output.read() == f"https://{host}/\n".encode()
+            else:
+                assert result != 0 and not output.read()
+
+
 def approvals(host):
     running = cli("alice", "up")
     assert running["ready"] and not running["shares"]
     run("alice", "parcela", "ui", "--pair", success=False)
+    ssh_bookmark(host)
     for redirect in ("stdin", "stderr"):
         with Terminal("alice", menu=True, redirect=redirect) as terminal:
             assert terminal.proc.wait(timeout=6) == 0
-            bookmark = terminal.read("passkey")
+            bookmark = terminal.read("Open this address")
             assert "https://" + host + "/" in bookmark and "#login=" not in bookmark
-            assert "Pair a device" not in bookmark
+            assert "Pair a browser" not in bookmark
     with Terminal("alice", menu=True) as terminal:
         terminal.choose(host, "")
         assert terminal.proc.wait(timeout=6) == 0
@@ -283,13 +295,15 @@ def approvals(host):
         assert not devices("alice") and not devices("bob")
         abandoned.step("reject")
     print("PASS copied URL, competing account, noninteractive approval and incorrect code rejected")
-    with Browser("alice", host, 1) as alice:
+    with Browser("alice", host, 1, saved=True) as alice:
         approve(alice, host)
         assert devices("alice") == [{"node": "vm-peer-1", "user": 201, "active": True}]
-        with Browser("alice", host, 3) as copy:
-            copy.step("restore")
-            copy.step("reject")
-        with Browser("bob", host, 2) as bob:
+        alice.step("logout")
+        with Browser("alice", host, 1) as clean:
+            clean.step("start")
+        alice.step("open")
+        print("PASS sign-out survives a bookmark visit and a fresh Brave profile on the same peer needs approval")
+        with Browser("bob", host, 2, saved=True) as bob:
             approve(bob, host)
             alice.step("state")
             bob.step("state")
@@ -299,16 +313,22 @@ def approvals(host):
             alice.step("state")
             bob.step("state")
             assert devices("bob") == [{"node": "vm-peer-2", "user": 202, "active": True}]
-    print("PASS Brave and Chromium independently paired to two accounts, synced credential rejected on another peer")
+    # Reopen the same profile under a different transport identity. Do
+    # not export or import the key, even inside this disposable guest.
+    with Browser("alice", host, 3, saved=True) as moved:
+        moved.step("denied")
+        moved.step("reject")
+    print("PASS Brave and Chromium independently paired to two accounts, old session and key rejected on another peer")
 
 
 def reopen(host):
     stopped = cli("alice", "status")
     assert not stopped["active"] and not stopped["shares"] and stopped["state"] == "stopped"
-    with Browser("alice", host, 1) as alice, Browser("bob", host, 2) as bob:
+    with Browser("alice", host, 1, saved=True) as alice, Browser("bob", host, 2, saved=True) as bob:
         for browser in (alice, bob):
-            browser.step("restore")
-            browser.step("login")
+            browser.step("denied")
+            browser.step("bookmark")
+        print("PASS cold boot expires both sessions and each saved profile reopens its own bookmark automatically")
         alice.step("up")
         assert cli("alice", "status", "--wait")["ready"]
         alice.step("down")
@@ -316,17 +336,21 @@ def reopen(host):
         print("PASS no automatic run, confirmed start and stop from the private dashboard")
 
         service = "parcela-agent-" + str(pwd.getpwnam("alice").pw_uid) + ".service"
+        alice.step("park")
         subprocess.run(["systemctl", "kill", "-s", "KILL", "--kill-whom=main", service], check=True)
         bob.step("state")
         wait_ready("alice", host)
         alice.step("denied")
-        alice.step("login")
+        alice.step("bookmark")
+        alice.step("park")
         marker("rekey-1")
         time.sleep(0.7)
         alice.step("denied")
         bob.step("state")
-        alice.step("login")
+        alice.step("bookmark")
         print("PASS agent loss and peer key rotation close only Alice's session")
+        alice.step("park")
+        bob.step("park")
         offline = marker("offline-1")
         time.sleep(0.6)
         with Browser("alice", host, 3) as pending, Terminal("alice") as prompt:
@@ -335,29 +359,33 @@ def reopen(host):
             assert code in prompt.read("Enter cancels")
             subprocess.run(["systemctl", "restart", "parcela-edge"], check=True, timeout=35)
             assert prompt.proc.wait(timeout=6) != 0
-        print("PASS interrupted comparison releases the credential store without terminal input")
+        print("PASS interrupted comparison releases the browser store without terminal input")
         wait_ready("bob", host)
         bob.step("denied")
-        bob.step("login")
+        bob.step("bookmark")
         offline.unlink()
         time.sleep(0.6)
         alice.step("denied")
-        alice.step("login")
+        alice.step("bookmark")
         print("PASS an offline peer does not block another owner during edge recovery")
         with Browser("alice", host, 3) as other:
             approve(other, host)
             assert len(devices("alice")) == 2
+            other.step("park")
             alice.step("revoke-other")
             other.step("denied")
             other.step("reject")
             assert devices("alice") == [{"node": "vm-peer-1", "user": 201, "active": True}]
             bob.step("state")
         print("PASS dashboard revocation denies the selected peer and preserves both other sessions")
+        alice.step("park")
+        bob.step("park")
         subprocess.run(["systemctl", "stop", "parcela-edge", "parcela-https.socket"],
                        check=True, timeout=35)
         def audit(owner):
             return cli(owner, "ui", "--devices")
         poll(lambda: not audit("alice")["connected"])
+        ssh_bookmark(None)
         with Terminal("alice", menu=True) as terminal:
             terminal.choose(None, "p")
             assert terminal.proc.wait(timeout=6) != 0
@@ -373,7 +401,7 @@ def reopen(host):
         alice.step("denied")
         alice.step("reject")
         bob.step("denied")
-        bob.step("login")
+        bob.step("bookmark")
         assert cli("alice", "ui", "--revoke", "vm-peer-1") == {"revoked":"vm-peer-1"}
         history = audit("alice")["history"]
         assert history[-1]["decision"] == "removed"
@@ -385,10 +413,11 @@ def reopen(host):
         alice.step("reject")
         bob.step("state")
         assert not devices("alice") and devices("bob")
+        bob.step("park")
         removed = marker("identity-2")
         poll(lambda: not devices("bob"))
         # The transport refuses all sockets while the identity is absent.
-        # Bring it back before testing the old session and credential.
+        # Bring it back before testing the old session and browser key.
         removed.unlink()
         poll(lambda: leaf(host, 2))
         bob.step("denied")
@@ -403,10 +432,12 @@ def replace_enrollment(host):
         approve(bob, host)
         unchanged = devices("bob")
         assert unchanged and devices("alice")
+        former.step("park")
+        bob.step("park")
         disabled = operator("--disable", "alice")
         old = Path(next(a["state"] for a in disabled["accounts"] if a["login"] == "alice"))
         assert not old.exists()
-        assert (Path("/var/lib/parcela/retired") / old.parent.name / "state/passkeys").is_dir()
+        assert (Path("/var/lib/parcela/retired") / old.parent.name / "state/browsers").is_dir()
         operator("--reenroll", "alice")
         provision(policy)
         for login in PEERS:
@@ -415,14 +446,14 @@ def replace_enrollment(host):
         former.step("reject")
         assert not devices("alice")
         bob.step("denied")
-        bob.step("login")
+        bob.step("bookmark")
         assert devices("bob") == unchanged
         with Browser("alice", host, 1) as replacement:
             approve(replacement, host)
             former.step("reject")
             bob.step("state")
             replacement.step("state")
-        print("PASS replacement account must pair afresh while the other account retains its passkey")
+        print("PASS replacement account must pair afresh while the other account retains its browser approval")
 
 
 def main():

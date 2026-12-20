@@ -133,11 +133,11 @@ mod tests {
         )?;
         let read = || manage(&path, scope.clone(), None, None, || Ok(()));
         assert!(read().is_err());
-        assert!(!path.join("passkeys").exists());
+        assert!(!path.join("browsers").exists());
         let store = Store::initialize(&path, scope.clone())?;
         assert!(read().is_err());
         drop(store);
-        let file = path.join("passkeys/credentials");
+        let file = path.join("browsers/credentials");
         let original = fs::read(&file)?;
         assert_eq!(
             read()?,
@@ -168,7 +168,7 @@ mod tests {
                 .unwrap()
                 .contains("parcela ui --revoke desktop")
         );
-        let marker = path.join("passkeys/pending-write");
+        let marker = path.join("browsers/pending-write");
         fs::write(&marker, b"interrupted")?;
         assert!(read().is_err());
         assert_eq!(fs::read(&marker)?, b"interrupted");

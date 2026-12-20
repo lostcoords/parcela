@@ -1,4 +1,4 @@
-// Disposable, offline browser proof of the account-side WebAuthn boundary.
+// Disposable, offline browser proof of the account-side browser key boundary.
 // All identities are synthetic. Owner commands never pass through HTTP.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -13,13 +13,13 @@ import { text } from 'node:stream/consumers';
 import { testProfile } from './browser.mjs';
 
 assert.equal(process.platform, 'linux');
-assert.equal(process.argv.length, 3, 'Run auth/passkey/check --browser');
+assert.equal(process.argv.length, 3, 'Run auth/browser/check --browser');
 assert.deepEqual(Object.keys(networkInterfaces()), ['lo']);
 const [inner, outer, count] = (await readFile('/proc/self/uid_map', 'utf8')).trim().split(/\s+/).map(Number);
 assert(inner === 0 && outer !== 0 && count === 1);
 const host = 'parcela-zzzzzzzzzzzzzzzz.tailfixture.ts.net';
 const origin = 'https://' + host;
-const dir = await mkdtemp(join(tmpdir(), 'parcela-webauthn-'));
+const dir = await mkdtemp(join(tmpdir(), 'parcela-profile-'));
 let client, lines;
 function start() {
   client = spawn(process.argv[2], [], { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'],
@@ -44,12 +44,11 @@ async function restart({ edge, rejectMismatches = false } = {}) {
     await owner('open', {edge:[binding,binding]}, false);
     // Duplicate a real credential under another device, preserving a valid
     // file checksum and matching dispatch claims. The store must reject it.
-    const path = join(dir, 'passkeys', 'credentials');
+    const path = join(dir, 'browsers', 'credentials');
     const previous = await readFile(path);
     const saved = JSON.parse(previous.subarray(32));
     const duplicate = structuredClone(saved.entries[0]);
     duplicate.record.node = 'another-device';
-    duplicate.record.handle = randomUUID();
     saved.entries.push(duplicate);
     const bytes = Buffer.from(JSON.stringify(saved));
     await writeFile(path, Buffer.concat([createHash('sha256').update(bytes).digest(),bytes]));
@@ -73,7 +72,7 @@ async function discardPending() {
   assert.deepEqual(await owner('inventory'), {items:[],edge:[]});
 }
 async function filesArePrivate(code) {
-  const path = join(dir, 'passkeys');
+  const path = join(dir, 'browsers');
   const file = join(path, 'credentials');
   const meta = await stat(file);
   assert.equal((await stat(path)).mode & 0o7777, 0o700);
@@ -81,11 +80,11 @@ async function filesArePrivate(code) {
   const raw = (await readFile(file)).subarray(32).toString();
   const saved = JSON.parse(raw);
   assert.deepEqual(Object.keys(saved).sort(), ['entries','history','owner','scope','version']);
-  assert.equal(saved.version, 2);
+  assert.equal(saved.version, 3);
   assert.equal(saved.entries.length, 1);
   const [stored] = saved.entries;
   assert(stored.phase === 'active' && stored.replacing === null);
-  assert.deepEqual(Object.keys(stored.record).sort(), ['handle','node','passkey','scope','user']);
+  assert.deepEqual(Object.keys(stored.record).sort(), ['node','public_key','scope','user']);
   for (const secret of [code, session, ...(await context.cookies(origin)).map(c=>c.value)]) {
     if (secret) assert(!raw.includes(secret));
   }
@@ -170,16 +169,10 @@ async function proof() {
   context = await profile.open({ loopbackHost: host });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
-  const protocol = await context.newCDPSession(page);
-  await protocol.send('WebAuthn.enable', { enableUI: false });
-  const { authenticatorId } = await protocol.send('WebAuthn.addVirtualAuthenticator', { options: {
-    protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true,
-  } });
   const visit = async url => {
     const result = await page.goto(url);
     assert.equal(result.status(), 200);
-    assert(await page.evaluate(() => isSecureContext && Boolean(window.PublicKeyCredential)));
+    assert(await page.evaluate(() => isSecureContext && Boolean(crypto.subtle) && !!indexedDB));
     const leaf = result.headers()['x-fixture-leaf'];
     assert(leaf);
     return leaf;
@@ -193,43 +186,53 @@ async function proof() {
     assert.equal(status, accepted ? 200 : 403, path + ' returned ' + status);
     return result;
   }
-  async function challenge(kind, {wrongOrigin = false, presenceOnly = false} = {}) {
-    const { publicKey } = await post(kind);
-    if (kind === 'register') {
-      assert.equal(publicKey.rp.id, host);
-      assert.equal(publicKey.authenticatorSelection.userVerification, 'required');
-    } else {
-      assert.equal(publicKey.rpId, host);
-      assert.equal(publicKey.allowCredentials.length, 1);
-      assert.equal(publicKey.userVerification, 'required');
-    }
+  // This independent browser client also signs test inputs that the
+  // application will never produce. Only public bytes leave the page.
+  async function challenge(kind, {wrongOrigin = false, otherKey = false, otherStep = false} = {}) {
+    const options = await post(kind);
+    assert.deepEqual(Object.keys(options), ['challenge']);
+    assert.match(options.challenge, /^[a-zA-Z0-9_-]{43}$/);
     assert.equal(await page.evaluate(() => document.cookie), '');
     const c = (await context.cookies(origin)).find(c => c.name === '__Host-parcela-ceremony');
     assert(c && c.secure && c.httpOnly && c.path === '/' && c.sameSite === 'Strict' && c.domain === host);
-    if (wrongOrigin) await visit(origin + ':31443');
-    if (presenceOnly) await protocol.send('WebAuthn.setResponseOverrideBits', { authenticatorId, isBadUV: true });
-    const result = await page.evaluate(async ({ kind, publicKey, presenceOnly }) => {
-      const signal = AbortSignal.timeout(5000);
-      const registration = kind === 'register';
-      const credential = registration
-        ? await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(publicKey), signal})
-        : await navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey), signal});
-      const data = registration ? credential.response.getAuthenticatorData() : credential.response.authenticatorData;
-      // Require the fixture to exercise a genuinely absent UV flag. Never
-      // weaken the options the server sends to the browser.
-      if (Boolean(new Uint8Array(data)[32] & 4) === presenceOnly) throw new Error('Unexpected verification flag');
-      return credential.toJSON();
-    }, { kind, publicKey, presenceOnly });
-    if (presenceOnly) await protocol.send('WebAuthn.setResponseOverrideBits', { authenticatorId, isBadUV: false });
-    if (wrongOrigin) await visit(origin);
-    return result;
+    return page.evaluate(async ({kind, name, wrongOrigin, otherKey, otherStep, nonce}) => {
+      const encode = data => btoa(String.fromCharCode(...new Uint8Array(data)))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+      const query = req => new Promise((res, rej) => {
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      const open = indexedDB.open('test-profiles', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('keys');
+      const db = await query(open);
+      try {
+        const create = () => crypto.subtle.generateKey(
+          { name:'ECDSA', namedCurve:'P-256' }, false, ['sign','verify']);
+        const profiles = () => db.transaction('keys', 'readwrite').objectStore('keys');
+        if (kind === 'register') {
+          const pair = await create();
+          await query(profiles().put(pair, name));
+        }
+        const key = await query(profiles().get(name));
+        if (key.privateKey.extractable) throw new Error('wrong storage policy');
+        const step = otherStep ? 'register' : kind;
+        const origin = location.origin + (wrongOrigin ? ':31443' : '');
+        const message = new TextEncoder().encode(['Parcela dashboard v1',step,origin,nonce].join('\n'));
+        const signer = otherKey ? await create() : key;
+        const signature = encode(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'}, signer.privateKey, message));
+        if (kind === 'login') return {signature};
+        return {signature,publicKey:encode(await crypto.subtle.exportKey('raw',key.publicKey))};
+      } finally {
+        db.close();
+      }
+    }, {kind, name:peer === 'rejoined' ? 'mac' : peer, wrongOrigin, otherKey, otherStep, nonce:options.challenge});
   }
 
   await post('register', null, false);
   await post('state', null, false);
   await owner('invite');
   await owner('invite', {}, false);
-  await post('bind', await challenge('register', {presenceOnly:true}), false);
+  await post('bind', await challenge('register', {otherKey:true}), false);
   const closed = await challenge('register');
   await owner('cancel');
   await post('bind', closed, false);
@@ -242,7 +245,7 @@ async function proof() {
   await owner('confirm', { code: 'wrong' }, false);
   await owner('confirm', { code: first.code }, false);
   await post('login', null, false);
-  console.log('PASS private TLS, terminal loss, required registration verification, wrong code and replay');
+  console.log('PASS private TLS, terminal loss, matching browser proof, wrong code and replay');
 
   await restart();
   for (const refusal of [
@@ -284,8 +287,12 @@ async function proof() {
   await restart({rejectMismatches:true});
   console.log('PASS private credential file reopens only for matching installation, enrollment, tailnet, hostname, peer and digest');
 
-  await post('assert', await challenge('login', {presenceOnly:true}), false);
+  await post('assert', await challenge('login', {otherKey:true}), false);
   await post('assert', await challenge('login', {wrongOrigin:true}), false);
+  await post('assert', await challenge('login', {otherStep:true}), false);
+  // Signing in should not rewrite, stage, or rotate a durable profile.
+  const publicFile = join(dir, 'browsers', 'credentials');
+  const saved = await stat(publicFile, {bigint:true});
   const good = await challenge('login');
   await post('assert', good);
   await post('assert', good, false);
@@ -308,12 +315,17 @@ async function proof() {
   failCommit = false;
   await post('assert', prior, false);
   await post('state', null, false);
-  await post('login', null, false);
   await restart();
+  await post('assert', await challenge('login'));
+  await post('state');
+  const after = await stat(publicFile, {bigint:true});
+  assert.equal(saved.ino, after.ino);
+  assert.equal(saved.mtimeNs, after.mtimeNs);
+  const [old] = (await owner('inventory')).edge;
+  await owner('suspend');
+  await post('state', null, false);
+  await restart(); // A suspended profile stays closed until its explicit replacement.
   await post('login', null, false);
-  const failed = await owner('inventory');
-  assert.equal(failed.items[0].active, false);
-  const [old] = failed.edge;
   await owner('invite');
   const renewed = await post('bind', await challenge('register'));
   await owner('confirm', {code:renewed.code,expected:old});
@@ -322,8 +334,8 @@ async function proof() {
   assert.notDeepEqual((await owner('inventory')).edge[0].digest, old.digest);
   await owner('revoke', {expected:old}, false);
   await post('state');
-  console.log('PASS signed wrong-port and presence-only assertions denied, replay blocked, TLS renewal and fresh sign-in after restart');
-  console.log('PASS uncertain counter write stays closed after restart, explicit compare-and-swap replacement rejects stale deletion');
+  console.log('PASS wrong port, step, key and replay denied, TLS renewal and fresh proof after restart');
+  console.log('PASS sign-in verifies without writing, uncertain authority closes sessions, stale deletion refused');
 
   for (peer of ['other', 'changed-user', 'another-network']) {
     await post('state', null, false);
@@ -467,7 +479,7 @@ async function proof() {
   const publishing = await owner('confirm', {code:block.code,pause:'activation'});
   assert.equal(publishing.paused, true);
   await crash();
-  const files = join(dir, 'passkeys');
+  const files = join(dir, 'browsers');
   const active = async name => JSON.parse((await readFile(join(files,name))).subarray(32)).entries[0].phase === 'active';
   assert.equal(await active('pending-write'), false);
   assert.equal(await active('credentials'), true);
@@ -480,7 +492,7 @@ async function proof() {
 }
 
 try {
-  await Promise.race([proof(), new Promise((_, reject) => {timer = setTimeout(() => reject(new Error('Passkey deadline exceeded')), 55000);})]);
+  await Promise.race([proof(), new Promise((_, reject) => {timer = setTimeout(() => reject(new Error('Browser credential deadline exceeded')), 55000);})]);
 } finally {
   clearTimeout(timer);
   if (context) await context.close();

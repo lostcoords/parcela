@@ -244,7 +244,7 @@ def browser(opts):
 
     try:
         assert reply() == 'ready'
-        print('PASS isolated Brave and virtual authenticator', flush=True)
+        print('PASS isolated Brave profile', flush=True)
         yield step
         step('end')
     finally:
@@ -291,20 +291,25 @@ def exercise(opts, step, me):
                         receive('invitation')
                         send('compare', code=step('pair'))
                         receive(result)
-                        step('rejected' if action == 'reject' else 'login')
+                        step('reject' if action == 'reject' else 'approved')
+                    step('logout')
+                    step('fresh')
+                    step('open')
                     for action, result in [('up', 'running'), ('down', 'stopped')]:
                         step(action)
                         send(result)
                         receive(result)
+                    step('park')
                     send('reboot')
                     receive('reboot')
                 else:
                     step('denied')
-                    step('login')
+                    step('bookmark')
+                    step('park')
                     send('revoke')
                     receive('revoked')
                     step('denied')
-                    step('rejected')
+                    step('reject')
                     send('logout')
                     receive('signed_out')
                     submitted = False

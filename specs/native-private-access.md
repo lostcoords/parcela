@@ -12,38 +12,30 @@ requires explicit policy. None is enabled by a checkout.
 The [local setup](native-installation.md), [boot policy](native-headless-boot.md)
 and [device enrollment](native-tailnet-enrollment.md) precede browser
 approval. Start with a fresh installation or [upgrade from a local core build](native-headless-boot.md#reproduce-in-isolation).
-The unreleased account credential snapshot and edge dispatch catalog use
-version 2. Dashboard authorizations have their own generation. Older
+The browser profile snapshot uses version 3. The edge dispatch catalog uses version 2. Dashboard authorizations have their own generation. Older
 experimental device approvals are incompatible. Never delete an existing
 account or device registry to bypass a refusal.
 
 ## Pair a control browser
 
-The intended Tower workflow uses one trusted terminal on the server. SSH
-can provide that terminal. Keep the Mac's local dashboard on its loopback
-name and use the installation device name for the remote one.
+From the Mac, run `ssh -t tower parcela ui --pair` as the enrolled owner.
+Open the printed HTTPS address in the Brave profile you want to use.
+Choose **Pair this browser**. Check the account, hostname, peer and user
+ID in SSH. Verify that both codes match, then type the code in the
+terminal. Press Enter without a code to cancel. The invitation lasts
+five minutes. Close SSH once approval finishes.
 
-1. As the enrolled account, run `parcela doctor`. Check the private
-   dashboard URL, certificate status and account connection. If the device
-   is offline, resolve that first. A local project can still run.
-2. Run `parcela ui` in the interactive SSH terminal. Press `p` then Enter to
-   pair a device, or use `parcela ui --pair` directly. In Brave
-   visit the exact HTTPS device origin shown. Check the certificate.
-   Expand **First visit on this device?**, choose **Pair this device** and create a passkey.
-3. In the terminal, verify the account and tailnet. Check the node and user
-   number against the Mac's Tailscale identity. Compare the hostname and code
-   in Brave with those in the terminal. Type the code to approve. Press
-   Enter without a code to cancel. The invitation expires after five minutes.
-4. Sign in at the device URL with the passkey. The pairing terminal can
-   now close. The URL contains no capability. Each new session requires
-   authentication, including after reboot. No SSH tunnel, worktree Service,
-   custom domain or shared local sign-in link is part of this flow.
+Bookmark the dashboard address. The same profile on that Mac can now
+open it directly. A fresh session still requires [proof from the approved
+profile](native-browser-approval.md). Anyone with access to the unlocked
+profile can use the dashboard. The Mac needs Tailscale and Brave. It
+needs no local Parcela installation, tunnel, domain or shared app.
 
-An interactive `parcela ui` on a private account reads the verified address
-before issuing any sign-in ticket. Enter exits. Press `l` then Enter for a
-local link. An unavailable private endpoint never starts pairing or falls
-back to local sign-in. Pipes and `--json ui` keep the local link contract.
-Use `parcela --json doctor` for a read-only address lookup.
+`ssh tower parcela ui` reads the verified private bookmark without a
+terminal. Use `ssh -t tower parcela ui` for the interactive menu. Press
+`p` then Enter to pair a browser, `l` then Enter for a host-local link,
+or just Enter to leave. A local pipe outside SSH and `--json ui` produce
+a one-use local sign-in link. Keep that link on the server.
 
 In **Browser access**, review the paired node and user before revoking
 a device. The signed-in browser may revoke itself. From the account CLI,
@@ -186,7 +178,7 @@ scripts/check-install-vm --archive "$ARCHIVE" "$BOOTSTRAP" "$PYTHON" "$SUDO_PACK
 Supply `--previous GUEST_BINARY` immediately after `--logout` to exercise a real upgrade before removal. Use an earlier, separately built [synthetic guest executable](../tests/fixtures/embedded/README.md#stage-a-dedicated-build) with the same fixture protocol. The guest first verifies that the staged replacement cannot uninstall the older device.
 
 N9 and N12 remain closed. The live dashboard check does not establish app
-sharing, both direct and relayed paths, renewal or physical passkey use.
+sharing, both direct and relayed paths or renewal.
 The isolated checks need no administrator action on a personal host.
 
 ## Offline Mac browser and local dashboard
@@ -197,7 +189,7 @@ context keeps two tabs open. The Mac tab talks to a temporary unprivileged
 account and the native loopback HTTPS listener. Its health response omits
 installed service diagnostics. The other tab reaches the VM over a private
 SSH standard I/O stream and a virtual serial port. It uses the regular
-dashboard, a synthetic device peer and a virtual authenticator.
+dashboard, a synthetic device peer and a fresh Brave profile.
 
 Use an authorized Mac with Brave, Node, Python and Rust. Work under a
 new directory with mode 0700. Copy only the candidate source from the
@@ -208,7 +200,7 @@ umask 077
 work=$(mktemp -d /private/tmp/parcela-XXXXXXXX)
 driver="$work/private-browser"
 mkdir "$driver"
-cp tests/fixtures/hmr/package{,-lock}.json scripts/live/native-live-browser.mjs \
+cp tests/fixtures/hmr/package{,-lock}.json scripts/live/native-{live,device}-browser.mjs \
    scripts/live/native-mac-*.mjs "$driver/"
 (cd "$driver" && npm ci --ignore-scripts --no-audit --no-fund &&
   node --test native-mac-transport.test.mjs)
@@ -237,11 +229,14 @@ a CA to its trust store. The test checks the original local session on
 each remote step, including Start, Stop, reboot, sign-in and revocation.
 It closes the temporary listener and browser. Remove the temporary driver
 and build output after testing. This proves client coexistence under the
-fixture. SSH supplies the test transport. Direct device routing, physical
-passkeys, macOS service installation and a real cold boot still require
+fixture. SSH supplies the test transport. Direct device routing,
+macOS service installation and a real cold boot still require
 separate verification.
 
 ## Live dashboard result
+
+This result covers the earlier passkey implementation. For the new
+profile-specific approval see [browser checks](native-browser-approval.md).
 
 On 20 December 2026, the third authorized disposable Linux installation
 passed the two-boot check with the `f56594e1fc41` archive. A separate Mac
@@ -296,12 +291,13 @@ boots a second time and removes the installation. It passes no key and
 creates no device. To include a client, prepare a dedicated temporary
 directory matching `/private/tmp/parcela-*/private-browser` on an authorized
 Mac with Brave, the Tailscale app, Python and Node already available.
-Place [the browser driver](../scripts/live/native-live-browser.mjs) and
+Place [the browser driver](../scripts/live/native-live-browser.mjs),
+[its shared module](../scripts/live/native-device-browser.mjs) and
 `tests/fixtures/hmr/package{,-lock}.json` there. Install those locked test
 dependencies in that directory with `npm ci --ignore-scripts --no-audit`.
 Use a verified SSH alias and add `--client ALIAS --client-dir DIRECTORY
 --tailnet EXACT_NAME` to the preflight command. This reads client status
-and starts headless Brave in a fresh profile with a virtual authenticator.
+and starts headless Brave in a fresh profile.
 It cannot verify actual dashboard access without an enrolled device.
 
 ### Before using a key
@@ -325,8 +321,7 @@ before granting any dashboard access.
 The test uses the guest's terminal to compare the code, node and user.
 It attempts a rejection, enrollment, dashboard start and stop, a cold boot,
 fresh login and revocation, then requires a logout receipt on uninstall.
-A guest pseudo-terminal and a virtual passkey do not prove the physical SSH
-or hardware authenticator experience. The test never changes host trust,
+A guest pseudo-terminal does not exercise a person's SSH session. The test never changes host trust,
 host services, tailnet policy or existing Serve rules.
 
 A dashboard timeout reports a readiness reason from the guest. A failed

@@ -2,7 +2,7 @@
 
 The Linux candidate can keep the user service for each selected login available without an interactive login. Boot activation gives the account its existing private IPC and loopback dashboard. It adds no network listener, tailnet device, browser approval or sharing permission. Each workspace stays stopped after a reboot. Opening an app URL cannot start the user service or the app.
 
-**Gate E remains closed pending verification.** This check covers the [N12 cold-boot requirement](native-ingress-contract.md). Remote device identity, pairing from a trusted terminal, passkeys, revocation, certificate renewal and direct access from Brave on a Mac require separate evidence.
+**Gate E remains closed pending verification.** This check covers the [N12 cold-boot requirement](native-ingress-contract.md). Remote device identity, pairing from a trusted terminal, browser profile persistence, revocation, certificate renewal and direct access from Brave on a Mac require separate evidence.
 
 ## Operator opt-in
 

@@ -41,21 +41,22 @@ After a reboot, the user service can answer requests without a desktop login. Ap
 
 ## Pair a browser over SSH
 
-Open the server's dashboard directly in Brave on your Mac. You need SSH for the first approval. After that, use your bookmark and passkey. A `.localhost` link opens on the Mac itself.
+Approve one browser profile on your Mac. After that, open the bookmark in that profile. You can close SSH, quit Brave or restart the server without pairing again.
 
-The administrator installs the Linux `native-tailnet` build, [enrolls the server's own device](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) and enables dashboard access and startup at boot for your login. The Mac needs Tailscale and permission to reach that device over HTTPS. You don't need a custom domain, a shared app or a copy of Parcela on the Mac.
+The administrator [enrolls the Linux server](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) and enables the private dashboard and startup at boot for your login. The Mac needs Tailscale and permission to reach the server’s Parcela device over HTTPS. You don’t need to install Parcela on the Mac.
 
-Tailscale identifies your Mac. The passkey confirms who can use the dashboard from that Mac. A session lasts up to eight hours and ends if the user service restarts. The [Mac browser check](https://github.com/lostcoords/parcela/blob/main/specs/native-private-access.md#live-dashboard-result) used a virtual authenticator. Hardware passkeys still need verification.
+**Use a profile you control.** Anyone who can use that unlocked profile can manage your projects. A different browser, profile or private window on the same Mac won’t inherit your approval.
 
-![Compare the code in the SSH terminal with Brave. Later dashboard sessions use a passkey. App visitors request access separately.](../diagrams/native-private.mmd)
+1. On the Mac, run `ssh -t HOST parcela ui --pair`. Replace `HOST` with the SSH name you use for the server. Keep the terminal open.
+2. Open the printed HTTPS address in a regular Brave window. Check the hostname. Choose **Pair this browser**.
+3. Check the account, device and network identity in the terminal. Compare the code in Brave with the one in the terminal. If they match, type the code in the terminal and press Enter. To cancel, press Enter without a code. The invitation expires after five minutes.
+4. Bookmark the dashboard and close SSH. To find the address again, run `ssh HOST parcela ui`.
 
-1. Connect to the server over SSH as your enrolled user and run `parcela ui`. To run it directly from the Mac, use `ssh -t HOST parcela ui` with your server's SSH name. Check the account and the Tailscale address. If private access is unavailable, run `parcela doctor` and check **Private access** and **Private TLS**.
-2. Choose **Pair a device** by typing `p` and pressing Enter. Keep the SSH terminal open. The invitation lasts five minutes.
-3. On the Mac, open the exact HTTPS address in Brave. Check the hostname and certificate. Expand **First visit on this device?**, select **Pair this device** and create a passkey.
-4. In SSH, check the server account and tailnet. Verify the Mac's Tailscale node and user ID. Compare the hostname and code in Brave with the ones in the terminal. Type the matching code in the terminal to approve. Press Enter without a code to cancel.
-5. Sign in with your passkey. Bookmark the address and close SSH.
+![Approve a browser over SSH once. Only that browser profile on the same device can reopen the dashboard. Visitors need their own app approval.](../diagrams/native-private.mmd)
 
-The bookmark has no sign-in token. Each new session needs your passkey. To open an app from the Mac, request [separate access](/docs/sharing). App links marked **Host only** belong to the server.
+The dashboard checks the browser and device again when a session expires. **Sign out** stops automatic sign-in. Choose **Open dashboard** to return. To end permission permanently, revoke the approval below.
+
+If you clear site data, switch profiles or replace the Mac, revoke the old approval before pairing again. To open an app on the Mac, request [separate access](/docs/sharing). **Host only** links open on the server.
 
 ## Remove a device
 

@@ -1,17 +1,11 @@
-//! Sign-in selects exactly one passkey by verified private peer.
+//! The live peer selects one profile key. A new challenge proves possession.
 use super::*;
 use std::sync::Weak;
-use webauthn_rs::prelude::{PasskeyAuthentication, PublicKeyCredential, RequestChallengeResponse};
 
-const SESSION: Duration = Duration::from_secs(12 * 60 * 60);
-
-pub(super) struct Assertion {
-    pub(super) browser: Browser,
-    state: PasskeyAuthentication,
-}
+const SESSION: Duration = Duration::from_secs(8 * 60 * 60);
 
 /// Held server-side behind a separate random session cookie. Neither the
-/// WebAuthn challenge cookie nor a local dashboard ticket is a session.
+/// browser challenge cookie nor a local dashboard ticket is a session.
 #[must_use]
 pub struct Session {
     expires: Duration,
@@ -34,25 +28,17 @@ impl Session {
 }
 
 impl Agent {
-    pub fn begin_login(&mut self, peer: &Peer) -> Result<Challenge<RequestChallengeResponse>> {
+    pub fn begin_login(&mut self, peer: &Peer) -> Result<Challenge> {
         self.attempt(peer)?;
         let device = self.devices.get_mut(&peer.node).ok_or(Denied)?;
         require(device.record.user == peer.user)?;
-        let (options, state) = self
-            .verifier
-            .start_passkey_authentication(std::slice::from_ref(&device.record.passkey))
-            .map_err(|_| Denied)?;
-        let (browser, challenge) = Browser::issue(peer, options);
-        // A newer challenge supersedes the old one for this peer. Two
-        // completions cannot race against an obsolete signature counter.
-        device.challenge = Some(Assertion { browser, state });
+        let (browser, challenge) = Browser::issue(peer)?;
+        device.challenge = Some(browser);
         Ok(challenge)
     }
 
-    /// Update the account-private counter and backup flags durably before
-    /// accepting a login. The callback must recheck the protected binding
-    /// and refuse a retired record, even when the counter did not change.
-    /// Query live transport evidence on each call to current.
+    /// A fresh login only reads the approved profile. The caller must
+    /// recheck the exact binding and the account's durable record.
     pub(super) fn finish_login(
         &mut self,
         peer: &Peer,
@@ -65,42 +51,20 @@ impl Agent {
         let device = self.devices.get_mut(&peer.node).ok_or(Denied)?;
         let pending = device
             .challenge
-            .take_if(|a| a.browser.accepts(peer, cookie))
+            .take_if(|a| a.accepts(peer, cookie))
             .ok_or(Denied)?;
-        let response: PublicKeyCredential = decode(body)?;
-        require(
-            response.type_ == "public-key"
-                && response
-                    .get_user_unique_id()
-                    .is_none_or(|id| id == device.record.handle.as_bytes()),
+        decode::<Assertion>(body)?.verify(
+            &pending.options,
+            &self.origin,
+            &device.record.public_key,
         )?;
-        exact_client(&response.response.client_data_json, &self.origin)?;
-        let verified = self
-            .verifier
-            .finish_passkey_authentication(&response, &pending.state)
-            .map_err(|_| Denied)?;
-        require(verified.user_verified() && pending.browser.accepts(peer, cookie))?;
-        let mut writing = false;
-        let result = CommitGuard::run(
-            &self.edge,
-            peer,
-            pending.browser.expires,
-            &current,
-            |guard| {
-                device
-                    .record
-                    .passkey
-                    .update_credential(&verified)
-                    .ok_or(Denied)?;
-                writing = true;
-                commit(&device.record, guard)
-            },
-        );
-        if result.is_err() && writing {
-            // An uncertain binding or uncommitted counter also closes existing
-            // sessions. Recover only from a reconciled pair of stores.
-            self.devices.remove(&peer.node);
-            return Err(Denied);
+        let result = CommitGuard::run(&self.edge, peer, pending.expires, &current, |guard| {
+            commit(&device.record, guard)
+        });
+        if result.is_err() {
+            // A loss of authority closes existing sessions too. Retain the
+            // durable approval so a healthy connection can prove it again.
+            device.active = None;
         }
         let approval = result?;
         // A fresh incarnation requires its own sign-in. Even if a transport
@@ -129,7 +93,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_does_not_outlive_twelve_hours_or_its_exact_agent_binding() {
+    fn login_does_not_outlive_eight_hours_or_its_exact_service_binding() {
         let peer = Peer::verified(Uuid::from_u128(1), "test", "mac", 7, 10).unwrap();
         let active = Arc::new(peer.clone());
         let mut session = Session::issue(&active);

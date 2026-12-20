@@ -65,7 +65,7 @@ A normal stop keeps workspace data and names. Retirement gives up the names. A f
 
 ## Browser access
 
-The dashboard and apps use different origins. A one-use local link opens a dashboard session. Application pages receive no dashboard credentials. The optional [private dashboard](/docs/shared-machines#pair-a-browser-over-ssh) binds a browser passkey to a specific network peer and account.
+The dashboard and apps use different origins. A one-use local link opens a dashboard session. Application pages receive no dashboard credentials. The optional [private dashboard](/docs/shared-machines#pair-a-browser-over-ssh) checks the approved browser profile, network device and account before opening a session.
 
 ![The terminal approves a browser once. Dashboard sign-in and permission to open an app remain separate.](../diagrams/native-private.mmd)
 

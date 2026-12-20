@@ -1,16 +1,17 @@
-//! Account-side ceremonies for the gated private dashboard.
+//! Account-side browser approvals for the gated private dashboard.
 //!
 //! A trusted caller supplies the installation, account and authenticated
 //! transport evidence. No browser field can select an account or a device.
 //! Serialize access to one Account per enrollment. Only public credential
 //! records and protected dispatch metadata may be persisted.
 //! The HTTP boundary owns same-origin admission, cookies and stream shutdown.
-//! This crate is independent of both shipped binaries.
+//! Only builds with private dashboard support link this verifier.
 #![forbid(unsafe_code)]
 
 mod channel;
 mod login;
 mod pairing;
+mod proof;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -19,18 +20,19 @@ pub use channel::{Channel, CommitGuard};
 pub use login::Session;
 use pairing::Pairing;
 pub use pairing::{Review, Window};
+pub use proof::Options;
+use proof::{Assertion, Registration};
 use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 pub use storage::{Account, Binding, Event, Status, Store, Suspension};
 use uuid::Uuid;
-use webauthn_rs::prelude::{Passkey, Url, Webauthn, WebauthnBuilder};
 
 pub const COOKIE: &str = "__Host-parcela-ceremony";
 const CHALLENGE: Duration = Duration::from_secs(120);
 const LIMIT: usize = 32;
-const BODY: usize = 64 * 1024;
+const BODY: usize = 512;
 
 /// One outward-facing error. A public page must not reveal account inventory,
 /// the reason a credential failed verification or details of the response.
@@ -187,8 +189,7 @@ struct Record {
     scope: Scope,
     node: String,
     user: u64,
-    handle: Uuid,
-    passkey: Passkey,
+    public_key: Vec<u8>,
 }
 
 impl Record {
@@ -197,41 +198,38 @@ impl Record {
             self.scope == *scope
                 && identifier(&self.node)
                 && self.user != 0
-                && !self.handle.is_nil()
-                && !self.passkey.cred_id().is_empty()
-                && !existing.any(|old| {
-                    old.node == self.node
-                        || old.handle == self.handle
-                        || old.passkey == self.passkey
-                }),
+                && proof::valid_key(&self.public_key)
+                && !existing.any(|old| old.node == self.node || old.public_key == self.public_key),
         )
     }
 
-    /// For the machine's cross-enrollment uniqueness constraint. The public
-    /// credential and its signature counter stay private to the account.
+    /// Only this digest crosses the account boundary to enforce uniqueness.
     fn credential_digest(&self) -> [u8; 32] {
-        Sha256::digest(self.passkey.cred_id()).into()
+        Sha256::digest(&self.public_key).into()
     }
 }
 
 /// Send only options in JSON. Set a new host-only, single-purpose cookie on
 /// each challenge. Pass exactly one cookie value to the matching finish call.
-pub struct Challenge<T> {
-    pub options: T,
+pub struct Challenge {
+    pub options: Options,
     pub set_cookie: String,
 }
 
 struct Browser {
+    options: Options,
     digest: [u8; 32],
     peer: Peer,
     expires: Duration,
 }
 
 impl Browser {
-    fn issue<T>(peer: &Peer, options: T) -> (Self, Challenge<T>) {
+    fn issue(peer: &Peer) -> Result<(Self, Challenge)> {
+        let options = Options::fresh()?;
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        (
+        Ok((
             Self {
+                options: options.clone(),
                 digest: Sha256::digest(token.as_bytes()).into(),
                 peer: peer.clone(),
                 expires: now() + CHALLENGE,
@@ -243,7 +241,7 @@ impl Browser {
                     CHALLENGE.as_secs()
                 ),
             },
-        )
+        ))
     }
 
     fn accepts(&self, peer: &Peer, token: &[u8]) -> bool {
@@ -256,7 +254,7 @@ impl Browser {
 
 struct Device {
     record: Record,
-    challenge: Option<login::Assertion>,
+    challenge: Option<Browser>,
     active: Option<Arc<Peer>>,
 }
 
@@ -264,7 +262,6 @@ pub struct Agent {
     edge: channel::Edge,
     scope: Scope,
     origin: String,
-    verifier: Webauthn,
     pairing: Option<Pairing>,
     devices: HashMap<String, Device>,
     attempts: Vec<(String, Duration)>,
@@ -276,20 +273,10 @@ impl Agent {
     fn new(scope: Scope, records: impl IntoIterator<Item = Record>) -> Result<Self> {
         scope.check()?;
         let origin = format!("https://{}", scope.fqdn);
-        let url = Url::parse(&origin).map_err(|_| Denied)?;
-        let verifier = WebauthnBuilder::new(&scope.fqdn, &url)
-            .map_err(|_| Denied)?
-            .rp_name("Parcela")
-            .allow_any_port(false)
-            .allow_subdomains(false)
-            .timeout(CHALLENGE)
-            .build()
-            .map_err(|_| Denied)?;
         let mut agent = Self {
             edge: channel::Edge::default(),
             scope,
             origin,
-            verifier,
             pairing: None,
             devices: HashMap::new(),
             attempts: Vec::new(),
@@ -349,7 +336,7 @@ impl Agent {
         }
         if let Some(device) = self.devices.get_mut(&peer.node) {
             // A delayed disconnect must leave a newer incarnation alone.
-            device.challenge.take_if(|a| &a.browser.peer == peer);
+            device.challenge.take_if(|a| &a.peer == peer);
             device.active.take_if(|current| current.as_ref() == peer);
         }
     }
@@ -367,19 +354,4 @@ impl Agent {
 fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
     require(body.len() <= BODY)?;
     serde_json::from_slice(body).map_err(|_| Denied)
-}
-
-// Require the literal top-level HTTPS origin in addition to the library's
-// WebAuthn checks. Never accept an embedded or related-origin ceremony.
-fn exact_client(body: &[u8], expected: &str) -> Result<()> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Client<'a> {
-        origin: &'a str,
-        #[serde(default)]
-        cross_origin: bool,
-        top_origin: Option<&'a str>,
-    }
-    let c: Client<'_> = serde_json::from_slice(body).map_err(|_| Denied)?;
-    require(c.origin == expected && !c.cross_origin && c.top_origin.is_none())
 }

@@ -1,10 +1,10 @@
 //! Owner-only management of existing dashboard credentials. Only the owner
 //! terminal may invite or approve a device. Browser requests never contain
-//! a passkey, a credential digest, an enrollment ID or a peer supplied as
+//! a browser key, a credential digest, an enrollment ID or a peer supplied as
 //! authority for a write.
 use super::{Access, Agent, browser::Session, policy};
 use anyhow::{Context, Result, bail, ensure};
-use parcela_passkey::Status;
+use parcela_browser::Status;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
@@ -188,7 +188,7 @@ impl Agent {
                 .credentials
                 .try_lock()
                 .map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
-            // Validate the live passkey first, then take the browser lock.
+            // Validate the live profile approval first, then take the browser lock.
             // Keep the credential writer through the exact-binding commit.
             let current = if let Session::Private(id, remote) = &session {
                 remote.check_locked(&access, &mut state, id)?;
@@ -225,7 +225,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use parcela_passkey::{Binding, Scope};
+    use parcela_browser::{Binding, Scope};
 
     fn record(scope: &Scope, credential: u8, active: bool) -> Status {
         Status {

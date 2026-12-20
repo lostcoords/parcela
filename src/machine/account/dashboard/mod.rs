@@ -86,7 +86,7 @@ fn asset(path: &str, headers: &HeaderMap) -> Option<Reply> {
         let mut page = reply(
             StatusCode::OK,
             "text/html; charset=utf-8",
-            r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>Open Parcela</title><main><h1>Open Parcela</h1><p>You followed a link from outside the dashboard.</p><p><a href="/" rel="noreferrer">Continue to your dashboard</a></p><p>To sign in, run <code>parcela ui</code> in your terminal.</p></main></html>"#,
+            r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>Open Parcela</title><main><h1>Open Parcela</h1><p>You followed a link from outside the dashboard.</p><p><a href="/" rel="noreferrer">Continue to your dashboard</a></p><p>Check the address before continuing.</p></main></html>"#,
         );
         page.headers_mut().insert("content-security-policy",header::HeaderValue::from_static(
             "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

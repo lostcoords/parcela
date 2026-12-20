@@ -16,7 +16,7 @@ use crate::machine::{
     policy::digest,
 };
 use anyhow::{Context, Result, bail, ensure};
-use parcela_passkey::{Binding, Scope};
+use parcela_browser::{Binding, Scope};
 use parcela_tsnet::{Authority, Binding as PeerId, Device, LossReason};
 use std::{
     collections::{HashMap, VecDeque},

@@ -73,6 +73,42 @@ class DeviceProofTest(unittest.TestCase):
         read.assert_called_once_with(16384)
         self.assertEqual(output.getvalue(), "FAIL guest receipt reply_timeout\n")
 
+    def test_existing_browser_must_lose_its_session_before_bookmark_and_after_revocation(self):
+        actions = []
+        opts = SimpleNamespace(state=Path("unused"), key_file="unused")
+        receipt = {"device": {"fqdn": "approved.example"}}
+
+        @contextmanager
+        def fake_boot(opts, mode):
+            actions.append(mode)
+
+            def receive(action):
+                if action == "receipt":
+                    return {"receipt": receipt}
+                if action in ("declined", "approved", "revoked", "signed_out"):
+                    actions.append("guest " + action)
+
+            yield lambda *args, **values: None, receive
+
+        def browser(action, **values):
+            actions.append(action)
+            if action == "connect":
+                self.assertEqual(values["host"], receipt["device"]["fqdn"])
+            if action == "pair":
+                return "fixture"
+
+        with (patch.object(host, "boot", fake_boot), patch.object(host, "pin"),
+              patch.object(host, "read_key", return_value="fixture"),
+              patch.object(host, "verify_receipt"), patch.object(host, "retire") as retire):
+            host.exercise(opts, browser, {"node": "client", "user": 1})
+            retire.assert_not_called()
+        self.assertEqual(actions, [
+            "install", "connect", "pair", "guest declined", "reject", "pair", "guest approved",
+            "approved", "logout", "fresh", "open", "up", "down", "park",
+            "reboot", "denied", "bookmark", "park", "guest revoked", "denied", "reject", "guest signed_out",
+        ])
+        self.assertEqual(opts.retirement, "signed_out")
+
     def test_automatic_retirement_reports_outcome_without_masking_proof_failure(self):
         @contextmanager
         def fake_boot(opts, mode):

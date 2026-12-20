@@ -25,19 +25,3 @@ accepted = ["ISC"]
 
 [aws-lc-sys]
 accepted = ["ISC"]
-
-# Only the optional Linux passkey build links these MPL crates.
-[crypto-glue]
-accepted = ["MPL-2.0"]
-
-[webauthn-attestation-ca]
-accepted = ["MPL-2.0"]
-
-[webauthn-rs]
-accepted = ["MPL-2.0"]
-
-[webauthn-rs-core]
-accepted = ["MPL-2.0"]
-
-[webauthn-rs-proto]
-accepted = ["MPL-2.0"]

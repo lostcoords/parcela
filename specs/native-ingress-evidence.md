@@ -16,7 +16,7 @@ changes to another installation or a public release.
 | B · Forwarding | [Rails, Vite and H2](native-rails-evidence.md), HTTP cases, cancellation and [two-account budgets](native-budget-evidence.md) on Linux | Keep HTML unchanged. Gate optional widget injection independently |
 | C · Trust | [Exact issuer, chain rotation and selective removal](native-ingress-issuer.md), temporary Linux browser trust, read-only Apple policy | Confirm system approval and retirement on disposable macOS. Verify the distribution-specific tools before claiming support |
 | D · Installation | [Installed Linux lifecycle](native-lifecycle-evidence.md), [listener ownership](native-listener-evidence.md), [worktrees](native-worktrees.md), [Compose](native-compose.md) and [boot](native-headless-boot.md) | Exercise clean multi-user macOS installation, launchd, logout, recovery and removal. Verify physical sleep separately from guest S3 |
-| E · Dashboard | [Mac Brave over a live device](native-private-access.md#live-dashboard-result), HTTPS, pairing with a virtual authenticator, boot and revocation | Verify a person's complete approval over SSH, platform passkey, live peer loss and certificate renewal |
+| E · Dashboard | [Browser approval](native-browser-approval.md) and [previous live HTTPS check](native-private-access.md#live-dashboard-result) | Verify the current browser profile flow over SSH, live peer loss and certificate renewal |
 | E · Sharing | [LAN](native-lan.md), [device](native-private-access.md) and both private naming strategies in isolated tests | Verify both app naming strategies on real devices, direct and relayed paths, renewal, withdrawal and retirement on supported hosts |
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
@@ -58,6 +58,8 @@ network, live review and release requirements in the table above open.
 ## Tower pilot on 20 December 2026 UTC
 
 ### Private dashboard
+
+This records the earlier `f56594e1fc41` pilot. [Browser profile approval](native-browser-approval.md) subsequently replaced the passkey flow.
 
 The verified Linux `native-lan,native-tailnet` archive at `f56594e1fc41`
 passed 46 installation checks. A separate [four-boot upgrade](native-headless-boot.md#reproduce-in-isolation)
@@ -255,7 +257,7 @@ section records the optional installed builds.
 | [Visitor pairing](native-browser-approval.md) | Two profiles in each browser, per-visitor denial, approval, stream revocation and full withdrawal | Synthetic private peer |
 | [B9](native-late-evidence.md) at `760ab57d` | Both browsers kept the same verified Rails and Vite processes. An unconfigured Host returned the application's 403. | Synthetic device listener in KVM |
 | [Embedded network](embedded-tsnet.md) | Two test nodes, exact private peer and destination, returning peer lost the old grant | Isolated control plane. Real tailnet administration is unverified. |
-| [N12 ceremony](native-passkey-evidence.md) | Both Linux browsers used virtual authenticators and a temporary trust store. | No installed remote account agent. Channel restart, durable commit and disconnect evidence still need independent checks. |
+| [N12 ceremony](native-browser-approval.md) | Both Linux browsers used virtual authenticators and a temporary trust store. | No installed remote account agent. Channel restart, durable commit and disconnect evidence still need independent checks. |
 | [B10 and B11](native-review-channel.md) | Both browsers opened the guest at its root. Early Stop, ticket replay denial, sibling traffic, withdrawal and exit passed. | Fixed offline images and synthetic approval. No GitHub or live private device. |
 
 At `f013a8b2`, Linux passed the released and native checks, including 161
@@ -287,7 +289,7 @@ tailnet, public issuance or Mac-to-Tower evidence.
 | --- | --- | --- |
 | [N2 and B9](native-late-evidence.md) at `7ecd0456` | 100 cycles in 92.1 seconds, 12 edits in each browser and 921 and 920 SSE events across the two browsers. No reconnect. | Rails and Vite in the local guest. Late sharing used a test peer. |
 | [N6 and N7](native-budget-evidence.md) at `8c21cea6` | Three 600-request phases stayed below 15.12 ms at p99. No descriptor growth. Added p95 was 0.737 ms and peak incremental RSS was 1,336 KiB during 256 MiB transfers. | Two real guest accounts on Linux loopback. |
-| [N12](native-passkey-evidence.md) at `89b902a4` | Twelve checks in two boots. Brave and Chromium signed in with separate accounts. Interrupted comparison released the verifier. HTTP and fresh login were denied after removal. CLI suspension survived loss of the edge. Targeted dashboard revocation preserved the other sessions. | Virtual authenticators, guest PTYs, isolated NSS trust and synthetic SDK. |
+| [N12](native-browser-approval.md) at `89b902a4` | Twelve checks in two boots. Brave and Chromium signed in with separate accounts. Interrupted comparison released the verifier. HTTP and fresh login were denied after removal. CLI suspension survived loss of the edge. Targeted dashboard revocation preserved the other sessions. | Virtual authenticators, guest PTYs, isolated NSS trust and synthetic SDK. |
 | [LAN](native-lan.md) at `7621ef18` | Eleven installed checks plus owner and visitor browser runs in Chromium and Brave. A frozen Avahi reset prevented premature reuse. | A guest-only Ethernet pair. A first run ended without a usable traceback. The diagnostic rerun passed. |
 | N9 at `ae76ded0` | Thirty-eight Linux installation checks with the actual SDK archive linked. A previous IPC version could not submit a valid stop. A slow stop hook waited for the online edge to release the run. | No enrollment, no network interface outside loopback. |
 | N9 at `b9fe156a` | Eleven installed app checks passed. Two Services, authority and destination rejection, separate browser consent, app-only cookie forwarding, SSE withdrawal, wrong and missing wildcard PEMs, operator domains with zero Service listeners and exact retirement guidance for each account. | A separate synthetic build, with operator and Service test PEMs. |

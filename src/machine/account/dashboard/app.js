@@ -2,6 +2,7 @@
   'use strict';
 
   const privateDevice = document.documentElement.hasAttribute('data-device');
+  const autoOpen = 'parcela:auto-open';
   let ticket = privateDevice ? null : window.parcelaTicket;
   delete window.parcelaTicket;
 
@@ -132,10 +133,16 @@
     $('#notice').replaceChildren();
     $('#gate').hidden = false;
     const again = privateDevice
-      ? button('Sign in with passkey', () => location.replace('/sign-in'), { classes: 'primary' })
+      ? button('Open dashboard', () => location.replace('/sign-in'), { classes: 'primary' })
       : div('sign-in', 'Run ', code('parcela ui'), ' on this computer and open the one-use link here.');
     $('#connection').replaceChildren(message, again);
     document.title = 'Sign in · Parcela';
+  }
+
+  function signIn(message) {
+    if (session.signal.aborted) return;
+    end(message);
+    if (privateDevice) location.replace('/sign-in');
   }
 
   async function api(path, body) {
@@ -159,7 +166,7 @@
       throw new Error(body ? 'Lost connection. Check the latest state before trying again.' : 'Cannot reach your user service. Run parcela doctor on the host.');
     }
     if (response.status === 401) {
-      end('Sign in to manage your environments.');
+      signIn('Sign in to manage your environments.');
       throw new Error();
     }
     const data = await response.json().catch(() => null);
@@ -197,6 +204,7 @@
         throw new Error('Your user service sent an incomplete response.');
       }
       const first = !state;
+      if (first && privateDevice) sessionStorage.removeItem('parcela:opening');
       const render = first || !network.hidden || changed(state, data);
       if (view === 'routes' && !first && (reason === 'manual' || reservationsChanged(state, data))) {
         readReservations();
@@ -232,6 +240,16 @@
 
   async function connect() {
     if (location.protocol !== 'https:' || window.top !== window) return end('Open the secure dashboard in a separate tab.');
+    if (privateDevice) {
+      try {
+        if (localStorage.getItem(autoOpen) === '0') return signIn('Signed out.');
+      } catch {
+        return signIn('Allow site data to open the dashboard.');
+      }
+      window.addEventListener('storage', event => {
+        if (event.key === autoOpen && event.newValue === '0') signIn('Signed out.');
+      }, { signal: session.signal });
+    }
     if (ticket) {
       try {
         const login = api('/login', { ticket });
@@ -1098,8 +1116,8 @@
       ...(certificate?.expires_at ? { Expires: expiry(certificate.expires_at) } : {})
     }));
     if (remote.ready) {
-      dashboard.append(element('h3', '', 'Pair a device'),
-        note('Run this command on the host, locally or over SSH. Open the HTTPS address it prints on the device you want to pair. Check the device and code before approving.'),
+      dashboard.append(element('h3', '', 'Pair a browser'),
+        note('Run this command on the host, locally or over SSH. Open the HTTPS address in the browser you want to pair. Check the device and code before approving.'),
         code('parcela ui --pair'));
     } else {
       dashboard.append(note({
@@ -1116,7 +1134,7 @@
     } else if (!remote.devices.length) {
       devices.append(note('No devices are paired with your account.'));
     } else {
-      devices.append(note('Only devices paired with your account appear here.'));
+      devices.append(note('Approval applies only to the paired browser on each device.'));
       for (const device of remote.devices) {
         const row = div('paired-device',
           div('device-name', code(clean(device.node)), text('Tailscale user ' + clean(device.user), 'muted')),
@@ -1141,7 +1159,7 @@
     }
     cards.append(section('This browser',
       fields({ Account: state.account.alias, Dashboard: code(location.origin), Access: privateDevice ? 'Private device session' : 'Local management session' }),
-      note(privateDevice ? 'Signing out ends this session. Use your passkey to return.' : 'Signing out ends this session. Run parcela ui on this computer to sign in again.'),
+      note(privateDevice ? 'Signing out pauses automatic sign-in in this browser. Choose Open dashboard to return.' : 'Signing out ends this session. Run parcela ui on this computer to sign in again.'),
       button('Sign out', signOut, { glyph: 'logout' })),
     section('Local applications', icon('monitor'),
       note('Other users on this machine can open a published local URL. Applications manage their own sign-in.'),
@@ -1384,7 +1402,7 @@
       dialog.removeAttribute('aria-busy');
     }
     if (session.signal.aborted) return;
-    if (done && path === '/logout') return end('Signed out.');
+    if (done && path === '/logout') return signIn('Signed out.');
     if (done) {
       if (confirmation) closeDialog();
       notify(success);
@@ -1401,7 +1419,13 @@
   function signOut() {
     openDialog('Sign out of Parcela?');
     panel.append(note('Your applications will keep running after you sign out.'));
-    footer.append(button('Sign out', () => save('/logout', {}), { classes: 'primary' }));
+    footer.append(button('Sign out', () => {
+      if (privateDevice) {
+        // Pause other tabs before the session expires under their next poll.
+        try { localStorage.setItem(autoOpen, '0'); } catch { /* Still end the server session. */ }
+      }
+      save('/logout', {});
+    }, { classes: 'primary' }));
   }
 
   // Only enable the confirmation after the user service binds this tab's

@@ -192,7 +192,7 @@ fn apply_policy(tx: &Transaction<'_>, p: &Policy) -> Result<bool> {
     // Only a subsequent explicit re-enrollment can remove that ID, after
     // the old proof is gone and the entire account store was retired.
     // This also works if the device was offline for both policy changes.
-    // Keep credentials as tombstones so an old passkey can never be reused.
+    // Keep credentials as tombstones so an old browser key can never be reused.
     let mut counts = HashMap::new();
     for slot in list(tx, p, None)? {
         let owner = slot.binding.scope().enrollment();

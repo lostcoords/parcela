@@ -1,6 +1,6 @@
 //! A single writer owns public credential records and their activation state.
 //! Only the protected machine channel can attest a peer-to-enrollment binding.
-//! Neither the edge nor the browser receives the verifier's public key.
+//! Only a digest of the public key is used in the dispatch catalog.
 use super::*;
 use files::Files;
 use rustix::process::getuid;
@@ -98,7 +98,7 @@ enum Phase {
 
 const HISTORY: usize = 64;
 
-/// No account ID, passkey, binding digest or session material. These events
+/// No account ID, browser key, binding digest or session material. These events
 /// live in the same private snapshot as the decision they describe.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,7 +149,7 @@ struct Snapshot {
 impl Snapshot {
     fn check(&self, scope: &Scope) -> Result<()> {
         require(
-            self.version == 2
+            self.version == 3
                 && self.owner == getuid().as_raw()
                 && self.scope == *scope
                 && self.entries.len() <= LIMIT
@@ -160,7 +160,7 @@ impl Snapshot {
                     .all(|event| identifier(&event.node) && event.user != 0),
         )?;
         // Validate staged records too. A second registration may never take
-        // over a reserved peer, handle or credential ID.
+        // over a reserved peer or browser key.
         scope.check()?;
         let mut digests = std::collections::HashSet::new();
         for (index, entry) in self.entries.iter().enumerate() {
@@ -222,16 +222,11 @@ pub struct Store {
     state: Snapshot,
 }
 
-enum Write<'a> {
-    Register(Option<&'a Binding>),
-    Update,
-}
-
 impl Store {
     pub fn initialize(path: &Path, scope: Scope) -> Result<Self> {
         scope.check()?;
         let state = Snapshot {
-            version: 2,
+            version: 3,
             owner: getuid().as_raw(),
             scope,
             entries: Vec::new(),
@@ -321,28 +316,18 @@ impl Store {
         Ok(())
     }
 
-    fn stage(&mut self, record: &Record, write: Write<'_>) -> Result<Binding> {
+    fn stage(&mut self, record: &Record, previous: Option<&Binding>) -> Result<Binding> {
         let binding = Binding::of(record);
         let mut next = self.state.clone();
-        let replacing = match write {
-            Write::Register(None) => None,
-            Write::Register(Some(old)) => {
-                let old_entry = next.entries.remove(next.index(old)?);
-                require(
-                    old_entry.phase != Phase::Active
-                        && old_entry.replacing.is_none()
-                        && binding.replaces(old),
-                )?;
-                Some(old.clone())
-            }
-            Write::Update => {
-                let old_entry = next.entries.remove(next.index(&binding)?);
-                require(
-                    old_entry.phase == Phase::Active && old_entry.record.handle == record.handle,
-                )?;
-                None
-            }
-        };
+        if let Some(old) = previous {
+            let old_entry = next.entries.remove(next.index(old)?);
+            require(
+                old_entry.phase != Phase::Active
+                    && old_entry.replacing.is_none()
+                    && binding.replaces(old),
+            )?;
+        }
+        let replacing = previous.cloned();
         next.entries.push(Entry {
             record: record.clone(),
             phase: Phase::Staged,
@@ -402,7 +387,7 @@ impl Account {
         let (record, approval) = self
             .agent
             .confirm(window, code, &current, |record, guard| {
-                let next = self.store.stage(record, Write::Register(expected))?;
+                let next = self.store.stage(record, expected)?;
                 require(bind(expected, &next, guard)? == next)
             })?;
         let binding = Binding::of(&record);
@@ -413,8 +398,8 @@ impl Account {
         Ok(binding)
     }
 
-    /// Keep the updated counter unavailable until the edge confirms the
-    /// exact binding and the verifier rechecks authority and the deadline.
+    /// Login does not replace a durable approval. Verify both stores while
+    /// the initial challenge and the same live peer are still current.
     pub fn finish_login(
         &mut self,
         peer: &Peer,
@@ -426,21 +411,13 @@ impl Account {
         let (session, approval) =
             self.agent
                 .finish_login(peer, cookie, body, &current, |record, guard| {
-                    let binding = self.store.stage(record, Write::Update)?;
-                    require(verify(&binding, guard)? == binding)
+                    self.store.files.verify()?;
+                    let binding = Binding::of(record);
+                    require(verify(&binding, guard)? == binding)?;
+                    self.store.files.verify()?;
+                    Ok(())
                 })?;
-        let device = self.agent.devices.get(peer.node()).ok_or(Denied)?;
-        let binding = Binding::of(&device.record);
-        if self
-            .store
-            .activate(&binding, || {
-                approval.verify(&self.agent.edge, &current).is_ok()
-            })
-            .is_err()
-        {
-            self.agent.devices.remove(peer.node());
-            return Err(Denied);
-        }
+        approval.verify(&self.agent.edge, &current)?;
         Ok(session)
     }
 

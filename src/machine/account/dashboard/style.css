@@ -104,6 +104,19 @@ p { line-height: 1.65 }
   display: grid; justify-items: center; align-content: center; gap: 15px;
   min-height: 88vh; max-width: 400px; margin: auto; padding: 20px; text-align: center;
 }
+main#gate { margin: 0 auto; width: 100%; max-width: 440px; padding: clamp(12px, 4vw, 24px); grid-template-columns: minmax(0, 1fr) }
+main#gate p { text-wrap: balance }
+#gate #host { font: 13px/1.5 var(--mono); color: var(--secondary); margin-top: -8px }
+#gate output {
+  font: 600 26px/1.4 var(--mono); letter-spacing: .08em; color: var(--accent);
+  background: var(--active); padding: 10px 18px; border-radius: 10px;
+}
+#pairing {
+  display: grid; gap: 14px; text-align: left; padding: clamp(14px, 4vw, 20px); color: var(--secondary);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+}
+#pairing > code { background: var(--soft); color: var(--ink); padding: 10px; border-radius: 7px; user-select: all; white-space: pre; overflow: auto }
+#pairing button, #login { min-height: 42px; font-size: 14px }
 #connection { color: var(--muted) }
 .sign-in { margin-top: 15px }
 .sign-in code, .ports code { background: var(--soft); border: 1px solid var(--line); padding: 3px 6px; border-radius: 5px }
@@ -408,11 +421,3 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   .row > .actions button { padding-inline: 6px }
   .row > .actions .icon { display: none }
 }
-
-
-main#gate { margin: 0 auto; width: 100%; padding: 24px; }
-#gate #host { font-family: var(--mono, monospace); overflow-wrap: anywhere; }
-#gate output { font: 600 24px/1.4 var(--mono, monospace); letter-spacing: .08em; }
-#gate details { border-top: 1px solid var(--line); padding-top: 20px; margin-top: 6px; }
-#gate summary { cursor: pointer; color: var(--muted); }
-#gate details p { margin: 15px 0; }

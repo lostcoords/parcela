@@ -86,6 +86,7 @@ fn exact_scope_owner_and_schema_are_required_even_when_empty() {
     let bytes = fs::read(&data).unwrap();
     let original: serde_json::Value = serde_json::from_slice(&bytes[32..]).unwrap();
     for (name, value) in [
+        ("version", 2),
         ("version", 4),
         ("owner", getuid().as_raw().wrapping_add(1)),
         ("unknown", 0),

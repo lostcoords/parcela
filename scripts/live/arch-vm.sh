@@ -126,6 +126,16 @@ boot_centiseconds() {
     echo "$((10#${uptime/./}))"
 }
 
+# Device guests retain browser profiles or an old binary for a staged
+# upgrade. Size the image and QEMU's file limit from the same byte count.
+guest_disk_limit() {
+    local mib=128
+    if [[ $1 == device-* && ( -f "$root/previous-device" || -f "$root/suite/native-device-browser.mjs" ) ]]; then
+        mib=256
+    fi
+    echo "$((mib * 1024 * 1024))"
+}
+
 run_guest() {
     local seconds=$1 cpus=$2 output=${3:-$tmp}
     # A writable raw disk requires a file limit covering its final offset.
@@ -134,10 +144,7 @@ run_guest() {
     local marker=
     if [[ -n ${5:-} ]]; then
         [[ $5 =~ ^[a-z]+-[a-z]+$ && -f task.raw ]] || return 2
-        file_limit=$((128 * 1024 * 1024))
-        if [[ $5 == device-* && -f "$root/previous-device" ]]; then
-            file_limit=$((256 * 1024 * 1024))
-        fi
+        file_limit=$(guest_disk_limit "$5")
         [[ $(stat -c '%s' task.raw) -le $file_limit ]] || return 2
         disk=(-drive "file=task.raw,format=raw,if=none,id=task"
               -device "virtio-blk-pci,drive=task,serial=$5")

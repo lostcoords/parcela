@@ -75,7 +75,7 @@ impl Ticket {
             | (Expected::Logout, Reply::SignedOut) => Ok(()),
             (Expected::Challenge, Reply::Challenge { cookie, .. }) => {
                 let token = cookie
-                    .strip_prefix(parcela_passkey::COOKIE)
+                    .strip_prefix(parcela_browser::COOKIE)
                     .and_then(|v| v.strip_prefix('='))
                     .and_then(|v| v.split(';').next())
                     .context(UNAVAILABLE)?;

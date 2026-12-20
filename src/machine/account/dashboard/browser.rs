@@ -153,7 +153,7 @@ impl Browser {
     }
 
     /// Private device actions already hold their credentials lock. They
-    /// check passkey authority separately before checking this browser ID.
+    /// check profile approval separately before checking this browser ID.
     pub(super) fn check_id(&self, id: &str) -> Result<u64> {
         let mut a = self.0.lock().expect("session lock");
         let now = ipc::stamp()?;

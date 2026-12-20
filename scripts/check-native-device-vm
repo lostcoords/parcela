@@ -49,6 +49,7 @@ if [[ $mode == --review-vm ]]; then
 elif [[ $mode == dashboard || $mode == --apps ]]; then
     # shellcheck source=scripts/live/native-browser-runtime.sh
     source "$base/scripts/live/native-browser-runtime.sh"
+    install -m644 "$base/scripts/live/native-device-browser.mjs" "$root/suite/"
     guest_memory_mb=6144
 fi
 install -m644 "$base"/scripts/live/native-{app,device}.py "$root/"
@@ -98,10 +99,9 @@ unlink "$root/init"
 install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
 pack_guest
 cd "$tmp"
-# A staged upgrade keeps the old binary until the atomic replacement.
-if [[ -n $previous ]]; then truncate -s 256M task.raw; else truncate -s 128M task.raw; fi
+truncate -s "$(guest_disk_limit device-install)" task.raw
 if [[ $mode == --mac-client ]]; then
-    # Keep the browser and its virtual authenticator through both boots.
+    # Keep the isolated Brave profile through both boots.
     # Neither host accepts network connections from the guest.
     mkfifo -m600 browser.in browser.out
     exec {incoming}<>browser.in {outgoing}<>browser.out

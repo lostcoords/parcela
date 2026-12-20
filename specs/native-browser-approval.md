@@ -1,65 +1,75 @@
-# Browser approval for a shared workspace
+# Approving a browser profile
 
-Gate E remains closed. This is a test of the native edge using a local
-driver and disposable certificates. Neither installed CLI starts this flow.
-The [B2 and B4 contract](native-ingress-contract.md#boundary-review)
-also requires an authenticated dashboard and an independently verified
-network peer.
+One trusted terminal approves one browser profile for an enrolled login.
+[PARC-113](https://vostro.lostcoords.com/i/lostcoords/PARC-113) replaces
+passkey prompts with this comparison. Approving a shared or unlocked
+profile gives anyone using it control of the registered workspaces.
+Use a separate personal profile. A person with only the bookmark or a
+different browser on the same computer gets no dashboard session.
 
-## What the visitor sees
+## First visit
 
-1. A top-level page visit offers **Request access**. No application
-   content is sent. Loading an image, API call or WebSocket cannot start a
-   request. The page has no scripts, original URL, account details or
-   remote resources.
-2. Clicking the button creates a five-minute request. Compare the two
-   groups of four characters with the owner over a trusted channel.
-   The code identifies the request for comparison. Possessing it cannot
-   authorize a browser. A denial ends this request.
-3. Once the owner approves the exact request, **Open app** exchanges
-   the pending browser cookie for access to this publication on this
-   peer. The app opens at its root. The private cookie is withheld from
-   the application and cleared by expiry. Revocation takes effect at the
-   edge even if the browser retains an old cookie.
+1. Open `ssh -t HOST parcela ui --pair` in a trusted terminal. The
+   [user service](../src/machine/account/dashboard/remote/terminal.rs)
+   reserves one invitation on the protected owner socket. It expires after
+   five minutes or when the terminal disconnects.
+2. In a regular browser profile, open the exact address and choose
+   **Pair this browser**. The browser creates a P-256 key pair. It stores
+   the pair in IndexedDB at this origin with a
+   [non-extractable private key](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey/extractable).
+   The public key and [signature](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign)
+   go to the verifier. No browser field selects the OS login or network peer.
+3. Compare the hostname, account, network identity and code before typing
+   the code in the terminal. Enter without a code cancels. The code has no
+   authority outside this specific terminal and pending comparison.
+4. The [account verifier](../auth/browser) stores the public key and the
+   account-specific binding under `browsers` in its private state. The
+   [edge](native-dispatch-evidence.md) routes each allowed peer to one
+   account and checks a digest for conflicts. A staged record grants no
+   access. Both sides must confirm the same binding before activation.
 
-The owner receives the seconds left for comparison separately from the
-seconds left for browser access. A request can expire in five minutes
-while approval would grant access until the end of a one-hour share.
+## Opening the bookmark
 
-The edge requires the exact Origin, navigation destination, same-origin
-Fetch Metadata and a [user activation signal](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-User)
-on the two empty form submissions. A client missing those signals cannot
-complete the flow. They supplement the owner's decision and the private
-cookie. They do not identify the person. The edge keeps digests of random
-tokens in memory. It sets a host-only [Secure, HttpOnly, SameSite=Strict
-cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie),
-refuses duplicate management cookies and marks all shared responses
-private and non-cacheable. Application scripts can still read application
-data in their own origin. Revocation cannot erase delivered content.
+Each new session requires a fresh proof. The browser signs a single-use
+challenge scoped to registration or login and the exact HTTPS origin.
+The verifier supplies the origin from the installed device identity.
+AWS-LC verifies the signature against the stored public key. Challenges expire after two minutes, require a separate
+`Secure`, `HttpOnly`, `SameSite=Strict` host-only cookie and belong to
+one live peer, user and channel. A challenge is consumed before proof
+verification. Responses never disclose other profiles or owners.
 
-## Reproduce the fixture
+A successful proof creates a separate, host-only session lasting at most
+eight hours. Signing in reads the public record and rechecks the current
+edge binding without rewriting either. Session, stream and operation
+checks use the live channel. Loss of authority or a restart ends the
+session. Reopening the bookmark in the same profile can create a fresh
+one. Failed operations are never replayed.
 
-Use the prerequisites from [native release evidence](native-ingress-evidence.md).
-Run these commands with an isolated Linux browser installation and NSS
-tools. The fixture uses throwaway profiles and an explicitly selected
-loopback test port. There is no global trust change.
+**Sign out** ends the current session and stops automatic sign-in.
+**Open dashboard** resumes access from the approved profile. To remove
+that authority, revoke the device in **Browser access** or use
+`parcela ui --devices` and `parcela ui --revoke NODE`. An offline
+suspension closes access immediately and needs confirmation after
+reconnection. Clear site data only after revocation when possible.
+A new profile cannot replace an existing approval on its own.
 
-```sh
-cargo build --locked --features native --example native-ingress
-node tests/fixtures/hmr/check-pairing.mjs target/debug/examples/native-ingress
-```
+The public record uses version 3. Older experimental credentials cannot
+authorize this flow. If an old installation has approvals, revoke them
+with the original build before changing builds. Do not clear an existing
+dispatch catalog to get around a refusal.
 
-On 19 December 2026, Chromium 155 and Brave 156 each passed with two clean
-profiles. A denied browser could not reach the app. After two approvals,
-revoking the first closed its WebSocket and event stream within the
-two-second assertion while the second still fetched data. The timer starts before the owner command and
-includes both the acknowledgment and the observed end of both streams.
-The first Chromium and Brave runs measured 12–19 ms for the individual
-and whole-share decisions. Conditional GET, Range, HEAD, history, offline
-and refresh checks did not return new application data after denial.
-A deliberately installed worker still supplied an old local response. The
-second browser lost both streams on withdrawal. The previous cookies failed on a new
-publication at the same URL. The upstream saw its own cookie and no
-management cookies or private paths. The driver sent the owner decisions
-over a pipe. This does not verify an installed owner dashboard, tailnet
-identity, trust distribution or revocation from a second physical device.
+## Reproduce the checks
+
+Run `auth/browser/check --browser` in a disposable Linux environment
+with the [browser prerequisites](native-private-access.md#run-the-disposable-checks).
+It creates an isolated network namespace, temporary test CA and browser
+profile. The harness supplies synthetic identities and starts a real
+browser. No host trust, network or account configuration changes.
+
+On 20 December 2026, 22 account tests and 12 browser checks passed.
+The cases cover mismatched profiles and origins, purpose, replay,
+terminal loss, wrong comparison, stale identity, interrupted activation,
+login without a credential rewrite, certificate rotation, disconnects
+and revocation. The [guest checks](native-private-access.md) exercise
+the installed UI and a separate browser. A live result for an earlier
+sign-in method does not verify this one.

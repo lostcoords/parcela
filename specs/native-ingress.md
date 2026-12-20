@@ -174,7 +174,7 @@ Use the [native schemas and examples](schema/README.md) for each input and the J
 | `https://shop-k4h7nv2q5z.localhost:1443` | Parcela allocates a readable name and permanent random suffix for this reservation | Local machine. Other local users may reach native app ports. |
 | `https://shop-p3v6wc4m7h.localhost:1443` | Second account or another checkout has a separate reservation | Distinct browser origin. |
 | `https://shop-k4h7nv2q5z.local:1443` | Operator permits a private interface and the owner chooses `share lan` | Browser approval and independent trust in the local CA. |
-| `https://parcela-b3k7y6rw2tx4p5vd.tail1234.ts.net/` | Optional private dashboard at the device's own name | Enrolled owner, paired device and passkey. No app sharing required. |
+| `https://parcela-b3k7y6rw2tx4p5vd.tail1234.ts.net/` | Optional private dashboard at the device's own name | Enrolled owner and approved browser on the paired device. No app sharing required. |
 | `https://app-k4h7nv2q5z.tail1234.ts.net` | Without a domain, the operator defines a Service for this app | Same browser approval. Only the opaque Service name goes into public certificate logs alongside the tailnet DNS name. |
 | `https://shop-k4h7nv2q5z.dev-a.example` | With a wildcard, the owner chooses `share tailnet` | Private device, network grant and browser approval for the endpoint and run. |
 | `https://shop-p3v6wc4m7h.dev-b.example` | Same device, separate user and cookie boundary | The second owner approves browsers independently. |
@@ -191,26 +191,26 @@ Connect one embedded Parcela device per installation, even with two OS accounts.
 
 **Give Tower one private dashboard bookmark.** When enabling remote management at installation, reserve the embedded device's own HTTPS name exclusively for the dashboard. This works under either app naming policy, even with zero shared apps, no custom DNS and no Tailscale Service definitions. Local installations stay local by default. Require MagicDNS, Tailscale HTTPS, explicit owner enrollment and network policy permitting the owner's device. Show the actual URL after verification.
 
-1. **Once per control device.** Sign into Tower as your own OS account, for example over SSH. Run `parcela ui` interactively and choose **Pair a device**. Open the printed URL in Brave on the Mac and register a passkey. Compare the displayed code, device, tailnet identity and Tower account before approving in the terminal. Close the SSH session. No port forwarding.
-2. **Everyday use.** Open the bookmark and sign in with the passkey when needed. See **Tower · davafons** before choosing a project. Start or stop a registered workspace, inspect logs, share one app and approve visitors from the UI. Nothing must be running on the Mac except the browser and Tailscale. The Mac's own Parcela installation can run at the same time.
-3. **After reboot.** Start the dashboard and the opted-in account agent without a desktop login. Restore paired device records only. Require a fresh sign-in. Leave projects stopped and shares withdrawn. Show an unavailable agent or locked home directory explicitly.
-4. **Lost device.** Revoke it from another signed-in owner dashboard or `parcela ui` on Tower. Replacing the Mac, changing its Tailscale identity or losing the passkey requires a new approval. A copied bookmark or a synced passkey on a different device is insufficient.
+1. **Approve one browser.** Run `ssh -t tower parcela ui --pair` from the Mac as the enrolled user. Open the printed HTTPS address in the Brave profile you use. Choose **Pair this browser**. Check the hostname, device, user and Tower account. Type the matching code in SSH, then close the terminal. Approve only a profile you trust. Anyone using that unlocked profile can operate the dashboard.
+2. **Everyday use.** Open the bookmark in the same profile. The browser proves its approval without a prompt. Start or stop a registered workspace, inspect logs and approve individual visitors where sharing is enabled. The Mac only needs Brave and Tailscale. Its own Parcela installation can run at the same time.
+3. **After reboot.** Start the dashboard and selected user service before interactive login. Restore approvals. Require fresh browser proof for a new session. Leave projects stopped and shares withdrawn. Show an unavailable user service or locked home directory explicitly.
+4. **Lost browser or device.** Revoke the previous approval from another signed-in owner dashboard or `parcela ui --revoke NODE` on Tower. Replacing the Mac, changing its Tailscale identity, using another profile or clearing site data requires a new approval.
 
 ```mermaid
 sequenceDiagram
     participant M as Brave on Mac
     participant D as Tower dashboard
     participant T as Owner terminal
-    participant A as Account agent
+    participant A as User service
     T->>D: Open five minute pairing window
     M->>D: Open device HTTPS name
     D->>D: Verify private peer
-    M->>D: Register pending passkey
+    M->>D: Prove the browser holds its profile key
     D-->>M: Display comparison code
     D-->>T: Show code, identity and device
     T->>D: Approve exact binding once
     D-->>T: Terminal may disconnect
-    M->>D: Sign in with verified passkey
+    M->>D: Prove the same key for a fresh session
     D->>A: Request enrolled account state
     A-->>D: Workspaces and status
     D-->>M: Tower dashboard

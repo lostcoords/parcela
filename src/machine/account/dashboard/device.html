@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Sign in · Parcela</title>
+  <title>Private dashboard · Parcela</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/device.js"></script>
@@ -12,17 +12,18 @@
 <body>
   <main id="gate">
     <img src="/icon.svg" alt="" width="56" height="56">
-    <h1>Private dashboard</h1>
+    <h1>Parcela</h1>
     <p id="host"></p>
-    <p id="connection" role="status">Sign in with a passkey from your approved device.</p>
-    <output hidden></output>
-    <button type="button" id="login" class="primary">Sign in with passkey</button>
-    <details>
-      <summary>First visit on this device?</summary>
-      <p>Connect to the host over SSH as your own user. Run <code>parcela ui</code> and choose <strong>Pair a device</strong>. Keep the terminal open. Check that the address above matches the one in your terminal.</p>
-      <button type="button" id="pair">Pair this device</button>
-    </details>
-    <noscript>Enable JavaScript to use your passkey.</noscript>
+    <p id="connection" role="status">Checking this browser…</p>
+    <output aria-label="Comparison code" hidden></output>
+    <button type="button" id="login" class="primary" hidden>Open dashboard</button>
+    <section id="pairing" aria-label="Pairing instructions" hidden>
+      <p>Run this in a terminal. Replace <code>HOST</code> with the name you use for SSH.</p>
+      <code>ssh -t HOST parcela ui --pair</code>
+      <p>Check that the address in your terminal matches the one above. Leave the terminal open.</p>
+      <button type="button" id="pair" class="primary">Pair this browser</button>
+    </section>
+    <noscript>Enable JavaScript to open the dashboard.</noscript>
   </main>
 </body>
 </html>

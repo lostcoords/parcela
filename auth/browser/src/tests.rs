@@ -18,7 +18,7 @@ fn peer() -> Peer {
     Peer::verified(EPOCH, NET, "stable-node", 17, 9).unwrap()
 }
 
-fn token<T>(challenge: &Challenge<T>) -> &[u8] {
+fn token(challenge: &Challenge) -> &[u8] {
     challenge
         .set_cookie
         .split_once('=')
@@ -60,28 +60,7 @@ fn only_the_actual_device_origin_and_identified_private_peer() {
         assert!(Peer::verified(EPOCH, net, node, user, epoch).is_err())
     }
     let (a, _edge) = agent();
-    assert_eq!(
-        a.verifier.get_allowed_origins(),
-        &[Url::parse(&format!("https://{HOST}")).unwrap()]
-    );
-    let origin = a.origin;
-    assert!(
-        exact_client(
-            serde_json::json!({"origin":origin,"crossOrigin":false})
-                .to_string()
-                .as_bytes(),
-            &origin
-        )
-        .is_ok()
-    );
-    for invalid in [
-        serde_json::json!({"origin":origin,"topOrigin":origin}),
-        serde_json::json!({"origin":origin,"crossOrigin":true}),
-        serde_json::json!({"origin":format!("{origin}:1443")}),
-        serde_json::json!({"origin":format!("{origin}/")}),
-    ] {
-        assert!(exact_client(invalid.to_string().as_bytes(), &origin).is_err());
-    }
+    assert_eq!(a.origin, format!("https://{HOST}"));
 }
 
 #[test]
@@ -115,15 +94,14 @@ fn invitation_dies_with_the_terminal_or_owner() {
 }
 
 #[test]
-fn a_new_challenge_is_user_verified_and_discloses_no_account_identifiers() {
+fn a_new_challenge_is_random_and_discloses_no_account_identifiers() {
     let (mut agent, _agentlink) = agent();
     let peer = peer();
     let _terminal = agent.invite().unwrap();
     let ch = agent.begin_registration(&peer).unwrap();
     let options = serde_json::to_value(&ch.options).unwrap();
-    let pk = &options["publicKey"];
-    assert_eq!(pk["rp"]["id"], HOST);
-    assert_eq!(pk["authenticatorSelection"]["userVerification"], "required");
+    assert_eq!(options.as_object().unwrap().len(), 1);
+    assert_eq!(options["challenge"].as_str().unwrap().len(), 43);
     assert!(
         ch.set_cookie
             .ends_with("; Max-Age=120; Secure; HttpOnly; SameSite=Strict; Path=/")
@@ -152,8 +130,8 @@ fn a_new_challenge_is_user_verified_and_discloses_no_account_identifiers() {
     let next = agent.begin_registration(&peer).unwrap();
     assert_ne!(token(&ch), token(&next));
     assert_ne!(
-        pk["challenge"],
-        serde_json::to_value(&next.options).unwrap()["publicKey"]["challenge"]
+        options["challenge"],
+        serde_json::to_value(&next.options).unwrap()["challenge"]
     );
 }
 

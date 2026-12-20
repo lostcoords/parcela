@@ -20,7 +20,7 @@ native = ["dep:zeroize", "clap/wrap_help"]
 # Share private ingress policy between the SDK adapter and isolated wire fixture.
 private-ingress = ["native", "dep:psl"]
 tailnet-fixture = ["private-ingress"]
-native-tailnet = ["private-ingress", "native-headless", "dep:parcela-passkey", "dep:parcela-tsnet"]
+native-tailnet = ["private-ingress", "native-headless", "dep:parcela-browser", "dep:parcela-tsnet"]
 # Isolated Linux x86-64 review candidate. No enabled installer or release by default.
 native-review = ["native-tailnet"]
 # Only the offline installed-service acceptance build permits a pinned VM policy.
@@ -66,7 +66,7 @@ clap_complete = "4.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8.9"
-parcela-passkey = { path = "auth/passkey", optional = true }
+parcela-browser = { path = "auth/browser", optional = true }
 parcela-tsnet = { path = "transport/tsnet", optional = true }
 zeroize = { version = "1", optional = true }
 

@@ -122,7 +122,7 @@ def approve(browser, host, reject):
         assert (terminal.proc.wait(timeout=20) != 0) == reject
     assert not devices("bob")
     assert devices("alice") == ([] if reject else [{"node": "vm-peer-1", "user": 201, "active": True}])
-    browser.step("rejected" if reject else "login")
+    browser.step("reject" if reject else "approved")
 
 
 def main():
@@ -140,6 +140,9 @@ def main():
         browser.step("connect", host=host)
         approve(browser, host, True)
         approve(browser, host, False)
+        browser.step("logout")
+        browser.step("fresh")
+        browser.step("open")
         browser.step("up")
         assert cli("alice", "status", "--wait")["ready"]
         browser.step("down")
@@ -157,16 +160,17 @@ def main():
         browser = Browser()
         browser.step("resume")
         browser.step("denied")
-        browser.step("login")
+        browser.step("bookmark")
+        browser.step("park")
         assert cli("alice", "ui", "--revoke", "vm-peer-1") == {"revoked": "vm-peer-1"}
         assert not devices("alice")
         browser.step("denied")
-        browser.step("rejected")
+        browser.step("reject")
         browser.step("end")
         result = subprocess.run([STAGE, "--json", "uninstall"], stdin=subprocess.DEVNULL,
                                 capture_output=True, check=True, timeout=60)
         assert json.loads(result.stdout)["tailnet"]["logout"] == "logged_out"
-        print("PASS no-login reboot, fresh Mac sign-in, revocation, unchanged local session and retired test device")
+        print("PASS no-login reboot, automatic Mac bookmark sign-in, revocation, unchanged local session and retired test device")
 
 
 if __name__ == "__main__":

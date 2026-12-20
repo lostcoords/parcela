@@ -29,7 +29,7 @@ revision again before packaging. For an exported source tree without jj metadata
 
 The default uses only `native`. Linux allows `native-headless`, `native-lan` and
 `native-tailnet` as explicit comma-separated features. The last includes user services at boot,
-the passkey verifier and the real embedded transport. It requires Go 1.27.5 or later,
+the browser profile verifier and the real embedded transport. It requires Go 1.27.5 or later,
 cgo and the pinned module cache. Prepare the cache with `go mod download` inside
 `transport/tsnet` if necessary. The build disables Go module downloads and verifies
 the cache. Use the same feature selection for verification.
@@ -85,11 +85,6 @@ and [aws-lc-sys 0.48.0](https://crates.io/api/v1/crates/aws-lc-sys/0.48.0/downlo
 license files. Generic SPDX text alone loses the component attributions.
 
 The notices link to each exact [registry source archive](https://doc.rust-lang.org/cargo/reference/registry-index.html#index-configuration).
-This includes the unmodified MPL-2.0 sources of `crypto-glue` 0.2.3 and
-`webauthn-attestation-ca`, `webauthn-rs`, `webauthn-rs-core` and `webauthn-rs-proto`
-0.6.3 when the optional passkey dependency is linked. See
-[Mozilla's guidance on source availability](https://www.mozilla.org/en-US/MPL/2.0/FAQ/)
-and [Apache 2.0 section 4](https://www.apache.org/licenses/LICENSE-2.0).
 For tailnet builds, the [Go collector](../transport/tsnet/notices) walks the packages
 imported with the production tags and appends runtime and module notices.
 

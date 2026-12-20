@@ -4,7 +4,7 @@
 use super::*;
 use crate::machine::account::{Command, Request, connect, link};
 use crate::machine::cli::{View, safe};
-use parcela_passkey::Window;
+use parcela_browser::Window;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{IsTerminal, Read, Write},
@@ -61,8 +61,8 @@ pub(in crate::machine) async fn pair() -> Result<()> {
     let account = safe(&account);
     let url = view.accent(&format!("https://{host}/"));
     eprintln!(
-        "\n{}\n{}\n\n{url}\n\n1. Open the address in Brave on your device. Check the hostname.\n2. Choose First visit on this device? and then Pair this device.\n3. Create a passkey. Compare the code and identity before approving.\n\nKeep this terminal open. This invitation expires in five minutes.",
-        view.title("Pair a device"),
+        "\n{}\n{}\n\n{url}\n\n1. Open this address in Brave. Check the hostname.\n2. Choose Pair this browser.\n3. Compare the code and identity before approving.\n\nApprove only a profile you trust. Anyone using it can manage your projects.\n\nKeep this terminal open. This invitation expires in five minutes.",
+        view.title("Pair a browser"),
         view.fields(&[("Account", account.clone()), ("Tailnet", safe(&tailnet))])
     );
     let Prompt::Compare { node, user, code } =
@@ -110,8 +110,8 @@ pub(in crate::machine) async fn pair() -> Result<()> {
         "approval unavailable, review parcela ui --devices before retrying"
     );
     eprintln!(
-        "{}\nSign in with your passkey. You can close this terminal and bookmark the address.\n{url}",
-        view.good("Device paired.")
+        "{}\nBookmark this address. You can close the terminal.\n{url}",
+        view.good("Browser paired.")
     );
     Ok(())
 }

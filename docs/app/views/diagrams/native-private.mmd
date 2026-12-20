@@ -1,8 +1,8 @@
 flowchart TD
     Device(["Private HTTPS"])
     subgraph Owner["Owner"]
-        Peer["Pair over SSH<br/>Compare codes"]
-        Peer --> Key["Sign in with<br/>a passkey"]
+        Peer["Once over SSH<br/>Compare codes"]
+        Peer --> Key["Same browser<br/>Same device"]
         Key --> Controls("Dashboard")
     end
     subgraph App["Visitor"]

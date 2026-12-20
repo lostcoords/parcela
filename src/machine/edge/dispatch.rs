@@ -8,7 +8,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use database::{Database, Phase};
-use parcela_passkey::{Binding, Peer, Scope, Status};
+use parcela_browser::{Binding, Peer, Scope, Status};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},

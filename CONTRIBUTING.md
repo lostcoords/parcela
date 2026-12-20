@@ -13,7 +13,7 @@ Read [the working agreement](https://github.com/lostcoords/parcela/blob/main/AGE
 | The native dashboard | `src/machine/account/dashboard` and `tests/fixtures/hmr/check-dashboard.mjs` |
 | Service dependencies, readiness or shutdown | `src/environment/supervisor.rs` |
 | HTTPS, route changes or streaming | `src/ingress` and `specs/native-ingress-contract.md` |
-| Private access | `transport/tsnet`, `auth/passkey` and `specs/native-private-access.md` |
+| Private access | `transport/tsnet`, `auth/browser` and `specs/native-private-access.md` |
 | Disposable PR previews | `src/review` and `specs/native-review-control.md` |
 | The published CLI and Caddy integration | `src/cli` and `src/proxy` |
 

@@ -2,9 +2,9 @@
 
 **PARC-92 · Gate E and N12 remain closed.** The Linux `native-tailnet`
 feature adds the [edge registry](../src/machine/edge/dispatch.rs) and the
-[account verifier](native-passkey-evidence.md). The registry has no listener,
+[account verifier](native-browser-approval.md). The registry has no listener,
 device lifecycle, account message parser or CLI. Neither the released build
-nor the ordinary `native` feature links WebAuthn.
+nor the ordinary `native` feature includes remote dashboard approval.
 
 ## Storage and authority
 
@@ -26,8 +26,8 @@ open or policy change.
 The edge retains the peer's numeric ID for monitoring, stable node and
 user IDs, enrollment, credential ID digest and reservation state. A node
 belongs to at most one enrollment. A retired digest stays unavailable even
-after replacement or release. Public keys and counters remain with the
-account. No browser sessions, passkeys, invitation codes, channel IDs or
+after replacement or release. Public keys remain with the
+account. No browser sessions, public keys, invitation codes, channel IDs or
 transport incarnations are written to the edge database.
 
 ## Coordinator contract
@@ -102,5 +102,5 @@ corrupt data and exclusive access.
 The device, transport observations and authenticated account claims in these
 tests are synthetic. The tests make no network or system changes. They do
 not exercise real agent IPC, a live tailnet, several OS accounts, physical
-power loss, a cold boot or macOS. The [account browser checks](native-passkey-evidence.md)
+power loss, a cold boot or macOS. The [account browser checks](native-browser-approval.md)
 and [embedded transport checks](embedded-tsnet.md) run separately.

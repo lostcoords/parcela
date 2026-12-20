@@ -2,7 +2,7 @@
 //! session. Neither public HTTP nor application ingress may construct RPCs.
 pub mod wire;
 
-use parcela_passkey::{Binding, Peer, Status};
+use parcela_browser::{Binding, Peer, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -19,7 +19,7 @@ pub struct Visitor {
 }
 
 impl Visitor {
-    pub fn peer(&self, epoch: Uuid, tailnet: &str) -> Result<Peer, parcela_passkey::Denied> {
+    pub fn peer(&self, epoch: Uuid, tailnet: &str) -> Result<Peer, parcela_browser::Denied> {
         Peer::verified(epoch, tailnet, &self.node, self.user, self.incarnation)
     }
 }
@@ -102,7 +102,7 @@ pub type Agent = wire::Client<Delivery, Reply>;
 #[serde(deny_unknown_fields)]
 pub struct Welcome {
     pub session: crate::machine::edge::protocol::Session,
-    pub scope: parcela_passkey::Scope,
+    pub scope: parcela_browser::Scope,
     pub bindings: Vec<Binding>,
 }
 

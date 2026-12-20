@@ -15,7 +15,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use parcela_passkey::COOKIE;
+use parcela_browser::COOKIE;
 use serde_json::{Value, json};
 use std::{convert::Infallible, time::Duration};
 use tokio::time::timeout;

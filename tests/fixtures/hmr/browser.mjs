@@ -2,8 +2,29 @@
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+// Only the networkless device guest may reopen these profiles. The NSS
+// store and browser environment still start in a fresh throwaway home.
+function deviceProfile(account) {
+  if (!['alice', 'bob'].includes(account) || process.getuid() === 0 ||
+      process.cwd() !== '/home/observer' ||
+      !readFileSync('/proc/cmdline', 'utf8').trim().split(/\s+/).includes('parcelavm')) {
+    throw new Error('Expected a disposable device guest');
+  }
+  const home = lstatSync('/home/observer');
+  if (!home.isDirectory() || home.uid !== process.getuid() || (home.mode & 0o022)) {
+    throw new Error('Expected the observer home');
+  }
+  const dir = join('/home/observer', 'profile-' + account);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const profile = lstatSync(dir);
+  if (!profile.isDirectory() || profile.uid !== process.getuid() || (profile.mode & 0o077)) {
+    throw new Error('Expected a private guest profile');
+  }
+  return dir;
+}
 
 export function testProfile(dir) {
   if (process.platform !== 'linux') throw new Error('This trust fixture requires Linux NSS');
@@ -40,7 +61,7 @@ export function testProfile(dir) {
       verify(ca);
       for (const db of stores) nss(db, '-D', '-n', identity(ca));
     },
-    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer, deviceApp, serviceSlot, reviewPort, chromiumSandbox } = {}) {
+    open({ nativeResolution = false, guestAdapter = false, loopbackHost, lanHost, devicePeer, deviceAccount, deviceApp, serviceSlot, reviewPort, chromiumSandbox } = {}) {
       if (loopbackHost !== undefined && (nativeResolution || guestAdapter || !/^[a-z0-9.-]+$/.test(loopbackHost))) {
         throw new Error('Expected one loopback test hostname');
       }
@@ -67,7 +88,9 @@ export function testProfile(dir) {
       const isolated = reviewPort ? 'MAP review.parcela.test 127.0.0.1:' + reviewPort +
         ', MAP *.apps.preview.test 127.0.0.1:' + reviewPort + ', ' :
         'MAP ' + target + ', ' + application + (guestAdapter ? 'MAP *.dev.example 127.0.0.1:34568, ' : '');
-      return chromium.launchPersistentContext(join(home, 'profile'), {
+      if (deviceAccount !== undefined && !devicePeer) throw new Error('Expected an isolated guest peer');
+      const profile = deviceAccount === undefined ? join(home, 'profile') : deviceProfile(deviceAccount);
+      return chromium.launchPersistentContext(profile, {
         headless: true, chromiumSandbox, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined, env,
         args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync',
           ...(nativeResolution ? [] : ['--host-resolver-rules=' + isolated + 'MAP * ~NOTFOUND'])]

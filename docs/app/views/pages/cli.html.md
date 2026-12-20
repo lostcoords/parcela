@@ -92,13 +92,13 @@ With [private access](/docs/shared-machines#pair-a-browser-over-ssh) enabled for
 
 | Press | Result |
 | --- | --- |
-| `p`, then Enter | Pair a device. Keep the terminal open until you approve the matching code. |
+| `p`, then Enter | Pair a browser. Keep the terminal open until you approve the matching code. |
 | `l`, then Enter | Create a one-use link for a browser on the server. |
 | Enter | Finish without creating a link or starting a pairing request. |
 
 The shortcut `parcela ui --pair` starts pairing directly. Use `parcela ui --devices` to list control devices. Use `parcela ui --revoke NODE` to withdraw a device's access. App visitors have separate approvals.
 
-Use `ssh -t HOST parcela ui` for the menu. A noninteractive SSH command, redirected `parcela ui` or `parcela --json ui` requests a **local sign-in link**. Keep the URL and the JSON `launch` field private. To read the private address in a script, check `remote_dashboard.ready` in `parcela --json doctor` before reading `remote_dashboard.url`.
+Use `ssh -t HOST parcela ui` for the menu. Use `ssh HOST parcela ui` without a terminal to print the private bookmark. If private access is unavailable, the command stops. A local pipe outside SSH or `parcela --json ui` requests a **local sign-in link**. Keep the URL and the JSON `launch` field private. To read the private address in a script, check `remote_dashboard.ready` in `parcela --json doctor` before reading `remote_dashboard.url`.
 
 ## doctor
 

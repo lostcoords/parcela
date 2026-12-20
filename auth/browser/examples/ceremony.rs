@@ -1,10 +1,10 @@
-//! Loopback test adapter for check-passkey.mjs. Only the trusted test driver
+//! Loopback test adapter for check-browser-key.mjs. Only the trusted test driver
 //! can choose a simulated transport identity, machine binding or owner action.
-use parcela_passkey::{
+use parcela_browser::{
     Account, Binding, Challenge, Channel, CommitGuard, Denied, Peer, Scope, Session, Store,
     Suspension, Window,
 };
-use serde::Serialize;
+
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::{self, BufRead, Write};
@@ -22,7 +22,7 @@ struct Fixture {
     session: Option<Session>,
 }
 
-fn challenge<T: Serialize>(challenge: Challenge<T>) -> Value {
+fn challenge(challenge: Challenge) -> Value {
     json!({"options":challenge.options,"cookie":challenge.set_cookie})
 }
 
@@ -99,7 +99,7 @@ impl Fixture {
         let lost = Cell::new(false);
         let reserved: Cell<Option<Binding>> = Cell::new(None);
         let live = || {
-            if std::path::Path::new("passkeys/pending-write").exists() {
+            if std::path::Path::new("browsers/pending-write").exists() {
                 if req["loss"] == "activation" {
                     lost.set(true);
                 }

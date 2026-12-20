@@ -1,4 +1,4 @@
-//! Only this enrolled account stores passkeys and browser sessions. An
+//! Only this enrolled account stores public keys and browser sessions. An
 //! independent authenticated socket carries remote work. Closing it drops
 //! the verifier channel before waiting for any in-progress disk operation.
 mod devices;
@@ -12,7 +12,7 @@ use crate::machine::{
     edge::protocol::{Hello, Purpose},
 };
 use anyhow::{Context, Result, bail, ensure};
-use parcela_passkey::{Account, Binding, Channel, Denied, Peer, Scope, Session, Store, Suspension};
+use parcela_browser::{Account, Binding, Channel, Denied, Peer, Scope, Session, Store, Suspension};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -133,7 +133,7 @@ impl Access {
         let path = owner.account.state();
         // Never turn a failed open into a new enrollment. A missing account
         // directory cannot be recreated if the edge still holds bindings.
-        let store = match path.join("passkeys").symlink_metadata() {
+        let store = match path.join("browsers").symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && bindings.is_empty() => {
                 Store::initialize(&path, scope.clone())?
             }

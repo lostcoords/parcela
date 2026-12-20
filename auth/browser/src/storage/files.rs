@@ -16,7 +16,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(super) const DIR: &str = "passkeys";
+pub(super) const DIR: &str = "browsers";
 pub(super) const DATA: &str = "credentials";
 pub(super) const NEXT: &str = "pending-write";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;

@@ -2,10 +2,6 @@
 //! A new sign-in is still required after the terminal approves registration.
 use super::*;
 use std::sync::Weak;
-use webauthn_rs::prelude::{
-    CreationChallengeResponse, PasskeyRegistration, RegisterPublicKeyCredential,
-};
-
 const PAIR: Duration = Duration::from_secs(300);
 
 /// Owned by the authenticated interactive terminal handler. Dropping it on
@@ -32,11 +28,9 @@ enum Step {
     Open,
     Register {
         browser: Browser,
-        state: PasskeyRegistration,
-        handle: Uuid,
     },
     Compare {
-        browser: Browser,
+        peer: Peer,
         record: Box<Record>,
         code: String,
     },
@@ -48,10 +42,8 @@ impl Pairing {
         self.terminal.strong_count() != 0
             && current < self.end
             && match &self.step {
-                Step::Open => true,
-                Step::Register { browser, .. } | Step::Compare { browser, .. } => {
-                    current < browser.expires
-                }
+                Step::Open | Step::Compare { .. } => true,
+                Step::Register { browser } => current < browser.expires,
             }
     }
 
@@ -62,7 +54,10 @@ impl Pairing {
     pub(super) fn matches(&self, peer: &Peer) -> bool {
         match &self.step {
             Step::Open => false,
-            Step::Register { browser, .. } | Step::Compare { browser, .. } => &browser.peer == peer,
+            Step::Register { browser } => &browser.peer == peer,
+            Step::Compare {
+                peer: candidate, ..
+            } => candidate == peer,
         }
     }
 }
@@ -85,27 +80,13 @@ impl Agent {
         Ok(terminal)
     }
 
-    pub fn begin_registration(
-        &mut self,
-        peer: &Peer,
-    ) -> Result<Challenge<CreationChallengeResponse>> {
+    pub fn begin_registration(&mut self, peer: &Peer) -> Result<Challenge> {
         self.attempt(peer)?;
         require(!self.devices.contains_key(&peer.node))?;
         let p = self.pairing.as_mut().ok_or(Denied)?;
         require(p.live() && matches!(p.step, Step::Open))?;
-        // A random user handle prevents pre-authentication account discovery.
-        // Do not include other credentials in the public exclusion list.
-        let handle = Uuid::new_v4();
-        let (options, state) = self
-            .verifier
-            .start_passkey_registration(handle, "Parcela", "Parcela", None)
-            .map_err(|_| Denied)?;
-        let (browser, challenge) = Browser::issue(peer, options);
-        p.step = Step::Register {
-            browser,
-            state,
-            handle,
-        };
+        let (browser, challenge) = Browser::issue(peer)?;
+        p.step = Step::Register { browser };
         Ok(challenge)
     }
 
@@ -119,42 +100,26 @@ impl Agent {
         let p = self.pairing.as_mut().ok_or(Denied)?;
         require(
             p.live()
-                && matches!(&p.step, Step::Register { browser, .. } if browser.accepts(peer, cookie)),
+                && matches!(&p.step, Step::Register { browser } if browser.accepts(peer, cookie)),
         )?;
         // Consume before parsing the response. Failure never reuses a challenge.
-        let Step::Register {
-            browser,
-            state,
-            handle,
-        } = std::mem::replace(&mut p.step, Step::Open)
-        else {
+        let Step::Register { browser } = std::mem::replace(&mut p.step, Step::Open) else {
             return Err(Denied);
         };
-        let response: RegisterPublicKeyCredential = decode(body)?;
-        require(response.type_ == "public-key")?;
-        exact_client(&response.response.client_data_json, &self.origin)?;
-        let passkey = self
-            .verifier
-            .finish_passkey_registration(&response, &state)
-            .map_err(|_| Denied)?;
-        require(
-            self.edge.live()
-                && p.live()
-                && browser.accepts(peer, cookie)
-                && passkey.cred_id() == &response.raw_id,
-        )?;
+        let public_key = decode::<Registration>(body)?.verify(&browser.options, &self.origin)?;
+        require(self.edge.live() && p.live() && browser.accepts(peer, cookie))?;
         let record = Record {
             scope: self.scope.clone(),
             node: peer.node.clone(),
             user: peer.user,
-            handle,
-            passkey,
+            public_key,
         };
         let bits = Uuid::new_v4().as_u128() as u32;
         let code = format!("{:04X}-{:04X}", bits >> 16, bits & 0xffff);
-        p.end = p.end.min(browser.expires);
+        // The browser challenge has been consumed. The owner has the rest
+        // of this invitation to compare the verified peer and code.
         p.step = Step::Compare {
-            browser,
+            peer: browser.peer,
             record: Box::new(record),
             code: code.clone(),
         };
@@ -165,9 +130,9 @@ impl Agent {
         let p = self.pairing.as_ref().ok_or(Denied)?;
         require(self.edge.live() && p.owns(window))?;
         Ok(match &p.step {
-            Step::Compare { browser, code, .. } => Some(Review {
+            Step::Compare { peer, code, .. } => Some(Review {
                 scope: &self.scope,
-                peer: &browser.peer,
+                peer,
                 code,
                 remaining: p.end.saturating_sub(now()),
             }),
@@ -190,7 +155,7 @@ impl Agent {
         require(self.pairing.as_ref().is_some_and(|p| p.owns(&window)))?;
         let p = self.pairing.take().ok_or(Denied)?;
         let Step::Compare {
-            browser,
+            peer,
             record,
             code: shown,
         } = p.step
@@ -199,7 +164,7 @@ impl Agent {
         };
         require(code == shown)?;
         self.check_new(&record)?;
-        let approval = CommitGuard::run(&self.edge, &browser.peer, p.end, &current, |guard| {
+        let approval = CommitGuard::run(&self.edge, &peer, p.end, &current, |guard| {
             commit(&record, guard)
         })?;
         Ok((*record, approval))
@@ -228,7 +193,7 @@ mod tests {
         let p = Peer::verified(channel.epoch(), "test", "node", 17, 4).unwrap();
         let _ = agent.begin_registration(&p).unwrap();
         let pending = agent.pairing.as_mut().unwrap();
-        let Step::Register { browser, .. } = &mut pending.step else {
+        let Step::Register { browser } = &mut pending.step else {
             panic!("expected registration")
         };
         assert!(browser.expires < pending.end && pending.end <= now() + Duration::from_secs(300));

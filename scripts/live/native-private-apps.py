@@ -123,14 +123,15 @@ def renewal(owner, login, zone, grant):
 def browser_access(host, login, assignment, slot, *, zone=None, change_dns=None):
     name, pid, run = assignment
     peer = 1 if login == "alice" else 2
-    with Browser(login, host, peer, name, slot) as owner:
+    with Browser(login, host, peer, name, slot, saved=True) as owner:
         if slot:
             approve(owner, host)
         else:
             # A names-policy replacement does not create a second approval.
-            # The new edge requires the existing credential to sign in again.
-            owner.step("restore")
-            owner.step("login")
+            # A new edge must reject the old session before the approved
+            # profile opens the bookmark and signs in automatically.
+            owner.step("denied")
+            owner.step("bookmark")
             install_leaf(zone, "*.elsewhere.example")
             share(login, "private_certificate_unavailable")
             assert unavailable(slot, name) and request(slot, host) == 200

@@ -14,7 +14,7 @@ chmod 644 "$root/device-root.crt"
 mkdir "$tmp/source"
 tar --exclude=target --exclude=node_modules -cf - Cargo.toml Cargo.lock build.rs LICENSE COPYRIGHT README.md \
     src examples .agents/skills/parcela/SKILL.md docs/app/views/pages/getting-started.html.md \
-    auth/passkey transport/tsnet tests/fixtures/embedded | tar -C "$tmp/source" -xf -
+    auth/browser transport/tsnet tests/fixtures/embedded | tar -C "$tmp/source" -xf -
 # Keep every artifact from the synthetic archive outside the product target.
 fixture_target="$base/target/device-vm"
 cd "$tmp/source" || exit 1

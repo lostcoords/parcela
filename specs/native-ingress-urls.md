@@ -189,7 +189,7 @@ flowchart TB
     Local["Browser on Tower"] -->|"Loopback 1443 or assigned 443"| Edge["Proposed native edge"]
     Peer["Mac on tailnet"] -->|"Virtual device IP, TCP 443"| Net["Embedded private network"]
     Net -->|"Private TLS stream"| Edge
-    Edge -->|"Device FQDN and owner passkey"| Panel["Private Tower dashboard"]
+    Edge -->|"Device FQDN and approved browser"| Panel["Private Tower dashboard"]
     Edge -->|"Verified app route"| Agent["Developer agent"]
     Edge -->|"Review control host"| Review["Trusted review service"]
     Edge -->|"Fresh preview host"| App["App inside PR guest"]

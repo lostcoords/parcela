@@ -4,7 +4,7 @@ use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 use tokio::sync::Notify;
 
 fn fixture(edge: Edge) -> Result<(tempfile::TempDir, Arc<Access>)> {
-    // Only the wire peer is synthetic. No passkey or paired device exists
+    // Only the wire peer is synthetic. No browser key or paired device exists
     // in the disposable store, even when the peer claims a valid binding.
     let root = tempfile::Builder::new()
         .permissions(Permissions::from_mode(0o700))
