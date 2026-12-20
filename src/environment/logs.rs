@@ -277,6 +277,10 @@ fn valid(name: &str) -> bool {
 /// output can carry anything a client sent, so nothing may move the cursor, set a title or reach
 /// the clipboard.
 fn clean(line: &str) -> String {
+    clean_line(line, true)
+}
+
+pub(crate) fn clean_line(line: &str, keep_color: bool) -> String {
     let line = line.strip_suffix('\r').unwrap_or(line);
     let mut text = String::with_capacity(line.len());
     let mut colored = false;
@@ -303,6 +307,7 @@ fn clean(line: &str) -> String {
                 // A malformed sequence is dropped up to here; what follows is read as text.
                 if let Some(last) = chars.next_if(|c| ('\x40'..='\x7e').contains(c))
                     && last == 'm'
+                    && keep_color
                     && !intermediates
                     && parameters
                         .chars()

@@ -12,7 +12,10 @@ pub(super) fn init(view: View, value: &Value) -> String {
     let yaml = value["yaml"].as_str().unwrap_or("").trim_end_matches('\n');
     let next = literal(&value["next"]);
     let action = if value["written"] == true {
-        view.good(&format!("Saved {}", literal(&value["path"])))
+        view.good(&format!(
+            "Saved {}",
+            safe(value["path"].as_str().unwrap_or_default())
+        ))
     } else {
         view.title("Preview only. No files written.")
     };
@@ -24,7 +27,10 @@ pub(super) fn created(view: View, value: &Value) -> String {
         "{}\n{}\n\n{}",
         view.good("Checkout created"),
         view.fields(&[
-            ("Directory", literal(&value["path"])),
+            (
+                "Directory",
+                safe(value["path"].as_str().unwrap_or_default())
+            ),
             ("Workspace ID", literal(&value["workspace"])),
         ]),
         literal(&value["next"])
@@ -36,8 +42,14 @@ pub(super) fn reconnected(view: View, value: &Value) -> String {
         "{}\n{}\n\n{}",
         view.good(&format!("Reconnected {}", literal(&value["name"]))),
         view.fields(&[
-            ("Previous", literal(&value["previous_path"])),
-            ("Directory", literal(&value["path"])),
+            (
+                "Previous",
+                safe(value["previous_path"].as_str().unwrap_or_default())
+            ),
+            (
+                "Directory",
+                safe(value["path"].as_str().unwrap_or_default())
+            ),
             ("Workspace ID", literal(&value["workspace"])),
         ]),
         view.accent(&literal(&value["next"]))
@@ -67,7 +79,9 @@ pub(super) fn logs(view: View, value: &Value, terminal: bool) -> String {
             text.push_str(&label);
             text.push(' ');
             if terminal {
-                text.push_str(&safe(line))
+                // The supervisor preserves SGR in the API. Give the prefix
+                // its own color and prevent apps from restyling the rest.
+                text.push_str(&safe(&crate::environment::logs::clean_line(line, false)))
             } else {
                 text.push_str(line)
             }
@@ -105,7 +119,7 @@ pub(super) fn summary(view: View, review: &Value) -> String {
         format!(
             "{}  {}",
             view.title(&literal(&review["project"])),
-            view.dim(&literal(&review["path"]))
+            view.dim(&safe(review["path"].as_str().unwrap_or_default()))
         ),
         "Declared commands only. No private inputs read or commands run.".into(),
         format!(
@@ -241,4 +255,38 @@ services:
     }
     assert!(!text.contains("docker compose"));
     Ok(())
+}
+
+#[test]
+fn output_paths_retain_spaces_and_backslashes_even_on_a_narrow_screen() {
+    let path = r"/Users/me/Long workspace name/branch\test";
+    let value = serde_json::json!({"path":path,"previous_path":path});
+    let view = View {
+        width: 26,
+        color: false,
+    };
+    assert!(created(view, &value).contains(path));
+    assert_eq!(reconnected(view, &value).matches(path).count(), 2);
+    assert!(summary(view, &value).contains(path));
+}
+
+#[test]
+fn app_colors_do_not_appear_as_escape_codes_or_leak_into_the_next_row() {
+    let color = crate::environment::logs::clean_line("\x1b[31merror\x1b[0m", true);
+    let value = serde_json::json!({"web":[color]});
+    let plain = View {
+        width: 100,
+        color: false,
+    };
+    assert_eq!(logs(plain, &value, true), "web | error\n");
+    assert_eq!(logs(plain, &value, false), format!("web  {color}\n"));
+    let styled = logs(
+        View {
+            color: true,
+            ..plain
+        },
+        &value,
+        true,
+    );
+    assert!(!styled.contains("\x1b[31m") && styled.ends_with(" error\n"));
 }

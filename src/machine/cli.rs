@@ -278,6 +278,12 @@ fn dashboard(view: View, value: &Value) -> String {
     access::launch(view, value, ssh, private)
 }
 
+// Trust changes require interactive confirmation, but stdout can be a
+// redirected receipt. Inspection returns a literal PEM or path instead.
+fn trust_receipt(value: &Value, json: bool, terminal: bool) -> bool {
+    json || (!terminal && value.is_object())
+}
+
 fn doctor(json: bool) -> Result<()> {
     policy::require_installed_executable()?;
     let policy = policy::Machine::load().map_err(|_| {
@@ -327,8 +333,14 @@ fn run(cli: Cli) -> Result<()> {
                 admin::uninstall,
             );
         }
-        Command::Trust(args) => return present(trust::trust(args)?, json, admin::trust),
-        Command::TrustAdmin(args) => return present(trust::apply_trust(args)?, json, admin::trust),
+        Command::Trust(args) => {
+            let result = trust::trust(args)?;
+            let structured = trust_receipt(&result, json, terminal);
+            return present(result, structured, admin::trust);
+        }
+        Command::TrustAdmin(args) => {
+            return present(trust::apply_trust(args)?, json || !terminal, admin::trust);
+        }
         Command::Doctor => return doctor(json),
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         Command::EnrollTailnet { name } => return install::enroll_tailnet_worker(&name),
@@ -480,17 +492,18 @@ fn run(cli: Cli) -> Result<()> {
     let ui = matches!(action, UserCommand::Ui);
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     let devices = matches!(action, UserCommand::Devices(_));
-    let withdrawing = matches!(
-        action,
-        UserCommand::Unshare(..) | UserCommand::UnshareGrant { .. }
-    );
+    let withdrawal = match &action {
+        UserCommand::Unshare(..) => Some("Sharing withdrawn for this run.".to_owned()),
+        UserCommand::UnshareGrant { grant, .. } => Some(format!("Withdrew grant {grant}.")),
+        _ => None,
+    };
     if terminal && !json && std::io::stderr().is_terminal() {
         let progress = match &action {
             UserCommand::Up(..) => Some("Checking services and HTTPS routes…"),
             UserCommand::Down(..) => Some("Stopping this run…"),
             UserCommand::Status(_, true) => Some("Waiting for fresh readiness checks…"),
             UserCommand::Share(..) => Some("Checking the private route…"),
-            _ if withdrawing => Some("Withdrawing access…"),
+            _ if withdrawal.is_some() => Some("Withdrawing access…"),
             _ => None,
         };
         if let Some(message) = progress {
@@ -508,12 +521,7 @@ fn run(cli: Cli) -> Result<()> {
         } else if ui {
             dashboard(view, value)
         } else {
-            let report = status::summary(view, value, verbose);
-            if withdrawing && value["shares"].as_array().is_some_and(Vec::is_empty) {
-                format!("{report}\n{}", view.good("No active shares."))
-            } else {
-                report
-            }
+            status::result(view, value, verbose, withdrawal.as_deref())
         }
     })
 }
@@ -604,6 +612,21 @@ mod tests {
             },
             value,
         )
+    }
+
+    #[test]
+    fn redirected_trust_receipts_stay_structured_except_for_literal_exports() {
+        let changed = json!({"trusted":true,"changed":true});
+        assert!(trust_receipt(&changed, false, false));
+        assert!(!trust_receipt(&changed, false, true));
+        for literal in [
+            json!("/etc/parcela/root.crt"),
+            json!("-----BEGIN CERTIFICATE-----\\n"),
+        ] {
+            assert!(!trust_receipt(&literal, false, false));
+            assert!(!trust_receipt(&literal, false, true));
+            assert!(trust_receipt(&literal, true, false));
+        }
     }
 
     #[test]

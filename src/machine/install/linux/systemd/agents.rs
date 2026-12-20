@@ -93,7 +93,7 @@ pub(super) fn start(machine: &Machine) -> Result<()> {
     control(&start).context("start account boot services, inspect systemd and rerun install")?;
     ensure!(
         ready(&Jobs::load(true)?, machine),
-        "boot agent unavailable, inspect systemd and rerun install"
+        "user service unavailable at boot, check systemd and run parcela install again"
     );
     Ok(())
 }

@@ -499,7 +499,7 @@ try {
   assert.equal(await copy.count(), 1);
   for (const [change, visible] of [
     [{ state: 'stopping' }, 'Stopping'],
-    [{ owner_pid: null }, 'No live owner reported'],
+    [{ owner_pid: null }, 'No live run supervisor reported'],
     [{ endpoints: [{ ...web, route: 'verifying' }] }, 'Verifying']
   ]) {
     workspaces[0] = { ...degraded, ...change };

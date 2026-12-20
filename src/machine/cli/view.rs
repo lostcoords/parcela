@@ -117,40 +117,23 @@ impl View {
         Some(text)
     }
 
-    /// Preserve words, spacing inside values and copyable long tokens. When a
-    /// value doesn't fit beside its label, it can use the width of the next line.
+    /// Preserve literal values, including paths with spaces. Move the
+    /// entire field to its own line when the label leaves too little room.
     pub fn fields(self, fields: &[(&str, String)]) -> String {
-        let key = fields.iter().map(|(k, _)| columns(k)).max().unwrap_or(0);
+        let width = fields
+            .iter()
+            .map(|(name, _)| columns(name))
+            .max()
+            .unwrap_or(0);
         let mut lines = Vec::new();
         for (name, value) in fields {
-            let mut row = format!("  {}", self.dim(name));
-            let inline = key + 4;
-            let remaining = self.width.saturating_sub(inline);
-            let wide = value.split(' ').any(|word| columns(word) > remaining);
-            let offset = if wide || remaining < 16 {
-                lines.push(row);
-                row = "    ".to_owned();
-                4
+            let label = self.dim(name);
+            let gap = if width + 4 + columns(value) > self.width {
+                "\n    ".to_owned()
             } else {
-                row.push_str(&" ".repeat(key + 2 - columns(name)));
-                inline
+                " ".repeat(width - columns(name) + 2)
             };
-            let mut used = offset;
-            for word in value.split(' ') {
-                let n = columns(word);
-                if used > offset && used + n + 1 > self.width {
-                    lines.push(row);
-                    row = " ".repeat(offset);
-                    used = offset;
-                }
-                if used > offset {
-                    row.push(' ');
-                    used += 1;
-                }
-                row.push_str(word);
-                used += n;
-            }
-            lines.push(row);
+            lines.push(format!("  {label}{gap}{value}"));
         }
         lines.join("\n")
     }

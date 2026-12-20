@@ -228,6 +228,20 @@ fn notices(view: View, w: &Value, verbose: bool) -> Vec<String> {
     lines
 }
 
+pub(super) fn result(view: View, value: &Value, verbose: bool, receipt: Option<&str>) -> String {
+    let mut report = summary(view, value, verbose);
+    // A partial report can contain an empty list of shares even if other
+    // grants are live. Acknowledge only the scope of the requested withdrawal.
+    if let Some(message) = receipt
+        && value["state"] != "uncertain"
+        && value["active"] == true
+    {
+        report.push('\n');
+        report.push_str(&view.good(message));
+    }
+    report
+}
+
 pub(super) fn summary(view: View, value: &Value, verbose: bool) -> String {
     let Some(items) = value.as_array() else {
         let mut lines = vec![single(view, value, verbose)];
@@ -382,6 +396,26 @@ mod tests {
             text.contains("service_unhealthy") && text.contains("parcela -w other-id logs web")
         );
         assert_eq!(text.matches(URL).count(), 1);
+    }
+
+    #[test]
+    fn a_partial_report_cannot_confirm_the_absence_of_other_grants() {
+        let view = View {
+            width: 100,
+            color: false,
+        };
+        let uncertain = json!({"state":"uncertain","shares":[],"active":true});
+        let receipt = Some("Withdrew grant A.");
+        let output = result(view, &uncertain, false, receipt);
+        assert!(
+            output.contains("Uncertain")
+                && !output.contains("Withdrew")
+                && !output.contains("No active shares")
+        );
+        let confirmed =
+            json!({"state":"ready","active":true,"shares":[{"service":"web","state":"published"}]});
+        let output = result(view, &confirmed, false, receipt);
+        assert!(output.contains("Withdrew grant A.") && output.contains("published"));
     }
 
     #[test]

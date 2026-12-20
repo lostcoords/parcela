@@ -636,7 +636,7 @@
       ...(ws.data_location ? { 'Data location': dataLocation(ws.data_location) } : {}),
       Type: checkoutType(ws),
       'Workspace ID': code(ws.workspace),
-      'Run owner': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live owner reported',
+      'Run supervisor': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live run supervisor reported',
       ...(ws.teardown ? { 'Final teardown': label(ws.teardown) } : {}),
       ...(ws.teardown_error ? { 'Teardown detail': clean(ws.teardown_error) } : {}),
       'Run ID': ws.run ? code(ws.run) : ws.state === 'uncertain' ? 'Unknown' : 'Never started'
@@ -733,7 +733,7 @@
       case 'stopped': return 'Review the checkout and start its environment.';
       case 'verifying': return 'Waiting for the edge to confirm this route.';
       case 'certificate_unavailable': return 'Ask the administrator to check the local issuer and certificate.';
-      case 'owner_unavailable': return 'Inspect the owner and service logs before taking any action.';
+      case 'owner_unavailable': return 'Inspect the run supervisor and service logs before taking any action.';
       case 'edge_unavailable': return 'Check edge connectivity in Settings.';
       default: return 'Review the service status and logs.';
     }
@@ -1177,7 +1177,7 @@
   function remedy(ws) {
     if (ws.reason?.startsWith('previous_stop_pending')) return ws.next;
     if (ws.state === 'uncertain') {
-      const inspect = 'Process ownership is uncertain. Inspect the owner and logs on the host before retrying.';
+      const inspect = 'Process ownership is uncertain. Inspect the run supervisor and logs on the host before retrying.';
       return ws.active && ws.run && (state.capabilities.lan || state.capabilities.tailnet)
         ? inspect + ' To withdraw any sharing, run parcela -w ' + ws.workspace + ' unshare --if-run ' + ws.run + ' on the host.'
         : inspect;
@@ -1188,7 +1188,7 @@
     if (retirementPending(ws)) return 'Retirement was interrupted. The edge may already have retired the URLs. Finish retirement before registering this checkout again.';
     if (preparationPending(ws)) return 'Waiting for the run supervisor to start. Check the HTTPS edge in Settings. Your user service checks the reservation again when it reconnects.';
     if (ws.reason?.startsWith('status_details_omitted')) return 'This report is too large to display. Inspect the workspace logs for service details.';
-    if (ws.release_pending) return 'The owner finished, but the account still holds a lease. Check logs before finishing the stop.';
+    if (ws.release_pending) return 'The run supervisor finished, but this run still reserves a slot. Check logs before finishing the stop.';
     if (ws.reason === 'owner_unavailable') return 'The run supervisor is unreachable. Check your user service and inspect the logs before retrying.';
     if (ws.checkout_state === 'unavailable') return 'The host cannot read this checkout. Check permissions and try again.';
     if (['missing', 'replaced'].includes(ws.checkout_state)) {
@@ -1404,7 +1404,7 @@
     footer.append(button('Sign out', () => save('/logout', {}), { classes: 'primary' }));
   }
 
-  // Only enable the confirmation after the account agent binds this tab's
+  // Only enable the confirmation after the user service binds this tab's
   // review to the exact operation, run, arguments and workspace revision.
   async function prepare(ws, action, params, label, success, options) {
     const view = modal;

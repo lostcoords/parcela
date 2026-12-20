@@ -176,7 +176,28 @@ pub(super) fn summary(view: View, report: &Value) -> String {
         ));
     }
     if let Some(remote) = report.get("remote_dashboard").filter(|r| r.is_object()) {
-        if let Some(url) = remote["url"].as_str() {
+        let certificate = &remote["certificate"];
+        let validity = match certificate["state"].as_str() {
+            Some("ready") => view.good("valid"),
+            Some("renewal_pending") => view.warn("valid, renewal pending"),
+            Some("certificate_invalid") => view.bad("invalid"),
+            _ => view.warn("unavailable"),
+        };
+        access.push((
+            "Private access",
+            if remote["ready"] == true {
+                view.good("Ready")
+            } else {
+                view.warn("Unavailable")
+            },
+        ));
+        access.push((
+            "Private TLS",
+            format!("{validity}{}", expiry(&certificate["expires_at"])),
+        ));
+        if remote["ready"] == true
+            && let Some(url) = remote["url"].as_str()
+        {
             access.push(("Dashboard", view.accent(&safe(url))));
             access.push((
                 "First visit",
@@ -225,4 +246,26 @@ pub(super) fn summary(view: View, report: &Value) -> String {
         lines.push(format!("\n{}", field("next")));
     }
     lines.join("\n")
+}
+
+#[test]
+fn private_dashboard_health_distinguishes_device_tls_from_loopback() {
+    let view = View {
+        width: 100,
+        color: false,
+    };
+    let mut report = serde_json::json!({"ready":true, "remote_dashboard":{
+        "ready":true,"url":"https://parcela.example/","certificate":{"state":"renewal_pending","expires_at":1800000000}
+    }});
+    let output = summary(view, &report);
+    assert!(
+        output.contains("Private TLS")
+            && output.contains("renewal pending")
+            && output.contains("2027-01-15 UTC")
+            && output.contains("https://parcela.example/")
+    );
+    report["remote_dashboard"]["ready"] = false.into();
+    report["remote_dashboard"]["reason"] = "certificate_unavailable".into();
+    let output = summary(view, &report);
+    assert!(!output.contains("https://parcela.example/") && !output.contains("ui --pair"));
 }
