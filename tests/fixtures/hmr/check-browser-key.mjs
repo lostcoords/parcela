@@ -93,7 +93,7 @@ async function filesArePrivate(code) {
 async function send(action, fields = {}) {
   client.stdin.write(JSON.stringify({ action, ...fields }) + '\n');
   const result = await lines.next();
-  assert(!result.done, 'Passkey driver stopped');
+  assert(!result.done, 'Browser key driver stopped');
   return JSON.parse(result.value);
 }
 async function owner(action, fields, accepted = true) {

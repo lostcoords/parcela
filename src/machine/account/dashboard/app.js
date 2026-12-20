@@ -3,6 +3,8 @@
 
   const privateDevice = document.documentElement.hasAttribute('data-device');
   const autoOpen = 'parcela:auto-open';
+  const pauseCookie = '__Host-parcela-paused=1';
+  let pauseFailed = false;
   let ticket = privateDevice ? null : window.parcelaTicket;
   delete window.parcelaTicket;
 
@@ -140,6 +142,7 @@
 
   function signIn(message) {
     if (session.signal.aborted) return;
+    if (pauseFailed) return end('This browser could not remember your sign-out. Check site data settings before reopening the dashboard.');
     end(message);
     if (privateDevice) location.replace('/sign-in');
   }
@@ -242,12 +245,14 @@
     if (location.protocol !== 'https:' || window.top !== window) return end('Open the secure dashboard in a separate tab.');
     if (privateDevice) {
       try {
-        if (localStorage.getItem(autoOpen) === '0') return signIn('Signed out.');
+        if (localStorage.getItem(autoOpen) !== '1' || document.cookie.split('; ').includes(pauseCookie)) {
+          return signIn('Signed out.');
+        }
       } catch {
         return signIn('Allow site data to open the dashboard.');
       }
       window.addEventListener('storage', event => {
-        if (event.key === autoOpen && event.newValue === '0') signIn('Signed out.');
+        if (event.key === null || (event.key === autoOpen && event.newValue !== '1')) signIn('Signed out.');
       }, { signal: session.signal });
     }
     if (ticket) {
@@ -1428,14 +1433,26 @@
     }
   }
 
+  function pauseAutomaticSignIn() {
+    // Removal works at quota and notifies the other tabs before logout.
+    try {
+      localStorage.removeItem(autoOpen);
+      if (localStorage.getItem(autoOpen) !== '1') return true;
+    } catch { /* Site storage may have become read-only. */ }
+    // This host-only flag can only prevent automatic sign-in.
+    try {
+      document.cookie = pauseCookie + '; Path=/; Secure; SameSite=Strict; Max-Age=34560000';
+      return document.cookie.split('; ').includes(pauseCookie);
+    } catch {
+      return false;
+    }
+  }
+
   function signOut() {
     openDialog('Sign out of Parcela?');
     panel.append(note('Your applications will keep running after you sign out.'));
     footer.append(button('Sign out', () => {
-      if (privateDevice) {
-        // Pause other tabs before the session expires under their next poll.
-        try { localStorage.setItem(autoOpen, '0'); } catch { /* Still end the server session. */ }
-      }
+      if (privateDevice) pauseFailed = !pauseAutomaticSignIn();
       save('/logout', {});
     }, { classes: 'primary' }));
   }

@@ -143,7 +143,7 @@ async function respond(route) {
     const data = request.postDataJSON();
     assert.equal(headers['content-type'], 'application/json');
     assert.equal(headers.origin, origin);
-    assert.equal(headers['x-csrf-token'], action === 'login' ? 'login' : csrf);
+    assert.equal(headers['x-csrf-token'], action === 'login' ? 'login' : state.csrf);
     if (path.startsWith('/api/devices/')) {
       assert(authenticated);
       const remote = state.health.remote_dashboard;
@@ -1390,6 +1390,7 @@ try {
   // cannot hide behind a different fixture hostname.
   const home = assets.get('/');
   home.body = home.body.replace('<html ', '<html data-device ');
+  await page.evaluate(() => localStorage.setItem('parcela:auto-open', '1'));
   authenticated = true;
   workspaces[0] = checkout(1, 'storefront', 'storefront', 'ready');
   state.capabilities.remote = state.capabilities.tailnet = true;
@@ -1507,6 +1508,89 @@ try {
     await page.getByText(invalid, { exact: true }).waitFor();
     assert.equal(await open.count(), 0);
   }
+  // Run both packaged pages. Each assertion replaces the profile's session
+  // and its CSRF token, as it would after the user service restarted.
+  assets.set('/sign-in', { ...home, body: await readFile(join(source, 'device.html'), 'utf8') });
+  assets.set('/device.js', { ...assets.get('/app.js'), body: await readFile(join(source, 'device.js'), 'utf8') });
+  const proofs = [];
+  await context.route(origin + '/api/device/*', route => {
+    const step = new URL(route.request().url()).pathname.split('/').pop();
+    proofs.push(step);
+    if (step === 'prove') return route.fulfill({ json: { code: '123456' } });
+    if (step === 'assert') {
+      authenticated = true;
+      state.csrf = 'session-' + (++sequence);
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ json: { challenge: 'a'.repeat(43) } });
+  });
+  const signedIn = tab => tab.locator('#dashboard').waitFor();
+  const signedOut = tab => tab.locator('#login').waitFor();
+  const logout = async () => {
+    await click('Sign out', page.locator('aside'));
+    await click('Sign out', dialog);
+    await signedOut(page);
+    assert(!authenticated);
+  };
+  await page.setViewportSize({ width: 1366, height: 900 });
+  authenticated = false;
+  await page.goto(origin + '/sign-in');
+  await page.locator('#pair').click();
+  await signedIn(page);
+  assert.deepEqual(proofs.splice(0), ['register', 'prove', 'login', 'assert']);
+
+  // More restored tabs than the six attempts allowed for one peer.
+  const siblings = await Promise.all(Array.from({ length: 7 }, () => context.newPage()));
+  const tabs = [page, ...siblings];
+  authenticated = false;
+  await Promise.all(tabs.map(tab => tab.goto(origin + '/sign-in', { waitUntil: 'commit' })));
+  await Promise.all(tabs.map(signedIn));
+  assert.deepEqual(proofs.splice(0), ['login', 'assert']);
+  await nav('Settings');
+  await click(state.preferences.compact ? 'Comfortable' : 'Compact');
+  await page.getByText('Preferences saved').waitFor();
+
+  // Quota errors must not let an old auto-open preference undo sign-out.
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+  });
+  await logout();
+  await Promise.all(siblings.map(signedOut));
+  await Promise.all(siblings.map(tab => tab.close()));
+  await page.reload();
+  await signedOut(page);
+  assert.deepEqual(proofs, []);
+  await page.locator('#login').click();
+  await signedIn(page);
+  assert.deepEqual(proofs.splice(0), ['login', 'assert']);
+
+  // Storage may still be readable after all writes, even removal, fail.
+  await page.evaluate(() => {
+    Storage.prototype.setItem = Storage.prototype.removeItem = () => { throw new DOMException('Read only', 'SecurityError'); };
+  });
+  await logout();
+  await page.reload();
+  await signedOut(page);
+  assert.equal(await page.evaluate(() => localStorage.getItem('parcela:auto-open')), '1');
+  assert.deepEqual(proofs, []);
+  await page.locator('#login').click();
+  await signedIn(page);
+  assert.deepEqual(proofs.splice(0), ['login', 'assert']);
+
+  // A session lost during a mutation can be reopened, but never resubmit
+  // the interrupted write with the new session's token.
+  await nav('Settings');
+  const beforeExpiry = writes.length;
+  await page.route('**/api/preferences', route => {
+    authenticated = false;
+    return route.fulfill({ status: 401, json: { error: 'session expired' } });
+  }, { times: 1 });
+  const renewal = page.waitForRequest('**/api/device/assert');
+  await click(state.preferences.compact ? 'Comfortable' : 'Compact');
+  await renewal;
+  await signedIn(page);
+  assert.deepEqual(proofs, ['login', 'assert']);
+  assert.equal(writes.length, beforeExpiry);
   const browser = await page.evaluate(() => navigator.brave?.isBrave?.());
   console.log('Local and paired dashboard fixture passed in headless ' + (browser ? 'Brave' : 'Chromium'));
 } finally {

@@ -7,6 +7,7 @@
   const tab = new AbortController();
   const denied = new Error();
   const autoOpen = 'parcela:auto-open';
+  const pauseCookie = '__Host-parcela-paused';
   const opening = 'parcela:opening';
   let keys;
   byId('host').textContent = location.host;
@@ -54,13 +55,26 @@
     });
   }
 
+  function fetchOptions() {
+    return {
+      mode: 'same-origin', credentials: 'same-origin',
+      cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+      signal: AbortSignal.any([tab.signal, AbortSignal.timeout(15000)])
+    };
+  }
+
+  async function hasSession() {
+    const response = await fetch('/api/state', fetchOptions());
+    if (response.status === 401) return false;
+    if (!response.ok) throw new Error();
+    return true;
+  }
+
   async function request(step, value) {
     const response = await fetch('/api/device/' + step, {
-      method: 'POST', mode: 'same-origin', credentials: 'same-origin',
-      cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+      ...fetchOptions(), method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'device' },
-      body: JSON.stringify(value),
-      signal: AbortSignal.any([tab.signal, AbortSignal.timeout(15000)])
+      body: JSON.stringify(value)
     });
     if (response.status === 401) throw denied;
     if (!response.ok) throw new Error();
@@ -97,6 +111,13 @@
     return request('prove', { publicKey, signature });
   }
 
+  function showIfPaused() {
+    if (localStorage.getItem(autoOpen) === '1' &&
+        !document.cookie.split('; ').includes(pauseCookie + '=1')) return false;
+    show('Signed out. This browser is still paired.', { login: true });
+    return true;
+  }
+
   async function verify(step, until = 0) {
     if (tab.signal.aborted) return;
     if (until && Date.now() >= until) {
@@ -106,8 +127,13 @@
     }
     if (!until) show(step === 'register' ? 'Pairing this browser…' : 'Opening the dashboard…');
     try {
-      // Tabs share one challenge cookie. Keep each challenge and proof together.
-      const result = await navigator.locks.request('parcela:device', { signal: tab.signal }, () => prove(step));
+      // Tabs share both cookies. Another tab may have signed in or out
+      // while we waited. Only a missing or expired session needs a proof.
+      const result = await navigator.locks.request('parcela:device', { signal: tab.signal }, async () => {
+        if (showIfPaused()) return;
+        if (step === 'login' && await hasSession()) return true;
+        return prove(step);
+      });
       if (!result || tab.signal.aborted) return;
       if (step === 'register') {
         show('Check the device, account and code in your terminal. If they match, type this code there. The dashboard opens automatically.',
@@ -136,7 +162,10 @@
 
   function openFromClick(step) {
     try {
-      localStorage.setItem(autoOpen, '1');
+      if (localStorage.getItem(autoOpen) !== '1') localStorage.setItem(autoOpen, '1');
+      if (document.cookie.split('; ').includes(pauseCookie + '=1')) {
+        document.cookie = pauseCookie + '=; Path=/; Secure; SameSite=Strict; Max-Age=0';
+      }
     } catch {
       return storageUnavailable();
     }
@@ -146,14 +175,14 @@
   async function start() {
     try {
       keys = await browserKeys();
-      const paused = localStorage.getItem(autoOpen) !== '1';
       const interrupted = sessionStorage.getItem(opening);
       sessionStorage.removeItem(opening);
       if (!keys) {
         show('Pair this browser once. Then open your private dashboard from a bookmark.', { pair: true });
-      } else if (paused) {
-        show('Signed out. This browser is still paired.', { login: true });
-      } else if (interrupted) {
+        return;
+      }
+      if (showIfPaused()) return;
+      if (interrupted) {
         show('Sign-in did not finish. Allow cookies for this address and try again.', { login: true });
       } else {
         verify('login');
@@ -166,7 +195,7 @@
   byId('login').addEventListener('click', () => openFromClick('login'));
   byId('pair').addEventListener('click', () => openFromClick('register'));
   window.addEventListener('storage', event => {
-    if (event.key === autoOpen && event.newValue === '0') {
+    if (event.key === null || (event.key === autoOpen && event.newValue !== '1')) {
       tab.abort();
       location.replace('/sign-in');
     }
