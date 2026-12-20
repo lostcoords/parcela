@@ -1,3 +1,5 @@
+#[cfg(feature = "native-headless")]
+use super::super::journal::Deployment;
 use super::super::{Install, journal::Journal, plan::Request};
 use super::*;
 use crate::machine::policy::*;
@@ -511,6 +513,68 @@ fn headless_is_an_explicit_account_capability_without_a_listener() -> Result<()>
     let (fresh, _) = selection("reenroll: true")?.apply(roles, &mut ids, Some(&off))?;
     assert!(!fresh.account(1100)?.headless);
     assert_ne!(fresh.account(1100)?.id, alice.id);
+    Ok(())
+}
+
+#[cfg(feature = "native-headless")]
+fn deployment(machine: &Machine) -> Deployment {
+    Deployment {
+        documents: documents(machine)
+            .into_iter()
+            .map(|(path, text)| (path, digest(text.as_bytes())))
+            .collect(),
+        machine: machine.clone(),
+        sha256: SHA256.into(),
+        fingerprint: String::new(),
+    }
+}
+
+#[cfg(feature = "native-headless")]
+#[test]
+fn boot_changes_distinguish_removal_from_restart_and_skip_unaffected_agents() -> Result<()> {
+    use serde_json::json;
+
+    let (mut ids, roles) = fixture();
+    let request: Request = serde_saphyr::from_str(
+        "schema: 1\naccounts: [{login: alice, headless: true}, {login: bob, headless: true}]",
+    )?;
+    let (machine, _) = request.apply(roles, &mut ids, None)?;
+    let old = deployment(&machine);
+    let changes = |next: Option<&Deployment>| json!(boot::changes(&old, next));
+    let change = |uid: u32, action: &str| {
+        let name = format!("parcela-agent-{uid}.service");
+        json!({
+            "service": name, "action": action,
+            "unit": format!("/etc/systemd/system/{name}"),
+            "link": format!("/etc/systemd/system/multi-user.target.wants/{name}"),
+        })
+    };
+    assert_eq!(changes(Some(&old)), json!([]));
+    for selection in ["headless: false", "enabled: false"] {
+        let request: Request = serde_saphyr::from_str(&format!(
+            "schema: 1\naccounts: [{{login: alice, {selection}}}]"
+        ))?;
+        let (next, _) = request.apply(roles, &mut ids, Some(&machine))?;
+        assert_eq!(
+            changes(Some(&deployment(&next))),
+            json!([change(1100, "remove")])
+        );
+    }
+    let mut updated = old.clone();
+    updated.documents.insert(
+        "/etc/systemd/system/parcela-agent-1101.service".into(),
+        digest(b"updated unit"),
+    );
+    assert_eq!(changes(Some(&updated)), json!([change(1101, "restart")]));
+    updated.sha256 = digest(b"replacement");
+    assert_eq!(
+        changes(Some(&updated)),
+        json!([change(1100, "restart"), change(1101, "restart")])
+    );
+    assert_eq!(
+        changes(None),
+        json!([change(1100, "remove"), change(1101, "remove")])
+    );
     Ok(())
 }
 

@@ -129,40 +129,74 @@ pub fn preflight(jobs: &Jobs, owned: &[Deployment], machine: &Machine) -> Result
     Ok(agents::ready(jobs, machine))
 }
 
-/// Disable boot activation before stopping a retired service. A retry
-/// accepts missing files only after checking every surviving byte.
-pub fn deactivate(previous: &Deployment, next: Option<&Deployment>, jobs: &Jobs) -> Result<()> {
-    let mut removed = false;
-    for name in names(&previous.machine) {
-        let path = format!("{UNITS}/{name}");
-        let retire = next.is_none_or(|n| !n.documents.contains_key(&path));
-        let replace = next.is_some_and(|n| {
+#[derive(PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Remove,
+    Restart,
+}
+
+#[derive(serde::Serialize)]
+pub struct Change {
+    service: String,
+    action: Action,
+    unit: String,
+    link: String,
+}
+
+/// Derive the whole transition from the journal, even when a retry finds
+/// the old link or unit already gone.
+pub fn changes(previous: &Deployment, next: Option<&Deployment>) -> Vec<Change> {
+    let mut changes = Vec::new();
+    for service in names(&previous.machine) {
+        let unit = format!("{UNITS}/{service}");
+        let action = if next.is_none_or(|n| !n.documents.contains_key(&unit)) {
+            Action::Remove
+        } else if next.is_some_and(|n| {
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
-            if name == review::JOB && n.machine.review() != previous.machine.review() {
+            if service == review::JOB && n.machine.review() != previous.machine.review() {
                 // A replacement grant or settings pin must take effect
                 // even when the systemd fragment itself is unchanged.
                 return true;
             }
             n.sha256 != previous.sha256
                 || n.machine.local != previous.machine.local
-                || n.documents.get(&path) != previous.documents.get(&path)
+                || n.documents.get(&unit) != previous.documents.get(&unit)
+        }) {
+            Action::Restart
+        } else {
+            continue;
+        };
+        changes.push(Change {
+            link: link(&service),
+            service,
+            action,
+            unit,
         });
-        if retire {
-            files::remove(Path::new(&link(&name)))?;
+    }
+    changes
+}
+
+/// Disable boot activation before stopping a retired service. A retry
+/// accepts missing files only after checking every surviving byte.
+pub fn deactivate(previous: &Deployment, next: Option<&Deployment>, jobs: &Jobs) -> Result<()> {
+    let mut removed = false;
+    for change in changes(previous, next) {
+        if change.action == Action::Remove {
+            files::remove(Path::new(&change.link))?;
         }
         // A service may be stopping or in a restart delay. Wait for the
         // manager to finish the whole stop before retiring its directory.
-        if (retire || replace)
-            && jobs
-                .units
-                .get(&name)
-                .is_some_and(|job| !job.path.is_empty())
+        if jobs
+            .units
+            .get(&change.service)
+            .is_some_and(|job| !job.path.is_empty())
         {
-            control(&["stop", &name])?;
+            control(&["stop", &change.service])?;
         }
         // Full uninstall removes every fragment after stopping the edge.
-        if retire && next.is_some() {
-            files::remove(Path::new(&path))?;
+        if change.action == Action::Remove && next.is_some() {
+            files::remove(Path::new(&change.unit))?;
             removed = true;
         }
     }

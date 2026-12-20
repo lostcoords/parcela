@@ -10,8 +10,9 @@ import subprocess
 
 import accounts as fixture
 from faults import interrupt
-from lifecycle import (BOOT, ENROLL, FENCE, OLDER, POLICY, ROOT, SAVED, STAGE, UNITS,
-                       accounts, admin, gates, pending, refused, snapshot)
+from lifecycle import (BOOT, EDGE, ENABLED, ENROLL, FENCE, ISSUER, LINK, OLDER, POLICY,
+                       ROOT, SAVED, SOCKET, STAGE, TMPFILES, UNITS, accounts, admin,
+                       gates, pending, refused, snapshot)
 
 REQUEST = Path("/etc/headless.yaml")
 APPLY = ("install", "--policy", REQUEST)
@@ -40,6 +41,23 @@ def systemd(*args):
 
 def main_pid(login):
     return int(systemd("show", "-P", "MainPID", unit(login).name))
+
+
+def boot_change(login, action):
+    return {"service": unit(login).name, "action": action,
+            "unit": str(unit(login)), "link": str(link(login))}
+
+
+def boot_plan(login, action, *args, artifact=STAGE):
+    def state():
+        return (snapshot(), main_pid(login), unit(login).lstat().st_ctime_ns,
+                link(login).lstat().st_ctime_ns)
+
+    before = state()
+    report = admin(*args, "--plan", artifact=artifact)
+    assert report["changed"] and report["boot_changes"] == [boot_change(login, action)]
+    assert state() == before
+    return report
 
 
 def processes(login):
@@ -143,6 +161,7 @@ def install():
     before = enrolled("alice")
     report = admin(*APPLY, "--plan")
     assert report["changed"] and not unit("alice").exists()
+    assert report["boot_changes"] == []
     assert unit("alice").name in report["services"] and str(link("alice")) in report["files"]
     assert report["audiences"] == ["loopback"]
     admin(*APPLY)
@@ -245,12 +264,15 @@ def reboot():
     os.chmod(OLDER, 0o755)
     with open(OLDER, "ab") as f:
         f.write(b"second-headless-image")
+    boot_plan("alice", "restart", "install", artifact=OLDER)
     admin("install", artifact=OLDER)
     assert idle_agent("alice") != old
     check_linked("alice")
     admin("install")
     check_linked("alice")
-    admin(*policy(login="alice", headless=False))
+    args = policy(login="alice", headless=False)
+    plan = boot_plan("alice", "remove", *args)
+    assert admin(*args)["boot_changes"] == plan["boot_changes"]
     assert not unit("alice").exists() and not link("alice").is_symlink() and not processes("alice")
     assert diagnosis("alice")["agent"] == "not_running"
     assert not fixture.cli("alice", "status")["active"]
@@ -264,6 +286,7 @@ def reboot():
     refused(("install", "--disable", "alice"), "unrecognized file")
     refused(("uninstall",), "unrecognized file")
     path.write_bytes(original)
+    boot_plan("alice", "remove", "install", "--disable", "alice")
     interrupt([STAGE, "install", "--disable", "alice"], "disable boot link",
               lambda: not link("alice").is_symlink())
     assert pending() and FENCE.exists()
@@ -274,11 +297,13 @@ def disable():
     assert not processes("alice") and not processes("bob")
     old = enrolled("alice")
     assert pending() and FENCE.exists() and not link("alice").is_symlink()
+    plan = admin("install", "--plan")
+    assert plan["resuming"] and plan["boot_changes"] == [boot_change("alice", "remove")]
     assert admin("install")["resuming"] and not pending() and not FENCE.exists()
     assert not enrolled("alice")["enabled"] and not unit("alice").exists()
     assert "account_disabled" in fixture.run("alice", "parcela", "status", success=False)
     print("PASS interrupted disable resumes after another cold boot without starting a stale agent")
-    admin("install", "--reenroll", "alice")
+    assert admin("install", "--reenroll", "alice")["boot_changes"] == []
     current = enrolled("alice")
     assert old["id"] != current["id"] and not current.get("headless")
     assert not unit("alice").exists() and not processes("alice")
@@ -297,8 +322,11 @@ def uninstall():
     assert pending() and admin("install")["resuming"]
     assert not pending() and not FENCE.exists() and not admin("install")["changed"]
     print("PASS boot recovery with pending activation starts only the newly selected login")
-    report = admin("uninstall", "--plan")
-    assert report["changed"] and unit("bob").name in report["services"]
+    report = boot_plan("bob", "remove", "uninstall")
+    units = (EDGE, ISSUER, SOCKET, unit("bob"))
+    assert sorted(report["services"]) == sorted(path.name for path in units)
+    paths = (*units, *ENABLED, link("bob"), LINK, POLICY, TMPFILES)
+    assert sorted(report["files"]) == sorted(map(str, paths))
     interrupt([STAGE, "uninstall"], "unlink boot service during uninstall",
               lambda: not link("bob").is_symlink())
     assert pending() and FENCE.exists()

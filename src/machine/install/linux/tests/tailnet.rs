@@ -186,6 +186,17 @@ fn review_enrollment_adds_one_sandboxed_job_and_one_retirable_socket_directory()
         .as_mut()
         .unwrap()
         .grant = Uuid::from_u128(2);
+    let old = deployment(&machine);
+    let change =
+        |action: &str| json!([{"service":job, "action":action, "unit":fragment, "link":link}]);
+    assert_eq!(
+        json!(boot::changes(&old, Some(&deployment(&updated)))),
+        change("restart")
+    );
+    assert_eq!(
+        json!(boot::changes(&old, Some(&deployment(&original)))),
+        change("remove")
+    );
     assert_eq!(review::retirement(&machine, Some(&updated)), None);
     assert_eq!(
         review::retirement(&machine, Some(&original)),

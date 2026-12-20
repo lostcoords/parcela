@@ -343,15 +343,22 @@ fn report(
                 else { "Sign in again after enrollment. Run parcela doctor, then use parcela trust in a terminal for optional OS trust." }},
         "retained": if removing { vec!["source", "application data", "retired account state", "disabled service identities", "system trust"] } else { vec![] },
     });
-    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[cfg(target_os = "linux")]
     let result = {
         let mut output = result;
+        let boot_changes = journal
+            .installed
+            .as_ref()
+            .map(|old| platform::boot::changes(old, change.next.as_ref()))
+            .unwrap_or_default();
+        output["boot_changes"] = json!(boot_changes);
         #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
         super::review::report(
             &mut output,
             journal.installed.as_ref().map(|d| &d.machine),
             change.next.as_ref().map(|d| &d.machine),
         );
+        #[cfg(feature = "native-tailnet")]
         if !removing && let Some(policy) = &machine.tailnet {
             output["tailnet"] = json!({"policy":policy,"ready":null,
                 "next":"Only local readiness is checked here. Verify private connectivity and approval separately."});
