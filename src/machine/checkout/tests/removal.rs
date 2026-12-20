@@ -389,7 +389,6 @@ fn jj_linked(repo: &Repo) -> Result<Checkout> {
     repo.run(
         "jj",
         &[
-            "--ignore-working-copy",
             "workspace",
             "add",
             "--no-colocate",
@@ -402,10 +401,6 @@ fn jj_linked(repo: &Repo) -> Result<Checkout> {
             "--",
             root.to_str().unwrap(),
         ],
-    );
-    repo.run(
-        "jj",
-        &["-R", root.to_str().unwrap(), "workspace", "update-stale"],
     );
     Ok(Sibling::prepare(&root.join("apps/web"), None, None, None)?.checkout)
 }

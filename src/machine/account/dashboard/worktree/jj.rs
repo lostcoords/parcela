@@ -35,6 +35,26 @@ fn run(command: &mut Command) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
+// A concrete operation ID reads the recorded repository state without
+// snapshotting the source. The symbolic head (@) is writable. jj 0.47 also
+// requires workspace add to be able to populate the new working copy.
+fn operation(root: &Path) -> Result<String> {
+    let id = run(recorded(root)?.args([
+        "op",
+        "log",
+        "--limit",
+        "1",
+        "--no-graph",
+        "--template",
+        "id",
+    ]))?;
+    ensure!(
+        id.len() == 128 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid jj operation"
+    );
+    Ok(id)
+}
+
 fn inventory(root: &Path) -> Result<Vec<discovery::Checkout>> {
     let inventory = discovery::dashboard(root, "jj")?;
     let mut roots = HashSet::new();
@@ -122,11 +142,15 @@ impl JjSibling {
             sibling_directory(&source.source, name, &[])? == *destination,
             "checkout parent changed"
         );
+        let operation_id = operation(root)?;
         self.check_source(&available(root, destination, name)?, root)?;
+        ensure!(operation(root)? == operation_id, "jj operation changed");
         fs::DirBuilder::new().mode(0o700).create(destination)?;
         let identity = checkout_identity(destination)?;
-        run(recorded(root)?
+        run(discovery::dashboard_jj(root)?
             .args([
+                "--at-op",
+                &operation_id,
                 "workspace",
                 "add",
                 "--no-colocate",
@@ -140,32 +164,16 @@ impl JjSibling {
             ])
             .arg(destination))?;
 
-        // --ignore-working-copy creates metadata without checking out files.
-        // Only let update-stale touch the empty directory we just reserved.
+        source.validate()?;
         let linked = Repository::locate(destination)?;
         ensure!(
-            linked.root == destination && linked.linked && repo.includes(&linked),
+            checkout_identity(destination)? == identity
+                && linked.root == destination
+                && linked.linked
+                && repo.includes(&linked),
             "wrong jj repository"
         );
-        let child = self.check_child(root, name)?;
-        for entry in fs::read_dir(destination)? {
-            ensure!(
-                entry?.file_name() == ".jj",
-                "unexpected file in jj workspace"
-            );
-        }
-        source.validate()?;
-        ensure!(
-            checkout_identity(destination)? == identity
-                && Repository::locate(destination)?.identity == linked.identity,
-            "workspace replaced"
-        );
-        run(discovery::dashboard_jj(destination)?.args(["workspace", "update-stale"]))?;
-        ensure!(
-            self.check_child(root, name)? == child
-                && Repository::locate(destination)?.identity == linked.identity,
-            "jj workspace changed"
-        );
+        self.check_child(root, name)?;
         let relative = source.source.strip_prefix(root)?;
         let mut path = destination.clone();
         if !relative.as_os_str().is_empty() {
@@ -189,7 +197,7 @@ impl JjSibling {
         Ok(())
     }
 
-    fn check_child(&self, root: &Path, name: &str) -> Result<String> {
+    fn check_child(&self, root: &Path, name: &str) -> Result<()> {
         let entries = inventory(root)?;
         self.check_source(&entries, root)?;
         let child = entries
@@ -205,7 +213,7 @@ impl JjSibling {
             child != self.commit && target == format!("{child} {} true", self.commit),
             "unexpected jj checkout parent"
         );
-        Ok(child)
+        Ok(())
     }
 }
 

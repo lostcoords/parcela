@@ -13,6 +13,9 @@ fn fixture_jj(root: &Path, args: &[&str]) -> Result<()> {
     let result = Command::new(std::env::var_os("PARCELA_TEST_JJ").unwrap_or_else(|| "jj".into()))
         .current_dir(root)
         .env_clear()
+        // The fixture may use Homebrew's unlinked jj. Production discovery
+        // validates the executable independently of this setup command.
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", root.parent().unwrap())
         .env("XDG_CONFIG_HOME", root.parent().unwrap().join("config"))
         .env("XDG_DATA_HOME", root.parent().unwrap().join("data"))
