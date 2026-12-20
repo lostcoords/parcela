@@ -8,6 +8,10 @@ use std::{net::TcpListener, path::PathBuf};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod activation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod activity;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) use activity::ActiveRuns;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 mod enrollment;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]

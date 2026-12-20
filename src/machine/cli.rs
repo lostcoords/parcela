@@ -791,13 +791,33 @@ fn run(cli: Cli) -> Result<()> {
     output(value, json)
 }
 
+fn error_report(error: &anyhow::Error) -> Value {
+    let mut report = json!({"error":format!("{error:#}")});
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(active) = error.downcast_ref::<install::ActiveRuns>() {
+        report["blocking_accounts"] = json!(active.logins);
+        report["unknown_active_accounts"] = json!(active.unknown);
+        if let Some(preview) = &active.preview {
+            report["preview"] = preview.clone();
+        }
+    }
+    report
+}
+
 pub fn main() {
     let cli = Cli::parse();
     let structured = cli.json;
     if let Err(error) = run(cli) {
         if structured {
-            eprintln!("{}", json!({"error":format!("{error:#}")}));
+            eprintln!("{}", error_report(&error));
         } else {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(preview) = error
+                .downcast_ref::<install::ActiveRuns>()
+                .and_then(|active| active.preview.as_ref())
+            {
+                eprintln!("{preview:#}");
+            }
             eprintln!("parcela: {error:#}");
         }
         std::process::exit(1)

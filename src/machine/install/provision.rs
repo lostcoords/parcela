@@ -466,8 +466,9 @@ pub(super) fn reconcile(operation: Operation<'_>) -> Result<Value> {
         check.resume = validate_marker(&journal, false)?;
     }
     if plan || !check.changes {
-        check_activity(&journal, resume)?;
-        return report(&journal, &retirement, check.changes, check.resume, plan);
+        let preview = report(&journal, &retirement, check.changes, check.resume, plan)?;
+        check_activity(&journal, resume, plan.then_some(&preview))?;
+        return Ok(preview);
     }
     eprintln!(
         "{}",
@@ -563,7 +564,7 @@ fn validate_marker(journal: &Journal, resume: bool) -> Result<bool> {
     Ok(marker.is_some())
 }
 
-fn check_activity(journal: &Journal, resume: bool) -> Result<()> {
+fn check_activity(journal: &Journal, resume: bool, preview: Option<&Value>) -> Result<()> {
     let fenced = validate_marker(journal, resume)?;
     let Some(fence) = journal.fence()? else {
         return Ok(());
@@ -598,7 +599,7 @@ fn check_activity(journal: &Journal, resume: bool) -> Result<()> {
     } else {
         edge::active_accounts(previous)?
     };
-    fence.scope.require_idle(&active)
+    super::activity::require_idle(&fence.scope, active, previous, preview)
 }
 
 fn acquire(journal: &Journal, resume: bool) -> Result<Option<Lock>> {
@@ -606,7 +607,7 @@ fn acquire(journal: &Journal, resume: bool) -> Result<Option<Lock>> {
         .fence()?
         .map(|_| maintenance::exclusive())
         .transpose()?;
-    check_activity(journal, resume)?;
+    check_activity(journal, resume, None)?;
     Ok(guard)
 }
 

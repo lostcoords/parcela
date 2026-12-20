@@ -209,6 +209,19 @@ The machine allocates names and ports before setup. The supervisor registers eac
 
 Use `install --plan` with the intended options before applying a change. Stop affected runs before an upgrade, disabling an account or removal. A maintenance fence blocks new reservations without blocking stop or release. Re-run the same plan after interruption. When `resuming` is true, `pending_stage` identifies the step recorded by the installer. A null stage means there is no outstanding work in the journal after this command. The `retirements` list identifies the source, destination and current status of each directory move. A status of `lost_on_reboot` applies only to a vanished Linux runtime directory. An interrupted listener handover rolls back before a new attempt. Resolve ownership or artifact conflicts before proceeding.
 
+An active run blocks maintenance only when the change affects its
+enrollment. A blocked `install --plan` or `uninstall --plan` exits with
+an error and shows the inventory and affected logins. With `--json`,
+read `preview`, `blocking_accounts` and `unknown_active_accounts` from
+the error on standard error. An enrollment missing from the installed
+policy still blocks a machine-wide change. The command never asks an
+account agent for project names, paths or commands.
+
+Ask each listed owner to run `parcela status` outside a project and
+check which workspaces need to stop. The owner can use
+`parcela -w ID down --if-run RUN` for the exact run. Repeat the plan
+before continuing.
+
 - `install --disable alice` retires the enrollment and retains its private state.
 - `install --reenroll alice` issues a new identity with empty state.
 - `install --rotate-intermediate` replaces the signing intermediate under the existing root.

@@ -23,19 +23,11 @@ pub(crate) enum Scope {
 }
 
 impl Scope {
-    fn includes(&self, id: Uuid) -> bool {
+    pub(in crate::machine) fn includes(&self, id: Uuid) -> bool {
         match self {
             Self::Machine | Self::Uninstall => true,
             Self::Accounts(ids) => ids.contains(&id),
         }
-    }
-
-    pub fn require_idle(&self, active: &BTreeSet<Uuid>) -> Result<()> {
-        ensure!(
-            !active.iter().any(|id| self.includes(*id)),
-            "stop all affected runs with parcela down before changing the installation"
-        );
-        Ok(())
     }
 }
 
@@ -108,17 +100,9 @@ mod tests {
         assert!(fence.permit(installation, alice).is_err());
         assert!(fence.permit(installation, bob).is_ok());
         assert!(fence.permit(Uuid::new_v4(), bob).is_err());
-        assert!(fence.scope.require_idle(&BTreeSet::from([bob])).is_ok());
-        assert!(
-            fence
-                .scope
-                .require_idle(&BTreeSet::from([alice, bob]))
-                .is_err()
-        );
         for scope in [Scope::Machine, Scope::Uninstall] {
             fence.scope = scope;
             assert!(fence.permit(installation, bob).is_err());
-            assert!(fence.scope.require_idle(&BTreeSet::from([bob])).is_err());
         }
     }
 }

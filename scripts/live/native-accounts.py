@@ -603,7 +603,21 @@ with socket.socket(socket.AF_UNIX) as control:
         attempt=subprocess.run(command,capture_output=True,text=True,timeout=16)
         assert attempt.returncode and "stop all affected runs" in attempt.stderr, (command,attempt.stderr[-500:])
         assert not Path("/var/lib/parcela/prepare-fence.json").exists()
-    denied("parcela","uninstall","--plan")
+        return attempt.stderr
+
+    for args, owners in [
+        (["uninstall"], ["alice", "bob"]),
+        (["install", "--disable", "alice"], ["alice"]),
+        (["install", "--disable", "bob"], ["bob"]),
+    ]:
+        conflict = json.loads(denied("parcela", "--json", *args, "--plan"))
+        assert conflict["blocking_accounts"] == owners and not conflict["unknown_active_accounts"]
+        assert "parcela status" in conflict["error"]
+        preview = conflict["preview"]
+        assert preview["plan"] and preview["operation"] == args[0]
+        assert preview["services"] and preview["files"]
+        assert not any(row["workspace"] in json.dumps(conflict) for row in (a, b))
+    assert "alice, bob" in denied("parcela","uninstall","--plan")
     denied(stage,"install")
     os.kill(a["owner_pid"],signal.SIGSTOP)
     try:
