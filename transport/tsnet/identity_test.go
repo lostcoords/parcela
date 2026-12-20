@@ -65,7 +65,10 @@ func TestPinInstalledIdentity(t *testing.T) {
 
 func TestPeerRequiresExactUserOwnedNode(t *testing.T) {
 	src := netip.MustParseAddr("100.64.1.4")
-	peer := tailcfg.Node{User: 3, StableID: "user-node", MachineAuthorized: true, Hostinfo: (&tailcfg.Hostinfo{}).View(), Addresses: []netip.Prefix{netip.PrefixFrom(src, 32)}}
+	// WhoIs returns a peer. The control plane omits the local machine's
+	// approval flag in a real peer record.
+	peer := tailcfg.Node{ID: 13, Key: key.NewNode().Public(), User: 3, StableID: "user-node",
+		Hostinfo: (&tailcfg.Hostinfo{}).View(), Addresses: []netip.Prefix{netip.PrefixFrom(src, 32)}}
 	who := &apitype.WhoIsResponse{Node: &peer, UserProfile: &tailcfg.UserProfile{ID: 3}}
 	if id, err := peerFor(who, src); err != nil || id.User != 3 || id.Node != "user-node" {
 		t.Fatal("user identity lost")
@@ -76,7 +79,11 @@ func TestPeerRequiresExactUserOwnedNode(t *testing.T) {
 		func(n *tailcfg.Node) { n.Expired = true },
 		func(n *tailcfg.Node) { n.KeyExpiry = time.Now().Add(-time.Second) },
 		func(n *tailcfg.Node) { n.Hostinfo = (&tailcfg.Hostinfo{ShareeNode: true}).View() },
-		func(n *tailcfg.Node) { n.MachineAuthorized = false },
+		func(n *tailcfg.Node) { n.UnsignedPeerAPIOnly = true },
+		func(n *tailcfg.Node) { n.IsWireGuardOnly = true },
+		func(n *tailcfg.Node) { n.Hostinfo = tailcfg.HostinfoView{} },
+		func(n *tailcfg.Node) { n.ID = 0 },
+		func(n *tailcfg.Node) { n.Key = key.NodePublic{} },
 		func(n *tailcfg.Node) { n.Tags = []string{"tag:machine"} },
 		func(n *tailcfg.Node) { n.StableID = "" },
 		func(n *tailcfg.Node) { n.Addresses = []netip.Prefix{netip.PrefixFrom(src, 16)} },
@@ -110,6 +117,7 @@ func TestPeerIncarnationNeverSurvivesEvidenceLoss(t *testing.T) {
 	for _, loss := range []func(){
 		func() { peers.observe(ipn.Notify{PeersRemoved: []tailcfg.NodeID{p.ID}}) },
 		changed(func(p *tailcfg.Node) { p.Tags = []string{"tag:changed"} }),
+		changed(func(p *tailcfg.Node) { p.UnsignedPeerAPIOnly = true }),
 		changed(func(p *tailcfg.Node) { p.User++ }),
 		changed(func(p *tailcfg.Node) { p.Key = key.NewNode().Public() }),
 		changed(func(p *tailcfg.Node) { p.Addresses = p.Addresses[:1] }),

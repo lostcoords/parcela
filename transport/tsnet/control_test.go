@@ -16,7 +16,7 @@ func TestControlAuthorityLoss(t *testing.T) {
 	b := &n.peers
 	src := netip.MustParseAddr("100.64.1.4")
 	p := tailcfg.Node{ID: 13, Key: key.NewNode().Public(), User: 3, StableID: "user-node",
-		MachineAuthorized: true, Hostinfo: (&tailcfg.Hostinfo{}).View(), Online: new(true),
+		Hostinfo: (&tailcfg.Hostinfo{}).View(), Online: new(true),
 		Addresses: []netip.Prefix{netip.PrefixFrom(src, 32)}}
 	who := &apitype.WhoIsResponse{Node: &p, UserProfile: &tailcfg.UserProfile{ID: p.User}}
 	verify := func() *authority {
@@ -66,8 +66,18 @@ func TestControlAuthorityLoss(t *testing.T) {
 		_, err := n.controlEvent(request{Op: "acknowledge", Ticket: b.control.queue[0].Ticket})
 		check(t, err)
 	}
-	if fresh := verify(); fresh == nil || fresh.Epoch == proof.Epoch {
+	fresh := verify()
+	if fresh == nil || fresh.Epoch == proof.Epoch {
 		t.Fatal("missing fresh dashboard authority")
+	}
+	b.control.peers[p.ID].watched = true
+	restricted := p
+	restricted.UnsignedPeerAPIOnly = true
+	b.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&restricted}})
+	b.observe(ipn.Notify{PeersChanged: []*tailcfg.Node{&p}})
+	if len(b.control.queue) != 1 || b.control.queue[0].Reason != identityLost ||
+		b.control.queue[0].Authority != *fresh || verify() != nil {
+		t.Fatal("peer API restriction must invalidate the watched dashboard binding")
 	}
 }
 

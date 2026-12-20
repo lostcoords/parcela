@@ -104,9 +104,13 @@ type peerIdentity struct {
 	Incarnation uint64               `json:"incarnation"`
 }
 
+// MachineAuthorized describes the SDK's own node. The control plane can
+// omit it for peers. The tailnet enforces approval before delivering a
+// connection. Only accept a live WhoIs identity for that exact source.
 func eligiblePeer(n *tailcfg.Node) bool {
-	return n != nil && n.StableID != "" && n.User > 0 && n.Sharer == 0 && !n.IsTagged() && !n.IsWireGuardOnly &&
-		n.MachineAuthorized && n.Hostinfo.Valid() && !n.Hostinfo.ShareeNode() && !n.Expired &&
+	return n != nil && n.ID > 0 && n.StableID != "" && n.User > 0 && n.Sharer == 0 &&
+		!n.IsTagged() && !n.IsWireGuardOnly && !n.UnsignedPeerAPIOnly &&
+		n.Hostinfo.Valid() && !n.Hostinfo.ShareeNode() && !n.Expired &&
 		(n.KeyExpiry.IsZero() || time.Now().Before(n.KeyExpiry))
 }
 
@@ -115,7 +119,7 @@ func peerFor(who *apitype.WhoIsResponse, src netip.Addr) (peerIdentity, error) {
 		return peerIdentity{}, errPeer
 	}
 	n := who.Node
-	if who.UserProfile.ID != n.User ||
+	if n.Key.IsZero() || who.UserProfile.ID != n.User ||
 		!slices.Contains(n.Addresses, netip.PrefixFrom(src, src.BitLen())) {
 		return peerIdentity{}, errPeer
 	}

@@ -9,25 +9,36 @@ defines the remaining work.
 
 ## Boundaries
 
-The agent receives the installation, enrollment, tailnet and actual device
+The user service receives the installation, enrollment, tailnet and actual device
 FQDN from trusted policy. This FQDN is the complete WebAuthn relying party ID.
 The only allowed origin is HTTPS on that device's port 443. Subdomains,
 alternate ports, related origins and embedded ceremonies are refused.
 The [webauthn-rs passkey API](https://docs.rs/webauthn-rs/0.6.3/webauthn_rs/struct.Webauthn.html)
 handles registration and authentication. Both ceremonies require
 [user verification](https://www.w3.org/TR/webauthn-3/#user-verification).
-The account agent keeps one-use ceremony state in memory.
+The user service keeps one-use ceremony state in memory.
 
 The private edge must verify the exact listener, destination, TLS name,
 authority and allowed user-owned peer before dispatch. It supplies the
 tailnet, stable node ID, user ID and live peer incarnation through an
 authenticated channel. Each new channel also carries a fresh session UUID
 as its epoch. These fields are absent from the browser protocol.
-Reject tagged, shared, unknown and disallowed peers at the edge. A passkey may
-sync, so possession on another device is insufficient.
+
+[Tailscale device approval](https://tailscale.com/docs/features/access-control/device-management/device-approval)
+applies when enabled. Tailnet policy controls which devices can reach the installation.
+The SDK checks `MachineAuthorized` for its own node. A remote peer record
+can omit that field. For an incoming connection, use the SDK’s
+[WhoIs lookup](https://tailscale.com/docs/reference/tsnet-server-api)
+for its exact source. Require a known node ID, a node key, a matching
+user profile and an unexpired, user-owned device. Reject shared devices,
+tagged nodes, WireGuard-only nodes and peers limited to the peer API.
+Dashboard approval also requires the current online peer and the separate
+owner and passkey checks below.
+
+A synced passkey on another device cannot satisfy that connection check.
 
 The channel task holds the handle from `Agent::attach`. Drop it immediately
-on loss to deny access even if a storage operation holds the agent lock.
+on loss to deny access even if a storage operation holds the user service lock.
 Call `disconnect_edge(epoch)` to discard all sessions, outstanding challenges
 and open invitations for that channel. Replacing the channel does the same
 even if the new transport reuses a peer incarnation number. Neither the
@@ -127,7 +138,7 @@ within the account trust boundary. It provides no tamper protection against
 code running as that OS account.
 
 Run `parcela ui --revoke NODE` to revoke one saved peer. If the control
-channel is down, the agent opens only the existing matching store under
+channel is down, the user service opens only the existing matching store under
 its exclusive lock. The owner still needs an enabled headless enrollment
 and a dashboard assignment. No offline action creates a store, invites
 a peer, attaches a verifier or changes network access.
@@ -136,7 +147,7 @@ The first durable suspension records `owner_suspended`. A pending result
 means the credential remains closed and still needs removal. Recheck
 `parcela ui --devices`, then repeat the exact command when the control
 channel reconnects. A confirmed removal records `removed`. In JSON,
-`connected` reports the agent's control channel and `active` describes
+`connected` reports the user service’s control channel and `active` describes
 the saved approval. Neither proves that the browser endpoint is reachable.
 Check `parcela doctor` for private device and certificate readiness.
 
@@ -197,5 +208,5 @@ policy in both cases.
 | Channel loss | A different epoch could neither use the session nor consume a pending assertion. Replacing the channel with the same peer incarnation or disconnecting the channel explicitly invalidated sessions and signed assertions. A fresh login succeeded. |
 | Revocation | A failed detach blocked access after restart. Retrying removal erased the record. A later revocation using the retired digest left the replacement signed in. |
 | Offline suspension | A second writer and stale bindings were refused. One saved peer stayed closed while the other signed in. SIGKILL after simulated edge detach preserved the pending decision until explicit retry. Identity loss and completed removal survived restart without any credential material in the history. |
-| Reconciliation | A closed binding reported by the simulated edge stayed suspended through another agent restart. Only explicit removal released the credential. |
+| Reconciliation | A closed binding reported by the simulated edge stayed suspended through another user service restart. Only explicit removal released the credential. |
 | Interrupted activation | Killing the account after exchange and directory sync left both files intact. A matching edge acknowledgement allowed neither reopening nor reinitialization. |

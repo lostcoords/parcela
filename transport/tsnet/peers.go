@@ -79,7 +79,7 @@ func (b *peerBook) verify(who *apitype.WhoIsResponse, src netip.Addr) (*peerSess
 		}
 	}
 	proof, err := peerFor(who, src)
-	if err != nil || who.Node.ID == 0 || who.Node.Key.IsZero() {
+	if err != nil {
 		// A failed live lookup also invalidates the peer's idle approvals.
 		for id, old := range b.current {
 			if slices.Contains(old.addrs, source) {
