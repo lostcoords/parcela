@@ -246,7 +246,11 @@ fn summary(value: &Value) -> String {
                     "Ask the administrator to check approval of this exact Service, TCP 443, the assigned IPs and the sole device host."
                 }
                 "mdns_withdrawal_pending" | "tailnet_withdrawal_pending" | "drain_pending" => {
-                    "Admission has closed. Retry parcela unshare to confirm cleanup."
+                    lines.push(format!(
+                        "  Admission has closed. Recheck with parcela -w {} status. For this grant only, open parcela ui and choose Manage access, then Clear notice.",
+                        field("workspace")
+                    ));
+                    continue;
                 }
                 "tailnet_withdrawal_failed" => {
                     "The private advertisement could not be withdrawn. Ask the administrator to check the device before retrying."
@@ -867,6 +871,28 @@ mod tests {
             err.to_string().starts_with("tailnet_unavailable:"),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn withdrawal_advice_never_ends_a_sibling_grant_or_a_later_run() {
+        let workspace = Uuid::new_v4();
+        for state in [
+            "drain_pending",
+            "mdns_withdrawal_pending",
+            "tailnet_withdrawal_pending",
+        ] {
+            let text = summary(&json!({
+                "workspace":workspace,
+                "shares":[
+                    {"service":"web","state":"published"},
+                    {"service":"api","state":state}
+                ]
+            }));
+            assert!(text.contains("web") && text.contains(state));
+            assert!(text.contains(&format!("parcela -w {workspace} status")));
+            assert!(text.contains("Manage access") && text.contains("Clear notice"));
+            assert!(!text.contains("unshare"));
+        }
     }
 
     #[test]

@@ -104,10 +104,12 @@ Find a published endpoint in **Routes** with **Shared** or search for its privat
 
 An initial request for access can receive HTTP 403 before reaching the app. This creates no app response. If an approved browser reports HTTP 403 under **Last app response**, check the app's sign-in and its allowed hosts for the exact origin. Test the local URL separately. Ask the visitor to confirm that the page works.
 
-Use **End sharing** for one grant or `parcela unshare --if-run RUN` to end
-all grants of that run. Local processes continue. Admission closes before
-stream or network cleanup completes. An unconfirmed advertisement blocks
-reuse of the name. Check `parcela doctor` and retry withdrawal. A failed
+Use **End sharing** for one grant. To end every grant of a specific run,
+use `parcela -w ID unshare --if-run RUN`. Local processes continue.
+Admission closes before stream or network cleanup completes. An
+unconfirmed advertisement blocks reuse of the name. Check
+`parcela -w ID status` for progress. To retry cleanup for one grant,
+select **Manage access** and **Clear notice** in `parcela ui`. A failed
 Service withdrawal requires verified recovery of the same device. After
 retiring a stopped checkout, ask the administrator to check the listed
 `svc:app-…` definitions and remove obsolete assignments. Parcela preserves
