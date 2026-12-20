@@ -94,7 +94,6 @@ fn installation(view: View, value: &Value, removing: bool) -> String {
 
 // Preflight emits a plan immediately before a real change. It must not look
 // like a dry run or claim success before the installer has finished.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn applying(view: View, value: &Value) -> String {
     let removing = value["operation"] == "uninstall";
     let title = if removing {
