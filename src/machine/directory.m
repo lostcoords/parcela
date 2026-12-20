@@ -70,13 +70,27 @@ char *parcela_local_identities(void) {
             if (!records.count) return NULL;
             for (ODRecord *record in records) {
                 NSArray *requested = attrs;
-                if (!group && ([record.recordName isEqualToString:@"_parcela_edge"] ||
-                               [record.recordName isEqualToString:@"_parcela_issuer"])) {
+                BOOL service = !group && ([record.recordName isEqualToString:@"_parcela_edge"] ||
+                                          [record.recordName isEqualToString:@"_parcela_issuer"]);
+                if (service) {
                     requested = [attrs arrayByAddingObjectsFromArray:@[hidden, kODAttributeTypeUserShell,
                         kODAttributeTypeNFSHomeDirectory, kODAttributeTypeAuthenticationAuthority]];
                 }
                 NSDictionary *row = details(record, requested);
                 if (!row) return NULL;
+                // macOS hides AuthenticationAuthority from service accounts.
+                // Require an explicit disabled-account result in that case.
+                // The administrator must still see the exact authority list.
+                if (service && geteuid() != 0 && !row[@"AuthenticationAuthority"]) {
+                    NSError *error = nil;
+                    BOOL allowed = [record authenticationAllowedAndReturnError:&error];
+                    if (!allowed && [error.domain isEqualToString:ODFrameworkErrorDomain] &&
+                        error.code == kODErrorCredentialsAccountDisabled) {
+                        NSMutableDictionary *checked = [row mutableCopy];
+                        checked[@"AccountDisabled"] = @YES;
+                        row = checked;
+                    }
+                }
                 [rows addObject:row];
             }
         }

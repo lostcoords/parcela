@@ -135,7 +135,10 @@ fn wait<F: Future<Output = Result<()>>>(mut verify: impl FnMut(Jobs) -> F) -> Re
             );
             return Ok(());
         };
-        if deadline.saturating_duration_since(Instant::now()) <= retry {
+        // Preserve the last failed service check when there is no time
+        // for another pair of launchctl queries and an IPC exchange.
+        if deadline.saturating_duration_since(Instant::now()) <= retry + Duration::from_millis(600)
+        {
             return Err(error);
         }
         thread::sleep(retry);

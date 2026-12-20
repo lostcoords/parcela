@@ -42,6 +42,8 @@ struct Record {
     shell: Option<[String; 1]>,
     #[serde(default, rename = "AuthenticationAuthority")]
     auth: Vec<String>,
+    #[serde(default, rename = "AccountDisabled")]
+    disabled: bool,
     #[serde(default, rename = "IsHidden")]
     hidden: Vec<String>,
     #[serde(default, rename = "GroupMembership")]
@@ -75,7 +77,7 @@ impl Record {
                         .as_ref()
                         .is_some_and(|v| v[0] == "/usr/bin/false")
                     && self.hidden == ["1"]
-                    && self.auth == [";DisabledUser;"]
+                    && (self.auth == [";DisabledUser;"] || (self.auth.is_empty() && self.disabled))
             }
     }
 }
@@ -301,6 +303,16 @@ mod tests {
             Ok(())
         };
         validate(good.clone())?;
+        let mut hidden = good.clone();
+        hidden[1]
+            .as_object_mut()
+            .unwrap()
+            .remove("AuthenticationAuthority");
+        assert!(validate(hidden.clone()).is_err());
+        hidden[1]["AccountDisabled"] = json!(true);
+        validate(hidden.clone())?;
+        hidden[1]["AuthenticationAuthority"] = json!([";basic;"]);
+        assert!(validate(hidden).is_err());
         for (n, key, value) in [
             (0, "GroupMembership", json!(["alice"])),
             (0, "NestedGroups", json!([Uuid::new_v4()])),

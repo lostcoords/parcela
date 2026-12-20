@@ -775,7 +775,7 @@ fn provision(
             rollback(journal).with_context(|| {
                 format!("listener handover failed ({failure:#}); rollback not verified")
             })?;
-            return Err(failure.context("listener handover rolled back; choose another free port"));
+            return Err(failure.context("listener handover rolled back"));
         }
         return Err(failure.context("cannot resume until the selected loopback port is available"));
     }
