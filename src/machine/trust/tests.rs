@@ -51,7 +51,7 @@ fn passwordless_or_unknown_sudo_responses_are_not_approval() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "Arch Linux with unshare, chroot, subordinate UID/GID ranges and update-ca-trust"]
+#[ignore = "Arch or Debian with unshare, chroot, subordinate UID/GID ranges and system CA tools"]
 fn linux_trust_store() -> Result<()> {
     if env::var_os("PARCELA_TRUST_FIXTURE").is_none() {
         let fixture = r#"
@@ -71,13 +71,23 @@ fn linux_trust_store() -> Result<()> {
                 mkdir -p proc run tmp root dev usr/bin usr/share/p11-kit/modules \
                     etc/ssl/certs/java etc/parcela/anchors
                 ln -s usr/bin bin
-                install -m755 /usr/bin/{bash,trust,mkdir,ln,find,cat,openssl} usr/bin
-                install -m644 /usr/share/p11-kit/modules/p11-kit-trust.module usr/share/p11-kit/modules
+                install -m755 /usr/bin/{bash,mkdir,ln,find,cat,openssl} usr/bin
+                if [[ $2 == arch || $2 == redhat-stub ]]; then
+                    install -m755 /usr/bin/trust usr/bin
+                    install -m644 /usr/share/p11-kit/modules/p11-kit-trust.module usr/share/p11-kit/modules
+                fi
                 case "$2" in
                     arch)
                         mkdir -p etc/ca-certificates/{trust-source/{anchors,blocklist},extracted} \
                             usr/share/ca-certificates/trust-source/anchors
                         install -m755 /usr/bin/update-ca-trust usr/bin
+                        ;;
+                    debian)
+                        mkdir -p usr/sbin usr/local/share/ca-certificates usr/share/ca-certificates
+                        install -m755 /usr/bin/{sh,basename,chmod,mktemp,mv,readlink,rm,sed,sort,test,tr,wc} usr/bin
+                        install -m755 /usr/sbin/update-ca-certificates usr/sbin
+                        # Never import the builder's roots, configuration or update hooks.
+                        touch etc/ca-certificates.conf
                         ;;
                     debian-stub)
                         mkdir -p usr/sbin usr/local/share/ca-certificates
@@ -100,10 +110,15 @@ fn linux_trust_store() -> Result<()> {
                 mount -t proc proc /tmp/proc
                 touch dev/null
                 mount --bind /dev/null /tmp/dev/null
-                exec env -i PATH=/usr/bin:/bin PARCELA_TRUST_FIXTURE=1 PARCELA_NO_TRUST=1 \
+                exec env -i PATH=/usr/sbin:/usr/bin:/bin PARCELA_TRUST_FIXTURE=1 PARCELA_NO_TRUST=1 \
                     chroot /tmp /check --ignored --exact machine::trust::tests::linux_trust_store --nocapture
                 "#;
-        for driver in ["arch", "debian-stub", "redhat-stub"] {
+        let drivers: &[&str] = if Path::new("/usr/sbin/update-ca-certificates").is_file() {
+            &["debian"]
+        } else {
+            &["arch", "debian-stub", "redhat-stub"]
+        };
+        for driver in drivers {
             eprintln!("Isolated Linux trust fixture ({driver})");
             let status = Command::new("unshare")
                 .args([
