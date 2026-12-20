@@ -493,6 +493,9 @@ fn next_step(edge: Option<&Health>, account: &Account) -> &'static str {
         if usage.streams >= account.streams {
             return "The app stream limit is reached. Close an open stream or retry shortly.";
         }
+        if usage.runs > 0 {
+            return "Run parcela status to see your workspaces and local URLs.";
+        }
     }
     "Run parcela up in a checkout."
 }

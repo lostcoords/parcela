@@ -2,9 +2,11 @@
 
 Run `parcela --version` first. This page describes the native CLI. For commands such as `parcela server` or `parcela restart`, see the [published CLI](/docs/released).
 
+Run `parcela` with no arguments to see status. Tables switch to stacked rows on narrow screens. Set `NO_COLOR=1` for plain text. Use `--json` for scripts that read individual fields.
+
 ## Select a checkout
 
-Run commands from the project directory. Use `-C PATH` to target a different directory or `-w ID` to select an existing registration, including a missing checkout. Use `--json` for scripts and `--help` for the flags in your installed build.
+Run commands from the project directory. Use `-C PATH` to target a different directory or `-w ID` to select an existing registration, including a missing checkout. Use `--help` for the flags in your installed build.
 
 ```sh
 parcela -C "$CHECKOUT" --json status
@@ -84,7 +86,7 @@ The extra `--confirm-previous-stop` flag is only for [a specific recovery after 
 
 ## ui
 
-`parcela ui` prints a one-use link to your [dashboard](/docs/dashboard). Open it on the computer where the command ran. Over SSH the link still points to that computer's loopback address. Keep the link private, including the `launch` field in JSON.
+`parcela ui` prints a one-use link to your [dashboard](/docs/dashboard). Open it on the computer where the command ran. If you run the command over SSH, opening a `.localhost` link on your laptop takes you to the laptop itself. Keep the link private, including the `launch` field in JSON.
 
 With the [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) enabled for your account, run `parcela ui --pair` on the host to approve a browser on another device. `ui --devices` lists control devices. `ui --revoke NODE` withdraws a device's access. App visitors have separate approvals.
 

@@ -81,7 +81,7 @@ def check_terminal(running, origin, fingerprint):
     assert "Usage:" in help_text and "\x1b" not in help_text
     health = plain(installed("doctor"))
     assert "User service" in health and "TLS verified" in health and fingerprint in health
-    assert "sample" not in health and "#login=" not in health
+    assert "sample" not in health and "#login=" not in health and "parcela status" in health
 
     link = re.escape(origin) + r"/#login=[0-9a-f]{64}"
     ui = plain(installed("ui", SSH_TTY="/dev/pts/0"))
