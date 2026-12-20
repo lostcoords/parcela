@@ -90,12 +90,14 @@ def setup():
     return a, b
 
 
-def publish(login):
-    state = cli(login, "share", "lan", "web")
-    share, = state["shares"]
+def publish(login, service="web"):
+    def selected(state):
+        share, = [s for s in state["shares"] if s["service"] == service]
+        return share
+    share = selected(cli(login, "share", "lan", service))
     assert share["state"] in ("announcing", "published"), share
     def ready():
-        current, = cli(login, "status")["shares"]
+        current = selected(cli(login, "status"))
         assert current["state"] in ("announcing", "published"), current
         assert current["id"] == share["id"]
         return current if current["state"] == "published" else None
@@ -252,7 +254,7 @@ def consent(a, b, share):
     print("PASS app 403 stays with one visitor through edge failure and local 200, with no remote verification")
     print("PASS account-bound browser approval, denial, wrong peer and cookie filtering, selective SSE revoke")
     stale = alice.prepare("unshare", run=a["run"], share=share["id"])
-    assert cli("alice", "unshare", "--if-run", a["run"])["shares"] == []
+    assert cli("alice", "unshare", "--if-run", a["run"], "--grant", share["id"])["shares"] == []
     interrupted(*second)
     poll(lambda: closed(url))
     assert not announced(url)
@@ -424,6 +426,57 @@ def uncertain_withdrawal(a):
     print("PASS missing run record allows exact withdrawal, ends SSE and keeps access closed after recovery")
 
 
+def sibling_withdrawal(previous_run):
+    manifest = home("alice") / "parcela.yaml"
+    manifest.write_text(MANIFEST + """
+  api:
+    command: exec /usr/bin/python -m http.server "$PORT" --bind 127.0.0.1
+    http: {subdomain: api, healthcheck: /}
+""")
+    active = cli("alice", "up")
+    run = active["run"]
+    target = ("-w", active["workspace"])
+    try:
+        web, api = publish("alice"), publish("alice", "api")
+        _, cookie = browser(Owner("alice"), web)
+        started = time.monotonic()
+        opened = stream(web["url"], cookie)
+        exact = (*target, "unshare", "--grant", api["id"], "--if-run", run)
+        text = local.run("alice", "parcela", *target, "status")
+        assert "parcela " + " ".join(exact) in text
+        stale = cli("alice", *exact[:-1], previous_run, success=False)
+        assert "run_changed" in stale["error"]
+        result = cli("alice", *exact)
+        assert result["ready"] and result["shares"] == [web]
+        assert closed(api["url"]) and not announced(api["url"])
+        assert announced(web["url"])
+        replacement = publish("alice", "api")
+        assert replacement["id"] != api["id"]
+        assert "share_unavailable" in cli("alice", *exact, success=False)["error"]
+        current = cli("alice", "status")
+        assert {s["service"]: s for s in current["shares"]} == {"web": web, "api": replacement}
+        visit(web["url"], cookie=cookie, expected=200)
+        # The fixture emits at most ten events per second. Read past any
+        # bytes it could have buffered before the withdrawal and retry.
+        newest = int((time.monotonic() - started) * 10) + 1
+        for line in opened[1]:
+            if line.startswith(b"data: ") and int(line[6:]) >= newest:
+                break
+        else:
+            raise AssertionError("sibling stream closed")
+        ended = cli("alice", *target, "unshare", "--if-run", run)
+        assert ended["ready"] and not ended["shares"]
+        interrupted(*opened)
+        for share in (web, replacement):
+            assert closed(share["url"]) and not announced(share["url"])
+        for endpoint in ended["endpoints"]:
+            request(endpoint["url"])
+        print("PASS exact withdrawal preserves sibling SSE and reissued access, run-wide withdrawal ends both")
+    finally:
+        cli("alice", *target, "down", "--if-run", run)
+        manifest.write_text(MANIFEST)
+
+
 def delayed_withdrawal(a, url):
     daemon = int(subprocess.check_output(["systemctl", "show", "-P", "MainPID", "avahi-daemon"]))
     assert daemon > 1
@@ -528,6 +581,7 @@ def exercise():
     delayed_withdrawal(a, held_connections(a, b))
     uncertain_withdrawal(a)
     cli("alice", "down", "--if-run", a["run"])
+    sibling_withdrawal(a["run"])
 
 
 if __name__ == "__main__":

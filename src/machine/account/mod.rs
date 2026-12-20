@@ -41,6 +41,7 @@ use routes::{Observation, Routes};
 use scans::Scans;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sharing::Withdrawal;
 use std::{
     io,
     sync::{
@@ -65,6 +66,13 @@ pub enum Command {
     Up(Target, Option<TerminalTools>),
     Share(Target, Uuid, String, Audience),
     Unshare(Target, Option<Uuid>),
+    // Older agents must reject an exact withdrawal, never interpret it as
+    // their existing request to end all grants on the run.
+    UnshareGrant {
+        target: Target,
+        run: Uuid,
+        grant: Uuid,
+    },
     Down(Target, Option<Uuid>),
     ConfirmPreviousStop(Target, Uuid),
     Status(Option<Target>, bool),
@@ -382,7 +390,13 @@ impl Agent {
             Command::Share(target, run, service, audience) => {
                 self.share(&target, run, &service, audience, None).await
             }
-            Command::Unshare(target, expected) => self.unshare(&target, expected, None).await,
+            Command::Unshare(target, expected) => {
+                self.unshare(&target, Withdrawal::Run(expected), None).await
+            }
+            Command::UnshareGrant { target, run, grant } => {
+                self.unshare(&target, Withdrawal::Grant { run, id: grant }, None)
+                    .await
+            }
             Command::Up(target, tools) => {
                 let started = self
                     .start(&target, operation::LaunchFrom::Terminal(tools))

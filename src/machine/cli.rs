@@ -106,10 +106,14 @@ enum Command {
         /// Required with --json or without a terminal. Omit to select interactively.
         service: Option<String>,
     },
-    /// End all grants for this run, keeping the local app running.
+    /// End one grant or all grants for this run. Local services stay up.
     Unshare {
+        /// Refuse to end sharing for a different or later run.
         #[arg(long, value_name = "ID")]
         if_run: Option<Uuid>,
+        /// End only this grant from parcela status. Requires --if-run.
+        #[arg(long, value_name = "ID", requires = "if_run")]
+        grant: Option<Uuid>,
     },
     /// Provision the installation and enroll accounts as administrator.
     Install(install::Install),
@@ -237,6 +241,15 @@ fn summary(value: &Value) -> String {
                 get("state"),
                 expiry(&share["expires_at"])
             ));
+            if let (Some(workspace), Some(run), Some(grant)) = (
+                value["workspace"].as_str(),
+                share["run"].as_str(),
+                share["id"].as_str(),
+            ) {
+                lines.push(format!(
+                    "  parcela -w {workspace} unshare --grant {grant} --if-run {run}"
+                ));
+            }
             if let Some(certificate) = share.get("certificate") {
                 lines.push(format!(
                     "  App certificate expires {}",
@@ -444,8 +457,11 @@ fn output(value: Value, json: bool) -> Result<()> {
             let id = value["workspace"]
                 .as_str()
                 .context("missing workspace ID")?;
+            let next = value["next"]
+                .as_str()
+                .context("missing checkout guidance")?;
             return emit(&format!(
-                "Created {}\nRun parcela -w {id} up",
+                "Created {}\n  Workspace {id}\n{next}",
                 path.escape_debug()
             ));
         }
@@ -806,7 +822,14 @@ fn run(cli: Cli) -> Result<()> {
                 audience,
             )
         }
-        Command::Unshare { if_run } => UserCommand::Unshare(selected()?, if_run),
+        Command::Unshare { if_run, grant } => match grant {
+            Some(grant) => UserCommand::UnshareGrant {
+                target: selected()?,
+                run: if_run.context("--grant requires --if-run")?,
+                grant,
+            },
+            None => UserCommand::Unshare(selected()?, if_run),
+        },
     };
     let logs = matches!(action, UserCommand::Logs(..));
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
@@ -926,25 +949,55 @@ mod tests {
     }
 
     #[test]
+    fn unshare_requires_an_exact_run_only_for_a_grant() {
+        let id = Uuid::new_v4().to_string();
+        let run = Uuid::new_v4().to_string();
+        assert!(Cli::try_parse_from(["parcela", "unshare"]).is_ok());
+        assert!(Cli::try_parse_from(["parcela", "unshare", "--if-run", &run]).is_ok());
+        assert!(Cli::try_parse_from(["parcela", "unshare", "--grant", &id]).is_err());
+        for bad in ["", "web", "all", &id[..8]] {
+            assert!(
+                Cli::try_parse_from(["parcela", "unshare", "--if-run", &run, "--grant", bad])
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn withdrawal_advice_never_ends_a_sibling_grant_or_a_later_run() {
         let workspace = Uuid::new_v4();
+        let run = Uuid::new_v4();
+        let web = Uuid::new_v4();
+        let api = Uuid::new_v4();
         for state in [
             "drain_pending",
             "mdns_withdrawal_pending",
             "tailnet_withdrawal_pending",
         ] {
             let text = summary(&json!({
-                "workspace":workspace,
+                "workspace":workspace,"run":run,
                 "shares":[
-                    {"service":"web","state":"published"},
-                    {"service":"api","state":state}
+                    {"service":"web","state":"published","run":run,"id":web},
+                    {"service":"api","state":state,"run":run,"id":api}
                 ]
             }));
             assert!(text.contains("web") && text.contains(state));
             assert!(text.contains(&format!("parcela -w {workspace} status")));
             assert!(text.contains("Manage access") && text.contains("Clear notice"));
-            assert!(!text.contains("unshare"));
+            let mut commands = text.lines().filter(|line| line.contains("unshare"));
+            for expected in [web, api] {
+                let cli = Cli::try_parse_from(commands.next().unwrap().split_whitespace()).unwrap();
+                assert_eq!(cli.workspace, Some(workspace));
+                assert!(matches!(
+                    cli.command,
+                    Some(Command::Unshare { if_run: Some(r), grant: Some(g) })
+                        if (r, g) == (run, expected)
+                ));
+            }
+            assert!(commands.next().is_none());
         }
+        let incomplete = json!({"workspace":workspace, "run":run, "shares":[{"service":"web"}]});
+        assert!(!summary(&incomplete).contains("unshare"));
     }
 
     #[test]

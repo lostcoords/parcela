@@ -21,6 +21,11 @@ pub(super) struct Plan {
     name: Name,
 }
 
+pub(super) enum Withdrawal {
+    Run(Option<Uuid>),
+    Grant { run: Uuid, id: Uuid },
+}
+
 impl Agent {
     pub(super) fn share_plan(
         &self,
@@ -184,8 +189,8 @@ impl Agent {
     pub(super) async fn unshare(
         &self,
         target: &Target,
-        expected: Option<Uuid>,
-        permit: Option<(Stamp, Uuid)>,
+        withdrawal: Withdrawal,
+        approval: Option<Stamp>,
     ) -> Result<Value> {
         let id = target
             .get(&Catalog::open(&self.account, false)?)?
@@ -195,10 +200,13 @@ impl Agent {
         let _op = Lock::acquire(&root.join("operation.lock"))?;
         let _order = self.publications.lock().await;
         let item = Catalog::open(&self.account, false)?.get(id)?;
+        let (expected, share) = match withdrawal {
+            Withdrawal::Run(expected) => (expected, None),
+            Withdrawal::Grant { run, id } => (Some(run), Some(id)),
+        };
         ensure!(expected.is_none() || item.lease == expected, "run_changed");
         if let Some(run) = item.lease {
-            let share = permit.as_ref().map(|(_, id)| *id);
-            self.fence(&item, permit.map(|p| p.0)).await?;
+            self.fence(&item, approval).await?;
             let result = self
                 .link
                 .request(Action::Sharing(Sharing::End { run, id: share }))
@@ -266,4 +274,38 @@ impl Agent {
         ensure!(matches!(reply, Applied::Done), "invalid_edge_reply");
         Ok(json!({"ok":true}))
     }
+}
+
+#[test]
+fn older_agents_cannot_decode_exact_withdrawal_as_run_wide() -> Result<()> {
+    use super::Command;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    enum PreviousCommand {
+        Unshare(Target, Option<Uuid>),
+    }
+
+    let workspace = Uuid::new_v4();
+    let run = Uuid::new_v4();
+    for expected in [None, Some(run)] {
+        let wire = serde_json::to_value(Command::Unshare(Target::Id(workspace), expected))?;
+        let PreviousCommand::Unshare(target, received) = serde_json::from_value(wire)?;
+        assert!(matches!(target, Target::Id(id) if id == workspace));
+        assert_eq!(received, expected);
+    }
+    let grant = Uuid::new_v4();
+    let wire = serde_json::to_value(Command::UnshareGrant {
+        target: Target::Id(workspace),
+        run,
+        grant,
+    })?;
+    assert!(serde_json::from_value::<PreviousCommand>(wire.clone()).is_err());
+    assert!(matches!(
+        serde_json::from_value::<Command>(wire)?,
+        Command::UnshareGrant { target: Target::Id(id), run: r, grant: g }
+            if (id, r, g) == (workspace, run, grant)
+    ));
+    Ok(())
 }

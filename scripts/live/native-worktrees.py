@@ -306,6 +306,13 @@ def checkout(tool):
         return moved
 
     assert exercise(path, move, root) == created["workspace"]
+    if tool == "git":
+        output = subprocess.check_output([CLI, "-C", root, "create", "terminal"], text=True, timeout=32)
+        checkout = root.with_name(root.name + "-terminal")
+        stopped = cli("-C", checkout, "status")
+        assert not stopped["active"] and str(checkout) in output and stopped["workspace"] in output
+        assert created["next"] in output and "parcela -w" not in output
+        assert all(part in output for part in ("Review", "data bindings", "parcela up", "terminal inside", "tool directories"))
 
 
 if __name__ == "__main__":

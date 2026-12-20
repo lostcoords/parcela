@@ -52,9 +52,9 @@ def restart():
     return origin, headers
 
 
-def finish():
+def finish(*selector):
     try:
-        return not cli("alice", "unshare")["shares"]
+        return not cli("alice", "unshare", *selector)["shares"]
     except AssertionError as problem:
         if "tailnet_withdrawal_pending" not in str(problem):
             raise
@@ -67,7 +67,8 @@ def main():
     sibling, stream, events = same_login()
     old, = status("alice")["shares"]
     delayed = marker("slow-withdraw-1")
-    pending(["unshare"])
+    exact = ("--grant", old["id"], "--if-run", run)
+    pending(["unshare", *exact])
     assert closed(1)
     def notice():
         grant, = status("alice")["shares"]
@@ -80,7 +81,7 @@ def main():
     assert status("alice")["shares"][0]["id"] == old["id"]
     assert request(2, assignments["bob"][0]) == 403
     assert fresh(sibling)["ready"]
-    poll(finish)
+    poll(lambda: finish(*exact))
     delayed.unlink()
     print("PASS delayed withdrawal blocks republish, preserves the scoped notice and leaves both owners active")
 

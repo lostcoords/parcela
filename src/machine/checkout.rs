@@ -174,7 +174,7 @@ impl Created {
         json!({
             "name": checkout.label, "path": checkout.source, "root": self.root,
             "vcs": checkout.vcs, "revision": self.revision, "workspace": checkout.id,
-            "next": "Review the new checkout and its data bindings, then run parcela up there.",
+            "next": "Review the new checkout and its data bindings. Run parcela up from a terminal inside that checkout to save eligible tool directories for dashboard starts.",
         })
     }
 }

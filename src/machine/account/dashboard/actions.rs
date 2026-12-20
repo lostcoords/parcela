@@ -10,7 +10,7 @@ use crate::{
     environment::logs,
     machine::{
         account::{
-            Target,
+            Target, Withdrawal,
             catalog::{self, Catalog},
             operation,
         },
@@ -238,7 +238,8 @@ impl Agent {
                 .await
             }
             Intent::Unshare { run, share } => {
-                self.unshare(&target, Some(run), Some((stamp, share))).await
+                self.unshare(&target, Withdrawal::Grant { run, id: share }, Some(stamp))
+                    .await
             }
             Intent::Visitor {
                 run,
