@@ -115,7 +115,7 @@ enum Command {
     #[cfg_attr(
         all(target_os = "linux", feature = "native-tailnet"),
         command(
-            after_help = "With private access enabled, run parcela ui over SSH. Type p and press Enter to pair a device, or l for a local link. Bookmark the Tailscale URL and sign in directly with your passkey. To check the address in a script, use parcela --json doctor."
+            after_help = "With private access enabled, use an interactive SSH session or ssh -t HOST parcela ui. Type p and press Enter to pair a device, or l for a local link. Bookmark the Tailscale URL and sign in directly with your passkey. To check the address in a script, use parcela --json doctor."
         )
     )]
     #[cfg_attr(
@@ -288,18 +288,12 @@ fn dashboard(json: bool) -> Result<()> {
         use access::Dashboard;
         let policy = machine_policy()?;
         let account = policy.account(ipc::uid())?;
-        let permitted = policy
-            .tailnet
-            .as_ref()
-            .is_some_and(|t| t.dashboard.contains(&account.id));
-        if permitted {
-            // Decide before requesting a local launch. Looking up a bookmark
-            // must not create a ticket or begin a pairing window.
-            let report = service(account::diagnose(&policy, account))?;
+        // Decide before requesting a local launch. Looking up a bookmark
+        // must not create a ticket or begin a pairing window.
+        if let Some(remote) = service(account::private_dashboard(&policy, account))? {
             let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-            let remote = &report["remote_dashboard"];
-            let ready = access::private_url(remote).is_some();
-            emit(&access::bookmark(View::stdout(), remote, &account.login))?;
+            let ready = access::private_url(&remote).is_some();
+            emit(&access::bookmark(View::stdout(), &remote, &account.login))?;
             if !interactive {
                 ensure!(ready, "private dashboard unavailable, run parcela doctor");
                 return Ok(());
@@ -313,10 +307,11 @@ fn dashboard(json: bool) -> Result<()> {
             match Dashboard::choose(&line, ready)? {
                 Dashboard::Done => return Ok(()),
                 Dashboard::Pair => return service(account::pair()),
-                Dashboard::Local => {}
+                Dashboard::Local => true,
             }
+        } else {
+            false
         }
-        permitted
     } else {
         false
     };

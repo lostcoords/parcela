@@ -135,6 +135,11 @@ def prepare():
     assert all("remote_dashboard" not in diagnosis(login) for login in PEERS)
     policy = enroll()
     host = policy["device"]["fqdn"]
+    # Enrollment alone must not expose the private device or open a menu.
+    with Terminal("alice", menu=True) as terminal:
+        local = terminal.read("no private dashboard configured")
+        assert ".localhost" in local and "#login=" in local and host not in local
+        assert "Pair a device" not in local and terminal.proc.wait(timeout=6) == 0
     certificate(host, "device")
     certificate(host, "device-next")
     policy.update(names="services", dashboard=PEERS)
@@ -182,13 +187,14 @@ class Browser:
 
 
 class Terminal:
-    def __init__(self, login, *, menu=False):
+    def __init__(self, login, *, menu=False, redirect=None):
         self.fd, slave = pty.openpty()
         self.proc = subprocess.Popen(
             ["setpriv", "--reuid=" + login, "--regid=" + login, "--init-groups",
              "env", "HOME=/home/" + login, "USER=" + login, "PARCELA_NO_TRUST=1",
              "SSH_TTY=/dev/pts/0", "parcela", "ui", *([] if menu else ["--pair"])],
-            stdin=slave, stdout=slave, stderr=slave, cwd=home(login))
+            stdin=subprocess.DEVNULL if redirect == "stdin" else slave, stdout=slave,
+            stderr=subprocess.DEVNULL if redirect == "stderr" else slave, cwd=home(login))
         os.close(slave)
 
     def read(self, message):
@@ -206,13 +212,16 @@ class Terminal:
             assert len(buf) < 8192
         return buf.decode()
 
-    def choose(self, host, choice):
+    def menu(self, host):
         menu = self.read("Enter to finish")
         assert "#login=" not in menu and ".localhost" not in menu
         if host:
             assert "https://" + host + "/" in menu and "Pair a device" in menu
         else:
             assert "parcela doctor" in menu and "Pair a device" not in menu and "https://" not in menu
+
+    def choose(self, host, choice):
+        self.menu(host)
         os.write(self.fd, choice.encode("ascii") + b"\n")
 
     def __enter__(self):
@@ -252,6 +261,12 @@ def approvals(host):
     running = cli("alice", "up")
     assert running["ready"] and not running["shares"]
     run("alice", "parcela", "ui", "--pair", success=False)
+    for redirect in ("stdin", "stderr"):
+        with Terminal("alice", menu=True, redirect=redirect) as terminal:
+            assert terminal.proc.wait(timeout=6) == 0
+            bookmark = terminal.read("passkey")
+            assert "https://" + host + "/" in bookmark and "#login=" not in bookmark
+            assert "Pair a device" not in bookmark
     with Terminal("alice", menu=True) as terminal:
         terminal.choose(host, "")
         assert terminal.proc.wait(timeout=6) == 0
@@ -431,6 +446,24 @@ def main():
         reopen(host)
         replace_enrollment(host)
         print("PASS no-login cold boot reopens the same protected device and agent channels")
+
+        # Last check on the throwaway, networkless second boot. The synthetic
+        # dashboard certificate is valid for a day. No new leaf can replace
+        # it after this guest-only time jump. Keep the existing channel live.
+        with Terminal("alice", menu=True) as terminal:
+            terminal.menu(host)
+            time.clock_settime(time.CLOCK_REALTIME, time.time() + 2 * 86400)
+            remote = diagnosis("alice")["remote_dashboard"]
+            assert not remote["ready"] and not remote["url"]
+            assert remote["reason"] == "certificate_unavailable"
+            assert cli("alice", "ui", "--devices")["connected"]
+            os.write(terminal.fd, b"p\n")
+            assert "parcela doctor" in terminal.read("parcela doctor")
+            assert terminal.proc.wait(timeout=6) != 0
+        with Terminal("alice") as direct:
+            assert "parcela doctor" in direct.read("parcela doctor")
+            assert direct.proc.wait(timeout=6) != 0
+        print("PASS expired dashboard TLS refuses a stale menu and a direct pairing request")
 
 
 if __name__ == "__main__":

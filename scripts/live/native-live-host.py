@@ -149,12 +149,15 @@ me = s['Self']
 assert me['Online'] and not me.get('Tags') and me['ID'] and me['UserID']
 net = s['CurrentTailnet']
 answer = dict(name=net['Name'], stable=net['StableID'], node=me['ID'], user=me['UserID'])
-node = json.load(sys.stdin)
-if node:
-    for p in (s.get('Peer') or {}).values():
-        if p['ID'] == node:
-            assert 'match' not in answer
-            answer['match'] = dict(host=p['DNSName'].rstrip('.'), tags=p.get('Tags'), ips=p['TailscaleIPs'])
+node, tag = json.load(sys.stdin)
+for p in (s.get('Peer') or {}).values():
+    if tag and tag in (p.get('Tags') or ()):
+        # A dedicated tag starts unused. This client must see no other
+        # device with the same grant, including before enrollment.
+        assert node and p['ID'] == node
+    if node and p['ID'] == node:
+        assert 'match' not in answer
+        answer['match'] = dict(host=p['DNSName'].rstrip('.'), tags=p.get('Tags'), ips=p['TailscaleIPs'])
 print(json.dumps(answer))
 """
 
@@ -166,7 +169,7 @@ def ssh(opts, cmd):
 
 def status(opts, node=None):
     cmd = '/usr/bin/python3 -I -S -c ' + shlex.quote(STATUS)
-    result = subprocess.run(ssh(opts, cmd), input=json.dumps(node).encode(), capture_output=True, timeout=20)
+    result = subprocess.run(ssh(opts, cmd), input=json.dumps([node, opts.tag]).encode(), capture_output=True, timeout=20)
     assert result.returncode == 0
     data = json.loads(result.stdout)
     assert data['name'] == opts.tailnet and data['stable']

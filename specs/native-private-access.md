@@ -30,8 +30,9 @@ name and use the installation device name for the remote one.
    pair a device, or use `parcela ui --pair` directly. In Brave
    visit the exact HTTPS device origin shown. Check the certificate.
    Choose **Pair this device** and create a passkey.
-3. Compare the host, account, network identity, user number and code on
-   the trusted displays. Type the matching code in the terminal. Press
+3. In the terminal, verify the account and tailnet. Check the node and user
+   number against the Mac's Tailscale identity. Compare the hostname and code
+   in Brave with those in the terminal. Type the code to approve. Press
    Enter without a code to cancel. The invitation expires after five minutes.
 4. Sign in at the device URL with the passkey. The pairing terminal can
    now close. The URL contains no capability. Each new session requires
@@ -281,7 +282,7 @@ It cannot verify actual dashboard access without an enrolled device.
 ### Before using a key
 
 Get explicit permission for one test device and a publicly logged random
-HTTPS name. Confirm an isolated test tag with network policy limited to
+HTTPS name. Confirm a dedicated, unused test tag with network policy limited to
 the intended client and device on TCP 443. Verify HTTPS support, tailnet
 identity and DNS independently. Use one single-use, non-reusable,
 non-ephemeral key for that tag, in a private owner-only file outside any

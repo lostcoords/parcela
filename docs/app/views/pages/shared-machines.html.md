@@ -49,10 +49,10 @@ Live access from a Mac and sign-in with a hardware passkey still need verificati
 
 ![Compare the code in the SSH terminal with Brave. Later dashboard sessions use a passkey. App visitors request access separately.](../diagrams/native-private.mmd)
 
-1. Connect to the server over SSH as your enrolled user and run `parcela ui`. Check the account and the Tailscale address. If private access is unavailable, run `parcela doctor` and check **Private access** and **Private TLS**.
+1. Connect to the server over SSH as your enrolled user and run `parcela ui`. To run it directly from the Mac, use `ssh -t HOST parcela ui` with your server's SSH name. Check the account and the Tailscale address. If private access is unavailable, run `parcela doctor` and check **Private access** and **Private TLS**.
 2. Choose **Pair a device** by typing `p` and pressing Enter. Keep the SSH terminal open. The invitation lasts five minutes.
 3. On the Mac, open the exact HTTPS address in Brave. Check the hostname and certificate. Expand **First visit on this device?**, select **Pair this device** and create a passkey.
-4. Compare the host, account, Tailscale identity and code on both screens. Type the matching code in the terminal to approve. Press Enter without a code to cancel.
+4. In SSH, check the server account and tailnet. Verify the Mac's Tailscale node and user ID. Compare the hostname and code in Brave with the ones in the terminal. Type the matching code in the terminal to approve. Press Enter without a code to cancel.
 5. Sign in with your passkey. Bookmark the address and close SSH.
 
 The bookmark has no sign-in token. Each new session needs your passkey. To open an app from the Mac, request [separate access](/docs/sharing). App links marked **Host only** belong to the server.

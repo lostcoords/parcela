@@ -2,7 +2,7 @@
 
 Run `parcela ui` on the computer running your app. For a local browser, choose `l` if prompted and open the one-use link on that computer. It signs you in as the account that requested it. Keep the link private.
 
-If you run `parcela ui` over SSH, the link still points to the server's loopback address. It can't sign you in from your Mac. [Use the private dashboard](#use-a-different-computer) if your administrator has enabled it.
+A one-use `.localhost` link works only on the server. To sign in from your Mac, [use the private dashboard](#use-a-different-computer) if your administrator has enabled it.
 
 ## Find your checkout
 

@@ -98,7 +98,7 @@ With [private access](/docs/shared-machines#pair-a-browser-over-ssh) enabled for
 
 The shortcut `parcela ui --pair` starts pairing directly. Use `parcela ui --devices` to list control devices. Use `parcela ui --revoke NODE` to withdraw a device's access. App visitors have separate approvals.
 
-Redirecting `parcela ui` or using `parcela --json ui` requests a **local sign-in link**. Keep the URL and the JSON `launch` field private. To read the private address in a script, check `remote_dashboard.ready` in `parcela --json doctor` before reading `remote_dashboard.url`.
+Use `ssh -t HOST parcela ui` for the menu. A noninteractive SSH command, redirected `parcela ui` or `parcela --json ui` requests a **local sign-in link**. Keep the URL and the JSON `launch` field private. To read the private address in a script, check `remote_dashboard.ready` in `parcela --json doctor` before reading `remote_dashboard.url`.
 
 ## doctor
 

@@ -46,13 +46,15 @@ pub(in crate::machine) async fn pair() -> Result<()> {
         },
     )
     .await?;
-    let Prompt::Open {
+    let Ok(Ok(Prompt::Open {
         host,
         account,
         tailnet,
-    } = timeout(Duration::from_secs(10), ipc::read(&mut stream)).await??
+    })) = timeout(Duration::from_secs(10), ipc::read(&mut stream)).await
     else {
-        bail!("private dashboard unavailable or another pairing is active")
+        bail!(
+            "Cannot start pairing. Check private access with parcela doctor and close any other pairing request."
+        )
     };
     let view = View::stderr();
     let host = safe(&host);

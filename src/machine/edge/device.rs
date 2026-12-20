@@ -50,18 +50,13 @@ impl Default for Service {
     }
 }
 
-struct Dashboard {
-    broker: Arc<Broker>,
-    slot: Slot,
-}
-
 struct Online {
     device: Arc<Device>,
     listener: Arc<Listener>,
     certs: Arc<Certificates>,
     installation: Uuid,
     policy: Tailnet,
-    dashboard: Option<Dashboard>,
+    dashboard: Option<Arc<Broker>>,
     #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
     reviews: Option<Arc<Bridge>>,
 }
@@ -170,9 +165,14 @@ impl Online {
             None
         } else {
             let slot = certs.reserve(&policy.device.fqdn, Uuid::new_v4())?;
-            let broker =
-                Broker::start(machine.id, epoch, &policy.device, registry, device.clone())?;
-            Some(Dashboard { broker, slot })
+            Some(Broker::start(
+                machine.id,
+                epoch,
+                &policy.device,
+                registry,
+                device.clone(),
+                slot,
+            )?)
         };
         Ok(Arc::new(Self {
             device,
@@ -214,15 +214,13 @@ impl Online {
         };
         #[cfg(all(feature = "native-review", target_arch = "x86_64"))]
         if let Some(link) = accepted.review {
-            let dashboard = control
-                .zip(self.dashboard.as_ref())
-                .map(|(authority, d)| (authority, d.broker.clone(), d.slot.clone()));
+            let dashboard = control.zip(self.dashboard.clone());
             connections.spawn(self.listener.accept_device_with_reviews(
                 tls,
                 evidence,
                 move |io, h2| async move {
-                    if let Some((authority, broker, slot)) = dashboard {
-                        broker.serve(io, h2, authority, slot).await;
+                    if let Some((authority, broker)) = dashboard {
+                        broker.serve(io, h2, authority).await;
                     }
                 },
                 move |peer, request| {
@@ -233,12 +231,11 @@ impl Online {
             return Ok(());
         }
         if let Some(verified) = control {
-            let dashboard = self.dashboard.as_ref().context("dashboard_disabled")?;
-            let slot = dashboard.slot.clone();
-            let broker = dashboard.broker.clone();
-            connections.spawn(self.listener.accept_device(tls, evidence, move |io, h2| {
-                broker.serve(io, h2, verified, slot)
-            })?);
+            let broker = self.dashboard.clone().context("dashboard_disabled")?;
+            connections.spawn(
+                self.listener
+                    .accept_device(tls, evidence, move |io, h2| broker.serve(io, h2, verified))?,
+            );
         } else {
             connections.spawn(self.listener.accept(tls, evidence)?);
         }
@@ -294,16 +291,16 @@ impl Online {
         loop {
             clock.tick().await;
             let device = self.device.clone();
-            let broker = dashboard.broker.clone();
+            let broker = dashboard.clone();
             let loss = spawn_blocking(move || {
                 broker.expire()?;
                 Ok::<_, anyhow::Error>(device.loss()?)
             })
             .await??;
             if let Some(loss) = loss {
-                dashboard.broker.loss(&loss.authority, loss.reason).await?;
+                dashboard.loss(&loss.authority, loss.reason).await?;
                 let device = self.device.clone();
-                let broker = dashboard.broker.clone();
+                let broker = dashboard.clone();
                 spawn_blocking(move || {
                     device.acknowledge(&loss)?;
                     broker.after_acknowledgement(&loss)
@@ -342,7 +339,7 @@ impl Service {
         let dashboard = device.as_ref().and_then(|d| d.dashboard.as_ref());
         super::protocol::Remote {
             online: device.is_some(),
-            agent: dashboard.is_some_and(|d| d.broker.attached(account)),
+            agent: dashboard.is_some_and(|d| d.attached(account)),
             certificate: dashboard.map(|d| d.slot.status()),
         }
     }
@@ -390,7 +387,7 @@ impl Service {
         tokio::select! {
             biased;
             _=device.changed()=>Ok(()),
-            result=dashboard.broker.clone().attach(account,stream)=>result,
+            result=dashboard.clone().attach(account,stream)=>result,
         }
     }
 }

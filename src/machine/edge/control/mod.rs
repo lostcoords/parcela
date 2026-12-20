@@ -9,6 +9,7 @@ use super::{
     dispatch::{self, Channel, Monitor, Proof, Registry},
     protocol::Session,
 };
+use crate::ingress::issuer::Slot;
 use crate::machine::{
     control::{Agent, Answer, Check, Delivery, Reply, Request, Visitor, Welcome},
     ipc,
@@ -177,6 +178,7 @@ impl Live {
 /// A new broker is required when the device or its installed policy
 /// changes. A watch sender belongs to exactly one admitted peer incarnation.
 pub struct Broker {
+    pub(super) slot: Slot,
     installation: Uuid,
     tailnet: String,
     fqdn: String,
@@ -194,6 +196,7 @@ impl Broker {
         device: &parcela_tsnet::Identity,
         registry: Registry,
         network: Arc<dyn Network>,
+        slot: Slot,
     ) -> Result<Arc<Self>> {
         ensure!(
             !installation.is_nil() && !edge.is_nil(),
@@ -213,6 +216,7 @@ impl Broker {
             _ => bail!("invalid_control_recovery"),
         }
         Ok(Arc::new(Self {
+            slot,
             installation,
             edge,
             tailnet: device.tailnet.clone(),

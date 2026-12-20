@@ -1,6 +1,8 @@
 """Offline checks for the opt-in live dashboard fixture. No key or network required."""
 from contextlib import contextmanager
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -53,6 +55,27 @@ class DeviceProofTest(unittest.TestCase):
                 key.write_text(value)
                 with self.assertRaises(AssertionError):
                     host.read_key(key)
+
+    def test_dedicated_tag_must_be_unused_before_enrollment_and_unique_after(self):
+        tag = "tag:fixture"
+        peer = dict(ID="device", Tags=[tag], DNSName="approved.example", TailscaleIPs=[])
+        status = dict(BackendState="Running", CurrentTailnet=dict(Name="test", StableID="test-id"),
+                      Self=dict(Online=True, ID="browser", UserID=12), Peer={})
+        def observe(node):
+            output = io.StringIO()
+            with patch("subprocess.check_output", return_value=json.dumps(status).encode()), \
+                    patch("sys.stdin", io.StringIO(json.dumps([node, tag]))), patch("sys.stdout", output):
+                exec(host.STATUS, {})
+            return json.loads(output.getvalue())
+
+        self.assertNotIn("match", observe(None))
+        status["Peer"]["one"] = peer
+        with self.assertRaises(AssertionError):
+            observe(None)
+        self.assertEqual(observe("device")["match"]["host"], "approved.example")
+        status["Peer"]["two"] = dict(peer, ID="another")
+        with self.assertRaises(AssertionError):
+            observe("device")
 
     def test_receipt_requires_both_clients_to_agree_on_the_enrollment(self):
         name = "parcela-" + "a" * 16

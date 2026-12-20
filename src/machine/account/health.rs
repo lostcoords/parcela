@@ -116,6 +116,52 @@ async fn probe_edge(machine: &Machine, account: &Account, proof: String) -> Opti
         .ok()
 }
 
+// An address lookup must not probe the local trust store or walk the
+// user's checkouts, home directory or process registry.
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(in crate::machine) async fn private_dashboard(
+    machine: &Machine,
+    account: &Account,
+) -> Result<Option<Value>> {
+    let Some(t) = machine
+        .tailnet
+        .as_ref()
+        .filter(|t| t.dashboard.contains(&account.id))
+    else {
+        return Ok(None);
+    };
+    let edge = probe_edge(machine, account, account.proof()?).await;
+    Ok(Some(private_status(
+        edge.as_ref().and_then(|h| h.remote.as_ref()),
+        &t.device.fqdn,
+    )))
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+fn private_status(remote: Option<&crate::machine::edge::protocol::Remote>, fqdn: &str) -> Value {
+    let certificate = remote.and_then(|r| r.certificate);
+    let reason = match remote {
+        None => Some("edge_unavailable"),
+        Some(r) if !r.online => Some("private_device_unavailable"),
+        Some(_)
+            if !matches!(
+                certificate,
+                Some(Status::Ready { .. } | Status::RenewalPending { .. })
+            ) =>
+        {
+            Some("certificate_unavailable")
+        }
+        Some(r) if !r.agent => Some("private_agent_unavailable"),
+        Some(_) => None,
+    };
+    json!({
+        "ready":reason.is_none(),
+        "reason":reason,
+        "certificate":certificate,
+        "url":reason.is_none().then(||format!("https://{}/",fqdn)),
+    })
+}
+
 #[derive(Serialize)]
 struct Trust {
     certificate: &'static str,
@@ -273,27 +319,9 @@ fn details(
     {
         let remote = edge.and_then(|h| h.remote.as_ref());
         let certificate = remote.and_then(|r| r.certificate);
-        let reason = match remote {
-            None => Some("edge_unavailable"),
-            Some(r) if !r.online => Some("private_device_unavailable"),
-            Some(_)
-                if !matches!(
-                    certificate,
-                    Some(Status::Ready { .. } | Status::RenewalPending { .. })
-                ) =>
-            {
-                Some("certificate_unavailable")
-            }
-            Some(r) if !r.agent => Some("private_agent_unavailable"),
-            Some(_) => None,
-        };
-        out["remote_dashboard"] = json!({
-            "ready":reason.is_none(),
-            "reason":reason,
-            "certificate":certificate,
-            "url":reason.is_none().then(||format!("https://{}/",t.device.fqdn)),
-        });
-        out["capabilities"]["remote_dashboard"] = json!(reason.is_none());
+        let report = private_status(remote, &t.device.fqdn);
+        out["capabilities"]["remote_dashboard"] = report["ready"].clone();
+        out["remote_dashboard"] = report;
         if matches!(certificate, Some(Status::RenewalPending { .. })) {
             warnings.push(
                 "The private dashboard certificate remains valid, but its renewal is pending.",

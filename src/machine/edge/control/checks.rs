@@ -63,6 +63,9 @@ impl Broker {
                 Ok(Answer::Closed(closed))
             }
             Check::Invite(id) => {
+                // The CLI may have been waiting at its menu since before
+                // expiry. An existing control channel can outlive its leaf.
+                ensure!(self.slot.current().is_some(), "certificate_unavailable");
                 let mut live = self.live()?;
                 ensure!(!id.is_nil() && live.invitation.is_none(), UNAVAILABLE);
                 live.invitation = Some(Invitation {

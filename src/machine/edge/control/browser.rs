@@ -2,10 +2,7 @@
 //! pins the entire connection, including every H2 stream, to one live
 //! incarnation, enrollment and verifier epoch.
 use super::*;
-use crate::{
-    ingress::{Channel as Stream, issuer::Slot},
-    machine::control::serve_https,
-};
+use crate::{ingress::Channel as Stream, machine::control::serve_https};
 
 #[derive(Clone, Copy)]
 enum Expected {
@@ -261,20 +258,19 @@ impl Broker {
         .await??
     }
 
-    pub async fn serve(self: Arc<Self>, io: Stream, h2: bool, authority: Authority, slot: Slot) {
-        if slot.current().is_none() {
+    pub async fn serve(self: Arc<Self>, io: Stream, h2: bool, authority: Authority) {
+        if self.slot.current().is_none() {
             return;
         }
         let connection = Arc::new(Connection::default());
         let client = connection.clone();
-        let certificate = slot.clone();
+        let certificate = self.slot.clone();
         let http = serve_https(io, h2, self.fqdn.clone(), move |request| {
             let broker = self.clone();
             let conn = client.clone();
             let authority = authority.clone();
-            let slot = slot.clone();
             async move {
-                if slot.current().is_none() {
+                if broker.slot.current().is_none() {
                     return Reply::Denied;
                 }
                 broker

@@ -8,6 +8,8 @@ pub(super) use dashboard::remote::pair;
 mod health;
 mod inputs;
 pub(super) use health::diagnose;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(super) use health::private_dashboard;
 mod link;
 mod operation;
 pub mod owner;
