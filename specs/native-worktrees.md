@@ -58,11 +58,11 @@ Use **New worktree** on the expanded source checkout in **Projects** or in the G
 
 Choose **New workspace** for jj. The dashboard pins the recorded source revision and checks the committed project file. It pins the current operation ID, then runs `workspace add` at that exact operation. Only the newly reserved sibling receives files. A symbolic head can snapshot the source. jj 0.47 rejects `--ignore-working-copy` on `workspace add` because it must write the new workspace. The source workspace keeps its unrecorded edits. The CLI still uses the current working copy and can record edits. Both dashboards recheck the owner and any paired peer before approving a change.
 
-The user service gives jj a private temporary home for each operation. Repository and workspace IDs work without reading your personal settings. Parcela discards the temporary metadata when the operation finishes. If the checkout still has a legacy `config.toml` or `workspace-config.toml` inside `.jj`, migrate it with jj in a terminal first.
+The user service gives jj a private temporary home for each operation. Repository and workspace IDs work without reading your personal settings. Parcela discards the temporary metadata when the operation finishes. If the checkout still has a legacy `.jj/repo/config.toml` or `.jj/workspace-config.toml`, use jj in a terminal. Versions 0.46.0 and 0.47.1 kept both legacy files in the test fixture after copying their settings.
 
-Opening the list or choosing **Refresh list** asks the account agent to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
+Opening the list or choosing **Refresh list** asks the user service to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
 
-The agent ignores your interactive shell path and global Git configuration. On Linux it searches `/usr/local/bin`, `/usr/bin` and `/bin`. On macOS it uses system Git and checks the ownership and permissions of jj installed by an administrator at `/usr/local/bin/jj` or through Homebrew under `/opt/homebrew` or `/usr/local`. A Homebrew installation owned by a different login is unavailable.
+The user service ignores your interactive shell path and global Git configuration. On Linux it searches `/usr/local/bin`, `/usr/bin` and `/bin`. On macOS it uses system Git and checks the ownership and permissions of jj installed by an administrator at `/usr/local/bin/jj` or through Homebrew under `/opt/homebrew` or `/usr/local`. A Homebrew installation owned by a different login is unavailable.
 
 If Git or jj is unavailable, the list shows registered paths only. A warning identifies an incomplete inventory, including old jj records without a root. The dashboard shows up to 128 paths within a 240 KiB row budget. Use the displayed `parcela -w ID status --worktrees` command in a terminal on the host for the CLI inventory.
 
@@ -120,7 +120,7 @@ If the reply is interrupted, check which files remain. While retirement is pendi
 
 - Stop processes that can write to the folder. The user service excludes competing Parcela starts, registrations and moves while deleting. Another program under the same login can still write during the last VCS command.
 - A main checkout, plain directory, missing folder or overlapping registration cannot be deleted this way. Move aside changes, untracked or ignored files and empty directories. Save any commits still reachable only through this worktree. A Git branch or tag can keep a detached commit reachable.
-- For jj, select a non-colocated linked workspace backed by Git. Leave a clean, empty working-copy commit with one parent. Every working-copy file, symlink and executable bit must agree with the recorded tree. Both paths need Git to verify that the object store can return the recorded bytes. A file over 64 MiB or a checkout over 256 MiB needs manual inspection.
+- For jj, select a non-colocated linked workspace backed by Git. Keep the folder if the workspace has its own configuration ID. A repository configuration ID is fine. Leave a clean, empty working-copy commit with one parent. Every working-copy file, symlink and executable bit must agree with the recorded tree. Both paths need Git to verify that the object store can return the recorded bytes. A file over 64 MiB or a checkout over 256 MiB needs manual inspection.
 - The browser sends a one-use approval bound to the checkout, revision and name reservation review. The user service checks the physical folder and files again, commits retirement intent and uses the VCS without force. If any check fails or the VCS cannot confirm removal, inspect the folder before continuing. There is no recursive filesystem fallback.
 
 To distinguish similar checkout labels, paste a workspace or run ID in
@@ -132,7 +132,7 @@ for its full path and both IDs.
 Use the [offline Linux installation fixture](native-installation.md#reproduce-the-linux-check). Include signed Git, jj and runtime dependency packages to exercise both VCS paths in the guest. The fixture prints exactly which kinds of checkout it tested. The PostgreSQL check uses its own private network, PID and mount namespaces and an explicit local socket.
 
 ```sh
-PARCELA_NO_TRUST=1 cargo test --locked --features native --lib -- machine::checkout project::discovery machine::account::catalog machine::data::tests
+PARCELA_NO_TRUST=1 cargo test --locked --features native --lib -- machine::checkout project::discovery machine::account::catalog machine::account::dashboard::worktree machine::data::tests
 PARCELA_CHROMIUM_EXECUTABLE=/usr/bin/chromium node tests/fixtures/hmr/check-dashboard.mjs
 PARCELA_CHROMIUM_EXECUTABLE=/opt/brave-bin/brave node tests/fixtures/hmr/check-dashboard.mjs
 scripts/check-install-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL" "$GIT_PACKAGE" "$JJ_PACKAGE" "$ZLIB_NG"

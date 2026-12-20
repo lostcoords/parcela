@@ -28,6 +28,8 @@ In your local or paired dashboard, open **Projects** and choose the project. Mat
 
 Enter a name such as `signup`. Review the destination, project and revision before you confirm. That revision must include `parcela.yaml`. The new checkout stays stopped until you start it.
 
+The dashboard runs jj with a temporary home and leaves your personal settings alone. If the repository still has `.jj/repo/config.toml` or `.jj/workspace-config.toml`, manage its workspaces from the terminal. Some versions of jj keep these files after copying the settings.
+
 From a terminal, run the following command.
 
 ```sh
@@ -113,7 +115,9 @@ For a stopped checkout, choose **Remove checkout**. Check the path, workspace ID
 
 Both choices skip teardown and keep Parcela's stored data and snapshots. A main checkout and a plain directory stay on disk.
 
-To delete a linked folder, stop other programs writing to it first. Move or save any changes, including ignored files. Parcela checks the files against the recorded revision and refuses to remove a folder shared with another registration. A jj workspace needs an empty working-copy commit and a separate, linked folder. Both deletion checks need Git to verify the stored files. If the check fails, keep the folder and inspect it on the host.
+To delete a linked folder, stop other programs writing to it first. Move or save any changes, including ignored files. Parcela checks the files against the recorded revision and refuses to remove a folder shared with another registration. Both deletion checks need Git to verify the stored files.
+
+For jj, the folder must be a linked workspace with an empty working-copy commit and no `.git` entry of its own. If you’ve saved settings specifically for that workspace, choose **Remove from Parcela** to keep them. Repository settings can stay in place.
 
 If a removal gets interrupted, check which files still exist. **Finish retirement** completes the registration change. It never retries folder deletion.
 
