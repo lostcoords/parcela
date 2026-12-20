@@ -195,9 +195,18 @@ impl Checkout {
     }
 
     pub fn plan(&self, manifest: &Manifest, run: Uuid) -> Plan {
-        let base = match self.role {
-            Role::Primary => manifest.project.name.clone(),
-            Role::Preview => format!("{}-{}", self.label, manifest.project.name),
+        let project = &manifest.project.name;
+        // Linked checkouts often have a folder like shop-docs. Keep the
+        // full label for display, but put the project in a new URL once.
+        let base = if self.role == Role::Primary
+            || self.label == *project
+            || self.label.starts_with(&format!("{project}-"))
+        {
+            project.clone()
+        } else if self.label.ends_with(&format!("-{project}")) {
+            self.label.clone()
+        } else {
+            format!("{}-{project}", self.label)
         };
         let services = manifest
             .services
@@ -851,6 +860,33 @@ fn decode(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn local_names_match_whole_project_labels_and_keep_service_prefixes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        let manifest = Manifest::parse_native(
+            "version: 1\nproject: pet-shop\nservices:
+              web: {command: run, http: {healthcheck: /}}
+              backend: {command: run, http: {subdomain: api, healthcheck: /}}",
+        )?;
+        for (label, expected) in [
+            (None, "pet-shop"),
+            (Some("pet-shop"), "pet-shop"),
+            (Some("pet-shop-docs"), "pet-shop"),
+            (Some("signup"), "signup-pet-shop"),
+            (Some("signup-pet-shop"), "signup-pet-shop"),
+            (Some("pet-shopping"), "pet-shopping-pet-shop"),
+            (Some("carpet-shop"), "carpet-shop-pet-shop"),
+        ] {
+            let checkout =
+                Checkout::candidate(&source, checkout_identity(&source)?, label, None, &manifest)?;
+            let plan = checkout.plan(&manifest, Uuid::new_v4());
+            assert_eq!(plan.services["web"], expected, "{label:?}");
+            assert_eq!(plan.services["backend"], format!("api-{expected}"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn checkout_moved_during_manifest_read_cannot_be_registered() -> Result<()> {

@@ -89,6 +89,25 @@ sequenceDiagram
 
 **Keep the readable part. Do not recycle the browser identity.** Use `shop` or `signup-shop` in the CLI and dashboard. Show the full address next to **Open** and **Copy URL**. The edge uses a random suffix for every new reservation. A trusted app keeps that URL across stops, reboots, restarts and branch renames. The old data is expected when it is still the same workspace. A different checkout, deleted and recreated workspace, clean installation or new PR launch gets a new name. Never publish a bare alias for the same app. A previous service worker could handle the alias before the redirect reaches the edge.
 
+**How a new local URL gets its name.** The main checkout uses the project name.
+For a linked checkout, Parcela applies the same rule to a directory label
+and a name you choose with `parcela create`.
+
+| Project | Checkout label | First part of the URL |
+| --- | --- | --- |
+| `shop` | `shop` or `shop-docs` | `shop` |
+| `shop` | `signup` or `signup-shop` | `signup-shop` |
+| `pet-shop` | `pet-shopping` | `pet-shopping-pet-shop` |
+
+Use the project alone when the label matches it or starts with it followed
+by a hyphen. Otherwise keep a label ending in `-<project>` or add that
+ending once.
+
+For project `shop`, `parcela create docs` gives you `docs-shop` in the URL.
+With `parcela create shop-docs`, you see `shop-docs` in the dashboard and
+`shop` in the URL. Other HTTP services keep their own prefixes, such as
+`api-`. Existing reservations keep their exact addresses.
+
 **Observed failure.** Two synthetic apps used the same fresh Chromium 156 profile. App A wrote a Secure host-only cookie, a localStorage sort preference, a Cache Storage label and a service worker that supplied a banner. The browser and HTTPS server both stopped. App B started with no worker and its own defaults. All network responses used `Cache-Control: no-store`.
 
 | First visit to B | Cookie theme | Sort order | Cached label | Banner | Old worker controlled page |

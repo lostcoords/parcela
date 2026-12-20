@@ -915,6 +915,44 @@ fn cannot_move_into_another_registrations_missing_path() -> Result<()> {
 }
 
 #[test]
+fn linked_folder_names_shorten_only_new_reservations() -> Result<()> {
+    use crate::machine::{edge::store::Store, policy};
+    use std::os::unix::fs::MetadataExt;
+    use uuid::Uuid;
+
+    let repo = Repo::new(false);
+    let root = repo._tmp.path().canonicalize()?;
+    let mut db = Catalog::fixture(&root.join("state"))?;
+    let mut machine = policy::tests::fixture();
+    machine.edge_uid = root.metadata()?.uid();
+    let owner = &machine.accounts[0];
+    let edge = Store::fixture(&root, &machine)?;
+    for name in ["docs", "feature"] {
+        repo.create(name)?;
+        let path = repo.destination(name).join("apps/web");
+        let checkout = db.register(&path, None)?.checkout;
+        assert_eq!(checkout.label, format!("mono-{name}"));
+        let manifest = project_manifest(&path)?;
+        let mut plan = checkout.plan(&manifest, Uuid::new_v4());
+        assert_eq!(plan.services["web"], "mono");
+        if name == "docs" {
+            // A pre-existing reservation keeps its original browser origin.
+            plan.services.insert("web".into(), "mono-docs-mono".into());
+        }
+        let first = edge.prepare(&machine, owner, &plan)?;
+        let host = &first.endpoints["web"].0;
+        let stem = host.hostname.rsplit_once('-').unwrap().0;
+        assert_eq!(stem, plan.services["web"]);
+        edge.finish(owner.id, plan.run)?;
+        let restart = checkout.plan(&manifest, Uuid::new_v4());
+        let next = edge.prepare(&machine, owner, &restart)?;
+        assert_eq!(host, &next.endpoints["web"].0);
+        edge.finish(owner.id, restart.run)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn git_registration_survives_branch_renames_but_rejects_broken_backlinks() -> Result<()> {
     let repo = Repo::new(false);
     let mut db = Catalog::fixture(&repo._tmp.path().join("state"))?;
