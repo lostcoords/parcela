@@ -86,9 +86,13 @@ go test -mod=readonly -race -tags "$tags" -ldflags "$ldflags" -c -o "$testroot/t
 cd "$testroot"
 # Fail rather than run the synthetic control plane, relay or clients in the
 # host namespace. The test binary also checks that only loopback exists.
-env -i HOME="$testroot" TMPDIR="$testroot" PATH=/usr/bin:/bin GOMAXPROCS="$GOMAXPROCS" \
+# The SDK syncs state files during publication. Isolate those writes from
+# host disk contention without changing the production deadline.
+mkdir state
+env -i HOME="$testroot/state" TMPDIR="$testroot/state" PATH=/usr/bin:/bin GOMAXPROCS="$GOMAXPROCS" \
   PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 TS_NO_LOGS_NO_SUPPORT=true \
-  unshare --user --map-root-user --net sh -ec '
+  unshare --user --map-root-user --net --mount sh -ec '
+    mount -t tmpfs -o mode=0700,size=64M tmpfs state
     ip link set lo up
     exec ./transport.test -test.timeout=120s -test.v
   '
