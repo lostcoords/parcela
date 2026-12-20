@@ -768,6 +768,43 @@ try {
   await page.getByText(workspaces[0].endpoints[0].hostname, { exact: true }).waitFor();
   await click('Refresh');
   await page.getByText(oldStore, { exact: true }).waitFor();
+  // The supervisor has already checked web, even though its sibling is
+  // restarting. A running process alone is insufficient in a degraded run.
+  workspaces[0] = degraded;
+  await click('Refresh');
+  await env(other.hostname).locator('.disclosure').click();
+  const application = page.locator('dt:text-is("Application") + dd');
+  assert.equal(await application.innerText(), 'Readiness unconfirmed');
+  await env(web.hostname).locator('.disclosure').click();
+  assert.equal(await application.innerText(), 'Ready');
+  await env(web.hostname).getByText('Not verified', { exact: true }).waitFor();
+  for (const change of [
+    { services: null },
+    { services: [{ ...running, name: 'worker' }] },
+    { services: [{ ...running, status: 'stopping' }] },
+    { services: [{ ...running, pid: null }] },
+    { owner_pid: null },
+    { endpoints: [{ ...web, route: 'verifying' }] }
+  ]) {
+    workspaces[0] = { ...degraded, ...change };
+    await click('Refresh');
+    await application.filter({ hasText: /^Readiness unconfirmed$/ }).waitFor();
+    workspaces[0] = degraded;
+    await click('Refresh');
+    await application.filter({ hasText: /^Ready$/ }).waitFor();
+  }
+  await page.route('**/api/state', route => route.abort(), { times: 1 });
+  await click('Refresh');
+  await page.getByText(/Connection interrupted/).waitFor();
+  assert.equal(await application.innerText(), 'Readiness unconfirmed');
+  // A fresh application check does not depend on edge publication.
+  workspaces[0] = { ...storefront, state: 'unavailable', ready: false, endpoints: [{ ...web, route: 'verifying' }] };
+  await click('Refresh');
+  await application.filter({ hasText: /^Ready$/ }).waitFor();
+  assert.equal(await copy.count(), 0);
+  workspaces[0] = storefront;
+  await click('Refresh');
+  await copy.waitFor();
   assert.equal(writes.length, beforeRoutes);
   await nav('Environments');
   await env('docs').locator('.disclosure').click();
@@ -1367,8 +1404,14 @@ try {
   await env(oldStore).getByText('Host only').waitFor();
   await env('storefront').locator('.disclosure').click();
   await page.getByText(/opens only on the host/).waitFor();
+  const pairedWorkspace = workspaces[0];
+  workspaces[0] = degraded;
+  await click('Refresh');
+  await env(other.hostname).waitFor();
+  assert.equal(await application.innerText(), 'Ready');
   assert.equal(await copy.count(), 0);
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
+  workspaces[0] = pairedWorkspace;
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   workspaces[0].shares = [{ ...exampleShare, audience: 'tailnet', url, state: 'private_certificate_unavailable' }];

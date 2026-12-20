@@ -456,16 +456,29 @@
     return expected && (url === expected || url === expected + '/') ? expected : null;
   }
 
+  function currentEndpointUrl(ws, endpoint) {
+    if (!network.hidden || ws.account !== state.account.alias || ws.checkout_state !== 'verified' ||
+        !ws.active || !ws.run || !ws.owner_pid || !['ready', 'unavailable'].includes(ws.state)) return null;
+    if (endpoint.transport !== 'loopback' || endpoint.admission !== 'local') return null;
+    return endpointUrl(endpoint);
+  }
+
+  const publishedOnHost = endpoint => state.health.edge === 'connected' && endpoint.route === 'published';
+
   // On a paired device localhost would open a different machine.
   function address(ws, endpoint) {
-    if (privateDevice || !network.hidden || state.health.edge !== 'connected') return null;
-    // The agent verifies publication per service. A failed or restarting
-    // sibling makes the workspace unavailable without withdrawing this URL.
-    if (ws.account !== state.account.alias || ws.checkout_state !== 'verified' ||
-        !ws.active || !ws.run || !ws.owner_pid || !['ready', 'unavailable'].includes(ws.state)) return null;
-    const { route, transport, admission } = endpoint;
-    if (route !== 'published' || transport !== 'loopback' || admission !== 'local') return null;
-    return endpointUrl(endpoint);
+    return !privateDevice && publishedOnHost(endpoint) ? currentEndpointUrl(ws, endpoint) : null;
+  }
+
+  function applicationReady(ws, endpoint) {
+    if (!currentEndpointUrl(ws, endpoint)) return false;
+    // All probes may have passed before the edge confirms publication.
+    if (ws.application_ready === true) return true;
+    // During a sibling failure or restart, only a published listener proves
+    // that the running HTTP service passed its own readiness check.
+    const service = ws.services?.find(s => s.name === endpoint.service);
+    return publishedOnHost(endpoint) && service?.status === 'running' &&
+      Number.isSafeInteger(service.pid) && service.pid > 0;
   }
 
   function urlLabel(ws, endpoint, full = false) {
@@ -813,7 +826,7 @@
           URL: urlLabel(ws, ep, true),
           Transport: ep.transport === 'loopback' ? 'HTTPS · Loopback only' : 'Unsupported',
           Authentication: ep.admission === 'local' ? 'Local access · No Parcela sign-in' : 'Unknown',
-          Application: ws.application_ready ? 'Ready' : 'Readiness unconfirmed',
+          Application: applicationReady(ws, ep) ? 'Ready' : 'Readiness unconfirmed',
           Route: badge(ep.route),
           'Second device': ep.remote_verified ? 'Verified' : 'Not verified',
           Sharing: grants.map(g => audience(g) + ' · ' + clean(g.state)).join(', ') || 'Private to this machine',

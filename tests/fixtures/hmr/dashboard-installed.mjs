@@ -214,6 +214,14 @@ async function checkSurvivingRoute(page, project, cli, before, checkRails) {
   await tab.getByRole('button', { name: 'Save' }).waitFor();
   assert.equal(tab.url(), rails.url + '/');
   await tab.close();
+  // The open stream and a fresh response above both came from this service.
+  // Its sibling's failure must not mask Rails readiness in Routes.
+  for (const [service, readiness] of [['rails', 'Ready'], ['web', 'Readiness unconfirmed']]) {
+    const endpoint = current.endpoints.find(e => e.service === service);
+    await row(page).locator(`[data-key="route-${endpoint.hostname}"]`).click();
+    assert.equal(await page.locator('dt:text-is("Application") + dd').innerText(), readiness);
+    await click(page, 'View environment');
+  }
   await click(row(page).locator('.service').filter({ hasText: 'web' }), 'Restart');
   await confirm(page, 'Restart service', 'restart');
   const recovered = cli('status', '--wait');

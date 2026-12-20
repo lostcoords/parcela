@@ -496,8 +496,8 @@ impl Fixture {
     }
 }
 
-#[test]
-fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
+#[tokio::test]
+async fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut f, agent) = two_servers(dir.path(), 29500)?;
     let endpoints = &f.launch.allocation.endpoints;
@@ -515,9 +515,22 @@ fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
     until(|| Ok(!crate::process::VerifiedListener::bound(*port)?))?;
     let stale_ready = f.refresh(&agent);
     f.report.phase = Phase::Degraded;
-    f.graph.tick(|_| Ok(()))?;
+    until(|| {
+        f.graph.tick(|_| Ok(()))?;
+        Ok(f.graph.failure(false).is_some())
+    })?;
     f.report.save(&f.root, Some(&f.graph))?;
     let degraded = f.refresh(&agent);
+    // The dashboard receives the current publication and the matching
+    // process even though readiness for the whole workspace is false.
+    agent.routes.write().unwrap().applied(
+        ipc::stamp()?,
+        None,
+        [(before[&web], "published".into())].into(),
+        vec![],
+    );
+    let item = Catalog::open(&agent.account, false)?.get(f.launch.checkout.id)?;
+    let status = agent.view(&item).await;
     f.graph.stop();
     until(|| {
         f.graph.tick(|_| Ok(()))?;
@@ -525,6 +538,20 @@ fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
     })?;
     assert_eq!(stale_ready?, preserved);
     assert_eq!(degraded?, preserved);
+    let status = status?;
+    assert_eq!(status["state"], "unavailable");
+    assert_eq!(status["application_ready"], false);
+    assert_eq!(status["endpoints"][0]["service"], "web");
+    assert_eq!(status["endpoints"][0]["route"], "published");
+    assert_eq!(status["endpoints"][1]["route"], "not_published");
+    let services = status["services"].as_array().unwrap();
+    let service = |name: &str| services.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(service("web")["status"], "running");
+    assert_eq!(
+        service("web")["pid"],
+        f.report.children["web"].identity.as_ref().unwrap().pid
+    );
+    assert_eq!(service("api")["exit_issue"], "http_stopped");
     Ok(())
 }
 
