@@ -1,6 +1,7 @@
 //! Private device ingress. No socket or external name is bound on the host.
 //! The trusted adapter supplies the enrolled device and the original,
 //! verified stream metadata. No account, project or HTTP input reaches here.
+pub(crate) mod dns;
 mod reviews;
 pub(in crate::ingress) use reviews::PrivateClaim;
 #[cfg(test)]

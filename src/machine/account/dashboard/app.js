@@ -842,14 +842,16 @@
 
   // The edge reports clean expiry or completed withdrawal as "ended".
   // A pending withdrawal still needs attention after its deadline.
-  const needsAttention = share => !live(share) && !['ended', 'expired'].includes(share.state);
+  const renewalPending = share => share.certificate?.state === 'renewal_pending';
+  const needsAttention = share => renewalPending(share) || (!live(share) && !['ended', 'expired'].includes(share.state));
   const sharingIssues = ws => currentGrants(ws).filter(needsAttention);
 
   function manageAccess(share) {
     const action = button('Manage access', () => navigate('access', null, share.id),
       { glyph: 'access', key: 'access-' + share.id });
     if (!needsAttention(share)) return action;
-    const problem = label(clean(share.state)).replace(/^Mdns /, 'mDNS ').replace(/^Lan /, 'LAN ');
+    const problem = renewalPending(share) ? 'Certificate renewal pending'
+      : label(clean(share.state)).replace(/^Mdns /, 'mDNS ').replace(/^Lan /, 'LAN ');
     return div('warning', icon('issues'), div('',
       element('strong', '', clean(share.service) + ' · ' + audience(share) + ' · ' + problem),
       element('p', '', shareAdvice(share)), div('actions', action)));
@@ -889,7 +891,8 @@
   function grantFields(share) {
     return fields({
       Service: code(clean(share.service)), Audience: audience(share),
-      Address: code(clean(share.url)), 'Access ends': expiry(share.expires_at)
+      Address: code(clean(share.url)), 'Access ends': expiry(share.expires_at),
+      ...(share.certificate ? { 'App certificate expires': expiry(share.certificate.expires_at) } : {})
     });
   }
 
@@ -985,6 +988,7 @@
   }
 
   function shareAdvice(share) {
+    if (renewalPending(share)) return 'The current certificate remains valid. Ask the administrator to check the replacement certificate and key before expiry.';
     switch (share.state) {
       case 'announcing': return 'Waiting for the local network to confirm this name.';
       case 'verifying': return 'Checking the device, route and certificate. Wait for publication before sending the link.';
@@ -993,6 +997,8 @@
           clean(state.health.service_host) + ' as the sole host for this Service. The local app is unchanged.';
       case 'private_certificate_unavailable':
         return 'Ask the administrator to check the private certificate chain, hostname and expiry.';
+      case 'private_dns_unavailable':
+        return 'Ask the administrator to check that this name resolves only to the embedded device. Then share again.';
       case 'private_route_timeout':
       case 'private_route_lost':
       case 'private_route_unavailable':
@@ -1016,6 +1022,9 @@
     const card = section(clean(ws.name) + ' · ' + clean(share.service),
       div('actions', badge(share.state), text(clean(ws.project), 'muted')), grantFields(share));
     if (share.state === 'published') {
+      if (renewalPending(share)) {
+        card.append(div('warning', icon('issues'), div('', element('strong', '', 'Certificate renewal pending'), note(shareAdvice(share)))));
+      }
       const link = sharedApp(ws, share);
       if (link) card.append(link, note('This browser needs separate approval to open the app.'));
       card.append(note('Send the address privately. The edge sees app responses. Ask the visitor to confirm the page works in their browser.'));

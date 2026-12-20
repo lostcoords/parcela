@@ -87,8 +87,12 @@ for module in inet_diag tcp_diag; do
     if [[ -r $file ]]; then zstd -dc "$file" >"$root/$module.ko"; fi
 done
 units=$root/etc/systemd/system
+service_timeout=240
+# Allow two real 30-second operator certificate reloads plus observation.
+if [[ $mode == --apps ]]; then service_timeout=330; fi
+guest_timeout=$((service_timeout + 20))
 sed -i -e 's/^After=basic.target$/Wants=multi-user.target\nAfter=multi-user.target/' \
-       -e '/^Type=oneshot$/a TimeoutStartSec=240' "$units/parcela-check.service"
+       -e "/^Type=oneshot$/a TimeoutStartSec=$service_timeout" "$units/parcela-check.service"
 for template in getty@ serial-getty@; do ln -s /dev/null "$units/$template.service"; done
 unlink "$root/init"
 install -m755 "$base/scripts/live/native-lifecycle-init.sh" "$root/init"
@@ -119,7 +123,7 @@ if [[ $mode == --mac-client ]]; then
 fi
 for phase in "${phases[@]}"; do
     mkdir "$phase"
-    if ! run_guest 260 4 "$tmp/$phase" '' "device-$phase" "$(( $(boot_centiseconds) + 26000 ))" ||
+    if ! run_guest "$guest_timeout" 4 "$tmp/$phase" '' "device-$phase" "$(( $(boot_centiseconds) + guest_timeout * 100 ))" ||
         ! grep -q "^PARCELA-DEVICE-$phase-COMPLETE" "$phase/log"; then
         sed -E '/<launching>|#login=|__Host-parcela-|tskey-|\x1b/d;s/[a-f0-9]{32,}/[redacted]/g;s/\r$//' "$phase/log" | tail -n 55 >&2
         exit 1

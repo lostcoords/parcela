@@ -41,17 +41,16 @@ impl Pending {
                     "private_device_changed" | "device_unavailable" => "device_unavailable",
                     "tailnet_withdrawal_failed" => "tailnet_withdrawal_failed",
                     "private_certificate_unavailable" => "private_certificate_unavailable",
+                    "private_dns_unavailable" => "private_dns_unavailable",
                     _ => "private_route_unavailable",
                 });
             }
             Ok(Ok(prepared)) => prepared,
         };
-        if !route.live() {
-            return Err("private_route_lost");
-        }
+        route.readiness()?;
         let app = App {
             stream: self.invite.backend.clone(),
-            permission: Permission::Tailnet,
+            permission: Permission::Tailnet(route.domain()),
             local: self.invite.local.clone(),
             slot: route.slot(),
         };
@@ -113,6 +112,7 @@ impl Directory {
                 url: host.url(443),
                 expires_at,
                 state: "verifying".into(),
+                certificate: None,
             },
             active: None,
             pending: Some(Pending {

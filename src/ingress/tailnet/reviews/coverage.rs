@@ -12,29 +12,30 @@ use super::{Claim, Reviewer, Reviews};
 use crate::ingress::{
     issuer::{Certificate, Certificates, Operator, Scope, Slot},
     lifetime::Deadline,
+    tailnet::dns::{self, MAX_AGE, REFRESH},
 };
 use anyhow::{Context, Result, ensure};
 use rustls::{RootCertStore, server::ResolvesServerCert};
 use std::{
     collections::HashMap,
-    net::IpAddr,
     sync::{Arc, Mutex, Weak, atomic::Ordering},
     time::Duration,
 };
 use tokio::{
-    sync::oneshot,
     sync::{Semaphore, watch},
-    time::{sleep, timeout},
+    time::sleep,
 };
 use uuid::Uuid;
 use x509_parser::extensions::GeneralName;
+#[cfg(test)]
+use {
+    crate::ingress::tailnet::dns::{MAX_ANSWERS, TIMEOUT},
+    std::net::IpAddr,
+    tokio::time::timeout,
+};
 
-const TIMEOUT: Duration = Duration::from_secs(3);
-const REFRESH: Duration = Duration::from_secs(5);
-const MAX_AGE: Duration = Duration::from_secs(12);
 const POLL: Duration = Duration::from_millis(200);
 const WORKERS: usize = 8;
-const MAX_ANSWERS: usize = 16;
 
 pub(super) type Bindings = Mutex<HashMap<String, Weak<Binding>>>;
 
@@ -50,12 +51,8 @@ struct Policy {
     // A deadline cannot interrupt a platform resolver or a blocked file
     // read. Keep the permit in that worker even if its caller goes away.
     workers: Arc<Semaphore>,
-    #[cfg(test)]
-    lookup: Option<Arc<TestDns>>,
+    dns: dns::Resolver,
 }
-
-#[cfg(test)]
-type TestDns = dyn Fn(&str) -> Vec<IpAddr> + Send + Sync;
 
 struct Preview {
     control: Arc<Binding>,
@@ -106,8 +103,7 @@ impl Reviews {
             previews,
             roots,
             workers: Arc::new(Semaphore::new(WORKERS)),
-            #[cfg(test)]
-            lookup: None,
+            dns: dns::Resolver::default(),
         })))
     }
 
@@ -141,7 +137,7 @@ impl Coverage {
                     .is_none_or(|zone| zone.ends_with(".test")),
             "test DNS requires reserved names"
         );
-        policy.lookup = Some(Arc::new(lookup));
+        policy.dns.lookup = Some(Arc::new(lookup));
         Ok(self)
     }
 
@@ -237,32 +233,11 @@ impl Coverage {
 }
 
 impl Policy {
-    fn addresses(&self, name: &str) -> Result<Vec<IpAddr>> {
-        #[cfg(test)]
-        {
-            let lookup = self.lookup.as_ref().context("missing test DNS")?;
-            Ok(lookup(name))
-        }
-        #[cfg(not(test))]
-        {
-            use std::net::ToSocketAddrs;
-            // Absolute lookup avoids local search suffixes for split DNS.
-            Ok((format!("{name}."), 443)
-                .to_socket_addrs()?
-                .take(MAX_ANSWERS + 1)
-                .map(|a| a.ip())
-                .collect())
-        }
-    }
-
     fn verify(&self, name: &str, id: Uuid, preview: bool) -> Result<Certificate> {
         let ns = &self.reviews.0;
-        let answers = self.addresses(name)?;
-        ensure!(
-            (1..=MAX_ANSWERS).contains(&answers.len())
-                && answers.iter().all(|ip| ns.ips.contains(ip)),
-            "private review DNS unavailable"
-        );
+        self.dns
+            .verify(name, &ns.ips)
+            .context("private review DNS unavailable")?;
         let source = if preview {
             self.previews
                 .as_ref()
@@ -323,27 +298,16 @@ impl Binding {
     async fn refresh(&self, initial: bool) -> Result<()> {
         let current = || self.current() && (initial || self.slot.current().is_some());
         ensure!(current(), "review coverage closed");
-        let deadline = Deadline::after(TIMEOUT)?;
         let fresh = Deadline::after(MAX_AGE)?;
-        let permit = self.policy.workers.clone().try_acquire_owned()?;
         let policy = self.policy.clone();
         let name = self.name.clone();
         let id = self.slot.binding();
         let preview = self.preview.is_some();
-        // libc DNS resolution has no cancellation primitive. A stuck
-        // lookup holds one of the bounded permits but cannot pin the
-        // Tokio runtime or publish after its one-shot receiver is gone.
-        let (send, result) = oneshot::channel();
-        std::thread::Builder::new()
-            .name("review-dns".into())
-            .spawn(move || {
-                let _permit = permit;
-                let _ = send.send(policy.verify(&name, id, preview));
-            })?;
-        let material = timeout(TIMEOUT, result)
-            .await
-            .context("review preflight timed out")???;
-        ensure!(deadline.live() && current(), "late review preflight");
+        let material = dns::bounded(&self.policy.workers, move || {
+            policy.verify(&name, id, preview)
+        })
+        .await?;
+        ensure!(current(), "late review preflight");
         self.slot.install(material)?;
         ensure!(
             self.fresh.send_if_modified(|state| {

@@ -157,6 +157,22 @@ fn emit(text: &str) -> Result<()> {
     Ok(())
 }
 
+fn expiry(value: &Value) -> String {
+    value
+        .as_i64()
+        .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
+        .map(|d| {
+            format!(
+                "{} {:02}:{:02}:{:02} UTC",
+                d.date(),
+                d.hour(),
+                d.minute(),
+                d.second()
+            )
+        })
+        .unwrap_or_default()
+}
+
 fn summary(value: &Value) -> String {
     if let Some(items) = value.as_array() {
         if items.is_empty() {
@@ -208,19 +224,6 @@ fn summary(value: &Value) -> String {
     }
     if let Some(shares) = value["shares"].as_array() {
         for share in shares {
-            let expiry = share["expires_at"]
-                .as_i64()
-                .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
-                .map(|d| {
-                    format!(
-                        "{} {:02}:{:02}:{:02} UTC",
-                        d.date(),
-                        d.hour(),
-                        d.minute(),
-                        d.second()
-                    )
-                })
-                .unwrap_or_default();
             let get = |key: &str| share[key].as_str().unwrap_or("");
             lines.push(format!(
                 "  {}  {}  {}  {}  expires {}",
@@ -228,8 +231,17 @@ fn summary(value: &Value) -> String {
                 get("audience"),
                 get("url"),
                 get("state"),
-                expiry
+                expiry(&share["expires_at"])
             ));
+            if let Some(certificate) = share.get("certificate") {
+                lines.push(format!(
+                    "  App certificate expires {}",
+                    expiry(&certificate["expires_at"])
+                ));
+                if certificate["state"] == "renewal_pending" {
+                    lines.push("  Renewal pending. Ask the administrator to check the replacement certificate and key before expiry.".into());
+                }
+            }
             let hint = match get("state") {
                 "published" => {
                     "Compare visitor codes under Browser access in parcela ui. Check the app in the visitor browser."
@@ -245,6 +257,9 @@ fn summary(value: &Value) -> String {
                 }
                 "private_certificate_unavailable" => {
                     "Check the exact private name, certificate chain and validity with the administrator."
+                }
+                "private_dns_unavailable" => {
+                    "Ask the administrator to check that this name resolves only to the embedded device, then share again."
                 }
                 "service_approval_required" => {
                     "Ask the administrator to check approval of this exact Service, TCP 443, the assigned IPs and the sole device host."
@@ -922,6 +937,24 @@ mod tests {
             assert!(text.contains("Manage access") && text.contains("Clear notice"));
             assert!(!text.contains("unshare"));
         }
+    }
+
+    #[test]
+    fn operator_share_reports_certificate_expiry_separately_from_grant_expiry() {
+        let mut report = json!({"shares":[
+            {"service":"web", "state":"published", "expires_at":1800000000,
+             "certificate":{"state":"renewal_pending","expires_at":1900000000}},
+            {"service":"api", "state":"private_dns_unavailable"}
+        ]});
+        let text = summary(&report);
+        assert!(text.contains("published") && text.contains("Renewal pending"));
+        assert!(text.contains("App certificate expires 2030-03-17 17:46:40 UTC"));
+        assert!(text.contains("resolves only to the embedded device"));
+        report["shares"][0]["certificate"]["state"] = json!("ready");
+        let repaired = summary(&report);
+        assert!(
+            repaired.contains("App certificate expires") && !repaired.contains("Renewal pending")
+        );
     }
 
     #[test]

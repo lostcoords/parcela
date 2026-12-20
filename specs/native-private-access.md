@@ -71,8 +71,24 @@ actual hostname. It leaves a rejected request rejected.
   insufficient. Public certificate issuance can disclose the full name.
 - With **domains**, use the assigned account zone, private wildcard DNS and
   an operator-provisioned certificate and key. All names use the one device
-  listener. Missing, expired, mis-scoped or untrusted credentials prevent
-  publication. The edge never substitutes a Service or the local issuer.
+  listener. The installation host must resolve the exact app hostname to
+  one or more of the device's pinned addresses. A missing, mixed or stale
+  answer prevents publication. Missing, expired, mis-scoped or untrusted
+  credentials also prevent publication.
+
+The edge rechecks each shared operator hostname every five seconds.
+If DNS stops matching or the lookup times out, the affected grant ends
+and its streams close. For `private_dns_unavailable`, ask the administrator
+to verify the wildcard and any overrides on the installation host. Make
+a fresh share after the repair. Clients still need their own working DNS.
+
+For an active operator domain, `shares[].certificate` reports the current
+chain's state and expiry. A failed reload shows `renewal_pending` in
+`parcela --json status` and a warning in **Issues**. The previous valid
+chain stays in use. Replace the certificate and key before expiry. The
+edge checks for a replacement every 30 seconds. A successful reload clears
+the warning without changing the grant or closing streams. Expiry closes
+access. The edge never substitutes a Service or the local issuer.
 
 Name the service in scripts and with `--json`. A terminal can select the
 only running HTTP service or prompt for a choice.
@@ -152,7 +168,7 @@ scripts/check-install-vm --archive "$ARCHIVE" "$BOOTSTRAP" "$PYTHON" "$SUDO_PACK
 | Check | What it exercises |
 | --- | --- |
 | Two boots | Two account agents without interactive logins, independent browser credentials, interrupted approval, targeted revocation, offline suspension and cold reconnect |
-| `--apps` | Two Services, exact peer and destination routing, distinct app approval, cookie boundaries, SSE revocation, absent and wrong operator PEMs, wildcard publication and withdrawal |
+| `--apps` | Two Services, separate browser approvals, cookie boundaries, SSE revocation, two wildcard zones, guest DNS loss, missing and wrong operator PEMs, failed renewal and repair |
 | `--recovery` | Missing Service approval, cancellation during activation, delayed withdrawal, an unaffected sibling event stream and account, failed withdrawal, local reuse and verified device reopen |
 | `--logout` | Busy workspace refusal, interrupted withdrawal, helper parent death, failed sign-out, cold boot during removal, retry, policy disablement, a lost reply and explicit administrator confirmation for the matching device only |
 | `--reviews` | Installed read-only inbox, service ownership, peer policy, private login redirect, recovery, second boot, removal and retained credentials |

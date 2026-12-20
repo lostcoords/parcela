@@ -136,7 +136,16 @@
         "audience": { "enum": ["lan", "tailnet"] },
         "url": { "$ref": "#/definitions/origin" },
         "state": { "$ref": "#/definitions/name" },
-        "expires_at": { "type": "integer", "minimum": 1, "description": "Unix seconds." }
+        "expires_at": { "type": "integer", "minimum": 1, "description": "Unix seconds." },
+        "certificate": {
+          "type": "object",
+          "description": "Owner-visible chain health for a published operator domain. A pending renewal keeps the current valid chain.",
+          "required": ["state", "expires_at"],
+          "properties": {
+            "state": { "enum": ["ready", "renewal_pending"] },
+            "expires_at": { "type": "integer", "minimum": 1, "description": "Unix seconds." }
+          }
+        }
       }
     }
   }

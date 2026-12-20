@@ -117,6 +117,7 @@ services:
         url: "https://demo-abcdefghij.local:32443".into(),
         state: "announcing".into(),
         expires_at: 1800000000,
+        certificate: None,
     };
     agent.routes.write().unwrap().shares = vec![
         Shared {

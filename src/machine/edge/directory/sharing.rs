@@ -6,7 +6,7 @@ use crate::{
     ingress::{
         Access, Backend, Claim, Opening, Publication, Witness,
         grant::{Pairing, Visitor, VisitorState},
-        issuer::{Certificates, Slot},
+        issuer::{Certificates, Slot, Status},
         lan::{Advertisement, Listener},
     },
     machine::{
@@ -61,7 +61,7 @@ pub(in crate::machine::edge) struct Invitation {
 enum Permission {
     Lan(watch::Receiver<()>),
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-    Tailnet,
+    Tailnet(Option<Arc<crate::machine::edge::device::apps::Domain>>),
 }
 
 struct App {
@@ -78,7 +78,7 @@ impl Backend for App {
             && match &self.permission {
                 Permission::Lan(policy) => matches!(policy.has_changed(), Ok(false)),
                 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-                Permission::Tailnet => true,
+                Permission::Tailnet(domain) => domain.as_ref().is_none_or(|d| d.current()),
             }
     }
 
@@ -299,6 +299,7 @@ impl Directory {
         }));
         Ok(Share {
             status: Shared {
+                certificate: None,
                 id,
                 run: invite.run,
                 generation: invite.publication.run,
@@ -324,7 +325,7 @@ impl Directory {
 }
 
 impl Endpoint {
-    fn readiness(&self) -> std::result::Result<bool, &'static str> {
+    fn readiness(&self) -> std::result::Result<(bool, Option<Status>), &'static str> {
         match self {
             Self::Lan(lan) => {
                 if !lan.alias.listener.live() {
@@ -336,10 +337,10 @@ impl Endpoint {
                 if !lan.ad.live() {
                     return Err("ended");
                 }
-                Ok(lan.ad.ready())
+                Ok((lan.ad.ready(), None))
             }
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-            Self::Tailnet(alias) => alias.live().then_some(true).ok_or("private_route_lost"),
+            Self::Tailnet(alias) => alias.readiness().map(|status| (true, status)),
         }
     }
 }
@@ -368,10 +369,14 @@ impl Share {
             match readiness {
                 Err(reason) => {
                     self.status.state = reason.into();
+                    self.status.certificate = None;
                     self.active = None;
                 }
-                Ok(true) => self.status.state = "published".into(),
-                Ok(false) => {}
+                Ok((true, certificate)) => {
+                    self.status.state = "published".into();
+                    self.status.certificate = certificate;
+                }
+                Ok((false, _)) => {}
             }
         }
         self.status.clone()
@@ -388,7 +393,7 @@ impl Share {
     fn ready(&self) -> Result<&Pairing> {
         self.active
             .as_ref()
-            .filter(|a| a.endpoint.readiness() == Ok(true))
+            .filter(|a| matches!(a.endpoint.readiness(), Ok((true, _))))
             .map(|a| &a.pairing)
             .context("share_unavailable")
     }
@@ -425,6 +430,7 @@ impl Share {
             self.pending = None;
         }
         self.active = None;
+        self.status.certificate = None;
         self.status.state = "drain_pending".into();
     }
 }

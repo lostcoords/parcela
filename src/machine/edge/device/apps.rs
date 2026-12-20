@@ -1,9 +1,12 @@
 //! A private share holds the same local publication throughout verification,
 //! TLS admission and withdrawal. No share is reconstructed on device restart.
+mod domain;
+pub(in crate::machine::edge) use domain::Domain;
+
 use super::{Machine, Naming, Online, Service, refresh, roots};
 use crate::ingress::{
     Claim, Registry,
-    issuer::{Certificates, Operator, Slot},
+    issuer::{Certificates, Operator, Slot, Status},
     tailnet::{self, App, Listener},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -201,6 +204,7 @@ struct Admission {
     certs: Arc<Certificates>,
     slot: Slot,
     alias: OnceLock<Claim>,
+    domain: Option<Arc<Domain>>,
 }
 
 impl Admission {
@@ -219,7 +223,11 @@ impl Admission {
 
     async fn lost(&self) {
         let mut device = self.device.clone();
-        while self.current() && (self.alias.get().is_none() || self.slot.current().is_some()) {
+        while self.current()
+            && (self.alias.get().is_none()
+                || (self.slot.current().is_some()
+                    && self.domain.as_ref().is_none_or(|d| d.current())))
+        {
             tokio::select! {
                 _ = device.changed() => return,
                 _ = sleep(Duration::from_millis(200)) => {}
@@ -239,8 +247,31 @@ impl Prepared {
         self.admission.alias.get().expect("prepared alias")
     }
 
-    pub(in crate::machine::edge) fn live(&self) -> bool {
-        self.admission.current() && self.admission.slot.current().is_some()
+    pub(in crate::machine::edge) fn domain(&self) -> Option<Arc<Domain>> {
+        self.admission.domain.clone()
+    }
+
+    pub(in crate::machine::edge) fn readiness(
+        &self,
+    ) -> std::result::Result<Option<Status>, &'static str> {
+        if !self.admission.current() {
+            return Err("private_route_lost");
+        }
+        if let Some(domain) = &self.admission.domain {
+            if !domain.current() {
+                return Err(domain::UNAVAILABLE);
+            }
+            return match self.admission.slot.status() {
+                status @ (Status::Ready { .. } | Status::RenewalPending { .. }) => Ok(Some(status)),
+                _ => Err("private_certificate_unavailable"),
+            };
+        }
+        self.admission
+            .slot
+            .current()
+            .is_some()
+            .then_some(None)
+            .ok_or("private_route_lost")
     }
 
     pub(in crate::machine::edge) fn slot(&self) -> Slot {
@@ -313,10 +344,17 @@ impl Worker {
 
     async fn install(&self) -> Result<()> {
         self.verify().await?;
+        if let Some(domain) = &self.admission.domain {
+            domain.refresh().await?;
+        }
         self.certificate()
             .await
             .context("private_certificate_unavailable")?;
         self.verify().await?;
+        ensure!(
+            self.admission.domain.as_ref().is_none_or(|d| d.current()),
+            domain::UNAVAILABLE
+        );
         ensure!(
             self.admission.current() && self.admission.slot.current().is_some(),
             "binding_changed"
@@ -364,8 +402,13 @@ impl Worker {
 
     async fn monitor(&self) -> Result<()> {
         loop {
-            sleep(Duration::from_secs(2)).await;
-            self.verify().await?;
+            if let Some(domain) = &self.admission.domain {
+                sleep(tailnet::dns::REFRESH).await;
+                domain.refresh().await?;
+            } else {
+                sleep(Duration::from_secs(2)).await;
+                self.verify().await?;
+            }
         }
     }
 
@@ -411,7 +454,7 @@ impl Worker {
             biased;
             _ = stopped => {},
             _ = self.admission.lost() => {},
-            _ = self.monitor(), if self.publication.is_some() => {},
+            _ = self.monitor() => {},
             _ = self.renew() => {},
         }
         // The worker owns the ticket until withdrawal is observed. Its
@@ -490,6 +533,8 @@ impl Service {
         );
         let ticket = self.apps.acquire(grant, binding, &hostname)?;
         let slot = online.certs.reserve(&hostname, binding)?;
+        let domain = matches!(assignment, Assignment::Domain(_))
+            .then(|| Arc::new(Domain::new(&hostname, &online.policy.device.ips)));
         let worker = Worker {
             assignment,
             name: hostname,
@@ -501,6 +546,7 @@ impl Service {
                 certs: online.certs.clone(),
                 slot,
                 alias: OnceLock::new(),
+                domain,
             }),
             device: online.device.clone(),
             expected: online.policy.device.clone(),

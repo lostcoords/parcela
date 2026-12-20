@@ -177,6 +177,10 @@ pub struct Shared {
     pub url: String,
     pub state: String,
     pub expires_at: u64,
+    /// Only the owning enrollment receives operator certificate health.
+    /// The grant stays published while its existing chain remains valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<crate::ingress::issuer::Status>,
 }
 
 impl Shared {
@@ -263,6 +267,7 @@ mod tests {
                     url: "https://app.example".into(),
                     state: state.into(),
                     expires_at: 70,
+                    certificate: None,
                 };
                 assert!(grant.check_audience(audience).is_ok());
                 assert_eq!(

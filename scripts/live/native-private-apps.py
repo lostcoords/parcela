@@ -98,7 +98,29 @@ def stop_grant(login, run, slot, host, pid):
     same_local(login, pid)
 
 
-def browser_access(host, login, assignment, slot, *, zone=None):
+def renewal(owner, login, zone, grant):
+    def observed(state):
+        current, = cli(login, "status")["shares"]
+        assert current["id"] == grant["id"] and current["state"] == "published"
+        assert current["expires_at"] == grant["expires_at"]
+        certificate = current["certificate"]
+        return certificate if certificate["state"] == state else None
+
+    original = grant["certificate"]
+    assert original["state"] == "ready" and original["expires_at"] > time.time()
+    install_leaf(zone, "*.elsewhere.example")
+    pending = poll(lambda: observed("renewal_pending"), 45)
+    assert pending["expires_at"] == original["expires_at"]
+    owner.step("app-renewal-pending")
+    owner.step("app-live")
+    install_leaf(zone, "*.private.example")
+    assert poll(lambda: observed("ready"), 45)["expires_at"] > original["expires_at"]
+    owner.step("app-renewed")
+    owner.step("app-live")
+    print("PASS failed wildcard renewal warns only the owner and repair preserves the grant and SSE")
+
+
+def browser_access(host, login, assignment, slot, *, zone=None, change_dns=None):
     name, pid, run = assignment
     peer = 1 if login == "alice" else 2
     with Browser(login, host, peer, name, slot) as owner:
@@ -127,6 +149,8 @@ def browser_access(host, login, assignment, slot, *, zone=None):
         owner.step("app-reject")
         print("PASS paired dashboard separates app 200 and 403 from peer denial, without remote verification")
         print("PASS paired dashboard and copied app URL require independent approval, cookie isolation and SSE")
+        if zone:
+            renewal(owner, login, zone, current)
         owner.step("app-revoke")
         owner.step("app-lost")
         owner.step("app-denied")
@@ -141,6 +165,14 @@ def browser_access(host, login, assignment, slot, *, zone=None):
         successor = share(login)
         assert current["id"] != successor["id"]
         owner.step("app-denied")
+        if change_dns:
+            owner.step("app-open")
+            change_dns()
+            poll(lambda: cli(login, "status")["shares"][0]["state"] == "private_dns_unavailable")
+            owner.step("app-lost")
+            owner.step("app-dns-issue")
+            assert unavailable(slot, name)
+            owner.step("state")
         stop_grant(login, run, slot, name, pid)
     print("PASS", "Service" if slot else "operator domain",
           "revocation, confirmed withdrawal, no cookie reuse and unchanged local PID")
@@ -241,18 +273,56 @@ def main():
     poll(lambda: closed(2))
     del policy["services"]
     zone = operator_zone("private.example")
-    policy.update(names="domains", apps=["alice"], zones=[zone])
+    sibling = dict(operator_zone("sibling.example"), owner="bob")
+    policy.update(names="domains", apps=["alice", "bob"], zones=[zone, sibling])
     apply(policy)
     same_local("alice", assignments["alice"][1])
     assert "restart_required" in cli("alice", "share", "tailnet", "web", success=False)["error"]
     cli("alice", "down")
     domain = app("alice")
     assert domain[0].endswith(".private.example") and unavailable(0, domain[0])
-    share("alice", "private_certificate_unavailable")
-    assert unavailable(0, domain[0]) and request(0, host) == 200
-    stop_grant("alice", domain[2], 0, domain[0], domain[1])
-    print("PASS missing operator certificate closes only the private app")
-    browser_access(host, "alice", domain, 0, zone=zone)
+    other = app("bob")
+    assert other[0].endswith(".sibling.example")
+    # services() proved this is the disposable no-NIC installation guest.
+    hosts = Path("/etc/hosts")
+    original = hosts.read_text()
+    device, = policy["device"]["ips"]
+    stale = "100.64.77.2"
+
+    def replace_hosts(content):
+        # The unrelated grant must never observe a partially written file.
+        pending = hosts.with_name("hosts.private-apps")
+        pending.write_text(content)
+        pending.chmod(0o644)
+        pending.replace(hosts)
+
+    def records(*answers):
+        lines = [f"{device} {other[0]} {other[0]}."]
+        lines.extend(f"{ip} {domain[0]} {domain[0]}." for ip in answers)
+        replace_hosts(original + "\n" + "\n".join(lines) + "\n")
+
+    try:
+        records(device)
+        install_leaf(sibling, "*.sibling.example")
+        other_grant = share("bob")
+        share("alice", "private_certificate_unavailable")
+        assert unavailable(0, domain[0]) and request(0, host) == 200
+        stop_grant("alice", domain[2], 0, domain[0], domain[1])
+        print("PASS missing operator certificate closes only the private app")
+        install_leaf(zone, "*.private.example")
+        for answers in [(), (stale,), (device, stale)]:
+            records(*answers)
+            share("alice", "private_dns_unavailable")
+            assert unavailable(0, domain[0]) and request(0, other[0]) == 403
+            stop_grant("alice", domain[2], 0, domain[0], domain[1])
+        records(device)
+        browser_access(host, "alice", domain, 0, zone=zone, change_dns=lambda: records(stale))
+        assert expect("bob") == other_grant and request(0, other[0]) == 403
+        stop_grant("bob", other[2], 0, other[0], other[1])
+        cli("bob", "down")
+        print("PASS missing, stale and mixed app DNS block admission and DNS loss closes only the affected stream")
+    finally:
+        replace_hosts(original)
     assert all(closed(i) for i in range(1, 5))
     cli("alice", "down")
     print("PASS operator wildcard uses the device listener with zero Service listeners")

@@ -26,6 +26,9 @@ validate(dict(row, services=[dict(no_code, exit_issue="status_unavailable")]))
 for issue in ("probe_incomplete", "http_stopped"):
     validate(dict(row, services=[dict(service, exit_code=0, exit_issue=issue)]))
 validate(dict(row, shares=[dict(share, audience="tailnet", url="https://demo.tail.example")]))
+domain = dict(share, audience="tailnet", state="published", url="https://demo.dev.example")
+for state in ("ready", "renewal_pending"):
+    validate(dict(row, shares=[dict(domain, certificate={"state": state, "expires_at": 1900000000})]))
 validate(dict(unpublished, state="ready", ready=True, endpoints=[dict(endpoint, route="published")]))
 
 
@@ -51,6 +54,8 @@ reject(dict(row, services=[dict(service, exit_code=0, exit_issue="unknown")]))
 reject(dict(row, endpoints=[dict(endpoint, transport="lan")]))
 reject(dict(row, endpoints=[dict(endpoint, remote_verified=True)]))
 reject(dict(row, shares=[dict(share, audience="public")]))
+reject(dict(row, shares=[dict(domain, certificate={"state": "renewal_pending"})]))
+reject(dict(row, shares=[dict(domain, certificate={"state": "unknown", "expires_at": 1})]))
 reject(dict(row, shares=[dict(share, url=share["url"] + "?token=value")]))
 reject(dict(row, shares=[{k: v for k, v in share.items() if k != "expires_at"}]))
 reject(dict(row, shares=[dict(share, visitors=[])]))

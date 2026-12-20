@@ -31,6 +31,31 @@ export function application(context, page, host, state, get) {
   }
   return async op => {
     switch (op) {
+      case 'app-renewal-pending': {
+        await page.locator('#nav-issues').click();
+        const warning = page.locator('.warning').filter({ hasText: 'Certificate renewal pending' });
+        await warning.waitFor();
+        await button(warning, 'Manage access').click();
+        await page.getByText('App certificate expires', { exact: true }).waitFor();
+        await page.getByText('Certificate renewal pending', { exact: true }).waitFor();
+        await page.getByRole('link', { name: 'Open shared app' }).waitFor();
+        await button(page, 'Revoke access').waitFor();
+        break;
+      }
+      case 'app-renewed': {
+        await page.getByText('Certificate renewal pending', { exact: true }).waitFor({ state: 'detached' });
+        await button(page, 'Revoke access').waitFor();
+        break;
+      }
+      case 'app-dns-issue': {
+        await page.locator('#nav-issues').click();
+        const warning = page.locator('.warning').filter({ hasText: 'resolves only to the embedded device' });
+        await button(warning, 'Manage access').click();
+        await page.getByText(origin, { exact: true }).waitFor();
+        await button(page, 'Clear notice').waitFor();
+        assert.equal(await page.getByRole('link', { name: 'Open shared app' }).count(), 0);
+        break;
+      }
       case 'app-certificate-issue': {
         await page.locator('#nav-issues').click();
         const warning = page.locator('.warning').filter({ hasText: 'private certificate chain' });
