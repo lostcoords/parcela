@@ -73,7 +73,32 @@ passed the same selection, failure, rollback and retirement checks.
 The outer guest's CA bundle digest was unchanged. The Arch run with its
 two additional driver stubs passed separately.
 
-The interactive sudo challenge and confirmation, actual Red Hat utility,
-macOS approval and deployed domain rotation remain unverified here.
-The fixtures never modify host trust, install a service or connect to a
-remote network.
+### Interactive approval in an Arch guest
+
+Run the following as a regular user with KVM and QEMU available. Each
+input needs its matching detached Arch signature beside it. The bootstrap
+must include OpenSSL and the distribution CA tools.
+
+```sh
+scripts/check-native-trust-vm ARCH_BOOTSTRAP PYTHON_PACKAGE SUDO_PACKAGE
+```
+
+The driver builds the native CLI by default. To check a packaged core
+build, pass `--archive PATH` before the three inputs. The guest runs in
+RAM without network adapters or host mounts. It creates a new machine CA, configures HTTPS on
+port 32443 and checks that `PARCELA_NO_TRUST=1` blocks terminal changes.
+Only the test user's explicit trust commands run without that guard inside
+the disposable VM. Discarding the VM discards the account and CA.
+
+On 20 December 2026 the Arch VM passed with sudo 1.9.17p2 using
+both a local native debug build and a copy of
+the Tower pilot executable at `0fcb92ccee27` (SHA-256
+`b5941f8447c1485a2b7f5c012e5e0ba2bef8d46f69e88f8672b84296b7f33008`).
+Both `PASSWD` and `NOPASSWD` required fingerprint confirmation. An incorrect
+password or a one-digit mismatch left the prior state intact. OpenSSL
+accepted the CA after installation and rejected it after removal. Repeating
+either operation required no prompt. This tested a fresh guest CA and the
+guest's system bundle only.
+
+The real Red Hat utility, macOS approval and deployed domain rotation
+remain unverified.

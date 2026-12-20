@@ -14,7 +14,7 @@ trap discard_guest EXIT
 # Only the guests that accept an explicit archive can use one. Refuse the
 # wrong release variant before unpacking guest inputs or starting a build.
 case "${guest##*/}" in
-    native-core.sh|native-browser.sh|native-budget.sh|native-suspend.py|native-cutover-guest.sh)
+    native-core.sh|native-trust.py|native-browser.sh|native-budget.sh|native-suspend.py|native-cutover-guest.sh)
         archive_features=native ;;
     native-lifecycle-guest.sh)
         # The device suite shares this init script but always uses

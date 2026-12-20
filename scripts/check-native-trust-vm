@@ -1,0 +1,22 @@
+#!/bin/bash
+# Exercise the installed CLI and sudo in a networkless, RAM-only Arch guest.
+set -euo pipefail
+base=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/live/native-vm-archive.sh
+source "$base/scripts/live/native-vm-archive.sh"
+[[ $# == 3 && $EUID != 0 ]] || {
+    echo "Usage (non-root): $0 [--archive PATH] ARCH_BOOTSTRAP PYTHON_PACKAGE SUDO_PACKAGE" >&2
+    exit 2
+}
+export PARCELA_NO_TRUST=1
+guest="$base/scripts/live/native-trust.py"
+# shellcheck source=scripts/live/arch-vm.sh
+source "$base/scripts/live/arch-vm.sh"
+echo 'TimeoutStartSec=100' >>"$root/etc/systemd/system/parcela-check.service"
+pack_guest
+sha256sum "$root/opt/parcela/staging/parcela"
+if ! run_guest 120 2 || ! grep -q '^PARCELA-TRUST-COMPLETE' "$tmp/log"; then
+    tail -n 50 "$tmp/log" >&2
+    exit 1
+fi
+grep '^PASS ' "$tmp/log"
