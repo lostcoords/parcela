@@ -68,7 +68,7 @@ export function application(context, page, host, state, get) {
         await confirm('Clear notice');
         await page.locator('#nav-issues').click();
         await page.getByText('No issues reported').waitFor();
-        await page.locator('#nav-environments').click();
+        await page.locator('#nav-projects').click();
         break;
       }
       case 'app-share': {

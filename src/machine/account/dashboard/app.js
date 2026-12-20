@@ -10,17 +10,15 @@
 
   const $ = selector => document.querySelector(selector);
   const views = {
-    environments: 'Environments',
-    routes: 'Routes',
+    projects: 'Projects',
     access: 'Browser access',
     pulls: 'Pull requests',
     issues: 'Issues',
     settings: 'Settings'
   };
   const paths = {
-    environments: 'M3 5a2 2 0 0 1 2-2h4v7H3zM14 3h5a2 2 0 0 1 2 2v5h-7zM3 14h6v7H5a2 2 0 0 1-2-2zM14 14h7v5a2 2 0 0 1-2 2h-5z',
     projects: 'M3 19V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18',
-    routes: 'M6 11a4 4 0 1 1 0 8 4 4 0 0 1 0-8ZM18 5a4 4 0 1 1 0 8 4 4 0 0 1 0-8ZM10 15h5q3 0 3-2M14 9H9q-3 0-3 2',
+
     access: 'M3 17V5q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2ZM3 8h18M7 5.5h.2M10 5.5h.2M10 14l2 2 4-5',
     pulls: 'M5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5v8M5 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM18 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5V9q0-3-3-3h-3m3-3-3 3 3 3',
     issues: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 7v6M12 17h.01',
@@ -45,7 +43,7 @@
   const network = $('#network');
   const session = new AbortController();
   let state = null;
-  let view = 'environments';
+  let view = 'projects';
   let query = '';
   let filter = 'all';
   let project = null;
@@ -168,7 +166,7 @@
       throw new Error(body ? 'Lost connection. Check the latest state before trying again.' : 'Cannot reach your user service. Run parcela doctor on the host.');
     }
     if (response.status === 401) {
-      signIn('Sign in to manage your environments.');
+      signIn('Sign in to manage your projects.');
       throw new Error();
     }
     const data = await response.json().catch(() => null);
@@ -208,7 +206,7 @@
       const first = !state;
       if (first && privateDevice) sessionStorage.removeItem('parcela:opening');
       const render = first || !network.hidden || changed(state, data);
-      if (view === 'routes' && !first && (reason === 'manual' || reservationsChanged(state, data))) {
+      if (view === 'projects' && !first && (reason === 'manual' || reservationsChanged(state, data))) {
         readReservations();
       }
       state = data;
@@ -219,7 +217,8 @@
         document.documentElement.dataset.theme = state.preferences.theme;
         document.body.classList.toggle('compact', state.preferences.compact);
         sidebar();
-        if (view === 'pulls' && !inboxHost()) navigate('environments');
+        if ((view === 'pulls' && !inboxHost()) ||
+            (project && !state.workspaces.some(ws => ws.project === project))) navigate('projects');
         else if (first) navigate(view);
         else renderContent();
       } else if (view === 'access') {
@@ -234,7 +233,7 @@
       else if (network.hidden) {
         network.replaceChildren(icon('issues'), 'Connection interrupted. Showing the last received state.');
         network.hidden = false;
-        if (['environments', 'routes', 'access'].includes(view)) renderContent();
+        if (['projects', 'access'].includes(view)) renderContent();
       }
     } finally {
       if (polling === request) polling = null;
@@ -338,7 +337,7 @@
     menu(false);
     view = next;
     reservations = null;
-    if (view === 'routes') readReservations();
+    if (view === 'projects') readReservations();
     project = projectId;
     expanded = open;
     query = '';
@@ -347,20 +346,25 @@
       if (item.id === 'nav-' + view) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     }
-    document.title = views[view] + ' · Parcela';
-    $('#heading').textContent = views[view];
+    document.title = (project ? clean(project) : views[view]) + ' · Parcela';
+    const heading = $('#heading');
+    heading.textContent = views[view];
+    if (project) {
+      const back = button('Projects', () => navigate('projects'), { classes: 'quiet breadcrumb' });
+      heading.replaceChildren(back, icon('expand'), text(clean(project)));
+    }
     const actions = $('#actions');
     actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, classes: 'quiet' }));
-    if (view === 'environments') {
+    if (view === 'projects') {
       actions.append(button('Add checkout', addCheckout, { glyph: 'plus', classes: 'primary' }));
     }
     const toolbar = $('#toolbar');
     toolbar.replaceChildren();
-    if (['environments', 'routes'].includes(view)) {
+    if (view === 'projects') {
       const search = element('input');
       search.id = 'search';
       search.type = 'search';
-      search.placeholder = view === 'routes' ? 'Search host or port' : 'Search by name, path or ID';
+      search.placeholder = 'Search projects or URLs';
       search.autocomplete = 'off';
       search.setAttribute('aria-label', search.placeholder);
       search.setAttribute('aria-keyshortcuts', '/');
@@ -400,7 +404,7 @@
   function renderContent() {
     const focus = document.activeElement?.dataset.key;
     const pages = {
-      environments, routes, access, pulls, issues, settings
+      projects, access, pulls, issues, settings
     };
     $('#content').replaceChildren(pages[view]());
     if (focus) {
@@ -415,12 +419,12 @@
 
   function noResults() {
     return empty('No matches', 'Try another search or clear your filters.',
-      button('Clear filters', () => navigate(view)));
+      button('Clear filters', () => navigate(view, project)));
   }
 
   function addCheckout() {
     openDialog('Add a checkout');
-    const sources = state.workspaces.filter(canRegisterSibling);
+    const sources = state.workspaces.filter(ws => (!project || ws.project === project) && canRegisterSibling(ws));
     const instructions = div('instructions',
       note('Open the project folder in a terminal on the host. Review its commands and readiness checks.'),
       element('pre', 'command', 'parcela init'),
@@ -514,31 +518,17 @@
   }
 
   function urlLabel(ws, endpoint, full = false) {
-    if (!endpoint) return text('No routes', 'muted');
+    if (!endpoint) return text('No URL', 'muted');
     const href = address(ws, endpoint);
     const title = href || endpointUrl(endpoint);
     if (!title) return text('Invalid local URL', 'muted');
-    const value = text(title);
-    if (!full) {
-      const [name, domain] = endpoint.hostname.split('.');
-      const host = text(name);
-      host.append(element('wbr'), '.' + domain);
-      value.replaceChildren(host);
-      if (state.health.port !== 443) value.append(':' + state.health.port);
+    if (privateDevice && endpoint.transport === 'loopback') {
+      const host = text('Host only', 'count');
+      host.title = title + ' opens only on the host';
+      return full ? code(title) : host;
     }
-    if (!href) {
-      const node = text(value, 'url muted');
-      node.title = title;
-      if (privateDevice && endpoint.transport === 'loopback') {
-        node.title = title + ' opens only on the host';
-        if (view === 'environments') node.replaceChildren();
-        node.prepend(text('Host only', 'count'));
-        if (view === 'environments' && full && !state.capabilities.tailnet && !state.capabilities.lan) {
-          node.append('App sharing is off for this account.');
-        }
-      }
-      return node;
-    }
+    const value = text(title.replace('https://', ''));
+    if (!href) return full ? code(title) : text(value, 'url muted');
     const link = element('a', 'url', full ? 'Open' : value, icon('open'));
     link.title = link.href = href;
     link.target = '_blank';
@@ -573,38 +563,25 @@
     return [ws.name, ws.path, ws.project, ws.workspace, ws.run, checkoutType(ws)];
   }
 
-  function projectFilter() {
-    const names = [...new Set(state.workspaces.map(ws => ws.project))].sort();
-    let picker = $('#project-filter');
-    if (names.length < 2 || names.length === state.workspaces.length) {
-      project = null;
-      picker?.remove();
-      return;
+  function projects() {
+    const { names, loading } = reservations;
+    const reserved = new Map();
+    let checked = 0;
+    for (const ws of state.workspaces) {
+      const current = new Set(endpoints(ws).map(ep => ep.hostname));
+      const inactive = [];
+      for (const host of names?.[ws.workspace] || []) {
+        const url = localUrl(host);
+        if (!url) continue;
+        checked++;
+        if (!current.has(host)) inactive.push(url);
+      }
+      reserved.set(ws.workspace, inactive);
     }
-    if (!picker) {
-      picker = element('select');
-      picker.id = 'project-filter';
-      picker.setAttribute('aria-label', 'Filter by project');
-      picker.addEventListener('change', () => {
-        project = picker.value || null;
-        expanded = null;
-        filter = 'all';
-        renderContent();
-      });
-      $('#toolbar .search').before(picker);
-    }
-    if (picker.options.length !== names.length + 1 ||
-        names.some((id, i) => picker.options[i + 1].value !== id)) {
-      picker.replaceChildren(new Option('All projects', ''), ...names.map(id => new Option(clean(id), id)));
-    }
-    if (!names.includes(project)) project = null;
-    picker.value = project || '';
-  }
 
-  function environments() {
-    projectFilter();
     const entries = state.workspaces.filter(ws => (!project || ws.project === project) &&
-      matches(...checkoutFields(ws), ...ws.endpoints.flatMap(e => [e.service, e.url, e.backend_port]),
+      matches(...checkoutFields(ws), ...endpoints(ws).flatMap(e => [e.service, e.url, e.backend_port]),
+        ...currentGrants(ws).flatMap(g => [g.url, audience(g)]), ...reserved.get(ws.workspace),
         ...Object.values(ws.ports || {}), ...(ws.services || []).map(s => s.name)));
     const groups = {
       all: entries,
@@ -612,15 +589,34 @@
       stopped: entries.filter(ws => ws.state === 'stopped'),
       issues: entries.filter(hasIssue)
     };
+    if (state.capabilities.lan || state.capabilities.tailnet || entries.some(ws => currentGrants(ws).length)) {
+      groups.shared = entries.filter(ws => currentGrants(ws).some(g =>
+        g.state === 'published' && g.expires_at * 1000 > Date.now() &&
+        endpoints(ws).some(ep => ep.service === g.service && publishedOnHost(ep))));
+    }
+    if (!groups[filter]) filter = 'all';
     setFilters(Object.fromEntries(Object.entries(groups).map(([id, items]) => [id, [label(id), items.length]])));
-    const body = div('');
-    if (!state.workspaces.length) return empty('No environments yet', 'Add a checkout to review its commands before the first run.',
-      button('View instructions', addCheckout), 'environments');
-    const list = groups[filter];
-    if (!list.length) body.append(noResults());
-    else {
-      const table = div('table', div('columns environment', ...['Checkout', 'State', privateDevice ? 'App access' : 'Local URL', 'Actions'].map(title => text(title))));
-      for (const ws of list) table.append(environmentRow(ws));
+    if (!state.workspaces.length) return empty('No projects yet', 'Add a checkout to review its commands before the first run.',
+      button('View instructions', addCheckout), 'projects');
+
+    const body = div('sections');
+    if (!loading && (!names || checked !== state.health.usage?.names)) {
+      body.append(div('warning', icon('issues'), 'Some reserved names could not be checked. Refresh to try again.'));
+    }
+    const byProject = new Map();
+    for (const ws of groups[filter]) {
+      if (!byProject.has(ws.project)) byProject.set(ws.project, []);
+      byProject.get(ws.project).push(ws);
+    }
+    if (!byProject.size) body.append(loading ? note('Checking reserved names…') : noResults());
+    for (const [id, items] of byProject) {
+      const table = element('section', 'table');
+      if (!project) {
+        const open = button(clean(id), () => navigate('projects', id), { classes: 'project-link', key: 'project-' + id });
+        open.append(icon('expand'));
+        table.append(element('h2', 'project-head', open, text(noun(items.length, 'checkout'), 'muted')));
+      }
+      for (const ws of items) table.append(checkoutRow(ws, reserved.get(ws.workspace)));
       body.append(table);
     }
     return body;
@@ -658,13 +654,17 @@
     return badge(ws.state);
   }
 
-  function environmentRow(ws) {
+  // A retiring checkout may have already released its last endpoint.
+  const endpoints = ws => retirementPending(ws) ? [] : ws.endpoints;
+
+  function checkoutRow(ws, reserved) {
     const key = ws.workspace;
-    const open = expanded === key;
-    const primary = ws.endpoints.find(e => address(ws, e)) || ws.endpoints[0];
-    const app = privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
-    const urls = div('urls', app || urlLabel(ws, primary));
-    if (ws.endpoints.length > 1) urls.append(count('+' + (ws.endpoints.length - 1)));
+    const open = !!project || expanded === key;
+    const local = endpoints(ws);
+    const primary = local.find(e => address(ws, e)) || local[0];
+    const app = !open && privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
+    const urls = open ? text(checkoutType(ws), 'muted') : div('urls', app || urlLabel(ws, primary));
+    if (!open && local.length > 1) urls.append(count('+' + (local.length - 1)));
     const actions = div('actions');
     if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
     if (retirementPending(ws)) {
@@ -676,15 +676,18 @@
     } else if (canStop(ws)) {
       actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), { glyph: 'stop', key: 'stop-' + ws.run }));
     } else if (ws.checkout_state !== 'verified' || ws.state === 'uncertain') {
-      actions.append(button('Inspect', () => navigate('environments', project, key), { key: 'inspect-' + key }));
+      actions.append(button('Inspect', () => navigate('projects', project, key), { key: 'inspect-' + key }));
     } else {
       actions.append(button('Inspect', () => review(ws, 'inspect'), { key: 'inspect-' + key }));
     }
     const status = workspaceBadge(ws);
-    const row = div('row environment', disclosure(key, clean(ws.name), clean(ws.path), projectMark(ws)),
+    const title = project
+      ? div('checkout-title', projectMark(ws), div('stack', element('h2', '', clean(ws.name)), pathLabel(clean(ws.path))))
+      : disclosure(key, clean(ws.name), clean(ws.path), projectMark(ws));
+    const row = div('row checkout', title,
       sharingIssues(ws).length ? div('stack', status, text('Sharing issue', 'badge busy')) : status, urls, actions);
     const item = element('article', open ? 'expanded' : '', row);
-    if (open) item.append(details(ws));
+    if (open) item.append(details(ws, reserved));
     return item;
   }
 
@@ -692,40 +695,33 @@
     return { home: 'Home directory', installation: 'Installation state' }[location];
   }
 
-  function details(ws) {
+  function details(ws, reserved) {
     const body = div('details');
     if (hasLocalIssue(ws)) body.append(div('warning', icon('issues'), remedy(ws)));
-    body.append(div('checkout-type', element('strong', '', clean(ws.project)), text(checkoutType(ws), 'muted')));
     if (ws.teardown || ws.teardown_error) body.append(fields({
       ...(ws.teardown ? { 'Final teardown': label(ws.teardown) } : {}),
       ...(ws.teardown_error ? { 'Teardown detail': clean(ws.teardown_error) } : {})
     }));
     if (ws.waiting?.length) body.append(note('Waiting for ' + ws.waiting.join(', ')));
-    if (ws.services?.length) {
-      body.append(element('h3', '', ws.active ? 'Services' : 'Last run'));
-      for (const service of ws.services) {
-        const detail = exitDetail(service);
-        const row = div('service', code(service.name), badge(service.status),
-          detail ? text(detail, 'muted') : null,
-          service.pid && ws.active ? text(`PID ${service.pid}`, 'muted') : null);
-        if (canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service.restartable) {
-          row.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', key: `restart-${ws.run}-${service.name}` }));
-        }
-        body.append(row);
-      }
+    const local = endpoints(ws);
+    const services = new Map((ws.services || []).map(service => [service.name, service]));
+    for (const ep of local) {
+      if (!services.has(ep.service)) services.set(ep.service, null);
     }
-    if (ws.endpoints.length) {
-      body.append(element('h3', '', privateDevice ? 'App access' : 'Local routes'));
-      for (const ep of ws.endpoints) {
-        const [grant] = grantsFor(ws, ep);
-        const app = privateDevice && grant && sharedApp(ws, grant);
-        body.append(div('service', code(ep.service), badge(ep.route), app || urlLabel(ws, ep, true), shareButton(ws, ep),
-          button('Route details', () => navigate('routes', null, ep.hostname), { classes: 'quiet', key: 'route-' + ep.hostname })));
+    if (services.size) {
+      const list = div('services');
+      for (const [name, service] of services) {
+        list.append(serviceRow(ws, name, service, local.find(ep => ep.service === name)));
       }
+      body.append(list);
     }
-    if (Object.keys(ws.ports || {}).length) {
-      body.append(element('h3', '', ws.active ? 'Allocated ports' : 'Last allocated ports'),
-        div('ports', ...Object.entries(ws.ports).map(([name, port]) => code(`${name} ${port}`))));
+    if (privateDevice && local.length && !state.capabilities.tailnet && !state.capabilities.lan) {
+      body.append(note('Local URLs open on the host. App sharing is off for this account.'));
+    }
+    if (reserved.length) {
+      body.append(div('reserved', element('h3', '', 'Reserved names'),
+        note('These addresses are inactive. They count toward your quota until you retire this checkout.'),
+        ...reserved.map(url => code(url))));
     }
     const actions = div('actions');
     if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
@@ -744,11 +740,14 @@
     }
     if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Retire checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
     body.append(actions);
-    const summary = element('summary', '', 'Technical details');
-    summary.dataset.key = 'technical-' + ws.workspace;
-    const technical = element('details', 'terminal', summary);
-    technical.open = $('article details[open] summary')?.dataset.key === summary.dataset.key;
+    const technical = more('technical-' + ws.workspace, 'Technical details');
+    if (Object.keys(ws.ports || {}).length) {
+      technical.append(element('h3', '', ws.active ? 'Allocated ports' : 'Last allocated ports'),
+        div('ports', ...Object.entries(ws.ports).map(([name, port]) => code(name + ' ' + port))));
+    }
+    const processes = (ws.services || []).filter(s => ws.active && s.pid);
     technical.append(fields({
+      ...(processes.length ? { 'Service PIDs': code(processes.map(s => clean(s.name) + ' ' + s.pid).join(' · ')) } : {}),
       Checkout: code(clean(ws.path)),
       ...(ws.data_location ? { 'Data location': dataLocation(ws.data_location) } : {}),
       'Workspace ID': code(ws.workspace),
@@ -766,7 +765,7 @@
 
   function routeHelp(ws, ep) {
     if (privateDevice && ep.route === 'published') {
-      if (grantsFor(ws, ep).length) return 'This local URL opens only on the host. Select Manage access to check the shared address.';
+      if (grantsFor(ws, ep).length) return 'Local URLs open only on the host. Choose Manage access to check visitor approvals.';
       return state.capabilities.tailnet
         ? 'This URL opens only on the host. Share this service on the tailnet to request access here.'
         : 'Open this URL in a browser on the host. Tailnet sharing is unavailable for this account.';
@@ -807,82 +806,56 @@
     if (reservations === request && !session.signal.aborted) renderContent();
   }
 
-  function routes() {
-    const { names, loading } = reservations;
-    const all = [];
-    let checked = 0;
-    for (const ws of state.workspaces) {
-      // The edge may already have retired a pending checkout's last launch.
-      const latest = retirementPending(ws) ? [] : ws.endpoints;
-      const current = new Set(latest.map(ep => ep.hostname));
-      for (const ep of latest) all.push({ ws, ep, grants: grantsFor(ws, ep) });
-      for (const hostname of names?.[ws.workspace] || []) {
-        const url = localUrl(hostname);
-        if (!url) continue;
-        checked++;
-        if (current.has(hostname)) continue;
-        const ep = { hostname, url, route: 'inactive', transport: 'loopback' };
-        all.push({ ws, ep, grants: [], reserved: true });
-      }
-    }
-    const list = routeList(all);
-    if (loading) return div('', note('Checking reserved names…'), all.length ? list : null);
-    if (!names || checked !== state.health.usage?.names) {
-      return div('', div('warning', icon('issues'), 'Some reserved names could not be checked. Refresh Routes to try again.'),
-        all.length ? list : null);
-    }
-    return list;
+  function more(key, title) {
+    const summary = element('summary', '', title);
+    summary.dataset.key = key;
+    const panel = element('details', 'terminal', summary);
+    // A refresh can replace several open worktrees at once.
+    panel.open = Array.from(document.querySelectorAll('article details[open] summary'))
+      .some(item => item.dataset.key === key);
+    return panel;
   }
 
-  function routeList(all) {
-    const entries = all.filter(({ ws, ep, grants }) => matches(...checkoutFields(ws), ep.service, ep.url, ep.backend_port,
-      ...grants.flatMap(g => [g.url, audience(g)])));
-    const published = ({ ep }) => ep.route === 'published';
-    const shared = row => published(row) && row.grants.some(g => g.state === 'published' && g.expires_at * 1000 > Date.now());
-    const n = entries.filter(published).length;
-    setFilters({ all: ['All', entries.length], published: ['Published', n], shared: ['Shared', entries.filter(shared).length],
-      inactive: ['Inactive', entries.length - n] });
-    if (!all.length) return empty('No local routes', 'Routes appear when you start an environment with HTTP services.',
-      button('View environments', () => navigate('environments')), 'routes');
-    const list = div('table', div('columns route', ...['Service', 'Publication', 'Local URL', 'Port'].map(title => text(title))));
-    for (const row of entries) {
-      if (filter === 'shared' && !shared(row)) continue;
-      if (filter === 'published' && !published(row)) continue;
-      if (filter === 'inactive' && published(row)) continue;
-      const { ws, ep, grants } = row;
-      const key = ep.hostname;
-      const open = expanded === key;
-      const item = element('article', open ? 'expanded' : '', div('row route',
-        disclosure(key, row.reserved ? 'Reserved name' : ep.service, clean(ws.name), projectMark(ws)), badge(ep.route),
-        div('urls', urlLabel(ws, ep)), code(ep.backend_port ?? '—')));
-      if (open && row.reserved) {
-        item.append(div('details', fields({
-          Owner: `${ws.account} · ${clean(ws.path)}`,
-          Workspace: code(ws.workspace),
-          URL: urlLabel(ws, ep, true),
-          Reservation: 'No current endpoint uses this name. It counts toward your quota until you retire the checkout.'
-        })));
-      } else if (open) {
-        item.append(div('details', fields({
-          Owner: `${ws.account} · ${clean(ws.path)}`,
-          Service: ep.service,
-          URL: urlLabel(ws, ep, true),
-          Transport: ep.transport === 'loopback' ? 'HTTPS · Loopback only' : 'Unsupported',
-          Authentication: ep.admission === 'local' ? 'Local access · No Parcela sign-in' : 'Unknown',
-          Application: applicationReady(ws, ep) ? 'Ready' : 'Readiness unconfirmed',
-          Route: badge(ep.route),
-          Sharing: grants.map(g => audience(g) + ' · ' + clean(g.state)).join(', ') || 'Private to this machine',
-          ...(grants.length ? {
-            'Shared address': code(clean(grants[0].url)),
-            'Browser access': 'Separate approval for each browser. The app may also require sign-in.'
-          } : {}),
-          Expiry: grants.filter(live).map(g => expiry(g.expires_at)).join(', ') || 'No sharing grant',
-          'Next step': routeHelp(ws, ep)
-        }), div('actions', shareButton(ws, ep), button('View environment', () => navigate('environments', null, ws.workspace), { glyph: 'environments', key: 'env-' + key }))));
+  function serviceRow(ws, name, service, ep) {
+    const header = div('service-head', code(clean(name)));
+    if (service) {
+      const detail = exitDetail(service);
+      header.append(badge(service.status));
+      if (detail) header.append(text(detail, 'muted'));
+      if (canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service.restartable) {
+        header.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', key: 'restart-' + ws.run + '-' + name }));
       }
-      list.append(item);
     }
-    return list.childElementCount === 1 ? noResults() : list;
+    const row = div('service', header);
+    if (!ep) return row;
+
+    const [share] = grantsFor(ws, ep);
+    const local = div('address', div('audience', text(privateDevice ? 'Host only' : 'Local'), badge(ep.route)), urlLabel(ws, ep, true));
+    row.append(local);
+    if (share) {
+      const shared = div('address', div('audience', text(share.audience === 'lan' ? 'LAN' : 'Tailscale'), badge(share.state)),
+        div('local-url', code(clean(share.url)), sharedApp(ws, share)));
+      row.append(shared);
+    }
+    const controls = shareButton(ws, ep);
+    if (controls) row.append(controls);
+
+    const connection = more('route-' + ep.hostname, 'Connection details');
+    connection.append(fields({
+      Owner: clean(ws.account) + ' · ' + clean(ws.path),
+      Application: applicationReady(ws, ep) ? 'Ready' : 'Readiness unconfirmed',
+      'Backend port': ep.backend_port ?? 'Unavailable',
+      Transport: ep.transport === 'loopback' ? 'HTTPS · Loopback only' : 'Unsupported',
+      Authentication: ep.admission === 'local' ? 'Local access · No Parcela sign-in' : 'Unknown',
+      Sharing: share ? audience(share) + ' · ' + clean(share.state) : 'Private to this machine',
+      ...(share ? {
+        'Browser access': 'Separate approval for each browser. The app may also require sign-in.',
+        'Access ends': expiry(share.expires_at)
+      } : {}),
+      'Next step': routeHelp(ws, ep)
+    }));
+    row.append(connection);
+    return row;
   }
 
   function unsupported(title, description) {
@@ -916,7 +889,7 @@
     const [grant] = grantsFor(ws, ep);
     if (grant) return manageAccess(grant);
     const controls = div('actions');
-    if (ws.ready && ep.route === 'published') {
+    if (ws.ready && publishedOnHost(ep) && currentEndpointUrl(ws, ep)) {
       for (const network of ['lan', 'tailnet']) {
         if (!state.capabilities[network]) continue;
         const lan = network === 'lan';
@@ -1028,7 +1001,7 @@
     if (!ws.ready || share.run !== ws.run || share.audience !== 'tailnet' ||
         share.state !== 'published' || !Number.isSafeInteger(share.expires_at) ||
         share.expires_at * 1000 <= Date.now()) return null;
-    const ep = ws.endpoints.find(entry => entry.service === share.service);
+    const ep = endpoints(ws).find(entry => entry.service === share.service);
     if (!ep || !publishedOnHost(ep) || !currentEndpointUrl(ws, ep) || ep.tailnet_candidate !== share.url) return null;
     let url;
     try { url = new URL(share.url); } catch { return null; }
@@ -1185,8 +1158,8 @@
     const cards = div('cards');
     if ((state.capabilities.lan || state.capabilities.tailnet) && !entries.length) {
       cards.append(section('Share an application', icon('access'),
-        note('Choose a running service under Routes. Each visitor needs your approval, even on the same network.'),
-        button('View routes', () => navigate('routes'), { glyph: 'routes', classes: 'primary' })));
+        note('Select a project and a running service. Each visitor needs your approval, even on the same network.'),
+        button('View projects', () => navigate('projects'), { glyph: 'projects', classes: 'primary' })));
     }
     cards.append(section('This browser',
       fields({ Account: state.account.alias, Dashboard: code(location.origin), Access: privateDevice ? 'Private device session' : 'Local management session' }),
@@ -1195,7 +1168,7 @@
     section('Local applications', icon('monitor'),
       note('Other users on this machine can open a published local URL. Applications manage their own sign-in.'),
       note('Opening an application does not grant dashboard access.'),
-      button('Inspect routes', () => navigate('routes'), { glyph: 'routes' })));
+      button('Browse projects', () => navigate('projects'), { glyph: 'projects' })));
     if (!state.capabilities.lan && !state.capabilities.tailnet) cards.append(unsupported('Private sharing', 'This account has no LAN or tailnet publishing permission.'));
     const remote = state.health.remote_dashboard;
     if (!entries.length && !remote) return cards;
@@ -1264,8 +1237,8 @@
     }
     for (const ws of state.workspaces.filter(hasIssue)) {
       const local = hasLocalIssue(ws);
-      const actions = div('actions', button('Inspect', () => navigate('environments', null, ws.workspace),
-        { glyph: 'environments', key: 'issue-' + ws.workspace }));
+      const actions = div('actions', button('Inspect', () => navigate('projects', null, ws.workspace),
+        { glyph: 'projects', key: 'issue-' + ws.workspace }));
       if (local && ws.run && !preparationPending(ws)) actions.append(logButton(ws));
       if (ws.release_pending && canStop(ws)) actions.append(button('Finish stop', () => stop(ws), { glyph: 'stop', key: 'finish-' + ws.run }));
       else if (canStart(ws)) actions.append(button('Review plan', () => review(ws, 'inspect'), { key: 'review-' + ws.workspace }));
@@ -1357,7 +1330,7 @@
         'App streams': quota('streams', health.streams),
         'Dashboard streams': quota('control_streams', health.control_streams)
       }), note(health.usage
-        ? 'Routes lists the names kept by stopped workspaces and earlier launches. Dashboard controls have separate capacity.'
+        ? 'Each checkout lists the names kept by earlier launches. Dashboard controls have separate capacity.'
         : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
       health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
       section('Certificates', fields({
@@ -1445,7 +1418,7 @@
       await refresh();
     }
     if (done && path.endsWith('/worktree') && state?.workspaces.some(ws => ws.workspace === result?.workspace)) {
-      navigate('environments', null, result.workspace);
+      navigate('projects', null, result.workspace);
       $('.expanded .disclosure')?.focus();
     }
   }
@@ -1961,9 +1934,9 @@
       entry.append(button('View environment', () => {
         if (!target()) return fail(new Error('This environment changed. Refresh the list.'));
         closeDialog();
-        navigate('environments', null, row.workspace);
+        navigate('projects', null, row.workspace);
         $('.expanded .disclosure')?.focus();
-      }, { glyph: 'environments' }));
+      }, { glyph: 'projects' }));
     } else if (row.state === 'unregistered' && row.selection && canRegisterSibling(ws)) {
       entry.append(button('Register checkout', () => confirmAction(ws, 'Register checkout?',
         'Add this existing checkout to the dashboard. Its files stay in place. The new environment starts stopped, with a separate data directory.',

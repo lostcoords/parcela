@@ -136,8 +136,8 @@ nav button { justify-content: start; gap: 11px; font-size: 14px; font-weight: 50
 nav button:hover, .edge:hover { background: color-mix(in srgb, var(--muted) 9%, transparent) }
 nav .icon { width: 18px; height: 18px }
 nav [aria-current], nav [aria-current]:hover { background: var(--active); color: var(--accent); font-weight: 620 }
-nav #nav-access, nav #nav-issues { margin-top: 16px; position: relative }
-nav #nav-access::before, nav #nav-issues::before {
+nav #nav-issues { margin-top: 16px; position: relative }
+nav #nav-issues::before {
   position: absolute; content: ""; top: -11px; left: 10px; right: 10px;
   height: 1px; background: var(--line);
 }
@@ -158,13 +158,13 @@ main {
   margin-left: max(var(--rail), calc((100% + var(--rail) - 1460px) / 2));
   padding: 36px clamp(22px, 4.1vw, 64px) 60px;
 }
-.page-title, #actions, #toolbar, .filters, .actions, .search, .project-title, .service, .ports, .options, .log-tools {
+.page-title, #actions, #toolbar, .filters, .actions, .search, .project-title, .ports, .options, .log-tools {
   display: flex; align-items: center; gap: 9px;
 }
 .page-title, #toolbar { justify-content: space-between; flex-wrap: wrap; gap: 14px }
 .page-title { margin-bottom: 30px }
 #toolbar:not(:empty) { margin-bottom: 16px }
-.actions, .service, .ports, .options { flex-wrap: wrap }
+.actions, .ports, .options { flex-wrap: wrap }
 .filters, .options { gap: 4px; flex-wrap: wrap }
 .filters button, .options button { padding-inline: 10px; color: var(--muted) }
 .filters button[aria-pressed="true"], .options button[aria-pressed="true"] {
@@ -178,7 +178,6 @@ main {
 .search input { flex: 1; outline: none; border: 0; padding: 0; background: transparent; border-radius: 0 }
 .search input::placeholder { color: var(--muted) }
 kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid var(--line); width: 20px; height: 20px; font-size: 11px }
-#project-filter { max-width: min(100%, 185px); margin-left: auto }
 .badge {
   justify-self: start; white-space: nowrap; border-radius: 16px; gap: 6px;
   padding: 4px 9px; color: var(--muted);
@@ -192,24 +191,35 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
   border: 1px solid var(--line); background: var(--surface); border-radius: 13px;
   box-shadow: 0 2px 4px #12263505;
 }
-.columns, .row {
+#heading { display: flex; align-items: center; gap: 10px; min-width: 0 }
+.breadcrumb { color: var(--accent); font: inherit; letter-spacing: inherit; padding-inline: 0 }
+.table { min-width: 0 }
+.project-head {
+  display: flex; align-items: center; gap: 12px;
+  padding: 5px var(--gap); border-radius: 13px 13px 0 0;
+}
+.project-head .muted { flex: none; font-weight: 450; letter-spacing: 0 }
+.project-link {
+  border: none; background: none; box-shadow: none; color: var(--accent);
+  font: inherit; letter-spacing: inherit; white-space: normal; text-align: left; padding-inline: 0;
+}
+.project-link .icon { color: currentColor }
+.project-link:hover, .breadcrumb:hover { text-decoration: underline; background: none; text-underline-offset: 3px }
+.row {
   display: grid; align-items: center; column-gap: var(--gap); padding: 0 var(--gap);
+  grid-template-columns: minmax(180px, 1.35fr) minmax(130px, .56fr) minmax(100px, 1.2fr) 184px;
 }
-.environment { grid-template-columns: minmax(180px, 1.35fr) minmax(130px, .56fr) minmax(100px, 1.2fr) 184px }
-.route { grid-template-columns: minmax(140px, 1fr) minmax(168px, .76fr) minmax(120px, 1.4fr) 64px }
-.columns {
-  height: 43px;
-  color: var(--muted); font-size: 12px; font-weight: 550;
-  background: color-mix(in srgb, var(--soft) 58%, transparent); border-radius: 13px 13px 0 0;
-}
-.columns > :last-child, .row > :last-child { justify-self: end }
-article { border-top: 1px solid var(--line) }
+.row > :last-child { justify-self: end }
+.checkout-title { display: flex; align-items: center; gap: 10px; min-width: 0 }
+.checkout-title .stack > * { white-space: pre-wrap; overflow: visible }
+article:not(:first-child) { border-top: 1px solid var(--line) }
 article:last-child { border-radius: 0 0 13px 13px }
+article:only-child { border-radius: 13px }
 article.expanded, article:hover { background: color-mix(in srgb, var(--soft) 44%, transparent) }
 .row { min-height: var(--row); padding-block: 10px }
 .row > .actions { gap: 6px; justify-content: end }
 .row > .actions button { font-size: 12.5px; min-height: 32px; padding: 5px 10px }
-.environment .badge { white-space: normal }
+.checkout .badge { white-space: normal }
 .disclosure {
   justify-content: start;
   gap: 11px; border: none; box-shadow: none; background: transparent;
@@ -245,13 +255,24 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
   padding: 6px calc(var(--gap) + 25px) 24px;
   font-size: 13px;
 }
-.checkout-type { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px }
-.details .actions, .warning .actions { margin-top: 10px }
-.service { gap: 12px; padding-bottom: 9px; border-bottom: 1px solid var(--line) }
-.service > code { min-width: 100px; font-weight: 600 }
-.service > button { margin-left: auto }
-.service > .warning { order: 2; flex-basis: 100% }
-.service button, .local-url button { font-size: 12px; min-height: 29px; padding: 4px 7px }
+.details > .actions, .warning .actions { margin-top: 5px }
+.services { border: 1px solid var(--line); background: var(--surface); border-radius: 10px }
+.service, .reserved { display: grid; gap: 11px; min-width: 0; padding: 14px var(--gap) }
+.service + .service { border-top: 1px solid var(--line) }
+.service-head, .audience { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.service-head > code { font-weight: 600; color: var(--ink); font-size: 14px }
+.service-head > .muted { font-size: 12px }
+.service-head > button { margin-left: auto }
+.service > button { justify-self: start }
+.service button, .local-url button { font-size: 12px; min-height: 30px; padding: 4px 8px }
+.service .terminal { border: none; padding-top: 0 }
+.service .terminal summary { color: var(--muted); font-size: 12px; font-weight: 500 }
+.address { display: grid; grid-template-columns: minmax(162px, auto) minmax(0, 1fr); gap: 6px 14px; align-items: center }
+.audience { font-weight: 550 }
+.address .local-url { justify-content: space-between }
+.address .local-url code { flex: 1 1 auto }
+.reserved { gap: 4px; padding-block: 0; color: var(--secondary) }
+.terminal .ports { margin-block: 6px 14px }
 dl { display: grid; grid-template-columns: minmax(94px, .36fr) 1fr; gap: 10px 16px; font-size: 13px }
 dt { color: var(--muted) }
 dd { min-width: 0 }
@@ -358,35 +379,32 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   main { width: 100%; margin-left: 0; padding: 23px 20px 50px }
 }
 @media (min-width: 736px) and (max-width: 1180px) {
-  .environment { grid-template-columns: minmax(0, 1fr) 130px 156px }
-  .columns.environment > :nth-child(3) { display: none }
-  .environment > .urls { grid-area: 2 / 1; padding-left: 63px }
-  .environment > .badge, .environment > .stack { grid-area: 1 / 2 / 3 }
-  .environment > .actions { grid-area: 1 / 3 / 3 }
+  .checkout { grid-template-columns: minmax(0, 1fr) 130px 156px }
+  .checkout > :nth-child(3) { grid-area: 2 / 1; padding-left: 63px }
+  .checkout > .badge, .checkout > .stack { grid-area: 1 / 2 / 3 }
+  .checkout > .actions { grid-area: 1 / 3 / 3 }
 }
 @media (max-width: 735px) {
   .page-title { margin-bottom: 18px }
   #toolbar:not(:empty) { flex-direction: column-reverse; align-items: stretch; gap: 12px }
-  #project-filter { max-width: 100%; margin-left: 0 }
   .search { width: 100%; padding: 8px 10px }
   .search kbd { display: none }
-  .columns { display: none }
-  article:first-of-type { border-top: none; border-radius: 13px 13px 0 0 }
-  article:only-of-type { border-radius: 13px }
+  .project-head { gap: 9px }
+  .project-head .muted { font-size: 12px }
+  .address { grid-template-columns: minmax(0, 1fr) }
+  .address .local-url { gap: 6px 10px }
+  .service .terminal summary { padding-block: 4px }
   .row { grid-template-columns: minmax(0, 1fr) auto; gap: 9px; padding: 12px 14px }
   .row > .actions { flex-wrap: nowrap; gap: 2px }
   .row > .actions button { padding-inline: 8px }
   .row > .badge { justify-self: end }
-  .environment .disclosure, .environment > .urls { grid-column: 1 / -1 }
-  .environment > .urls { grid-row: 2 }
-  .environment > .badge { justify-self: start }
-  .environment > .stack { display: flex; flex-wrap: wrap }
+  .checkout > :first-child, .checkout > :nth-child(3) { grid-column: 1 / -1 }
+  .checkout > :nth-child(3) { grid-row: 2 }
+  .checkout > .badge { justify-self: start }
+  .checkout > .stack { display: flex; flex-wrap: wrap }
   .disclosure { gap: 7px }
   .stack .path { font-size: 11px }
   .details { padding: 5px 16px 20px }
-  .service { gap: 9px }
-  .service > code { min-width: 65px }
-  .service > .url, .service > .local-url { order: 1; width: 100% }
   .card { padding: 18px }
   .dialog-head, #panel, footer { padding-inline: 16px }
   #failure { margin-inline: 16px }
@@ -398,7 +416,7 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   #actions { gap: 2px }
   .page-title { gap: 4px }
   .page-title button.primary { font-size: 12px; padding-inline: 9px; gap: 4px }
-  .filters { justify-content: space-between; gap: 1px }
+  .filters { justify-content: start; gap: 1px }
   .filters button { font-size: 12px; padding: 4px 6px; gap: 5px }
   .filters .count { font-size: 11px; padding: 2px 5px; min-width: 18px }
   .row { gap: 9px 5px; padding: 10px 11px }
@@ -416,6 +434,8 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
 }
 @media (max-width: 390px) {
   .filters button { padding-inline: 4px; gap: 3px }
+  .filters:has([data-key=filter-shared]) button { font-size: 11.5px; padding-inline: 3px }
+  .filters:has([data-key=filter-shared]) .count { display: none }
   .row .mark { display: none }
   .page-title #actions .primary .icon { display: none }
   .page-title #actions button.primary { font-size: 11.5px }

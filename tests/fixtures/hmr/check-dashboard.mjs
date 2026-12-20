@@ -496,7 +496,13 @@ try {
   await click('Refresh');
   const shop = env('storefront');
   await shop.getByText('Exit code 7').waitFor();
+  // The compact row opens the healthy sibling. Its expanded view offers
+  // exactly one action, beside the address of the service it opens.
+  assert.equal(await shop.getByRole('link').count(), 1);
+  await shop.locator('.disclosure').click();
   assert.equal(await shop.getByRole('link', { name: web.hostname }).getAttribute('href'), web.url);
+  await shop.locator('.disclosure').click();
+  await technical.click();
   assert.equal(await openLocal.getAttribute('href'), web.url);
   assert.equal(await by('Share on LAN', shop).count(), 0);
   await copy.click();
@@ -523,7 +529,7 @@ try {
   storefront.ready = true;
   storefront.state = 'ready';
   await click('Refresh');
-  await env('storefront').getByText('Ready', { exact: true }).waitFor();
+  await env('storefront').locator('.row').getByText('Ready', { exact: true }).waitFor();
   await click('Check Git status', env('storefront'));
   await dialog.getByText('3 tracked, 2 untracked', { exact: true }).waitFor();
   await dialog.getByText(bad, { exact: true }).waitFor();
@@ -753,32 +759,33 @@ try {
   await confirm('Save snapshot', docs + 'snapshot', { digest: plan.digest, name: 'next' });
   workspaces[3].endpoints = []; // A worker-only run kept earlier reservations.
   await click('Refresh');
-  assert.equal(reservationReads, 0);
   const beforeRoutes = writes.length;
-  await nav('Routes');
-  await page.getByText(oldStore, { exact: true }).waitFor();
-  assert.equal(await page.locator('article').count(), state.health.usage.names);
-  await page.locator('[data-key="filter-inactive"]').click();
+  await Promise.all([page.waitForResponse('**/api/reservations'), nav('Projects')]);
+  assert.equal(await page.locator('#nav-routes, #nav-environments').count(), 0);
+  const inventoryReads = reservationReads;
   for (const [ws, url] of [[workspaces[0], 'https://' + oldStore + ':32761'], [workspaces[3], retirement.local_urls[1]]]) {
     await search.fill(url);
     const row = page.locator('article');
+    await row.waitFor();
     assert.equal(await row.count(), 1);
-    await row.getByText('Inactive', { exact: true }).waitFor();
     await row.locator('.disclosure').click();
+    await row.getByText('Technical details').click();
     await row.getByText(ws.workspace, { exact: true }).waitFor();
-    await row.getByText(url, { exact: true }).waitFor();
-    await row.getByText(/counts toward your quota/).waitFor();
-    assert.equal(await row.locator('a, button:not(.disclosure)').count(), 0);
-    assert(!(await row.innerText()).includes('Ready'));
+    const names = row.locator('.reserved');
+    await names.getByText(url, { exact: true }).waitFor();
+    await names.getByText(/count toward your quota/).waitFor();
+    assert.equal(await names.locator('a, button').count(), 0);
+    assert(!(await names.innerText()).includes('Ready'));
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
   await Promise.all([page.waitForResponse('**/api/state'),
     page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))]);
-  assert.equal(reservationReads, 1);
+  assert.equal(reservationReads, inventoryReads);
   await search.clear();
-  await page.locator('[data-key="filter-all"]').click();
+  const fullReserved = host => page.locator('.reserved').getByText('https://' + host + ':32761', { exact: true });
+  await env('storefront').locator('.disclosure').click();
   // The last retirement and a new allocation can leave the quota unchanged.
   const previousNames = reserved[workspaceId(4)];
   const replacements = ['added-web-abcdefghij.localhost', 'added-api-abcdefghij.localhost'];
@@ -789,8 +796,8 @@ try {
   delete reserved[workspaceId(4)];
   reserved[workspaceId(1)].push(...replacements);
   await pollInventory();
-  await page.getByText(replacements[0], { exact: true }).waitFor();
-  assert.equal(await page.getByText(previousNames[1], { exact: true }).count(), 0);
+  await fullReserved(replacements[0]).waitFor();
+  assert.equal(await fullReserved(previousNames[1]).count(), 0);
   const removed = workspaces.splice(3, 1)[0];
   await pollInventory();
   workspaces.splice(3, 0, removed);
@@ -798,23 +805,27 @@ try {
   reserved[workspaceId(4)] = previousNames;
   reserved[workspaceId(1)].splice(-replacements.length);
   await pollInventory();
-  await page.getByText(previousNames[1], { exact: true }).waitFor();
-  assert.equal(await page.getByText(replacements[0], { exact: true }).count(), 0);
+  await env('docs').locator('.disclosure').click();
+  await fullReserved(previousNames[1]).waitFor();
+  await env('storefront').locator('.disclosure').click();
+  assert.equal(await fullReserved(replacements[0]).count(), 0);
   await page.route('**/api/reservations', route => route.fulfill({ status: 409, json: { error: 'edge_unavailable' } }), { times: 1 });
   await click('Refresh');
   await page.getByText(/Some reserved names could not be checked/).waitFor();
-  assert.equal(await page.getByText(oldStore, { exact: true }).count(), 0);
-  await page.getByText(workspaces[0].endpoints[0].hostname, { exact: true }).waitFor();
+  assert.equal(await fullReserved(oldStore).count(), 0);
+  await page.getByText(workspaces[0].endpoints[0].url, { exact: true }).waitFor();
   await click('Refresh');
-  await page.getByText(oldStore, { exact: true }).waitFor();
+  await fullReserved(oldStore).waitFor();
   // The supervisor has already checked web, even though its sibling is
   // restarting. A running process alone is insufficient in a degraded run.
   workspaces[0] = degraded;
   await click('Refresh');
-  await env(other.hostname).locator('.disclosure').click();
-  const application = page.locator('dt:text-is("Application") + dd');
-  assert.equal(await application.innerText(), 'Readiness unconfirmed');
-  await env(web.hostname).locator('.disclosure').click();
+  const connection = ep => page.locator('[data-key="route-' + ep.hostname + '"]');
+  const readiness = ep => connection(ep).locator('..').locator('dt:text-is("Application") + dd');
+  await connection(other).click();
+  assert.equal(await readiness(other).innerText(), 'Readiness unconfirmed');
+  await connection(web).click();
+  const application = readiness(web);
   assert.equal(await application.innerText(), 'Ready');
   assert.equal(await env(web.hostname).getByText('Second device').count(), 0);
   for (const change of [
@@ -845,7 +856,7 @@ try {
   await click('Refresh');
   await copy.waitFor();
   assert.equal(writes.length, beforeRoutes);
-  await nav('Environments');
+  await nav('Projects');
   await env('docs').locator('.disclosure').click();
   plan.data.teardown = { command: 'bin/cleanup-workspace', review: 'retention-3' };
   const beforeTeardown = writes.length;
@@ -909,12 +920,13 @@ try {
   assert.equal(await dialog.getByText(/may already have retired/).count(), 0);
   await confirm('Finish retirement', docs + 'retire', { digest: retirement.digest });
   await click('Menu');
-  await nav('Routes');
-  await page.getByText(oldStore, { exact: true }).waitFor();
+  await nav('Projects');
+  await env('storefront').locator('.disclosure').click();
+  await fullReserved(oldStore).waitFor();
   await search.fill(retirement.local_urls[1]);
   assert.equal(await page.locator('article').count(), 0);
   await click('Menu');
-  await nav('Environments');
+  await nav('Projects');
   delete workspaces[3].reason;
   await click('Refresh');
   const preview = page.locator('article').filter({ hasText: workspaces[6].path });
@@ -987,12 +999,25 @@ try {
   await confirm('Retire checkout', '/api/workspaces/' + workspaceId(7) + '/retire', { digest: missing.digest });
   await page.setViewportSize({ width: 1366, height: 900 });
 
-  await nav('Environments');
-  assert.equal(await page.locator('#nav-projects').count(), 0);
-  const projects = page.getByRole('combobox', { name: 'Filter by project' });
-  await projects.selectOption('storefront');
+  await nav('Projects');
+  assert.equal(await page.locator('.project-link').count(), 3);
+  await click('storefront');
+  await page.getByRole('heading', { name: 'Projects storefront' }).waitFor();
   assert.equal(await env('billing').count(), 0);
-  await env('payments').locator('.disclosure').click();
+  assert.equal(await page.locator('article.expanded').count(), 3);
+  for (const ws of [workspaces[0], workspaces[1], workspaces[6]]) {
+    const item = page.locator('article').filter({ hasText: ws.path });
+    for (const ep of ws.endpoints) await item.getByText(ep.url, { exact: true }).waitFor();
+    await item.getByText('Technical details').click();
+  }
+  await click('Refresh');
+  await fullReserved(oldStore).waitFor();
+  assert.equal(await page.locator('article details[open]').count(), 3);
+  await click('Add checkout');
+  // Limit registration to the two verified sources in this project.
+  assert.deepEqual(await sourceCheckout.locator('option').evaluateAll(options => options.map(o => o.value)),
+    [workspaceId(1), workspaceId(2)]);
+  await click('Close', dialog);
   await page.setViewportSize({ width: 360, height: 810 });
   await noOverflow();
   await click('New worktree', env('payments'));
@@ -1009,7 +1034,7 @@ try {
   await noOverflow();
   await confirm('Create worktree', '/api/workspaces/' + workspaceId(2) + '/worktree', { create: 'signup' });
   await page.setViewportSize({ width: 1366, height: 900 });
-  await nav('Environments');
+  await nav('Projects');
   await search.fill(workspaceId(102));
   const match = page.locator('article');
   assert.equal(await match.count(), 1);
@@ -1020,11 +1045,12 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
-  await nav('Routes');
+  await nav('Projects');
   await search.fill(workspaceId(2));
   assert.equal(await page.locator('article').count(), 1);
   await search.clear();
   await page.locator('article .disclosure').first().click();
+  await connection(web).click();
   await page.getByText('Private to this machine', { exact: true }).waitFor();
   await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
   const inboxWrites = writes.length;
@@ -1040,7 +1066,7 @@ try {
   state.health.review_inbox.host = 'review.parcela.test@foreign.test/callback';
   await click('Refresh');
   await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
-  await page.locator('#heading:text-is("Environments")').waitFor();
+  await page.locator('#heading:text-is("Projects")').waitFor();
   assert.equal(await inbox.count(), 0);
   assert.equal(writes.length, inboxWrites);
   delete state.health.review_inbox;
@@ -1195,13 +1221,13 @@ try {
   assert.deepEqual(writes.at(-1), ['/api/preferences', { theme: 'dark', compact: false }]);
   await click('Compact');
   await page.locator('body.compact').waitFor();
-  await nav('Environments');
+  await nav('Projects');
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   await env('storefront').locator('.disclosure').click();
   await noOverflow();
   await click('Menu');
-  await nav('Routes');
+  await nav('Projects');
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
   const manage = '/api/workspaces/' + workspaces[0].workspace + '/';
@@ -1221,7 +1247,7 @@ try {
   await click('Refresh');
   await by('Manage access', target).waitFor();
   assert.equal(await by('Share on tailnet', target).count(), 0);
-  await nav('Routes');
+  await nav('Projects');
   await search.fill(exampleShare.url);
   await page.locator('[data-key="filter-shared"]').click();
   assert.equal(await page.locator('article').count(), 1);
@@ -1303,9 +1329,9 @@ try {
   assert.equal(await page.getByText(/Inspect the service logs/).count(), 0);
   await click('Inspect');
   await conflict.waitFor();
-  await target.getByText('Ready', { exact: true }).waitFor();
+  await target.locator('.row').getByText('Ready', { exact: true }).waitFor();
   await target.getByText('Sharing issue', { exact: true }).waitFor();
-  assert.equal(await target.locator('a[href="' + web.url + '"]').count(), 2);
+  assert.equal(await target.locator('a[href="' + web.url + '"]').count(), 1);
   assert.equal(await by('Copy URL', target).count(), 2);
   await click('Manage access', conflict);
   await page.getByText('This name is already in use', { exact: false }).waitFor();
@@ -1347,7 +1373,7 @@ try {
   workspaces[0].path = '/home/ari/' + bad;
   workspaces[0].endpoints[0].url = 'https://example.org/';
   workspaces[1].endpoints[0].url = 'javascript:alert(1)';
-  await nav('Environments');
+  await nav('Projects');
   await click('Refresh');
   await page.getByText(bad, { exact: true }).first().waitFor();
   assert.equal(await page.locator('article a, article img').count(), 0);
@@ -1450,9 +1476,10 @@ try {
   assert.equal(await by('Register checkout', dialog).count(), 0);
   assert.equal(await by('New worktree', dialog).count(), 0);
   await click('Done', dialog);
-  await nav('Routes');
-  await env(oldStore).getByText('Host only').waitFor();
-  await env('storefront').locator('.disclosure').click();
+  await fullReserved(oldStore).waitFor();
+  await env('storefront').getByText('Host only').waitFor();
+  await env('storefront').getByText(endpoint.url, { exact: true }).waitFor();
+  await connection(endpoint).click();
   await page.getByText(/opens only on the host/).waitFor();
   const pairedWorkspace = workspaces[0];
   workspaces[0] = degraded;
@@ -1476,12 +1503,15 @@ try {
   await certificateIssue.waitFor({ state: 'detached' });
   await page.getByText(url, { exact: true }).waitFor();
   await click('Menu');
-  await nav('Environments');
+  await nav('Projects');
   const open = page.getByRole('link', { name: 'Open shared app', exact: true });
   assert.equal(await open.getAttribute('href'), url);
   assert.equal(await open.getAttribute('rel'), 'noopener noreferrer');
   await env('storefront').locator('.disclosure').click();
-  assert.equal(await open.count(), 2);
+  assert.equal(await open.count(), 1);
+  await env('storefront').getByText('Tailscale', { exact: true }).waitFor();
+  await env('storefront').getByText(url, { exact: true }).waitFor();
+  await env('storefront').getByText(endpoint.url, { exact: true }).waitFor();
   assert.equal(await page.evaluate(until => {
     const clock = Date.now;
     try {

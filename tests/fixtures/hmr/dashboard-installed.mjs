@@ -207,7 +207,10 @@ async function checkSurvivingRoute(page, project, cli, before, checkRails) {
   const rails = await checkRails(current);
   const link = row(page).getByRole('link', { name: 'Open', exact: true });
   assert.equal(await link.getAttribute('href'), rails.url);
-  assert.equal(await row(page).locator('.row.environment a.url').getAttribute('href'), rails.url);
+  assert.equal(await row(page).getByRole('link').count(), 1);
+  await row(page).locator('.disclosure').click();
+  assert.equal(await row(page).locator('.row.checkout a.url').getAttribute('href'), rails.url);
+  await expand(page);
   assert.equal(await control(row(page), 'Copy URL').getAttribute('aria-describedby'), 'local-' + rails.hostname);
   assert.equal(await row(page).locator('a[href="' + web(before) + '"]').count(), 0);
   const [tab] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
@@ -215,19 +218,19 @@ async function checkSurvivingRoute(page, project, cli, before, checkRails) {
   assert.equal(tab.url(), rails.url + '/');
   await tab.close();
   // The open stream and a fresh response above both came from this service.
-  // Its sibling's failure must not mask Rails readiness in Routes.
+  // Its sibling's failure must not mask Rails readiness in the same checkout.
   for (const [service, readiness] of [['rails', 'Ready'], ['web', 'Readiness unconfirmed']]) {
     const endpoint = current.endpoints.find(e => e.service === service);
-    await row(page).locator(`[data-key="route-${endpoint.hostname}"]`).click();
-    assert.equal(await page.locator('dt:text-is("Application") + dd').innerText(), readiness);
-    await click(page, 'View environment');
+    const details = row(page).locator('[data-key="route-' + endpoint.hostname + '"]');
+    await details.click();
+    assert.equal(await details.locator('..').locator('dt:text-is("Application") + dd').innerText(), readiness);
   }
   await click(row(page).locator('.service').filter({ hasText: 'web' }), 'Restart');
   await confirm(page, 'Restart service', 'restart');
   const recovered = cli('status', '--wait');
   assert.notEqual(guard(recovered, 'web'), guard(before, 'web'));
   assert.equal(web(recovered), web(before));
-  await row(page).locator('.row.environment a[href="' + web(recovered) + '"]').waitFor();
+  await row(page).locator('.service a[href="' + web(recovered) + '"]').waitFor();
   await checkRails(recovered);
   console.log('PASS installed dashboard opens Rails and keeps its original Live stream through Vite failure and restart');
 }
@@ -238,7 +241,7 @@ export async function exerciseControls([chrome, brave], a, project, cli, otherLa
   // web owns the checkout URL, even though rails sorts first by name.
   assert.equal(a.endpoints[0].service, 'web');
   for (const page of [alice, other]) {
-    const main = row(page).locator('.row.environment a.url');
+    const main = row(page).locator('.row.checkout a.url');
     assert.equal(await main.getAttribute('href'), web(a));
   }
   const bob = await signIn(chrome.context, otherLaunch, 'bob');
