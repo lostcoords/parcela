@@ -252,24 +252,29 @@ impl Repo {
             )
             .unwrap();
             repo.run("git", &["add", "."]);
-            repo.run(
-                "git",
-                &[
-                    "-c",
-                    "user.name=Fixture",
-                    "-c",
-                    "user.email=fixture@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "commit",
-                    "-m",
-                    "fixture",
-                ],
-            );
+            repo.commit("fixture");
         }
         repo
+    }
+
+    fn commit(&self, message: &str) {
+        self.run(
+            "git",
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-a",
+                "-m",
+                message,
+            ],
+        );
     }
 
     fn run(&self, tool: &str, args: &[&str]) -> String {
@@ -334,21 +339,7 @@ fn dashboard_git_review_pins_the_commit_and_never_runs_hooks_or_filters() -> Res
     assert_eq!(pinned.directory, folder);
     assert!(!folder.exists());
     fs::write(repo.project.join("src/readme"), "next commit")?;
-    repo.run(
-        "git",
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-a",
-            "-m",
-            "next",
-        ],
-    );
+    repo.commit("next");
     assert_ne!(pinned, review("signup")?);
     let made = pinned.create(&repo.project, "signup")?;
     assert_eq!(made.revision, pinned.commit);
@@ -367,7 +358,7 @@ fn dashboard_git_review_pins_the_commit_and_never_runs_hooks_or_filters() -> Res
 }
 
 #[test]
-fn dashboard_review_requires_a_usable_manifest_in_the_commit() -> Result<()> {
+fn git_siblings_require_a_usable_manifest_for_the_same_project_in_head() -> Result<()> {
     let repo = Repo::new(false);
     let file = repo.project.join("parcela.yaml");
     let original = fs::read_to_string(&file)?;
@@ -379,25 +370,58 @@ fn dashboard_review_requires_a_usable_manifest_in_the_commit() -> Result<()> {
         format!("{original}\n#{}", "x".repeat(config::MANIFEST_LIMIT)),
     ] {
         fs::write(&file, invalid)?;
-        repo.run(
-            "git",
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-a",
-                "-m",
-                "change manifest",
-            ],
-        );
+        repo.commit("change manifest");
         fs::write(&file, &original)?;
+        let worktrees = repo.run("git", &["worktree", "list", "--porcelain"]);
         assert!(checkout::GitSibling::review(&repo.project, "mono", "signup", &[]).is_err());
+        let error = repo.create("signup").unwrap_err().to_string();
+        assert!(
+            error.contains("parcela.yaml") && error.contains("HEAD"),
+            "{error}"
+        );
         assert!(!repo.destination("signup").exists());
+        assert_eq!(
+            repo.run("git", &["worktree", "list", "--porcelain"]),
+            worktrees
+        );
     }
+    repo.commit("restore manifest");
+    repo.create("signup")?;
+    Ok(())
+}
+
+#[test]
+fn git_create_checks_the_materialized_manifest_and_retains_a_changed_checkout() -> Result<()> {
+    let repo = Repo::new(false);
+    let file = repo.project.join("parcela.yaml");
+    let committed = format!("{}\n# $Id$\n", fs::read_to_string(&file)?);
+    fs::write(&file, &committed)?;
+    repo.commit("include an expandable Git identifier");
+    let edited = committed.replace("touch service-ran", "echo edited");
+    fs::write(&file, &edited)?;
+
+    let attrs = repo.root.join(".git/info/attributes");
+    fs::create_dir_all(attrs.parent().unwrap())?;
+    fs::write(&attrs, "apps/web/parcela.yaml ident\n")?;
+    let error = format!("{:#}", repo.create("changed").unwrap_err());
+    let retained = repo.destination("changed");
+    assert!(
+        error.contains(&format!("checkout retained at {}", retained.display())),
+        "{error}"
+    );
+    assert!(
+        error.contains("differs from the reviewed Git revision"),
+        "{error}"
+    );
+    assert!(fs::read_to_string(retained.join("apps/web/parcela.yaml"))?.contains("$Id: "));
+
+    fs::write(&attrs, "apps/web/parcela.yaml text eol=crlf\n")?;
+    repo.create("crlf")?;
+    assert_eq!(
+        fs::read_to_string(repo.destination("crlf").join("apps/web/parcela.yaml"))?,
+        committed.replace('\n', "\r\n")
+    );
+    assert_eq!(fs::read_to_string(file)?, edited);
     Ok(())
 }
 

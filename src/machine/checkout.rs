@@ -3,6 +3,7 @@ mod inspection;
 pub(super) mod plan;
 mod repository;
 mod worktrees;
+use super::account::catalog::document;
 use crate::project::{
     checkout,
     config::{self, Manifest},
@@ -72,9 +73,7 @@ pub fn init(path: &Path, args: Init) -> Result<Value> {
     {
         let file = root.join("parcela.yaml");
         ensure!(file.to_str().is_some(), "project path must be valid UTF-8");
-        let document = super::account::catalog::document(&root)?;
-        let manifest = Manifest::parse_native(&document)
-            .with_context(|| format!("invalid {}", file.display()))?;
+        let manifest = project_manifest(&root)?;
         return Ok(json!({
             "path": file,
             "project": manifest.project.id,
@@ -147,6 +146,11 @@ pub fn init(path: &Path, args: Init) -> Result<Value> {
     }))
 }
 
+fn project_manifest(source: &Path) -> Result<Manifest> {
+    Manifest::parse_native(&document(source)?)
+        .with_context(|| format!("invalid {}", source.join("parcela.yaml").display()))
+}
+
 #[derive(Args)]
 #[command(
     about = "Create a sibling Git worktree or jj workspace without starting it",
@@ -158,8 +162,26 @@ pub struct Create {
 }
 
 pub fn create(path: &Path, args: Create, registered: &[std::path::PathBuf]) -> Result<Value> {
-    Repository::locate(&path.canonicalize()?)?;
-    let created = checkout::create_sibling(path, &args.name, registered)?;
+    let path = path.canonicalize()?;
+    let repo = Repository::locate(&path)?;
+    ensure!(
+        path.to_str().is_some(),
+        "select a directory with a valid UTF-8 path"
+    );
+    let source = checkout::native_project_root(&path)?
+        .context("no parcela.yaml in this checkout. Preview a project with parcela init")?;
+    let created = if repo.vcs == "git" {
+        let current = project_manifest(&source)?;
+        let plan =
+            checkout::GitSibling::for_cli(&source, &current.project.id, &args.name, registered)?;
+        let created = plan.create(&source, &args.name)?;
+        document(&created.source)
+            .and_then(|text| plan.verify_manifest(&text))
+            .with_context(|| format!("checkout retained at {}", created.root.display()))?;
+        created
+    } else {
+        checkout::create_jj_sibling(&source, &args.name, registered)?
+    };
     Ok(json!({
         "name": args.name, "path": created.source, "root": created.root,
         "vcs": created.vcs, "revision": created.revision,

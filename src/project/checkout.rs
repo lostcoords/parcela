@@ -100,32 +100,22 @@ pub(crate) fn native_project_root(path: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// A native checkout is always a sibling of the selected repository, even
-/// when the manifest lives below its root or a legacy profile points elsewhere.
-pub(crate) fn create_sibling(
-    path: &Path,
+pub(crate) fn create_jj_sibling(
+    source: &Path,
     name: &str,
     registered: &[PathBuf],
 ) -> Result<CreatedCheckout> {
-    config::dns_label(name).context("choose a checkout name like signup")?;
-    let path = path
-        .canonicalize()
-        .with_context(|| format!("resolve {}", path.display()))?;
-    ensure!(
-        path.is_dir() && path.to_str().is_some(),
-        "select a directory with a valid UTF-8 path"
-    );
-    let source = native_project_root(&path)?
-        .context("no parcela.yaml in this checkout. Preview a project with parcela init")?;
-    let sibling = sibling_directory(&source, name, registered)?;
+    let sibling = sibling_directory(source, name, registered)?;
     create_at(
-        &source,
+        source,
         Placement::Sibling(&sibling),
         name,
         StartPoint::Revision(None),
     )
 }
 
+/// A native checkout is always a sibling of the selected repository, even
+/// when the manifest lives below its root or a legacy profile points elsewhere.
 fn sibling_directory(source: &Path, name: &str, registered: &[PathBuf]) -> Result<PathBuf> {
     config::dns_label(name).context("choose a checkout name like signup")?;
     let root = repository(source)?;
@@ -145,6 +135,7 @@ pub(crate) struct GitSibling {
     pub directory: PathBuf,
     pub commit: String,
     pub manifest: [u8; 32],
+    agent: bool,
 }
 
 // Git may convert LF to CRLF on checkout. Keep every other byte, including
@@ -160,6 +151,25 @@ impl GitSibling {
         name: &str,
         registered: &[PathBuf],
     ) -> Result<Self> {
+        Self::pin(source, project_id, name, registered, true)
+    }
+
+    pub fn for_cli(
+        source: &Path,
+        project_id: &str,
+        name: &str,
+        registered: &[PathBuf],
+    ) -> Result<Self> {
+        Self::pin(source, project_id, name, registered, false)
+    }
+
+    fn pin(
+        source: &Path,
+        project_id: &str,
+        name: &str,
+        registered: &[PathBuf],
+        agent: bool,
+    ) -> Result<Self> {
         let directory = sibling_directory(source, name, registered)?;
         let root = repository(source)?;
         ensure!(
@@ -168,7 +178,7 @@ impl GitSibling {
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             "use parcela create for jj"
         );
-        let commit = capture(checkout_git(root, true).args([
+        let commit = capture(checkout_git(root, agent).args([
             "rev-parse",
             "--verify",
             "--end-of-options",
@@ -182,26 +192,30 @@ impl GitSibling {
         );
         // Check the actual committed bytes, not the potentially dirty working
         // tree. Materialized files are checked again before registration.
-        let blob = require_git_manifest(root, source, &commit, true)?;
+        let blob = require_git_manifest(root, source, &commit, agent)?;
         let output = process::capture(
-            checkout_git(root, true).args(["cat-file", "blob", &blob]),
+            checkout_git(root, agent).args(["cat-file", "blob", &blob]),
             Duration::from_secs(10),
             config::MANIFEST_LIMIT,
-        )?;
+        )
+        .context("cannot read parcela.yaml from local HEAD. Commit a file of at most 1 MiB")?;
         ensure!(
             output.status.success(),
-            "cannot read committed parcela.yaml"
+            "cannot read parcela.yaml from local HEAD"
         );
-        let text = std::str::from_utf8(&output.stdout)?;
-        let manifest = config::Manifest::parse_native(text)?;
+        let text = std::str::from_utf8(&output.stdout)
+            .context("commit a UTF-8 parcela.yaml to local HEAD")?;
+        let manifest = config::Manifest::parse_native(text)
+            .context("commit a valid parcela.yaml to local HEAD before using parcela create")?;
         ensure!(
             manifest.project.id == project_id,
-            "invalid project in committed parcela.yaml"
+            "the project in local HEAD differs from this checkout. Commit parcela.yaml for the same project before using parcela create"
         );
         Ok(Self {
             directory,
             commit,
             manifest: manifest_fingerprint(text),
+            agent,
         })
     }
 
@@ -222,7 +236,8 @@ impl GitSibling {
         )?;
         ensure!(
             created.revision == self.commit && created.root == self.directory,
-            "checkout changed"
+            "checkout changed. Inspect the retained checkout at {}",
+            created.root.display()
         );
         Ok(created)
     }
@@ -232,13 +247,15 @@ fn checkout_git(root: &Path, agent: bool) -> Command {
     let mut command = git(root);
     if agent {
         discovery::isolate_agent_tool(&mut command);
-        command
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .arg("--git-dir")
-            .arg(root.join(".git"))
-            .arg("--work-tree")
-            .arg(root);
     }
+    command
+        .arg("--git-dir")
+        .arg(root.join(".git"))
+        .arg("--work-tree")
+        .arg(root)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 
@@ -273,12 +290,18 @@ fn create_at(
 ) -> Result<CreatedCheckout> {
     config::dns_label(name)?;
     let sibling = !matches!(placement, Placement::Configured(_));
-    let reviewed = matches!(placement, Placement::Reviewed(_));
     let source = source.canonicalize()?;
     let repository = repository(&source)?;
     let jj = repository.join(".jj").symlink_metadata().is_ok();
-    ensure!(!reviewed || !jj, "repository_changed");
+    let git_command = |root: &Path| match placement {
+        Placement::Reviewed(plan) => checkout_git(root, plan.agent),
+        _ => git(root),
+    };
     if sibling {
+        ensure!(
+            jj == matches!(placement, Placement::Sibling(_)),
+            "repository_changed"
+        );
         let metadata = repository
             .join(if jj { ".jj" } else { ".git" })
             .symlink_metadata()?;
@@ -315,24 +338,17 @@ fn create_at(
         }
         (command, None, None)
     } else {
-        let mut command = checkout_git(repository, reviewed);
-        if sibling {
-            disable_checkout_filters(repository, &mut command, reviewed)?;
+        let mut command = git_command(repository);
+        if let Placement::Reviewed(plan) = placement {
+            disable_checkout_filters(repository, &mut command, plan.agent)?;
         }
         command.args(["worktree", "add", "--no-guess-remote"]);
         let (target, branch) = match start {
             StartPoint::Revision(revision) => {
                 command.arg("--detach");
-                let pinned = match placement {
-                    Placement::Reviewed(plan) => Ok(plan.commit.clone()),
-                    _ => git_commit(repository, revision),
-                };
-                let commit = if sibling {
-                    pinned.context(
-                        "Git needs a local commit containing parcela.yaml before parcela create",
-                    )?
-                } else {
-                    pinned?
+                let commit = match placement {
+                    Placement::Reviewed(plan) => plan.commit.clone(),
+                    _ => git_commit(repository, revision)?,
                 };
                 (commit, None)
             }
@@ -359,9 +375,6 @@ fn create_at(
     };
     let destination = destination(&source, repository, placement, name)?;
     if sibling {
-        if let Some(commit) = &revision {
-            require_git_manifest(repository, &source, commit, reviewed)?;
-        }
         // Both VCS tools accept pre-existing empty directories. Claim the
         // name exclusively so a concurrent creator cannot enter this tree.
         fs::DirBuilder::new()
@@ -415,7 +428,7 @@ fn create_at(
             "commit_id",
         ]))?
     } else {
-        capture(checkout_git(&root, reviewed).args(["rev-parse", "HEAD"]))?
+        capture(git_command(&root).args(["rev-parse", "HEAD"]))?
     };
     Ok(CreatedCheckout {
         root,
@@ -500,10 +513,7 @@ fn disable_checkout_filters(root: &Path, command: &mut Command, agent: bool) -> 
             command.arg("-c").arg(format!("{key}="));
         }
     }
-    command
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["-c", "submodule.recurse=false"]);
+    command.args(["-c", "submodule.recurse=false"]);
     Ok(())
 }
 
