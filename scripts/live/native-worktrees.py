@@ -59,7 +59,19 @@ def check_https(status):
     return origin
 
 
+def jj_target(root):
+    # Reading a dirty fixture must not snapshot it and hide a regression.
+    return subprocess.check_output([
+        "jj", "--ignore-working-copy", "--at-op=@", "--repository", root, "--color=never",
+        "--no-pager", "log", "--no-graph", "-r", "@", "-T",
+        'self.commit_id() ++ " " ++ self.parents().map(|p| p.commit_id()).join(" ")',
+    ], timeout=10, text=True).split()
+
+
 def inspect_checkout(path, selected, sibling):
+    if selected["vcs"] == "jj":
+        recorded = jj_target(path)
+        (path / "tracked").write_text("edited")
     fixture = importlib.import_module("native-accounts")
     fixture.TRUST = ssl.create_default_context(cafile="/etc/parcela/root.crt")
     origin, ticket = cli("ui")["launch"].split("/#login=")
@@ -89,6 +101,7 @@ def inspect_checkout(path, selected, sibling):
         assert result["branch"] is None and result["changes"]["untracked"] >= 1, result
     else:
         assert result["jj_workspace"] == "feature" and result["changes"] is None
+        assert result["commit"] == recorded[0]
     inventory = read("inspect-worktrees")
     assert not inventory["warning"] and inventory["vcs"] == selected["vcs"], inventory
     current, other = inventory["worktrees"]
@@ -123,6 +136,7 @@ def inspect_checkout(path, selected, sibling):
         stopped = cli("-w", created["workspace"], "status")
         assert not stopped["active"] and not stopped["run"] and not stopped["endpoints"]
         assert not (Path.home() / ".local/share/parcela/resources" / (created["workspace"] + ".json")).exists()
+        return created["workspace"]
 
     prepare({"register": str(sibling)}, 409)
     choice = {"register": other["selection"]}
@@ -136,15 +150,17 @@ def inspect_checkout(path, selected, sibling):
     confirm(prepare(choice)[1], sibling)
     prepare(choice, 409)
     prepare({"create": "../outside"}, 409)
+    prepare({"create": {"name": "signup", "revision": "@-"}}, 409)
+    destination = sibling.with_name(sibling.name + "-signup")
+    plan, permit = prepare({"create": "signup"})
+    assert plan["create"] and plan["vcs"] == result["vcs"] and plan["name"] == "signup", plan
+    assert plan["commit"] == result["commit"] and plan["path"] == plan["root"] == str(destination), plan
+    assert not destination.exists()
+    destination.mkdir()
+    fixture.request(origin, base + "worktree", permit, headers=headers, status=409)
+    assert not list(destination.iterdir())
+    destination.rmdir()
     if result["vcs"] == "git":
-        destination = sibling.with_name(sibling.name + "-signup")
-        plan, permit = prepare({"create": "signup"})
-        assert plan["commit"] == result["commit"] and plan["path"] == str(destination), plan
-        assert not destination.exists()
-        destination.mkdir()
-        fixture.request(origin, base + "worktree", permit, headers=headers, status=409)
-        assert not list(destination.iterdir())
-        destination.rmdir()
         attrs = sibling / ".git/info/attributes"
         attrs.parent.mkdir(exist_ok=True)
         attrs.write_text("parcela.yaml text eol=crlf\n")
@@ -168,7 +184,33 @@ def inspect_checkout(path, selected, sibling):
         }
         attrs.unlink()
     else:
-        prepare({"create": "signup"}, 409)
+        prepare({"create": "feature"}, 409)
+        workspace = confirm(prepare({"create": "signup"})[1], destination)
+        assert not (destination / ".git").exists() and (destination / ".jj").is_dir()
+        assert (destination / "parcela.yaml").read_text() == MANIFEST
+        assert (destination / "tracked").read_text() == "recorded"
+        assert not (destination / "my changes").exists()
+        child, parent = jj_target(destination)
+        assert child != parent and parent == recorded[0] and jj_target(path) == recorded
+
+        # A second, explicit review may remove only this clean, stopped sibling.
+        target = f"/api/workspaces/{workspace}/"
+        retirement = json.loads(fixture.request(origin, target + "retirement", headers=headers)[1])
+        command = {"action": "delete_worktree", "params": {"digest": retirement["digest"]}}
+        payload = {"revision": retirement["revision"], "command": command}
+        review = json.loads(fixture.request(origin, target + "prepare", payload, headers=headers)[1])
+        removal = review["removal"]
+        assert removal["root"] == str(destination) and removal["jj_workspace"] == "signup"
+        assert removal["commit"] == child and destination.is_dir()
+        fixture.request(origin, target + "delete_worktree", {"approval": review["approval"]}, headers=headers)
+        assert not destination.exists()
+        _, after = fixture.request(origin, "/api/state", headers=headers)
+        assert all(key != workspace for key, _ in registrations(after))
+        assert prepare({"create": "signup"})[0]["commit"] == recorded[0]
+        assert jj_target(path) == recorded
+        assert (path / "tracked").read_text() == "edited"
+        assert (path / "my changes").read_text() == "uncommitted"
+        print("PASS dashboard creates and removes a stopped jj workspace while preserving source edits", flush=True)
     assert cli("-w", selected["workspace"], "status")["run"] == selected["run"]
     fixture.request(origin, "/api/logout", {}, headers=headers)
 
@@ -287,6 +329,7 @@ def checkout(tool):
         commit(MANIFEST)
     else:
         vcs("git", "init", "--colocate")
+        (root / "tracked").write_text("recorded")
         vcs("describe", "-m", "fixture")
     created = cli("-C", root, "create", "feature")
     path = Path(created["path"])
