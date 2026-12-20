@@ -5,7 +5,7 @@ use super::{Agent, confirmation::Stamp, policy};
 use crate::{
     machine::{
         account::catalog::{self, Catalog, Checkout, Item, Launch},
-        checkout::GitRemoval,
+        checkout::WorktreeRemoval,
         data,
         edge::{
             protocol::{Action, Applied},
@@ -24,13 +24,13 @@ use uuid::Uuid;
 
 static DELETIONS: Semaphore = Semaphore::const_new(1);
 
-fn review_folder(account: &Account, item: &Item, db: &Catalog) -> Result<GitRemoval> {
+fn review_folder(account: &Account, item: &Item, db: &Catalog) -> Result<WorktreeRemoval> {
     item.require_live_registration()?;
     ensure!(
         item.lease.is_none(),
         "Stop the checkout before removing it."
     );
-    let plan = GitRemoval::review(&item.checkout)?;
+    let plan = WorktreeRemoval::review(&item.checkout)?;
     let root = &plan.root;
     ensure!(
         !account.home()?.starts_with(root)
@@ -43,7 +43,7 @@ fn review_folder(account: &Account, item: &Item, db: &Catalog) -> Result<GitRemo
 }
 
 impl Agent {
-    pub(super) async fn review_deletion(&self, item: Item) -> Result<GitRemoval> {
+    pub(super) async fn review_deletion(&self, item: Item) -> Result<WorktreeRemoval> {
         let permit = DELETIONS.try_acquire().context("worktree_busy")?;
         let account = self.account.clone();
         spawn_blocking(move || {
@@ -63,7 +63,7 @@ impl Agent {
         guards: (private::Lock, private::Lock),
         stamp: Stamp,
         item: Item,
-        approved: GitRemoval,
+        approved: WorktreeRemoval,
     ) -> Result<(private::Lock, private::Lock)> {
         let permit = DELETIONS.try_acquire().context("worktree_busy")?;
         let agent = self.clone();

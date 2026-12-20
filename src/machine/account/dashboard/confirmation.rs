@@ -8,7 +8,7 @@ use crate::machine::{
         inputs::Inputs,
         operation::Evidence,
     },
-    checkout::GitRemoval,
+    checkout::WorktreeRemoval,
     data::{self, Resolution, SnapshotOrigin},
     edge::protocol::{Audience, Decision},
     policy::Account,
@@ -137,7 +137,7 @@ pub(super) struct Pending {
     pub origin: Option<SnapshotOrigin>,
     pub publication: Option<(Uuid, u64)>,
     pub worktree_proof: Option<String>,
-    pub removal: Option<GitRemoval>,
+    pub removal: Option<WorktreeRemoval>,
 }
 
 pub(in crate::machine::account) struct Stamp {
@@ -391,7 +391,7 @@ impl Agent {
         };
         let folder = removal.as_ref().map(|plan| {
             json!({
-                "root": plan.root, "commit":plan.commit, "branch":plan.branch
+                "root": plan.root, "commit":plan.commit, "branch":plan.branch, "jj_workspace": plan.jj_workspace
             })
         });
         let approval = self.browser.offer(Pending {
