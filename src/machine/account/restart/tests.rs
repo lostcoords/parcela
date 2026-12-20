@@ -49,10 +49,10 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn start(state: &Path, approved: &Value, first_port: u16) -> Result<Self> {
+    fn start(state: &Path, approved: &Value, first_port: u16, plan: &str) -> Result<Self> {
         let source = state.join("checkout");
         fs::create_dir(&source)?;
-        fs::write(source.join("parcela.yaml"), PLAN)?;
+        fs::write(source.join("parcela.yaml"), plan)?;
         let mut machine = policy::tests::fixture();
         let account = &mut machine.accounts[0];
         account.fixture_state = Some(state.join("catalog"));
@@ -84,7 +84,7 @@ impl Fixture {
             default_service: manifest.default_service.clone(),
             lan_candidate: false,
             tailnet_candidates: Default::default(),
-            document: PLAN.into(),
+            document: plan.into(),
             inputs: inputs.fingerprint,
             compose_digest: None,
             teardown: None,
@@ -183,19 +183,24 @@ fn recheck_after_withdrawal() -> Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", std::env::var("PORT")?.parse::<u16>()?))?;
         for stream in listener.incoming() {
             let mut stream = stream?;
-            for line in BufReader::new(&stream).lines() {
+            let mut request = BufReader::new(&stream).lines();
+            let stop = request.next().transpose()?.as_deref() == Some("GET /exit HTTP/1.1");
+            for line in request {
                 if line?.is_empty() {
                     break;
                 }
             }
             stream.write_all(b"HTTP/1.1 204 OK\r\nConnection: close\r\n\r\n")?;
+            if stop {
+                break;
+            }
         }
         return Ok(());
     }
 
     let dir = tempfile::tempdir()?;
     let approved = json!({"RESTART_TEST_BINARY":std::env::current_exe()?, "APP_KEY":"original"});
-    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved, 29000)?;
+    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved, 29000, PLAN)?;
     let worker = f.report.children["worker"].identity.clone().unwrap();
     let starts = f.root.join("data/starts");
     let yaml = f.launch.checkout.source.join("parcela.yaml");
@@ -262,7 +267,7 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
 
     let dir = tempfile::tempdir()?;
     let approved = json!({"RESTART_TEST_BINARY": std::env::current_exe()?});
-    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved, 29250)?;
+    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved, 29250, PLAN)?;
     let account = f.machine.accounts[0].clone();
     let agent = Agent::new(account.clone(), f.machine.clone());
     let id = f.launch.checkout.id;
@@ -352,4 +357,53 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
         f.graph.tick(|_| Ok(()))?;
         Ok(f.graph.finished().is_some())
     })
+}
+
+#[test]
+fn an_exit_between_heartbeats_preserves_the_live_sibling() -> Result<()> {
+    use std::{collections::BTreeMap, net::TcpStream};
+
+    let dir = tempfile::tempdir()?;
+    let approved = json!({"RESTART_TEST_BINARY": std::env::current_exe()?});
+    let plan = format!(
+        r#"{PLAN}  api:
+    command: 'exec "$RESTART_TEST_BINARY" --exact machine::account::restart::tests::recheck_after_withdrawal'
+    http: {{subdomain: api, healthcheck: /}}
+"#
+    );
+    let mut f = Fixture::start(&dir.path().canonicalize()?, &approved, 29500, &plan)?;
+    let account = &f.machine.accounts[0];
+    let agent = Agent::new(account.clone(), f.machine.clone());
+    let item = Catalog::open(account, false)?.get(f.launch.checkout.id)?;
+    let refresh = || -> Result<_> {
+        let observation = Agent::observe(account, &item)?.context("lost the entire run")?;
+        let (mut runs, _) = agent.routes.write().unwrap().refresh(vec![observation]);
+        Ok(runs.pop().context("no live service")?.bindings)
+    };
+    let endpoints = &f.launch.allocation.endpoints;
+    let web = endpoints["web"].0.binding;
+    let (api, port) = &endpoints["api"];
+    let before = refresh()?;
+    ensure!(before.len() == 2 && before.contains_key(&api.binding));
+    let preserved = [(web, before[&web])]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+
+    // The owner has not ticked yet. Its last Ready report still has both stamps.
+    let mut client = TcpStream::connect(("127.0.0.1", *port))?;
+    client.write_all(b"GET /exit HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+    until(|| Ok(!crate::process::VerifiedListener::bound(*port)?))?;
+    let stale_ready = refresh();
+    f.report.phase = Phase::Degraded;
+    f.graph.tick(|_| Ok(()))?;
+    f.report.save(&f.root, Some(&f.graph))?;
+    let degraded = refresh();
+    f.graph.stop();
+    until(|| {
+        f.graph.tick(|_| Ok(()))?;
+        Ok(f.graph.finished().is_some())
+    })?;
+    assert_eq!(stale_ready?, preserved);
+    assert_eq!(degraded?, preserved);
+    Ok(())
 }

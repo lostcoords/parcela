@@ -140,9 +140,10 @@ async fn run(fixture: &Fixture, graph: &mut Supervisor) -> Result<()> {
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let listeners = |graph: &Supervisor| {
-        native::listeners(&graph.children(), &fixture.endpoints, &fixture.ports)?
-            .context("missing listener")
+    let listeners = |graph: &Supervisor| -> Result<_> {
+        let live = native::listeners(&graph.children(), &fixture.endpoints, &fixture.ports)?;
+        ensure!(live.len() == fixture.endpoints.len(), "missing listener");
+        Ok(live)
     };
     let proofs = listeners(graph)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());

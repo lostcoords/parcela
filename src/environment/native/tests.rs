@@ -610,7 +610,7 @@ fn supervisor_revalidates_the_ready_socket() {
     let listeners = |children: &BTreeMap<String, Child>| {
         native::listeners(children, &fixture.endpoints, &fixture.ports)
     };
-    assert!(listeners(&supervisor.children()).unwrap().is_none());
+    assert!(listeners(&supervisor.children()).unwrap().is_empty());
     assert!(
         supervisor
             .waiting()
@@ -623,8 +623,8 @@ fn supervisor_revalidates_the_ready_socket() {
     });
     let saved = serde_json::to_vec(&supervisor.children()).unwrap();
     let children = serde_json::from_slice(&saved).unwrap();
-    let proofs = listeners(&children).unwrap().unwrap();
-    assert!(proofs["web"].same_binding(&listeners(&children).unwrap().unwrap()["web"]));
+    let proofs = listeners(&children).unwrap();
+    assert!(proofs["web"].same_binding(&listeners(&children).unwrap()["web"]));
     assert_eq!(proofs.len(), 1);
     for name in ["worker", "web"] {
         let mut unregistered = children.clone();
@@ -684,7 +684,7 @@ fn native_readiness_reports_only_the_current_probe_and_clears_on_success() {
         assert!(
             native::listeners(&supervisor.children(), &fixture.endpoints, &fixture.ports)
                 .unwrap()
-                .is_none()
+                .is_empty()
         );
     }
     fs::write(fixture.file("response"), "HTTP/1.1 200 OK\r\n\r\n").unwrap();
@@ -719,7 +719,7 @@ fn closing_http_withdraws_immediately_and_never_waits_on_an_exited_service() {
         assert!(
             native::listeners(&saved, &fixture.endpoints, &fixture.ports)
                 .unwrap()
-                .is_none()
+                .is_empty()
         );
 
         if next == "timeout" {
@@ -800,9 +800,7 @@ fn restart_publishes_only_after_fresh_readiness() {
         supervisor.waiting().is_empty()
     });
     let previous = supervisor.children();
-    let original = native::listeners(&previous, &fixture.endpoints, &fixture.ports)
-        .unwrap()
-        .unwrap();
+    let original = native::listeners(&previous, &fixture.endpoints, &fixture.ports).unwrap();
     fs::write(fixture.file("crash"), b"ok").unwrap();
     until(|| {
         supervisor.tick(|_| Ok(())).unwrap();
@@ -812,7 +810,7 @@ fn restart_publishes_only_after_fresh_readiness() {
     assert!(
         native::listeners(&supervisor.children(), &fixture.endpoints, &fixture.ports)
             .unwrap()
-            .is_none()
+            .is_empty()
     );
     assert!(original["web"].revalidate().is_err());
     until(|| {
@@ -820,9 +818,7 @@ fn restart_publishes_only_after_fresh_readiness() {
         supervisor.waiting().is_empty()
     });
     let current = supervisor.children();
-    let replacement = native::listeners(&current, &fixture.endpoints, &fixture.ports)
-        .unwrap()
-        .unwrap();
+    let replacement = native::listeners(&current, &fixture.endpoints, &fixture.ports).unwrap();
     assert_ne!(replacement, original);
     assert_eq!(current["worker"].identity, previous["worker"].identity);
     assert_ne!(current["web"].identity, previous["web"].identity);
@@ -1355,7 +1351,7 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
                 let checks = std::panic::catch_unwind(|| {
                     let restore =
                         || native::listeners(&children, &fixture.endpoints, &fixture.ports);
-                    let recovered = restore().unwrap().unwrap();
+                    let recovered = restore().unwrap();
                     let host = format!("{}:34567", fixture.endpoints[0].hostname);
                     assert_eq!(
                         native::probe_status(&recovered["web"], &host, "/health/status?pass=1")
@@ -1510,9 +1506,7 @@ fn recovery_rejects_a_different_image_in_the_actual_listener_child() {
     // wrapper identity, launch nonce and listening socket all survive exec.
     let saved = serde_json::to_vec(&supervisor.children()).unwrap();
     let children: BTreeMap<String, Child> = serde_json::from_slice(&saved).unwrap();
-    let original = native::listeners(&children, &fixture.endpoints, &fixture.ports)
-        .unwrap()
-        .unwrap();
+    let original = native::listeners(&children, &fixture.endpoints, &fixture.ports).unwrap();
     let leader = children["web"].identity.as_ref().unwrap();
     fs::write(fixture.file("exec"), b"go").unwrap();
     until(|| fixture.file("executed").exists());

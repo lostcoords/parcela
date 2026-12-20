@@ -168,10 +168,7 @@ impl Agent {
                         .is_some_and(|c| c.listener.is_some())
             });
         }
-        let listeners = native::listeners(&report.children, &endpoints, &launch.allocation.ports)?;
-        let Some(services) = listeners else {
-            return Ok(None);
-        };
+        let services = native::listeners(&report.children, &endpoints, &launch.allocation.ports)?;
         // Preserve the name-to-listener association in this account. The
         // edge needs only the binding it issued, never the service label.
         let services = services

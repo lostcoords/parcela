@@ -463,35 +463,49 @@ fn validate_bindings(endpoints: &[Endpoint], ports: &BTreeMap<String, u16>) -> R
 
 /// Reconstruct HTTP proofs for the account agent from the owner's durable
 /// child records. A matching PID and port cannot replace a successful probe.
+/// Bindings and named ports belong to the run. After validating them, omit
+/// absent listeners individually. A process can exit between owner reports
+/// without invalidating the other services' readiness stamps.
 pub fn listeners(
     children: &BTreeMap<String, Child>,
     endpoints: &[Endpoint],
     ports: &BTreeMap<String, u16>,
-) -> Result<Option<BTreeMap<String, VerifiedListener>>> {
+) -> Result<BTreeMap<String, VerifiedListener>> {
     validate_bindings(endpoints, ports)?;
     verify_named(children, ports)?;
     let mut result = BTreeMap::new();
     for endpoint in endpoints {
-        let child = children
-            .get(&endpoint.service)
-            .filter(|child| child.exit.is_none() && !child.stopped);
-        let root = child.and_then(|child| child.identity.as_ref());
-        let Some(proof) = pin(&endpoint.service, endpoint.backend_port, root)? else {
-            continue;
-        };
-        let child = child.context("missing owner of a verified HTTP listener")?;
-        let Some(ready) = child.listener.as_ref() else {
-            continue;
-        };
-        command::verify(child)?;
-        ensure!(
-            proof.stamp() == ready,
-            "service {} listener changed since readiness",
-            endpoint.service
-        );
-        result.insert(endpoint.service.clone(), proof);
+        match ready_listener(children.get(&endpoint.service), endpoint) {
+            Ok(Some(proof)) => {
+                result.insert(endpoint.service.clone(), proof);
+            }
+            Ok(None) => {}
+            // The leader or socket can vanish at any step in verification.
+            // Ambiguous ownership of a still-bound port remains an error.
+            Err(_) if !VerifiedListener::bound(endpoint.backend_port)? => {}
+            Err(error) => return Err(error),
+        }
     }
-    Ok((result.len() == endpoints.len()).then_some(result))
+    Ok(result)
+}
+
+fn ready_listener(child: Option<&Child>, endpoint: &Endpoint) -> Result<Option<VerifiedListener>> {
+    let child = child.filter(|child| child.exit.is_none() && !child.stopped);
+    let root = child.and_then(|child| child.identity.as_ref());
+    let Some(proof) = pin(&endpoint.service, endpoint.backend_port, root)? else {
+        return Ok(None);
+    };
+    let child = child.context("missing owner of a verified HTTP listener")?;
+    let Some(ready) = child.listener.as_ref() else {
+        return Ok(None);
+    };
+    command::verify(child)?;
+    ensure!(
+        proof.stamp() == ready,
+        "service {} listener changed since readiness",
+        endpoint.service
+    );
+    Ok(Some(proof))
 }
 
 pub(super) fn pin(
