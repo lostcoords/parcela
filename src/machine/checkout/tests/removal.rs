@@ -275,6 +275,52 @@ fn repository_settings_cannot_hide_case_collisions_or_executable_changes() -> Re
     Ok(())
 }
 
+#[test]
+fn git_refuses_to_delete_the_last_readable_copy_of_a_blob() -> Result<()> {
+    let repo = Repo::new(false);
+    let linked = sibling(&repo)?;
+    let plan = WorktreeRemoval::review(&linked)?;
+    let id = repo.run("git", &["rev-parse", "HEAD:apps/web/src/readme"]);
+    let id = id.trim();
+    let object = repo.root.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    // A readable object with a different body cannot recover these bytes.
+    let other = repo.run("git", &["rev-parse", "HEAD:.gitattributes"]);
+    let other = other.trim();
+    fs::remove_file(&object)?;
+    fs::copy(
+        repo.root
+            .join(".git/objects")
+            .join(&other[..2])
+            .join(&other[2..]),
+        &object,
+    )?;
+    assert!(plan.remove(&linked).is_err());
+    fs::remove_file(object)?;
+    assert!(plan.remove(&linked).is_err());
+    assert_eq!(
+        fs::read_to_string(linked.source.join("src/readme"))?,
+        "original"
+    );
+    Ok(())
+}
+
+#[test]
+fn git_clean_line_endings_can_still_contain_unrecorded_bytes() -> Result<()> {
+    let repo = Repo::new(false);
+    fs::write(repo.root.join(".gitattributes"), "note text eol=lf\n")?;
+    fs::write(repo.root.join("note"), "original\n")?;
+    repo.run("git", &["add", "."]);
+    repo.commit("text");
+    let linked = sibling(&repo)?;
+    let plan = WorktreeRemoval::review(&linked)?;
+    let note = plan.root.join("note");
+    fs::write(&note, "original\r\n")?;
+    assert!(run(&repo, &["diff", "--name-only"]).is_empty());
+    assert!(plan.remove(&linked).is_err());
+    assert_eq!(fs::read(&note)?, b"original\r\n");
+    Ok(())
+}
+
 fn jj_linked(repo: &Repo) -> Result<Checkout> {
     fs::write(repo.root.join(".gitignore"), "private/\n")?;
     symlink("readme", repo.project.join("src/link"))?;

@@ -38,7 +38,7 @@ impl WorktreeRemoval {
         if checkout.vcs == "jj" {
             return jj::review(checkout);
         }
-        let root = linked_git_root(checkout).map_err(|_| anyhow!(UNSUPPORTED))?;
+        let (root, disk) = linked_git_root(checkout).map_err(|_| anyhow!(UNSUPPORTED))?;
         let git = discovery::dashboard(root, "git").map_err(|_| anyhow!(CHANGED))?;
         let mut selected = git.entries.iter().filter(|entry| {
             entry.source == root || entry.source.canonicalize().is_ok_and(|path| path == root)
@@ -104,7 +104,8 @@ impl WorktreeRemoval {
         );
         let commit = current.head.context(CHANGED)?;
         check_reachability(root, &commit)?;
-        checkout.validate().map_err(|_| anyhow!(CHANGED))?;
+        compare_git(root, &commit, &disk)?;
+        ensure!(linked_git_root(checkout)?.1 == disk, "{CHANGED}");
         Ok(Self {
             root: root.into(),
             commit,
@@ -131,6 +132,35 @@ impl WorktreeRemoval {
         );
         Ok(())
     }
+}
+
+// The index may treat a transformed or unchanged-looking file as clean.
+// Compare the complete physical walk to HEAD, including every ignored path.
+fn compare_git(root: &Path, commit: &str, disk: &tree::Files) -> Result<()> {
+    let listing = inspect(
+        root,
+        &[
+            "ls-tree",
+            "-rz",
+            "--full-tree",
+            "--format=%(path)%x00%(objectmode)%x00%(objectname)",
+            commit,
+        ],
+    )?;
+    let fields = std::str::from_utf8(&listing)
+        .map_err(|_| anyhow!(UNSUPPORTED))?
+        .split_terminator('\0')
+        .collect::<Vec<_>>();
+    let rows = fields.chunks_exact(3);
+    ensure!(rows.remainder().is_empty(), "{CHANGED}");
+    let mut recorded = tree::Recorded::with_capacity(disk.len());
+    for row in rows {
+        ensure!(
+            recorded.insert(row[0], (row[1], row[2])).is_none(),
+            "{CHANGED}"
+        );
+    }
+    tree::compare(root, &root.join(".git"), commit, disk, recorded)
 }
 
 // Deleting Git's per-worktree metadata drops its HEAD reflog too. Protect
@@ -204,7 +234,7 @@ fn linked_root(checkout: &Checkout) -> Result<Repository<'_>> {
     Ok(repo)
 }
 
-fn linked_git_root(checkout: &Checkout) -> Result<&Path> {
+fn linked_git_root(checkout: &Checkout) -> Result<(&Path, tree::Files)> {
     let repo = linked_root(checkout)?;
     ensure!(repo.vcs == "git", "{UNSUPPORTED}");
     let root = repo.root;
@@ -223,6 +253,6 @@ fn linked_git_root(checkout: &Checkout) -> Result<&Path> {
     );
     let source = Repository::locate(main)?;
     ensure!(!source.linked && source.includes(&repo), "{CHANGED}");
-    tree::verify(root, main, tree::Layout::Git(&control))?;
-    Ok(root)
+    let files = tree::verify(root, main, tree::Layout::Git(&control))?;
+    Ok((root, files))
 }

@@ -6,26 +6,20 @@ use super::{
     missing, pointer, process, tree,
 };
 use anyhow::{Context, Result, anyhow, ensure};
-use std::{collections::HashMap, fs, path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 const SAVED: &str =
     "Save your changes and leave an empty jj working-copy commit, or keep the folder.";
 const LINKED: &str = "Only a clean, linked jj workspace without a .git directory or file can be deleted. You can keep the folder instead.";
 
 pub(super) fn review(checkout: &Checkout) -> Result<WorktreeRemoval> {
-    let (root, files) = linked(checkout).map_err(|_| anyhow!(LINKED))?;
+    let (root, git, files) = linked(checkout).map_err(|_| anyhow!(LINKED))?;
     let (name, commit) = target(root).map_err(|_| anyhow!(CHANGED))?;
     disposable(root, &name, &commit)?;
-    compare(root, &commit, &files)?;
-    // An object ID still appears in file list when its blob is missing.
-    // Force jj to read the full recorded tree before discarding a disk copy.
-    inspect(
-        root,
-        &["diff", "--stat", "--from", "root()", "--to", &commit],
-    )?;
+    compare(root, &git, &commit, &files)?;
     ensure!(
         target(root).is_ok_and(|(n, c)| n == name && c == commit)
-            && linked(checkout).is_ok_and(|(_, current)| current == files),
+            && linked(checkout).is_ok_and(|(_, store, current)| store == git && current == files),
         "{CHANGED}"
     );
     Ok(WorktreeRemoval {
@@ -37,7 +31,7 @@ pub(super) fn review(checkout: &Checkout) -> Result<WorktreeRemoval> {
     })
 }
 
-fn linked(checkout: &Checkout) -> Result<(&Path, tree::Files)> {
+fn linked(checkout: &Checkout) -> Result<(&Path, std::path::PathBuf, tree::Files)> {
     let repo = linked_root(checkout)?;
     let root = repo.root;
     let store = pointer(&root.join(".jj/repo"), "")?;
@@ -86,7 +80,7 @@ fn linked(checkout: &Checkout) -> Result<(&Path, tree::Files)> {
             "{UNSUPPORTED}"
         );
     }
-    Ok((root, files))
+    Ok((root, git, files))
 }
 
 fn target(root: &Path) -> Result<(String, String)> {
@@ -163,7 +157,7 @@ fn disposable(root: &Path, name: &str, commit: &str) -> Result<()> {
     Ok(())
 }
 
-fn compare(root: &Path, commit: &str, files: &tree::Files) -> Result<()> {
+fn compare(root: &Path, git: &Path, commit: &str, files: &tree::Files) -> Result<()> {
     let listing = inspect(
         root,
         &[
@@ -181,27 +175,20 @@ fn compare(root: &Path, commit: &str, files: &tree::Files) -> Result<()> {
         rows.remainder().is_empty() && rows.len() == files.len(),
         "{DIRTY}"
     );
-    let mut recorded = HashMap::with_capacity(files.len());
+    let mut recorded = tree::Recorded::with_capacity(files.len());
     for row in rows {
-        ensure!(recorded.insert(row[0], &row[1..]).is_none(), "{CHANGED}");
-    }
-    let mut remaining = 256 * 1024 * 1024u64;
-    // Open only paths found in the physical walk, never paths from a template.
-    let mut buffer = vec![0; 64 * 1024];
-    for path in files.keys() {
-        let relative = path
-            .strip_prefix(root)
-            .ok()
-            .and_then(Path::to_str)
-            .context(DIRTY)?;
-        let expected = recorded.remove(relative).context(DIRTY)?;
-        let actual = tree::blob(path, &mut remaining, &mut buffer).map_err(|_| anyhow!(DIRTY))?;
+        let mode = match (row[1], row[3]) {
+            ("file", "false") => "100644",
+            ("file", "true") => "100755",
+            ("symlink", "false") => "120000",
+            _ => anyhow::bail!("{CHANGED}"),
+        };
         ensure!(
-            expected == [actual.0, actual.1.as_str(), actual.2],
-            "{DIRTY}"
+            recorded.insert(row[0], (mode, row[2])).is_none(),
+            "{CHANGED}"
         );
     }
-    Ok(())
+    tree::compare(root, git, commit, files, recorded)
 }
 
 pub(super) fn remove(root: &Path, name: &str) -> Result<()> {

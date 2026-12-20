@@ -93,7 +93,7 @@ pub(crate) fn dashboard(root: &Path, vcs: &str) -> Result<Inventory> {
 #[cfg(target_os = "macos")]
 mod darwin;
 
-pub(super) fn isolate_agent_tool(command: &mut Command) {
+pub(crate) fn isolate_agent_tool(command: &mut Command) {
     command
         .current_dir("/")
         .env_clear()

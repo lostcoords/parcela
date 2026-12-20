@@ -198,19 +198,26 @@ def inspect_checkout(path, selected, sibling):
         retirement = json.loads(fixture.request(origin, target + "retirement", headers=headers)[1])
         command = {"action": "delete_worktree", "params": {"digest": retirement["digest"]}}
         payload = {"revision": retirement["revision"], "command": command}
-        review = json.loads(fixture.request(origin, target + "prepare", payload, headers=headers)[1])
-        removal = review["removal"]
-        assert removal["root"] == str(destination) and removal["jj_workspace"] == "signup"
-        assert removal["commit"] == child and destination.is_dir()
-        fixture.request(origin, target + "delete_worktree", {"approval": review["approval"]}, headers=headers)
-        assert not destination.exists()
-        _, after = fixture.request(origin, "/api/state", headers=headers)
-        assert all(key != workspace for key, _ in registrations(after))
-        assert prepare({"create": "signup"})[0]["commit"] == recorded[0]
+        if shutil.which("git"):
+            review = json.loads(fixture.request(origin, target + "prepare", payload, headers=headers)[1])
+            removal = review["removal"]
+            assert removal["root"] == str(destination) and removal["jj_workspace"] == "signup"
+            assert removal["commit"] == child and destination.is_dir()
+            fixture.request(origin, target + "delete_worktree", {"approval": review["approval"]}, headers=headers)
+            assert not destination.exists()
+            _, after = fixture.request(origin, "/api/state", headers=headers)
+            assert all(key != workspace for key, _ in registrations(after))
+            assert prepare({"create": "signup"})[0]["commit"] == recorded[0]
+            print("PASS dashboard creates and removes a stopped jj workspace while preserving source edits", flush=True)
+        else:
+            # jj can create the workspace without Git. Folder deletion needs a
+            # raw object check and must refuse if its executable is unavailable.
+            fixture.request(origin, target + "prepare", payload, headers=headers, status=409)
+            assert destination.is_dir()
+            print("PASS dashboard creates a jj workspace but keeps the folder without Git", flush=True)
         assert jj_target(path) == recorded
         assert (path / "tracked").read_text() == "edited"
         assert (path / "my changes").read_text() == "uncommitted"
-        print("PASS dashboard creates and removes a stopped jj workspace while preserving source edits", flush=True)
     assert cli("-w", selected["workspace"], "status")["run"] == selected["run"]
     fixture.request(origin, "/api/logout", {}, headers=headers)
 

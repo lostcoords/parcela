@@ -23,13 +23,24 @@ done
 # The linked SDK adds repeated executable reads during install
 # and recovery. Keep per-operation budgets, with a separate suite watchdog.
 echo 'TimeoutStartSec=420' >>"$root/etc/systemd/system/parcela-check.service"
+expected=46
+jj_check=
+if [[ -x $root/usr/bin/jj ]]; then
+    expected=47
+    if [[ -x $root/usr/bin/git ]]; then
+        jj_check='PASS dashboard creates and removes a stopped jj workspace while preserving source edits'
+    else
+        jj_check='PASS dashboard creates a jj workspace but keeps the folder without Git'
+    fi
+fi
 pack_guest
 if ! run_guest 450 4 || ! grep -q '^PARCELA-NATIVE-COMPLETE' "$tmp/log"; then
     tail -n 75 "$tmp/log" >&2
     exit 1
 fi
 grep '^PASS ' "$tmp/log"
-[[ $(grep -c '^PASS ' "$tmp/log") == 46 ]]
+[[ $(grep -c '^PASS ' "$tmp/log") == "$expected" ]]
+if [[ -n $jj_check ]]; then grep -Fq "$jj_check" "$tmp/log"; fi
 for login in alice bob; do
     grep -q "^PASS checkout-local tool lookup, browser reuse, shell isolation and stop after removal for $login" "$tmp/log"
 done

@@ -1,7 +1,7 @@
 //! Both VCSs delete files that their status commands omit, including
 //! per-worktree metadata. Verify every entry without following symlinks.
 use super::{CHANGED, DIRTY, UNSUPPORTED};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use sha1::{Digest, Sha1};
 use std::{
     collections::HashMap,
@@ -43,7 +43,7 @@ fn mount(_: &Path, meta: &fs::Metadata) -> Result<u64> {
     Ok(meta.dev())
 }
 
-// Compare directory entries again after the bounded jj content scan.
+// Compare directory entries again after the bounded content scan.
 // ctime catches a rewrite that restores a file's original modification time.
 #[derive(PartialEq, Eq)]
 pub(super) struct FileState {
@@ -159,7 +159,7 @@ pub(super) fn verify(root: &Path, main: &Path, layout: Layout<'_>) -> Result<Fil
                 continue;
             }
             let mut children = fs::read_dir(&path)?.peekable();
-            if top == root && matches!(layout, Layout::Jj { .. }) {
+            if top == root {
                 // An empty directory cannot be part of the recorded tree.
                 ensure!(children.peek().is_some(), "{UNSUPPORTED}");
             }
@@ -232,23 +232,23 @@ fn control_entry(layout: &Layout<'_>, top: &Path, child: &Path) -> Result<()> {
 
 /// Compute the Git blob ID over exact bytes, including symlink targets,
 /// independent of the VCS's mtime cache or working-copy filters.
-pub(super) fn blob(
+fn blob<D: Digest>(
     path: &Path,
     remaining: &mut u64,
     buffer: &mut [u8],
-) -> Result<(&'static str, String, &'static str)> {
+) -> Result<(&'static str, String)> {
     let meta = path.symlink_metadata()?;
     let size = meta.len();
     *remaining = remaining.checked_sub(size).context(UNSUPPORTED)?;
     ensure!(size <= 64 * 1024 * 1024, "{UNSUPPORTED}");
-    let mut hash = Sha1::new();
+    let mut hash = D::new();
     hash.update(format!("blob {size}\0"));
-    let (kind, executable) = if meta.is_symlink() {
+    let mode = if meta.is_symlink() {
         let link = path.read_link()?;
         let bytes = link.as_os_str().as_bytes();
         ensure!(bytes.len() as u64 == size, "{DIRTY}");
         hash.update(bytes);
-        ("symlink", "false")
+        "120000"
     } else {
         ensure!(meta.is_file(), "{DIRTY}");
         let file = OpenOptions::new()
@@ -269,18 +269,120 @@ pub(super) fn blob(
             hash.update(&buffer[..count]);
         }
         ensure!(input.limit() == 1, "{DIRTY}");
-        (
-            "file",
-            if meta.mode() & 0o111 == 0 {
-                "false"
-            } else {
-                "true"
-            },
-        )
+        if meta.mode() & 0o111 == 0 {
+            "100644"
+        } else {
+            "100755"
+        }
     };
     Ok((
-        kind,
+        mode,
         hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
-        executable,
     ))
+}
+
+/// Exact relative path to (Git file mode, blob ID) in the reviewed commit.
+pub(super) type Recorded<'a> = HashMap<&'a str, (&'a str, &'a str)>;
+
+pub(super) fn compare(
+    root: &Path,
+    git: &Path,
+    commit: &str,
+    files: &Files,
+    mut recorded: Recorded<'_>,
+) -> Result<()> {
+    ensure!(recorded.len() == files.len(), "{DIRTY}");
+    let mut remaining = 256 * 1024 * 1024u64;
+    let mut buffer = vec![0; 64 * 1024];
+    // Open only paths found in the physical walk, never paths from a template.
+    let mut objects = Vec::new();
+    let mut size = 0;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    for (path, file) in files {
+        let relative = path
+            .strip_prefix(root)
+            .ok()
+            .and_then(Path::to_str)
+            .context(DIRTY)?;
+        let expected = recorded.remove(relative).context(DIRTY)?;
+        let (mode, id) = match commit.len() {
+            40 => blob::<Sha1>(path, &mut remaining, &mut buffer),
+            64 => blob::<sha2::Sha256>(path, &mut remaining, &mut buffer),
+            _ => anyhow::bail!("{CHANGED}"),
+        }
+        .map_err(|_| anyhow!(DIRTY))?;
+        ensure!(expected == (mode, id.as_str()), "{DIRTY}");
+        ensure!(file.bytes <= 64 * 1024 * 1024, "{UNSUPPORTED}");
+        objects.push((id, file.bytes as usize));
+        size += file.bytes;
+        if size >= 4 * 1024 * 1024 || objects.len() == 4096 {
+            read_objects(git, &objects, deadline).map_err(|_| anyhow!(CHANGED))?;
+            objects.clear();
+            size = 0;
+        }
+    }
+    if !objects.is_empty() {
+        read_objects(git, &objects, deadline).map_err(|_| anyhow!(CHANGED))?;
+    }
+    Ok(())
+}
+
+// A listing can still contain an ID after the object was lost. Even a diff
+// can read from the working copy. Read the named Git objects directly and
+// verify their bytes before discarding the only remaining copy on disk.
+fn read_objects(git: &Path, objects: &[(String, usize)], deadline: Instant) -> Result<()> {
+    use std::{
+        io::{Seek, Write},
+        process::Command,
+    };
+    let mut input = tempfile::tempfile()?;
+    let mut limit = 0;
+    for (id, size) in objects {
+        writeln!(input, "{id}")?;
+        limit += size + 96;
+    }
+    input.rewind()?;
+    let mut command = Command::new("git");
+    crate::project::discovery::isolate_agent_tool(&mut command);
+    command.arg("--git-dir").arg(git).args([
+        "--no-replace-objects",
+        "--no-optional-locks",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "cat-file",
+        "--batch",
+        "--buffer",
+    ]);
+    let timeout = deadline
+        .checked_duration_since(Instant::now())
+        .context(UNSUPPORTED)?;
+    let output = crate::process::capture_with_input(&mut command, timeout, limit, input.into())?;
+    ensure!(
+        output.status.success() && output.stderr.is_empty(),
+        "{CHANGED}"
+    );
+    let mut bytes = output.stdout.as_slice();
+    for (id, size) in objects {
+        let header = format!("{id} blob {size}\n");
+        let body = bytes.strip_prefix(header.as_bytes()).context(CHANGED)?;
+        let (content, rest) = body.split_at_checked(*size).context(CHANGED)?;
+        bytes = rest.strip_prefix(b"\n").context(CHANGED)?;
+        let actual = match id.len() {
+            40 => digest_object::<Sha1>(content),
+            64 => digest_object::<sha2::Sha256>(content),
+            _ => anyhow::bail!("{CHANGED}"),
+        };
+        ensure!(actual == *id, "{CHANGED}");
+    }
+    ensure!(bytes.is_empty(), "{CHANGED}");
+    Ok(())
+}
+
+fn digest_object<D: Digest>(bytes: &[u8]) -> String {
+    let mut hash = D::new();
+    hash.update(format!("blob {}\0", bytes.len()));
+    hash.update(bytes);
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
