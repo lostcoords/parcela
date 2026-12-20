@@ -503,7 +503,7 @@ pub(super) fn approved_commands(root: &Path, launch: &Launch) -> Result<(Manifes
     let (_, manifest) = launch
         .checkout
         .confirmed(Some(&policy::digest(launch.document.as_bytes())))?;
-    let inputs = Inputs::load(root)?;
+    let inputs = Inputs::resolve(root, &launch.checkout.source, None)?;
     inputs.check(&launch.inputs)?;
     Ok((manifest, inputs))
 }

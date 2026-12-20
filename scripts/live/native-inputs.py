@@ -115,6 +115,90 @@ def exercise(login):
     print("PASS private tool path, literal input, explicit unset, changed approvals and stop by ID for", login)
 
 
+def start_here(login, directory, search, *args):
+    return json.loads(fixture.run(
+        login, "/usr/bin/env", "-C", str(directory), "PATH=" + search,
+        "/usr/local/bin/parcela", "--json", *args, "up"))
+
+
+def terminal_tools(login):
+    user = pwd.getpwnam(login)
+    fixture.CHECKOUT = "tool-test"
+    directory = project(login, False)
+    tools = directory.parent / "my-tools"
+    tools.mkdir(mode=0o700)
+    helper = tools / "my-runtime"
+    helper.write_text("#!/bin/sh\nprintf '%s\\n' \"$0\" >> starts\nexec /usr/bin/sleep 900\n")
+    helper.chmod(0o700)
+    for path in (tools, helper):
+        os.chown(path, user.pw_uid, user.pw_gid)
+    file = directory / "parcela.yaml"
+    file.write_text(file.read_text().replace("exec /usr/bin/sleep 900", "exec my-runtime"))
+    sub = directory / "sub"
+    sub.mkdir(mode=0o755)
+    expected = str(tools) + ":/usr/bin"
+    context = ".::/missing:/tmp:" + expected + ":" + str(tools)
+    live = start_here(login, sub, context)
+    saved = Path(live["environment_file"]).with_name("tool-path.json")
+    data = saved.read_bytes()
+    assert (saved.stat().st_mode & 0o777) == 0o600
+    assert SECRET.encode() not in data and str(tools).encode() in data
+    fixture.run("bob" if login == "alice" else "alice", "test", "-r", str(saved), success=False)
+
+    def check(started, count):
+        app = environment(fixture.check_app(login, started))
+        assert app["PATH"] == expected and app["HOME"] != user.pw_dir
+        assert not {MARKER, "SSH_AUTH_SOCK", "PRIVATE_INPUT"} & app.keys()
+        assert str(tools) not in environment(started["owner_pid"]).get("PATH", "")
+        assert str(tools) not in environment(started["agent_pid"]).get("PATH", "")
+        assert str(tools) not in json.dumps(started)
+        assert str(tools) not in saved.with_name("run.json").read_text()
+        assert fixture.poll(lambda: (directory / "starts").read_text().splitlines() == [str(helper)] * count)
+
+    check(live, 1)
+    assert start_here(login, sub, "/usr/bin")["run"] == live["run"]
+    assert saved.read_bytes() == data
+    fixture.cli(login, "down", "--if-run", live["run"])
+
+    # A terminal in a different project must not select this project's runtime.
+    fixture.CHECKOUT = "neighbor"
+    other = project(login, False)
+    neighbor = start_here(login, sub, context, "-C", str(other))
+    assert str(tools) not in environment(fixture.check_app(login, neighbor))["PATH"]
+    fixture.cli(login, "down", "--if-run", neighbor["run"])
+    fixture.CHECKOUT = "tool-test"
+    again = start_here(login, other, "/usr/bin", "-w", live["workspace"])
+    check(again, 2)
+    fixture.cli(login, "down", "--if-run", again["run"])
+
+    origin, headers = fixture.dashboard(login)
+    endpoint = "/api/workspaces/" + live["workspace"]
+    def api(action, params=None, status=200):
+        _, response = fixture.request(origin, endpoint + action, params, headers=headers, status=status)
+        assert str(tools).encode() not in response
+        return json.loads(response)
+    def confirm():
+        command = {"action": "up", "params": {"digest": api("/plan")["digest"]}}
+        review = api("/prepare", {"command": command, "revision": fixture.cli(login, "status")["revision"]})
+        assert review["environment"] == {"set": [], "unset": [], "terminal_path": True}
+        return {"approval": review["approval"]}
+
+    approval = confirm()
+    saved.write_bytes(data.replace(expected.encode(), b"/usr/bin"))
+    api("/up", approval, 409)
+    assert not fixture.cli(login, "status")["active"]
+    saved.write_bytes(data)
+    api("/up", confirm())
+    restarted = fixture.cli(login, "status", "--wait")
+    check(restarted, 3)
+    # Removing the tool tree cannot block an ordinary verified stop.
+    tools.rename(tools.with_suffix(".moved"))
+    assert fixture.cli(login, "down", "--if-run", restarted["run"])["state"] == "stopped"
+    assert "tool_path_unavailable" in fixture.cli(login, "up", success=False)["error"]
+    assert saved.read_bytes() == data
+    print("PASS checkout-local tool lookup, browser reuse, shell isolation and stop after removal for", login)
+
+
 if __name__ == "__main__":
     if (not __debug__ or os.geteuid() or Path(__file__) != Path("/native-inputs.py")
             or "parcelavm" not in Path("/proc/cmdline").read_text().split()):
@@ -131,4 +215,6 @@ if __name__ == "__main__":
     assert not {"PRIVATE_INPUT", "COPY", MARKER, "SSH_AUTH_SOCK"} & env.keys()
     assert "input-test" not in env["PATH"]
     fixture.cli("alice", "down", "--if-run", second["run"])
-    print("PASS a second checkout kept its own environment and ignored the invoking shell")
+    print("PASS a second checkout starts with no inherited secrets")
+    for user in fixture.USERS:
+        terminal_tools(user)

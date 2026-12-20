@@ -1441,6 +1441,9 @@
         panel.append(element('h3', '', clean(item.name)), element('pre', 'command', clean(item.command)));
       }
       if (action === 'up' && !review.environment) throw new Error('Private inputs could not be verified.');
+      if (review.environment?.terminal_path) {
+        panel.append(note('Tools come from the PATH saved when you ran parcela up in this checkout.'));
+      }
       if (review.environment && (review.environment.set.length || review.environment.unset.length)) {
         const names = list => list.map(clean).join(', ') || 'None';
         panel.append(element('h3', '', 'Private inputs'), fields({

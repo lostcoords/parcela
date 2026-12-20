@@ -48,6 +48,10 @@ enum Command {
         path: PathBuf,
     },
     /// Start locally and wait for the app and its HTTPS routes to be ready.
+    ///
+    /// A new run from this checkout saves eligible tool directories from PATH
+    /// for its dashboard starts. Other shell variables stay private. Override
+    /// PATH for this checkout in the file shown by parcela init --inputs.
     Up,
     /// Stop this run. Cancelling a final hook cannot undo its effects.
     Down {
@@ -715,7 +719,11 @@ fn run(cli: Cli) -> Result<()> {
             policy::require_installed_executable()?;
             return output(account::reconnect(&ipc::account()?, id, &path)?, json);
         }
-        Command::Up => UserCommand::Up(selected()?),
+        Command::Up => {
+            let target = selected()?;
+            let tools = account::TerminalTools::capture(&target);
+            UserCommand::Up(target, tools)
+        }
         Command::Down {
             if_run,
             confirm_previous_stop,

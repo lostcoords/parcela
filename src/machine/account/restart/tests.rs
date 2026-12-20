@@ -62,7 +62,7 @@ impl Fixture {
         let checkout = catalog.register(&source, None)?.checkout;
         let root = catalog::runtime(account, checkout.id);
         private::write_json(&inputs::path(&root), approved)?;
-        let inputs = Inputs::load(&root)?;
+        let inputs = Inputs::resolve(&root, &checkout.source, None)?;
         let run = Uuid::new_v4();
         machine.edge_uid = state.metadata()?.uid();
         machine.local.port = 34567;

@@ -15,9 +15,9 @@ use tokio::{
     time::timeout,
 };
 
-// v8 adds the owner's reservation inventory. Reject incompatible peers
+// v9 carries a checkout-scoped tool search path. Reject incompatible peers
 // at the handshake, before an unknown request could break a live lease.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
 const LIMIT: usize = 256 * 1024;
 

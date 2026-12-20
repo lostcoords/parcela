@@ -356,7 +356,11 @@ impl Agent {
             &command,
             Intent::Up { .. } | Intent::Restart { .. } | Intent::Teardown { .. }
         ) {
-            let approved = Inputs::load(&catalog::runtime(&self.account, id))?;
+            let approved = Inputs::resolve(
+                &catalog::runtime(&self.account, id),
+                &item.checkout.source,
+                None,
+            )?;
             if matches!(&command, Intent::Restart { .. }) {
                 approved.check(&launch(&self.account, &item)?.inputs)?;
             }

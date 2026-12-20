@@ -67,7 +67,7 @@ For your own project, use the [native project schema](schema/project-v1.json). D
 
 If `parcela.yaml` already exists, use `parcela init` to review the project offline. This reads the nearest regular manifest within the current checkout. Nested Git or jj markers stop the search. It does not write files, contact an agent or read private settings. The plan lists services, command text, dependencies, readiness checks, hook timing, named ports, environment names and declared snapshot paths. Keep secrets out of commands. The review cannot verify external effects or runtime readiness.
 
-For a new project, preview the configuration before writing. Replace the example with the project's foreground server and use an appropriate health check. The account runs commands with a clean environment. Declare inputs explicitly and use absolute tool paths when needed. Leave HTTP off workers.
+For a new project, preview the configuration before writing. Replace the example with the project's foreground server and use an appropriate health check. Activate your usual tools in a terminal inside this checkout. A new `parcela up` saves the tool search path for this workspace. Declare other required inputs explicitly. Leave HTTP off workers.
 
 ```sh
 parcela init --command './dev --host 127.0.0.1 --port "$PORT"'
@@ -162,7 +162,13 @@ This requires a separate unprivileged service identity.
 
 ### Optional private inputs
 
-A project runs with its own HOME, temporary directory and cache. Tool lookup starts with `/usr/local/bin:/usr/bin:/bin`. Login shell settings, credential agents and version managers are not inherited. If the project needs more, use `parcela init --inputs` from a configured checkout. This registers the checkout and prints the owner-only path to `environment.json`. It runs no project commands. Both `parcela --json status` and the dashboard show the path.
+Select the project's runtime in your terminal and run `parcela up` inside its checkout. A new local start saves the eligible directories on `PATH` for this workspace. Repeating `up` while it's running keeps the existing choice. After a version change, stop the run, select the new version and start again in the checkout.
+
+The owner agent checks the physical source directory. A browser start or an invocation from another checkout uses only the selected workspace's saved list. If no list exists, the default is `/usr/local/bin:/usr/bin:/bin`. An explicit private `PATH` overrides the list and project settings. The CLI never uses a project's tool path to run the agent, the edge or the installer.
+
+Parcela resolves symlinks and skips relative, missing, duplicate and untrusted directories. The ordered list can contain up to 128 directories in 32 KiB. Parcela stores it in an owner-only file keyed by workspace ID. The dashboard reports the choice without displaying directories. A changed list invalidates an outstanding approval. If a saved directory disappears or you reconnect a moved checkout, start in the checkout again.
+
+A project has a private `HOME`, temporary directory and cache. Commands run as the developer and can still read that developer's files. Shell functions, agent sockets and exported credentials stay out of the default command environment. A shim may need settings from the login home. Use the installed runtime directory if that happens. For explicit settings, use `parcela init --inputs` from a configured checkout. This registers the checkout and prints the owner-only path to `environment.json`. It runs no project commands. Both `parcela --json status` and the dashboard show the path.
 
 Create the file as the enrolled user with permissions 600 and no symlinks or hard links. The optional [private JSON object](schema/inputs-v1.json) holds up to 128 unique variable names in 32 KiB. A string sets a literal value on **every** project command, including hooks and probes. A null removes a variable, even if a service supplies a default. A custom PATH must contain only existing absolute directories. For example, adapt these values to a test account.
 

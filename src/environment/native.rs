@@ -152,6 +152,8 @@ pub(super) fn prepare(nodes: &[Node], runtime: &Path) -> Result<()> {
 /// Per-launch input only. Do not derive Debug or Serialize on credentials.
 #[derive(Default)]
 pub(crate) struct Inputs {
+    /// A checkout-local default. The manifest may extend it and a private PATH wins.
+    pub tool_path: Option<String>,
     pub candidates: BTreeMap<String, Vec<String>>,
     pub environment: BTreeMap<String, Option<String>>,
 }
@@ -187,7 +189,13 @@ fn workspace_environment(
             data.to_str().context("non-UTF-8 data path")?.into(),
         );
     }
-    base.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
+    base.insert(
+        "PATH".into(),
+        inputs
+            .tool_path
+            .clone()
+            .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()),
+    );
     for (key, directory) in [
         ("HOME", "home"),
         ("TMPDIR", "tmp"),

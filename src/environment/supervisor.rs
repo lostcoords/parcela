@@ -612,6 +612,11 @@ impl ServiceExit {
 }
 
 fn exit_message(name: &str, code: i32) -> String {
+    if cfg!(feature = "native") && code == 127 {
+        return format!(
+            "{name} exited with code 127. Check parcela logs for a missing command. To refresh PATH, run parcela up from a terminal in the stopped checkout."
+        );
+    }
     format!("{name} exited with code {code}")
 }
 
@@ -1171,6 +1176,9 @@ impl Supervisor {
             };
             match (node.kind, &slot.state) {
                 (Kind::Hook, State::Exited(Some(0))) => None,
+                (Kind::Hook, State::Exited(Some(127))) if node.launch.is_some() => {
+                    Some(exit_message(&format!("hooks.{}", node.name), 127))
+                }
                 (Kind::Hook, State::Exited(Some(code))) => Some(format!(
                     "hooks.{} failed with exit code {code}; its output is above",
                     node.name

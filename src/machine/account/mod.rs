@@ -15,7 +15,9 @@ mod restart;
 mod routes;
 mod scans;
 mod settings;
+mod tools;
 use settings::Settings;
+pub use tools::TerminalTools;
 mod sharing;
 #[cfg(test)]
 mod status_contract;
@@ -60,7 +62,7 @@ const PULSE_INTERVAL: Duration = Duration::from_millis(400);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Command {
-    Up(Target),
+    Up(Target, Option<TerminalTools>),
     Share(Target, Uuid, String, Audience),
     Unshare(Target, Option<Uuid>),
     Down(Target, Option<Uuid>),
@@ -381,8 +383,10 @@ impl Agent {
                 self.share(&target, run, &service, audience, None).await
             }
             Command::Unshare(target, expected) => self.unshare(&target, expected, None).await,
-            Command::Up(target) => {
-                let started = self.start(&target, None).await?;
+            Command::Up(target, tools) => {
+                let started = self
+                    .start(&target, operation::LaunchFrom::Terminal(tools))
+                    .await?;
                 let mut status = observe_until_ready(started.id, started.run).await?;
                 if let Some(warning) = started.warning {
                     status["warning"] = Value::String(warning.into());
@@ -457,7 +461,7 @@ impl Agent {
                 }
                 let waiting = matches!(
                     req.command,
-                    Command::Up(_) | Command::Status(_, true) | Command::Ui
+                    Command::Up(..) | Command::Status(_, true) | Command::Ui
                 );
                 let _slot = waiting.then(|| waiters.try_acquire_owned());
                 let response = if req.protocol != ipc::VERSION || req.enrollment != agent.account.id

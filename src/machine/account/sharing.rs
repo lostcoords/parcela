@@ -93,7 +93,8 @@ impl Agent {
             }
         };
         let root = catalog::runtime(&self.account, item.checkout.id);
-        super::inputs::Inputs::load(&root)?.check(&launch.inputs)?;
+        super::inputs::Inputs::resolve(&root, &item.checkout.source, None)?
+            .check(&launch.inputs)?;
         let report = Report::load(&root, run)?.context("service_not_ready")?;
         ensure!(
             !owner::stopping(&root, run)?

@@ -1,6 +1,9 @@
 use super::super::{Browser, browser};
 use super::*;
-use crate::{machine::account::Target, state::private};
+use crate::{
+    machine::account::{Target, operation::LaunchFrom},
+    state::private,
+};
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 
@@ -125,7 +128,10 @@ services:
             fs::write(&path, document.replace("/ready", "/health"))?;
         }
         let error = agent
-            .start(&Target::Id(workspace), Some((pending.stamp, &digest)))
+            .start(
+                &Target::Id(workspace),
+                LaunchFrom::Dashboard(Box::new(pending.stamp), &digest),
+            )
             .await
             .err()
             .context("stale approval allowed a start")?;

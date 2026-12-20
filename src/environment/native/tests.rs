@@ -248,6 +248,43 @@ services:
 }
 
 #[test]
+fn project_path_extends_the_terminal_default_and_owner_overrides_both() -> anyhow::Result<()> {
+    let fixture = Fixture::new(&format!("{APP}env: {{PATH: '/project/bin:${{PATH}}'}}\n"));
+    for private in [false, true] {
+        let mut inputs = native::Inputs {
+            tool_path: Some("/tools/bin:/usr/bin".into()),
+            ..Default::default()
+        };
+        if private {
+            inputs
+                .environment
+                .insert("PATH".into(), Some("/owner/bin".into()));
+        }
+        let nodes = native::plan(
+            &fixture.manifest,
+            &fixture.workspace,
+            &fixture.runtime,
+            &fixture.endpoints,
+            &fixture.ports,
+            &inputs,
+            true,
+        )?;
+        assert_eq!(nodes.len(), 3);
+        for node in nodes {
+            assert_eq!(
+                node.env["PATH"],
+                if private {
+                    "/owner/bin"
+                } else {
+                    "/project/bin:/tools/bin:/usr/bin"
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn private_inputs_override_each_command_and_debug_excludes_values() {
     let fixture = Fixture::new(&format!(
         "{APP}env: {{SAMPLE: project, SKIP: project, COPY: '${{SAMPLE}}'}}\n"

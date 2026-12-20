@@ -187,6 +187,11 @@ async fn stop_lock(path: &Path) -> Result<Lock> {
     }
 }
 
+pub(super) enum LaunchFrom<'a> {
+    Terminal(Option<super::TerminalTools>),
+    Dashboard(Box<super::dashboard::Stamp>, &'a str),
+}
+
 pub(super) struct Start {
     pub id: Uuid,
     pub run: Uuid,
@@ -243,11 +248,7 @@ impl Status {
 }
 
 impl Agent {
-    pub(super) async fn start(
-        &self,
-        target: &Target,
-        approved: Option<(super::dashboard::Stamp, &str)>,
-    ) -> Result<Start> {
+    pub(super) async fn start(&self, target: &Target, request: LaunchFrom<'_>) -> Result<Start> {
         let mut db = Catalog::open(&self.account, true)?;
         let item = match target {
             // An active lease belongs to the verified checkout, even while
@@ -277,7 +278,7 @@ impl Agent {
         evidence.require_no_previous_stop()?;
         if let Some(run) = item.lease {
             ensure!(
-                approved.is_none(),
+                matches!(request, LaunchFrom::Terminal(_)),
                 "a run is already active, refresh the dashboard"
             );
             ensure!(!evidence.stopping, "stop_in_progress");
@@ -287,7 +288,7 @@ impl Agent {
             let launch = evidence.launch.context("recovering_preparation")?;
             let unchanged = catalog::document(&item.checkout.source)
                 .is_ok_and(|text| text == launch.document)
-                && super::inputs::Inputs::load(&root)
+                && super::inputs::Inputs::resolve(&root, &item.checkout.source, None)
                     .is_ok_and(|inputs| inputs.fingerprint == launch.inputs);
             return Ok(Start {
                 id, run,
@@ -297,16 +298,20 @@ impl Agent {
             });
         }
         let guard = Lock::acquire(&root.join("owner.lock"))?;
-        let mut inputs = super::inputs::Inputs::load(&root)?;
-        let teardown = approved
-            .as_ref()
-            .and_then(|(stamp, _)| stamp.teardown.clone());
-        let digest = if let Some((stamp, digest)) = approved {
-            inputs.check(&stamp.inputs)?;
-            stamp.begin(self, &item).await?;
-            Some(digest)
-        } else {
-            None
+        let source = &item.checkout.source;
+        let (mut inputs, terminal, teardown, digest) = match request {
+            LaunchFrom::Terminal(tools) => {
+                let terminal = tools.filter(|tools| tools.matches(source));
+                let inputs = super::inputs::Inputs::resolve(&root, source, terminal.as_ref())?;
+                (inputs, terminal, None, None)
+            }
+            LaunchFrom::Dashboard(stamp, digest) => {
+                let inputs = super::inputs::Inputs::resolve(&root, source, None)?;
+                inputs.check(&stamp.inputs)?;
+                let teardown = stamp.teardown.clone();
+                stamp.begin(self, &item).await?;
+                (inputs, None, teardown, Some(digest))
+            }
         };
         let (document, manifest) = item.checkout.confirmed(digest)?;
         ensure!(
@@ -401,6 +406,11 @@ impl Agent {
                 store::endorse(&self.account, self.issuer_uid, name, false)?;
             }
             launch.save(&self.account)?;
+            if let Some(tools) = terminal
+                && inputs.launch.tool_path.is_some()
+            {
+                tools.save(&root)?;
+            }
             Ok::<_, anyhow::Error>(())
         }
         .await;
