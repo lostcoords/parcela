@@ -3,9 +3,11 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import ssl
 import subprocess
+import termios
 import time
 
 if not (__debug__ and __name__ == "__main__" and Path(__file__) == Path("/native-health.py")
@@ -34,6 +36,60 @@ def change_limits(runs, names, streams):
     subprocess.run(["parcela", "install", "--account", "bob",
                     "--max-runs", str(runs), "--max-names", str(names), "--streams", str(streams)],
                    check=True, stdout=subprocess.DEVNULL, timeout=22)
+
+
+def installed(*args, width=120, **settings):
+    # Keep stdin on the terminal even when redirecting stdout. Never include
+    # captured output in failures: ui prints a real one-use login link.
+    home = fixture.home("bob")
+    env = dict(PATH=os.environ["PATH"], HOME=str(home.parent), USER="bob",
+               TERM="xterm-256color", PARCELA_NO_TRUST="1", **settings)
+    master, slave = os.openpty()
+    with os.fdopen(master, "rb", buffering=0) as output, os.fdopen(slave, "wb") as tty:
+        termios.tcsetwinsize(tty, (30, width or 120))
+        result = subprocess.run(
+            ["setpriv", "--reuid=bob", "--regid=bob", "--init-groups", "parcela", *args],
+            cwd=home, env=env, stdin=tty, stdout=tty if width else subprocess.PIPE,
+            stderr=subprocess.PIPE, timeout=12, check=True)
+        assert not result.stderr, args
+        if not width:
+            return result.stdout.decode()
+        os.set_blocking(master, False)
+        return (output.read() or b"").decode().replace("\r\n", "\n")
+
+
+def check_terminal(running, origin, fingerprint):
+    def plain(text):
+        assert "\x1b[" in text
+        return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+    app = running["endpoints"][0]["url"]
+    for width in (120, 40):
+        for flags in ([], ["--verbose"]):
+            status = plain(installed("status", *flags, width=width))
+            assert all(item in status for item in ("Ready", "web", app, "worker", "Running"))
+            assert bool(re.search(r"Service +Status +Local URL", status)) == (width == 120)
+            if flags:
+                assert all(running[key] in status for key in ("path", "workspace", "run", "next"))
+            else:
+                assert "~/sample" in status and running["run"] not in status
+
+    raw = installed("status", "--verbose", "--json", CLICOLOR_FORCE="1")
+    assert "\x1b" not in raw and json.loads(raw)["run"] == running["run"]
+    assert "Usage:" in plain(installed("--help"))
+    help_text = installed("--help", NO_COLOR="1")
+    assert "Usage:" in help_text and "\x1b" not in help_text
+    health = plain(installed("doctor"))
+    assert "User service" in health and "TLS verified" in health and fingerprint in health
+    assert "sample" not in health and "#login=" not in health
+
+    link = re.escape(origin) + r"/#login=[0-9a-f]{64}"
+    ui = plain(installed("ui", SSH_TTY="/dev/pts/0"))
+    assert re.search("^" + link + "$", ui, re.MULTILINE)
+    assert "Over SSH, .localhost" in ui and "one-use" in ui and "--pair" not in ui
+    pipe = installed("ui", width=None, SSH_TTY="/dev/pts/0", CLICOLOR_FORCE="1")
+    assert re.fullmatch(link + "\n", pipe)
+    print("PASS installed terminal status, help, doctor and local dashboard with clean JSON and pipes")
 
 
 # Charlie has never used the agent. Two probes must not create it or an origin.
@@ -77,6 +133,7 @@ assert report["trust"]["sha256"] in human and "TLS verified" in human and "sampl
 running = fixture.cli("bob", "up")
 app = running["endpoints"][0]["url"]
 try:
+    check_terminal(running, origin, report["trust"]["sha256"])
     held = fixture.connect(app)
     held.request("GET", "/events")
     with held.getresponse() as events:
