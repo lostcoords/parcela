@@ -166,3 +166,25 @@ IPv4 and IPv6 using the exported CA. Bob could not stop Alice's
 workspace. When Alice stopped, Bob's run and response stayed unchanged.
 Removal retained both project files and a repeated removal was a no-op.
 The archive builder and native hardware remained outside this check.
+
+### Debian arm64 release archive on 20 December 2026 UTC
+
+A separate run at `dc3bd4a0f199` built and exercised a core archive in
+Debian 13 on QEMU's emulated AArch64 CPU. The kernel was
+`6.12.117+deb13-cloud-arm64`. The archive contained 7,229,827 bytes.
+Its SHA-256 was
+`ecafcef3fe30688bddf10b697376a4f95894c25662081a1f2c02f8aadc880e38`.
+The packaged executable had SHA-256
+`8b29113f7e271f9ddc1271b2205f1e1eb697bd7fe9a4f00ec3c7f21fe7b1b3f0`.
+
+The [core guest](../scripts/live/native-core.sh) reported all seven
+groups and `PARCELA-CORE-COMPLETE` before shutting down. It checked the
+installed roles, repeat policy, a project outside version control, TLS
+on both loopback families, dashboard authentication and a run-checked
+stop after a move. Reinstall retained data. Upgrade preserved the CA and
+the app address without repeating setup. The guest recorded the same
+system trust before and after, and no packets on the dummy interface
+after four calibration packets.
+
+This result covers emulation and this revision. Physical ARM hardware,
+macOS installation and later builds need their own checks.

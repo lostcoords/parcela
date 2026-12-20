@@ -4,10 +4,11 @@ The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–
 
 ## Release decision
 
-**Keep the current release.** Local testing uses a separately built
-candidate. Passing one column below never enables another capability.
-Do not switch Tower, publish a package, replace real machine state or
-enable an external audience based on a fixture.
+**Keep the published CLI on Caddy.** Local testing uses a separately
+built candidate. Each capability needs its own evidence. The authorized
+Tower pilot runs the Linux core on loopback only. Its results are listed
+separately from guest checks. They do not authorize deployment elsewhere,
+a public release or network access.
 
 | Gate | Evidence available | Still required |
 | --- | --- | --- |
@@ -19,6 +20,68 @@ enable an external audience based on a fixture.
 | E · Sharing | [LAN](native-lan.md), [device](native-private-access.md) and both private naming strategies in isolated tests | Verify the real tailnet, both naming strategies, direct and relayed paths, renewal, withdrawal and retirement on supported hosts |
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
+
+## Linux candidate at `223c49e3892e`
+
+The core archive for Linux x86-64 has SHA-256
+`5c79a28e5bb6354b0c21f92e4a569b735900d2a0d500fcdcf4071a482fb74460`.
+The installed executable has SHA-256
+`7c0ea112d599cb8f8e5154f1e30f98c4838fd564bee4b77eca3b8195eb9c0eaf`.
+
+- The [core](native-core-evidence.md) and [lifecycle](native-lifecycle-evidence.md)
+  checks passed 33 groups on disposable Arch machines. The previous
+  binary was the exact Tower pilot build at `23be81e91383`. Upgrading
+  kept the CA, origin and project data. Interrupted writes, an occupied
+  port and retirement all exercised recovery.
+- A separate native development build passed 45 installed groups with
+  Git and jj. Alice and Bob each started a checkout with their own
+  tools. Starting again from the dashboard reused the right directories.
+  A changed directory blocked a delayed service. Restoring the directory
+  let the owner retry a custom stop.
+- On the release archive, Chromium 155 and Brave 156 kept the same edge
+  process, two Rails Live streams and their WebSocket and HTTP/2
+  connections through 100 starts and stops in 90 seconds. They received
+  901 and 898 events. Each applied 12 Vite edits without a page reload.
+  Both also completed a Rails form submission with a session cookie.
+  The guest recorded all 16 passes and its completion marker before
+  powering off. The calling shell exited early, so the browser results
+  come from the guest console.
+- The installed dashboard kept Rails streaming while a sibling service
+  failed and restarted. Separate browser profiles retained distinct
+  sessions, origins and site data across account and installation tests.
+  The browsers rejected the untrusted certificate before the guest
+  installed its test CA.
+
+These runs cover the local Linux build. They leave the macOS, private
+network, live review and release requirements in the table above open.
+
+## Tower pilot on 20 December 2026 UTC
+
+The administrator replaced the executable at `23be81e91383` with the
+verified `223c49e3892e` core build above. The plan listed no other
+changes. Both operator accounts passed `parcela doctor` in fresh
+sessions on protocol 10. A repeat plan had no changes. The installation
+kept its root CA, and the service listened on `127.0.0.1:1443` and
+`[::1]:1443`. The certificate fingerprints of three unrelated HTTPS
+services stayed the same.
+
+The operator started two trusted checkouts from their own directories.
+Their Rails servers and CSS watchers all ran the operator's existing
+Ruby 4.0.2. The saved directories selected Node 22.12.0 for Wariwari
+and 26.8.2 for the docs. Both lists had mode `0600`. Neither checkout
+needed a private environment file.
+
+A fresh, headless Brave session on Tower started Wariwari again from
+the dashboard after a stop by run ID. The two Ruby processes used the
+same executable and the app kept its address. The docs kept both
+service PIDs. Brave opened both apps, the architecture page and the
+dashboard at widths of 390 and 1,376 pixels. All six architecture
+diagrams loaded at each width. The test verified local TLS against
+the existing CA and used temporary browser certificate pins.
+
+No machine trust, remote access or live review permission changed.
+The [worker checks](native-review-control.md) used disposable guests.
+A shared emulator alone gives no project permission to run a PR.
 
 ## Integrated checks at `161dae782944`
 
