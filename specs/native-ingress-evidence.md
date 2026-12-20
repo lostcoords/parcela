@@ -21,6 +21,36 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
 
+## Projects and service management at `b38191ab0262`
+
+The Linux x86-64 archive with `native-lan,native-tailnet` has SHA-256
+`6c69fd07e533378cbaa4f3b949fee40bca9e642b1ec254ef6af5523856e1e8ee`.
+The executable has SHA-256
+`0783a009fef5f02ceefb62f01a575adb9a092f86a61c668f9faf13158836437e`.
+These are local pilot builds. The installed account and LAN checks use this
+archive. The HMR browser fixture and embedded-device fixtures use separate builds.
+
+| Scope | Observed on 20 December 2026 |
+| --- | --- |
+| Repository | `scripts/check`, `scripts/check-native`, `scripts/check-native --private`, the review VM Clippy check and the combined LAN and tailnet account tests passed. A concurrent VM build initially replaced the released CLI during the environment suite. With the outputs separated all 18 environment tests passed. |
+| B · Browser and transport | The forwarding fixture passed 27 HTTP cases and 100 cycles with 302 pings. In a separate installed Linux guest, Chromium and Brave each applied 12 Vite changes during 100 supervised cycles in 89.7 seconds. Each received 897 Rails Live events. Neither reloaded or reconnected its WebSocket, HTTP/2 or event stream. The edge kept its PID. |
+| D · Installation | All 47 installer checks passed with Git and jj installed. The guest created and removed a stopped jj workspace while preserving source edits. The headless guest passed 16 checks over four boots upgrading the previous Tower binary to this archive. The headless test has no enrolled device. |
+| D · Worktrees | Linux jj 0.46 and macOS jj 0.47.1 created a sibling from the recorded revision with unrecorded edits and private configuration IDs present. Both platforms checked clean linked removal and refused dirty and unsupported layouts. Listing and creation leave the original files alone. New workspaces use the exact operation ID because jj 0.47 rejects `--ignore-working-copy` on creation. |
+| E · Controls | Chromium and Brave passed the local and paired dashboard fixture, including per-service log paging, safe colors, following, filtering, stale responses and separate folder confirmation. The installed account tests verified private logs, a service restart, replay denial and independent sessions. |
+| E · LAN | The network namespace test covered interface changes and daemon loss. The archive passed 16 checks across two guests, including separate accounts, exact TLS, browser comparison, cancellation, revocation and withdrawal in Chromium and Brave. |
+| E · Private upgrade | A one-off two-boot guest passed 19 checks. It built both `731e09f10ebc` and `b38191ab0262` with the same synthetic device SDK and guest issuer. It paired two accounts on the first build, stopped the test app, upgraded in place and retained both approvals, policy, device and service URL. After reboot both saved profiles rejected the old sessions and signed back in. Brave created a stopped Git sibling, kept and registered the folder again, rejected stale deletion after a file changed and removed only the clean sibling after a fresh review. |
+| E · Mac client | On Apple silicon, Clippy, 83 focused Rust tests and five driver tests passed. One opt-in test was excluded from the unit run. The separate Mac client check passed 21 checks in headless Brave against a Linux guest with a synthetic peer, including automatic return, revocation and preservation of the local session. This does not establish macOS service installation or trust approval. |
+| E · Sharing and reviews | The synthetic app, recovery, review and logout checks ran at `ef02b2a3c5b8` before the final jj and discovery changes. The two naming modes, delayed withdrawal, review site and logout recovery passed in offline guests. Live sharing and a real approved private PR remain open. |
+| F · Retirement | `scripts/check-native-cutover-vm --browsers` passed 20 checks in an offline guest using the pinned published binary and a separate native core release build. It preserved an unrelated Caddy service. |
+| Site | Rails passed 25 tests with 1,589 assertions. All nine worker tests and the browser and SEO checks passed. |
+
+An early disposable jj fixture created two metadata entries under the
+tester's normal configuration directory. The matching fixture entries were
+identified and removed. Dashboard commands now use an operation-specific
+temporary home. The tests reject legacy files before launching jj, check
+the temporary directory permissions and confirm cleanup. See the
+[worktree checks](native-worktrees.md#verification).
+
 ## Browser approval at `731e09f10ebc`
 
 The Linux x86-64 `native-lan,native-tailnet` archive has SHA-256
@@ -74,6 +104,30 @@ These runs cover the local Linux build. They leave the macOS, private
 network, live review and release requirements in the table above open.
 
 ## Tower pilot on 20 December 2026 UTC
+
+### Projects and services
+
+Tower received the verified `b38191ab0262` executable. The documentation
+checkout advanced to `085e5bad360f`. The only installation differences in the
+preview were the new binary and the restart of the existing boot-enabled
+user service. The idle plan matched the preview. Both accounts passed
+`parcela doctor`. The root CA, access policy, other HTTPS sites, device
+receipt and active browser approval matched the preflight. The second
+account stayed idle. Both pilots reported new runs at the previous local
+addresses, with no app shares.
+
+Brave on Tower loaded both apps, the architecture diagrams and the local
+dashboard at 390 and 1,376 pixels with temporary certificate pins. Both
+projects returned live jj inventories and a **New workspace** preview
+with a recorded commit and proposed folder. Both reviews were canceled.
+No pilot worktree was created or deleted.
+
+The first connection from the Mac timed out. A subsequent HTTPS request
+validated the certificate, and two fresh headless Brave sessions reached the
+private address over TLS 1.3 and waited for browser approval without
+displaying project data. The owner's paired profile was left untouched.
+Return after restarting that profile, loss of its peer identity and live
+certificate renewal still need direct observation.
 
 ### Private dashboard
 
