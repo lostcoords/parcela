@@ -31,6 +31,74 @@ def guest_module():
 
 
 class DeviceProofTest(unittest.TestCase):
+    def test_dashboard_timeout_reports_only_the_last_safe_reason(self):
+        guest = guest_module()
+        receipt = dict(device=dict(fqdn="private.example"))
+        reasons = ("edge_unavailable", "private_device_unavailable", "certificate_unavailable",
+                   "private_agent_unavailable")
+        cases = [({"reason": reason}, reason) for reason in reasons] + [
+            ({}, "dashboard_missing"), ({"reason": "sensitive"}, "unknown"),
+            ({"ready": True, "url": "https://sensitive.example/"}, "url_mismatch"),
+        ]
+        for remote, expected in cases:
+            with (self.subTest(expected=expected), patch.object(guest, "APPROVED") as policy,
+                  patch.object(guest, "provision"), patch.object(guest, "send") as send,
+                  patch.object(guest, "diagnosis", side_effect=[{}, {"remote_dashboard": remote}]),
+                  patch.object(guest, "time") as clock):
+                policy.read_text.return_value = "{}"
+                clock.monotonic.side_effect = [0, 1, 2, 135]
+                with self.assertRaises(TimeoutError):
+                    guest.authorize(receipt, dict(confirmed=receipt))
+                send.assert_called_once_with("dashboard_timeout", reason=expected)
+                frame = dict(action=send.call_args.args[0], **send.call_args.kwargs)
+                with patch("sys.stderr", io.StringIO()) as output, self.assertRaises(AssertionError):
+                    host.guest_reply(io.BytesIO(json.dumps(frame).encode() + b'\n'), "private")
+                self.assertEqual(output.getvalue(), f"FAIL guest private dashboard_timeout {expected}\n")
+
+    def test_host_never_echoes_guest_failures(self):
+        for data, expected in [
+            (b'', "reply_unavailable"),
+            (b'sensitive\n', "invalid_reply"),
+            (b'{"action":"sensitive"}\n', "invalid_reply"),
+            (b'{"action":"dashboard_timeout","reason":"sensitive"}\n', "dashboard_timeout unknown"),
+        ]:
+            with (self.subTest(expected=expected), patch("sys.stderr", io.StringIO()) as output,
+                  self.assertRaises((AssertionError, EOFError, ValueError))):
+                host.guest_reply(io.BytesIO(data), "private")
+            self.assertEqual(output.getvalue(), f"FAIL guest private {expected}\n")
+        reader = io.BytesIO()
+        with (patch.object(reader, "readline", side_effect=TimeoutError("sensitive")) as read,
+              patch("sys.stderr", io.StringIO()) as output, self.assertRaises(TimeoutError)):
+            host.guest_reply(reader, "receipt")
+        read.assert_called_once_with(16384)
+        self.assertEqual(output.getvalue(), "FAIL guest receipt reply_timeout\n")
+
+    def test_automatic_retirement_reports_outcome_without_masking_proof_failure(self):
+        @contextmanager
+        def fake_boot(opts, mode):
+            def receive(action):
+                if action == "receipt":
+                    raise EOFError("sensitive")
+                if action == "retirement":
+                    return {"receipt": None}
+                if action == "retired":
+                    return {"outcome": outcome}
+            yield lambda *args, **kw: None, receive
+
+        for outcome, message in [("signed_out", "Guest sign-out confirmed"),
+                                 ("unenrolled", "Guest uninstall confirmed"),
+                                 ("sensitive", "Guest retirement unconfirmed")]:
+            with (self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(host, "boot", fake_boot), patch.object(host, "read_key", return_value="fixture"),
+                  patch("sys.stderr", io.StringIO()) as output, patch("sys.stdout", io.StringIO())):
+                opts = SimpleNamespace(state=Path(tmp), key_file="unused")
+                with self.assertRaises(AssertionError if outcome == "sensitive" else EOFError) as failure:
+                    host.exercise(opts, self.fail, {})
+                host.report_failure(opts, failure.exception)
+                self.assertIn(message, output.getvalue())
+                self.assertNotIn("sensitive", output.getvalue())
+                self.assertEqual("Preserve the private disk" in output.getvalue(), outcome == "sensitive")
+
     def test_only_a_single_private_regular_input_is_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / "auth"

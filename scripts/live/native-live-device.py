@@ -72,6 +72,19 @@ def identity():
     return {k: result[k] for k in ("name", "device")}
 
 
+def dashboard_reason(remote):
+    # Only the fixed private_status reasons may leave the guest.
+    if not remote:
+        return "dashboard_missing"
+    if remote.get("ready"):
+        return "url_mismatch"
+    for reason in ("edge_unavailable", "private_device_unavailable",
+                   "certificate_unavailable", "private_agent_unavailable"):
+        if remote.get("reason") == reason:
+            return reason
+    return "unknown"
+
+
 def authorize(receipt, peer):
     host = receipt["device"]["fqdn"]
     assert peer["confirmed"] == receipt
@@ -80,6 +93,7 @@ def authorize(receipt, peer):
         provision(config)
     else:
         assert json.loads(APPROVED.read_text())["tailnet"] == config
+    remote = {}
     deadline = time.monotonic() + 135
     while time.monotonic() < deadline:
         remote = diagnosis("alice").get("remote_dashboard", {})
@@ -87,6 +101,7 @@ def authorize(receipt, peer):
             break
         time.sleep(1)
     else:
+        send("dashboard_timeout", reason=dashboard_reason(remote))
         raise TimeoutError("dashboard")
     assert "remote_dashboard" not in diagnosis("bob")
     assert not cli("alice", "status")["active"]
@@ -218,6 +233,7 @@ if __name__ == "__main__":
             main()
     except Exception as error:
         # Do not print request or response contents, codes or trace locals.
-        sites=[(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(error.__traceback__)]
-        print("GUEST failure", type(error).__name__, sites, flush=True)
+        sites = [(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(error.__traceback__)
+                 if f.filename in ("/proof.py", "/device.py", "/accounts.py")]
+        print("GUEST failure", sites, flush=True)
         raise SystemExit(1)

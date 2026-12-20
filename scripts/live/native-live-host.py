@@ -85,6 +85,33 @@ def boot(opts, mode):
             yield controller
 
 
+def guest_reply(reader, expected):
+    # The stage comes from the host. Never log a guest frame, even on failure.
+    failure = 'reply_unavailable'
+    try:
+        line = reader.readline(16384)
+        if not line:
+            raise EOFError()
+        failure = 'invalid_reply'
+        data = json.loads(line)
+        action = data.pop('action')
+        if expected == 'private' and action == 'dashboard_timeout':
+            failure = 'dashboard_timeout unknown'
+            for reason in ('edge_unavailable', 'private_device_unavailable', 'certificate_unavailable',
+                           'private_agent_unavailable', 'dashboard_missing', 'url_mismatch'):
+                if data == {'reason': reason}:
+                    failure = 'dashboard_timeout ' + reason
+                    break
+        assert action == expected
+    except Exception as error:
+        if isinstance(error, TimeoutError):
+            failure = 'reply_timeout'
+        print('FAIL guest', expected, failure, file=sys.stderr)
+        raise
+    print('PASS guest', expected, flush=True)
+    return data
+
+
 @contextmanager
 def machine(build, state, mode, disk):
     parent, child = socket.socketpair()
@@ -117,10 +144,7 @@ def machine(build, state, mode, disk):
                     parent.sendall(json.dumps({'action': action, **values}).encode() + b'\n')
 
                 def receive(expected):
-                    data = json.loads(reader.readline(16384))
-                    assert data.pop('action') == expected
-                    print('PASS guest', expected, flush=True)
-                    return data
+                    return guest_reply(reader, expected)
 
                 receive('preflight')
                 yield send, receive
@@ -246,6 +270,7 @@ def exercise(opts, step, me):
                     receive('local')
                     key = read_key(opts.key_file)
                     submitted = True
+                    opts.retirement = 'unconfirmed'
                     send('install', key=key)
                     del key
                 current = receive('receipt')['receipt']
@@ -283,6 +308,7 @@ def exercise(opts, step, me):
                     send('logout')
                     receive('signed_out')
                     submitted = False
+                    opts.retirement = 'signed_out'
     finally:
         if submitted:
             # A lost response is never an excuse for another enrollment,
@@ -291,6 +317,7 @@ def exercise(opts, step, me):
 
 
 def retire(opts):
+    opts.retirement = 'unconfirmed'
     with boot(opts, 'retire') as (send, receive):
         receipt = receive('retirement')['receipt']
         expected = opts.state / 'receipt'
@@ -299,10 +326,11 @@ def retire(opts):
         send('retire')
         result = receive('retired')
         assert result['outcome'] in ('unenrolled', 'signed_out')
-        print('PASS guest', result['outcome'], flush=True)
+        opts.retirement = result['outcome']
+        print('PASS guest', opts.retirement, flush=True)
 
 
-def main():
+def arguments():
     if not __debug__ or not os.getuid() or not sys.flags.isolated or not sys.flags.no_site:
         raise SystemExit('Requires a non-root, isolated python3 -I -S process with checks enabled')
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -321,6 +349,10 @@ def main():
     opts = parser.parse_args()
     if opts.acknowledge_public_name != (opts.action == 'enroll'):
         parser.error("only enroll requires --acknowledge-public-name")
+    return opts
+
+
+def main(opts):
     if opts.action == 'retire':
         assert not any((opts.key_file, opts.client, opts.client_dir, opts.tag, opts.tailnet))
         return retire(opts)
@@ -347,14 +379,26 @@ def interrupt(signum, _frame):
     raise InterruptedError()
 
 
+def report_failure(opts, error):
+    lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.filename == __file__]
+    print('Proof stopped in native-live-host.py', lines, file=sys.stderr)
+    outcome = getattr(opts, 'retirement', None)
+    if outcome == 'signed_out':
+        print('Guest sign-out confirmed. Verify the external device record separately.', file=sys.stderr)
+    elif outcome == 'unenrolled':
+        print('Guest uninstall confirmed without enrollment.', file=sys.stderr)
+    elif outcome == 'unconfirmed':
+        print('Guest retirement unconfirmed. Preserve the private disk. '
+              'Reconcile the existing device before any new enrollment.', file=sys.stderr)
+
+
 if __name__ == '__main__':
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, interrupt)
+    opts = None
     try:
-        main()
+        opts = arguments()
+        main(opts)
     except Exception as error:
-        # Keep sensitive values and exception messages out of output.
-        sites = [(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(error.__traceback__)]
-        print('Proof stopped', type(error).__name__, sites, file=sys.stderr)
-        print('Preserve the private disk. Reconcile the existing device before any new enrollment.', file=sys.stderr)
+        report_failure(opts, error)
         raise SystemExit(1)
