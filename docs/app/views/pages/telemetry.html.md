@@ -1,46 +1,61 @@
-
 # Telemetry
 
-Parcela sends anonymous command events to help maintainers understand use and failures. Events exclude paths, project names, environment names, service names, URLs, ports, argument values, environment variables, and error messages.
+The [published CLI 0.14.x](/docs/released) reports command use and failures by default. To turn it off, run `parcela telemetry disable`. If `parcela --version` includes `-native`, your build has no command telemetry.
 
 ## Controls
 
-| Control | Effect |
+| Command or setting | Effect |
 | --- | --- |
-| `parcela telemetry status` | Shows the effective setting and why it is disabled, if applicable. |
-| `parcela telemetry disable` | Saves a disabled preference, `telemetry: false` in the [host config](/docs/cli#config). |
-| `parcela telemetry enable` | Saves an enabled preference. Environment overrides still apply. |
-| `DO_NOT_TRACK=1` | Disables telemetry for commands that inherit the variable. |
-| `PARCELA_TELEMETRY_DISABLED=1` | Disables telemetry for commands that inherit the variable. |
-| `PARCELA_TELEMETRY_DEBUG=1` | Prints the event to stderr instead of sending it. |
+| `parcela telemetry status` | Shows whether reporting is on and, if it's off, why. |
+| `parcela telemetry disable` | Saves `telemetry: false` in your [account settings](/docs/released#account-settings). |
+| `parcela telemetry enable` | Saves `telemetry: true`. Environment overrides still apply. |
+| `DO_NOT_TRACK=1` | Stops reporting for commands that inherit this variable. |
+| `PARCELA_TELEMETRY_DISABLED=1` | Has the same effect as `DO_NOT_TRACK=1`. |
+| `PARCELA_TELEMETRY_DEBUG=1` | Prints an eligible event to standard error without sending it. |
 
-The saved preference is `telemetry` in the host config, `~/.config/parcela/config.yaml`, and applies to every state directory. A preference saved by an older release in the state directory's `telemetry.json` still applies until the host config sets one. A host config that cannot be read turns telemetry off. `DO_NOT_TRACK` and `PARCELA_TELEMETRY_DISABLED` count as set for any value but empty, `0`, `false` or `no`.
+For these variables, an empty value, `0`, `false` and `no` all count as off. Use `DO_NOT_TRACK=1 parcela status` to turn off reporting for one command.
 
-## When it is sent
+Your preference in `~/.config/parcela/config.yaml` applies across state directories. For a different location, check `parcela config path`. An unreadable settings file stops reporting. An older preference in the state directory's `telemetry.json` still applies until you save an account preference.
 
-Nothing is sent the first time Parcela runs. That run prints a notice instead:
+## When it sends an event
+
+With the default settings, the first eligible command in each state directory prints a notice and sends nothing.
 
 ```text
 Parcela collects anonymous usage data: commands, exit codes and versions, never paths or names.
-Turn it off with `parcela telemetry disable` or DO_NOT_TRACK=1. https://parcela.run/docs/telemetry
+Turn it off with `parcela telemetry disable` or DO_NOT_TRACK=1. https://parcela.run/docs/telemetry/
 ```
 
-After that, eligible commands send one event when they finish. A background `curl` posts it to `https://parcela.run/api/telemetry` and gives up after 3 seconds; Parcela never waits for it, and a failed or blocked request changes nothing. Builds from source in debug mode, including `cargo test`, never send. `parcela server`, `parcela server status`, `parcela server inbox`, `parcela server run`, `parcela context`, `parcela wait`, `parcela status --idle`, `parcela sharing`, `parcela bookmark`, `parcela rm --dry-run`, `parcela init --prompt`, `parcela telemetry`, `--help`, `--version` and Parcela's own internal re-runs are not reported.
+The CLI records the notice in `telemetry.json`. Choosing `enable` or `disable` marks it as seen too. With reporting on, each eligible command after that sends one event when it finishes. The CLI skips the event if it can't save the notice or ID.
+
+The CLI skips reporting for these commands and options.
+
+- `--help`, `--version` and `parcela telemetry` with any subcommand
+- `parcela server` and its `status`, `inbox`, `reviews` and `run` subcommands
+- `parcela context`, `parcela wait`, `parcela status --idle`, `parcela sharing` and `parcela bookmark`
+- `parcela rm --dry-run`, `parcela init --dry-run` and `parcela init --prompt`
+
+Internal calls and debug builds, including `cargo test`, don't send events.
 
 ## What an event contains
 
-`PARCELA_TELEMETRY_DEBUG=1` prints the event to stderr instead of sending it:
+While reporting is on, inspect a local event with the GitHub update check turned off.
 
-```text
-$ PARCELA_TELEMETRY_DEBUG=1 parcela up --detach --name review
+```sh
+PARCELA_NO_UPDATE=1 PARCELA_TELEMETRY_DEBUG=1 parcela status --current
+```
+
+For example, a Mac might print this event.
+
+```json
 {
   "schema": 1,
   "event": "command",
-  "command": "up",
-  "flags": ["--detach", "--name"],
+  "command": "status",
+  "flags": ["--current"],
   "exit": 0,
-  "duration": "5-30s",
-  "version": "0.5.0",
+  "duration": "<1s",
+  "version": "0.14.0",
   "channel": "stable",
   "os": "macos",
   "arch": "aarch64",
@@ -52,20 +67,27 @@ $ PARCELA_TELEMETRY_DEBUG=1 parcela up --detach --name review
 }
 ```
 
-| Field | What it is |
+| Field | Meaning |
 | --- | --- |
-| `schema`, `event` | `1` and `command`, identifying the event format. |
-| `command` | The subcommand, such as `up` or `relay install`. |
-| `flags` | The names of the flags given on the command line, never their values: `--name review` is reported as `--name`. |
-| `exit` | The exit code. |
-| `duration` | How long the command ran: `<1s`, `1-5s`, `5-30s`, `30s-2m` or `>2m`. |
-| `version`, `channel` | Parcela's version, and `stable` or `nightly`. |
-| `os`, `arch` | The operating system and CPU architecture. |
-| `install` | How Parcela was installed: `install.sh`, `homebrew`, `cargo`, `mise` or `unknown`. |
-| `ci` | Whether a CI provider's usual variable, such as `CI` or `GITHUB_ACTIONS`, is set. |
-| `terminal`, `json` | Whether the output went to a terminal, and whether `--json` was given. |
-| `install_id` | A random ID created on the second run, so installs can be counted without knowing whose they are. |
+| `schema`, `event` | The format version `1` and event type `command`. |
+| `command` | The command name, such as `up` or `relay install`. It's empty for `parcela` with no command. |
+| `flags` | Flag names only. For `--name review` the event includes `--name`. |
+| `exit` | The command's exit code. |
+| `duration` | Time range of `<1s`, `1-5s`, `5-30s`, `30s-2m` or `>2m`. |
+| `version`, `channel` | The CLI version and either `stable` or `nightly`. |
+| `os`, `arch` | Operating system and CPU architecture. |
+| `install` | How you installed Parcela. Possible values are `install.sh`, `homebrew`, `cargo`, `mise` or `unknown`. |
+| `ci` | Whether the CLI detected a continuous integration environment. |
+| `terminal` | Whether standard output is a terminal. |
+| `json` | Whether you passed `--json`. |
+| `install_id` | A random ID saved in `telemetry.json` at the first send attempt. It links events from that state directory. Debug output shows `null` until there's an ID. |
+
+The event excludes paths and the names of projects, environments and services. It contains no URLs, ports, argument values, environment variable values, logs or error messages.
 
 ## Where it goes
 
-`parcela.run/api/telemetry` is a Cloudflare Worker in this repository (`docs/worker.mjs`). It rejects any event with fields or values outside the table above, and forwards the rest to [PostHog](https://posthog.com) Cloud US as anonymous events. Person profiles and location enrichment are disabled. PostHog keeps them according to the configured plan's retention policy. The address is ours, so a firewall or proxy rule for that one URL also stops it.
+A background `curl` process posts the event to `https://parcela.run/api/telemetry` with a three-second timeout. The CLI doesn't wait for a response. Blocking that URL doesn't change the command's result.
+
+The [Cloudflare Worker](https://github.com/lostcoords/parcela/blob/v0.14.0/docs/worker.mjs) checks the field names and values. With a PostHog key configured, it forwards valid events to [PostHog Cloud](https://posthog.com) in the US. It uses `install_id` as the identifier, sets the IP field to `null` and disables person profiles and location enrichment. Retention depends on the PostHog plan.
+
+[Release checks and website analytics](/privacy) are independent of CLI telemetry.

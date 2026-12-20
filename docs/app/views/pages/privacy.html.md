@@ -1,33 +1,55 @@
 # Privacy
 
-## Your checkouts
+Your project commands run as your operating system user. They can read files you can read and contact other services. Review `parcela.yaml` before starting a checkout, even if you plan to keep the app local.
 
-Parcela keeps its registry, logs, certificates and runtime data on the machine where you run it. Services run as your operating system user. Other local users may be able to reach an app's listening port. Review [shared machines](/docs/shared-machines) before using a shared computer.
+Both builds keep runtime data and certificates on the host. Keep logs private because project commands can print credentials. Other users on the same computer can connect to local app ports.
 
-Run `parcela sharing` to check your defaults. Start with `parcela up --no-share` to keep a new run local. For a running environment, use `parcela restart --no-share`.
+Check `parcela --version` to see which build you have. The [native pilot](/docs) includes `-native` in the version. The [published CLI](/docs/released) uses Caddy.
 
-Visitors who can open a domain can use the app with whatever access the app grants. Enable [browser approval](/docs/shared-machines#choose-who-can-open-the-app) to limit domain access. The local dashboard has its own sign-in.
+## Native pilot
 
-## Optional GitHub access
+Native builds don't send CLI command telemetry.
 
-The [pull request inbox](/docs/worktrees#reviewing-an-agents-pull-request) sends the configured repository name to GitHub. A manual refresh lists PR titles, authors, branches and commits. The dashboard clears the list after five minutes. On Linux, `parcela server inbox` uses the configured GitHub App. For a dashboard refresh, a reviewer token takes precedence when configured. Parcela passes that token to a separate GitHub CLI invocation.
+An app starts on this computer. With an optional [sharing build](/docs/sharing), the owner can share one service and approve individual browsers. LAN sharing advertises a name on the local network. Private tailnet access uses a device for the installation. Public certificate logs can reveal its name or a service name.
 
-[VM preview](/docs/worktrees#capture-an-offline-pr-preview) inspection requests review history and source objects from GitHub. The server keeps the verified bundle in memory for confirmation. Only project files enter the guest. The private dashboard receives a screenshot or a sequence of frames. The host rechecks GitHub approval during interaction.
+[Dashboard pairing](/docs/shared-machines#pair-a-browser-over-ssh) and app access need separate approvals. For each approved app browser, the owner can see the last HTTP response status and time. Parcela keeps that record in memory until the grant ends. It excludes the request path, headers and content. Run `parcela unshare` to withdraw sharing for the run.
 
-The guest app sees the clicks and keys you send. Never enter passwords or real customer data. Treat the frames as sensitive. Dismissing a preview cannot erase copies you or a browser extension saved. Host swap and crash reporting follow your OS settings.
+### Private pull requests
 
-If you enable [check reporting](/docs/worktrees#report-preview-status-on-github), a GitHub App publishes preview status on the reviewed commit. The check excludes private dashboard links and screenshots.
+The optional Linux [review inbox](/docs/reviews) uses a separate service. GitHub sign-in checks your identity and access to one private repository. When you refresh the inbox, the service fetches open pull requests with a read-only token. The installed inbox can't run a PR.
 
-The optional [team viewer](/docs/shared-machines#team-review-workflow) polls one repository every minute and uses GitHub sign-in to check identity and repository access. Sessions last up to 15 minutes. User tokens stay in memory. An approved observer can see frames for the current run. The host records acknowledged check IDs on disk to close interrupted checks. Enabling `publish_links` discloses the viewer URL in GitHub check details. The link does not grant access.
+In isolated tests of native VM previews, the guest has no network adapter. The preview sends JavaScript to the reviewer's browser, where it can make requests from that computer. Closing the VM doesn't erase data the browser saved.
 
-## CLI telemetry
+## Published CLI 0.14.x
 
-After the first run, the CLI can send a command event to parcela.run. The site checks the fields and forwards valid events to PostHog in the US. A random install ID groups events from one installation. Events include the command name, flag names, duration range and exit code. They exclude paths, flag values and logs.
+By default, the first eligible command prints a notice. Later commands can send [telemetry](/docs/telemetry) to parcela.run. A random ID links events from the same state directory. The site checks the fields before forwarding events to PostHog in the US. Run `parcela telemetry disable` to save your preference or set `DO_NOT_TRACK=1` for a command.
 
-Use `parcela telemetry disable` to save your preference or set `DO_NOT_TRACK=1` for a command. The [telemetry reference](/docs/telemetry) lists the fields and explains how to inspect an event.
+Some terminal commands also check GitHub for a new release at most once a day. This setting is independent of telemetry. To skip automatic checks, use `parcela config set updates false` or set `PARCELA_NO_UPDATE=1`.
+
+### Network access
+
+Run `parcela sharing` to preview your [account settings](/docs/released#account-settings) and shell overrides. For local access, use `parcela up --detach --no-share` or, for an existing run, `parcela restart --detach --no-share`.
+
+LAN sharing advertises a local name. The `--tailscale` option adds routes through Tailscale Serve. Anyone who can reach a shared domain can use the app, including any writes the app permits. To require [approval for each browser](https://github.com/lostcoords/parcela/blob/v0.14.0/docs/app/views/pages/shared-machines.html.md#choose-who-can-open-the-app), run `parcela config set sharing.pair_domains true` and restart the affected runs. App access doesn't sign a visitor in to the dashboard.
+
+### GitHub inbox and VM previews
+
+The optional [review tools](/docs/released#review-tools) send the configured repository name to GitHub. Refreshing the personal dashboard fetches PR titles and authors along with branch and commit details. The dashboard clears the results after five minutes.
+
+On Linux, `parcela server inbox` uses the configured GitHub App. The dashboard prefers a reviewer token if you've set one. It passes that token to a separate GitHub CLI process. Anyone with a signed-in dashboard session can use the configured reviewer's existing approvals.
+
+When you inspect a VM preview, Parcela requests review history and source objects from GitHub. The server holds the verified source bundle in memory while you decide whether to launch. Only project files go into the offline guest. The browser runs inside the VM and sends screenshots or frames to the private dashboard. The host rechecks approval during interaction.
+
+The guest app receives your mouse and keyboard input. Keep passwords and customer data out of the preview. Closing it can't erase frames saved by you or a browser extension. Your operating system controls swap and crash reports.
+
+### Team viewer and GitHub checks
+
+The optional team viewer polls one repository every minute. It uses GitHub sign-in to check identity and repository access. Sessions last up to 15 minutes. User tokens stay in memory. An observer you approve can watch frames from that run.
+
+If you enable check reporting, a GitHub App posts preview status on the reviewed commit. The host saves acknowledged check IDs on disk to close interrupted checks. The check excludes screenshots and private dashboard links. Turning on `publish_links` adds the team viewer URL to check details. Visitors still have to sign in.
 
 ## This website
 
-We use Umami to measure page views, performance and actions such as opening GitHub or copying code. The code copy event includes the page path and block ID. The docs search runs in your browser. The CLI telemetry setting applies only to the CLI.
+This site uses Umami to measure page views and performance. It also records actions such as following the GitHub link or copying code. A copy event includes the page path and code block ID. Documentation search runs in your browser. The CLI telemetry setting doesn't affect this site.
 
-[Contact the maintainers](/contact) with questions about these practices.
+[Contact the maintainers](/contact) with questions about privacy.

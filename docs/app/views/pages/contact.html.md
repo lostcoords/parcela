@@ -1,13 +1,17 @@
 # Contact the maintainers
 
-Use [Parcela issues on GitHub](https://github.com/lostcoords/parcela/issues) to ask a question, report a bug or suggest a feature. Search for the symptom first. If an existing issue matches, add the details that make your case different.
+Search [Parcela issues on GitHub](https://github.com/lostcoords/parcela/issues) for the error you saw. If there's a match, explain how your setup differs. You can also open an issue to ask a question or suggest a change.
 
-## Reporting a problem
+## Report a problem
 
-Tell us which operating system you use, the output of `parcela --version`, what you expected and what happened. Include the shortest steps that reproduce the problem. For a routing issue, say whether it affects a local URL, the LAN, a domain or Tailscale.
+Include your operating system and the output of `parcela --version`. Keep the `-native` suffix if it appears. Describe what you expected, what happened and the shortest steps that reproduce it.
 
-[Check the common fixes](/docs/troubleshooting) before collecting logs. A small example project is often enough to reproduce the problem.
+If a URL fails on another device, say which sharing option you used and whether the app opens on the host.
 
-## Keep private details out of public issues
+For common fixes, choose [native troubleshooting](/docs/troubleshooting) or the [published CLI guide](/docs/released#command-help).
 
-Remove passwords, tokens, private hostnames, user names and project paths. Never paste a dashboard sign-in link, an environment file or a full state directory. For a suspected vulnerability, check the repository's [security page](https://github.com/lostcoords/parcela/security) for private reporting options before disclosing details.
+## Keep private details out of issues
+
+Issues are public. Remove passwords and tokens from logs or screenshots. Replace usernames, private hostnames and project paths with examples. Leave out dashboard sign-in links, pairing codes and private pull request details. Never upload environment files or a state directory.
+
+If you suspect a security problem, check the repository's [security page](https://github.com/lostcoords/parcela/security) for private reporting options before sharing details.
