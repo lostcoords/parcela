@@ -110,7 +110,7 @@ pub(super) fn verify(child: &Child) -> Result<()> {
 
 /// Clean up only verified native sessions from a private record. Never
 /// load the project, re-run a hook, or signal an unverified numeric PGID.
-pub fn rescue(children: &BTreeMap<String, Child>) -> Result<()> {
+pub fn rescue(children: &mut BTreeMap<String, Child>) -> Result<()> {
     let mut pending = Vec::new();
     for child in children.values() {
         pending.extend(Guard::service(child));
@@ -146,7 +146,18 @@ pub fn rescue(children: &BTreeMap<String, Child>) -> Result<()> {
             0
         };
     }
-    failure.map_or(Ok(()), Err)
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    // A saved stop can be waiting at its command gate when approval
+    // fails. After a verified drain there is no live job to adopt. Keep
+    // the debt for an explicit retry, without replaying a successful stop.
+    for child in children.values_mut() {
+        if child.native.stop.take().is_some() {
+            child.native.stop_failed = true;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]

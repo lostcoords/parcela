@@ -1214,6 +1214,46 @@ fn interrupted_registration(replace: bool) {
     }
 }
 
+#[test]
+fn a_denied_stop_after_registration_needs_only_one_explicit_retry() {
+    let fixture = Fixture::new(
+        r#"
+version: 1
+project: shop
+services:
+  worker:
+    command: 'exec /bin/sleep 30'
+    stop: 'echo once >> "$PARCELA_DATA_DIR/stops"'
+"#,
+    );
+    let mut graph = fixture.start();
+    until(|| {
+        graph.tick(|_| Ok(())).unwrap();
+        graph.waiting().is_empty()
+    });
+    graph.stop();
+    let mut saved = BTreeMap::new();
+    until(|| {
+        graph
+            .tick(|state| {
+                saved = state.children();
+                anyhow::bail!("inputs changed after registration")
+            })
+            .is_err()
+    });
+    assert!(saved["worker"].native.stop.is_some());
+    drop(graph);
+    native::rescue(&mut saved).unwrap();
+    assert!(saved["worker"].native.stop.is_none());
+    assert!(saved["worker"].native.stop_failed);
+    assert!(!fixture.file("stops").exists());
+    let mut retry = Supervisor::adopt(fixture.plan().unwrap(), &fixture.runtime, &saved);
+    retry.retry_failed_stops();
+    shutdown(&mut retry);
+    assert!(retry.children()["worker"].stopped);
+    assert_eq!(fs::read_to_string(fixture.file("stops")).unwrap(), "once\n");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn descendant_cleanup_includes_background_jobs_and_detached_sessions() {
@@ -1236,7 +1276,7 @@ services:
         supervisor.tick(|_| Ok(())).unwrap();
         supervisor.finished().is_some()
     });
-    let children = supervisor.children();
+    let mut children = supervisor.children();
     let worker = &children["worker"];
     assert_eq!(worker.exit, Some(0));
     assert!(worker.identity.is_none());
@@ -1252,7 +1292,7 @@ services:
             "{file} survived"
         );
     }
-    native::rescue(&children).unwrap();
+    native::rescue(&mut children).unwrap();
 }
 
 #[cfg(target_os = "linux")]
@@ -1322,7 +1362,7 @@ fn rescue_rejects_unrelated_sessions_even_with_matching_birth_identity() {
     let mut forged = supervisor.children();
     forged.get_mut("worker").unwrap().identity =
         crate::process::Identity::read(stranger.id()).unwrap();
-    let result = native::rescue(&forged);
+    let result = native::rescue(&mut forged);
     let status = stranger.try_wait().unwrap();
     if status.is_none() {
         stranger.kill().unwrap();
@@ -1414,24 +1454,28 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
         });
         owner.kill().unwrap();
         owner.wait().unwrap();
-        let children: BTreeMap<String, Child> =
+        let mut children: BTreeMap<String, Child> =
             serde_json::from_slice(&fs::read(fixture.file("record")).unwrap()).unwrap();
-        let ids = || children.values().flat_map(Child::identities);
+        let ids: Vec<_> = children
+            .values()
+            .flat_map(Child::identities)
+            .cloned()
+            .collect();
         match phase {
             "gate" => {
-                until(|| ids().all(|id| !id.alive()));
+                until(|| ids.iter().all(|id| !id.alive()));
                 assert!(!fixture.file("setup").exists());
             }
             "probe" => {
-                assert_eq!(ids().count(), 2);
-                assert!(ids().all(|id| id.alive()));
+                assert_eq!(ids.len(), 2);
+                assert!(ids.iter().all(|id| id.alive()));
                 fs::rename(
                     &fixture.workspace.checkout.source,
                     fixture._dir.path().join("moved"),
                 )
                 .unwrap();
                 fs::create_dir(&fixture.workspace.checkout.source).unwrap();
-                native::rescue(&children).unwrap();
+                native::rescue(&mut children).unwrap();
                 assert!(!fixture.file("stop").exists());
             }
             "http" => {
@@ -1457,7 +1501,7 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
                             .contains("since readiness")
                     );
                 });
-                native::rescue(&children).unwrap();
+                native::rescue(&mut children).unwrap();
                 if let Err(error) = checks {
                     std::panic::resume_unwind(error);
                 }
@@ -1466,8 +1510,8 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
                 let mut successor =
                     Supervisor::adopt(fixture.plan().unwrap(), &fixture.runtime, &children);
                 if phase == "stop" {
-                    assert_eq!(ids().count(), 2);
-                    assert!(ids().all(|id| id.alive()));
+                    assert_eq!(ids.len(), 2);
+                    assert!(ids.iter().all(|id| id.alive()));
                     fs::remove_file(fixture.file("hold-stop")).unwrap();
                     successor.stop();
                     until(|| {
@@ -1486,8 +1530,8 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
                         .unwrap();
                     assert!(again.finished().is_some());
                 } else {
-                    assert_eq!(ids().count(), 1);
-                    assert!(ids().all(|id| id.alive()));
+                    assert_eq!(ids.len(), 1);
+                    assert!(ids.iter().all(|id| id.alive()));
                     shutdown(&mut successor);
                 }
                 assert_eq!(
@@ -1509,7 +1553,7 @@ fn recover_from_owner_death_before_authorization_and_mid_command() {
                 );
             }
         }
-        assert!(ids().all(|id| !id.alive()));
+        assert!(ids.iter().all(|id| !id.alive()));
     }
 }
 
@@ -1571,13 +1615,13 @@ services:
         supervisor.tick(|_| Ok(())).unwrap();
         fixture.file("session").exists()
     });
-    let children = supervisor.children();
+    let mut children = supervisor.children();
     let mut forged = serde_json::to_value(&children).unwrap();
     forged["worker"]["native"]["command"]["task"] = serde_json::json!([0, 0, 0, 0, 0, 0, 0, 0]);
-    let forged = serde_json::from_value(forged).unwrap();
-    assert!(native::rescue(&forged).is_err());
+    let mut forged = serde_json::from_value(forged).unwrap();
+    assert!(native::rescue(&mut forged).is_err());
     assert!(children["worker"].identity.as_ref().unwrap().alive());
-    native::rescue(&children).unwrap();
+    native::rescue(&mut children).unwrap();
     gone(fixture.file("session"));
 }
 

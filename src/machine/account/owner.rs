@@ -441,7 +441,7 @@ pub fn run(workspace: Uuid, run: Uuid, recover: bool) -> Result<()> {
     if let Err(error) = result {
         // This also handles a missing checkout and an enrollment being
         // disabled mid-run. A signal requires a matching session identity.
-        let rescue = native::rescue(&report.children);
+        let rescue = native::rescue(&mut report.children);
         let uncertain = rescue.is_err();
         let hooks = stop_owed(&launch, &report);
         // A bad manifest, changed inputs or a different daemon must not
