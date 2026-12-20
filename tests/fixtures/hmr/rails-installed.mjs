@@ -1,5 +1,5 @@
-// Rails runs alongside Vite in Alice's checkout. Keep this tab and the
-// original ActionController::Live response open across every Bob mutation.
+// Rails runs alongside Vite in Alice's checkout. Keep the original
+// ActionController::Live response open across service and workspace changes.
 import assert from 'node:assert/strict';
 
 export async function observeRails({ context, name }, endpoint, vite) {
@@ -45,11 +45,18 @@ export async function observeRails({ context, name }, endpoint, vite) {
   console.log('PASS', name, 'Rails', app.rails, 'Puma', app.puma,
     'exact host, form POST, redirect, session cookie and escaped URL');
 
+  return observeRailsStream(page, app);
+}
+
+export async function observeRailsStream(page, app) {
   await page.evaluate(pid => {
     const events = new EventSource('/events');
     window.live = { opens: 0, last: 0, errors: 0 };
     events.onopen = () => live.opens++;
-    events.onerror = () => live.errors++;
+    events.onerror = () => {
+      live.errors++;
+      events.close(); // Never let EventSource reconnect after a withdrawal.
+    };
     events.onmessage = event => {
       const sequence = ++live.last;
       try {
@@ -64,11 +71,13 @@ export async function observeRails({ context, name }, endpoint, vite) {
   return {
     app, page,
     get count() { return last; },
-    async check() {
-      await page.waitForFunction(previous => live.last > previous || live.errors, last);
+    async check({ fresh = false } = {}) {
+      // A frame buffered during a restart cannot prove progress after recovery.
+      const previous = fresh ? await page.evaluate(() => window.live.last) : last;
+      await page.waitForFunction(previous => window.live.last > previous || window.live.errors, previous);
       const live = await page.evaluate(() => window.live);
-      assert.equal(live.errors, 0);
-      assert.equal(live.opens, 1);
+      assert.equal(live.errors, 0, 'Rails Live stream interrupted or invalid event');
+      assert.equal(live.opens, 1, 'Rails Live stream reconnected');
       last = live.last;
     },
   };
