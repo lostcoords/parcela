@@ -789,9 +789,12 @@ with socket.socket(socket.AF_UNIX) as control:
         if reason:
             assert reason in run("alice", "parcela", "-C", home("alice"), "status")
             _, logs = request(origin, path + "/logs/worker", headers=headers)
-            for lines in (cli("alice", "logs", "worker")["worker"], json.loads(logs)["worker"]):
+            page = json.loads(logs)
+            assert set(page) == {"lines", "page", "pages", "older", "newer",
+                                 "continues_before", "continues_after"}
+            assert page["page"] == page["pages"] and page["newer"] is None
+            for lines in (cli("alice", "logs", "worker")["worker"], page["lines"]):
                 assert reason in lines[-1], lines
-            assert list(json.loads(logs)) == ["worker"]
             _, choices = request(origin, path + "/logs", headers=headers)
             assert "worker" in json.loads(choices)["names"]
 

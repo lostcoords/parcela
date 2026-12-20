@@ -2128,39 +2128,124 @@
     }
   }
 
-  async function logs(ws) {
+  // Process output is untrusted. Only a fixed palette of text colors and
+  // bold may change the presentation. No markup, links or terminal actions.
+  const sgr = /\x1b\[([0-9;:]*)m/g;
+  const logColors = ['gray', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+
+  const logLevels = {
+    error: 'red', fatal: 'red', panic: 'red', exception: 'red', failed: 'red',
+    warn: 'yellow', warning: 'yellow', info: 'cyan', debug: 'gray', trace: 'gray',
+    success: 'green', passed: 'green'
+  };
+
+  function logLine(line) {
+    const level = /\b(error|fatal|panic|exception|failed|warn(?:ing)?|info|debug|trace|success|passed)\b/i.exec(line)?.[0].toLowerCase();
+    if (!line.includes('\x1b')) return level ? text(clean(line), 'log-' + logLevels[level]) : clean(line);
+
+    const spans = document.createDocumentFragment();
+    let color, bold = false, start = 0;
+    function add(chunk) {
+      if (!chunk) return;
+      const classes = [color && 'log-' + color, bold && 'log-bold'].filter(Boolean).join(' ');
+      spans.append(classes ? text(clean(chunk), classes) : clean(chunk));
+    }
+    for (const match of line.matchAll(sgr)) {
+      add(line.slice(start, match.index));
+      start = match.index + match[0].length;
+      const params = match[1].split(';').map(Number);
+      for (let i = 0; i < params.length; i++) {
+        const code = params[i];
+        if (code === 0 || code === 39) color = null;
+        if (code === 0 || code === 22) bold = false;
+        if (code === 1) bold = true;
+        if (code >= 30 && code <= 37) color = logColors[code - 30];
+        if (code >= 90 && code <= 97) color = logColors[code - 90];
+        // Extended foreground/background parameters are not SGR commands.
+        if (code === 38 || code === 48 || code === 58) {
+          if (params[i + 1] === 5) i += 2;
+          else if (params[i + 1] === 2) i += 4;
+          else break;
+        }
+      }
+    }
+    add(line.slice(start));
+    return spans;
+  }
+
+  async function logs(ws, requested = null) {
     const id = openDialog('Logs · ' + clean(ws.name), true);
     const service = element('select');
     service.setAttribute('aria-label', 'Service');
     const search = element('input');
     search.type = 'search';
-    search.placeholder = 'Filter lines';
+    search.placeholder = 'Filter this page';
     search.setAttribute('aria-label', search.placeholder);
     const lines = element('pre', 'log-output');
     lines.tabIndex = 0;
     const partial = note(`Only some logs are listed. On the host, run parcela -w ${ws.workspace} logs SERVICE to read another.`);
-    partial.hidden = true;
-    let missing;
-    let entries = [];
+    const split = note('');
+    const position = text('', 'muted');
+    const previous = button('Older', () => move(page.older));
+    const next = button('Newer', () => move(page.newer));
+    const pages = div('log-pages', previous, position, next);
+    const follow = button('Follow', () => {
+      setFollow(!following);
+      if (following) load(true);
+    });
+    const reload = button('Refresh logs', () => load(true), { glyph: 'refresh' });
+    partial.hidden = split.hidden = pages.hidden = true;
+    let missing, page, timer;
     let request = 0;
-    function filterLogs() {
+    let following = false;
+
+    function filterLogs(fromTop = false) {
       const term = search.value.toLowerCase();
-      const selected = entries.filter(line => line.toLowerCase().includes(term));
-      lines.textContent = selected.length ? selected.map(line => clean(line.replace(/\x1b\[[0-9;]*m/g, ''))).join('\n') :
-        term ? 'No matching lines.' : 'No output available.';
-      lines.scrollTop = lines.scrollHeight;
+      const selected = page.lines.filter(line => !term || line.replace(sgr, '').toLowerCase().includes(term));
+      const output = document.createDocumentFragment();
+      for (const [index, line] of selected.entries()) {
+        if (index) output.append('\n');
+        output.append(logLine(line));
+      }
+      if (!selected.length) output.append(term ? 'No matching lines.' : 'No output available.');
+      lines.replaceChildren(output);
+      lines.scrollTop = fromTop ? 0 : lines.scrollHeight;
     }
-    async function load(refresh) {
+
+    function move(cursor) {
+      setFollow(false);
+      load(false, cursor);
+    }
+
+    function setFollow(enabled) {
+      following = enabled;
+      follow.setAttribute('aria-pressed', String(enabled));
+      clearTimeout(timer);
+    }
+
+    function schedule() {
+      if (!following || id !== modal || !state) return;
+      timer = setTimeout(() => {
+        if (id !== modal || !state) return;
+        if (document.hidden) schedule();
+        else load(!service.value || service.value === missing, null, true);
+      }, 2000);
+    }
+
+    async function load(refresh, cursor = null, live = false) {
+      clearTimeout(timer);
       const turn = ++request;
-      const current = () => turn === request && id === modal && state;
-      reload.disabled = search.disabled = true;
+      const current = () => turn === request && id === modal && state && (!live || following);
+      const fromTop = !!cursor && cursor === page?.newer;
       $('#failure').hidden = true;
-      entries = [];
-      lines.textContent = 'Loading…';
+      if (!live) {
+        reload.disabled = search.disabled = pages.hidden = split.hidden = true;
+        lines.textContent = 'Loading…';
+      }
       try {
         const path = workspacePath(ws, 'logs');
         if (refresh) {
-          const preferred = service.value || (ws.teardown ? 'hooks_teardown' : failedService(ws)?.name);
+          const preferred = service.value || requested || (ws.teardown ? 'hooks_teardown' : failedService(ws)?.name);
           const list = await api(path).catch(error => {
             if (!preferred) throw error;
             return { names: [preferred], partial: true };
@@ -2178,26 +2263,46 @@
           if (preferred) service.value = preferred;
         }
         const name = service.value;
+        let result = { lines: [], page: 1, pages: 1 };
         if (name && name !== missing) {
           if (!/^[a-z0-9_-]{1,63}$/.test(name)) throw new Error('Invalid log name.');
-          const data = await api(path + '/' + name);
+          if (cursor && !/^\d{1,20}-\d{1,20}-[a-f0-9]{64}$/.test(cursor)) throw new Error('Invalid log page.');
+          result = await api(path + '/' + name + (cursor ? '/' + cursor : ''));
           if (!current()) return;
-          entries = data[name];
         }
-        filterLogs();
+        const same = live && JSON.stringify(page) === JSON.stringify(result);
+        page = result;
+        previous.disabled = !page.older;
+        next.disabled = !page.newer;
+        pages.hidden = page.pages <= 1;
+        position.textContent = 'Page ' + page.page + ' of ' + page.pages;
+        split.hidden = !page.continues_before && !page.continues_after;
+        split.textContent = 'A long line continues across pages.';
+        if (!same) filterLogs(fromTop);
       } catch (error) {
         if (current()) {
+          setFollow(false);
+          page = null;
           lines.textContent = '';
-          fail(error);
+          pages.hidden = split.hidden = true;
+          fail(cursor ? new Error('This log page is unavailable. Refresh logs to see the latest output.') : error);
         }
       } finally {
-        if (current()) reload.disabled = search.disabled = false;
+        if (current()) {
+          reload.disabled = false;
+          search.disabled = !page;
+          schedule();
+        }
       }
     }
-    const reload = button('Refresh logs', () => load(true), { glyph: 'refresh' });
-    search.addEventListener('input', filterLogs);
+    setFollow(false);
+    search.addEventListener('input', () => filterLogs(true));
     service.addEventListener('change', () => load(false));
-    panel.append(div('log-tools', service, search), partial, lines);
+    lines.addEventListener('scroll', () => {
+      if (following && lines.scrollTop + lines.clientHeight + 8 < lines.scrollHeight) setFollow(false);
+    });
+    dialog.addEventListener('close', () => clearTimeout(timer), { once: true });
+    panel.append(div('log-tools', service, search, follow), partial, pages, split, lines);
     footer.replaceChildren(reload, button('Done', closeDialog, { classes: 'primary' }));
     await load(true);
   }

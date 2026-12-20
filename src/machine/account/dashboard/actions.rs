@@ -7,7 +7,6 @@ use super::{
     retirement, worktree,
 };
 use crate::{
-    environment::logs,
     machine::{
         account::{
             Target, Withdrawal,
@@ -17,7 +16,6 @@ use crate::{
         checkout, data,
         edge::protocol::{Action, Applied},
     },
-    project::config::dns_label,
     state::private,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -28,14 +26,9 @@ use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
 mod plan;
+mod service_logs;
 #[cfg(test)]
 mod tests;
-
-// A final hook shares the log directory with the previous run, including
-// any service literally named "teardown".
-fn log_name(name: &str) -> bool {
-    name == "hooks_teardown" || dns_label(name).is_ok()
-}
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,22 +118,14 @@ impl Agent {
     fn details(&self, path: &str) -> Result<Value> {
         let (id, action) = workspace(path)?;
         let item = Catalog::open(&self.account, false)?.get(id)?;
-        if let Some(name) = action.strip_prefix("logs/") {
-            ensure!(log_name(name), "invalid_log_name");
-            return operation::tail(&self.account, id, Some(name), 200);
+        if action == "logs" || action.starts_with("logs/") {
+            return service_logs::read(
+                &catalog::runtime(&self.account, id),
+                &item,
+                action.strip_prefix("logs/"),
+            );
         }
         match action {
-            "logs" => {
-                // Bound the selector independently of the selected log's byte budget.
-                const LIMIT: usize = 512;
-                let root = catalog::runtime(&self.account, id);
-                private::existing_directory(&root)?;
-                let mut names = logs::names(&logs::directory(&root))?;
-                names.retain(|name| log_name(name));
-                let partial = names.len() > LIMIT;
-                names.truncate(LIMIT);
-                Ok(json!({"names":names,"partial":partial}))
-            }
             "plan" => plan::review(&self.account, &item),
             _ => bail!("unknown_action"),
         }

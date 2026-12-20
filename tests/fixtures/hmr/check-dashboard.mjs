@@ -278,7 +278,7 @@ async function respond(route) {
   if (workspaces.some(item => path === `/api/workspaces/${item.workspace}/logs/${action}`)) {
     assert(Object.hasOwn(logOutput, action));
     logReads.push(action);
-    return ok({ [action]: logOutput[action] });
+    return ok({ lines: logOutput[action], page: 1, pages: 1, older: null, newer: null });
   }
   throw new Error('Unexpected path ' + path);
 }
@@ -1435,7 +1435,7 @@ try {
   assert.equal(await dialog.getByText('run complete').count(), 0);
   await dialog.getByRole('combobox').selectOption('web');
   await dialog.locator('pre').filter({ hasText: bad }).waitFor();
-  await finishWorker({ json: { worker: ['stale worker output'] } });
+  await finishWorker({ json: { lines: ['stale worker output'], page: 1, pages: 1 } });
   await dialog.getByRole('searchbox').fill('listen');
   assert.equal(await dialog.locator('pre').innerText(), 'Listening');
   const finishWeb = await holdLog('web', () => click('Refresh logs', dialog));
@@ -1444,6 +1444,67 @@ try {
   await dialog.locator('pre').filter({ hasText: bad }).waitFor();
   await finishWeb({ status: 409, json: { error: 'stale log request' } });
   assert.equal(await dialog.locator('#failure').isVisible(), false);
+  // A service can have more than one private page. Output never becomes
+  // markup or an app-supplied style, and filters operate on visible text.
+  const older = '74000-1-' + 'e'.repeat(64);
+  const newer = '74000-0-' + 'e'.repeat(64);
+  let changedLog = false;
+  const latest = { lines: ['\x1b[1;32mLi\x1b[0mstening', '\x1b[31m' + bad + '\x1b[m', 'WARNING check the port'],
+    page: 2, pages: 2, older, newer: null, continues_before: true };
+  const history = { lines: ['old line', 'earlier error'], page: 1, pages: 2, older: null, newer };
+  const logRoute = /\/logs\/web(?:\/.*)?$/;
+  const pages = async route => {
+    const suffix = new URL(route.request().url()).pathname.split('/').pop();
+    assert(['web', older, newer].includes(suffix));
+    if (changedLog && suffix === older) return route.fulfill({ status: 409, json: { error: 'stale_log_page' } });
+    return route.fulfill({ json: suffix === older ? history : latest });
+  };
+  await page.route(logRoute, pages);
+  await click('Refresh logs', dialog);
+  const output = dialog.locator('pre');
+  await dialog.getByText('Page 2 of 2').waitFor();
+  await dialog.getByText(/long line continues/).waitFor();
+  assert.equal(await output.locator('.log-green.log-bold').innerText(), 'Li');
+  assert.equal(await output.locator('.log-red').innerText(), bad);
+  assert.equal(await output.locator('.log-yellow').innerText(), 'WARNING check the port');
+  assert.equal(await output.locator('a,img,script,[style]').count(), 0);
+  assert(!(await output.innerText()).includes('\x1b'));
+  const filter = dialog.getByRole('searchbox');
+  await filter.fill('listening');
+  assert.equal(await output.innerText(), 'Listening');
+  await filter.clear();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await noOverflow();
+  assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
+  await click('Older', dialog);
+  await dialog.getByText('Page 1 of 2').waitFor();
+  assert(await by('Older', dialog).isDisabled());
+  assert.equal(await output.locator('.log-red').innerText(), 'earlier error');
+  await click('Newer', dialog);
+  await dialog.getByText('Page 2 of 2').waitFor();
+  assert(await by('Newer', dialog).isDisabled());
+  changedLog = true;
+  await click('Older', dialog);
+  await dialog.getByText(/Refresh logs to see the latest/).waitFor();
+  assert.equal(await output.innerText(), '');
+  await click('Refresh logs', dialog);
+  await dialog.getByText('Page 2 of 2').waitFor();
+  await click('Follow', dialog);
+  const follow = by('Follow', dialog);
+  assert.equal(await follow.getAttribute('aria-pressed'), 'true');
+  await dialog.getByText('Page 2 of 2').waitFor();
+  latest.lines.push('live update');
+  await output.filter({ hasText: 'live update' }).waitFor({ timeout: 6500 });
+  changedLog = false;
+  // An in-flight poll may finish after the user navigates into history.
+  const finishLive = await holdLog('web', () => {});
+  await click('Older', dialog);
+  await dialog.getByText('Page 1 of 2').waitFor();
+  assert.equal(await follow.getAttribute('aria-pressed'), 'false');
+  await finishLive({ json: latest });
+  assert.equal(await output.innerText(), history.lines.join('\n'));
+  await page.unroute(logRoute, pages);
+  await page.setViewportSize({ width: 1366, height: 900 });
   await click('Done', dialog);
   await nav('Browser access');
   await click('Sign out', page.locator('main'));

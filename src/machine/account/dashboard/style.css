@@ -337,8 +337,28 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   padding: 12px 15px; border-radius: 8px; background: #0c1721; color: #e2f7f0;
   direction: ltr; unicode-bidi: isolate;
 }
-.log-output { height: min(49dvh, 480px); overflow: auto }
-.log-tools > * { flex: 1 }
+.wide:has(.log-output) { width: min(1020px, calc(100vw - 28px)) }
+.log-output {
+  height: min(56dvh, 650px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  tab-size: 4;
+  font: 13px/1.6 var(--mono);
+  font-variant-ligatures: none;
+}
+.log-bold { font-weight: 700 }
+.log-gray { color: #a4b4c1 }
+.log-red { color: #ff929a }
+.log-green { color: #76e4ae }
+.log-yellow { color: #ffce81 }
+.log-blue { color: #8abcff }
+.log-magenta { color: #e2a6ff }
+.log-cyan { color: #73ddea }
+.log-white { color: #f6f9ff }
+.log-tools > input, .log-tools > select { flex: 1 }
+.log-tools button[aria-pressed="true"] { color: var(--accent); background: var(--active) }
+.log-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px }
+.log-pages .muted { font-variant-numeric: tabular-nums }
 #notice:not(:empty) {
   pointer-events: none;
   position: fixed; z-index: 4; bottom: 25px; left: 50%; transform: translateX(-50%);
@@ -431,6 +451,8 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   #panel { padding-block: 16px }
   .checkout-actions button { flex: 1 0 auto }
   .log-tools { flex-wrap: wrap }
+  .log-tools > input { flex-basis: 100%; order: 1 }
+  .log-output { min-height: 165px; height: 40dvh; font-size: 12px; padding: 10px }
 }
 @media (max-width: 390px) {
   .filters button { padding-inline: 4px; gap: 3px }
