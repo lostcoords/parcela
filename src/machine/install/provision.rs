@@ -300,11 +300,32 @@ fn report(
     let removing = change.next.is_none();
     let item = change.next.as_ref().or(journal.installed.as_ref()).unwrap();
     let machine = &item.machine;
-    let accounts: Vec<_> = machine.accounts.iter().map(|a| json!({
-        "login": a.login, "uid": a.uid, "alias": a.alias, "enabled": a.enabled && !removing,
-        "allow_lan": a.allow_lan && !removing, "headless": a.headless && !removing, "streams": a.streams, "max_runs": a.max_runs, "max_names": a.max_names,
-        "fresh": change.proofs.contains_key(&a.id), "state": a.state(), "runtime": a.runtime()
-    })).collect();
+    let accounts: Vec<_> = machine
+        .accounts
+        .iter()
+        .map(|a| {
+            let fresh = change.proofs.contains_key(&a.id);
+            let path = |actual: std::path::PathBuf| {
+                // A read-only plan cannot reserve an enrollment UUID. Only an
+                // existing enrollment or a journaled operation has a stable ID.
+                if plan && fresh && !resuming {
+                    actual
+                        .display()
+                        .to_string()
+                        .replace(&a.id.to_string(), "<new-enrollment>")
+                        .replace(&a.id.simple().to_string(), "<new-enrollment>")
+                } else {
+                    actual.display().to_string()
+                }
+            };
+            json!({
+                "login": a.login, "uid": a.uid, "alias": a.alias, "enabled": a.enabled && !removing,
+                "allow_lan": a.allow_lan && !removing, "headless": a.headless && !removing,
+                "streams": a.streams, "max_runs": a.max_runs, "max_names": a.max_names,
+                "fresh": fresh, "state": path(a.state()), "runtime": path(a.runtime())
+            })
+        })
+        .collect();
     let files: Vec<_> = documents(machine)?
         .into_keys()
         .chain(platform::links(machine).into_keys())

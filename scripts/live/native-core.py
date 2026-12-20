@@ -180,11 +180,21 @@ accounts: [{login: alice}]
         admin(candidate, *INSTALL, failure=reason)
         assert path.read_text() == "#!/bin/sh\nexit 44\n"
         path.unlink()
-    assert admin(candidate, *INSTALL, "--plan")["changed"]
+    preview = admin(candidate, *INSTALL, "--plan")
+    assert preview["changed"] and preview == admin(candidate, *INSTALL, "--plan")
+    account, = preview["accounts"]
+    assert account["fresh"]
+    assert all("<new-enrollment>" in account[field] for field in ("state", "runtime"))
     assert not EXE.exists() and not CA.parent.exists() and not Path("/var/lib/parcela").exists()
     print("PASS shadow copies preserved and fresh plan made no installation")
 
     first = installed(candidate)
+    actual, = first["accounts"]
+    enrolled, = admin(candidate, *INSTALL, "--plan")["accounts"]
+    for field in ("state", "runtime"):
+        assert "<new-enrollment>" not in actual[field] and Path(actual[field]).is_dir()
+        assert account[field].replace("<new-enrollment>", Path(actual["runtime"]).name) == actual[field]
+        assert enrolled[field] == actual[field]
     pids = roles()
     files = [EXE, CA, Path("/var/lib/parcela/installation.json"), *map(Path, first["files"])]
     stats = snapshot(files)

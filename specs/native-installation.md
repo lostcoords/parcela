@@ -209,6 +209,11 @@ The machine allocates names and ports before setup. The supervisor registers eac
 
 Use `install --plan` with the intended options before applying a change. Stop affected runs before an upgrade, disabling an account or removal. A maintenance fence blocks new reservations without blocking stop or release. Re-run the same plan after interruption. When `resuming` is true, `pending_stage` identifies the step recorded by the installer. A null stage means there is no outstanding work in the journal after this command. The `retirements` list identifies the source, destination and current status of each directory move. A status of `lost_on_reboot` applies only to a vanished Linux runtime directory. An interrupted listener handover rolls back before a new attempt. Resolve ownership or artifact conflicts before proceeding.
 
+An initial plan marks new state and runtime paths with `<new-enrollment>`.
+The installer allocates a separate ID for each new login when it records
+the operation. A resumed plan and the completed report show the actual
+paths. Existing logins keep their paths.
+
 On Linux, check `boot_changes` for existing account agents that will
 restart or lose boot activation. Each entry names the service, its unit
 file and its enablement link. Check the proposed accounts and files for
