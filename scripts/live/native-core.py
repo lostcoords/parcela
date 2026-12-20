@@ -20,7 +20,12 @@ CA = Path("/etc/parcela/root.crt")
 POLICY = Path("/root/policy.yaml")
 PROJECT = guest.home("alice")
 PACKETS = Path("/sys/class/net/dummy0/statistics/tx_packets")
-BUNDLE = Path("/etc/ca-certificates/extracted/tls-ca-bundle.pem")
+if Path("/usr/sbin/update-ca-certificates").is_file():
+    BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
+    ANCHORS = Path("/usr/local/share/ca-certificates")
+else:
+    BUNDLE = Path("/etc/ca-certificates/extracted/tls-ca-bundle.pem")
+    ANCHORS = Path("/etc/ca-certificates/trust-source/anchors")
 INSTALL = ("install", "--policy", POLICY)
 
 
@@ -261,7 +266,7 @@ accounts: [{login: alice}]
     check_retired(fresh, data)
     print("PASS reinstall retained data, upgrade kept CA and origin, old checkout did not rerun setup")
     assert BUNDLE.read_bytes() == store
-    assert not list(Path("/etc/ca-certificates/trust-source/anchors").glob("parcela-*"))
+    assert not list(ANCHORS.glob("parcela-*"))
     after = int(PACKETS.read_text())
     assert after == before, (before, after)
     print(f"PASS unchanged system trust and zero dummy-interface packets after {before} calibration packets")

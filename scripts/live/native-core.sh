@@ -1,9 +1,9 @@
 #!/bin/bash
-# Only the isolated initramfs booted by check-native-core-vm.
+# Only a networkless, disposable Parcela systemd guest.
 set -Eeuo pipefail
 [[ $EUID == 0 && $PPID == 1 && $0 == /check ]] && grep -qw parcelavm /proc/cmdline || exit 2
 trap 'echo "FAILED line $LINENO"; journalctl -b --no-pager -n 16 -u parcela-edge -u parcela-issuer' ERR
-export PATH=/usr/local/bin:/usr/bin HOME=/root PARCELA_NO_TRUST=1
+export PATH=/usr/local/bin:/usr/bin:/usr/sbin HOME=/root PARCELA_NO_TRUST=1
 unset PARCELA_NO_UPDATE DO_NOT_TRACK
 mkdir -p /var/tmp /var/log /var/lib /usr/local/bin
 chmod 1777 /tmp /var/tmp
@@ -25,7 +25,7 @@ printf 'nameserver 192.0.2.53\noptions attempts:1 timeout:1\n' >/etc/resolv.conf
 useradd -m alice
 # Remove tools from the filesystem, including systemd's default search path
 # and the account agent's clean PATH. Only the root test driver gets Python.
-install -m700 /usr/bin/python /root/observer
+install -m700 /usr/bin/python3 /root/observer
 install -m700 /usr/bin/ss /root/listeners
 rm -f /usr/bin/{python*,idle*,pydoc*,openssl,curl*,ps,ss,pacman*,pacstrap,makepkg*}
 for tool in caddy nginx apachectl haproxy openssl node npm bun ruby gem python python3 lsof ps ss curl wget \
