@@ -26,6 +26,14 @@ Review and apply it as administrator.
 /opt/parcela/staging/parcela install --policy /etc/parcela-request.yaml
 ```
 
+Read `boot_changes` in the preview before applying the policy. An
+action of `remove` means the installer will stop the existing account
+agent and remove its `unit` and `link`. A `restart` replaces a running
+agent, for example during a binary upgrade. Unchanged services and new
+enrollments have no entry here. Check the proposed accounts for newly
+enabled agents. A [blocked plan](native-installation.md) still shows
+this preview and names the owners who need to stop their runs.
+
 A fresh enrollment defaults to on-demand startup. Omitting the setting preserves an existing choice. Explicit `false` retains the enrollment and returns it to on-demand startup. Stop that account's active runs before changing its startup mode. Disabling the account removes boot activation. Re-enrollment creates a new identity and defaults to on-demand startup again.
 
 ## Service ownership and recovery

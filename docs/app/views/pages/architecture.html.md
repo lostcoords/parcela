@@ -18,6 +18,8 @@ The owner can set a lower run limit in `~/.config/parcela/config.yaml` and choos
 
 Owners can inspect Git worktrees or jj workspaces on demand in the dashboard. The local dashboard can register a verified sibling or create a Git worktree at a reviewed commit. Both the CLI and the dashboard check the committed project ID and configuration before creating a detached Git worktree. They verify the file again before registration. New worktrees stay stopped. Creating a jj workspace can record uncommitted edits, so use `parcela create NAME` in the terminal.
 
+An administrator can preview a policy change with `parcela install --plan`. On Linux the plan lists existing boot services that would restart or be removed. If active runs block the operation, the plan names the affected logins. Each owner can use `parcela status` to find and stop their own runs. Project paths and commands stay private.
+
 When an administrator changes the HTTPS port, stopped reservations use the new port. In **Routes**, inactive names from earlier launches still count toward the account limit. Retirement shows every reserved local URL, including services dropped from the current project. The edge checks that list again when the owner confirms. If a reply is lost, the owner can review the same registration and finish retirement. Source and data stay in place.
 
 An optional final teardown hook requires a separate local confirmation. It can delete data with the owner's authority. The supervisor reserves a run slot without ports or routes. Once that run is activated the registration can only stop and retire. Recovery never replays a final hook.

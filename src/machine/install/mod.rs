@@ -67,7 +67,8 @@ pub(super) fn invocation() -> Result<PathBuf> {
 
 #[derive(Args, Default)]
 pub struct Install {
-    /// Show the preflight and planned changes without writing anything.
+    /// Preview the changes without writes. If active runs block the plan,
+    /// show the affected logins and exit with an error.
     #[arg(long)]
     plan: bool,
     /// Enroll one embedded device after installation. Reads a single-use auth
@@ -138,7 +139,8 @@ pub struct Uninstall {
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     #[arg(long, value_name = "NAME")]
     confirm_removed_device: Option<String>,
-    /// Show affected units, identities, paths and retained state without writes.
+    /// Preview affected services, identities, paths and retained state.
+    /// Active runs block removal and the plan reports their owners.
     #[arg(long)]
     plan: bool,
 }
