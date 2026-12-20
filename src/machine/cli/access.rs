@@ -76,7 +76,7 @@ mod menu {
         let title = view.title(&format!("Private dashboard · {}", safe(login)));
         if let Some(url) = private_url(remote) {
             format!(
-                "{title}  {}\n\n{}\n\nOpen this address on your device and bookmark it.\nAlready paired? Sign in with your passkey.",
+                "{title}  {}\n\n{}\n\nOpen this address in Brave and bookmark it. Your paired profile opens the dashboard directly.",
                 view.good("Tailscale"),
                 view.accent(&safe(url))
             )
@@ -93,7 +93,7 @@ mod menu {
     pub(in crate::machine::cli) fn options(view: View, ready: bool) -> String {
         let mut menu = String::from("\n");
         if ready {
-            menu.push_str(&format!("  {}  Pair a device\n", view.accent("p")));
+            menu.push_str(&format!("  {}  Pair a browser\n", view.accent("p")));
         }
         menu.push_str(&format!(
             "  {}  Get a local link for this host\n\nChoose an option or press Enter to finish  ",
@@ -114,10 +114,11 @@ mod menu {
         let text = bookmark(view, &remote, "alice");
         assert!(
             text.contains("https://dashboard.example/")
-                && text.contains("passkey")
+                && text.contains("Open this address")
+                && !text.contains("passkey")
                 && !text.contains("secret")
         );
-        assert!(options(view, true).contains("Pair a device"));
+        assert!(options(view, true).contains("Pair a browser"));
         for line in ["", "\n", "q\n"] {
             assert_eq!(Dashboard::choose(line, true).unwrap(), Dashboard::Done);
         }
@@ -127,7 +128,7 @@ mod menu {
         remote["ready"] = false.into();
         let text = bookmark(view, &remote, "alice");
         assert!(text.contains("parcela doctor") && !text.contains("https://"));
-        assert!(!options(view, false).contains("Pair a device"));
+        assert!(!options(view, false).contains("Pair a browser"));
         assert!(Dashboard::choose("p\n", false).is_err());
         assert_eq!(Dashboard::choose("L\n", false).unwrap(), Dashboard::Local);
     }

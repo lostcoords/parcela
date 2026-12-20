@@ -410,7 +410,7 @@ impl Catalog {
         Self::existing(account)?.map_or(Ok(0), |db| db.reservations())
     }
 
-    fn existing(account: &Account) -> Result<Option<Self>> {
+    pub(in crate::machine) fn existing(account: &Account) -> Result<Option<Self>> {
         let state = account.state();
         private::existing_directory(&state)?;
         if !state.join("catalog-id").try_exists()?

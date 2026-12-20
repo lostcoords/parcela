@@ -18,7 +18,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{
     io::{IsTerminal, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 pub(super) use view::{View, safe};
@@ -87,7 +87,7 @@ enum Command {
         #[arg(long, requires = "if_run")]
         confirm_previous_stop: bool,
     },
-    /// Show this workspace, or list all workspaces outside a checkout.
+    /// Show the selected workspace. Without -C or -w, list all workspaces outside a checkout.
     Status {
         /// Show full paths, workspace and run IDs, and commands for the selected run.
         #[arg(short = 'v', long)]
@@ -109,13 +109,12 @@ enum Command {
     },
     /// Get the dashboard address for your account.
     ///
-    /// Local sign-in links work only on the host running Parcela. With no
-    /// other options, redirecting output or using --json creates a one-use
-    /// local link. Keep it private.
+    /// Local sign-in links work only on the host running Parcela. Redirecting
+    /// output locally or using --json creates a one-use local link. Keep it private.
     #[cfg_attr(
         all(target_os = "linux", feature = "native-tailnet"),
         command(
-            after_help = "With private access enabled, use an interactive SSH session or ssh -t HOST parcela ui. Type p and press Enter to pair a device, or l for a local link. Bookmark the Tailscale URL and sign in directly with your passkey. To check the address in a script, use parcela --json doctor."
+            after_help = "With private access enabled, ssh HOST parcela ui prints only the verified Tailscale address.\n\nRun ssh -t HOST parcela ui and type p to pair a browser or l for a local link. To go straight to pairing, run ssh -t HOST parcela ui --pair. Approve your Brave profile once, then open the bookmark in that profile."
         )
     )]
     #[cfg_attr(
@@ -126,7 +125,7 @@ enum Command {
     )]
     Ui {
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-        /// Pair a private dashboard device in this terminal.
+        /// Pair a browser with the private dashboard in this terminal.
         #[arg(long, conflicts_with_all = ["devices", "revoke"])]
         pair: bool,
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
@@ -282,16 +281,26 @@ fn before_apply(plan: &Value, json: bool) -> Result<()> {
 }
 
 fn dashboard(json: bool) -> Result<()> {
+    let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
     let terminal = !json && std::io::stdout().is_terminal();
+    let interactive = terminal && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let bookmark_only = !json && ssh && !interactive;
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-    let private = if terminal {
+    let private = if terminal || bookmark_only {
         use access::Dashboard;
         let policy = machine_policy()?;
         let account = policy.account(ipc::uid())?;
         // Decide before requesting a local launch. Looking up a bookmark
         // must not create a ticket or begin a pairing window.
         if let Some(remote) = service(account::private_dashboard(&policy, account))? {
-            let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            if !terminal {
+                return emit(access::private_url(&remote).with_context(|| {
+                    format!(
+                        "{} Run parcela doctor for details.",
+                        access::problem(&remote)
+                    )
+                })?);
+            }
             let ready = access::private_url(&remote).is_some();
             emit(&access::bookmark(View::stdout(), &remote, &account.login))?;
             if !interactive {
@@ -318,6 +327,10 @@ fn dashboard(json: bool) -> Result<()> {
     #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
     let private = false;
 
+    ensure!(
+        !bookmark_only,
+        "No private dashboard configured. Run parcela doctor to check access or parcela --json ui for a one-use link on the host."
+    );
     let value = service(account::call(UserCommand::Ui))?;
     if json {
         return structured(&value);
@@ -329,7 +342,6 @@ fn dashboard(json: bool) -> Result<()> {
                 .context("missing local dashboard link")?,
         );
     }
-    let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
     emit(&access::launch(View::stdout(), &value, ssh, private))
 }
 
@@ -353,6 +365,26 @@ fn doctor(json: bool) -> Result<()> {
     let account = policy.account(ipc::uid())?;
     let diagnosis = service(account::diagnose(&policy, account))?;
     present(diagnosis, json, doctor::summary)
+}
+
+fn checkout_command(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\'', "'\\''");
+    format!("parcela -C '{path}'")
+}
+
+// Connecting to an agent can start it and initialize its catalog. A first
+// status check on an unregistered checkout should only inspect existing state.
+fn check_registration(account: &policy::Account, source: &Path) -> Result<()> {
+    if let Some(db) = account::catalog::Catalog::existing(account)? {
+        if db.by_path(source)?.is_some() {
+            return Ok(());
+        }
+        db.check_move(source)?;
+    }
+    let command = checkout_command(source);
+    bail!(
+        "not_started: checkout not registered. Review with {command} init, then run {command} up when ready."
+    )
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -476,7 +508,20 @@ fn run(cli: Cli) -> Result<()> {
                 |view, value| status::worktrees(view, value, verbose),
             );
         }
-        Command::Status { wait, .. } => UserCommand::Status(target()?, wait),
+        Command::Status { wait, .. } => {
+            let target = target()?;
+            if let Some(dir) = &cli.directory {
+                let Some(Target::Path(source)) = &target else {
+                    bail!(
+                        "no parcela.yaml in this checkout. Preview one with {} init",
+                        checkout_command(dir)
+                    );
+                };
+                policy::require_installed_executable()?;
+                check_registration(&ipc::account()?, source)?;
+            }
+            UserCommand::Status(target, wait)
+        }
         Command::Logs { service, lines } => UserCommand::Logs(selected()?, service, lines),
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         Command::Ui { pair: true, .. } => {
@@ -921,6 +966,70 @@ mod tests {
             assert!(pick(Some("old".into())).is_err());
             assert_eq!(pick(Some("web".into())).unwrap(), "web");
         }
+    }
+
+    #[test]
+    fn explicit_status_requires_a_manifest_before_contacting_the_agent() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("parcela.yaml"), "parent")?;
+        let project = root.path().join("Sam's shop");
+        std::fs::create_dir_all(project.join(".git"))?;
+        let path = project.to_str().unwrap();
+        for args in [
+            &["parcela", "-C", path][..],
+            &["parcela", "-C", path, "status", "--wait"],
+            &["parcela", "--json", "status", "-C", path],
+        ] {
+            let error = run(Cli::try_parse_from(args)?).unwrap_err();
+            let message = error_report(&error);
+            let message = message["error"].as_str().unwrap();
+            assert!(message.contains("no parcela.yaml") && message.contains("parcela -C "));
+            assert!(message.ends_with("Sam'\\''s shop' init"), "{message}");
+        }
+        assert_eq!(std::fs::read_dir(project)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn status_guides_a_first_start_without_creating_or_changing_registrations() -> Result<()> {
+        use account::catalog::Catalog;
+        let root = tempfile::tempdir()?;
+        let state = root.path().join("state");
+        crate::state::private::directory(&state)?;
+        let mut account = policy::tests::fixture().accounts.remove(0);
+        account.fixture_state = Some(state.clone());
+        let source = root.path().canonicalize()?.join("demo");
+        std::fs::create_dir(&source)?;
+        std::fs::write(
+            source.join("parcela.yaml"),
+            "version: 1\nproject: demo\nservices:\n  worker: {command: 'echo hello'}\n",
+        )?;
+        let check = || {
+            let error = check_registration(&account, &source)
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("not_started:"), "{error}");
+            for command in ["init", "up"] {
+                assert!(error.contains(&format!("parcela -C '{}' {command}", source.display())));
+            }
+        };
+        check();
+        assert_eq!(std::fs::read_dir(state)?.count(), 0);
+        let mut db = Catalog::open(&account, true)?;
+        check();
+        assert!(db.by_path(&source)?.is_none());
+        let id = db.register(&source, None)?.checkout.id;
+        check_registration(&account, &source)?;
+        let moved = root.path().join("moved");
+        std::fs::rename(&source, &moved)?;
+        let error = check_registration(&account, &moved)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("parcela -w {id} reconnect")),
+            "{error}"
+        );
+        Ok(())
     }
 
     #[test]
