@@ -96,7 +96,8 @@ p { line-height: 1.65 }
 .skip { position: fixed; top: -60px; left: 16px; padding: 10px; background: var(--surface); z-index: 10 }
 .skip:focus { top: 12px }
 .stack { display: grid; min-width: 0; gap: 3px; text-align: left }
-.stack > *, .url span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+.stack > * { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+.disclosure .stack > *, .checkout .stack > * { white-space: pre-wrap; overflow: visible }
 .stack strong { font-size: 14px; line-height: 1.45; color: var(--ink) }
 .stack .path { font-size: 12px }
 #gate {
@@ -195,6 +196,7 @@ article.expanded, article:hover { background: color-mix(in srgb, var(--soft) 44%
 .row { min-height: var(--row); padding-block: 10px }
 .row > .actions { gap: 6px; justify-content: end }
 .row > .actions button { font-size: 12.5px; min-height: 32px; padding: 5px 10px }
+.environment .badge { white-space: normal }
 .disclosure {
   justify-content: start;
   gap: 11px; border: none; box-shadow: none; background: transparent;
@@ -217,6 +219,9 @@ article.expanded, article:hover { background: color-mix(in srgb, var(--soft) 44%
 .tone-4 { color: light-dark(#aa5269, #f997bd) }
 .urls, .url, .local-url { display: flex; align-items: center; min-width: 0; gap: 7px }
 .url { min-width: 0; width: fit-content; max-width: 100%; gap: 3px }
+.row .url { line-height: 1.45; text-wrap: balance }
+.url .count, .urls > .count { flex: none }
+.row a.url { font-weight: 550 }
 .local-url { flex-wrap: wrap; gap: 6px 12px }
 .local-url .url { font: inherit; font-weight: 540; min-height: 29px }
 .local-url .urls { flex: none }
@@ -227,7 +232,6 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
   padding: 6px calc(var(--gap) + 25px) 24px;
   font-size: 13px;
 }
-.details .url span, dd .url span { white-space: normal; overflow-wrap: anywhere }
 .details .actions, .warning .actions { margin-top: 10px }
 .service { gap: 12px; padding-bottom: 9px; border-bottom: 1px solid var(--line) }
 .service > code { min-width: 100px; font-weight: 600 }
@@ -279,6 +283,11 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   display: grid; gap: 15px; grid-template-columns: minmax(0, 1fr);
   padding: 21px 22px; overflow: auto; overscroll-behavior: contain;
 }
+.instructions, .source-picker, .source-picker label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px }
+.source-picker code { white-space: pre-wrap }
+.terminal { border-top: 1px solid var(--line); padding-top: 15px }
+.terminal summary { cursor: pointer; color: var(--accent); font-weight: 550; font-size: 13px }
+.terminal[open] summary { margin-bottom: 12px }
 .inspection:not(:empty) { display: grid; gap: 10px }
 .inspection:empty { display: none }
 .worktree-search .search { width: min(100%, 310px) }
@@ -320,7 +329,6 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   main { padding: 29px 24px 50px }
   .page-title { margin-bottom: 22px }
   .row > .actions .glyph-logs { display: none }
-  .environment { grid-template-columns: minmax(153px, 1fr) 130px minmax(112px, 1.15fr) 156px }
   .disclosure { gap: 8px }
   .mark { width: 32px; height: 32px }
   .search { width: min(100%, 215px) }
@@ -336,6 +344,13 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   #identity { padding-block: 12px }
   main { width: 100%; margin-left: 0; padding: 23px 20px 50px }
 }
+@media (min-width: 736px) and (max-width: 1180px) {
+  .environment { grid-template-columns: minmax(0, 1fr) 130px 156px }
+  .columns.environment > :nth-child(3) { display: none }
+  .environment > .urls { grid-area: 2 / 1; padding-left: 63px }
+  .environment > .badge, .environment > .stack { grid-area: 1 / 2 / 3 }
+  .environment > .actions { grid-area: 1 / 3 / 3 }
+}
 @media (max-width: 735px) {
   .page-title { margin-bottom: 18px }
   #toolbar:not(:empty) { flex-direction: column-reverse; align-items: stretch; gap: 12px }
@@ -348,6 +363,10 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   .row > .actions { flex-wrap: nowrap; gap: 2px }
   .row > .actions button { padding-inline: 8px }
   .row > .badge { justify-self: end }
+  .environment .disclosure, .environment > .urls { grid-column: 1 / -1 }
+  .environment > .urls { grid-row: 2 }
+  .environment > .badge { justify-self: start }
+  .environment > .stack { display: flex; flex-wrap: wrap }
   .disclosure { gap: 7px }
   .stack .path { font-size: 11px }
   .details { padding: 5px 16px 20px }
@@ -378,6 +397,7 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   dl { grid-template-columns: minmax(94px, .39fr) 1fr; gap: 9px }
   .options button { padding-inline: 8px }
   #panel { padding-block: 16px }
+  .checkout-actions button { flex: 1 0 auto }
   .log-tools { flex-wrap: wrap }
 }
 @media (max-width: 390px) {

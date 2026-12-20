@@ -185,7 +185,11 @@ async function respond(route) {
       const jj = ws.vcs === 'jj';
       return ok({ workspace: ws.workspace, revision: ws.revision + Number(stale), vcs: ws.vcs,
         warning: jj ? 'Showing a partial list.' : null,
-        worktrees: jj ? [{ ...row(ws), git: null, jj_workspace: 'signup', jj_commit: 'a'.repeat(40) }] : [
+        worktrees: jj ? [
+          { ...row(ws), git: null, jj_workspace: 'signup', jj_commit: 'a'.repeat(40) },
+          { path: '/tmp/waiting', state: 'unregistered', selection: 'f'.repeat(64),
+            jj_workspace: 'waiting', jj_commit: 'b'.repeat(40) }
+        ] : [
           row(ws, 'main'), row(workspaces[1], bad), row(workspaces[3], null),
           { path: '/tmp/waiting', state: 'unregistered', selection: 'f'.repeat(64), next: 'Review the checkout, then run parcela up there.' },
           { path: '/tmp/missing', state: 'missing', workspace: workspaceId(32), active: false },
@@ -201,9 +205,11 @@ async function respond(route) {
         intent === 'share' ? { ...exampleShare, duration: 3600 } : intent === 'unshare' ? exampleShare : null;
       if (intent === 'worktree') {
         assert.deepEqual(params, params.create ? { create: 'signup' } : { register: 'f'.repeat(64) });
+        if (params.create) assert.equal(ws.vcs, 'git');
         const path = params.create ? '/tmp/project-signup' : '/tmp/waiting';
         return ok({ approval, commands: [], worktree: { create: !!params.create, name: params.create || 'waiting',
-          commit: 'b'.repeat(40), vcs: 'git', path, root: path, data_location: 'home' } });
+          commit: stale ? null : 'b'.repeat(40), vcs: ws.vcs, path, root: path, data_location: 'home',
+          jj_workspace: ws.vcs === 'jj' ? 'waiting' : null } });
       }
       return ok({ approval, sharing, environment: intent === 'up' ? privateInputs : null, commands: intent === 'teardown' ?
         [{ name: 'hooks.teardown', command: plan.data.teardown.command }] : [], source: data.command.action === 'restore' ?
@@ -356,6 +362,43 @@ try {
   assert(!html.includes(ticket) && !html.includes(csrf));
   assert.equal(await by('Copy URL').count(), 0);
   await noOverflow();
+  // A real worktree name plus its generated suffix can fill a DNS label.
+  const payments = workspaces[1];
+  const long = checkout(2, 'payments-for-international-storefront-checkout', 'storefront', 'ready', 'preview');
+  long.path = '/home/ari/workspace/storefront/checkouts/' + long.name;
+  const [longWeb] = long.endpoints;
+  workspaces[1] = long;
+  await click('Refresh');
+  const longRow = env(long.name);
+  const longLink = longRow.getByRole('link', { name: 'Open ' + longWeb.url + ' in a new tab' });
+  assert.equal(await longLink.getAttribute('href'), longWeb.url);
+  assert.equal(await longLink.textContent(), new URL(longWeb.url).host);
+  assert.equal(await longLink.getAttribute('rel'), 'noopener noreferrer');
+  for (const width of [1366, 960, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    await noOverflow();
+    for (const item of [longRow.locator('.path'), longLink.locator(':scope > span')]) {
+      assert(await item.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight));
+    }
+  }
+  await longRow.locator('.disclosure').click();
+  await longRow.getByText(longWeb.url, { exact: true }).waitFor();
+  await by('Copy URL', longRow).waitFor();
+  await noOverflow();
+  await longRow.locator('.disclosure').click();
+  workspaces[1] = payments;
+  state.workspaces = [{ ...payments, vcs: 'directory' }, { ...workspaces[3], reason: 'retirement_pending' }];
+  await click('Refresh');
+  await longRow.waitFor({ state: 'detached' });
+  await click('Add checkout');
+  await dialog.getByText('parcela init --inputs', { exact: true }).waitFor();
+  assert.equal(await dialog.locator('select').count(), 0);
+  assert.equal(await by('New worktree', dialog).count(), 0);
+  await click('Done', dialog);
+  state.workspaces = workspaces;
+  await click('Refresh');
+  await env('storefront').waitFor();
+  await page.setViewportSize({ width: 1366, height: 900 });
   await page.keyboard.press('/');
   await page.keyboard.type('49341');
   assert.equal(await page.locator('article').count(), 7);
@@ -413,6 +456,8 @@ try {
   await click('Refresh');
   await copy.waitFor({ state: 'detached' });
   assert.equal(await env('storefront').getByRole('link').count(), 0);
+  const invalid = await env('storefront').innerHTML();
+  assert(!invalid.includes(ticket) && !invalid.includes(csrf) && !invalid.includes('user@'));
   storefront.endpoints = [web];
   storefront.checkout_state = 'missing';
   await click('Refresh');
@@ -478,8 +523,38 @@ try {
   assert.equal(await dialog.getByText(bad, { exact: true }).count(), 0);
   stale = false;
   await click('Done', dialog);
+  const sourceCheckout = dialog.getByRole('combobox', { name: 'Source checkout' });
+  await click('Add checkout');
+  assert.deepEqual(await sourceCheckout.locator('option').evaluateAll(nodes => nodes.map(node => node.value)),
+    [1, 2, 3, 4, 5].map(workspaceId));
+  await dialog.locator('summary').click();
+  for (const command of ['parcela init', 'parcela init --inputs', 'parcela status --worktrees']) {
+    await dialog.getByText(command, { exact: true }).waitFor();
+  }
+  await dialog.locator('summary').click();
+  await sourceCheckout.selectOption(workspaceId(2));
+  await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
+  await click('New worktree', dialog);
+  await dialog.getByLabel('Worktree name').fill('signup');
+  await dialog.getByLabel('Worktree name').press('Enter');
+  await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
+  await dialog.getByText('/tmp/project-signup', { exact: true }).waitFor();
+  await dialog.getByText(/detached HEAD/).waitFor();
+  await click('Cancel', dialog);
+  // Even a review with an approval must identify the exact Git commit.
+  await click('Add checkout');
+  await click('New worktree', dialog);
+  await dialog.getByLabel('Worktree name').fill('signup');
+  stale = true;
+  await click('Review worktree', dialog);
+  await dialog.getByText(/Refresh and review the worktree again/).waitFor();
+  stale = false;
+  assert.equal(await by('Create worktree', dialog).count(), 0);
+  await click('Cancel', dialog);
+  await click('Add checkout');
+  assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
   assert.equal(inventories, 0);
-  await click('Browse Git worktrees', env('storefront'));
+  await click('Browse Git worktrees', dialog);
   await dialog.getByText('6 paths').waitFor();
   assert.equal(inventories, 1);
   assert.equal(await dialog.locator('img, a, .warning').count(), 0);
@@ -779,13 +854,25 @@ try {
   await dialog.getByText(/last recorded revision/).waitFor();
   await dialog.getByText('feature', { exact: true }).waitFor();
   await click('Done', dialog);
-  await click('Browse jj workspaces', preview);
+  const beforeCheckout = writes.length;
+  await click('Add checkout');
+  assert.equal(await sourceCheckout.inputValue(), workspaceId(7));
+  await dialog.getByText('parcela create NAME', { exact: true }).waitFor();
+  assert.equal(await by('New worktree', dialog).count(), 0);
+  assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
+  await click('Browse jj workspaces', dialog);
   await dialog.getByText('signup', { exact: true }).waitFor();
   await dialog.getByText('a'.repeat(40), { exact: true }).waitFor();
   await dialog.locator('.warning').getByText(/partial list/).waitFor();
   await dialog.getByText('parcela -w ' + workspaceId(7) + ' status --worktrees', { exact: true }).waitFor();
   assert.equal(inventories, 5);
-  await click('Done', dialog);
+  assert.equal(await by('New worktree', dialog).count(), 0);
+  await click('Register checkout', dialog);
+  await dialog.getByText('/tmp/waiting', { exact: true }).waitFor();
+  await dialog.getByText('b'.repeat(40), { exact: true }).waitFor();
+  await dialog.getByText(/starts stopped/).waitFor();
+  assert.equal(writes.length, beforeCheckout);
+  await confirm('Register checkout', '/api/workspaces/' + workspaceId(7) + '/worktree', { register: 'f'.repeat(64) });
   workspaces[6].checkout_state = 'replaced';
   await click('Refresh');
   await preview.getByText(/no longer matches/).waitFor();
@@ -1258,6 +1345,12 @@ try {
   await page.setViewportSize({ width: 1366, height: 900 });
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(await page.locator('a[href*=".example.test"]').count(), 0);
+  await click('Add checkout');
+  await dialog.getByText('parcela init --inputs', { exact: true }).waitFor();
+  assert.equal(await dialog.locator('select, a').count(), 0);
+  assert.equal(await by('Browse Git worktrees', dialog).count(), 0);
+  assert.equal(await by('New worktree', dialog).count(), 0);
+  await click('Done', dialog);
   await env('storefront').locator('.disclosure').click();
   assert.equal(await copy.count(), 0);
   assert.equal(inventories, 5);

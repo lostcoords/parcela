@@ -388,19 +388,34 @@
 
   function addCheckout() {
     openDialog('Add a checkout');
-    panel.append(note('In a terminal on the host, open the project folder. Review the commands, readiness checks and snapshot paths.'),
+    const sources = state.workspaces.filter(canRegisterSibling);
+    const instructions = div('instructions',
+      note('In a terminal on the host, open the project folder. Review the commands, readiness checks and snapshot paths.'),
       element('pre', 'command', 'parcela init'),
       note('If parcela.yaml is missing, adapt the example to your server. Use parcela init --prompt for setup guidance.'),
-      note('After reviewing the file, register the checkout without running any commands.'),
+      note('After reviewing the file, register the checkout without running project commands.'),
       element('pre', 'command', 'parcela init --inputs'),
       note('This prints the location for optional private settings. Refresh the dashboard to review commands before starting.'),
-      note('To list sibling Git worktrees or jj workspaces from a terminal, run this in the project folder.'),
+      note('To list sibling Git worktrees or jj workspaces, run this in the project folder.'),
       element('pre', 'command', 'parcela status --worktrees'));
-    if (!privateDevice && state.workspaces.some(canCreateWorktree)) {
-      panel.append(note('To create a Git worktree from a registered checkout, choose New worktree in Projects.'),
-        button('View projects', () => { closeDialog(); navigate('projects'); }, { glyph: 'projects' }));
+    if (!sources.length) {
+      panel.append(instructions);
+      footer.replaceChildren(button('Done', closeDialog, { classes: 'primary' }));
+      return;
     }
-    footer.append(button('Done', closeDialog, { classes: 'primary' }));
+    const actions = div('actions checkout-actions');
+    const hint = note('');
+    const source = sourcePicker(sources, ws => {
+      actions.replaceChildren(browseButton(ws, { classes: 'primary' }));
+      hint.textContent = 'Browse to register an existing checkout. New environments stay stopped until you start them.';
+      if (canCreateWorktree(ws)) {
+        actions.append(button('New worktree', () => nameWorktree([ws]), { glyph: 'plus' }));
+      } else {
+        hint.append(' To create a jj workspace, run ', code('parcela create NAME'), ' in the project folder on the host.');
+      }
+    });
+    panel.append(source, hint, actions, element('details', 'terminal',
+      element('summary', '', 'Add a different project from the terminal'), instructions));
   }
 
   function projectMark(ws) {
@@ -408,24 +423,37 @@
     return div('mark tone-' + Math.abs(hash % 5), icon(ws.role === 'preview' ? 'branch' : 'projects'));
   }
 
+  function pathLabel(path) {
+    const name = path.lastIndexOf('/') + 1;
+    const label = text(path.slice(0, name), 'path');
+    if (name) label.append(element('wbr'));
+    label.append(path.slice(name));
+    return label;
+  }
+
   function disclosure(key, title, detail, mark) {
     const toggle = button('', () => {
       expanded = expanded === key ? null : key;
       renderContent();
     }, { classes: 'disclosure', key: 'toggle-' + key });
-    toggle.append(icon('expand'), mark, div('stack', element('strong', '', title), text(detail, 'path')));
+    toggle.append(icon('expand'), mark, div('stack', element('strong', '', title), pathLabel(detail)));
     toggle.setAttribute('aria-expanded', String(expanded === key));
     toggle.title = detail;
     return toggle;
   }
 
   function localUrl(hostname) {
-    if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.localhost$/.test(hostname)) return null;
+    if (typeof hostname !== 'string' || !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.localhost$/.test(hostname)) return null;
     const portNumber = state.health.port;
     if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return null;
     const port = portNumber === 443 ? '' : ':' + portNumber;
     const expected = 'https://' + hostname + port;
     return expected === location.origin ? null : expected;
+  }
+
+  function endpointUrl({ hostname, url }) {
+    const expected = localUrl(hostname);
+    return expected && (url === expected || url === expected + '/') ? expected : null;
   }
 
   // On a paired device localhost would open a different machine.
@@ -435,17 +463,24 @@
     // sibling makes the workspace unavailable without withdrawing this URL.
     if (ws.account !== state.account.alias || ws.checkout_state !== 'verified' ||
         !ws.active || !ws.run || !ws.owner_pid || !['ready', 'unavailable'].includes(ws.state)) return null;
-    const { hostname, url, route, transport, admission } = endpoint;
+    const { route, transport, admission } = endpoint;
     if (route !== 'published' || transport !== 'loopback' || admission !== 'local') return null;
-    const expected = localUrl(hostname);
-    return expected && (url === expected || url === expected + '/') ? expected : null;
+    return endpointUrl(endpoint);
   }
 
   function urlLabel(ws, endpoint, full = false) {
     if (!endpoint) return text('No routes', 'muted');
     const href = address(ws, endpoint);
-    const title = clean(endpoint.url);
-    const value = text(full ? title : clean(endpoint.hostname));
+    const title = href || endpointUrl(endpoint);
+    if (!title) return text('Invalid local URL', 'muted');
+    const value = text(title);
+    if (!full) {
+      const [name, domain] = endpoint.hostname.split('.');
+      const host = text(name);
+      host.append(element('wbr'), '.' + domain);
+      value.replaceChildren(host);
+      if (state.health.port !== 443) value.append(':' + state.health.port);
+    }
     if (!href) {
       const node = text(value, 'url muted');
       node.title = title;
@@ -459,7 +494,10 @@
     link.title = link.href = href;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    if (!full) return link;
+    if (!full) {
+      link.setAttribute('aria-label', 'Open ' + href + ' in a new tab');
+      return link;
+    }
 
     const url = code(href);
     url.id = 'local-' + endpoint.hostname;
@@ -627,8 +665,7 @@
         checkoutInspection(ws, true);
         footer.replaceChildren(button('Done', closeDialog));
       }, { glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
-      actions.append(button(ws.vcs === 'git' ? 'Browse Git worktrees' : 'Browse jj workspaces',
-        () => browseWorktrees(ws), { glyph: 'projects', key: 'inspect-worktrees-' + ws.workspace }));
+      actions.append(browseButton(ws, { key: 'inspect-worktrees-' + ws.workspace }));
     }
     if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
       actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
@@ -655,7 +692,7 @@
         note(`${noun(items.length, 'checkout')} · ${ready} ready · ${items.filter(hasIssue).length} with issues`));
       for (const ws of visible) {
         const checkout = button('', () => navigate('environments', id, ws.workspace), { classes: 'checkout', key: 'checkout-' + ws.workspace });
-        checkout.append(div('stack', element('strong', '', clean(ws.name)), text(clean(ws.path), 'path'),
+        checkout.append(div('stack', element('strong', '', clean(ws.name)), pathLabel(clean(ws.path)),
           text(checkoutType(ws), 'muted')), workspaceBadge(ws));
         card.append(checkout);
       }
@@ -1356,7 +1393,8 @@
       if (view !== modal || !state) return;
       if (action === 'worktree') {
         const plan = review.worktree;
-        if (!plan?.path || plan.create !== Boolean(params.create) || (plan.create && plan.name !== params.create)) {
+        if (!plan?.path || !plan.root || !plan.name || plan.vcs !== ws.vcs || !dataLocation(plan.data_location) ||
+            plan.create !== Boolean(params.create) || (plan.create && (!plan.commit || plan.name !== params.create))) {
           throw new Error('Refresh and review the worktree again.');
         }
         panel.append(fields({
@@ -1662,18 +1700,44 @@
   }
 
   function canRegisterSibling(ws) {
-    return !privateDevice && ws.checkout_state === 'verified' && !retirementPending(ws) && ws.state !== 'uncertain';
+    return !privateDevice && ws.account === state.account.alias && ['git', 'jj'].includes(ws.vcs) &&
+      ws.checkout_state === 'verified' && !retirementPending(ws) && ws.state !== 'uncertain';
   }
 
   function canCreateWorktree(ws) {
     return ws.vcs === 'git' && canRegisterSibling(ws);
   }
 
+  function sourcePicker(sources, choose) {
+    const preferred = sources.find(ws => ws.workspace === expanded) || sources.find(ws => ws.project === project);
+    const select = element('select');
+    const folder = code('');
+    const labels = sources.map(ws => {
+      const name = ws.name === ws.project ? ws.name : ws.project + ' / ' + ws.name;
+      return clean(name) + (ws.vcs === 'git' ? ' · Git' : ' · jj');
+    });
+    const showPaths = new Set(labels).size !== labels.length;
+    for (const [index, ws] of sources.entries()) {
+      const option = element('option', '', labels[index] + (showPaths ? ' · ' + clean(ws.path) : ''));
+      option.value = ws.workspace;
+      option.selected = ws === preferred;
+      select.append(option);
+    }
+    function update() {
+      const ws = sources[select.selectedIndex];
+      folder.textContent = clean(ws.path);
+      choose(ws);
+    }
+    select.addEventListener('change', update);
+    update();
+    const label = element('strong', '', 'Source checkout');
+    return div('source-picker', sources.length > 1 ? element('label', '', label, select) : label, folder);
+  }
+
   function nameWorktree(sources) {
     openDialog('New Git worktree');
-    const select = element('select');
-    select.setAttribute('aria-label', 'Source checkout');
-    for (const ws of sources) select.append(element('option', '', clean(ws.name) + ' · ' + clean(ws.path)));
+    let ws;
+    const source = sourcePicker(sources, selected => { ws = selected; });
     const input = element('input');
     input.placeholder = 'signup';
     input.maxLength = 63;
@@ -1681,7 +1745,6 @@
     input.spellcheck = false;
     input.setAttribute('aria-label', 'Worktree name');
     const submit = button('Review worktree', () => {
-      const ws = sources[select.selectedIndex];
       const create = input.value.trim();
       if (!ws || !create) return;
       confirmAction(ws, 'Create Git worktree?', 'Git checks out the selected commit with a detached HEAD. Uncommitted changes stay in the original folder. The new environment starts stopped. Review its commands before running it.',
@@ -1691,12 +1754,21 @@
     input.addEventListener('input', () => {
       submit.disabled = !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(input.value.trim());
     });
-    input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) submit.click(); });
-    panel.append(element('h3', '', 'Source checkout'), sources.length === 1 ? code(clean(sources[0].path)) : select,
+    input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      submit.click();
+    });
+    panel.append(source,
       note('Commit parcela.yaml first. Parcela uses the local Git commit and creates a sibling folder.'),
       element('h3', '', 'Worktree name'), input, note('Use lowercase letters, numbers and internal hyphens.'));
     footer.append(submit);
     input.focus();
+  }
+
+  function browseButton(ws, options) {
+    return button(ws.vcs === 'git' ? 'Browse Git worktrees' : 'Browse jj workspaces',
+      () => browseWorktrees(ws), { glyph: 'projects', ...options });
   }
 
   function browseWorktrees(ws) {
