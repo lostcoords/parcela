@@ -19,6 +19,8 @@ Refresh when `Slot::renewal_due` first reports true, 60 percent through the comm
 
 Operator certificates use a separate trust store. Load a complete PEM chain in leaf-first order without the root and one protected, unencrypted private key. An `Exact` assignment accepts only that DNS name and rejects wildcard material. A `Children` assignment accepts immediate child labels and permits a matching one-label wildcard. It excludes the parent itself. An unchanged authorized binding can continue serving its previous valid chain if a reload fails. Replacing the binding or removing its trusted issuer closes that path. A new chain replaces the whole entry even if its leaf is identical.
 
+The edge checks the full chain supplied by an operator or the embedded Tailscale device. A cross-signed CA can form a valid path to an older root even if the edge also trusts that CA directly. In that case the edge verifies and serves the entire supplied path. It rejects extra certificates, a copy of the final trust anchor, missing issuers and incorrect order. The cache tracks the root that authenticated the full path.
+
 ## Explicit trust in the machine candidate
 
 Run `parcela trust --print` to see the administrator-installed public CA path. Use `parcela trust --export` to write its PEM to stdout. Both work without a terminal. Verify the SHA-256 fingerprint shown by the installer or doctor before approving trust.

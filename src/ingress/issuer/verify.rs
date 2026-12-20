@@ -99,23 +99,38 @@ impl Certificate {
         let now = UnixTime::now();
         let (leaf, issuers) = chain.split_first().context("empty certificate chain")?;
         let certificate = webpki::EndEntityCert::try_from(leaf)?;
-        let path = certificate.verify_for_usage(
-            provider.signature_verification_algorithms.all,
-            &roots.roots,
-            issuers,
-            now,
-            webpki::KeyUsage::server_auth(),
-            None,
-            None,
-        )?;
-        // Do not serve extraneous certificates, partial paths, or certificates
-        // in a different order from the one the verifier actually checked.
-        ensure!(
-            path.intermediate_certificates()
+        // A cross-signed CA may also be trusted directly. Require the supplied
+        // path during path building so webpki keeps looking after a shortcut.
+        let exact_chain = |path: &webpki::VerifiedPath<'_>| {
+            if !path
+                .intermediate_certificates()
                 .map(|cert| cert.der())
-                .eq(issuers.iter().cloned()),
-            "supply the verified chain in leaf-first order, without a root"
-        );
+                .eq(issuers.iter().cloned())
+            {
+                return Err(webpki::Error::UnknownIssuer);
+            }
+            // A supplied copy of the final trust anchor is never an issuer.
+            if let Some(last) = issuers.last() {
+                let tail = webpki::anchor_from_trusted_cert(last)?;
+                if tail.subject == path.anchor().subject
+                    && tail.subject_public_key_info == path.anchor().subject_public_key_info
+                {
+                    return Err(webpki::Error::UnknownIssuer);
+                }
+            }
+            Ok(())
+        };
+        let path = certificate
+            .verify_for_usage(
+                provider.signature_verification_algorithms.all,
+                &roots.roots,
+                issuers,
+                now,
+                webpki::KeyUsage::server_auth(),
+                None,
+                Some(&exact_chain),
+            )
+            .context("supply a valid chain in leaf-first order, without the trust anchor")?;
         let root = Arc::new(path.anchor().to_owned());
         certificate.verify_is_valid_for_subject_name(&ServerName::try_from(name)?)?;
         let mut valid = Validity::of(&parse(leaf)?);

@@ -847,3 +847,77 @@ async fn embedded_material_stays_pinned_to_one_name_slot_and_trust_store() -> Re
     assert!(load(vec![DEVICE.into()], &trust).is_err());
     Ok(())
 }
+
+#[cfg(feature = "private-ingress")]
+#[tokio::test]
+async fn embedded_cross_signed_chain_uses_the_full_verified_path() -> Result<()> {
+    use rcgen::{CertificateParams, Issuer};
+
+    const DEVICE: &str = "parcela-abcdefghij234567.tail-test.ts.net";
+    let older = ca("Older root", 3);
+    let older_key = KeyPair::generate()?;
+    let older_cert = older.self_signed(&older_key)?;
+    let older = Issuer::new(older, older_key);
+
+    // A client can trust the newer root directly or via its cross-sign.
+    let newer = ca("Newer root", 2);
+    let newer_key = KeyPair::generate()?;
+    let newer_cert = newer.self_signed(&newer_key)?;
+    let cross = newer.signed_by(&newer_key, &older)?;
+    let newer = Issuer::new(newer, newer_key);
+    let intermediate = ca("Intermediate CA", 1);
+    let ca_key = KeyPair::generate()?;
+    let middle = intermediate.signed_by(&ca_key, &newer)?;
+    let intermediate = Issuer::new(intermediate, ca_key);
+    let issuer = ca("Issuing CA", 0);
+    let signing_key = KeyPair::generate()?;
+    let issued = issuer.signed_by(&signing_key, &intermediate)?;
+    let signer = Issuer::new(issuer, signing_key);
+    let key = KeyPair::generate()?;
+    let leaf = CertificateParams::new(vec![DEVICE.into()])?.signed_by(&key, &signer)?;
+
+    let mut direct = RootCertStore::empty();
+    direct.add(newer_cert.der().clone())?;
+    let mut both = direct.clone();
+    both.add(older_cert.der().clone())?;
+    let mut legacy = RootCertStore::empty();
+    legacy.add(older_cert.der().clone())?;
+
+    let certs = Arc::new(Certificates::operator());
+    let slot = certs.reserve(DEVICE, BINDING)?;
+    let load = |chain: &str, roots| {
+        slot.load_embedded(
+            chain.as_bytes(),
+            key.serialize_pem().as_bytes(),
+            roots,
+            &provider(),
+        )
+    };
+    let short = leaf.pem() + &issued.pem() + &middle.pem();
+    let full = short.clone() + &cross.pem();
+    for invalid in [
+        leaf.pem() + &middle.pem() + &issued.pem() + &cross.pem(),
+        leaf.pem() + &issued.pem() + &cross.pem(),
+        short.clone() + &newer_cert.pem(),
+        full.clone() + &older_cert.pem(),
+        full.clone() + &cross.pem(),
+    ] {
+        assert!(load(&invalid, &both).is_err());
+    }
+    assert!(load(&full, &direct).is_err());
+    load(&full, &both)?;
+    let expected = [
+        leaf.der().clone(),
+        issued.der().clone(),
+        middle.der().clone(),
+        cross.der().clone(),
+    ];
+    for trust in [direct.clone(), legacy] {
+        assert_eq!(handshake(certs.clone(), trust, DEVICE).await?, expected);
+    }
+    // Removing the selected anchor must retire the old slot, even when
+    // a shorter path would still work for some clients.
+    assert!(load(&full, &direct).is_err());
+    assert_eq!(slot.status(), Status::Retired);
+    Ok(())
+}
