@@ -1,4 +1,4 @@
-//! Local, explicit sibling registration. The browser supplies a short name or
+//! Owner-approved sibling registration. The browser supplies a short name or
 //! an opaque selection from the registered repository's own inventory.
 use super::{Agent, browser::Session, confirmation::Stamp};
 use crate::{
@@ -165,10 +165,7 @@ pub(super) async fn prepare(
     session: &Session,
     request: Request,
 ) -> Result<Plan> {
-    ensure!(
-        matches!(session, Session::Local(_)),
-        "local_confirmation_required"
-    );
+    session.recheck().await?;
     let permit = WORKTREES
         .try_acquire()
         .map_err(|_| anyhow!("worktree_busy"))?;
@@ -185,10 +182,10 @@ pub(super) async fn apply(
     request: Request,
     proof: String,
 ) -> Result<Value> {
-    ensure!(
-        matches!(stamp.session, Session::Local(_)),
-        "local_confirmation_required"
-    );
+    // Consume the current browser's one-use approval. Stamp::begin checks
+    // this request's peer again under the operation lock before any change.
+    stamp.session.recheck().await?;
+    agent.browser.check(&stamp.session)?;
     let permit = WORKTREES
         .try_acquire()
         .map_err(|_| anyhow!("worktree_busy"))?;

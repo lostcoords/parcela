@@ -1273,7 +1273,10 @@ try {
   workspaces[0].endpoints[0].tailnet_candidate = 'https://storefront.private.example';
   await click('Refresh');
   await by('Manage access', target).waitFor();
-  assert.equal(await by('Share on tailnet', target).count(), 0);
+  assert.equal(await by('Share on Tailscale', target).count(), 0);
+  await click('End sharing', target);
+  await dialog.getByText(exampleShare.url, { exact: true }).waitFor();
+  await click('Cancel', dialog);
   // LAN uses plain text, so expiry must also invalidate views that
   // have no expiring anchor. Simulate resuming a suspended tab.
   assert.deepEqual(await page.evaluate(until => {
@@ -1502,12 +1505,17 @@ try {
   await page.setViewportSize({ width: 1366, height: 900 });
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(await page.locator('a[href*=".example.test"]').count(), 0);
+  // A paired owner may prepare a verified stopped Git sibling. Browsing
+  // and cancelling the review never commits or runs it.
+  const beforePairedReview = writes.length;
   await click('Add checkout');
-  await dialog.getByText('parcela init --inputs', { exact: true }).waitFor();
-  assert.equal(await dialog.locator('select, a').count(), 0);
-  assert.equal(await by('Browse Git worktrees', dialog).count(), 0);
-  assert.equal(await by('New worktree', dialog).count(), 0);
-  await click('Done', dialog);
+  await sourceCheckout.selectOption(workspaceId(1));
+  await click('New worktree', dialog);
+  await dialog.getByLabel('Worktree name').fill('signup');
+  await click('Review worktree', dialog);
+  await dialog.getByText('/tmp/project-signup', { exact: true }).waitFor();
+  await by('Create worktree', dialog).waitFor();
+  await click('Cancel', dialog);
   await env('storefront').locator('.disclosure').click();
   assert.equal(await copy.count(), 0);
   assert.equal(inventories, 5);
@@ -1516,9 +1524,12 @@ try {
   await dialog.getByText('payments', { exact: true }).waitFor();
   assert.equal(await dialog.locator('a').count(), 0);
   assert.equal(inventories, 6);
-  assert.equal(await by('Register checkout', dialog).count(), 0);
-  assert.equal(await by('New worktree', dialog).count(), 0);
-  await click('Done', dialog);
+  assert.equal(await by('New worktree', dialog).count(), 1);
+  await click('Register checkout', dialog);
+  await dialog.getByText('/tmp/waiting', { exact: true }).waitFor();
+  await by('Register checkout', dialog).waitFor();
+  await click('Cancel', dialog);
+  assert.equal(writes.length, beforePairedReview);
   await fullReserved(oldStore).waitFor();
   await env('storefront').getByText('Host only').waitFor();
   await env('storefront').getByText(endpoint.url, { exact: true }).waitFor();
@@ -1563,7 +1574,7 @@ try {
       return document.querySelectorAll('a[data-expires]').length;
     } finally { Date.now = clock; }
   }, exampleShare.expires_at), 0);
-  assert.equal(await by('New worktree', env('storefront')).count(), 0);
+  assert.equal(await by('New worktree', env('storefront')).count(), 1);
   await noOverflow();
   workspaces[0].shares[0].run = workspaceId(720);
   await click('Refresh');

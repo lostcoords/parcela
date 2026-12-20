@@ -921,16 +921,16 @@
 
   function shareButton(ws, ep) {
     const [grant] = grantsFor(ws, ep);
-    if (grant) return manageAccess(grant);
+    if (grant) return div('actions', manageAccess(grant), endSharing(ws, grant));
     const controls = div('actions');
     if (ws.ready && publishedOnHost(ep) && currentEndpointUrl(ws, ep)) {
       for (const network of ['lan', 'tailnet']) {
         if (!state.capabilities[network]) continue;
         const lan = network === 'lan';
         const name = lan ? 'LAN' : 'tailnet';
-        const title = 'Share on ' + name;
+        const title = lan ? 'Share on LAN' : 'Share on Tailscale';
         if (lan ? !ep.lan_candidate : !ep.tailnet_candidate) {
-          controls.append(note('Restart this environment locally to share on the ' + name + '.'));
+          controls.append(note('Stop and start this checkout to enable sharing on the ' + name + '.'));
           continue;
         }
         if (!lan && state.health.tailnet_apps === 'services' &&
@@ -1111,12 +1111,16 @@
     } else {
       card.append(note(shareAdvice(share)));
     }
+    card.append(endSharing(ws, share));
+    return card;
+  }
+
+  function endSharing(ws, share) {
     const end = live(share) ? 'End sharing' : 'Clear notice';
-    card.append(button(end, () => confirmAction(ws, end + '?',
+    return button(end, () => confirmAction(ws, end + '?',
       'Remove this address and any browser approvals. The local service keeps running.',
       end, 'unshare', { run: ws.run, share: share.id }, 'Access ended', true),
-    { classes: 'quiet danger', key: 'end-' + share.id }));
-    return card;
+    { classes: 'quiet danger', key: 'end-' + share.id });
   }
 
   function deviceStatus(device) {
@@ -1579,7 +1583,7 @@
         'Retry cleanup', 'down', { run: ws.run }, 'Cleanup requested', true);
     }
     confirmAction(ws, ws.release_pending ? 'Finish stopping?' : 'Stop environment?',
-      'Local URLs will go offline. Keep the checkout and its data.',
+      'Stop every service and end sharing for this run. Keep the folder, data and local URLs for the next start.',
       ws.release_pending ? 'Finish stop' : 'Stop environment', 'down', { run: ws.run }, 'Stop requested', true);
   }
 
@@ -1833,7 +1837,7 @@
   }
 
   function canRegisterSibling(ws) {
-    return !privateDevice && ws.account === state.account.alias && ['git', 'jj'].includes(ws.vcs) &&
+    return ws.account === state.account.alias && ['git', 'jj'].includes(ws.vcs) &&
       ws.checkout_state === 'verified' && !retirementPending(ws) && ws.state !== 'uncertain';
   }
 

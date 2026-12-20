@@ -79,8 +79,8 @@ export function application(context, page, host, state, get) {
         assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
         assert.equal(await page.getByRole('link', { name:'Open shared app' }).count(), 0);
         await page.locator('article .disclosure').first().click();
-        await button(page, 'Share on tailnet').click();
-        await confirm('Share on tailnet');
+        await button(page, 'Share on Tailscale').click();
+        await confirm('Share on Tailscale');
         await button(page, 'Manage access').click();
         await page.getByText('Waiting for a browser to request access.').waitFor();
         assert.equal(await page.getByText('Root SHA-256', {exact:true}).count(), 0);

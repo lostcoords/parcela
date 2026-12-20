@@ -93,7 +93,7 @@ access. The edge never substitutes a Service or the local issuer.
 Name the service in scripts and with `--json`. A terminal can select the
 only running HTTP service or prompt for a choice.
 
-For one approved endpoint, use **Share on tailnet** in the dashboard or
+For one approved endpoint, use **Share on Tailscale** in the dashboard or
 `parcela share tailnet SERVICE`. For the [LAN path](native-lan.md) use
 `parcela share lan SERVICE` and verify the installation trust fingerprint
 separately. A single endpoint can have one external audience. End the old

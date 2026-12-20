@@ -15,7 +15,7 @@ parcela --json status --wait
 
 A development server can expose source code or let a visitor change data. Use disposable inputs and only approve people you trust with the app's normal actions.
 
-In the [dashboard](/docs/dashboard), open **Projects** and select a name. Check the checkout path and find the service you want to share. If your account has permission, choose **Share on LAN** or **Share on tailnet**. Review the address before confirming.
+In the [dashboard](/docs/dashboard), open **Projects** and select a name. Check the checkout path and find the service you want to share. If your account has permission, choose **Share on LAN** or **Share on Tailscale**. Review the address before confirming.
 
 To use the terminal instead, find the service name in `endpoints`. The examples use `web`. Run one sharing command for the network you intend to use.
 
