@@ -52,11 +52,11 @@ In **Projects**, select a project and find a verified checkout. Choose **Browse 
 
 **Active** means a run holds the registration, including during startup and shutdown. **Stopped** means the registration has no active run. Compare the full path and workspace ID when names repeat. Unregistered checkouts have no Parcela ID. A missing, replaced or conflicting checkout needs inspection on the host before it can be used.
 
-On the local dashboard, choose **Register checkout** for an existing unregistered sibling. Review the physical folder, project path, revision and data location. A fresh one-use confirmation selects that exact checkout. If the repository, checkout or manifest changes, refresh the list and review it again. The dashboard never accepts a destination path from a browser.
+On the local or paired dashboard, choose **Register checkout** for an existing unregistered sibling. Review the physical folder, project path, revision and data location. A fresh one-use confirmation selects that exact checkout. If the repository, checkout or manifest changes, refresh the list and review it again. The dashboard never accepts a destination path from a browser.
 
 Use **New worktree** on the expanded source checkout in **Projects** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
 
-For jj, use `parcela create NAME` from the host terminal. A new workspace can record edits in the working copy, so keep that decision with the developer looking at those files. A paired dashboard can browse verified siblings and open a registered environment. Registration and creation require the local dashboard or terminal.
+For jj, use `parcela create NAME` from the host terminal. A new workspace can record edits in the working copy, so keep that decision with the developer looking at those files. The paired dashboard can register an existing jj workspace. Both registration and Git creation check the approved peer again before committing the change.
 
 Opening the list or choosing **Refresh list** asks the account agent to read the repository. Git reports the branch and commit, including detached checkouts. jj reports each workspace's last recorded commit without snapshotting edits. Neither listing checks for local changes. Use **Check Git status** on a single environment for change counts.
 
