@@ -14,6 +14,7 @@ const LINKED: &str = "Only a clean, linked jj workspace without a .git directory
 
 pub(super) fn review(checkout: &Checkout) -> Result<WorktreeRemoval> {
     let (root, git, files) = linked(checkout).map_err(|_| anyhow!(LINKED))?;
+    tree::check_sizes(&files)?;
     let (name, commit) = target(root).map_err(|_| anyhow!(CHANGED))?;
     disposable(root, &name, &commit)?;
     compare(root, &git, &commit, &files)?;

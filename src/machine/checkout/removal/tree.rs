@@ -230,17 +230,29 @@ fn control_entry(layout: &Layout<'_>, top: &Path, child: &Path) -> Result<()> {
     Ok(())
 }
 
+const FILE_LIMIT: u64 = 64 * 1024 * 1024;
+const TREE_LIMIT: u64 = 256 * 1024 * 1024;
+const LIMIT_MESSAGE: &str = "Keep the folder and inspect it on the host. Dashboard removal checks up to 64 MiB per file and 256 MiB per worktree.";
+
+pub(super) fn check_sizes(files: &Files) -> Result<()> {
+    let mut remaining = TREE_LIMIT;
+    for file in files.values() {
+        ensure!(file.bytes <= FILE_LIMIT, "{LIMIT_MESSAGE}");
+        remaining = remaining.checked_sub(file.bytes).context(LIMIT_MESSAGE)?;
+    }
+    Ok(())
+}
+
 /// Compute the Git blob ID over exact bytes, including symlink targets,
 /// independent of the VCS's mtime cache or working-copy filters.
 fn blob<D: Digest>(
     path: &Path,
-    remaining: &mut u64,
+    expected_size: u64,
     buffer: &mut [u8],
 ) -> Result<(&'static str, String)> {
     let meta = path.symlink_metadata()?;
     let size = meta.len();
-    *remaining = remaining.checked_sub(size).context(UNSUPPORTED)?;
-    ensure!(size <= 64 * 1024 * 1024, "{UNSUPPORTED}");
+    ensure!(size == expected_size && size <= FILE_LIMIT, "{CHANGED}");
     let mut hash = D::new();
     hash.update(format!("blob {size}\0"));
     let mode = if meta.is_symlink() {
@@ -292,7 +304,6 @@ pub(super) fn compare(
     mut recorded: Recorded<'_>,
 ) -> Result<()> {
     ensure!(recorded.len() == files.len(), "{DIRTY}");
-    let mut remaining = 256 * 1024 * 1024u64;
     let mut buffer = vec![0; 64 * 1024];
     // Open only paths found in the physical walk, never paths from a template.
     let mut objects = Vec::new();
@@ -306,13 +317,12 @@ pub(super) fn compare(
             .context(DIRTY)?;
         let expected = recorded.remove(relative).context(DIRTY)?;
         let (mode, id) = match commit.len() {
-            40 => blob::<Sha1>(path, &mut remaining, &mut buffer),
-            64 => blob::<sha2::Sha256>(path, &mut remaining, &mut buffer),
+            40 => blob::<Sha1>(path, file.bytes, &mut buffer),
+            64 => blob::<sha2::Sha256>(path, file.bytes, &mut buffer),
             _ => anyhow::bail!("{CHANGED}"),
         }
         .map_err(|_| anyhow!(DIRTY))?;
         ensure!(expected == (mode, id.as_str()), "{DIRTY}");
-        ensure!(file.bytes <= 64 * 1024 * 1024, "{UNSUPPORTED}");
         objects.push((id, file.bytes as usize));
         size += file.bytes;
         if size >= 4 * 1024 * 1024 || objects.len() == 4096 {

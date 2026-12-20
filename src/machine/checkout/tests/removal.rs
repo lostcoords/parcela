@@ -321,6 +321,63 @@ fn git_clean_line_endings_can_still_contain_unrecorded_bytes() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn protects_commits_reachable_only_from_the_linked_reset_or_fetch_metadata() -> Result<()> {
+    for reference in ["ORIG_HEAD", "FETCH_HEAD"] {
+        let repo = Repo::new(false);
+        let linked = sibling(&repo)?;
+        let plan = WorktreeRemoval::review(&linked)?;
+        run(
+            &repo,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "save",
+            ],
+        );
+        let oid = run(&repo, &["rev-parse", "HEAD"]);
+        let oid = oid.trim();
+        run(&repo, &["reset", "--hard", &plan.commit]);
+        run(&repo, &["reflog", "expire", "--expire=all", "HEAD"]);
+        if reference == "FETCH_HEAD" {
+            let git = PathBuf::from(run(&repo, &["rev-parse", "--absolute-git-dir"]).trim());
+            fs::remove_file(git.join("ORIG_HEAD"))?;
+            fs::write(
+                git.join("FETCH_HEAD"),
+                format!("{oid}\t\tbranch 'pending'\n"),
+            )?;
+        }
+        assert!(plan.remove(&linked).is_err(), "{reference}");
+        run(&repo, &["branch", "saved", oid]);
+        WorktreeRemoval::review(&linked)?.remove(&linked)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn compares_multi_megabyte_worktree_and_names_the_size_limit() -> Result<()> {
+    let repo = Repo::new(false);
+    fs::write(repo.root.join("asset.bin"), vec![0x42; 5 * 1024 * 1024])?;
+    repo.run("git", &["add", "."]);
+    repo.commit("asset");
+    let linked = sibling(&repo)?;
+    let plan = WorktreeRemoval::review(&linked)?;
+    let file = plan.root.join("asset.bin");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)?
+        .set_len(64 * 1024 * 1024 + 1)?;
+    let error = WorktreeRemoval::review(&linked).unwrap_err();
+    assert!(error.to_string().contains("64 MiB"), "{error}");
+    assert!(file.is_file());
+    Ok(())
+}
+
 fn jj_linked(repo: &Repo) -> Result<Checkout> {
     fs::write(repo.root.join(".gitignore"), "private/\n")?;
     symlink("readme", repo.project.join("src/link"))?;

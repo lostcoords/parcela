@@ -276,18 +276,31 @@ fn read_capture(
             "cannot bound backend output reads"
         );
     }
+    let mut events = [stdout.as_raw_fd(), stderr.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut exited = None;
     let status = loop {
-        for (pipe, bytes) in [
+        for (event, (pipe, bytes)) in events.iter_mut().zip([
             (&mut stdout as &mut dyn Read, &mut out),
             (&mut stderr as &mut dyn Read, &mut err),
-        ] {
+        ]) {
+            if event.fd < 0 {
+                continue;
+            }
             let mut buffer = [0u8; 8192];
             loop {
                 match pipe.read(&mut buffer) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        // Poll ignores negative descriptors. A closed pipe
+                        // would otherwise keep reporting POLLHUP.
+                        event.fd = -1;
+                        break;
+                    }
                     Ok(count) => {
                         ensure!(bytes.len() + count <= limit, "backend response too large");
                         bytes.extend_from_slice(&buffer[..count]);
@@ -309,7 +322,16 @@ fn read_capture(
             !remaining.is_zero(),
             "{program} did not finish before the deadline"
         );
-        std::thread::sleep(Duration::from_millis(10).min(remaining));
+        // Large object reads can fill a pipe many times. Wait for the next
+        // bytes, while checking child exit at least as often as before.
+        let timeout = remaining.as_millis().clamp(1, 10) as libc::c_int;
+        // SAFETY: the owned pipes and both entries live through this call.
+        if unsafe { libc::poll(events.as_mut_ptr(), 2, timeout) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error.into());
+            }
+        }
     };
     Ok(std::process::Output {
         status,

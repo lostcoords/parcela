@@ -39,6 +39,7 @@ impl WorktreeRemoval {
             return jj::review(checkout);
         }
         let (root, disk) = linked_git_root(checkout).map_err(|_| anyhow!(UNSUPPORTED))?;
+        tree::check_sizes(&disk)?;
         let git = discovery::dashboard(root, "git").map_err(|_| anyhow!(CHANGED))?;
         let mut selected = git.entries.iter().filter(|entry| {
             entry.source == root || entry.source.canonicalize().is_ok_and(|path| path == root)
@@ -163,6 +164,37 @@ fn compare_git(root: &Path, commit: &str, disk: &tree::Files) -> Result<()> {
     tree::compare(root, &root.join(".git"), commit, disk, recorded)
 }
 
+// A reset or fetch can leave a commit reachable only through metadata
+// private to this linked checkout, even after its HEAD reflog expires.
+fn saved_heads(root: &Path, width: usize) -> Result<Vec<String>> {
+    use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt};
+    let control = pointer(&root.join(".git"), "gitdir: ")?;
+    let mut heads = Vec::new();
+    for name in ["ORIG_HEAD", "FETCH_HEAD"] {
+        let path = control.join(name);
+        if missing(&path) {
+            continue;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        ensure!(file.metadata()?.is_file(), "{CHANGED}");
+        let mut bytes = Vec::new();
+        file.take(256 * 1024 + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= 256 * 1024, "{UNSUPPORTED}");
+        for line in bytes.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            let id = line.split(|&b| b == b'\t').next().context(CHANGED)?;
+            ensure!(
+                heads.len() < 1024 && id.len() == width && id.iter().all(u8::is_ascii_hexdigit),
+                "{UNSUPPORTED}"
+            );
+            heads.push(std::str::from_utf8(id)?.to_owned());
+        }
+    }
+    Ok(heads)
+}
+
 // Deleting Git's per-worktree metadata drops its HEAD reflog too. Protect
 // commits left behind by switching away from a detached HEAD. Do not use
 // --reflog, which also includes unrelated worktrees and branch history.
@@ -180,7 +212,9 @@ fn check_reachability(root: &Path, commit: &str) -> Result<()> {
             "HEAD",
         ],
     )?;
+    let heads = saved_heads(root, commit.len())?;
     let mut revisions = vec!["rev-list", "-1", commit];
+    revisions.extend(heads.iter().map(String::as_str));
     for oid in std::str::from_utf8(&history)
         .map_err(|_| anyhow!(CHANGED))?
         .lines()
@@ -195,7 +229,7 @@ fn check_reachability(root: &Path, commit: &str) -> Result<()> {
     revisions.extend(["--not", "--branches", "--tags", "--remotes"]);
     ensure!(
         inspect(root, &revisions)?.is_empty(),
-        "Create a branch or tag for unsaved commits in this worktree’s HEAD history first."
+        "Create a branch or tag for commits that only this worktree still references."
     );
     Ok(())
 }
