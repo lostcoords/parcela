@@ -182,11 +182,12 @@ class Browser:
 
 
 class Terminal:
-    def __init__(self, login):
+    def __init__(self, login, *, menu=False):
         self.fd, slave = pty.openpty()
         self.proc = subprocess.Popen(
             ["setpriv", "--reuid=" + login, "--regid=" + login, "--init-groups",
-             "env", "HOME=/home/" + login, "USER=" + login, "parcela", "ui", "--pair"],
+             "env", "HOME=/home/" + login, "USER=" + login, "PARCELA_NO_TRUST=1",
+             "SSH_TTY=/dev/pts/0", "parcela", "ui", *([] if menu else ["--pair"])],
             stdin=slave, stdout=slave, stderr=slave, cwd=home(login))
         os.close(slave)
 
@@ -205,6 +206,15 @@ class Terminal:
             assert len(buf) < 8192
         return buf.decode()
 
+    def choose(self, host, choice):
+        menu = self.read("Enter to finish")
+        assert "#login=" not in menu and ".localhost" not in menu
+        if host:
+            assert "https://" + host + "/" in menu and "Pair a device" in menu
+        else:
+            assert "parcela doctor" in menu and "Pair a device" not in menu and "https://" not in menu
+        os.write(self.fd, choice.encode("ascii") + b"\n")
+
     def __enter__(self):
         return self
 
@@ -217,7 +227,9 @@ class Terminal:
 
 def approve(browser, host, *, cancel=False, competing=False):
     login = browser.login
-    with Terminal(login) as terminal:
+    with Terminal(login, menu=not cancel) as terminal:
+        if not cancel:
+            terminal.choose(host, "p")
         assert host in terminal.read("invitation expires")
         if competing:
             with Terminal("bob") as second:
@@ -240,6 +252,16 @@ def approvals(host):
     running = cli("alice", "up")
     assert running["ready"] and not running["shares"]
     run("alice", "parcela", "ui", "--pair", success=False)
+    with Terminal("alice", menu=True) as terminal:
+        terminal.choose(host, "")
+        assert terminal.proc.wait(timeout=6) == 0
+    assert not devices("alice")
+    with Terminal("alice", menu=True) as terminal:
+        terminal.choose(host, "l")
+        assert ".localhost" in terminal.read("#login=")
+        assert terminal.proc.wait(timeout=6) == 0
+    for launch in (cli("alice", "ui")["launch"], run("alice", "parcela", "ui")):
+        assert ".localhost" in launch and "#login=" in launch and host not in launch
     with Browser("alice", host, 3) as abandoned:
         abandoned.step("start")
         approve(abandoned, host, cancel=True, competing=True)
@@ -321,6 +343,9 @@ def reopen(host):
         def audit(owner):
             return cli(owner, "ui", "--devices")
         poll(lambda: not audit("alice")["connected"])
+        with Terminal("alice", menu=True) as terminal:
+            terminal.choose(None, "p")
+            assert terminal.proc.wait(timeout=6) != 0
         suspended = cli("alice", "ui", "--revoke", "vm-peer-1")
         assert suspended["pending"] and suspended["suspended"] == "vm-peer-1"
         assert "parcela ui --revoke vm-peer-1" in suspended["next"]

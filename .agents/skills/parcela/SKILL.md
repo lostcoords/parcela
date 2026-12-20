@@ -79,9 +79,9 @@ Match the run immediately before stopping it. This ends its grants and keeps the
 
 ### Keep access private
 
-Have the owner run `parcela ui` in a private terminal and open the single-use link on that same computer. Over SSH the link still points to the server's loopback address. Never send it to another device or include it in a report. Keep the JSON `launch` field private too.
+Have the owner run `parcela ui` in a private terminal and choose `l` if prompted for a local link. A `.localhost` link works only on the server itself. Piping the command or requesting JSON creates a local sign-in link. Never send it to another device or include it in a report. Keep the JSON `launch` field private too.
 
-For the optional private dashboard pilot, the administrator must enable the installation's embedded Tailscale device and approve the owner's account. Check the private dashboard URL and certificate with `parcela doctor` on the host. Only the owner should run `parcela ui --pair` there. Have them create a passkey at the device URL and compare the identity and code before approving the browser. Pairing grants no app access. **Host only** links belong to the server. Live Mac access still needs verification.
+For the optional private dashboard pilot, the administrator must enable the installation's embedded Tailscale device and approve the owner's account. Check the private dashboard URL and certificate with `parcela doctor` on the host. Have the owner run `parcela ui` over SSH and press `p`, then Enter, to pair a device. The direct shortcut is `parcela ui --pair`. Never start a pairing window for a simple address lookup. Have them create a passkey at the device URL and compare the identity and code before approving the browser. Pairing grants no app access. **Host only** links belong to the server. Live Mac access still needs verification.
 
 For an explicitly authorized share, confirm the installation, network, service, run and audience. Check `lan` or `tailnet_candidate` and `tailnet_apps` in the relevant output. Confirm the operator zone or exact Service assignment with the administrator. Select only the command for the approved audience.
 

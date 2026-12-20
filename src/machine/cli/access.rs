@@ -23,17 +23,117 @@ pub(super) fn launch(view: View, response: &Value, ssh: bool, private: bool) -> 
     if ssh {
         lines.push("Over SSH, .localhost points to the computer running your browser.".into());
     }
-    if private {
-        lines.push(format!(
-            "For another device, check {} and run {} here.",
-            view.accent("parcela doctor"),
-            view.accent("parcela ui --pair")
-        ));
-    } else if ssh {
+    if ssh && !private {
         lines.push("This account has no private dashboard configured.".into());
     }
     lines.join("\n")
 }
+
+pub(super) fn private_url(remote: &Value) -> Option<&str> {
+    remote["url"]
+        .as_str()
+        .filter(|url| remote["ready"] == true && url.starts_with("https://"))
+}
+
+pub(super) fn problem(remote: &Value) -> &'static str {
+    match remote["reason"].as_str() {
+        Some("private_agent_unavailable") => {
+            "The user service has not connected. Check the boot service and credential store."
+        }
+        Some("certificate_unavailable") => {
+            "The device certificate is unavailable. Check HTTPS approval and issuance."
+        }
+        _ => {
+            "The private device is unavailable. Check the proxy, device enrollment and network access."
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+mod menu {
+    use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(in crate::machine::cli) enum Dashboard {
+        Pair,
+        Local,
+        Done,
+    }
+
+    impl Dashboard {
+        pub(in crate::machine::cli) fn choose(line: &str, ready: bool) -> Result<Self> {
+            match line.trim().to_ascii_lowercase().as_str() {
+                "" | "q" => Ok(Self::Done),
+                "p" | "pair" if ready => Ok(Self::Pair),
+                "p" | "pair" => bail!("private dashboard unavailable, run parcela doctor"),
+                "l" | "local" => Ok(Self::Local),
+                _ => bail!("no dashboard selected, run parcela ui to try again"),
+            }
+        }
+    }
+
+    pub(in crate::machine::cli) fn bookmark(view: View, remote: &Value, login: &str) -> String {
+        let title = view.title(&format!("Private dashboard · {}", safe(login)));
+        if let Some(url) = private_url(remote) {
+            format!(
+                "{title}  {}\n\n{}\n\nOpen this address on your device and bookmark it.\nAlready paired? Sign in with your passkey.",
+                view.good("Tailscale"),
+                view.accent(&safe(url))
+            )
+        } else {
+            format!(
+                "{title}  {}\n{}\nRun {} for details.",
+                view.warn("Unavailable"),
+                problem(remote),
+                view.accent("parcela doctor")
+            )
+        }
+    }
+
+    pub(in crate::machine::cli) fn options(view: View, ready: bool) -> String {
+        let mut menu = String::from("\n");
+        if ready {
+            menu.push_str(&format!("  {}  Pair a device\n", view.accent("p")));
+        }
+        menu.push_str(&format!(
+            "  {}  Get a local link for this host\n\nChoose an option or press Enter to finish  ",
+            view.accent("l")
+        ));
+        menu
+    }
+
+    #[test]
+    fn looking_up_a_bookmark_never_starts_a_pairing_or_prints_a_local_ticket() {
+        use serde_json::json;
+        let view = View {
+            width: 60,
+            color: false,
+        };
+        let mut remote =
+            json!({"ready":true,"url":"https://dashboard.example/", "launch":"secret"});
+        let text = bookmark(view, &remote, "alice");
+        assert!(
+            text.contains("https://dashboard.example/")
+                && text.contains("passkey")
+                && !text.contains("secret")
+        );
+        assert!(options(view, true).contains("Pair a device"));
+        for line in ["", "\n", "q\n"] {
+            assert_eq!(Dashboard::choose(line, true).unwrap(), Dashboard::Done);
+        }
+        assert_eq!(Dashboard::choose("P\n", true).unwrap(), Dashboard::Pair);
+        assert_eq!(Dashboard::choose("l\n", true).unwrap(), Dashboard::Local);
+        assert!(Dashboard::choose("yes\n", true).is_err());
+        remote["ready"] = false.into();
+        let text = bookmark(view, &remote, "alice");
+        assert!(text.contains("parcela doctor") && !text.contains("https://"));
+        assert!(!options(view, false).contains("Pair a device"));
+        assert!(Dashboard::choose("p\n", false).is_err());
+        assert_eq!(Dashboard::choose("L\n", false).unwrap(), Dashboard::Local);
+    }
+}
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+pub(super) use menu::{Dashboard, bookmark, options};
 
 fn expiry(value: &Value) -> String {
     value

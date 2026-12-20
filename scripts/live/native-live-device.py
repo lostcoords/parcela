@@ -96,7 +96,8 @@ def authorize(receipt, peer):
 
 
 def approve(host, peer, reject):
-    with Terminal("alice") as terminal:
+    with Terminal("alice", menu=True) as terminal:
+        terminal.choose(host, "p")
         assert host in terminal.read("invitation expires")
         send("invitation")
         code = wait("compare")["code"]

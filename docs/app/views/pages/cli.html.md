@@ -86,9 +86,19 @@ The extra `--confirm-previous-stop` flag is only for [a specific recovery after 
 
 ## ui
 
-`parcela ui` prints a one-use link to your [dashboard](/docs/dashboard). Open it on the computer where the command ran. If you run the command over SSH, opening a `.localhost` link on your laptop takes you to the laptop itself. Keep the link private, including the `launch` field in JSON.
+Run `parcela ui` in a private terminal. On a local installation, open the one-use link on the computer running Parcela. A `.localhost` address in an SSH session won't reach the server from your laptop.
 
-With the [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) enabled for your account, run `parcela ui --pair` on the host to approve a browser on another device. `ui --devices` lists control devices. `ui --revoke NODE` withdraws a device's access. App visitors have separate approvals.
+With [private access](/docs/shared-machines#pair-a-browser-over-ssh) enabled for your login, the terminal shows the verified Tailscale address. Bookmark it. Choose what to do next.
+
+| Press | Result |
+| --- | --- |
+| `p`, then Enter | Pair a device. Keep the terminal open until you approve the matching code. |
+| `l`, then Enter | Create a one-use link for a browser on the server. |
+| Enter | Finish without creating a link or starting a pairing request. |
+
+The shortcut `parcela ui --pair` starts pairing directly. Use `parcela ui --devices` to list control devices. Use `parcela ui --revoke NODE` to withdraw a device's access. App visitors have separate approvals.
+
+Redirecting `parcela ui` or using `parcela --json ui` requests a **local sign-in link**. Keep the URL and the JSON `launch` field private. To read the private address in a script, check `remote_dashboard.ready` in `parcela --json doctor` before reading `remote_dashboard.url`.
 
 ## doctor
 

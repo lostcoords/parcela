@@ -112,7 +112,8 @@ class Browser:
 
 
 def approve(browser, host, reject):
-    with Terminal("alice") as terminal:
+    with Terminal("alice", menu=True) as terminal:
+        terminal.choose(host, "p")
         assert host in terminal.read("invitation expires")
         code = browser.step("pair")
         identity = terminal.read("Enter cancels")

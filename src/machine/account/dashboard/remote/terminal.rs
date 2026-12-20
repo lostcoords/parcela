@@ -3,6 +3,7 @@
 //! through the durable commit. No URL contains a pairing secret.
 use super::*;
 use crate::machine::account::{Command, Request, connect, link};
+use crate::machine::cli::{View, safe};
 use parcela_passkey::Window;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,16 +54,30 @@ pub(in crate::machine) async fn pair() -> Result<()> {
     else {
         bail!("private dashboard unavailable or another pairing is active")
     };
+    let view = View::stderr();
+    let host = safe(&host);
+    let account = safe(&account);
+    let url = view.accent(&format!("https://{host}/"));
     eprintln!(
-        "Pair a control device for {account} on {tailnet}\nOpen https://{host}/ on your device and choose Pair this device.\nKeep this terminal open. This invitation expires in five minutes."
+        "\n{}\n{}\n\n{url}\n\n1. Open the address in Brave on your device. Check the hostname.\n2. Choose First visit on this device? and then Pair this device.\n3. Create a passkey. Compare the code and identity before approving.\n\nKeep this terminal open. This invitation expires in five minutes.",
+        view.title("Pair a device"),
+        view.fields(&[("Account", account.clone()), ("Tailnet", safe(&tailnet))])
     );
     let Prompt::Compare { node, user, code } =
         timeout(Duration::from_secs(301), ipc::read(&mut stream)).await??
     else {
         bail!("pairing expired or cancelled")
     };
-    eprintln!("Approve {node} (user {user}) for {account} on {host}?\nComparison code  {code}");
-    eprint!("If the identity and code both match, enter the code to approve. Enter cancels. ");
+    let identity = format!(
+        "Approve {} (user {user}) for {account} on {host}?",
+        safe(&node)
+    );
+    eprintln!(
+        "\n{}\n\nComparison code  {}\n",
+        view.title(&identity),
+        safe(&code)
+    );
+    eprint!("If both match, type the code to approve. Enter cancels. ");
     std::io::stderr().flush()?;
     // The account owns the deadline. Stop waiting for a human as soon
     // as it cancels this prompt, including on a control-channel reset.
@@ -92,7 +107,10 @@ pub(in crate::machine) async fn pair() -> Result<()> {
         ),
         "approval unavailable, review parcela ui --devices before retrying"
     );
-    eprintln!("Paired. Sign in from the approved device at https://{host}/.");
+    eprintln!(
+        "{}\nSign in with your passkey. You can close this terminal and bookmark the address.\n{url}",
+        view.good("Device paired.")
+    );
     Ok(())
 }
 

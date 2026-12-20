@@ -41,21 +41,21 @@ After a reboot, the user service can answer requests without a desktop login. Ap
 
 ## Pair a browser over SSH
 
-Running `parcela ui` over SSH gives you a one-use link for a browser on the server. Keep it private. Opening a loopback link on your Mac takes you back to the Mac.
+Open the server's dashboard directly in Brave on your Mac. You need SSH for the first approval. After that, use your bookmark and passkey. A `.localhost` link opens on the Mac itself.
 
-The **optional private dashboard pilot** uses the server's embedded Tailscale device. An administrator must install the Linux `native-tailnet` build, [enroll the device](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) and enable both headless operation and dashboard access for your login. The device has its own HTTPS name. You don't need a custom domain or an app share.
+The administrator installs the Linux `native-tailnet` build, [enrolls the server's own device](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) and enables dashboard access and startup at boot for your login. The Mac needs Tailscale and permission to reach that device over HTTPS. You don't need a custom domain, a shared app or a copy of Parcela on the Mac.
 
-Live access from a Mac and sign-in with a hardware passkey still need verification. To try the pilot, connect the Mac to the approved tailnet.
+Live access from a Mac and sign-in with a hardware passkey still need verification.
 
-![The owner compares a code over SSH. Later dashboard sessions use the approved browser and its passkey.](../diagrams/native-private.mmd)
+![Compare the code in the SSH terminal with Brave. Later dashboard sessions use a passkey. App visitors request access separately.](../diagrams/native-private.mmd)
 
-1. Sign in to the server over SSH as the enrolled developer. Run `parcela doctor`. Check the private dashboard address, connection and certificate. Stop if private access is unavailable.
-2. Run `parcela ui --pair` in the interactive SSH terminal. Keep the terminal open.
-3. On the Mac, open the exact HTTPS device address shown in the terminal. In Brave, check the certificate, then choose **Pair this device** and create a passkey.
-4. Verify the host, account, Tailscale device and user in the terminal. Compare the codes on both screens. If everything matches, type the code in the SSH terminal. Press Enter without a code to cancel. The invitation lasts five minutes.
-5. Sign in at the device address with your passkey. You can bookmark that address and close the SSH connection.
+1. Connect to the server over SSH as your enrolled user and run `parcela ui`. Check the account and the Tailscale address. If private access is unavailable, run `parcela doctor` and check **Private access** and **Private TLS**.
+2. Choose **Pair a device** by typing `p` and pressing Enter. Keep the SSH terminal open. The invitation lasts five minutes.
+3. On the Mac, open the exact HTTPS address in Brave. Check the hostname and certificate. Expand **First visit on this device?**, select **Pair this device** and create a passkey.
+4. Compare the host, account, Tailscale identity and code on both screens. Type the matching code in the terminal to approve. Press Enter without a code to cancel.
+5. Sign in with your passkey. Bookmark the address and close SSH.
 
-The device URL contains no sign-in token. Each new session requires the passkey. A paired browser still needs approval to open a shared app. Local app URLs say **Host only** because `.localhost` on the Mac points to the Mac.
+The bookmark has no sign-in token. Each new session needs your passkey. To open an app from the Mac, request [separate access](/docs/sharing). App links marked **Host only** belong to the server.
 
 ## Remove a device
 

@@ -2,7 +2,7 @@
 
 The Linux candidate runs on a disposable installation. The ordinary native
 build works offline. It has no embedded network dependency. An operator can
-build `native-headless` for boot-time account agents, `native-lan` for a
+build `native-headless` for user services that start at boot, `native-lan` for a
 private link, or `native-tailnet` for a single installation device and
 headless accounts. For the [private review inbox](native-review-control.md#install-the-inbox-in-a-disposable-machine)
 the Linux x86-64 `native-review` build includes `native-tailnet`. LAN and
@@ -26,7 +26,8 @@ name and use the installation device name for the remote one.
 1. As the enrolled account, run `parcela doctor`. Check the private
    dashboard URL, certificate status and account connection. If the device
    is offline, resolve that first. A local project can still run.
-2. Run `parcela ui --pair` in the interactive server terminal. In Brave
+2. Run `parcela ui` in the interactive SSH terminal. Press `p` then Enter to
+   pair a device, or use `parcela ui --pair` directly. In Brave
    visit the exact HTTPS device origin shown. Check the certificate.
    Choose **Pair this device** and create a passkey.
 3. Compare the host, account, network identity, user number and code on
@@ -36,6 +37,12 @@ name and use the installation device name for the remote one.
    now close. The URL contains no capability. Each new session requires
    authentication, including after reboot. No SSH tunnel, worktree Service,
    custom domain or shared local sign-in link is part of this flow.
+
+An interactive `parcela ui` on a private account reads the verified address
+before issuing any sign-in ticket. Enter exits. Press `l` then Enter for a
+local link. An unavailable private endpoint never starts pairing or falls
+back to local sign-in. Pipes and `--json ui` keep the local link contract.
+Use `parcela --json doctor` for a read-only address lookup.
 
 In **Browser access**, review the paired node and user before revoking
 a device. The signed-in browser may revoke itself. From the account CLI,
@@ -167,7 +174,7 @@ scripts/check-install-vm --archive "$ARCHIVE" "$BOOTSTRAP" "$PYTHON" "$SUDO_PACK
 
 | Check | What it exercises |
 | --- | --- |
-| Two boots | Two account agents without interactive logins, independent browser credentials, interrupted approval, targeted revocation, offline suspension and cold reconnect |
+| Two boots | Two user services without interactive logins, independent browser credentials, interrupted approval, targeted revocation, offline suspension and cold reconnect |
 | `--apps` | Two Services, separate browser approvals, cookie boundaries, SSE revocation, two wildcard zones, guest DNS loss, missing and wrong operator PEMs, failed renewal and repair |
 | `--recovery` | Missing Service approval, cancellation during activation, delayed withdrawal, an unaffected sibling event stream and account, failed withdrawal, local reuse and verified device reopen |
 | `--logout` | Busy workspace refusal, interrupted withdrawal, helper parent death, failed sign-out, cold boot during removal, retry, policy disablement, a lost reply and explicit administrator confirmation for the matching device only |

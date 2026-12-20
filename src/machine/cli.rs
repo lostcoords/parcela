@@ -24,23 +24,34 @@ use uuid::Uuid;
 pub(super) use view::{View, safe};
 
 #[derive(Parser)]
-#[command(name="parcela",version=ipc::RELEASE,styles=crate::paint::HELP_STYLES,max_term_width=100,
-    about="Run each checkout at its own local HTTPS address",
-    after_help="Without a command, parcela shows status.\n\nFirst run\n  parcela init          Review the checkout and commands\n  parcela up            Start with this terminal's tools\n  parcela ui            Open the local dashboard")]
+#[command(
+    name = "parcela",
+    version = ipc::RELEASE,
+    styles = crate::paint::HELP_STYLES,
+    max_term_width = 100,
+    about = "Run each checkout at its own local HTTPS address",
+    after_help = "Without a command, parcela shows status.\n\nFirst run\n  parcela init          Review the checkout and commands\n  parcela up            Start with this terminal's tools\n  parcela ui            Get your dashboard link")]
 struct Cli {
     /// Select a checkout by directory.
     #[arg(
         short = 'C',
         global = true,
+        help_heading = "Global options",
         value_name = "PATH",
         conflicts_with = "workspace"
     )]
     directory: Option<PathBuf>,
     /// Select a registered workspace, even after its checkout moved.
-    #[arg(short = 'w', long, global = true, value_name = "ID")]
+    #[arg(
+        short = 'w',
+        long,
+        global = true,
+        help_heading = "Global options",
+        value_name = "ID"
+    )]
     workspace: Option<Uuid>,
     /// Print structured results for automation.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     json: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -96,11 +107,23 @@ enum Command {
         #[arg(short = 'n', long, default_value_t = 100)]
         lines: usize,
     },
-    /// Get a one-use link to the local dashboard.
+    /// Get the dashboard address for your account.
     ///
-    /// Keep the link private. A .localhost link from an SSH session points
-    /// at the machine running the browser. Check parcela doctor for private
-    /// dashboard access before connecting from a different device.
+    /// Local sign-in links work only on the host running Parcela. With no
+    /// other options, redirecting output or using --json creates a one-use
+    /// local link. Keep it private.
+    #[cfg_attr(
+        all(target_os = "linux", feature = "native-tailnet"),
+        command(
+            after_help = "With private access enabled, run parcela ui over SSH. Type p and press Enter to pair a device, or l for a local link. Bookmark the Tailscale URL and sign in directly with your passkey. To check the address in a script, use parcela --json doctor."
+        )
+    )]
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "native-tailnet")),
+        command(
+            after_help = "This build supports local dashboards only. Opening a .localhost link on another computer points to that computer."
+        )
+    )]
     Ui {
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         /// Pair a private dashboard device in this terminal.
@@ -258,24 +281,61 @@ fn before_apply(plan: &Value, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn dashboard(view: View, value: &Value) -> String {
-    let url = value["launch"].as_str().unwrap_or_default();
-    if !std::io::stdout().is_terminal() {
-        return url.to_owned();
-    }
-    let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+fn dashboard(json: bool) -> Result<()> {
+    let terminal = !json && std::io::stdout().is_terminal();
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-    let private = policy::Machine::load().is_ok_and(|policy| {
-        policy.account(ipc::uid()).is_ok_and(|account| {
-            policy
-                .tailnet
-                .as_ref()
-                .is_some_and(|t| t.dashboard.contains(&account.id))
-        })
-    });
+    let private = if terminal {
+        use access::Dashboard;
+        let policy = machine_policy()?;
+        let account = policy.account(ipc::uid())?;
+        let permitted = policy
+            .tailnet
+            .as_ref()
+            .is_some_and(|t| t.dashboard.contains(&account.id));
+        if permitted {
+            // Decide before requesting a local launch. Looking up a bookmark
+            // must not create a ticket or begin a pairing window.
+            let report = service(account::diagnose(&policy, account))?;
+            let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            let remote = &report["remote_dashboard"];
+            let ready = access::private_url(remote).is_some();
+            emit(&access::bookmark(View::stdout(), remote, &account.login))?;
+            if !interactive {
+                ensure!(ready, "private dashboard unavailable, run parcela doctor");
+                return Ok(());
+            }
+            let mut err = std::io::stderr().lock();
+            write!(err, "{}", access::options(View::stderr(), ready))?;
+            err.flush()?;
+            drop(err);
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            match Dashboard::choose(&line, ready)? {
+                Dashboard::Done => return Ok(()),
+                Dashboard::Pair => return service(account::pair()),
+                Dashboard::Local => {}
+            }
+        }
+        permitted
+    } else {
+        false
+    };
     #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
     let private = false;
-    access::launch(view, value, ssh, private)
+
+    let value = service(account::call(UserCommand::Ui))?;
+    if json {
+        return structured(&value);
+    }
+    if !terminal {
+        return emit(
+            value["launch"]
+                .as_str()
+                .context("missing local dashboard link")?,
+        );
+    }
+    let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+    emit(&access::launch(View::stdout(), &value, ssh, private))
 }
 
 // Trust changes require interactive confirmation, but stdout can be a
@@ -284,13 +344,17 @@ fn trust_receipt(value: &Value, json: bool, terminal: bool) -> bool {
     json || (!terminal && value.is_object())
 }
 
-fn doctor(json: bool) -> Result<()> {
+fn machine_policy() -> Result<policy::Machine> {
     policy::require_installed_executable()?;
-    let policy = policy::Machine::load().map_err(|_| {
+    policy::Machine::load().map_err(|_| {
         anyhow::anyhow!(
             "machine_policy_invalid: ask the administrator to check the installation and policy"
         )
-    })?;
+    })
+}
+
+fn doctor(json: bool) -> Result<()> {
+    let policy = machine_policy()?;
     let account = policy.account(ipc::uid())?;
     let diagnosis = service(account::diagnose(&policy, account))?;
     present(diagnosis, json, doctor::summary)
@@ -430,7 +494,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Ui {
             revoke: Some(node), ..
         } => UserCommand::Devices(Some(node)),
-        Command::Ui { .. } => UserCommand::Ui,
+        Command::Ui { .. } => return dashboard(json),
         Command::Share {
             audience,
             service: name,
@@ -489,7 +553,6 @@ fn run(cli: Cli) -> Result<()> {
         },
     };
     let logs = matches!(action, UserCommand::Logs(..));
-    let ui = matches!(action, UserCommand::Ui);
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     let devices = matches!(action, UserCommand::Devices(_));
     let withdrawal = match &action {
@@ -518,8 +581,6 @@ fn run(cli: Cli) -> Result<()> {
     present(value, json, |view, value| {
         if logs {
             project::logs(view, value, terminal)
-        } else if ui {
-            dashboard(view, value)
         } else {
             status::result(view, value, verbose, withdrawal.as_deref())
         }

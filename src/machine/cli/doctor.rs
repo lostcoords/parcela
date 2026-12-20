@@ -195,26 +195,14 @@ pub(super) fn summary(view: View, report: &Value) -> String {
             "Private TLS",
             format!("{validity}{}", expiry(&certificate["expires_at"])),
         ));
-        if remote["ready"] == true
-            && let Some(url) = remote["url"].as_str()
-        {
+        if let Some(url) = super::access::private_url(remote) {
             access.push(("Dashboard", view.accent(&safe(url))));
             access.push((
                 "First visit",
                 "Run parcela ui --pair here and approve your browser.".into(),
             ));
         } else {
-            let problem = match remote["reason"].as_str() {
-                Some("private_agent_unavailable") => {
-                    "The user service has not connected. Check the boot service and credential store."
-                }
-                Some("certificate_unavailable") => {
-                    "The device certificate is unavailable. Check HTTPS approval and issuance."
-                }
-                _ => {
-                    "The private device is unavailable. Check the proxy, device enrollment and network access."
-                }
-            };
+            let problem = super::access::problem(remote);
             access.push(("Dashboard", view.warn(problem)));
         }
     } else {

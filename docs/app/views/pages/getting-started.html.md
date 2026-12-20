@@ -76,7 +76,7 @@ curl --cacert "$certdir/root.crt" https://shop-k4h7nv2q5z.localhost:1443/
 
 ## See what started
 
-Run `parcela ui` in a private terminal. Open the one-use link in a browser on this computer. In [Environments](/docs/dashboard), expand the checkout to see the services behind the URL. Keep the sign-in link out of chat and logs.
+Run `parcela ui` in a private terminal. If you see a choice, type `l` and press Enter for a local link. Open the one-use link on this computer. In [Environments](/docs/dashboard), expand the checkout to see the services behind the URL. Keep the sign-in link out of chat and logs.
 
 ## Stop the app
 
