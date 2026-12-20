@@ -16,7 +16,7 @@ changes to another installation or a public release.
 | B · Forwarding | [Rails, Vite and H2](native-rails-evidence.md), HTTP cases, cancellation and [two-account budgets](native-budget-evidence.md) on Linux | Keep HTML unchanged. Gate optional widget injection independently |
 | C · Trust | [Exact issuer, chain rotation and selective removal](native-ingress-issuer.md), temporary Linux browser trust, read-only Apple policy | Confirm system approval and retirement on disposable macOS. Verify the distribution-specific tools before claiming support |
 | D · Installation | [Installed Linux lifecycle](native-lifecycle-evidence.md), [listener ownership](native-listener-evidence.md), [worktrees](native-worktrees.md), [Compose](native-compose.md) and [boot](native-headless-boot.md) | Exercise clean multi-user macOS installation, launchd, logout, recovery and removal. Verify physical sleep separately from guest S3 |
-| E · Dashboard | [Browser approval](native-browser-approval.md), [pilot update](#private-dashboard) and [previous live HTTPS check](native-private-access.md#live-dashboard-result) | Verify the owner’s first live SSH comparison and return visit, peer loss and certificate renewal |
+| E · Dashboard | [Browser approval](native-browser-approval.md), [pilot update](#private-dashboard) and [previous live HTTPS check](native-private-access.md#live-dashboard-result) | Verify return after a browser restart on the live Mac, peer loss and certificate renewal |
 | E · Sharing | [LAN](native-lan.md), [device](native-private-access.md) and both private naming strategies in isolated tests | Verify both app naming strategies on real devices, direct and relayed paths, renewal, withdrawal and retirement on supported hosts |
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
@@ -78,7 +78,7 @@ network, live review and release requirements in the table above open.
 ### Private dashboard
 
 The update to `731e09f10ebc` replaced the sign-in flow on the existing
-installation. No browsers were enrolled. Before either pilot stopped,
+installation. No browser was enrolled at upgrade time. Before either pilot stopped,
 the new plan identified one restart for the approved user service.
 It matched the idle plan after both stops by workspace and run ID. The
 installer kept both enrollments, the device receipt, the local root CA,
@@ -89,8 +89,9 @@ received a private address. Three other services kept their certificates.
 On the authorized Mac, `ssh tower parcela ui` returned just the private
 bookmark. The terminal menu showed the same address and **Pair a browser**.
 Brave verified HTTPS on the live dashboard and displayed **Pair this browser**
-with the one-time SSH command. The owner makes that decision. No approval
-was recorded on the owner's behalf. The separate [Mac guest check](#browser-approval-at-731e09f10ebc)
+with the one-time SSH command. The owner completed the comparison in
+their usual Brave profile. The installed service then reported one active
+browser approval. The separate [Mac guest check](#browser-approval-at-731e09f10ebc)
 covers automatic return and revocation using a synthetic peer.
 
 Wariwari and the docs reopened at their existing local URLs with new run

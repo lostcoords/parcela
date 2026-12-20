@@ -76,5 +76,6 @@ terminal loss, wrong comparison, stale identity, interrupted activation,
 login without a credential rewrite, certificate rotation, disconnects
 and revocation. The [guest checks](native-private-access.md) exercise
 the installed UI and a separate browser. The [current pilot](native-ingress-evidence.md#private-dashboard)
-reached the live approval page in Brave on the Mac. A live comparison
-and return from the owner's normal browser still need confirmation.
+confirmed that the owner paired their usual Brave profile on the Mac.
+Tower reported one active approval. Return after restarting the owner's
+browser still needs confirmation on the live device.
