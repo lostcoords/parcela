@@ -359,6 +359,13 @@ pub struct Jobs {
 }
 
 impl Jobs {
+    #[cfg(test)]
+    pub(super) fn from_show(output: &str) -> Self {
+        Self {
+            units: parse_units(output),
+        }
+    }
+
     pub fn load(managed: bool) -> Result<Self> {
         // systemctl returns failure when a name glob has no matches. A
         // clean host should normally have no Parcela units at all.

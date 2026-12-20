@@ -97,7 +97,7 @@ pub(super) fn activate(
     if restart || restart_edge || start || boot::names(machine).next().is_some() {
         verify_unit_paths()?;
         control(&["daemon-reload"])?;
-        Jobs::load(true)?;
+        boot::verify_loaded(&Jobs::load(true)?, machine)?;
     }
     if restart {
         control(&["restart", ISSUER_JOB, EDGE_JOB])?;

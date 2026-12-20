@@ -487,6 +487,19 @@ fn headless_is_an_explicit_account_capability_without_a_listener() -> Result<()>
         links(&machine)[&format!("/etc/systemd/system/multi-user.target.wants/{name}")],
         *fragment
     );
+    // Before daemon-reload a selected unit can be absent. Afterwards
+    // even an inactive service must have the expected owner and settings.
+    let inactive = format!("Id={name}\nUser=1100\nActiveState=inactive\nFragmentPath={fragment}\n");
+    let loaded = |show: &str| boot::verify_loaded(&Jobs::from_show(show), &machine);
+    loaded(&inactive)?;
+    assert!(loaded("").is_err());
+    assert!(loaded(&format!("Id={name}\nActiveState=inactive\n")).is_err());
+    assert!(loaded(&inactive.replace("User=1100", "User=0")).is_err());
+    let abort = format!(
+        "{inactive}DropInPaths=/usr/lib/systemd/system/service.d/10-timeout-abort.conf\nTimeoutStopFailureMode=abort\nWatchdogSignal={}\n",
+        libc::SIGABRT
+    );
+    assert!(loaded(&abort).is_err());
     assert!(contents.lines().any(|line| line == "User=1100"));
     assert!(
         contents

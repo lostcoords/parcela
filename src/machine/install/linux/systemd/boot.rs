@@ -85,8 +85,8 @@ fn check_unit(unit: &Unit, name: &str, owner: Option<Owner>) -> Result<()> {
                 || owner.is_some() && unit.path == format!("{UNITS}/{name}")),
         "unmanaged boot service or override for {name}"
     );
-    if live {
-        let owner = owner.context("active boot service has no enrollment")?;
+    if live || !unit.path.is_empty() {
+        let owner = owner.context("boot service has no enrollment")?;
         ensure!(
             unit.user == owner.uid.to_string()
                 && owner.gid.is_none_or(|gid| unit.group == gid.to_string()),
@@ -99,6 +99,20 @@ fn check_unit(unit: &Unit, name: &str, owner: Option<Owner>) -> Result<()> {
                 "unexpected running process for {name}"
             );
         }
+    }
+    Ok(())
+}
+
+/// Preflight permits absent fragments. After daemon-reload systemd must
+/// have loaded every selected service, including its effective drop-ins.
+pub fn verify_loaded(jobs: &Jobs, machine: &Machine) -> Result<()> {
+    for name in names(machine) {
+        let unit = jobs
+            .units
+            .get(&name)
+            .filter(|unit| !unit.path.is_empty())
+            .with_context(|| format!("systemd did not load {name}"))?;
+        check_unit(unit, &name, owner(machine, &name))?;
     }
     Ok(())
 }
