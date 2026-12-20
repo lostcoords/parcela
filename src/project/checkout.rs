@@ -116,7 +116,11 @@ pub(crate) fn create_jj_sibling(
 
 /// A native checkout is always a sibling of the selected repository, even
 /// when the manifest lives below its root or a legacy profile points elsewhere.
-fn sibling_directory(source: &Path, name: &str, registered: &[PathBuf]) -> Result<PathBuf> {
+pub(crate) fn sibling_directory(
+    source: &Path,
+    name: &str,
+    registered: &[PathBuf],
+) -> Result<PathBuf> {
     config::dns_label(name).context("choose a checkout name like signup")?;
     let root = repository(source)?;
     let main = config::main_checkout(source).context("cannot identify the main checkout")?;

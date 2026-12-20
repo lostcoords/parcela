@@ -114,7 +114,7 @@ pub(super) fn isolate_agent_tool(command: &mut Command) {
         .env("GIT_TERMINAL_PROMPT", "0");
 }
 
-fn dashboard_jj() -> Result<Command> {
+fn jj_executable() -> Result<Command> {
     // CI installs jj outside the account agent's trusted tool directories.
     #[cfg(test)]
     if let Some(path) = std::env::var_os("PARCELA_TEST_JJ") {
@@ -134,28 +134,38 @@ fn dashboard_jj() -> Result<Command> {
     }
 }
 
+/// Account operations never use a shell's jj configuration. In particular,
+/// repository configuration must not select a Git, signing or monitor helper.
+pub(crate) fn dashboard_jj(root: &Path) -> Result<Command> {
+    let mut command = jj_executable()?;
+    isolate_agent_tool(&mut command);
+    command.arg("--repository").arg(root).args([
+        "--color=never",
+        "--no-pager",
+        r#"--config=git.executable-path="/dev/null""#,
+        r#"--config=signing.behavior="drop""#,
+        r#"--config=fsmonitor.backend="none""#,
+    ]);
+    Ok(command)
+}
+
 fn list(root: &Path, jj: bool, dashboard: bool) -> Result<Inventory> {
     let mut command = if jj && dashboard {
-        dashboard_jj()?
+        dashboard_jj(root)?
     } else if jj {
-        Command::new("jj")
+        let mut command = Command::new("jj");
+        command
+            .arg("--repository")
+            .arg(root)
+            .args(["--color=never", "--no-pager"]);
+        command
     } else {
         super::git(root)
     };
-    if dashboard {
-        isolate_agent_tool(&mut command);
-    }
     if jj {
-        if dashboard {
-            // Reading recorded workspace targets needs no external Git command.
-            // A repository-local override must not choose a helper for the agent.
-            command.arg(r#"--config=git.executable-path="/dev/null""#);
-        }
-        command.arg("--repository").arg(root).args([
+        command.args([
             "--ignore-working-copy",
             "--at-op=@",
-            "--color=never",
-            "--no-pager",
             "workspace",
             "list",
             "--template",
@@ -167,6 +177,7 @@ fn list(root: &Path, jj: bool, dashboard: bool) -> Result<Inventory> {
         ]);
     } else {
         if dashboard {
+            isolate_agent_tool(&mut command);
             command
                 .arg("--git-dir")
                 .arg(root.join(".git"))

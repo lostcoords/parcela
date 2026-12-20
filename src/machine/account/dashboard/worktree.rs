@@ -1,5 +1,7 @@
 //! Owner-approved sibling registration. The browser supplies a short name or
 //! an opaque selection from the registered repository's own inventory.
+mod jj;
+
 use super::{Agent, browser::Session, confirmation::Stamp};
 use crate::{
     machine::{
@@ -40,23 +42,20 @@ pub(super) struct Plan {
 }
 
 enum Action {
-    Create(GitSibling, String, Option<PathBuf>),
+    Git(GitSibling, String, Option<PathBuf>),
+    Jj(jj::JjSibling, String, Option<PathBuf>),
     Register(Sibling),
 }
 
 fn verified_sibling(
     source: &Checkout,
     path: &Path,
-    created: Option<(&GitSibling, &str)>,
+    name: Option<&str>,
+    git: Option<&GitSibling>,
     home: Option<PathBuf>,
 ) -> Result<Sibling> {
     source.validate()?;
-    let new = Sibling::prepare(
-        path,
-        created.map(|(_, name)| name),
-        created.map(|(git, _)| git),
-        home,
-    )?;
+    let new = Sibling::prepare(path, name, git, home)?;
     let repo = Repository::locate(&source.source)?;
     let sibling = Repository::locate(path)?;
     ensure!(
@@ -87,27 +86,45 @@ impl Plan {
         ensure!(items.contains(item), "workspace_changed");
         let (view, action, evidence) = match request {
             Request::Create(name) => {
-                ensure!(
-                    source.vcs == "git",
-                    "Use parcela create in your terminal for jj."
-                );
                 crate::project::config::dns_label(name).map_err(|_| {
                     anyhow!("Use a short lowercase name with letters, numbers or internal hyphens.")
                 })?;
                 let paths: Vec<_> = items.into_iter().map(|i| i.checkout.source).collect();
-                let git = GitSibling::review(&source.source, &source.project_id, name, &paths)
-                    .map_err(|_| anyhow!("Choose an unused name and commit a valid parcela.yaml for this project in Git. Remove project sharing settings."))?;
                 let relative = source
                     .source
                     .strip_prefix(Repository::locate(&source.source)?.root)?;
-                let mut path = git.directory.clone();
-                if !relative.as_os_str().is_empty() {
-                    path.push(relative);
+                let view = |directory: &Path, commit: &str| {
+                    let mut path = directory.to_owned();
+                    if !relative.as_os_str().is_empty() {
+                        path.push(relative);
+                    }
+                    json!({"path":path, "root":directory,"name":name,"commit":commit,"vcs":source.vcs,
+                        "data_location":storage,"create":true})
+                };
+                match source.vcs.as_str() {
+                    "git" => {
+                        let plan = GitSibling::review(&source.source, &source.project_id, name, &paths)
+                            .map_err(|_| anyhow!("Choose an unused name and commit a valid parcela.yaml for this project in Git. Remove project sharing settings."))?;
+                        let evidence = digest(&plan.manifest);
+                        (
+                            view(&plan.directory, &plan.commit),
+                            Action::Git(plan, name.clone(), home),
+                            evidence,
+                        )
+                    }
+                    "jj" => {
+                        let plan = jj::JjSibling::review(source, name, &paths)
+                            .map_err(|_| anyhow!("Choose an unused name and check that jj lists this workspace and has recorded a valid parcela.yaml for this project."))?;
+                        let evidence =
+                            digest(&serde_json::to_vec(&(&plan.workspace, &plan.fingerprint))?);
+                        (
+                            view(&plan.directory, &plan.commit),
+                            Action::Jj(plan, name.clone(), home),
+                            evidence,
+                        )
+                    }
+                    _ => anyhow::bail!("Choose a Git or jj checkout."),
                 }
-                let view = json!({"path": path, "root":git.directory,"name":name,"commit":git.commit,"vcs":"git",
-                    "data_location":storage,"create":true});
-                let evidence = digest(&git.manifest);
-                (view, Action::Create(git, name.clone(), home), evidence)
             }
             Request::Register(selection) => {
                 let listing = inspect_worktrees(item, item.revision, &items)?;
@@ -121,7 +138,7 @@ impl Plan {
                     })
                     .context("Worktree changed. Refresh the list and review again.")?;
                 let path = Path::new(row["path"].as_str().context("missing checkout")?);
-                let new = verified_sibling(source, path, None, home).map_err(|_| {
+                let new = verified_sibling(source, path, None, None, home).map_err(|_| {
                     anyhow!("Verify the checkout, project ID and parcela.yaml in your terminal.")
                 })?;
                 let candidate = &new.checkout;
@@ -148,10 +165,11 @@ impl Plan {
     fn register(self, account: &Account, source: &Checkout) -> Result<Value> {
         let new = match self.action {
             Action::Register(sibling) => sibling,
-            Action::Create(git, name, home) => {
+            Action::Jj(plan, name, home) => plan.create(source, &name, home)?,
+            Action::Git(git, name, home) => {
                 source.validate()?;
                 let created = git.create(&source.source, &name)?;
-                verified_sibling(source, &created.source, Some((&git, &name)), home)?
+                verified_sibling(source, &created.source, Some(&name), Some(&git), home)?
             }
         };
         new.register(account)?;
@@ -197,7 +215,7 @@ pub(super) async fn apply(
         let plan=Plan::review(account,&item,&request)?;
         ensure!(plan.proof==proof,"Worktree changed. Refresh the list and review again.");
         {
-            // Never hold an active workspace's operation lock while Git runs.
+            // Never hold an active workspace's operation lock while a VCS command runs.
             let _op=Lock::acquire(&catalog::runtime(account,id).join("operation.lock"))?;
             agent.enrolled()?;
             tokio::runtime::Handle::current().block_on(stamp.begin(&agent,&item))?;
