@@ -28,7 +28,7 @@ class Candidate(unittest.TestCase):
         self.root = Path(tmp.name)
         self.path = self.root / "candidate.tar.gz"
         self.files = {name: name.encode() for name in package.FILES}
-        record = dict(schema=1, version="0.14.0", cli_version="0.14.0-native.1",
+        record = dict(schema=1, version="0.14.0", cli_version="0.14.0-native.2",
                       target=LINUX, profile="release", features=["native"], revision=REVISION,
                       inputs={name: "b" * 64 for name in package.inputs(["native"])},
                       tools={"cargo_about": "cargo-about 0.9.2"},

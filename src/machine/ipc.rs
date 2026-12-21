@@ -19,7 +19,7 @@ use tokio::{
 // v10 lets the CLI end a specific grant. Reject older peers at the
 // handshake so the owner never sends a request the agent cannot scope.
 pub const VERSION: u32 = 10;
-pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.1");
+pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.2");
 const LIMIT: usize = 256 * 1024;
 
 pub fn uid() -> u32 {
