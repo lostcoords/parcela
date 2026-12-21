@@ -399,6 +399,7 @@ async fn send(
             if response.status() != StatusCode::EARLY_HINTS {
                 return;
             }
+            #[allow(deprecated, reason = "try_update is unavailable on Rust 1.89")]
             if hints
                 .fetch_update(
                     std::sync::atomic::Ordering::Relaxed,

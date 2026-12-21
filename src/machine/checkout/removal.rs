@@ -152,8 +152,8 @@ fn compare_git(root: &Path, commit: &str, disk: &tree::Files) -> Result<()> {
         .map_err(|_| anyhow!(UNSUPPORTED))?
         .split_terminator('\0')
         .collect::<Vec<_>>();
-    let rows = fields.chunks_exact(3);
-    ensure!(rows.remainder().is_empty(), "{CHANGED}");
+    let (rows, remainder) = fields.as_chunks::<3>();
+    ensure!(remainder.is_empty(), "{CHANGED}");
     let mut recorded = tree::Recorded::with_capacity(disk.len());
     for row in rows {
         ensure!(

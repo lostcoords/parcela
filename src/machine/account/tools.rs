@@ -110,18 +110,18 @@ fn trusted(path: &Path) -> bool {
             let Ok(meta) = p.symlink_metadata() else {
                 return false;
             };
-            if !meta.is_dir()
-                || (meta.uid() != 0 && meta.uid() != ipc::uid())
-                || meta.mode() & 0o002 != 0
-                || (meta.mode() & 0o020 != 0 && !(cfg!(target_os = "macos") && meta.gid() == 80))
-            {
-                return false;
-            }
+            let allowed = meta.is_dir()
+                && (meta.uid() == 0 || meta.uid() == ipc::uid())
+                && meta.mode() & 0o002 == 0
+                && (meta.mode() & 0o020 == 0 || (cfg!(target_os = "macos") && meta.gid() == 80));
             #[cfg(target_os = "macos")]
-            if crate::machine::policy::macos::path_acl(p, None, false).is_err() {
-                return false;
+            {
+                allowed && crate::machine::policy::macos::path_acl(p, None, false).is_ok()
             }
-            true
+            #[cfg(not(target_os = "macos"))]
+            {
+                allowed
+            }
         })
 }
 

@@ -174,11 +174,8 @@ fn compare(session: &DashboardJj<'_>, git: &Path, commit: &str, files: &tree::Fi
         ],
     )?;
     let fields = listing.split_terminator('\0').collect::<Vec<_>>();
-    let rows = fields.chunks_exact(4);
-    ensure!(
-        rows.remainder().is_empty() && rows.len() == files.len(),
-        "{DIRTY}"
-    );
+    let (rows, remainder) = fields.as_chunks::<4>();
+    ensure!(remainder.is_empty() && rows.len() == files.len(), "{DIRTY}");
     let mut recorded = tree::Recorded::with_capacity(files.len());
     for row in rows {
         let mode = match (row[1], row[3]) {

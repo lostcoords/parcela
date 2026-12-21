@@ -590,10 +590,10 @@ fn tcp_listener(row: &str) -> Result<Option<(SocketAddr, u32)>> {
         matches!(ip.len(), 8 | 32) && ip.is_ascii(),
         "invalid Linux address length"
     );
-    for (word, encoded) in bytes.chunks_exact_mut(4).zip(ip.as_bytes().chunks_exact(8)) {
-        word.copy_from_slice(
-            &u32::from_str_radix(std::str::from_utf8(encoded)?, 16)?.to_ne_bytes(),
-        );
+    let (words, _) = bytes.as_chunks_mut::<4>();
+    let (encoded, _) = ip.as_bytes().as_chunks::<8>();
+    for (word, chunk) in words.iter_mut().zip(encoded) {
+        *word = u32::from_str_radix(std::str::from_utf8(chunk)?, 16)?.to_ne_bytes();
     }
     let ip = if ip.len() == 8 {
         IpAddr::from(<[u8; 4]>::try_from(&bytes[..4])?)
@@ -825,8 +825,10 @@ mod tests {
                 IpAddr::V6(ip) => ip.octets().to_vec(),
             };
             let encoded = ip
-                .chunks_exact(4)
-                .map(|b| format!("{:08X}", u32::from_ne_bytes(b.try_into().unwrap())))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&word| format!("{:08X}", u32::from_ne_bytes(word)))
                 .collect::<String>();
             let row = format!("0: {encoded}:05A3 00000000:0000 0A 00:00 00:00 00 1001 0 12345");
             assert_eq!(tcp_listener(&row).unwrap(), Some((address, 1001)));

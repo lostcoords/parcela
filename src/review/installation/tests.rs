@@ -213,9 +213,11 @@ fn out_of_scope_tokens_are_revoked_before_any_read() -> Result<()> {
         assert_eq!(format!("{error:#}"), INVALID);
     }
     let records = calls.join().unwrap()?;
-    for pair in records.chunks_exact(2) {
-        assert!(pair[0].line.starts_with("POST "));
-        assert_eq!(pair[1].line, "DELETE /installation/token HTTP/1.1");
+    let (pairs, remainder) = records.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for [create, revoke] in pairs {
+        assert!(create.line.starts_with("POST "));
+        assert_eq!(revoke.line, "DELETE /installation/token HTTP/1.1");
     }
     Ok(())
 }
