@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import stat
@@ -153,6 +154,9 @@ def exercise(executable, mode, qemu_hash, review_hash):
                 print(reply, file=client.stdin, flush=True)
             else:
                 raise RuntimeError("browser exited before driver shutdown")
+    # All three drivers exited cleanly. Free this case's browser profiles and
+    # databases before the next scenario creates its NSS stores in the RAM guest.
+    shutil.rmtree(case)
     signal.alarm(0)
     print("PASS", case.name)
 
