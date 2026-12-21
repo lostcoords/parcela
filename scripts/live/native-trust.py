@@ -77,9 +77,6 @@ trust = [*user, "env", "-u", "PARCELA_NO_TRUST", "parcela", "trust"]
 password = b"disposable-vm-only"
 subprocess.run(["chpasswd"], input=b"tester:" + password + b"\n", check=True)
 prompt = b"password for tester:"
-confirm = b"enter its final 12 digits"
-suffix = digest[-12:].encode()
-wrong_suffix = (b"0" if suffix[:1] != b"0" else b"1") + suffix[1:]
 policy = Path("/etc/sudoers.d/parcela-test")
 anchor = Path("/etc/ca-certificates/trust-source/anchors") / f"parcela-{digest}.crt"
 
@@ -105,24 +102,22 @@ for tag in ("PASSWD", "NOPASSWD"):
     auth = [(prompt, password)] if tag == "PASSWD" else []
     if auth:
         denied = terminal(trust, [(prompt, b"incorrect")])
-        assert denied.returncode and confirm not in denied.stdout, denied
+        assert denied.returncode and digest.encode() in denied.stdout, denied
         check_store(False)
 
     for installing in (True, False):
         command = trust if installing else [*trust, "--remove", digest]
-        canceled = terminal(command, [*auth, (confirm, wrong_suffix)])
-        assert canceled.returncode and b"trust change canceled" in canceled.stdout, canceled
-        check_store(not installing)
-
-        approved = terminal(command, [*auth, (confirm, suffix)])
+        approved = terminal(command, auth)
+        assert b"enter its final" not in approved.stdout, approved
+        assert b"affects all users" in approved.stdout, approved
         assert approved.returncode == 0 and digest.encode() in approved.stdout, approved
         assert approved.stdout.count(prompt) == len(auth), approved
         check_store(installing)
 
         repeated = terminal(command)
         assert repeated.returncode == 0, repeated
-        assert confirm not in repeated.stdout and prompt not in repeated.stdout, repeated
+        assert b"affects all users" not in repeated.stdout and prompt not in repeated.stdout, repeated
         check_store(installing)
-    print(f"PASS {tag} confirmation, cancellation, installation, removal and repeat", flush=True)
+    print(f"PASS {tag} OS approval, installation, removal and repeat", flush=True)
 
 print("PARCELA-TRUST-COMPLETE", flush=True)

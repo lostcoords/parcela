@@ -380,3 +380,32 @@ fi
     assert_eq!(fs::read_to_string(archived)?, root.pem());
     Ok(())
 }
+
+#[test]
+fn preview_keeps_the_full_fingerprint_in_color_and_plain_text() {
+    for (action, title) in [
+        (Action::Install, "Trust the Parcela root CA"),
+        (Action::Remove, "Remove trust for the Parcela root CA"),
+    ] {
+        let request = TrustAdmin {
+            action,
+            fingerprint: "0a".repeat(32),
+        };
+        for (color, width) in [(true, 100), (false, 48)] {
+            let preview = request.preview(View { color, width }, "System keychain");
+            assert_eq!(preview.contains('\x1b'), color);
+            for part in [
+                title,
+                "System keychain",
+                "SHA-256",
+                &request.fingerprint,
+                "all users",
+            ] {
+                assert!(preview.contains(part));
+            }
+            if width == 48 {
+                assert!(preview.contains("SHA-256\n    "));
+            }
+        }
+    }
+}

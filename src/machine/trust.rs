@@ -1,5 +1,6 @@
 //! Explicit machine trust, independent from any checkout, agent or login
 //! settings. Only a fixed, administrator-owned executable can mutate trust.
+use super::cli::View;
 use super::policy::{ANCHOR, ARCHIVE, EXECUTABLE, admin_directory, admin_file};
 use crate::ingress::issuer::Anchor;
 use anyhow::{Context, Result, ensure};
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     env,
     fs::{self, File},
-    io::{self, BufRead, IsTerminal, Read, Write},
+    io::{self, IsTerminal, Read},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -143,12 +144,7 @@ pub fn trust(args: Trust) -> Result<Value> {
 
     let helper = executable(request.action)?;
     validate_sudo()?;
-    eprintln!(
-        "Parcela will {} a machine CA in {}.\nSHA-256  {}\nThis affects all users of the system trust store on this machine.",
-        request.action.name(),
-        store.label,
-        request.fingerprint,
-    );
+    eprintln!("{}", request.preview(View::stderr(), store.label));
     let status = request
         .sudo_command(helper)
         .stdin(Stdio::inherit())
@@ -244,28 +240,27 @@ impl TrustAdmin {
     }
 
     // Ignore cached credentials, but let sudo decide whether a password is
-    // required. The helper always asks for fingerprint confirmation.
+    // required for this exact operation and fingerprint.
     fn sudo_command(&self, helper: &str) -> Command {
         let mut command = system_command(SUDO);
         command.arg("-k").args(self.command(helper));
         command
     }
 
-    fn confirm(&self) -> Result<()> {
-        let suffix = &self.fingerprint[52..];
-        eprint!(
-            "To {} CA {}, enter its final 12 digits ({suffix}) and press Enter  ",
-            self.action.name(),
-            self.fingerprint
-        );
-        io::stderr().flush()?;
-        let mut reply = String::new();
-        io::stdin().lock().take(32).read_line(&mut reply)?;
-        ensure!(
-            reply.ends_with('\n') && reply.trim() == suffix,
-            "trust change canceled"
-        );
-        Ok(())
+    fn preview(&self, view: View, store: &str) -> String {
+        let title = match self.action {
+            Action::Install => "Trust the Parcela root CA",
+            Action::Remove => "Remove trust for the Parcela root CA",
+        };
+        format!(
+            "{}\n{}\n{}\n",
+            view.title(title),
+            view.fields(&[
+                ("Store", store.into()),
+                ("SHA-256", view.accent(&self.fingerprint)),
+            ]),
+            view.warn("This change affects all users of this system trust store."),
+        )
     }
 }
 
@@ -285,7 +280,6 @@ pub fn apply_trust(request: TrustAdmin) -> Result<Value> {
         "use parcela trust in an owner terminal"
     );
     request.anchor()?;
-    request.confirm()?;
     Store::system()?.apply(&request)
 }
 

@@ -351,7 +351,7 @@ fn dashboard(json: bool) -> Result<()> {
     emit(&access::launch(View::stdout(), &value, ssh, private))
 }
 
-// Trust changes require interactive confirmation, but stdout can be a
+// Trust changes require a terminal, but stdout can be a
 // redirected receipt. Inspection returns a literal PEM or path instead.
 fn trust_receipt(value: &Value, json: bool, terminal: bool) -> bool {
     json || (!terminal && value.is_object())

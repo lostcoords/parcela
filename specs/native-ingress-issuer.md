@@ -25,7 +25,7 @@ The edge checks the full chain supplied by an operator or the embedded Tailscale
 
 Run `parcela trust --print` to see the administrator-installed public CA path. Use `parcela trust --export` to write its PEM to stdout. Both work without a terminal. Verify the SHA-256 fingerprint shown by the installer or doctor before approving trust.
 
-Run `parcela trust` as the developer in a terminal. It shows the target system store and the current CA fingerprint. A change affects every user of that store. [sudo](https://man.archlinux.org/man/sudo.8.en) ignores cached credentials and prompts for a password when system policy requires one. Even with a passwordless sudo rule, you must type the last 12 fingerprint digits to confirm the change. Parcela refuses changes without a terminal or when `PARCELA_NO_TRUST` is set. If trust already matches, it reports the current state without prompting. Declining leaves the exported CA available to clients that accept a custom trust file.
+Run `parcela trust` as the developer in a terminal. It shows the target system store and the current CA fingerprint. A change affects every user of that store. [sudo](https://man.archlinux.org/man/sudo.8.en) ignores cached credentials and prompts for a password when system policy requires one. The explicit command selects the operation. Parcela passes the full fingerprint to the administrator helper for verification. With a passwordless sudo rule the change can take effect immediately. Parcela refuses changes without a terminal or when `PARCELA_NO_TRUST` is set. If trust already matches, it reports the current state without prompting. Declining leaves the exported CA available to clients that accept a custom trust file.
 
 For removal, run `parcela trust --remove <fingerprint>` with the complete 64-character lowercase digest, without colons. The administrator keeps each public export in `anchors/<fingerprint>.crt` under `/etc/parcela` on Linux or `/Library/Application Support/Parcela` on macOS. After uninstall, stage a verified release as administrator at `/opt/parcela/staging/parcela` with root-owned, protected ancestors and use its `trust --remove` command as the developer. The helper accepts a staged release only for removal when the installed executable is gone. It compares the selected digest with the archived or current CA and checks the contents of the matching managed trust file. It preserves the public archive and unrelated sources. If another administrator-managed copy still grants trust, removal reports that the bundle still needs attention.
 
@@ -35,7 +35,9 @@ On Linux the helper detects one supported system store and verifies the extracte
 
 The candidate uses the System keychain and an administrator TLS trust rule. It records a protected, fingerprint-specific public receipt only after the import succeeds and both the administrator TLS policy and the exact System keychain entry match. If interruption leaves material without this receipt, an administrator must inspect it. Parcela refuses to claim or remove that material automatically. A conflicting rule or an existing unmanaged certificate blocks changes. The helper checks the administrator domain through Security.framework and selects certificates by exact digest in the fixed System keychain.
 
-On 21 December 2026, `scripts/check-native-trust-macos` passed the synthetic rule checks and four Rust tests on macOS 26.7.3 arm64, including a read-only lookup of a newly generated, absent CA. Both the login’s temporary directory and a private directory under `/private/tmp` passed. The isolated issuer uses the process group ID because new folders can inherit the parent’s group. The tests made no Keychain changes. Real approval, cancellation, installation, browser validation and selective removal still require a disposable macOS guest. Until then use `trust --export` and keep Gate C open.
+On 21 December 2026, `scripts/check-native-trust-macos` passed the synthetic rule checks and four Rust tests on macOS 26.7.3 arm64, including a read-only lookup of a newly generated, absent CA. Both the login’s temporary directory and a private directory under `/private/tmp` passed. The isolated issuer uses the process group ID because new folders can inherit the parent’s group. The tests made no Keychain changes. A disposable macOS guest is still required to verify the full lifecycle for Gate C.
+
+During an approved installation on a Mac running the same OS, Chrome and Brave rejected the app before approval. After approval, both returned HTTP 200 over TLS 1.3 with their default trust settings. System curl returned HTTP 200 over both loopback address families. The first import installed the certificate and rule but did not save a receipt because the reader rejected the additional `sslServer` metadata. The corrected reader recognized the saved rule without changing it. Existing trust without a receipt remains unmanaged. This installation does not establish clean receipt creation, cancellation or selective removal in a guest.
 
 ## Linux checks on 19 December 2026
 
@@ -100,5 +102,10 @@ accepted the CA after installation and rejected it after removal. Repeating
 either operation required no prompt. This tested a fresh guest CA and the
 guest's system bundle only.
 
-The real Red Hat utility, macOS approval and deployed domain rotation
-remain unverified.
+On 21 December 2026 the networkless Arch guest passed again with the updated
+native CLI. With `PASSWD`, a wrong password left the store unchanged and a
+correct password authorized the operation. With `NOPASSWD`, the explicit
+command required no input. Installation and removal both passed OpenSSL
+verification under both policies. Repeated requests needed no approval.
+
+The real Red Hat utility and deployed domain rotation remain unverified.

@@ -13,8 +13,12 @@ static bool tls_root(CFArrayRef settings) {
     // belongs to the administrator. Do not replace it, even for this CA.
     SecPolicyRef p = (SecPolicyRef)CFDictionaryGetValue(d, kSecTrustSettingsPolicy);
     CFNumberRef result = CFDictionaryGetValue(d, kSecTrustSettingsResult);
+    // macOS can persist the server policy name alongside the policy object.
+    // This is separate from a hostname constraint inside the SSL policy.
+    CFTypeRef name = CFDictionaryGetValue(d, CFSTR("kSecTrustSettingsPolicyName"));
+    if (name && !CFEqual(name, CFSTR("sslServer"))) return false;
     if (!p || CFGetTypeID(p) != SecPolicyGetTypeID() ||
-        CFDictionaryGetCount(d) != (result ? 2 : 1)) return false;
+        CFDictionaryGetCount(d) != 1 + (result != NULL) + (name != NULL)) return false;
     int32_t value;
     // A missing result in a constrained dictionary means TrustRoot.
     if (result && (CFGetTypeID(result) != CFNumberGetTypeID() ||
