@@ -14,7 +14,7 @@ Press `/` to search. Try a directory, service name or port. If you have a URL, p
 
 | You want to | Where to look |
 | --- | --- |
-| Open a local app | On the host, choose **Open** or **Copy URL** beside the running service. |
+| Open a local app | Choose **Open app** beside the checkout. Expand it to copy the URL or open another service. |
 | Find a checkout you haven't registered | Find a checkout in the same repository. Choose **Browse Git worktrees** or **Browse jj workspaces**. |
 | Match a run to your terminal | Open **Technical details** for the workspace and run IDs. |
 | Find the first failure | In **Issues**, open the affected checkout. Check **Logs** for that service. |
@@ -69,7 +69,7 @@ The [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) use
 
 Each installation gets a Tailscale device name starting with `parcela-` and a random ID. Your browser approval belongs to the exact dashboard address. A [custom domain for shared apps](/docs/sharing#share-on-a-tailnet) leaves the dashboard address unchanged.
 
-On your Mac, **Host only** marks a local URL that opens on the server. For a service shared over Tailscale, choose **Open shared app** under its project. Each app requires [separate access](/docs/sharing).
+On your Mac, **Host only** marks a local URL that opens on the server. Choose **Enable private access** to see what the server needs. Once the app is shared over Tailscale, choose **Open app** beside the checkout. Each app requires [separate access](/docs/sharing).
 
 **Pull requests** appears only when the administrator has configured a read-only inbox. Open it and sign in with GitHub to see reviews.
 

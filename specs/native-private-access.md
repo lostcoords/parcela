@@ -104,8 +104,9 @@ Wait for `shares[].state` to reach `published`. Send the exact URL
 privately. In **Browser access**, compare the visitor code and identity
 before approving access. A paired control device still needs app approval.
 Paired dashboards label local URLs **Host only**. A `.localhost` link
-would address the browser's own computer. Use **Manage access** and
-**Open shared app** for a published tailnet grant. The link opens a
+would address the browser's own computer. Choose **Enable private access** to review sharing.
+For a published tailnet grant, choose **Open app** on the checkout
+or **Open shared app** under **Manage access**. The link opens a
 separate tab. This does not enroll a visitor or send a sign-in token.
 Each visitor can be revoked separately. An operator policy, a domain name
 or a network login alone cannot authorize the browser.

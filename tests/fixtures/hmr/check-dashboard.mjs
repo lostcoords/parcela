@@ -391,9 +391,9 @@ try {
   await click('New worktree', dialog);
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
   await click('Cancel', dialog);
-  await page.locator('#shortcuts [data-project="storefront"]').click();
-  await page.getByRole('heading', { name: 'Projects storefront' }).waitFor();
-  assert.equal(await env('billing').count(), 0);
+  await page.getByRole('button', { name: 'View payments in storefront' }).click();
+  await env('payments').getByText('Technical details').waitFor();
+  assert.equal(await page.locator('article.expanded').count(), 1);
   await nav('Projects');
   // A real worktree name plus its generated suffix can fill a DNS label.
   const payments = workspaces[1];
@@ -403,9 +403,9 @@ try {
   workspaces[1] = long;
   await click('Refresh');
   const longRow = env(long.name);
-  const longLink = longRow.getByRole('link', { name: 'Open ' + longWeb.url + ' in a new tab' });
+  const longLink = longRow.getByRole('link', { name: 'Open app', exact: true });
   assert.equal(await longLink.getAttribute('href'), longWeb.url);
-  assert.equal(await longLink.textContent(), new URL(longWeb.url).host);
+  assert.equal(await longLink.textContent(), 'Open app');
   assert.equal(await longLink.getAttribute('rel'), 'noopener noreferrer');
   for (const width of [1366, 960, 360]) {
     await page.setViewportSize({ width, height: 800 });
@@ -453,7 +453,7 @@ try {
   const storefront = workspaces[0];
   const [web] = storefront.endpoints;
   const copy = by('Copy URL');
-  const openLocal = page.getByRole('link', { name: 'Open', exact: true });
+  const openLocal = env('storefront').getByRole('link', { name: 'Open app', exact: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   await env('storefront').getByText(web.url, { exact: true }).waitFor();
@@ -526,7 +526,7 @@ try {
   // exactly one action, beside the address of the service it opens.
   assert.equal(await shop.getByRole('link').count(), 1);
   await shop.locator('.disclosure').click();
-  assert.equal(await shop.getByRole('link', { name: web.hostname }).getAttribute('href'), web.url);
+  assert.equal(await shop.getByRole('link', { name: 'Open app' }).getAttribute('href'), web.url);
   await shop.locator('.disclosure').click();
   await technical.click();
   assert.equal(await openLocal.getAttribute('href'), web.url);
@@ -1080,7 +1080,7 @@ try {
   await page.route('**/api/reservations', route => lateNames.resolve(route), { times: 1 });
   await click('storefront');
   await page.getByRole('heading', { name: 'Projects storefront' }).waitFor();
-  const primaryOpen = env('storefront').getByRole('link', { name: 'Open', exact: true });
+  const primaryOpen = env('storefront').getByRole('link', { name: 'Open app', exact: true });
   await primaryOpen.focus();
   await (await lateNames.promise).fulfill({ json: { hostnames: reserved } });
   await fullReserved(oldStore).waitFor();
@@ -1653,7 +1653,17 @@ try {
   const endpoint = workspaces[0].endpoints[0];
   const url = endpoint.tailnet_candidate = 'https://app-abcdef2345.example.test';
   await page.reload();
-  await env('storefront').getByText('Host only').waitFor();
+  await click('Enable private access', env('storefront'));
+  await by('Share on Tailscale', dialog).waitFor();
+  await click('Cancel', dialog);
+  state.capabilities.tailnet = state.capabilities.lan = false;
+  await click('Refresh');
+  await click('Enable private access', env('storefront'));
+  await dialog.getByText('Administrator approval needed').waitFor();
+  assert.equal(await dialog.locator('a').count(), 0);
+  await click('Cancel', dialog);
+  state.capabilities.tailnet = true;
+  await click('Refresh');
   await page.setViewportSize({ width: 390, height: 844 });
   logReads.length = 0;
   await click('Logs', env('job-retries'));
@@ -1732,11 +1742,11 @@ try {
   await page.getByText(url, { exact: true }).waitFor();
   await click('Menu');
   await nav('Projects');
-  const open = page.getByRole('link', { name: 'Open shared app', exact: true });
-  assert.equal(await open.getAttribute('href'), url);
-  assert.equal(await open.getAttribute('rel'), 'noopener noreferrer');
+  const projectLink = page.getByRole('link', { name: 'Open app', exact: true });
+  assert.equal(await projectLink.getAttribute('href'), url);
+  assert.equal(await projectLink.getAttribute('rel'), 'noopener noreferrer');
   await env('storefront').locator('.disclosure').click();
-  assert.equal(await open.count(), 1);
+  assert.equal(await projectLink.count(), 1);
   await env('storefront').getByText('Tailscale', { exact: true }).waitFor();
   await env('storefront').getByText(url, { exact: true }).waitFor();
   await env('storefront').getByText(endpoint.url, { exact: true }).waitFor();
@@ -1752,11 +1762,12 @@ try {
   await noOverflow();
   workspaces[0].shares[0].run = workspaceId(720);
   await click('Refresh');
-  await open.first().waitFor({ state: 'detached' });
+  await projectLink.first().waitFor({ state: 'detached' });
   workspaces[0].shares[0].run = exampleShare.run;
   await click('Refresh');
   await click('Manage access');
   await page.getByText('HTTP 200', { exact: true }).waitFor();
+  const open = page.getByRole('link', { name: 'Open shared app' });
   await open.waitFor();
   assert.equal(await copy.count(), 0);
   assert.deepEqual(await copied(), []);

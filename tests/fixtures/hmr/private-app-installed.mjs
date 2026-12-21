@@ -75,7 +75,7 @@ export function application(context, page, host, state, get) {
         const workspace = (await state()).workspaces[0];
         assert(workspace.ready && workspace.shares.length === 0);
         assert.equal(workspace.endpoints[0].tailnet_candidate, origin);
-        await page.getByText('Host only', {exact:true}).first().waitFor();
+        await button(page, 'Enable private access').waitFor();
         assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
         assert.equal(await page.getByRole('link', { name:'Open shared app' }).count(), 0);
         await page.locator('article .disclosure').first().click();

@@ -318,20 +318,20 @@
     issues.textContent = total;
     issues.hidden = !total;
     const shortcuts = $('#shortcuts');
-    const focused = shortcuts.querySelector(':focus')?.dataset.project;
-    shortcuts.replaceChildren(element('h2', '', 'Jump to project'));
-    for (const [id, items] of byProject(state.workspaces)) {
-      const name = clean(id);
-      const link = button('', () => navigate('projects', id), { classes: 'quiet' });
-      link.append(projectMark(id), text(name, 'shortcut-name'), count(items.length));
-      link.dataset.project = id;
-      link.title = name;
-      link.setAttribute('aria-label', 'View ' + name + ' · ' + noun(items.length, 'checkout'));
+    const focused = shortcuts.querySelector(':focus')?.dataset.workspace;
+    shortcuts.replaceChildren(element('h2', '', 'Worktrees & workspaces'));
+    for (const ws of state.workspaces) {
+      const link = button('', () => navigate('projects', null, ws.workspace),
+        { classes: 'quiet worktree-shortcut', glyph: 'branch' });
+      link.append(div('stack', text(clean(ws.name), 'shortcut-name'), text(clean(ws.path), 'path')));
+      link.dataset.workspace = ws.workspace;
+      link.title = clean(ws.path);
+      link.setAttribute('aria-label', 'View ' + clean(ws.name) + ' in ' + clean(ws.project));
       shortcuts.append(link);
-      if (focused === id) link.focus({ preventScroll: true });
+      if (focused === ws.workspace) link.focus({ preventScroll: true });
     }
     shortcuts.hidden = !state.workspaces.length;
-    markCurrentProject();
+    markCurrentCheckout();
     const { account, health } = state;
     const edge = button('HTTPS edge', () => navigate('settings'), { classes: 'edge' });
     edge.prepend(text('', health.edge === 'connected' ? 'online' : 'offline'));
@@ -344,9 +344,9 @@
         div('stack', element('strong', '', account.alias), text(privateDevice ? account.login + ' on ' + location.hostname : `${account.login} · UID ${account.uid}`, 'muted')), logout));
   }
 
-  function markCurrentProject() {
+  function markCurrentCheckout() {
     for (const item of document.querySelectorAll('#shortcuts button')) {
-      if (project === item.dataset.project) item.setAttribute('aria-current', 'page');
+      if (view === 'projects' && expanded === item.dataset.workspace) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     }
   }
@@ -363,7 +363,7 @@
     if (view === 'projects') readReservations();
     project = projectId;
     expanded = open;
-    markCurrentProject();
+    markCurrentCheckout();
     $('#summary').textContent = '';
     query = '';
     filter = 'all';
@@ -431,6 +431,7 @@
   }
 
   function renderContent() {
+    markCurrentCheckout();
     const focus = document.activeElement?.dataset.key;
     // LAN and collapsed shares do not always have a clickable link.
     nextExpiry = Infinity;
@@ -495,11 +496,6 @@
     return groups;
   }
 
-  function projectMark(id) {
-    const hash = Array.from(id).reduce((n, c) => n * 31 + c.codePointAt(0) | 0, 0);
-    return element('span', 'mark tone-' + Math.abs(hash % 5), icon('repo'));
-  }
-
   function pathLabel(path) {
     const name = path.lastIndexOf('/') + 1;
     const label = text(path.slice(0, name), 'path');
@@ -558,28 +554,22 @@
       Number.isSafeInteger(service.pid) && service.pid > 0;
   }
 
-  function urlLabel(ws, endpoint, full = false) {
-    if (!endpoint) return text('No URL', 'muted');
-    const href = address(ws, endpoint);
-    const title = href || endpointUrl(endpoint);
-    if (!title) return text('Invalid local URL', 'muted');
-    if (privateDevice && endpoint.transport === 'loopback') {
-      const host = text('Host only', 'count');
-      host.title = title + ' opens only on the host';
-      return full ? code(title) : host;
-    }
-    const value = text(title.replace('https://', ''));
-    if (!href) return full ? code(title) : text(value, 'url muted');
-    const link = element('a', 'url', full ? 'Open' : value, icon('open'));
+  function appLink(ws, ep) {
+    const href = address(ws, ep);
+    if (!href) return null;
+    const link = element('a', 'url', text('Open'), icon('open'));
     link.title = link.href = href;
-    link.dataset.key = 'open-' + endpoint.hostname;
+    link.dataset.key = 'open-' + ep.hostname;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    if (!full) {
-      link.setAttribute('aria-label', 'Open ' + href + ' in a new tab');
-      return link;
-    }
+    link.setAttribute('aria-description', clean(ws.name) + ' · ' + clean(ep.service) + ' · ' + href);
+    return link;
+  }
 
+  function urlLabel(ws, endpoint, primary) {
+    const href = address(ws, endpoint);
+    if (!href) return code(endpointUrl(endpoint) || 'Invalid local URL');
+    const link = primary ? null : appLink(ws, endpoint);
     const url = code(href);
     url.id = 'local-' + endpoint.hostname;
     const copy = button('Copy URL', async event => {
@@ -591,7 +581,7 @@
         if (!session.signal.aborted) notify('Could not copy. Select the URL and copy it manually.');
       }
     }, { key: 'copy-' + endpoint.hostname });
-    link.setAttribute('aria-describedby', url.id);
+    link?.setAttribute('aria-describedby', url.id);
     copy.setAttribute('aria-describedby', url.id);
     return div('local-url', url, div('urls', link, copy));
   }
@@ -671,7 +661,7 @@
   function projectHeader(id, items) {
     const open = button(clean(id), () => navigate('projects', id), { classes: 'project-link', key: 'project-' + id });
     open.append(icon('expand'));
-    const title = element('h2', '', projectMark(id), open, count(items.length));
+    const title = element('h2', '', element('span', 'mark', icon('repo')), open, count(items.length));
     const header = div('project-head', title);
     const sources = items.filter(canRegisterSibling);
     if (!sources.length) return header;
@@ -743,15 +733,51 @@
   // A retiring checkout may have already released its last endpoint.
   const endpoints = ws => retirementPending(ws) ? [] : ws.endpoints;
 
+  function privateAccess(ws, ep) {
+    openDialog('Enable private access');
+    panel.append(fields({ Checkout: clean(ws.name), Service: clean(ep.service), 'Host URL': code(endpointUrl(ep)) }),
+      note('This address opens on the computer running the app. On this device, localhost points to a different computer.'));
+    if (!state.capabilities.tailnet && !state.capabilities.lan) {
+      panel.append(element('h3', '', 'Administrator approval needed'),
+        note('Ask the host administrator to allow private app sharing for ' + clean(ws.account) + '. Dashboard pairing only gives you access to the controls.'),
+        note('After approval, restart this checkout to load its private address. Then choose Share on Tailscale and approve this browser under Browser access.'));
+    } else {
+      panel.append(note('Review the address before sharing. Every browser needs its own approval, including this one.'), shareButton(ws, ep));
+    }
+  }
+
+  function checkoutApp(ws) {
+    const local = endpoints(ws);
+    if (privateDevice) {
+      for (const grant of currentGrants(ws)) {
+        const link = sharedApp(ws, grant);
+        if (link) return { link, service: grant.service };
+      }
+      const ep = local.find(e => publishedOnHost(e) && currentEndpointUrl(ws, e) && !grantsFor(ws, e).length);
+      if (ws.ready && ep) {
+        const action = button('Enable private access', () => privateAccess(ws, ep),
+          { glyph: 'access', classes: 'primary open-app', key: 'private-' + ep.hostname });
+        action.setAttribute('aria-haspopup', 'dialog');
+        action.setAttribute('aria-description', clean(ws.name) + ' · ' + clean(ep.service));
+        return { action };
+      }
+    } else {
+      const ep = local.find(e => address(ws, e));
+      if (ep) return { link: appLink(ws, ep), service: ep.service };
+    }
+    return {};
+  }
+
   function checkoutRow(ws, reserved, reveal) {
     const key = ws.workspace;
     const open = reveal || expanded === key;
-    const local = endpoints(ws);
-    const primary = local.find(e => address(ws, e)) || local[0];
-    const app = !open && privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
-    const urls = open ? text(checkoutType(ws), 'muted') : div('urls', app || urlLabel(ws, primary));
-    if (!open && local.length > 1) urls.append(count('+' + (local.length - 1)));
-    const actions = div('actions');
+    const actions = div('actions checkout-actions');
+    const { link, service, action } = checkoutApp(ws);
+    if (link) {
+      link.classList.add('primary', 'open-app');
+      link.replaceChildren(text('Open app'), icon('open'));
+      actions.append(link);
+    } else if (action) actions.append(action);
     if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
     if (retirementPending(ws)) {
       actions.append(button('Finish retirement', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + key }));
@@ -771,7 +797,7 @@
       ? div('checkout-title', icon('branch'), div('stack', element('h2', '', clean(ws.name)), pathLabel(clean(ws.path))))
       : disclosure(key, clean(ws.name), clean(ws.path));
     const row = div('row checkout', title,
-      sharingIssues(ws).length ? div('stack', status, text('Sharing issue', 'badge busy')) : status, urls, actions);
+      sharingIssues(ws).length ? div('stack', status, text('Sharing issue', 'badge busy')) : status, actions);
     const item = element('article', open ? 'expanded' : '', row);
     item.id = 'checkout-' + key;
     if (reveal) {
@@ -780,7 +806,7 @@
       heading.dataset.key = 'toggle-' + key;
     }
     if (open) {
-      const body = details(ws, reserved);
+      const body = details(ws, reserved, service);
       body.id = 'details-' + key;
       if (!reveal) title.setAttribute('aria-controls', body.id);
       item.append(body);
@@ -792,8 +818,8 @@
     return { home: 'Home directory', installation: 'Installation state' }[location];
   }
 
-  function details(ws, reserved) {
-    const body = div('details');
+  function details(ws, reserved, primary) {
+    const body = div('details', text(checkoutType(ws), 'muted'));
     if (hasLocalIssue(ws)) body.append(div('warning', icon('issues'), remedy(ws)));
     if (ws.teardown || ws.teardown_error) body.append(fields({
       ...(ws.teardown ? { 'Final teardown': label(ws.teardown) } : {}),
@@ -812,13 +838,11 @@
       if (!ws.active && !retirementPending(ws)) body.append(element('h3', '', 'Last run'));
       const list = div('services');
       for (const [name, service] of services) {
-        list.append(serviceRow(ws, name, service, local.find(ep => ep.service === name)));
+        list.append(serviceRow(ws, name, service, local.find(ep => ep.service === name), primary === name));
       }
       body.append(list);
     }
-    if (privateDevice && local.length && !state.capabilities.tailnet && !state.capabilities.lan) {
-      body.append(note('Local URLs open on the host. App sharing is off for this account.'));
-    }
+
     if (reserved.length) {
       body.append(div('reserved', element('h3', '', 'Reserved names'),
         note('These addresses are inactive. They count toward your quota until you retire this checkout.'),
@@ -916,7 +940,7 @@
     return panel;
   }
 
-  function serviceRow(ws, name, service, ep) {
+  function serviceRow(ws, name, service, ep, primary) {
     const header = div('service-head', code(clean(name)));
     if (service) {
       const detail = exitDetail(service);
@@ -938,11 +962,11 @@
     if (!ep) return row;
 
     const [share] = grantsFor(ws, ep);
-    const local = div('address', div('audience', text(privateDevice ? 'Host only' : 'Local'), badge(ep.route)), urlLabel(ws, ep, true));
+    const local = div('address', div('audience', text(privateDevice ? 'Host only' : 'Local'), badge(ep.route)), urlLabel(ws, ep, primary));
     row.append(local);
     if (share) {
       const shared = div('address', div('audience', text(networkName(share)), badge(shareState(share))),
-        div('local-url', code(clean(share.url)), sharedApp(ws, share)));
+        div('local-url', code(clean(share.url)), privateDevice && primary ? null : sharedApp(ws, share)));
       row.append(shared);
     }
     const controls = shareButton(ws, ep);
