@@ -111,8 +111,8 @@
 
   function badge(status) {
     const good = ['ready', 'running', 'published', 'connected', 'completed', 'trusted', 'verified', 'active'];
-    const bad = ['failed', 'uncertain', 'unavailable', 'exited', 'owner_unavailable', 'certificate_unavailable', 'edge_unavailable', 'conflict', 'unverified'];
-    const busy = ['starting', 'stopping', 'pending', 'restarting', 'verifying', 'release_pending', 'retirement_pending'];
+    const bad = ['missing', 'failed', 'uncertain', 'unavailable', 'exited', 'owner_unavailable', 'certificate_unavailable', 'edge_unavailable', 'conflict', 'unverified'];
+    const busy = ['renewal_pending', 'teardown', 'starting', 'stopping', 'pending', 'restarting', 'verifying', 'release_pending', 'retirement_pending'];
     const tone = good.includes(status) ? 'good' : bad.includes(status) ? 'bad' : busy.includes(status) ? 'busy' : '';
     return text(label(status), `badge ${tone}`);
   }
@@ -420,7 +420,10 @@
         filter = value;
         renderContent();
       }, { key: 'filter-' + value });
-      item.append(count(n));
+      const total = count(n);
+      if (n && value === 'ready') total.classList.add('good');
+      if (n && value === 'issues') total.classList.add('bad');
+      item.append(total);
       item.setAttribute('aria-pressed', String(filter === value));
       list.append(item);
     }

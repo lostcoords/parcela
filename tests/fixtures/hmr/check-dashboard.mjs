@@ -384,6 +384,17 @@ try {
   assert(!html.includes(ticket) && !html.includes(csrf));
   assert.equal(await by('Copy URL').count(), 0);
   await noOverflow();
+  // Check meaning in both system themes, independent of the precise palette.
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme });
+    const colors = await page.evaluate(() => {
+      const ink = selector => getComputedStyle(document.querySelector(selector)).color;
+      return ['.badge.good', '.badge.busy', '.badge.bad', '.badge:not(.good,.busy,.bad)',
+        '#nav-issues .count', '.filters .count.good', '.filters .count.bad'].map(ink);
+    });
+    assert.equal(new Set(colors.slice(0, 4)).size, 4);
+    assert.deepEqual(colors.slice(4), [colors[2], colors[0], colors[2]]);
+  }
   const storefrontHeader = page.locator('.project-head').filter({ hasText: 'storefront' });
   await click('New worktree', storefrontHeader);
   await dialog.getByRole('heading', { name: 'Choose a source checkout' }).waitFor();

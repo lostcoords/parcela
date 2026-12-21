@@ -1,20 +1,21 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#fafafa, #0a0a0a);
-  --surface: light-dark(#fff, #141414);
-  --soft: light-dark(#f4f4f4, #212121);
-  --sidebar: light-dark(#f6f6f6, #101010);
-  --line: light-dark(#e2e2e2, #2c2c2c);
-  --border: light-dark(#d1d1d1, #444);
-  --ink: light-dark(#161616, #f5f5f5);
-  --secondary: light-dark(#424242, #d1d1d1);
-  --muted: light-dark(#686868, #aaa);
-  --accent: light-dark(#090909, #fff);
-  --ac-hover: light-dark(#333, #ddd);
-  --active: light-dark(#e7e7e7, #2a2a2a);
-  --positive: var(--ink);
-  --warn: var(--secondary);
-  --danger: var(--accent);
+  /* Native equivalents of lostcoords-ui 0.28.2 theme.css. */
+  --bg: light-dark(#fff, #181716);
+  --surface: light-dark(#f6f7f9, #21201e);
+  --soft: light-dark(#edf0f3, #2b2928);
+  --sidebar: var(--surface);
+  --line: light-dark(oklch(88.53% 0 0), oklch(34.85% 0 0));
+  --border: light-dark(#c5c9d0, #514e4b);
+  --ink: light-dark(#1b1d22, #e8e6e2);
+  --secondary: color-mix(in oklab, var(--ink) 75%, var(--muted));
+  --muted: light-dark(#5e626c, #bcb9b3);
+  --accent: light-dark(oklch(24.35% 0 0), oklch(94.91% 0 0));
+  --ac-hover: color-mix(in oklab, var(--accent) 86%, var(--bg));
+  --active: light-dark(#e9edf2, #383533);
+  --positive: light-dark(oklch(48% .089 144.3), oklch(78% .089 144.3));
+  --warn: light-dark(oklch(48% .090 86), oklch(80% .110 86));
+  --danger: light-dark(oklch(50% .151 41.4), oklch(78% .120 41.4));
   --radius: 9px;
   --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Liberation Mono", monospace;
   --rail: 224px;
@@ -74,7 +75,7 @@ button:disabled { cursor: default; opacity: .55 }
 button.primary, a.primary { background: var(--accent); color: var(--surface); border-color: transparent }
 button.primary:hover, a.primary:hover { background: var(--ac-hover) }
 button.danger { color: var(--danger) }
-button.destructive { background: var(--danger); color: var(--surface); border-color: transparent }
+button.destructive { background: color-mix(in oklab, var(--danger) 60%, black); color: #fff; border-color: transparent }
 button.destructive:hover { filter: brightness(.93) }
 button[aria-label]:not(.edge, .service-logs, .open-app, #shortcuts button) { width: 35px; padding-inline: 0 }
 .quiet, .edge, nav button, #close, .filters button, .options button {
@@ -147,7 +148,7 @@ nav .icon { width: 18px; height: 18px }
 nav [aria-current], nav [aria-current]:hover, #shortcuts button[aria-current] {
   background: var(--active); color: var(--accent); font-weight: 620;
 }
-nav button .count { margin-left: auto; color: var(--surface); background: var(--ink) }
+nav button .count { margin-left: auto }
 #shortcuts { padding-block: 20px; margin-top: 18px; border-top: 1px solid var(--line) }
 #shortcuts h2 { font-size: 12px; font-weight: 550; letter-spacing: 0; padding: 0 12px 6px; color: var(--muted) }
 #shortcuts button { padding: 5px 10px; gap: 9px; font-size: 13px; min-height: 34px }
@@ -163,7 +164,7 @@ nav button .count { margin-left: auto; color: var(--surface); background: var(--
 .edge code { margin-left: auto; font-size: 12px }
 .online, .offline, .badge::before { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none }
 .online, .offline { color: var(--positive); box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 10%, transparent) }
-.offline { color: var(--muted); background: transparent; border: 1px solid currentColor }
+.offline { color: var(--danger); background: transparent; border: 1px solid currentColor }
 .profile { display: flex; gap: 9px; align-items: center; padding: 16px 0 0 6px; border-top: 1px solid var(--line); margin-top: 12px }
 .profile .stack { gap: 0 }
 .profile .muted { font-size: 11px }
@@ -187,7 +188,7 @@ main {
 .actions, .ports, .options { flex-wrap: wrap }
 .filters, .options { gap: 3px; flex-wrap: wrap }
 .filters button { padding-block: 6px }
-.filters button[aria-pressed="true"] .count { color: var(--accent); background: var(--active) }
+.filters :where(button[aria-pressed="true"]) .count { color: var(--accent); background: var(--active) }
 .filters button, .options button { padding-inline: 10px; color: var(--muted) }
 .filters button[aria-pressed="true"], .options button[aria-pressed="true"] {
   background: var(--surface); border-color: var(--line); color: var(--ink);
@@ -200,14 +201,16 @@ main {
 .search input { flex: 1; outline: none; border: 0; padding: 0; background: transparent; border-radius: 0 }
 .search input::placeholder { color: var(--muted) }
 kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid var(--line); width: 20px; height: 20px; font-size: 11px }
+.badge, #nav-issues .count, .filters .count:is(.good, .bad) {
+  background: color-mix(in oklab, currentColor 12%, var(--bg));
+}
 .badge {
   justify-self: start; white-space: normal; border-radius: 20px; gap: 6px;
   padding: 4px 9px; color: var(--muted);
-  background: color-mix(in srgb, currentColor 9%, transparent);
 }
 .badge::before { content: ""; width: 7px; height: 7px; box-sizing: border-box; background: transparent; border: 1px solid currentColor }
-.badge.good { color: var(--positive) }
-.badge.bad { color: var(--surface); background: var(--danger) }
+.badge.good, .filters .count.good { color: var(--positive) }
+.badge.bad, #nav-issues .count, .filters .count.bad { color: var(--danger) }
 .badge.bad::before { background: currentColor; border-radius: 1px; transform: rotate(45deg) }
 .badge.good::before { background: currentColor; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 10%, transparent) }
 .badge.busy { color: var(--warn) }
@@ -415,7 +418,7 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   display: flex; gap: 9px; align-items: start;
   padding: 12px 15px; border-radius: 7px;
   color: var(--warn); font-size: 13px;
-  background: color-mix(in srgb, currentColor 8%, transparent);
+  background: color-mix(in oklab, currentColor 12%, var(--bg));
 }
 #failure, #network, .reason { color: var(--danger) }
 #network { margin-bottom: 18px }
