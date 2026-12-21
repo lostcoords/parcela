@@ -382,6 +382,30 @@ func serviceNetworkWithStore(t *testing.T, ctx context.Context, disk ipn.StateSt
 	return testNetwork{control, hostKey, n, client, c}, first, second
 }
 
+func TestApprovalAfterAdvertisement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	net, first, second := serviceNetwork(t, ctx)
+	net.control.SetNodeCapMap(net.hostKey, serviceCaps(t, second))
+	for {
+		st, err := net.n.status(ctx)
+		check(t, err)
+		if first.approved(st) == errApproval {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	caps := serviceCaps(t, first, second)
+	timer := time.AfterFunc(150*time.Millisecond, func() {
+		net.control.SetNodeCapMap(net.hostKey, caps)
+	})
+	defer timer.Stop()
+	id, err := net.n.publish(first)
+	check(t, err)
+	assertAds(t, net.n, first)
+	check(t, net.n.withdraw(id))
+}
+
 func TestOriginalDestination(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()

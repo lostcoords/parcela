@@ -6,8 +6,8 @@ The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–
 
 **The source builds only the native CLI.** Published v0.14 binaries remain separate.
 This change does not authorize a release or installation upgrade. Each capability needs its own evidence. The authorized
-Tower pilot runs the Linux candidate with one private dashboard and two
-local apps. Its results apply only to that installation. They do not authorize
+Tower pilot runs the Linux candidate with one private dashboard and one
+local app with an explicit private web grant. Its results apply only to that installation. They do not authorize
 changes to another installation or a public release.
 
 | Gate | Evidence available | Still required |
@@ -549,3 +549,22 @@ The independent [read-only private PR check](native-review-github.md#private-rep
   to tests. The [transport build](embedded-tsnet.md) passed offline
   linkage on Apple arm64 and Linux x86-64. Neither a real device nor an
   independently approved private PR was exercised by these checks.
+
+## Native preview 3 dashboard and Service approval
+
+- N2 and N5 regression checks passed in `scripts/check-native` on Linux.
+  The Chromium dashboard fixture covered local and paired access.
+- N9 partial evidence includes offline transport linkage on Linux x86-64
+  and macOS arm64, the Linux edge and browser checks, installation of the
+  packaged Linux candidate in a disposable VM and all five standard
+  device VM modes. The synthetic edge accepted a delayed approval and
+  withdrew an unapproved advertisement. The browser fixture now expands
+  the checkout to verify that host addresses remain unlinked.
+- Earlier runs timed out restoring tabs and checking certificates. Two
+  wildcard renewal runs lost the grant before the observation completed.
+  The isolated rerun passed without extending any deadline. The cause of
+  the intermittent loss remains unverified.
+- On the authorized pilot, both installations served the local app.
+  The paired Mac browser reached the private app request page and the
+  dashboard showed Open app. Publication needed a retry. This observation
+  establishes neither an approved app response nor durable connectivity.

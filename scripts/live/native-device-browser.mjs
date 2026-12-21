@@ -179,6 +179,9 @@ export function deviceBrowser(page, host, account) {
         const [workspace] = workspaces;
         assert.equal(workspace.active, !up);
         if (workspace.ready) {
+          await page.getByRole('button', { name: 'Enable private access', exact: true }).waitFor();
+          const row = page.locator('article .disclosure').first();
+          if (await row.getAttribute('aria-expanded') === 'false') await row.click();
           await page.getByText('Host only', { exact: true }).first().waitFor();
           assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
         }

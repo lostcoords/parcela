@@ -281,6 +281,31 @@ func (n *node) checkAdvertisements(ctx context.Context, names []string) error {
 	return nil
 }
 
+// The control plane sends the approved VIP mapping asynchronously after
+// advertisement. Keep the original publication deadline and fail immediately
+// on identity changes, conflicting mappings or withdrawal.
+func (n *node) awaitApproval(ctx context.Context, s serviceRequest) error {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		st, err := n.status(ctx)
+		if err != nil {
+			return err
+		}
+		if err := s.checkDefinition(st); err != nil {
+			return err
+		}
+		if err := s.approved(st); err != errApproval {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errApproval
+		case <-tick.C:
+		}
+	}
+}
+
 func (n *node) publish(s serviceRequest) (uint64, error) {
 	n.change.Lock()
 	defer n.change.Unlock()
@@ -318,10 +343,7 @@ func (n *node) publish(s serviceRequest) (uint64, error) {
 	// If the approved mapping has not arrived, advertise without a listener.
 	// Never open a socket based on the requested name or an admin claim alone.
 	if err = n.advertise(&s); err == nil {
-		st, err = n.status(ctx)
-		if err == nil {
-			err = s.approved(st)
-		}
+		err = n.awaitApproval(ctx, s)
 		if err == nil {
 			var e *endpoint
 			e, err = n.listen(&s)

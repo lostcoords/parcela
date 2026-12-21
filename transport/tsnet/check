@@ -51,7 +51,7 @@ with open(sys.argv[1]) as events:
     rows = [json.loads(line) for line in events]
 binary, = [r["executable"] for r in rows if r.get("executable") and r["profile"]["test"]]
 archive, = [Path(r["out_dir"]) / "libparcela_tsnet.a" for r in rows
-            if r["reason"] == "build-script-executed" and "parcela-tsnet-" in r["out_dir"]]
+            if r["reason"] == "build-script-executed" and "#parcela-tsnet@" in r["package_id"]]
 for path in [archive, Path(binary)]:
     print(f"{path.name}  {path.stat().st_size} bytes", file=sys.stderr)
 print(binary)

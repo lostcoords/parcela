@@ -100,8 +100,12 @@ def stop_grant(login, run, slot, host, pid):
 
 def renewal(owner, login, zone, grant):
     def observed(state):
-        current, = cli(login, "status")["shares"]
-        assert current["id"] == grant["id"] and current["state"] == "published"
+        status = cli(login, "status")
+        shares = status["shares"]
+        assert len(shares) == 1, (state, status["state"], status["ready"], len(shares),
+                                  [ep["route"] for ep in status["endpoints"]])
+        current, = shares
+        assert current["id"] == grant["id"] and current["state"] == "published", current["state"]
         assert current["expires_at"] == grant["expires_at"]
         certificate = current["certificate"]
         return certificate if certificate["state"] == state else None
