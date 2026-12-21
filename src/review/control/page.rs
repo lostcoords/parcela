@@ -252,7 +252,7 @@ impl Preview {
             Self::Active(run) => {
                 write!(
                     body,
-                    "<h2>Your preview · #{}</h2><code>{}</code>",
+                    r#"<section class="sandbox" aria-label="Review sandbox"><h2>Your preview · #{}</h2><code>{}</code>"#,
                     run.pull, run.head
                 )
                 .unwrap();
@@ -273,6 +273,7 @@ impl Preview {
                         body.push_str("<p>Closing the app tab leaves the VM running. Return here to stop it.</p>");
                     }
                 }
+                body.push_str("</section>");
                 Readiness::active(run.phase)
             }
         }
@@ -311,7 +312,10 @@ pub(super) fn home(slug: &str, pull: Option<u64>, inbox: Inbox, preview: Preview
 }
 
 pub(super) fn inbox(slug: &str, items: Vec<Item>, preview: Preview) -> Reply {
-    let mut body = format!(r#"<div class="tag">{slug} · {} open</div>"#, items.len());
+    let mut body = format!(
+        r#"<div class="inbox"><div><div class="tag">{slug} · {} open</div>"#,
+        items.len()
+    );
     let readiness = preview.render(&mut body, None);
     let enabled = !matches!(preview, Preview::Listing(_));
     write!(
@@ -345,8 +349,9 @@ pub(super) fn inbox(slug: &str, items: Vec<Item>, preview: Preview) -> Reply {
         }
         body.push_str("</li>");
     }
-    body.push_str("</ul>");
+    body.push_str("</ul></div>");
     body.push_str(&readiness.render(Inbox::Refreshed));
+    body.push_str("</div>");
     Document::new("Pull requests", body, true).send()
 }
 pub(super) fn unapproved(slug: &str, pull: u64, inbox: Inbox) -> Reply {

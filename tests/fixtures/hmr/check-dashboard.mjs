@@ -207,9 +207,10 @@ async function respond(route) {
       const sharing = intent === 'visitor' ? { share: exampleShare, visitor: exampleVisitors.find(v => v.id === params.visitor), decision: params.decision } :
         intent === 'share' ? { ...exampleShare, duration: 3600 } : intent === 'unshare' ? exampleShare : null;
       if (intent === 'worktree') {
-        assert.deepEqual(params, params.create ? { create: 'signup' } : { register: 'f'.repeat(64) });
+        if (params.create) assert(['signup', 'pr-42'].includes(params.create));
+        assert.deepEqual(params, params.create ? { create: params.create } : { register: 'f'.repeat(64) });
         if (params.create) assert(['git', 'jj'].includes(ws.vcs));
-        const path = params.create ? '/tmp/project-signup' : '/tmp/waiting';
+        const path = params.create ? '/tmp/project-' + params.create : '/tmp/waiting';
         return ok({ approval, commands: [], worktree: { create: !!params.create, name: params.create || 'waiting',
           commit: stale ? null : 'b'.repeat(40), vcs: ws.vcs, path, root: path, data_location: 'home',
           jj_workspace: ws.vcs === 'jj' ? params.create || 'waiting' : null } });
@@ -383,6 +384,17 @@ try {
   assert(!html.includes(ticket) && !html.includes(csrf));
   assert.equal(await by('Copy URL').count(), 0);
   await noOverflow();
+  const storefrontHeader = page.locator('.project-head').filter({ hasText: 'storefront' });
+  await click('New worktree', storefrontHeader);
+  await dialog.getByRole('heading', { name: 'Choose a source checkout' }).waitFor();
+  await dialog.locator('select').selectOption(workspaceId(2));
+  await click('New worktree', dialog);
+  await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
+  await click('Cancel', dialog);
+  await page.locator('#shortcuts [data-project="storefront"]').click();
+  await page.getByRole('heading', { name: 'Projects storefront' }).waitFor();
+  assert.equal(await env('billing').count(), 0);
+  await nav('Projects');
   // A real worktree name plus its generated suffix can fill a DNS label.
   const payments = workspaces[1];
   const long = checkout(2, 'payments-for-international-storefront-checkout', 'storefront', 'ready', 'preview');
@@ -411,6 +423,7 @@ try {
   state.workspaces = [{ ...payments, vcs: 'directory' }, { ...workspaces[3], reason: 'retirement_pending' }];
   await click('Refresh');
   await longRow.waitFor({ state: 'detached' });
+  await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
   await click('Add checkout');
   await dialog.getByText('parcela init --inputs', { exact: true }).waitFor();
   assert.equal(await dialog.locator('select').count(), 0);
@@ -1132,7 +1145,42 @@ try {
   await page.locator('article .disclosure').first().click();
   await connection(web).click();
   await page.getByText('Private to this machine', { exact: true }).waitFor();
-  await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
+  await nav('Pull requests');
+  await page.getByText('Not configured', { exact: true }).waitFor();
+  assert.equal(await page.locator('#content a').count(), 0);
+  const beforePR = writes.length;
+  for (const head of ['a', 'b']) {
+    await click('Prepare PR checkout');
+    await dialog.locator('select').selectOption(workspaceId(1));
+    await click('Read local commit', dialog);
+    await dialog.getByText('b'.repeat(40), { exact: true }).waitFor();
+    await dialog.getByLabel('PR number').fill('42');
+    const sha = dialog.getByLabel('Your PR head commit');
+    await sha.fill(head.repeat(7));
+    assert(await by('Continue', dialog).isDisabled());
+    await sha.fill(head.repeat(40));
+    await click('Continue', dialog);
+    assert.equal(await dialog.getByLabel('Worktree name').inputValue(), 'pr-42');
+    await click('Review worktree', dialog);
+    if (head === 'a') {
+      await dialog.getByText(/does not match your PR commit/).waitFor();
+      assert.equal(await by('Create worktree', dialog).count(), 0);
+      await click('Cancel', dialog);
+    } else {
+      await by('Create worktree', dialog).waitFor();
+      await dialog.getByText('/tmp/project-pr-42', { exact: true }).waitFor();
+      assert.equal(writes.length, beforePR);
+      nextCheckout = { ...checkout(23, 'pr-42', 'storefront', 'stopped', 'preview'),
+        path: '/tmp/project-pr-42', run: null, services: null, endpoints: [] };
+      await confirm('Create worktree', '/api/workspaces/' + workspaceId(1) + '/worktree', { create: 'pr-42' });
+      await env('pr-42').getByText(/has not run yet/).waitFor();
+    }
+  }
+  assert.equal(writes.length, beforePR + 1);
+  await nav('Pull requests');
+  await click('storefront / pr-42');
+  await env('pr-42').getByText(/has not run yet/).waitFor();
+  workspaces.pop();
   const inboxWrites = writes.length;
   state.health.review_inbox = { host: 'review.parcela.test', read_only: true };
   state.capabilities.review_inbox = true;
@@ -1145,8 +1193,8 @@ try {
   await page.getByText(/VM previews are disabled/).waitFor();
   state.health.review_inbox.host = 'review.parcela.test@foreign.test/callback';
   await click('Refresh');
-  await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
-  await page.locator('#heading:text-is("Projects")').waitFor();
+  await page.getByText('Not configured', { exact: true }).waitFor();
+  assert.equal(await page.locator('#content a').count(), 0);
   assert.equal(await inbox.count(), 0);
   assert.equal(writes.length, inboxWrites);
   delete state.health.review_inbox;
@@ -1449,7 +1497,7 @@ try {
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
   await click('Manage access', pendingShare);
-  assert.equal(await page.locator('section h2').first().innerText(), 'storefront · api');
+  assert.equal(await page.locator('#content section h2').first().innerText(), 'storefront · api');
   await page.locator('#nav-issues').click();
   sharing.shares = [tailnet];
   tailnet.state = 'tailnet_withdrawal_failed';

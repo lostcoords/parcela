@@ -22,19 +22,23 @@
     <a class="skip" href="#heading">Skip to content</a>
     <aside>
       <header>
-        <img src="/icon.svg" alt="" width="34" height="34">
+        <img src="/icon.svg" alt="" width="32" height="32">
         <strong>Parcela</strong>
         <button id="menu" aria-controls="sidebar" aria-expanded="false">Menu</button>
       </header>
       <div id="sidebar">
         <nav aria-label="Dashboard"></nav>
+        <section id="shortcuts" aria-label="Project shortcuts" hidden></section>
         <div id="identity"></div>
       </div>
     </aside>
     <main>
       <div id="network" role="alert" hidden></div>
       <div class="page-title">
-        <h1 id="heading" tabindex="-1"></h1>
+        <div class="title-group">
+          <h1 id="heading" tabindex="-1"></h1>
+          <span id="summary" class="muted"></span>
+        </div>
         <div id="actions"></div>
       </div>
       <div id="toolbar"></div>

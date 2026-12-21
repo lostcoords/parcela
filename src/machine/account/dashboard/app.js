@@ -11,8 +11,8 @@
   const $ = selector => document.querySelector(selector);
   const views = {
     projects: 'Projects',
-    access: 'Browser access',
     pulls: 'Pull requests',
+    access: 'Browser access',
     issues: 'Issues',
     settings: 'Settings'
   };
@@ -35,6 +35,8 @@
     stop: 'M5 5h14v14H5z',
     close: 'M6 6l12 12M6 18 18 6',
     check: 'M4 12l5 5L20 6',
+    menu: 'M3 6h18M3 12h18M3 18h18',
+    repo: 'M5 20V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h12v-4M9 7h6M9 11h4',
     monitor: 'M3 4h18v13H3zM12 17v4M8 21h8'
   };
   const dialog = $('dialog');
@@ -218,7 +220,7 @@
         document.documentElement.dataset.theme = state.preferences.theme;
         document.body.classList.toggle('compact', state.preferences.compact);
         sidebar();
-        if ((view === 'pulls' && !inboxHost()) ||
+        if ((view === 'pulls' && !canOpenPulls()) ||
             (project && !state.workspaces.some(ws => ws.project === project))) navigate('projects');
         else if (first) navigate(view);
         else renderContent();
@@ -310,11 +312,26 @@
         nav.append(item);
       }
     }
-    $('#nav-pulls').hidden = !inboxHost();
+    $('#nav-pulls').hidden = !canOpenPulls();
     const issues = $('#nav-issues .count');
     const total = state.workspaces.filter(hasIssue).length + Number(state.health.edge !== 'connected');
     issues.textContent = total;
     issues.hidden = !total;
+    const shortcuts = $('#shortcuts');
+    const focused = shortcuts.querySelector(':focus')?.dataset.project;
+    shortcuts.replaceChildren(element('h2', '', 'Jump to project'));
+    for (const [id, items] of byProject(state.workspaces)) {
+      const name = clean(id);
+      const link = button('', () => navigate('projects', id), { classes: 'quiet' });
+      link.append(projectMark(id), text(name, 'shortcut-name'), count(items.length));
+      link.dataset.project = id;
+      link.title = name;
+      link.setAttribute('aria-label', 'View ' + name + ' · ' + noun(items.length, 'checkout'));
+      shortcuts.append(link);
+      if (focused === id) link.focus({ preventScroll: true });
+    }
+    shortcuts.hidden = !state.workspaces.length;
+    markCurrentProject();
     const { account, health } = state;
     const edge = button('HTTPS edge', () => navigate('settings'), { classes: 'edge' });
     edge.prepend(text('', health.edge === 'connected' ? 'online' : 'offline'));
@@ -325,6 +342,13 @@
     $('#identity').replaceChildren(edge,
       div('profile', text(account.alias.slice(0, 2).toUpperCase(), 'avatar'),
         div('stack', element('strong', '', account.alias), text(privateDevice ? account.login + ' on ' + location.hostname : `${account.login} · UID ${account.uid}`, 'muted')), logout));
+  }
+
+  function markCurrentProject() {
+    for (const item of document.querySelectorAll('#shortcuts button')) {
+      if (project === item.dataset.project) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    }
   }
 
   function menu(open) {
@@ -339,6 +363,8 @@
     if (view === 'projects') readReservations();
     project = projectId;
     expanded = open;
+    markCurrentProject();
+    $('#summary').textContent = '';
     query = '';
     filter = 'all';
     for (const item of $('nav').children) {
@@ -363,7 +389,7 @@
       const search = element('input');
       search.id = 'search';
       search.type = 'search';
-      search.placeholder = 'Search projects or URLs';
+      search.placeholder = 'Find a checkout or URL';
       search.autocomplete = 'off';
       search.setAttribute('aria-label', search.placeholder);
       search.setAttribute('aria-keyshortcuts', '/');
@@ -374,7 +400,7 @@
       const filters = div('filters');
       filters.id = 'filters';
       const searchBox = element('label', 'search', icon('search'), search, element('kbd', '', '/'));
-      toolbar.append(filters, searchBox);
+      toolbar.append(searchBox, filters);
     }
     renderContent();
     $('#heading').focus({ preventScroll: true });
@@ -460,9 +486,18 @@
       element('summary', '', 'Add a different project from the terminal'), instructions));
   }
 
-  function projectMark(ws) {
-    const hash = Array.from(ws.project).reduce((n, c) => n * 31 + c.codePointAt(0) | 0, 0);
-    return div('mark tone-' + Math.abs(hash % 5), icon(ws.role === 'preview' ? 'branch' : 'projects'));
+  function byProject(items) {
+    const groups = new Map();
+    for (const ws of items) {
+      if (!groups.has(ws.project)) groups.set(ws.project, []);
+      groups.get(ws.project).push(ws);
+    }
+    return groups;
+  }
+
+  function projectMark(id) {
+    const hash = Array.from(id).reduce((n, c) => n * 31 + c.codePointAt(0) | 0, 0);
+    return element('span', 'mark tone-' + Math.abs(hash % 5), icon('repo'));
   }
 
   function pathLabel(path) {
@@ -473,12 +508,12 @@
     return label;
   }
 
-  function disclosure(key, title, detail, mark) {
+  function disclosure(key, title, detail) {
     const toggle = button('', () => {
       expanded = expanded === key ? null : key;
       renderContent();
     }, { classes: 'disclosure', key: 'toggle-' + key });
-    toggle.append(icon('expand'), mark, div('stack', element('strong', '', title), pathLabel(detail)));
+    toggle.append(icon('expand'), div('stack', element('strong', '', title), pathLabel(detail)));
     toggle.setAttribute('aria-expanded', String(expanded === key));
     toggle.title = detail;
     return toggle;
@@ -613,6 +648,8 @@
     }
     if (!groups[filter]) filter = 'all';
     setFilters(Object.fromEntries(Object.entries(groups).map(([id, items]) => [id, [label(id), items.length]])));
+    $('#summary').textContent = noun(groups[filter].length, 'checkout');
+    $('#toolbar').hidden = !state.workspaces.length;
     if (!state.workspaces.length) return empty('No projects yet', 'Add a checkout to review its commands before the first run.',
       button('View instructions', addCheckout), 'projects');
 
@@ -620,27 +657,59 @@
     if (!loading && (!names || checked !== state.health.usage?.names)) {
       body.append(div('warning', icon('issues'), 'Some reserved names could not be checked. Refresh to try again.'));
     }
-    const byProject = new Map();
-    for (const ws of groups[filter]) {
-      if (!byProject.has(ws.project)) byProject.set(ws.project, []);
-      byProject.get(ws.project).push(ws);
-    }
-    if (!byProject.size) body.append(loading ? note('Checking reserved names…') : noResults());
-    for (const [id, items] of byProject) {
+    const grouped = byProject(groups[filter]);
+    if (!grouped.size) body.append(loading ? note('Checking reserved names…') : noResults());
+    for (const [id, items] of grouped) {
       const table = element('section', 'table');
-      if (!project) {
-        const open = button(clean(id), () => navigate('projects', id), { classes: 'project-link', key: 'project-' + id });
-        open.append(icon('expand'));
-        table.append(element('h2', 'project-head', open, text(noun(items.length, 'checkout'), 'muted')));
-      }
+      if (!project) table.append(projectHeader(id, items));
       for (const ws of items) table.append(checkoutRow(ws, reserved.get(ws.workspace), !!project || showDetails.has(ws.workspace)));
       body.append(table);
     }
     return body;
   }
 
+  function projectHeader(id, items) {
+    const open = button(clean(id), () => navigate('projects', id), { classes: 'project-link', key: 'project-' + id });
+    open.append(icon('expand'));
+    const title = element('h2', '', projectMark(id), open, count(items.length));
+    const header = div('project-head', title);
+    const sources = items.filter(canRegisterSibling);
+    if (!sources.length) return header;
+
+    // A project name does not identify a repository. Keep the choice among
+    // matching source folders explicit before inspecting or creating siblings.
+    function choose(create) {
+      if (sources.length === 1) {
+        if (create) nameWorktree(sources[0]);
+        else browseWorktrees(sources[0]);
+        return;
+      }
+      openDialog('Choose a source checkout');
+      const cancel = button('Cancel', closeDialog);
+      panel.append(sourcePicker(sources, ws => {
+        const action = create ? newWorktreeButton : browseButton;
+        footer.replaceChildren(cancel, action(ws, { classes: 'primary' }));
+      }));
+    }
+    const git = sources.every(ws => ws.vcs === 'git');
+    const jj = sources.every(ws => ws.vcs === 'jj');
+    const browse = button(git ? 'Worktrees' : jj ? 'Workspaces' : 'Checkouts', () => choose(false),
+      { classes: 'quiet', glyph: 'branch', key: 'browse-project-' + id });
+    const create = button(git ? 'New worktree' : jj ? 'New workspace' : 'New checkout', () => choose(true),
+      { glyph: 'plus', key: 'create-project-' + id });
+    for (const action of [browse, create]) {
+      action.setAttribute('aria-haspopup', 'dialog');
+      action.setAttribute('aria-description', sources.length === 1 ? clean(sources[0].path) : clean(id));
+    }
+    header.append(div('actions', browse, create));
+    return header;
+  }
+
   function logButton(ws) {
-    return button('Logs', () => logs(ws), { glyph: 'logs', classes: 'quiet', key: 'logs-' + ws.workspace });
+    const open = button('Logs', () => logs(ws), { glyph: 'logs', classes: 'quiet', key: 'logs-' + ws.workspace });
+    open.setAttribute('aria-description', clean(ws.path));
+    open.setAttribute('aria-haspopup', 'dialog');
+    return open;
   }
 
   function preparationPending(ws) {
@@ -699,8 +768,8 @@
     }
     const status = workspaceBadge(ws);
     const title = reveal
-      ? div('checkout-title', projectMark(ws), div('stack', element('h2', '', clean(ws.name)), pathLabel(clean(ws.path))))
-      : disclosure(key, clean(ws.name), clean(ws.path), projectMark(ws));
+      ? div('checkout-title', icon('branch'), div('stack', element('h2', '', clean(ws.name)), pathLabel(clean(ws.path))))
+      : disclosure(key, clean(ws.name), clean(ws.path));
     const row = div('row checkout', title,
       sharingIssues(ws).length ? div('stack', status, text('Sharing issue', 'badge busy')) : status, urls, actions);
     const item = element('article', open ? 'expanded' : '', row);
@@ -710,7 +779,12 @@
       heading.tabIndex = -1;
       heading.dataset.key = 'toggle-' + key;
     }
-    if (open) item.append(details(ws, reserved));
+    if (open) {
+      const body = details(ws, reserved);
+      body.id = 'details-' + key;
+      if (!reveal) title.setAttribute('aria-controls', body.id);
+      item.append(body);
+    }
     return item;
   }
 
@@ -750,7 +824,7 @@
         note('These addresses are inactive. They count toward your quota until you retire this checkout.'),
         ...reserved.map(url => code(url))));
     }
-    const actions = div('actions');
+    const actions = div('actions checkout-tools');
     if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
       actions.append(button(inspectionLabel(ws), () => {
         openDialog('Checkout status', true);
@@ -765,7 +839,7 @@
       actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
     }
     if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Remove checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
-    body.append(actions);
+    if (actions.childElementCount) body.prepend(actions);
     const technical = more('technical-' + ws.workspace, 'Technical details');
     if (Object.keys(ws.ports || {}).length) {
       technical.append(element('h3', '', ws.active ? 'Allocated ports' : 'Last allocated ports'),
@@ -1230,15 +1304,93 @@
         !/(^|\.)(localhost|local|ts\.net)$/.test(host) && host !== location.hostname ? host : null;
   }
 
+  function canOpenPulls() {
+    return Boolean(inboxHost()) || state.workspaces.some(canRegisterSibling);
+  }
+
   function pulls() {
     const host = inboxHost();
-    const open = element('a', 'url', text('Open ' + host), icon('open'));
-    open.href = 'https://' + host + '/';
-    open.target = '_blank';
-    open.rel = 'noopener noreferrer';
-    return empty('Private pull requests',
-      'Open the read-only inbox on an assigned device. Sign in with GitHub there to see pull requests. VM previews are disabled.',
-      open, 'pulls');
+    const sources = state.workspaces.filter(canRegisterSibling);
+    const inbox = section('Review inbox');
+    if (host) {
+      const open = element('a', 'url', text('Open ' + host), icon('open'));
+      open.href = 'https://' + host + '/';
+      open.target = '_blank';
+      open.rel = 'noopener noreferrer';
+      inbox.append(badge('read_only'), note('Sign in with GitHub on the review site to see incoming changes and open the diff.'), open);
+    } else {
+      inbox.append(badge('not_configured'), note('Ask the operator to connect a private review inbox for this account.'));
+    }
+    const sandbox = section('Review sandbox');
+    if (host && state.capabilities.review_guests === true) {
+      sandbox.append(note('Check the VM slot, review the exact commit and manage your preview on the review site. Closing the app tab leaves the VM running.'),
+        inbox.querySelector('a').cloneNode(true));
+    } else {
+      sandbox.append(badge('disabled'), note('VM previews are disabled. Only the review site can launch, reopen or stop an approved preview.'));
+    }
+    const page = div('sections', div('cards', inbox, sandbox));
+    // A folder name is only a search hint. It never identifies a GitHub review.
+    const named = state.workspaces.filter(ws => /^pr-[1-9][0-9]*$/.test(ws.name));
+    if (named.length) {
+      const local = section('Local PR checkouts', note('Matched by checkout name only. Open a checkout to verify its current revision.'));
+      for (const ws of named) {
+        local.append(div('actions', button(clean(ws.project + ' / ' + ws.name), () => showCheckout(ws.workspace),
+          { glyph: 'branch', key: 'pr-' + ws.workspace }), workspaceBadge(ws), code(clean(ws.path))));
+      }
+      page.prepend(local);
+    }
+    if (sources.length) {
+      page.prepend(section('Work on your own pull request',
+        note('Create a stopped checkout from a trusted local revision. Parcela checks the full commit ID before creating the folder. Nothing is fetched or run.'),
+        button('Prepare PR checkout', () => pullCheckout(sources), { classes: 'primary', glyph: 'branch', key: 'prepare-pr' })));
+    }
+    return page;
+  }
+
+  function pullCheckout(sources) {
+    openDialog('Prepare PR checkout');
+    let source;
+    const inspection = div('inspection');
+    inspection.setAttribute('aria-live', 'polite');
+    const picker = sourcePicker(sources, ws => {
+      source = ws;
+      inspection.replaceChildren();
+    });
+    const check = button('Read local commit', async () => {
+      const selected = source;
+      check.disabled = true;
+      try {
+        const info = await inspect(selected, 'inspect-checkout');
+        if (source === selected) inspection.replaceChildren(fields({
+          [selected.vcs === 'jj' ? 'Recorded commit' : 'Local HEAD']: info.commit ? code(clean(info.commit)) : 'No commits'
+        }));
+      } catch (error) {
+        if (source === selected) inspection.replaceChildren(note(error.message));
+      } finally {
+        check.disabled = false;
+      }
+    }, { glyph: 'branch' });
+    const number = element('input');
+    number.inputMode = 'numeric';
+    number.placeholder = '42';
+    number.autocomplete = 'off';
+    const commit = element('input');
+    commit.placeholder = 'Full commit ID';
+    commit.autocomplete = 'off';
+    commit.spellcheck = false;
+    const next = button('Continue', () => {
+      nameWorktree(source, { number: number.value, commit: commit.value.toLowerCase() });
+    }, { classes: 'primary' });
+    function validate() {
+      next.disabled = !/^[1-9][0-9]{0,14}$/.test(number.value) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit.value);
+    }
+    for (const field of [number, commit]) field.addEventListener('input', validate);
+    validate();
+    panel.append(picker, check, inspection,
+      div('source-picker', element('label', '', 'PR number', number), element('label', '', 'Your PR head commit', commit)),
+      note('Use a checkout already at your trusted commit. The number suggests a folder name. Parcela does not verify the PR on GitHub. Use the review inbox for unfamiliar code.'));
+    footer.append(next);
+    number.focus();
   }
 
   function remedy(ws) {
@@ -1495,7 +1647,7 @@
 
   // Only enable the confirmation after the user service binds this tab's
   // review to the exact operation, run, arguments and workspace revision.
-  async function prepare(ws, action, params, label, success, options) {
+  async function prepare(ws, action, params, label, success, options, expectedCommit) {
     const view = modal;
     try {
       const review = await api(workspacePath(ws, 'prepare'), {
@@ -1507,6 +1659,9 @@
         if (!plan?.path || !plan.root || !plan.name || plan.vcs !== ws.vcs || !dataLocation(plan.data_location) ||
             plan.create !== Boolean(params.create) || (plan.create && (!plan.commit || plan.name !== params.create))) {
           throw new Error('Refresh and review the worktree again.');
+        }
+        if (expectedCommit && plan.commit !== expectedCommit) {
+          throw new Error('The source revision does not match your PR commit. Check the source checkout and commit ID.');
         }
         panel.append(fields({
           Folder: code(clean(plan.root)), ...(plan.path !== plan.root ? { Project: code(clean(plan.path)) } : {}),
@@ -1574,7 +1729,7 @@
     }
   }
 
-  function confirmAction(ws, title, description, confirm, action, params, success, danger = false) {
+  function confirmAction(ws, title, description, confirm, action, params, success, danger = false, expectedCommit) {
     openDialog(title);
     panel.append(fields({
       Environment: clean(ws.name), Checkout: code(clean(ws.path)),
@@ -1583,7 +1738,7 @@
       ...(params.name ? { Snapshot: code(params.name) } : {}),
       ...(params.generation ? { Generation: params.generation } : {})
     }), note(description));
-    prepare(ws, action, params, confirm, success, { classes: danger ? 'destructive' : 'primary' });
+    prepare(ws, action, params, confirm, success, { classes: danger ? 'destructive' : 'primary' }, expectedCommit);
   }
 
   function stop(ws) {
@@ -1887,12 +2042,13 @@
     return div('source-picker', sources.length > 1 ? element('label', '', label, select) : label, folder);
   }
 
-  function nameWorktree(ws) {
+  function nameWorktree(ws, pull) {
     const jj = ws.vcs === 'jj';
     const name = jj ? 'Workspace name' : 'Worktree name';
     openDialog(jj ? 'New jj workspace' : 'New Git worktree');
     const source = fields({ 'Source checkout': code(clean(ws.path)) });
     const input = element('input');
+    if (pull) input.value = 'pr-' + pull.number;
     input.placeholder = 'signup';
     input.maxLength = 63;
     input.autocomplete = 'off';
@@ -1905,9 +2061,9 @@
         : 'Git checks out the selected commit with a detached HEAD. Uncommitted changes stay in the original folder.';
       confirmAction(ws, jj ? 'Create jj workspace?' : 'Create Git worktree?',
         effect + ' The new environment starts stopped. Review its commands before running it.',
-        jj ? 'Create workspace' : 'Create worktree', 'worktree', { create }, jj ? 'Workspace created' : 'Worktree created');
+        jj ? 'Create workspace' : 'Create worktree', 'worktree', { create }, jj ? 'Workspace created' : 'Worktree created', false, pull?.commit);
     }, { classes: 'primary' });
-    submit.disabled = true;
+    submit.disabled = !pull;
     input.addEventListener('input', () => {
       submit.disabled = !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(input.value.trim());
     });
@@ -1916,6 +2072,7 @@
       event.preventDefault();
       submit.click();
     });
+    if (pull) source.append(element('dt', '', 'PR #' + pull.number), element('dd', '', code(pull.commit)));
     panel.append(source,
       note(jj ? 'Include parcela.yaml in the recorded revision. Parcela creates a sibling folder.'
         : 'Commit parcela.yaml first. Parcela uses the local Git commit and creates a sibling folder.'),
@@ -2234,6 +2391,7 @@
 
   async function logs(ws, requested = null) {
     const id = openDialog('Logs · ' + clean(ws.name), true);
+    $('#dialog-title').prepend(icon('logs'));
     const service = element('select');
     service.setAttribute('aria-label', 'Service');
     const search = element('input');
@@ -2242,6 +2400,8 @@
     search.setAttribute('aria-label', search.placeholder);
     const lines = element('pre', 'log-output');
     lines.tabIndex = 0;
+    lines.setAttribute('role', 'region');
+    lines.setAttribute('aria-label', 'Service output');
     const partial = note(`Only some logs are listed. On the host, run parcela -w ${ws.workspace} logs SERVICE to read another.`);
     const split = note('');
     const position = text('', 'muted');
@@ -2362,7 +2522,7 @@
       if (following && lines.scrollTop + lines.clientHeight + 8 < lines.scrollHeight) setFollow(false);
     });
     dialog.addEventListener('close', () => clearTimeout(timer), { once: true });
-    panel.append(div('log-tools', service, search, follow), partial, pages, split, lines);
+    panel.append(code(clean(ws.path)), div('log-tools', service, search, follow), partial, pages, split, lines);
     footer.replaceChildren(reload, button('Done', closeDialog, { classes: 'primary' }));
     await load(true);
   }
@@ -2373,10 +2533,14 @@
     event.preventDefault();
     closeDialog();
   });
+  $('#menu').prepend(icon('menu'));
   $('#menu').addEventListener('click', () => menu(!$('#sidebar').classList.contains('open')));
   document.addEventListener('keydown', event => {
     if (!state || dialog.open || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === 'Escape') menu(false);
+    if (event.key === 'Escape' && $('#sidebar').classList.contains('open')) {
+      menu(false);
+      $('#menu').focus();
+    }
     if (event.key === '/' && $('#search') && !event.target.matches('input, select, textarea')) {
       event.preventDefault();
       $('#search').focus();
