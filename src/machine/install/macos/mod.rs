@@ -165,11 +165,7 @@ pub(super) fn same_listener(older: &Documents, newer: &Documents) -> bool {
 fn wait_for_claim(machine: &Machine) -> Result<()> {
     wait(|jobs| async move {
         pair(machine, &jobs)?;
-        claim(
-            machine,
-            jobs.pid(EDGE_JOB).context("launchd edge has no process")?,
-        )
-        .await
+        claim(machine, jobs.require_pid(EDGE_JOB)?).await
     })
     .context("edge did not confirm both launchd sockets; machine policy has not been published")
 }
@@ -220,7 +216,7 @@ pub(super) fn before_policy(
     if rotate && !upgrade {
         jobs.start(ISSUER_JOB, true)?;
         wait(|jobs| async move {
-            let expected = jobs.pid(ISSUER_JOB).context("issuer did not restart")?;
+            let expected = jobs.require_pid(ISSUER_JOB)?;
             let socket = ipc::connect(Path::new(ISSUER_SOCKET), machine.issuer_uid).await?;
             ensure!(
                 ipc::peer(&socket)?.pid == expected,
@@ -234,6 +230,9 @@ pub(super) fn before_policy(
 
 fn wait_ready(machine: &Machine) -> Result<()> {
     wait(|jobs| async move {
+        for label in JOBS {
+            jobs.require_pid(label)?;
+        }
         ensure!(jobs.ready(machine), "launchd jobs are not ready");
         pair(machine, &jobs)?;
         edge::confirm_async(machine).await

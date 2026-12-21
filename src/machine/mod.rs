@@ -9,6 +9,7 @@ pub mod ipc;
 pub mod policy;
 #[cfg(test)]
 pub(crate) mod schema;
+mod startup;
 pub mod trust;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]

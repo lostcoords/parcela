@@ -78,7 +78,7 @@ fn service(label: &str, account: &str, action: &str, behavior: &str) -> String {
 <key>ProgramArguments</key><array><string>{EXECUTABLE}</string><string>{action}</string></array>
 <key>UserName</key><string>{account}</string>
 <key>GroupName</key><string>{account}</string>
-<key>InitGroups</key><false/>
+<key>InitGroups</key><true/>
 <key>WorkingDirectory</key><string>/</string>
 <key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
 <key>Umask</key><integer>23</integer>
@@ -189,6 +189,17 @@ impl Jobs {
         self.0.get(label).and_then(|job| job.pid)
     }
 
+    pub(super) fn require_pid(&self, label: &str) -> Result<i32> {
+        let job = self
+            .0
+            .get(label)
+            .with_context(|| format!("missing launchd job {label}"))?;
+        job.pid.with_context(|| match job.failure {
+            Some(step) => format!("{label} {step}"),
+            None => format!("{label} has no running process"),
+        })
+    }
+
     pub fn ready(&self, machine: &Machine) -> bool {
         use crate::machine::policy::{EDGE_SOCKET, ISSUER_SOCKET};
         [
@@ -290,7 +301,7 @@ mod tests {
                 let expected = if edge { EDGE } else { ISSUER };
                 assert_eq!(plist["UserName"], expected);
                 assert_eq!(plist["GroupName"], expected);
-                assert_eq!(plist["InitGroups"], false);
+                assert_eq!(plist["InitGroups"], true);
                 assert_eq!(plist["Program"], EXECUTABLE);
                 assert_eq!(
                     plist["ProgramArguments"][1],

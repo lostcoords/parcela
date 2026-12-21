@@ -682,7 +682,11 @@ pub fn main() {
             }
             eprintln!("{}", human_error(View::stderr(), &error));
         }
-        std::process::exit(1)
+        #[cfg(target_os = "macos")]
+        let code = super::startup::Startup::exit_code(&error);
+        #[cfg(not(target_os = "macos"))]
+        let code = 1;
+        std::process::exit(code)
     }
 }
 

@@ -20,6 +20,7 @@ pub mod store;
 use super::{
     install, ipc,
     policy::{ANCHOR, Account, EDGE_SOCKET, ISSUER_SOCKET, Machine, SIGNER},
+    startup::Startup,
 };
 use crate::{
     ingress::{
@@ -46,11 +47,11 @@ use tokio::{
 use uuid::Uuid;
 
 pub async fn issuer() -> Result<()> {
-    let machine = Machine::load()?;
+    let machine = Machine::load().context(Startup::POLICY)?;
     ipc::role(&machine, machine.issuer_uid)?;
     let path = Path::new(ISSUER_SOCKET);
-    let _lock = Lock::acquire(&path.with_extension("lock"))?;
-    let signer = Signer::open(Path::new(SIGNER))?;
+    let _lock = Lock::acquire(&path.with_extension("lock")).context(Startup::LOCK)?;
+    let signer = Signer::open(Path::new(SIGNER)).context(Startup::SIGNER)?;
     let health = health::Service::Issuer {
         installation: machine.id,
         edge_uid: machine.edge_uid,
@@ -60,7 +61,7 @@ pub async fn issuer() -> Result<()> {
             expires_at: signer.expires_at(),
         },
     };
-    let socket = ipc::bind(path, 0o660).await?;
+    let socket = ipc::bind(path, 0o660).await.context(Startup::CONTROL)?;
     let signing = signer.serve(socket, machine.edge_uid, move |name, binding| {
         let now = Machine::load()?;
         ensure!(
@@ -167,13 +168,14 @@ impl Edge {
 
 pub async fn run() -> Result<()> {
     #[cfg(target_os = "macos")]
-    let machine = install::edge_policy()?;
+    let machine = install::edge_policy().context(Startup::POLICY)?;
     #[cfg(not(target_os = "macos"))]
-    let machine = Machine::load()?;
+    let machine = Machine::load().context(Startup::POLICY)?;
     ipc::role(&machine, machine.edge_uid)?;
     let path = Path::new(EDGE_SOCKET);
-    let _lock = Lock::acquire(&path.with_extension("lock"))?;
-    let sockets = install::listeners(&machine)?
+    let _lock = Lock::acquire(&path.with_extension("lock")).context(Startup::LOCK)?;
+    let sockets = install::listeners(&machine)
+        .context(Startup::SOCKETS)?
         .into_iter()
         .map(|s| {
             s.set_nonblocking(true)?;
@@ -181,8 +183,10 @@ pub async fn run() -> Result<()> {
         })
         .collect::<std::io::Result<Vec<_>>>()?;
     #[cfg(target_os = "macos")]
-    install::wait_for_policy(&machine).await?;
-    let store = Store::open(&machine)?;
+    install::wait_for_policy(&machine)
+        .await
+        .context(Startup::CLAIM)?;
+    let store = Store::open(&machine).context(Startup::STORE)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = Arc::new(Certificates::default());
     let (listener, registry) = Listener::local(sockets, tls.clone(), provider.clone())?;
@@ -216,7 +220,7 @@ pub async fn run() -> Result<()> {
         device: device::Service::default(),
         issuer_check: health::IssuerCheck::default(),
     });
-    let socket = ipc::bind(path, 0o666).await?;
+    let socket = ipc::bind(path, 0o666).await.context(Startup::CONTROL)?;
     let transport = async {
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         return edge.device.run(edge.policy.subscribe(), edge.epoch).await;

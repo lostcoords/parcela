@@ -1,11 +1,12 @@
 //! launchctl prints diagnostics for people. Only accept a complete, unambiguous
 //! report. Kernel IPC still verifies the running identity and policy.
-use crate::machine::policy::EXECUTABLE;
+use crate::machine::{policy::EXECUTABLE, startup::Startup};
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, process::Output};
 
 pub(super) struct Job {
     pub(super) pid: Option<i32>,
+    pub(super) failure: Option<Startup>,
 }
 
 fn body<'a>(text: &'a str, header: &str) -> Result<impl Iterator<Item = &'a str>> {
@@ -91,7 +92,11 @@ pub(super) fn job(output: Output, label: &str, path: &str) -> Result<Option<Job>
             Some(pid)
         }
     };
-    Ok(Some(Job { pid }))
+    let failure = fields
+        .get("last exit code")
+        .and_then(|value| value.parse().ok())
+        .and_then(Startup::from_exit);
+    Ok(Some(Job { pid, failure }))
 }
 
 #[cfg(test)]
@@ -133,6 +138,16 @@ mod tests {
         let parse = |text: &str| inspect(0, text.as_bytes());
         assert_eq!(parse(&good)?.unwrap().pid, Some(1337));
         assert_eq!(parse(&good.replace(" pid = 1337", ""))?.unwrap().pid, None);
+        for (last, expected) in [
+            ("83", Some(Startup::GROUPS)),
+            ("(never exited)", None),
+            ("1", None),
+        ] {
+            let text = good.replace(" pid = 1337", &format!(" last exit code = {last}"));
+            let job = parse(&text)?.unwrap();
+            assert!(job.pid.is_none());
+            assert_eq!(job.failure, expected);
+        }
         for bad in [
             good.replace(LABEL, "org.parcela.issuer"),
             good.replace(EXECUTABLE, "/other"),

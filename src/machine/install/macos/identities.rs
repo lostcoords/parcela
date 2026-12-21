@@ -186,6 +186,50 @@ impl Identities {
         Ok(())
     }
 
+    // Darwin can include everyone and localaccounts in a service's kernel
+    // group list, along with groups that contain either via NestedGroups.
+    // Only follow those two roots. Direct role assignments are checked in role().
+    fn accepts_groups(&self, primary: u32, actual: &[u32]) -> bool {
+        let groups = self.rows.iter().filter(|r| r.uid.is_none());
+        let mut automatic = HashSet::new();
+        for row in groups.clone() {
+            if matches!(
+                (row.gid[0].as_str(), row.guid[0].as_u128()),
+                ("12", 0xabcdefab_cdef_abcd_efab_cdef0000000c)
+                    | ("61", 0xabcdefab_cdef_abcd_efab_cdef0000003d)
+            ) {
+                automatic.insert(row.guid[0]);
+            }
+        }
+        loop {
+            let before = automatic.len();
+            for row in groups.clone() {
+                if row
+                    .groups
+                    .iter()
+                    .filter_map(|g| Uuid::parse_str(g).ok())
+                    .any(|g| automatic.contains(&g))
+                {
+                    automatic.insert(row.guid[0]);
+                }
+            }
+            if before == automatic.len() {
+                break;
+            }
+        }
+        actual.iter().all(|&gid| {
+            if gid == primary {
+                return true;
+            }
+            let mut matches = groups.clone().filter(|r| r.gid[0].parse() == Ok(gid));
+            !matches!(gid, 0 | 80)
+                && matches
+                    .next()
+                    .is_some_and(|r| automatic.contains(&r.guid[0]))
+                && matches.next().is_none()
+        })
+    }
+
     fn service_records(
         &self,
         edge: u32,
@@ -226,16 +270,23 @@ impl Identities {
 /// Re-read the actual local records before either service opens a registry,
 /// signer or listener. The kernel's UUID mapping alone cannot detect a shell,
 /// login authority or group-membership change on the same local record.
-pub(crate) fn verify_roles(machine: &Machine) -> Result<()> {
-    Identities::load()?.service_records(
+pub(crate) fn verify_roles(machine: &Machine, primary: u32, groups: &[u32]) -> Result<()> {
+    use crate::machine::startup::Startup;
+    let ids = Identities::load().context(Startup::DIRECTORY)?;
+    ids.service_records(
         machine.edge_uid,
         machine.issuer_uid,
         machine.service_ids,
         false,
-    )?;
+    )
+    .context(Startup::DIRECTORY)?;
+    if !ids.accepts_groups(primary, groups) {
+        return Err(anyhow::Error::msg(Startup::GROUPS));
+    }
     machine
         .service_ids
         .verify(machine.edge_uid, machine.issuer_uid)
+        .context(Startup::DIRECTORY)
 }
 
 pub fn provision(actions: &[Action]) -> Result<()> {
@@ -275,6 +326,34 @@ mod tests {
         assert_eq!(actions.len(), 4);
         assert!(actions[0].group && !actions[1].group);
         assert!(ids.prepare(roles, None, false, &BTreeMap::new()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn service_groups_follow_only_automatic_membership_chains() -> Result<()> {
+        let everyone = "ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C";
+        let local = "ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000003D";
+        let nested = Uuid::new_v4();
+        let cycle = Uuid::new_v4();
+        let mut ids = Identities {
+            rows: serde_json::from_value(json!([
+                {"RecordName":["everyone"], "GeneratedUID":[everyone], "PrimaryGroupID":["12"]},
+                {"RecordName":["localaccounts"], "GeneratedUID":[local], "PrimaryGroupID":["61"]},
+                {"RecordName":["outer"], "GeneratedUID":[Uuid::new_v4()], "PrimaryGroupID":["333"], "NestedGroups":[nested]},
+                {"RecordName":["inner"], "GeneratedUID":[nested], "PrimaryGroupID":["100"], "NestedGroups":[local]},
+                {"RecordName":["other"], "GeneratedUID":[cycle], "PrimaryGroupID":["77"], "NestedGroups":[cycle]},
+                {"RecordName":["admin"], "GeneratedUID":[Uuid::new_v4()], "PrimaryGroupID":["80"], "NestedGroups":[everyone]}
+            ]))?,
+            reserved: HashSet::new(),
+        };
+        assert!(ids.accepts_groups(499, &[499, 12, 61, 333, 100]));
+        for extra in [0, 80, 77, 498] {
+            assert!(!ids.accepts_groups(499, &[499, extra]));
+        }
+        ids.rows[1].guid = [Uuid::new_v4()];
+        assert!(!ids.accepts_groups(499, &[333]));
+        ids.rows[4].gid = ["12".into()];
+        assert!(!ids.accepts_groups(499, &[12]));
         Ok(())
     }
 
