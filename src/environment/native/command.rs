@@ -215,7 +215,7 @@ impl Task {
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
-        let launch = node.launch.as_ref().context("missing native launch")?;
+        let launch = &node.launch;
         let directory = launch.configure(&mut command, &node.working_dir)?;
         let job = serde_json::to_vec(&Job {
             script: script.to_owned(),

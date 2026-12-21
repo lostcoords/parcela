@@ -1,31 +1,31 @@
 //! The controller and reviewer identity are synthetic. Only an explicit
 //! command from the disposable browser controller starts the fixed guest.
-#[cfg(not(all(feature = "native", target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn main() {
     eprintln!("Requires a native Linux x86-64 KVM review fixture");
     std::process::exit(2);
 }
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/capacity.rs"]
 pub mod capacity;
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/control.rs"]
 pub mod control;
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/edge.rs"]
 pub mod edge;
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "common/pki.rs"]
 pub mod pki;
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/repository.rs"]
 pub mod repository;
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/vm.rs"]
 pub mod vm;
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};

@@ -1,17 +1,6 @@
-//! One environment's run: its owner, process graph, control socket, logs, recovery and data.
-pub mod autostart;
-pub mod control;
-pub mod data;
-mod echo;
-mod health;
-pub mod inventory;
-pub mod launch;
-pub mod lifecycle;
-pub mod logs;
+//! Per-run process graph, command supervision and output.
+pub(crate) mod data;
+pub(crate) mod logs;
 pub mod native;
-mod owner;
-pub mod record;
-pub mod recovery;
-pub mod supervisor;
-pub mod tasks;
-pub mod variables;
+pub(crate) mod supervisor;
+pub(crate) mod variables;

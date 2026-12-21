@@ -1,17 +1,15 @@
 ---
 name: parcela
-description: "Use Parcela to inspect a development checkout, create a Git worktree or jj workspace, start or stop services, check HTTPS and logs, or diagnose a failed run. Covers native installations and the published Caddy CLI."
+description: "Use Parcela to inspect a development checkout, create a Git worktree or jj workspace, start or stop services, check HTTPS and logs, or diagnose a failed run."
 ---
 
 # Parcela
 
-Start with `parcela --version` and `parcela --help` on the machine that holds the checkout. If the version contains `-native`, use the native steps below. For the published 0.14.x CLI, skip to [Published CLI](#published-cli).
+Start with `parcela --version` and `parcela --help` on the machine that holds the checkout. These steps require a machine installation with an enrolled account. If you find a pre-pilot installation, stop and check its version-specific instructions before making changes.
 
 Use the full path the user selected for `CHECKOUT`. Check the project's instructions and the active revision before running code. A separate worktree still has its owner's file permissions. Never start an unfamiliar PR on the host. The private PR inbox can list revisions. Only isolated tests run previews in a VM.
 
 Establish which operations the user approved. Creating a checkout, starting workers, migrating data, changing trust and sharing an app have different effects. Keep dashboard links, commands containing secrets, sign-in codes and private input values out of reports. Preserve the user's telemetry preferences.
-
-## Native build
 
 ### Identify the checkout
 
@@ -103,40 +101,3 @@ To end one share, match the service in `shares`. Use its `id` as `GRANT` in `par
 For a separately approved administrator action, review `install --plan` or `uninstall --plan` first. A blocked JSON plan reports `preview` and `blocking_accounts` on stderr. Check `boot_changes`. Ask affected owners to review active runs before stopping them.
 
 Uninstalling Parcela can require signing out a previously enrolled device. Preserve incomplete logout receipts for the administrator. Never certify external removal on someone else's behalf.
-
-## Published CLI
-
-Use these commands only when `parcela --version` identifies the published Caddy build. Read `parcela COMMAND --help` for available flags. `parcela --skill` exports the bundled instructions.
-
-### Inspect and start locally
-
-```sh
-parcela --json --path "$CHECKOUT" doctor
-parcela --json --path "$CHECKOUT" context
-parcela --json --path "$CHECKOUT" status --current
-parcela --path "$CHECKOUT" sharing
-```
-
-Check preflight failures, dependencies, hooks, data and sharing defaults. `parcela init --dry-run` previews a missing manifest. `status` outside a project returns `workspaces`. Record the selected `workspace.id` as `ENVIRONMENT_ID`. Compare `workspace.source` to the requested directory.
-
-For an approved local start, use `parcela --path "$CHECKOUT" up --detach --no-share`. If another process already started it, use `parcela --json --workspace "$ENVIRONMENT_ID" wait --timeout 30`. Exit 124 means the wait expired. Inspect `diagnostic` and verify the run identity.
-
-Use `parcela --path "$CHECKOUT" url api` for the service named `api`. Check the actual HTTPS response. Worker-only environments can have no URL. `parcela server` inspects the account server. `parcela ui` gives the owner a single-use dashboard link. Keep it private.
-
-### Reproduce data
-
-With authorization, `parcela --json --path "$CHECKOUT" create trial` creates a stopped checkout. Keep `workspace.id`, `workspace.source` and `checkout.revision`. Review any setup, seed or migration task separately.
-
-To copy declared data, inspect the stopped source and its snapshot policy. Use `parcela --workspace "$ENVIRONMENT_ID" snapshot baseline`, then `parcela --json --path "$CHECKOUT" create trial --from baseline` for a fresh target. SQLite needs a consistent backup including its WAL. Never raw-copy a live database. External services and undeclared files remain separate responsibilities.
-
-### Diagnose and stop
-
-Use `parcela --workspace "$ENVIRONMENT_ID" logs api --tail 100` for recent output. For `unknown`, recheck the probe. For `interrupted`, inspect `recovery` before adopting or stopping anything. Only restart a selected environment with permission. A replacement can fail after the original stops.
-
-Use `parcela --workspace "$ENVIRONMENT_ID" down` for the selected checkout. Inspect `rm --dry-run` before removing a registration. Review every hook, Compose resource and proposed deletion. Avoid broad cleanup, pruning, task arguments, relay installation and autostart changes without authorization.
-
-### Sharing and upgrades
-
-Check `parcela sharing` before each start. Use `--no-share` for a local-only run. A domain route stays on loopback. For an approved private test, inspect the selected mapping and verify mDNS and Tailscale Serve cleanup afterward. Never enable Funnel.
-
-Upgrading from 0.13 or earlier requires an interruption. Follow the [published upgrade guide](https://parcela.run/docs/released#upgrade-parcela). Confirm the executable and running proxy version with `parcela doctor`. Use the original package manager for managed installations.

@@ -3,8 +3,7 @@
 **PARC-92 · Gate E and N12 remain closed.** The Linux `native-tailnet`
 feature adds the [edge registry](../src/machine/edge/dispatch.rs) and the
 [account verifier](native-browser-approval.md). The registry has no listener,
-device lifecycle, account message parser or CLI. Neither the released build
-nor the ordinary `native` feature includes remote dashboard approval.
+device lifecycle, account message parser or CLI. The default build omits remote dashboard approval.
 
 ## Storage and authority
 

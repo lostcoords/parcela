@@ -1,6 +1,6 @@
 # Embedded device enrollment and operator policy
 
-This Linux candidate requires `native-tailnet`, which includes `native-headless`. The [live dashboard check](native-private-access.md#live-dashboard-result) covers enrollment and HTTPS. N9 and N12 still have open checks. The released backend stays unchanged.
+This Linux candidate requires `native-tailnet`, which includes `native-headless`. The [live dashboard check](native-private-access.md#live-dashboard-result) covers enrollment and HTTPS. N9 and N12 still have open checks.
 
 ## Enroll once
 

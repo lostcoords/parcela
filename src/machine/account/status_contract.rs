@@ -105,7 +105,7 @@ services:
         ),
     );
     launch.default_service =
-        crate::project::config::Manifest::parse_native(&launch.document)?.default_service;
+        crate::project::config::Manifest::parse(&launch.document)?.default_service;
     launch.lan_candidate = true;
     launch.save(account)?;
     let grant = Shared {
@@ -139,7 +139,7 @@ services:
   api: {command: PRIVATE_API, http: {healthcheck: /}}
 ";
     assert_eq!(
-        crate::project::config::Manifest::parse_native(edited)?
+        crate::project::config::Manifest::parse(edited)?
             .default_service
             .as_deref(),
         Some("api")

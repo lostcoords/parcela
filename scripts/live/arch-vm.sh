@@ -58,45 +58,36 @@ done
         bsdtar -xf "$package" -C "$root" --no-same-owner
     done
 )
-if [[ $guest == "$base/scripts/live/native-"* ]]; then
-    (
-        cd "$base"
-        if [[ $guest == "$base/scripts/live/native-review-roles.py" ]]; then
-            # This guest uses only the private-ingress libtest driver.
-            exit 0
-        fi
-        if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == device ]]; then
-            # shellcheck source=scripts/live/native-device-build.sh
-            source "$base/scripts/live/native-device-build.sh"
-            exit 0
-        fi
-        if [[ -n $vm_archive ]]; then
-            install -Dm755 "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
-            cmp "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
-            exit 0
-        fi
-        features=native
-        if [[ $guest == "$base/scripts/live/native-lan-installed.sh" ]]; then features=native-lan; fi
-        if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == headless ]]; then
-            features=native-headless
-        fi
-        build=(cargo build --locked --features "$features" --bin parcela)
-        profile=debug
-        if [[ ${native_release:-0} == 1 ]]; then
-            build+=(--release)
-            profile=release
-        fi
-        "${build[@]}"
-        install -Dm755 "${CARGO_TARGET_DIR:-target}/$profile/parcela" "$root/opt/parcela/staging/parcela"
-    )
-else
-    (
-        cd "$base"
-        cargo build --locked
-        install -m755 "${CARGO_TARGET_DIR:-target}/debug/parcela" "$root/usr/local/bin/parcela"
-    )
-    install -m755 "$(command -v caddy)" "$root/usr/local/bin/caddy"
-fi
+(
+    cd "$base"
+    if [[ $guest == "$base/scripts/live/native-review-roles.py" ]]; then
+        # This guest uses only the private-ingress libtest driver.
+        exit 0
+    fi
+    if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == device ]]; then
+        # shellcheck source=scripts/live/native-device-build.sh
+        source "$base/scripts/live/native-device-build.sh"
+        exit 0
+    fi
+    if [[ -n $vm_archive ]]; then
+        install -Dm755 "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
+        cmp "$tmp/verified/parcela" "$root/opt/parcela/staging/parcela"
+        exit 0
+    fi
+    features=()
+    if [[ $guest == "$base/scripts/live/native-lan-installed.sh" ]]; then features=(--features native-lan); fi
+    if [[ $guest == "$base/scripts/live/native-lifecycle-guest.sh" && ${suite:-} == headless ]]; then
+        features=(--features native-headless)
+    fi
+    build=(cargo build --locked "${features[@]}" --bin parcela)
+    profile=debug
+    if [[ ${native_release:-0} == 1 ]]; then
+        build+=(--release)
+        profile=release
+    fi
+    "${build[@]}"
+    install -Dm755 "${CARGO_TARGET_DIR:-target}/$profile/parcela" "$root/opt/parcela/staging/parcela"
+)
 install -m755 "$guest" "$root/check"
 ln -s /usr/lib/systemd/systemd "$root/init"
 cat >"$root/etc/systemd/system/parcela-check.service" <<'UNIT'
@@ -111,8 +102,7 @@ StandardOutput=file:/dev/console
 StandardError=inherit
 ExecStart=/check
 UNIT
-# No default devices, host mounts or network adapters. The handoff test
-# explicitly adds a disposable task disk. The base filesystem is RAM only.
+# No default devices, host mounts or network adapters. The base filesystem is RAM only.
 pack_guest() (
     cd "$root"
     find . -path ./var -prune -o -path ./usr/share/locale -prune -o -readable -print0 |

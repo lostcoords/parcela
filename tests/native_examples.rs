@@ -1,6 +1,5 @@
 //! Check the native examples with the CLI's offline project review.
 //! The schema alone cannot enforce all service relationships.
-#![cfg(feature = "native")]
 
 use std::{fs, process::Command};
 

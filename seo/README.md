@@ -11,7 +11,7 @@ The [inventory](search/pages.csv) lists the English HTML pages this revision sho
 | Reader's task | Destination | What to demonstrate |
 | --- | --- | --- |
 | Run two branches without port conflicts | [Home](https://parcela.run/) → [worktrees](https://parcela.run/docs/worktrees) | Start both checkouts, stop one, reload the other. |
-| Install Parcela and serve a project | [Get started](https://parcela.run/docs/getting-started) | Check Caddy, run the app, open the URL returned by Parcela. |
+| Install Parcela and serve a project | [Get started](https://parcela.run/docs/getting-started) | Check enrollment, run the app, open the URL returned by Parcela. |
 | Avoid sharing a database | [Tutorial](https://parcela.run/docs/tutorial) → [frameworks](https://parcela.run/docs/frameworks) | Read different rows in each checkout. Show what changes for PostgreSQL and Redis. |
 | Diagnose a busy proxy port | [Troubleshooting](https://parcela.run/docs/troubleshooting) | Identify the listener first. Explain which resources local accounts share. |
 
@@ -76,4 +76,4 @@ reports=$(mktemp -d)
 
 Use a distinct campaign name for each approved placement and clean canonical URLs for internal links. Record which page, date and release each experiment used. For organic search, compare 28 complete days before the change with 28 after recrawl. Split branded and generic queries by destination, country and device. Review queries that land on a different page before adding new content.
 
-Track `get-started` and `copy-code` in Umami as signs of interest. A copy cannot confirm an install. Check aggregate CLI outcomes separately and never join browser visitors to telemetry IDs. If readers copy the instructions but cannot reproduce the demo, fix the failing step before expanding distribution.
+Track `get-started` and `copy-code` in Umami as signs of interest. A copy cannot confirm an install. If readers copy the instructions but cannot reproduce the demo, fix the failing step before expanding distribution.

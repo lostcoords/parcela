@@ -1,6 +1,6 @@
 //! One optional, operator-enrolled userspace device for the native edge.
 //!
-//! This crate is isolated from the released CLI. Its calls may block and
+//! This crate is linked only for private access. Its calls may block and
 //! belong on dedicated workers. Only the machine edge should call them.
 //! Every incoming stream is encrypted. Terminate TLS in Rust, match the
 //! listener, SNI and authority on **every** request, and independently check

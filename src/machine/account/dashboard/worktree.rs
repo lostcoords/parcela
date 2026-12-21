@@ -346,10 +346,7 @@ fn dashboard_git_registration_checks_the_materialized_manifest() -> Result<()> {
     assert!(!format!("{error:?}").contains("echo"));
     let kept = catalog::document(&root.join("demo-changed"))?;
     assert!(kept.contains("echo $Id: "));
-    assert_eq!(
-        Manifest::parse_native(&kept)?.project.id,
-        item.checkout.project_id
-    );
+    assert_eq!(Manifest::parse(&kept)?.project.id, item.checkout.project_id);
     assert!(db.all(false)? == std::slice::from_ref(&item));
 
     let plan = review("windows")?;

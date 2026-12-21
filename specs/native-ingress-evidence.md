@@ -1,25 +1,67 @@
 # Native release evidence
 
-The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–N12. A reference result records current behavior, including failures. Only a successful test against the replacement counts towards its gate. The offline checks use disposable guests, private filesystem roots and temporary browser profiles. The live device test and Tower pilot below had separate operator approval.
+The [acceptance contract](native-ingress-contract.md) defines B1–B12 and N1–N12. A reference result records historical behavior, including failures. Only a successful test against the replacement counts towards its gate. The offline checks use disposable guests, private filesystem roots and temporary browser profiles. The live device test and Tower pilot below had separate operator approval.
 
 ## Release decision
 
-**Keep the published CLI on Caddy.** Local testing uses a separately
-built candidate. Each capability needs its own evidence. The authorized
+**The source builds only the native CLI.** Published v0.14 binaries remain separate.
+This change does not authorize a release or installation upgrade. Each capability needs its own evidence. The authorized
 Tower pilot runs the Linux candidate with one private dashboard and two
 local apps. Its results apply only to that installation. They do not authorize
 changes to another installation or a public release.
 
 | Gate | Evidence available | Still required |
 | --- | --- | --- |
-| A · Baseline | Pinned v0.14.0 reference, six broken streams, counted behavior checks and required native CI | Keep running the reference separately until cutover |
+| A · Baseline | Pinned v0.14.0 reference, six broken streams, counted behavior checks and required native CI | Compare native behavior against the recorded baseline |
 | B · Forwarding | [Rails, Vite and H2](native-rails-evidence.md), HTTP cases, cancellation and [two-account budgets](native-budget-evidence.md) on Linux | Keep HTML unchanged. Gate optional widget injection independently |
 | C · Trust | [Exact issuer, chain rotation and selective removal](native-ingress-issuer.md), [Arch sudo approval and removal](native-ingress-issuer.md#interactive-approval-in-an-arch-guest), temporary Linux browser trust, read-only Apple policy | Confirm system approval and retirement on disposable macOS. Verify the distribution-specific tools before claiming support |
 | D · Installation | [Installed Linux lifecycle](native-lifecycle-evidence.md), [listener ownership](native-listener-evidence.md), [worktrees](native-worktrees.md), [Compose](native-compose.md) and [boot](native-headless-boot.md) | Exercise clean multi-user macOS installation, launchd, logout, recovery and removal. Verify physical sleep separately from guest S3 |
 | E · Dashboard | [Browser approval](native-browser-approval.md), [pilot update](#private-dashboard) and [previous live HTTPS check](native-private-access.md#live-dashboard-result) | Verify return after a browser restart on the live Mac, peer loss and certificate renewal |
 | E · Sharing | [LAN](native-lan.md), [device](native-private-access.md) and both private naming strategies in isolated tests | Verify both app naming strategies on real devices, direct and relayed paths, renewal, withdrawal and retirement on supported hosts |
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
-| F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, finish removal of the old paths and recheck every user entry point |
+| F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
+
+## Single runtime verification on 2026-12-21
+
+Linux x86-64, built from source. These checks cover the change that removes the
+Caddy runtime and the Rails dashboard generator. The archive results below
+belong to earlier revisions.
+
+- **Gate A.** `scripts/check` passed 471 library tests, 13 integration tests and
+  23 Python tests. Rust 1.100.1 Clippy passed on the default build,
+  `private-ingress` and `native-review,native-lan`. The private check passed
+  both Go race suites, 596 library tests and the separate status schema test.
+- **B1, B5–B7, N2, N5.** The Chromium fixture exercised the local and paired
+  dashboard. The forwarding fixture passed 100 cycles without a WSS or HTTP/2
+  reconnect and verified withdrawal. The listener suite passed the two-account
+  and systemd checks and all 24 supervisor tests. The first run exposed a race
+  in the test before the child started. The fixture now waits for an echo before
+  racing exit against ownership checks.
+- **B2, N2, N5, N8.** The Chromium Vite check recorded 100 cycles and 12
+  edits over one WebSocket with no reloads or disconnects. Two profiles
+  exercised consent and revocation. The isolated issuer test covered rotation,
+  crash recovery and preservation of unrelated trust.
+- **B7, B8, N3, N4, N11.** The first installation guest lacked Git's
+  libz-ng dependency. With the signed library included, all 47 checks passed
+  in the networkless Linux guest, including service recovery, tool paths,
+  Git and jj worktrees, setup, teardown and installation interruption.
+- **B8.** All 22 rootful Docker Compose guest checks passed after updating
+  the isolated engine fixture to declare a host command. This includes volume
+  retention, interrupted cleanup and rejection of a replacement daemon.
+  Rootless Docker was not rerun.
+- **B9, N9.** The Linux LAN namespace check, 14 installed guest checks and both
+  Chromium and Brave guest flows passed. No physical LAN or tailnet was used.
+- **B10–B12, N10.** The isolated review channel passed. Brave completed all 15
+  review cases. Chromium reached a guest startup timeout in the expiry case.
+  Expiry and the remaining static site case passed on a targeted rerun. Each
+  browser also completed 12 Vite edits over one WebSocket in a disposable VM.
+  These runs used synthetic authorization and local source fixtures.
+  A separate certificate test raced the control DNS worker by advancing
+  simulated time early. Waiting for both renewals passed 30 consecutive
+  repetitions and all 173 private ingress and review tests.
+
+This run does not establish macOS installation, signed package behavior, a
+live private review or an upgrade of the Tower pilot.
 
 ## Projects and service management at `b38191ab0262`
 
@@ -250,7 +292,7 @@ Tower ran Arch Linux x86-64, kernel 7.2.11-arch1-1, AMD Ryzen 7 5800X with 16 lo
 | `scripts/check-live --no-build --binary ABSOLUTE_PATH_TO_PUBLISHED_PARCELA --jobs 2 core dashboard service-sets ports docs-example recovery` | Core 24 checks, service sets 13, named ports 4, docs example 10, recovery 42. The dashboard passed 12 groups, including a group with 40 Chromium checks. Set `PARCELA_PLAYWRIGHT_MODULE` and `PARCELA_CHROMIUM_EXECUTABLE` for browser coverage. The first dashboard attempt lacked the bundled browser. The rerun used the system Chromium in a disposable profile. |
 | `scripts/check-native` | The isolated listener passed 13 Rust tests and 100 route cycles with 302 acknowledged WebSocket pings and SSE events. The original HTTP/2 connection survived withdrawal. Streaming uploads and pending headers returned 503 and released their upstream sockets. |
 
-The live comparison excludes Compose, upgrade downloads and external sharing. A pinned CI job reproduces the failure on the published archive. The native job runs without a Caddy dependency. The fixed-name backend fixture measures protocol behavior. It cannot prove machine identity, setup ordering, service recovery, cold boot or physical devices.
+The live comparison excluded Compose, upgrade downloads and external sharing. The pinned CI job that reproduced the failure on the published archive has since been retired. These commands document that revision. The native job runs without a Caddy dependency. The fixed-name backend fixture measures protocol behavior. It cannot prove machine identity, setup ordering, service recovery, cold boot or physical devices.
 
 ## B · Vite hot updates on Linux
 

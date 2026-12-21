@@ -227,7 +227,7 @@ services:
   app: {command: bin/run, depends_on: [storage]}
   storage: {compose: {file: stack.yml, services: [db, cache]}}
 ";
-    let result = crate::project::config::Manifest::parse_native(document);
+    let result = crate::project::config::Manifest::parse(document);
     if !cfg!(target_os = "linux") {
         assert!(result.unwrap_err().to_string().contains("Linux"));
         return Ok(());

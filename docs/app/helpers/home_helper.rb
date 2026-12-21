@@ -34,7 +34,7 @@ module HomeHelper
     [ "search", "Cursor", "search-shop-g4jwrbktcu" ]
   ].freeze
 
-  # Keep the copy button in sync with the version-aware setup guide.
+  # Keep the copy button in sync with the setup guide.
   def agent_prompt
     guide = Rails.root.join("app/views/pages/getting-started.html.md").read
     guide[/## Install it with your agent\n.*?```text\n(.*?)\n```/m, 1] or raise "getting-started.md has no agent prompt"

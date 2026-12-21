@@ -29,7 +29,7 @@ Run `scripts/check-native` with Node 24 or newer. The [current Linux evidence](n
 
 | Option | Decision |
 | --- | --- |
-| Caddy with a stable backend | Feasible reference path. Still requires maintaining two executables and an extra routing boundary. Keep only as a pinned baseline in a separate test job. |
+| Caddy with a stable backend | The historical comparison preserved connections but required two executables and an extra routing boundary. |
 | [Pingora](https://github.com/cloudflare/pingora) | Viable proxy framework. Its project describes rustls support as experimental at review time. Revisit if the smaller stack cannot meet streaming or resource limits on both platforms. |
 | Tokio, [Hyper](https://github.com/hyperium/hyper), hyper-util, rustls and rcgen | Preferred. Use [streaming bodies](https://docs.rs/hyper/latest/hyper/body/), [upgrade support](https://docs.rs/hyper/latest/hyper/upgrade/) and [connection builders](https://docs.rs/hyper-util/latest/hyper_util/server/conn/auto/struct.Builder.html). Parcela implements admission, lifecycle, forwarding policy and observability. |
 | Bespoke protocol and cryptography implementation | Excluded. Use supported libraries for parsing, TLS, signatures, keys and certificate construction. |
@@ -141,7 +141,7 @@ Apply global limits before identifying an authority. After identification bound 
 
 ### Protocol matrix
 
-The compatibility baseline is the behavior in [router.rs](../src/proxy/router.rs), [the widget injector](../src/proxy/inject.rs), [the device gate](../src/proxy/devices.rs) and the [live fixture suite](../scripts/check-live). Test the external contract before deleting those implementations.
+Use the [recorded baseline](native-ingress-evidence.md) to compare observable behavior. Test the following contract directly against the Rust edge.
 
 | Surface | Required behavior |
 | --- | --- |
@@ -228,7 +228,7 @@ Browser WebSockets require one exact matching HTTPS Origin, valid version and ke
 
 ### Process, data and recovery
 
-**B6 · Direct listeners.** The current `src/process.rs` accepts wildcard binds. Require loopback-only evidence on IPv4 and IPv6 for every declared local service, named port and published container port before readiness and on revalidation. Detect a second wildcard socket and dual-stack listeners. Stop the offending owned service and show the exact address and corrective configuration. Never kill a conflicting stranger. Verify process and socket identity again after connecting and before sending request bytes. Test a lost listener with an immediate replacement. A native process can open unrelated sockets or briefly bind before detection. Parcela cannot promise network confinement for arbitrary host code. Use a guest when confinement is required.
+**B6 · Direct listeners.** The v0.14 baseline accepted wildcard binds. Require loopback-only evidence on IPv4 and IPv6 for every declared local service, named port and published container port before readiness and on revalidation. Detect a second wildcard socket and dual-stack listeners. Stop the offending owned service and show the exact address and corrective configuration. Never kill a conflicting stranger. Verify process and socket identity again after connecting and before sending request bytes. Test a lost listener with an immediate replacement. A native process can open unrelated sockets or briefly bind before detection. Parcela cannot promise network confinement for arbitrary host code. Use a guest when confinement is required.
 
 **B7 · Port ownership and launch context.** Reserve all required ports atomically for the account and run before any setup hook, across every enrolled user. Retain leases through setup and verified cleanup. Reserve an actual socket when the runtime supports inheritance, otherwise recheck the bind before publication. After an edge restart reconcile surviving reservations before accepting conflicting starts. Test two users, a one-port range, setup blocked, worker crash and stop during recovery. The loser never executes hooks.
 
@@ -278,7 +278,7 @@ sequenceDiagram
 
 1. The broker verifies an immutable source manifest, exact approved Git objects and trusted image before boot. Bound all input sizes and reject escaping links, path traversal and unverified external content. Never execute branch hooks or build code on the host. Do not send repository history, other checkouts, production credentials or a developer's environment. Use purpose-built synthetic fixtures. A private repo may itself contain secrets. Exclude unsuitable repositories even if the branch has approval.
 2. Run QEMU as a dedicated unprivileged identity with enforced budgets, immutable base and disposable scratch storage. Boot one source export without a checkout manager, child Parcela server, nested proxy or account agent. The guest has no routable NIC, Internet access, directory mounts, shared mutable caches, forwarded credentials or host port. A read-only image can be reused. Writable app files, database, queue, browser grant, private channel and resource allocation are per launch.
-3. Replace the current `scripts/live/review_guest.py` CLI invocation, guest Chromium, screenshot protocol and image dependency on Caddy with a private guest launcher. It starts the approved offline recipe through the supervisor library on a fixed guest loopback endpoint. No host enrollment, CA, browser or public CLI switches in the guest. If dependencies are missing, report the missing capability. Do not fetch from the Internet or borrow production data.
+3. Use the [private guest launcher](native-review-channel.md). It starts the approved offline recipe through the supervisor library on a fixed guest loopback endpoint. No host enrollment, CA, browser or public CLI switches in the guest. If dependencies are missing, report the missing capability. Do not fetch from the Internet or borrow production data.
 4. Bind one broker-owned data channel to the verified process and launch. Prototype a bounded virtio-serial transport with independent stream IDs and backpressure for the selected app. The trusted broker initiates requests. The guest-side bridge connects only to the selected guest loopback service. The host must treat the entire guest, including its bridge, as untrusted. No message may select a host address, pathname, service or executable. Separate the control protocol from app bytes. Tear down on malformed, oversized, unsolicited or stale messages. Prove cancellation, connection limits and concurrent asset loading before committing to this transport.
 5. Terminate HTTPS at the private edge. Preserve root paths, escaping, query strings, methods and the public authority. Supply the approved external HTTPS origin to the guest. Support streaming HTTP, SSE and same-origin WebSocket upgrades. No general CONNECT, other exposed ports, widget, admin paths, host-level headers or GitHub tokens. Strip management cookies in both directions. Reject parent-domain cookies, disallow guest-controlled routing metadata and isolate control responses from application responses. Do not allow a guest to install redirects or keys for the control site. Require dedicated preview DNS and certificate coverage before launch.
 6. Browser delivery is intentionally different from host isolation. Browser code can make network requests, follow links, store data and relay information from the guest. A VM without a NIC does not imply confidential execution or an offline browser. Use a dedicated preview site with no production accounts, unrelated applications or shared secrets. Only mutually trusted frontend code with disposable data may use one preview wildcard. Require separate registrable domains for different trust groups or refuse launch. Sibling hostnames alone are insufficient. Do not claim isolation from the reviewer's browser or make closing a URL a data-erasure guarantee.
@@ -305,7 +305,7 @@ Exercise two real accounts racing for one slot. Interrupt after reservation, aft
 | GitHub | App configuration, repository authorization and existing reviewer-specific tooling where required | Leave reviews disabled without blocking development. Never silently use the host's personal GitHub login. |
 | Private VM review | Supported Linux x86-64, KVM, QEMU, trusted guest image and documented Python and sandbox helpers | Refuse the review. Never run a PR on the host as fallback. |
 
-Replace mandatory shell probes in [process inspection](../src/process.rs). Remove Caddy trust operations, download scripts and host binary checks. Eliminate optional shell-based update and telemetry calls from the normal launch path. Disable telemetry by default, including on clean replacement. Test a release build for unsolicited network activity during install, up and down with a network-free project. Preserve OS and package-manager ownership of updates.
+Use platform adapters for [process inspection](../src/process.rs). Test a release build for unsolicited network activity during install, up and down with a network-free project. Preserve OS and package-manager ownership of updates.
 
 ## Verification and operating budgets
 
@@ -326,18 +326,9 @@ These are proposed gate thresholds, not measured performance. Validate against t
 | N11 | Interrupt clean replacement and installation at each durable write. Include occupied ports, stale jobs, two user roots, unrelated Caddy, mismatched agent and an old user binary. | Repeating the plan identifies remaining steps. No source loss, forced ownership change, unapproved sharing, silent version fallback or unrelated listener modifications. |
 | N12 | On headless Tower pair a Mac, end SSH, cold boot with no login, reopen alongside the Mac dashboard and operate one stopped workspace. Race a second account, wrong code, expired pairing, copied link, synced credential on a different peer, agent failure, certificate renewal and revocation. | One device FQDN and no tunnel, custom DNS or Service definition needed for the dashboard. No restored app, share or session. No credentials or project data across accounts. UI works on fresh authentication and closes streams on revocation. |
 
-### Implementation seams
+### Verification
 
-| Existing area | Keep | Replace |
-| --- | --- | --- |
-| [Owner and registry](../docs/app/views/pages/architecture.html.md#ownership) | Project parsing, service graphs, readiness, private SQLite, ownership locks and safe recovery | File-based proxy synchronization with explicit publication and withdrawal messages |
-| [Proxy routes](../src/proxy/router.rs) | Naming, port ownership evidence, expiry policy and tests | Rendered Caddy JSON and reloads with typed listener, route and grant snapshots |
-| [Proxy management](../src/proxy/mod.rs) | Diagnostics and user-facing trust controls | Caddy process and admin integration with machine enrollment and native identity management |
-| [Dashboard](../src/proxy/dashboard.rs) | Local actions, static UI and per-account authorization | Proxy-supplied request metadata with a checked account-channel context |
-| [Sharing](../src/share.rs) | Transport planning, consent and cleanup | Per-account port bridges and LAN relay dispatch with machine policy and listener assignments |
-| [Process checks](../src/process.rs) | Birth identity, lease ownership and safe refusal | Shell inspection dependencies with platform adapters |
-
-**CI must prove execution.** The [reference tests](../tests/proxy.rs) now require Caddy. Port [check-live](../scripts/check-live) and the device, account and review fixtures. Require named case counts and report which host capabilities were missing. Run the native job where invoking `caddy` fails the job. A skipped platform is unverified. Store redacted reports per release target. Keep a separate comparison fixture for v0.14 while developing, then retire it from mandatory release dependencies.
+**CI must prove execution.** Run [the core checks](../scripts/check-native) and the relevant device, account and review fixtures. Require named case counts and report which host capabilities were missing. Run the native job where invoking `caddy` fails the job. A skipped platform is unverified. Store redacted reports per release target.
 
 **Diagnostics.** `status --json` and the dashboard expose account alias, workspace, generation, service, URL, transport, admission, grant expiry, route state, reason, observed time and remote verification status. `doctor` checks machine version, enrollment, protocol compatibility, listener and issuer health, agent handshake, listener evidence and provider dependencies. Retain explicit reasons such as `name_conflict`, `account_disabled`, `lease_expired`, `binding_changed`, `certificate_invalid`, `renewal_pending`, `quota_exceeded` and `publisher_failed`. Include a suggested owner or operator action. Never expose tokens, query strings, raw headers, session cookies, private keys or another account's project inventory.
 

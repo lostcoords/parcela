@@ -11,14 +11,9 @@ publish = false
 readme = "README.md"
 include = ["build.rs", "src/**", ".agents/skills/parcela/SKILL.md", "/docs/app/views/pages/getting-started.html.md", "Cargo.lock", "LICENSE", "COPYRIGHT", "/README.md"]
 
-[package.metadata.dist]
-dist = true
-
 [features]
-# Build the gated replacement separately. No runtime backend selection.
-native = ["dep:zeroize", "clap/wrap_help"]
 # Share private ingress policy between the SDK adapter and isolated wire fixture.
-private-ingress = ["native", "dep:psl"]
+private-ingress = ["dep:psl"]
 tailnet-fixture = ["private-ingress"]
 native-tailnet = ["private-ingress", "native-headless", "dep:parcela-browser", "dep:parcela-tsnet"]
 # Isolated Linux x86-64 review candidate. No enabled installer or release by default.
@@ -27,16 +22,16 @@ native-review = ["native-tailnet"]
 # No release archive includes this feature.
 native-review-vm = ["native-review"]
 # Optional Linux LAN admission and scoped Avahi publishing.
-native-lan = ["native"]
+native-lan = ["dep:libloading"]
 # Linux operator-managed boot agents. No remote authentication or listener.
-native-headless = ["native"]
+native-headless = []
 
 [dependencies]
 anyhow = "1.0"
 base64 = "0.23"
 h2 = "0.4"
 httparse = "1"
-clap = { version = "4.6", features = ["derive", "env"] }
+clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
 libc = "0.2"
 pem = "4"
 psl = { version = "2", optional = true }
@@ -54,7 +49,6 @@ serde_json = "1.0"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 webpki-roots = "1"
 rustls-webpki = "0.103"
-semver = "1.0"
 signal-hook = "0.4"
 sha1 = "0.11"
 sha2 = "0.11"
@@ -62,13 +56,12 @@ serde-saphyr = { version = "2.1", default-features = false, features = ["deseria
 uuid = { version = "1.24", features = ["v4", "serde"] }
 tempfile = "3.27"
 unicode-width = "0.2"
-clap_complete = "4.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libloading = "0.8.9"
+libloading = { version = "0.8.9", optional = true }
 parcela-browser = { path = "auth/browser", optional = true }
 parcela-tsnet = { path = "transport/tsnet", optional = true }
-zeroize = { version = "1", optional = true }
+zeroize = "1"
 
 [build-dependencies]
 cc = "1"
@@ -76,10 +69,6 @@ cc = "1"
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util", "io-std"] }
 schemars = "1.2"
-
-[profile.dist]
-inherits = "release"
-lto = "thin"
 
 [profile.dev]
 debug = 0

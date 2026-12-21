@@ -1,8 +1,7 @@
 //! Terminal colors, shown when the stream is a terminal or `CLICOLOR_FORCE`/`FORCE_COLOR` asks
 //! for them, and never when `NO_COLOR` is set.
 use clap::builder::styling::{AnsiColor, Styles};
-use std::io::{IsTerminal, Write};
-use std::time::Instant;
+use std::io::IsTerminal;
 
 /// Keep the same accent on help headings and commands.
 pub const HELP_STYLES: Styles = Styles::styled()
@@ -82,59 +81,6 @@ impl Paint {
     pub fn log_prefix(self, index: usize, name: &str, width: usize) -> String {
         const COLORS: [&str; 6] = ["36", "33", "32", "35", "34", "31"];
         self.paint(COLORS[index % COLORS.len()], &format!("{name:width$} |"))
-    }
-}
-
-/// One updating status line on stderr while something runs, only on a terminal. It clears
-/// itself when dropped, so later output starts on a clean line.
-pub struct Spinner {
-    started: Instant,
-    frame: usize,
-    shown: bool,
-    terminal: bool,
-}
-
-impl Spinner {
-    pub fn new() -> Self {
-        Self {
-            started: Instant::now(),
-            frame: 0,
-            shown: false,
-            terminal: std::io::stderr().is_terminal() && std::env::var_os("CI").is_none(),
-        }
-    }
-
-    pub fn update(&mut self, text: &str) {
-        if !self.terminal {
-            return;
-        }
-        const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        let paint = Paint::stderr();
-        let frame = paint.paint("36", FRAMES[self.frame % FRAMES.len()]);
-        self.frame += 1;
-        let elapsed = paint.paint("2", &format!("{}s", self.started.elapsed().as_secs()));
-        let width = terminal_width(libc::STDERR_FILENO).saturating_sub(12);
-        let text: String = text.chars().take(width).collect();
-        let mut err = std::io::stderr().lock();
-        let _ = write!(err, "\r\x1b[2K{frame} {text} {elapsed}");
-        let _ = err.flush();
-        self.shown = true;
-    }
-}
-
-impl Default for Spinner {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for Spinner {
-    fn drop(&mut self) {
-        if self.shown {
-            let mut err = std::io::stderr().lock();
-            let _ = write!(err, "\r\x1b[2K");
-            let _ = err.flush();
-        }
     }
 }
 

@@ -111,6 +111,7 @@ impl Supervisor {
         ProcessList { services }
     }
 
+    #[cfg(test)]
     pub fn list(&self) -> serde_json::Value {
         serde_json::json!(self.process_list(true))
     }

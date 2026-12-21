@@ -2,7 +2,7 @@
 
 Build an unsigned candidate for the [N1 installation check](native-ingress-contract.md#verification-and-operating-budgets).
 Only use trusted source snapshots, build tools and caches. Keep the archive on the test rig.
-The Caddy release, installer, tap and distribution jobs remain unchanged.
+Building an archive neither publishes it nor updates an installation.
 
 ## Build and inspect
 
@@ -27,7 +27,7 @@ revision again before packaging. For an exported source tree without jj metadata
 `supplied`. It cannot verify the contents of an export against the commit. Pass
 `--revision` to the verifier to require a particular ID.
 
-The default uses only `native`. Linux allows `native-headless`, `native-lan` and
+The core build requires no feature flags. Linux allows `native-headless`, `native-lan` and
 `native-tailnet` as explicit comma-separated features. The last includes user services at boot,
 the browser profile verifier and the real embedded transport. It requires Go 1.27.5 or later,
 cgo and the pinned module cache. Prepare the cache with `go mod download` inside

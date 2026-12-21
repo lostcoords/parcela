@@ -1,6 +1,6 @@
 # CLI reference
 
-Run `parcela --version` first. This page describes the native CLI. For commands such as `parcela server` or `parcela restart`, see the [published CLI](/docs/released).
+Run `parcela --help` to check the commands available on your machine.
 
 Run `parcela` with no arguments to see status. Tables switch to stacked rows on narrow screens. Set `NO_COLOR=1` for plain text. Use `--json` for scripts that read individual fields.
 
@@ -125,7 +125,7 @@ For a single grant, `--if-run` is required. To end every grant for the selected 
 
 ## config
 
-Use [the project file and private account settings](/docs/configuration). `parcela config` is a [published CLI command](/docs/released#account-settings). The native dashboard shows your settings and the administrator's limits separately.
+Use [the project file and private account settings](/docs/configuration). The dashboard shows your settings and the administrator's limits separately.
 
 ## trust
 

@@ -19,8 +19,8 @@ same recipe. No private PR source enters this test.
 
 ## Broker contract
 
-The [sandbox library](../src/review/sandbox.rs) runs on Linux x86-64 with
-the native feature. An administrator must provide the dedicated unprivileged
+The [sandbox library](../src/review/sandbox.rs) runs on Linux x86-64.
+An administrator must provide the dedicated unprivileged
 service account, a protected runtime and an independent SHA-256 pin for QEMU.
 Never accept these from a project, browser, account agent or PR. Keep the
 host OS, Bubblewrap, Python, libraries and firmware under trusted package
@@ -137,7 +137,7 @@ It needs no installation, machine trust change, checkout inside the guest
 or network access.
 
 ```sh
-cargo test --offline --locked --features native --lib -- review::channel review::sandbox review::budget
+cargo test --offline --locked --lib -- review::channel review::sandbox review::budget
 scripts/check-native-review-channel-vm "$ARCH_BOOTSTRAP" "$PYTHON_PACKAGE" "$OPENSSL_PACKAGE"
 ```
 

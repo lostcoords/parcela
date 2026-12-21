@@ -127,7 +127,7 @@ pub(super) fn guest_command(
         concat!(
             "import time, sys\n",
             "if time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= int(sys.argv.pop(1)): sys.exit(124)\n",
-            include_str!("../../proxy/dashboard/pulls/watch.py")
+            include_str!("watch.py")
         ),
         &boot_by.as_nanos().to_string(),
         &deadline.as_secs_f64().to_string(),

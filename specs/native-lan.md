@@ -1,7 +1,7 @@
 # Private LAN access in the Linux candidate
 
 This opt-in test build serves one selected HTTP service over a private
-IPv4 link. It runs without Caddy or a tailnet. The ordinary `native`
+IPv4 link. It runs without a tailnet. The default
 build remains loopback-only. Use an isolated test network and disposable
 clients. The release gates still apply.
 

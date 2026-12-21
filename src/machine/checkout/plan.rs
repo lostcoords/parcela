@@ -90,7 +90,7 @@ hooks:
   setup: {command: bin/setup, depends_on: [worker]}
   prestart: {command: bin/migrate, depends_on: [worker]}
 "#;
-    let plan = commands(&Manifest::parse_native(document)?);
+    let plan = commands(&Manifest::parse(document)?);
     assert_eq!(plan["default_service"], "web");
     assert_eq!(plan["readiness_timeout_seconds"], 75);
     assert_eq!(plan["environment_names"], json!(["SESSION_KEY"]));

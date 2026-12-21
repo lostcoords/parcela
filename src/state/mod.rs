@@ -1,8 +1,4 @@
-//! Durable machine state: the registry, port leases, host settings, private files and sockets.
-pub mod context;
-pub mod host;
+//! Private files, checkout identity and backend port checks.
 pub mod ports;
 pub mod private;
-pub mod registry;
-pub mod sockets;
 pub mod workspace;

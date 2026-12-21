@@ -1,5 +1,0 @@
-#!/bin/bash
-# Only run the trusted review check under the disposable Linux guardian.
-set -euo pipefail
-base=$(cd "$(dirname "$0")/.." && pwd)
-exec python3 -IB "$base/scripts/live/review_guard.py" route "$@"

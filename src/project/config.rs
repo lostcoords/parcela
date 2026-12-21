@@ -1,5 +1,5 @@
-//! `parcela.yaml`: format version 1, parsed into a validated `Manifest`. Each service, hook and
-//! compose service becomes a `Process` the supervisor can run.
+//! `parcela.yaml`: format version 1, parsed into a validated `Manifest`. Compose dependencies run separately
+//! from the supervised host commands.
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-mod native;
+mod validation;
 
 /// Native review reads the same maximum document from disk and Git.
 pub(crate) const MANIFEST_LIMIT: usize = 1024 * 1024;
@@ -27,16 +27,12 @@ pub struct Manifest {
     /// Every long-running process, HTTP or not.
     pub processes: BTreeMap<String, Process>,
     pub hooks: Hooks,
-    pub tasks: BTreeMap<String, Task>,
     /// CLI-only data transfer policy, not part of the supervised process graph.
     #[serde(skip)]
     pub data: Data,
     /// Non-HTTP ports leased per run and exported as `PARCELA_PORT_<NAME>`; never routed or probed.
     pub ports: Vec<String>,
     pub environment: BTreeMap<String, String>,
-    /// Runs saved by older releases recorded project sharing, now a host setting.
-    #[serde(default, skip_serializing, rename = "sharing")]
-    _sharing: Option<serde::de::IgnoredAny>,
     pub shutdown_timeout_seconds: u64,
     /// How long `up` waits for the services to be ready, unless `--readiness-timeout` says.
     #[serde(default = "default_readiness_timeout")]
@@ -65,7 +61,7 @@ pub struct Service {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Process {
-    pub command: String,
+    pub command: Option<String>,
     pub working_dir: Option<String>,
     pub env: BTreeMap<String, String>,
     pub depends_on: Vec<String>,
@@ -74,7 +70,7 @@ pub struct Process {
     /// A shell command that stops what `command` started outside its own processes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<String>,
-    /// The Compose services `command` starts, for a `compose` service.
+    /// Managed separately from shell commands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose: Option<Compose>,
 }
@@ -85,39 +81,14 @@ pub struct Compose {
     /// Relative to the checkout root.
     pub file: String,
     pub services: Vec<String>,
-    /// HTTP services that serve a container port, by service name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub routes: BTreeMap<String, ComposeTarget>,
     /// `services` and everything they depend on, from `docker compose config` at `up`.
     #[serde(default)]
     pub started: Vec<String>,
-    /// The ports `started` publishes, each leased like a named port.
-    #[serde(default)]
-    pub ports: Vec<ComposePort>,
     /// The Compose file's own volumes and networks, which each environment gets a copy of.
     #[serde(default)]
     pub volumes: Vec<String>,
     #[serde(default)]
     pub networks: Vec<String>,
-}
-
-/// A container port of a Compose service.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComposeTarget {
-    pub service: String,
-    pub port: u16,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComposePort {
-    /// The named port, exported as `PARCELA_PORT_<NAME>`.
-    pub name: String,
-    pub service: String,
-    /// The container port.
-    pub target: u16,
-    pub protocol: String,
 }
 
 /// Commands that prepare an environment. Each runs after the services in its `depends_on` and before every other service.
@@ -154,30 +125,6 @@ pub struct Hook {
     /// Services to start, and wait for, before the hook runs.
     #[serde(default)]
     pub depends_on: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Task {
-    /// A shell script or a program and literal arguments, run from the checkout root.
-    pub command: TaskCommand,
-    /// Stop the task after this many seconds and exit 124.
-    #[cfg_attr(test, schemars(range(min = 1)))]
-    pub timeout_seconds: Option<u64>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(
-    untagged,
-    expecting = "a task command string or a list of strings starting with a program"
-)]
-pub enum TaskCommand {
-    /// A script run verbatim with /bin/sh. Cannot accept extra arguments.
-    Shell(String),
-    /// Program followed by fixed arguments. Arguments after -- are appended literally.
-    Argv(#[cfg_attr(test, schemars(length(min = 1)))] Vec<String>),
 }
 
 /// Literal paths under PARCELA_DATA_DIR. Nothing is included by default.
@@ -279,7 +226,7 @@ struct File {
         schemars(regex(pattern = r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))
     )]
     project: String,
-    /// Variables for every service, hook and task. Values can use `${NAME}` for any variable Parcela sets.
+    /// Variables for every service and hook. Values can use `${NAME}` for any variable Parcela sets.
     #[serde(default)]
     env: BTreeMap<String, String>,
     /// Extra ports to lease per environment, exported as `PARCELA_PORT_<NAME>`.
@@ -289,9 +236,6 @@ struct File {
     services: BTreeMap<String, FileService>,
     #[serde(default)]
     hooks: Hooks,
-    /// Commands to run with `parcela task NAME`.
-    #[serde(default)]
-    tasks: BTreeMap<String, Task>,
     /// Allowlisted data files/directories and SQLite databases under PARCELA_DATA_DIR.
     #[serde(default)]
     data: Data,
@@ -334,28 +278,6 @@ struct FileCompose {
     /// The Compose services to start. The service is ready once each one runs and, if it has a healthcheck, is healthy.
     #[serde(default)]
     services: Vec<String>,
-    /// HTTPS URLs for containers that serve HTTP, keyed by service name like services with `http`. Their Compose services start too.
-    #[serde(default)]
-    http: BTreeMap<String, ComposeHttp>,
-}
-
-/// A container port served at its own URL, like a service with `http`.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-struct ComposeHttp {
-    /// The Compose service. Default: the key.
-    service: Option<String>,
-    /// The container port that serves HTTP, like `8025`. It does not need to be published.
-    port: u16,
-    /// The URL prefix, as in `http`. Leave it out on the one service that gets the environment's own URL.
-    subdomain: Option<String>,
-    /// A path that answers 2xx once the container serves, like `/`.
-    #[cfg_attr(test, schemars(regex(pattern = "^/")))]
-    healthcheck: String,
-    /// Also send every subdomain of this service's host to it.
-    #[serde(default)]
-    wildcard: bool,
 }
 
 #[derive(Deserialize)]
@@ -422,24 +344,6 @@ pub fn sanitize_label(name: &str) -> Option<String> {
     (!label.is_empty()).then_some(label)
 }
 
-/// Cuts an inferred checkout label to `budget` bytes, ending in a hash of the full label so
-/// long names that share a prefix stay distinct.
-pub fn fit_label(label: &str, budget: usize) -> String {
-    if label.len() <= budget {
-        return label.to_owned();
-    }
-    let hash = label.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    let hash = format!("{:04x}", hash & 0xffff);
-    let head = label[..budget.saturating_sub(hash.len() + 1)].trim_end_matches('-');
-    if head.is_empty() {
-        hash
-    } else {
-        format!("{head}-{hash}")
-    }
-}
-
 /// The project is named after the main checkout, so every jj workspace and Git worktree agrees.
 pub fn inferred_project_name(source: &Path) -> Result<String> {
     let source = source.canonicalize()?;
@@ -482,6 +386,7 @@ pub fn main_checkout(source: &Path) -> Option<PathBuf> {
 }
 
 impl Manifest {
+    #[cfg(test)]
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("invalid {}", path.display()))
@@ -489,10 +394,6 @@ impl Manifest {
 
     /// Parse and validate `parcela.yaml` text.
     pub fn parse(text: &str) -> Result<Self> {
-        Self::parse_document(text, false)
-    }
-
-    fn parse_document(text: &str, native: bool) -> Result<Self> {
         // A repository controls its manifest. Bound alias work before the
         // expanded tree is materialized, including ignored x-* fields.
         let options = serde_saphyr::options! {
@@ -509,38 +410,16 @@ impl Manifest {
             Some(version) => {
                 bail!("unsupported version {version}; this Parcela reads version {VERSION}")
             }
-            None => bail!(
-                "add `version: {VERSION}` at the top of parcela.yaml; files from Parcela 0.2 and earlier also need the format at https://parcela.run/docs/configuration/"
-            ),
+            None => bail!("add `version: {VERSION}` at the top of parcela.yaml"),
         }
         // `x-` keys are free for YAML anchors and other tools, as in Docker Compose.
         fields.retain(|key, _| !key.starts_with("x-"));
-        if native {
-            native::check_fields(&fields)?;
-        }
-        // Sharing is per machine since 0.8. An old file still loads, so environments it started
-        // can be stopped and inspected after an upgrade; the project's sharing is never applied.
-        let project_sharing = fields.remove("sharing").is_some();
-        if project_sharing {
-            moved_sharing();
-        }
-        let file: File = serde_json::from_value(Value::Object(fields)).map_err(|error| {
-            if !native && error.to_string().starts_with("unknown field `") {
-                anyhow::anyhow!(
-                    "{error}; check the field spelling at https://parcela.run/docs/configuration/; if this configuration needs a newer release, run `parcela upgrade` (or upgrade with your package manager)"
-                )
-            } else {
-                error.into()
-            }
-        })?;
-        let mut manifest = Self::from_file(file)?;
-        manifest._sharing = project_sharing.then_some(serde::de::IgnoredAny);
+        validation::check_fields(&fields)?;
+        let manifest = Self::from_file(serde_json::from_value(Value::Object(fields))?)?;
         manifest.validate()?;
+        manifest.check_commands()?;
+        manifest.compose_dependency()?;
         Ok(manifest)
-    }
-
-    pub(crate) fn has_project_sharing(&self) -> bool {
-        self._sharing.is_some()
     }
 
     fn from_file(file: File) -> Result<Self> {
@@ -565,7 +444,6 @@ impl Manifest {
             );
             Ok(())
         };
-        let mut forwarders = Vec::new();
         for (name, service) in file.services {
             let routed = service.http.is_some();
             if let Some(http) = service.http {
@@ -577,7 +455,7 @@ impl Manifest {
             }
             let process = match (service.command, service.compose) {
                 (Some(command), None) => Process {
-                    command,
+                    command: Some(command),
                     working_dir: service.working_dir,
                     env: service.env,
                     depends_on: service.depends_on,
@@ -593,41 +471,17 @@ impl Manifest {
                             && service.working_dir.is_none(),
                         "service {name} has compose, so Parcela runs, checks and stops it; remove http, healthcheck, stop and working_dir"
                     );
-                    let mut started = compose.services;
-                    let mut routes = BTreeMap::new();
-                    for (route_name, http) in compose.http {
-                        let target = ComposeTarget {
-                            service: http.service.unwrap_or_else(|| route_name.clone()),
-                            port: http.port,
-                        };
-                        if !started.contains(&target.service) {
-                            started.push(target.service.clone());
-                        }
-                        route(
-                            &route_name,
-                            Http {
-                                subdomain: http.subdomain,
-                                healthcheck: http.healthcheck,
-                                wildcard: http.wildcard,
-                            },
-                        )?;
-                        forwarders.push((route_name.clone(), name.clone(), target.clone()));
-                        routes.insert(route_name, target);
-                    }
-                    let (command, healthcheck, stop) = crate::project::compose::commands(&started);
                     Process {
-                        command,
+                        command: None,
                         working_dir: None,
                         env: service.env,
                         depends_on: service.depends_on,
-                        healthcheck: Some(healthcheck),
-                        stop: Some(stop),
+                        healthcheck: None,
+                        stop: None,
                         compose: Some(Compose {
                             file: compose.file,
-                            services: started,
-                            routes,
+                            services: compose.services,
                             started: Vec::new(),
-                            ports: Vec::new(),
                             volumes: Vec::new(),
                             networks: Vec::new(),
                         }),
@@ -643,21 +497,6 @@ impl Manifest {
                 "two services are named {name}"
             );
         }
-        for (name, compose, target) in forwarders {
-            let process = Process {
-                command: crate::project::compose::forward_command(&target)?,
-                working_dir: None,
-                env: BTreeMap::new(),
-                depends_on: vec![compose],
-                healthcheck: None,
-                stop: None,
-                compose: None,
-            };
-            ensure!(
-                processes.insert(name.clone(), process).is_none(),
-                "two services are named {name}"
-            );
-        }
         Ok(Self {
             project: Project {
                 id: file.project.clone(),
@@ -667,11 +506,9 @@ impl Manifest {
             services,
             processes,
             hooks: file.hooks,
-            tasks: file.tasks,
             data: file.data,
             ports: file.ports,
             environment: file.env,
-            _sharing: None,
             shutdown_timeout_seconds: SHUTDOWN_TIMEOUT_SECONDS,
             readiness_timeout_seconds: file
                 .readiness_timeout_seconds
@@ -720,10 +557,19 @@ impl Manifest {
                 !HOOKS.contains(&name.as_str()),
                 "{name} is reserved for hooks.{name}; rename the service"
             );
-            ensure!(
-                !process.command.trim().is_empty() && !process.command.contains('\0'),
-                "service {name} needs a command"
-            );
+            match (&process.command, &process.compose) {
+                (Some(command), None) => ensure!(
+                    !command.trim().is_empty() && !command.contains('\0'),
+                    "service {name} needs a command"
+                ),
+                (None, Some(_)) => ensure!(
+                    process.healthcheck.is_none()
+                        && process.stop.is_none()
+                        && process.working_dir.is_none(),
+                    "service {name} cannot override Compose lifecycle commands"
+                ),
+                _ => bail!("service {name} requires exactly one of command or compose"),
+            }
             for (field, command) in [
                 ("healthcheck", &process.healthcheck),
                 ("stop", &process.stop),
@@ -776,30 +622,6 @@ impl Manifest {
             port_name(name)?;
             ensure!(ports.insert(name), "duplicate port name: {name}");
         }
-        for (name, task) in &self.tasks {
-            dns_label(name).with_context(|| format!("invalid task name {name:?}"))?;
-            match &task.command {
-                TaskCommand::Shell(script) => ensure!(
-                    !script.trim().is_empty() && !script.contains('\0'),
-                    "task {name} needs a command"
-                ),
-                TaskCommand::Argv(argv) => {
-                    ensure!(
-                        argv.first()
-                            .is_some_and(|program| !program.trim().is_empty()),
-                        "task {name} needs a program as its first command item"
-                    );
-                    ensure!(
-                        !argv.iter().any(|arg| arg.contains('\0')),
-                        "task {name} command contains NUL"
-                    );
-                }
-            }
-            ensure!(
-                task.timeout_seconds != Some(0),
-                "task {name} timeout must be positive"
-            );
-        }
         check_environment(&self.environment).context("invalid env")?;
         self.check_compose()
     }
@@ -831,10 +653,9 @@ impl Manifest {
         );
         ensure!(
             !compose.services.is_empty(),
-            "service {name}: compose needs at least one Compose service in services or http"
+            "service {name}: compose needs at least one Compose service in services"
         );
-        let targets = compose.routes.values().map(|target| &target.service);
-        for service in compose.services.iter().chain(targets) {
+        for service in &compose.services {
             ensure!(
                 crate::project::compose::service_name(service),
                 "service {name}: invalid Compose service name {service:?}"
@@ -908,61 +729,6 @@ impl Manifest {
         }
         closure
     }
-
-    pub fn service_hosts(&self, base: &str) -> Result<BTreeMap<String, String>> {
-        if self.services.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let base = base
-            .strip_suffix(".localhost")
-            .context("invalid environment hostname")?;
-        dns_label(base)?;
-        self.services
-            .iter()
-            .map(|(name, service)| {
-                let label = if Some(name) == self.default_service.as_ref() {
-                    base.to_owned()
-                } else {
-                    format!("{}-{base}", service.subdomain.as_deref().unwrap_or(name))
-                };
-                dns_label(&label)?;
-                let host = format!("{label}.localhost");
-                ensure!(host != crate::proxy::dashboard::HOST, "{host} is reserved for the Parcela dashboard; choose another project name, preview name or service subdomain");
-                Ok((name.clone(), host))
-            })
-            .collect()
-    }
-
-    pub fn hostname(&self, primary: bool, label: &str) -> Result<String> {
-        dns_label(label)?;
-        let base = if primary {
-            self.project.name.clone()
-        } else {
-            format!("{label}-{}", self.project.name)
-        };
-        ensure!(
-            primary || base.len() + self.longest_prefix() <= 63,
-            "{label}: too long for a hostname with project {}; choose a shorter --name",
-            self.project.name
-        );
-        dns_label(&base)?;
-        Ok(format!("{base}.localhost"))
-    }
-
-    /// The most bytes a preview label can have so every service host is one DNS label.
-    pub fn label_budget(&self) -> usize {
-        63usize.saturating_sub(self.project.name.len() + 1 + self.longest_prefix())
-    }
-
-    /// `admin-` in `admin-signup-shop`: the longest subdomain prefix a service adds.
-    fn longest_prefix(&self) -> usize {
-        self.services
-            .iter()
-            .filter(|(name, _)| Some(*name) != self.default_service.as_ref())
-            .map(|(name, service)| service.subdomain.as_deref().unwrap_or(name).len() + 1)
-            .max()
-            .unwrap_or(0)
-    }
 }
 
 pub(crate) fn variable_name(key: &str) -> bool {
@@ -981,62 +747,6 @@ fn check_environment(environment: &BTreeMap<String, String>) -> Result<()> {
         ensure!(!value.contains('\0'), "{key} contains NUL");
     }
     Ok(())
-}
-
-/// Resolve a checkout from the nearest manifest, not from a branch/bookmark.
-pub fn locate(start: &Path) -> Result<PathBuf> {
-    find_manifest_root(start)?.with_context(|| format!(
-        "no parcela.yaml in {} or above; create one with `parcela init`, or pass --path to a configured checkout",
-        start.display()
-    ))
-}
-
-/// An absent manifest is a first-run hint. Invalid paths and unreadable files are errors.
-pub fn find_manifest_root(start: &Path) -> Result<Option<PathBuf>> {
-    let start = start
-        .canonicalize()
-        .with_context(|| format!("resolve {}", start.display()))?;
-    ensure!(start.is_dir(), "checkout path must be a directory");
-    for directory in start.ancestors() {
-        let manifest = directory.join("parcela.yaml");
-        if manifest.try_exists()? {
-            ensure!(manifest.is_file(), "{} must be a file", manifest.display());
-            return Ok(Some(directory.to_path_buf()));
-        }
-    }
-    Ok(None)
-}
-
-#[cfg(test)]
-mod schema {
-    /// The schema editors load from https://parcela.run/schema/v1.json.
-    const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/schema/v1.json");
-
-    #[test]
-    fn published_schema_matches_the_parser() {
-        let mut schema = serde_json::to_value(schemars::schema_for!(super::File)).unwrap();
-        schema["$id"] = "https://parcela.run/schema/v1.json".into();
-        let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
-        if std::env::var_os("PARCELA_UPDATE_SCHEMA").is_some() {
-            std::fs::write(PATH, &text).unwrap();
-        }
-        assert_eq!(
-            std::fs::read_to_string(PATH).unwrap_or_default(),
-            text,
-            "regenerate with PARCELA_UPDATE_SCHEMA=1 cargo test --lib schema"
-        );
-    }
-}
-
-/// Warn once per process about a `sharing` block, with the command that replaces it.
-fn moved_sharing() {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        // Never echo untrusted project data as a suggested shell command.
-        crate::paint::Paint::note(
-            "sharing in parcela.yaml is ignored since 0.8. Remove it from parcela.yaml and use `parcela config` for this account",
-        );
-    });
 }
 
 #[cfg(test)]
@@ -1114,19 +824,8 @@ mod tests {
     }
 
     #[test]
-    fn project_sharing_is_ignored_so_old_files_still_load() {
-        let manifest = Manifest::parse(&format!(
-            "{MANIFEST}sharing: {{domain: tower.example.com, lan: true}}\n"
-        ))
-        .unwrap();
-        assert_eq!(manifest.project.name, "notes");
-    }
-
-    #[test]
-    fn runs_saved_with_project_sharing_still_load() {
-        let mut saved = serde_json::to_value(Manifest::parse(MANIFEST).unwrap()).unwrap();
-        assert!(saved.get("sharing").is_none());
-        saved["sharing"] = serde_json::json!({"domain": "tower.example.com", "domain_port": null});
-        serde_json::from_value::<Manifest>(saved).unwrap();
+    fn sharing_is_not_a_project_setting() {
+        let error = Manifest::parse(&format!("{MANIFEST}sharing: {{lan: true}}")).unwrap_err();
+        assert!(error.to_string().contains("remove project sharing"));
     }
 }

@@ -186,7 +186,7 @@ impl Checkout {
                 "plan_changed: review the current project commands and data policy"
             );
         }
-        let manifest = Manifest::parse_native(&text)?;
+        let manifest = Manifest::parse(&text)?;
         ensure!(
             manifest.project.id == self.project_id,
             "project_changed: inspect retained data before continuing"
@@ -379,7 +379,7 @@ impl Sibling {
         if let Some(plan) = git {
             plan.verify_manifest(&text)?;
         }
-        let manifest = Manifest::parse_native(&text)?;
+        let manifest = Manifest::parse(&text)?;
         Ok(Self {
             checkout: Checkout::candidate(path, identity, name, home, &manifest)?,
             fingerprint: digest(text.as_bytes()),
@@ -546,7 +546,7 @@ impl Catalog {
         data_home: Option<PathBuf>,
     ) -> Result<Item> {
         let identity = checkout_identity(source)?;
-        let manifest = Manifest::parse_native(&document(source)?)?;
+        let manifest = Manifest::parse(&document(source)?)?;
         let existing = || -> Result<Option<Item>> {
             let Some(item) = self.by_path(source)? else {
                 return Ok(None);
@@ -894,7 +894,7 @@ mod tests {
     fn local_names_match_whole_project_labels_and_keep_service_prefixes() -> Result<()> {
         let root = tempfile::tempdir()?;
         let source = root.path().canonicalize()?;
-        let manifest = Manifest::parse_native(
+        let manifest = Manifest::parse(
             "version: 1\nproject: pet-shop\nservices:
               web: {command: run, http: {healthcheck: /}}
               backend: {command: run, http: {subdomain: api, healthcheck: /}}",
@@ -925,7 +925,7 @@ mod tests {
         fs::create_dir(&source)?;
         let identity = checkout_identity(&source)?;
         let manifest =
-            Manifest::parse_native("version: 1\nproject: demo\nservices: {web: {command: run}}")?;
+            Manifest::parse("version: 1\nproject: demo\nservices: {web: {command: run}}")?;
         fs::rename(&source, root.join("moved"))?;
         fs::create_dir(&source)?;
         assert!(Checkout::candidate(&source, identity, None, None, &manifest).is_err());

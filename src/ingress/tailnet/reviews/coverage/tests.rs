@@ -262,6 +262,9 @@ async fn rotation_uses_the_listener_cache_and_loss_only_retires_the_matching_pre
     assert!(f.handshake("other.apps.preview.test").await.is_err());
     f.operator
         .write(&f.operator.previews, &["*.apps.preview.test"], None)?;
+    // Control and preview renew independently. Advancing time again while
+    // the control DNS worker is pending would also expire its lookup.
+    let mut renewal = control.0.fresh.subscribe();
     elapse(REFRESH + POLL).await;
     timeout(TIMEOUT, async {
         while f.certs.get(&name).unwrap().cert[0].as_ref() == first {
@@ -270,6 +273,8 @@ async fn rotation_uses_the_listener_cache_and_loss_only_retires_the_matching_pre
     })
     .await?;
     assert_ne!(first, f.handshake(&name).await?);
+    timeout(TIMEOUT, renewal.changed()).await??;
+    assert!(control.active());
     lost.store(true, Ordering::Release);
     elapse(REFRESH + POLL).await;
     timeout(TIMEOUT, lease.revoked()).await?;

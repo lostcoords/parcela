@@ -109,14 +109,13 @@ impl Engine {
 }
 
 impl Project {
-    /// Remove the released CLI's generated shell node. Native dependencies
-    /// start before every hook, and stop only after the host graph finishes.
+    /// Compose dependencies start before every hook and stop after the host graph finishes.
     pub fn read(
         workspace: &Workspace,
         manifest: &Manifest,
         inputs: &BTreeMap<String, Option<String>>,
     ) -> Result<Option<Self>> {
-        let Some((name, spec)) = manifest.native_compose()? else {
+        let Some((name, spec)) = manifest.compose_dependency()? else {
             return Ok(None);
         };
         ensure!(
@@ -163,7 +162,7 @@ impl Project {
         let document: Document = serde_saphyr::from_str_with_options(text, options)
             .map_err(|_| anyhow::anyhow!("compose_config: use only image, command arrays, network_mode none and private named volumes, with no ports"))?;
         let mut used = BTreeSet::new();
-        spec.check_native_services()?;
+        spec.check_services()?;
         ensure!(
             document.services.len() == spec.services.len()
                 && spec

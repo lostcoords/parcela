@@ -23,7 +23,7 @@ const dir = await mkdtemp(join(tmpdir(), 'parcela-profile-'));
 let client, lines;
 function start() {
   client = spawn(process.argv[2], [], { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'],
-    env: { HOME: dir, PARCELA_CONFIG: '/dev/null', PARCELA_NO_TRUST: '1' } });
+    env: { HOME: dir, PARCELA_NO_TRUST: '1' } });
   lines = createInterface({ input: client.stdout })[Symbol.asyncIterator]();
 }
 async function crash() {

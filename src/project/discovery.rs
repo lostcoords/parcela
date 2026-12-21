@@ -48,19 +48,6 @@ pub(crate) fn root(source: &Path) -> Option<&Path> {
         .find(|path| path.join(".jj").is_dir() || path.join(".git").exists())
 }
 
-pub(crate) fn git_at(source: &Path) -> Option<GitHead> {
-    // Git reports physical worktree paths, including /private/var for /var on macOS.
-    let root = root(source)?.canonicalize().ok()?;
-    if root.join(".jj").is_dir() {
-        return None;
-    }
-    discover(&root)
-        .ok()?
-        .into_iter()
-        .find(|checkout| checkout.source == root)?
-        .git
-}
-
 /// Every jj workspace or Git worktree of the repository holding `source`, or `source` alone
 /// when it is not under version control.
 pub fn discover(source: &Path) -> Result<Vec<Checkout>> {

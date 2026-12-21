@@ -1,6 +1,0 @@
-#!/bin/sh
-case "$*" in
-  'status --json') echo '{"BackendState":"Running","Self":{"ID":"first","DNSName":"machine.tail.ts.net.","Capabilities":["https"]}}' ;;
-  'serve status --json') echo '{}' ;;
-  *) exit 1 ;;
-esac

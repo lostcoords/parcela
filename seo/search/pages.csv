@@ -3,7 +3,6 @@ path,language,family,listing
 /docs,en,docs,listed
 /docs/dashboard,en,dashboard,listed
 /docs/installation,en,installation,listed
-/docs/released,en,released,listed
 /docs/sharing,en,sharing,listed
 /docs/reviews,en,reviews,listed
 /docs/getting-started,en,getting-started,listed
@@ -16,7 +15,6 @@ path,language,family,listing
 /docs/how-it-works,en,how-it-works,listed
 /docs/tutorial,en,tutorial,listed
 /docs/faq,en,faq,listed
-/docs/telemetry,en,telemetry,listed
 /docs/operating-skill,en,operating-skill,listed
 /docs/contributing,en,contributing,listed
 /docs/architecture,en,architecture,listed

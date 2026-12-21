@@ -1,6 +1,5 @@
 // Serves the built site, target/docs from `bin/rails kiln:build` and `npm run cards`, at parcela.run;
 // API and page requests go to the Worker. Other assets are served directly.
-// POSTHOG_KEY is a secret (wrangler secret put POSTHOG_KEY).
 {
   "name": "parcela-site",
   "account_id": "1745c65c70c5efcde26eed7a4d79d42d",

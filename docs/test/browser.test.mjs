@@ -162,10 +162,10 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await page.goto('https://parcela.run/');
   const setup = page.getByRole('button', { name: 'Copy agent prompt' });
   await setup.click();
-  await page.waitForFunction(() => window.copied?.includes('PARCELA_ENVIRONMENT_ID'));
+  await page.waitForFunction(() => window.copied?.includes('PARCELA_DATA_DIR'));
   const copied = await page.evaluate(() => window.copied);
   assert.match(copied, /https:\/\/parcela\.run\/docs\/frameworks\.md/);
-  assert.match(copied, /--no-share/);
+  assert.match(copied, /parcela status --wait/);
   assert.equal(page.url(), 'https://parcela.run/');
   await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('disabled'); }; });
   await setup.click();

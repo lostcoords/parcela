@@ -60,31 +60,7 @@ For a handoff, record the host, the working directory and the workspace ID. Incl
 
 ### Install the skill for Claude Code
 
-The [operating skill](/docs/operating-skill) covers both builds. With a native installation, review [the skill file](/assets/parcela-skill.txt) and save it as `.claude/skills/parcela/SKILL.md` in a trusted project.
-
-Only the [published CLI](/docs/released) has `parcela --skill`. With that build, use the following block from the project root to install the bundled copy.
-
-```sh
-(
-	set -eu
-	skill_root=.claude
-	skill_dir="$skill_root/skills/parcela"
-	for skill_path in "$skill_root" "$skill_root/skills" "$skill_dir"; do
-		if test -L "$skill_path"; then
-			printf 'Refusing symlinked skill directory: %s\n' "$skill_path" >&2
-			exit 1
-		fi
-	done
-	mkdir -p "$skill_dir"
-	stage=$(mktemp -d "$skill_dir/.install.XXXXXX")
-	trap 'rm -f "$stage/SKILL.md"; rmdir "$stage"' EXIT
-	parcela --skill > "$stage/SKILL.md"
-	test -s "$stage/SKILL.md"
-	ln "$stage/SKILL.md" "$skill_dir/"
-)
-```
-
-The command refuses to replace an existing file. For a personal install, replace the `skill_root=.claude` line with `skill_root="$HOME/.claude"`. Compare the installed copy with the bundled one after an upgrade.
+Review the [operating skill](/docs/operating-skill). In a trusted project, save [the skill file](/assets/parcela-skill.txt) as `.claude/skills/parcela/SKILL.md`. Check for an existing skill or a symlink before writing.
 
 ## Reproduce a test dataset
 
@@ -129,10 +105,6 @@ A worktree address ending in `.localhost` is local to the browser's computer. Us
 
 For code you trust, open both local apps and compare them in separate tabs. Code from a pull request requires [the separate review workflow](/docs/reviews).
 
-### List pull requests with a GitHub App
+Under **Pull requests**, use **Prepare PR checkout** for your own trusted changes. Choose a local checkout at the PR head and compare its recorded commit with GitHub. Enter the PR number and full commit ID. Parcela checks the local revision, suggests a folder name and creates a stopped sibling after confirmation. It does not fetch code or verify the PR on GitHub.
 
-The published Linux CLI can read a private inbox. See [the published review tools](/docs/released#review-tools). The native inbox requires a separate operator setup.
-
-### Capture an offline PR preview
-
-The published build's offline capture displays images. The [native preview design](/docs/reviews#open-the-app) gives a disposable VM its own application origin. The pilot doesn't expose that launch option.
+For incoming changes, the operator can connect a private review inbox. Only the trusted review site can manage a disposable [VM preview](/docs/reviews#open-the-app). Live preview launches remain disabled in the pilot.

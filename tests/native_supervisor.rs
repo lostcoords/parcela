@@ -2,25 +2,6 @@
 //! graph tests in the library. No project or machine setup is required.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-#[cfg(not(feature = "native"))]
-#[test]
-fn released_cli_rejects_the_native_command_protocol() {
-    let dir = tempfile::tempdir().unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_parcela"))
-        .current_dir(dir.path())
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("DO_NOT_TRACK", "1")
-        .env("PARCELA_NO_TRUST", "1")
-        .env("PARCELA_NO_UPDATE", "1")
-        .arg("__native-command")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
-}
-
-#[cfg(feature = "native")]
 use std::{
     io::{Read, Write},
     os::{
@@ -30,7 +11,6 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[cfg(feature = "native")]
 #[test]
 fn private_command_requires_an_isolated_session_and_a_complete_job() {
     let dir = tempfile::tempdir().unwrap();

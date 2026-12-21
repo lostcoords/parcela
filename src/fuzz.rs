@@ -12,10 +12,6 @@ impl Rng {
         (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as usize % bound.max(1)
     }
 
-    pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
-        &items[self.below(items.len())]
-    }
-
     /// Up to `most` fragments joined, with an occasional random byte between them.
     pub fn text(&mut self, fragments: &[&[u8]], most: usize) -> Vec<u8> {
         let mut text = Vec::new();

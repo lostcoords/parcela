@@ -204,8 +204,8 @@ launch or accept a guest's identity based on a response from the application.
 ## Verification and remaining work
 
 ```sh
-cargo test --offline --locked --features native --lib -- review::source
-cargo test --offline --locked --features native --example native-review-guest
+cargo test --offline --locked --lib -- review::source
+cargo test --offline --locked --example native-review-guest
 ```
 
 On 19 December 2026 all 13 source tests passed on Linux x86-64 with the

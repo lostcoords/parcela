@@ -57,7 +57,7 @@ sequenceDiagram
     E-->>D: HTTPS responses
 ```
 
-**Today.** The [experimental team handler](../src/proxy/dashboard/pulls/team.rs) serves a viewer shell. [Guest Chromium](../scripts/live/review_guest.py) opens `http://127.0.0.1:32500/` in the VM. The current canvas and frame protocol are evidence of the old approach only. The numeric port is an internal implementation detail. A PRD change does not enable direct guest traffic on Tower.
+The [direct guest channel](native-review-channel.md) runs in isolation for verification. It does not enable guest traffic on Tower.
 
 | App behavior | Requirement or limit |
 | --- | --- |

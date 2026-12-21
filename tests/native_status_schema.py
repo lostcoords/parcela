@@ -1,4 +1,4 @@
-"""Run with cargo test --features native --lib status_contract -- --include-ignored."""
+"""Run with cargo test --lib status_contract -- --include-ignored."""
 import json
 import sys
 from pathlib import Path

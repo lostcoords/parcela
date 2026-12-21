@@ -1,6 +1,6 @@
 # Get started
 
-Run `parcela --version` in a terminal on the computer that has your checkout. If the version contains `-native`, you can use the steps below. Other versions use the [published CLI](/docs/released).
+Run `parcela --version` on the machine with your checkout. These steps require the administrator-installed build.
 
 ## Install it by hand
 
@@ -10,7 +10,7 @@ Run `parcela doctor`. Check the login and the HTTPS port. Your user service may 
 
 ## Install it with your agent
 
-Paste this prompt in a trusted checkout. It works with either build. If you have the native CLI, `parcela init --prompt` also prints instructions for the installed version.
+Paste this prompt in a trusted checkout. Use `parcela init --prompt` for instructions from the installed CLI.
 
 ```text
 Set up Parcela for this repository so I can run two worktrees side by side.
@@ -25,7 +25,7 @@ Show where PostgreSQL data, uploads,
 queues and caches live. Point out effects on other checkouts.
 Use checkout-specific locations under PARCELA_DATA_DIR where suitable.
 
-If the version includes -native, read parcela init --prompt,
+Read parcela init --prompt,
 https://parcela.run/docs/frameworks.md and
 https://parcela.run/docs/configuration.md.
 Inspect an existing manifest with parcela init. Otherwise propose
@@ -33,11 +33,6 @@ parcela.yaml using the project's own commands. Bind each HTTP server
 to 127.0.0.1 on its own $PORT. Run one-off tasks with the project's own tools.
 List the names of any private inputs the owner needs to supply.
 With approval, start locally with parcela up and check parcela status --wait.
-
-For the published Caddy CLI, read https://parcela.run/docs/released.md
-and parcela --skill. Check parcela sharing. Preview a missing manifest
-with parcela init --dry-run. Use PARCELA_ENVIRONMENT_ID for separate
-external resources. With approval, run parcela up --detach --no-share.
 
 Show the proposed changes first. Ask before running project commands.
 Report the exact URL, what you verified and how to stop this checkout.

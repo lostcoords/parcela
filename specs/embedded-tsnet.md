@@ -4,7 +4,7 @@
 
 **Decision.** Keep a single userspace Tailscale device behind the [Rust edge interface](../transport/tsnet/lib.rs). The isolated crate links a pinned Go archive. The installed process needs no Go toolchain, host daemon socket, second SDK or external forwarder. Local development must never start this device.
 
-**Status.** This is a feasibility build outside the released CLI and its dependency graph. Real enrollment, sharing, remote management and reviews remain disabled in the replacement. Passing the isolated fixture does not pass N9 or N12.
+**Status.** The optional Linux `native-tailnet` build supports [device enrollment](native-tailnet-enrollment.md) and [private access](native-private-access.md). Passing the isolated fixture does not pass N9 or N12.
 
 ## Transport boundary
 
@@ -109,7 +109,7 @@ Run the extended check on Linux with the same prerequisites and `sha256sum`.
 transport/tsnet/check --edge
 ```
 
-The [synthetic test](../transport/tsnet/fixture_linux_test.go) links a [Rust test library](../transport/tsnet/fixture.rs) into the Go race test. The existing Go process owns the device. Rust calls the same `Device::accept` ABI as the standalone archive and hands the socket pair and verified metadata to [private ingress](../src/ingress/tailnet.rs). The Go client checks the private certificate chain. Rust terminates TLS and runs the same HTTP/1.1 and HTTP/2 handlers as loopback. The released CLI and ordinary `native` build omit the private listener and the Go dependency.
+The [synthetic test](../transport/tsnet/fixture_linux_test.go) links a [Rust test library](../transport/tsnet/fixture.rs) into the Go race test. The existing Go process owns the device. Rust calls the same `Device::accept` ABI as the standalone archive and hands the socket pair and verified metadata to [private ingress](../src/ingress/tailnet.rs). The Go client checks the private certificate chain. Rust terminates TLS and runs the same HTTP/1.1 and HTTP/2 handlers as loopback. The default build omits the private listener and the Go dependency.
 
 The private listener has a separate name registry. A Service request must match the current publication ID, virtual address, Service FQDN and SNI. After withdrawal, the same owner can rebind the hostname with the same verified VIPs and a newer activation ID from the device. A custom domain must match an exact reservation one label below the account's assigned zone on the device address. The dashboard name stays reserved. Private clients must negotiate HTTP/1.1 or HTTP/2 through ALPN. A browser grant belongs to one live publication, the stable tailnet, node and user IDs and the peer's current incarnation. A second HTTP request on the same TLS connection must still present an approved cookie for the same origin.
 

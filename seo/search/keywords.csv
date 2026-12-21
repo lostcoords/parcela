@@ -13,10 +13,8 @@ url,lang,keyword,role,must_appear
 /docs/troubleshooting,en,certificate,secondary,page
 /docs/configuration,en,parcela.yaml,primary,page
 /docs/cli,en,parcela doctor,primary,page
-/docs/telemetry,en,disable telemetry,primary,page
 /docs/dashboard,en,dashboard,primary,h1
 /docs/installation,en,install Parcela,primary,h1
-/docs/released,en,published CLI,primary,h1
 /docs/sharing,en,share service,primary,h1
 /docs/reviews,en,pull request previews,primary,h1
 /docs/architecture,en,HTTPS edge,primary,page

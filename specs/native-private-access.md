@@ -212,7 +212,7 @@ cp tests/fixtures/hmr/package{,-lock}.json scripts/live/native-{live,device}-bro
    scripts/live/native-mac-*.mjs "$driver/"
 (cd "$driver" && npm ci --ignore-scripts --no-audit --no-fund &&
   node --test native-mac-transport.test.mjs)
-cargo test --locked --lib --features native --no-run --message-format=json >"$work/build.json"
+cargo test --locked --lib --no-run --message-format=json >"$work/build.json"
 binary=$(python3 -c '
 import json, sys
 path, = [m["executable"] for m in map(json.loads, sys.stdin)

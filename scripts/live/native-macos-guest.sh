@@ -10,7 +10,7 @@
 # --disposable-macos-guest. No Keychain operation, Caddy or external network.
 set -Eeuo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root LC_ALL=C
-export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+export PARCELA_NO_TRUST=1 DO_NOT_TRACK=1
 unset CDPATH ENV BASH_ENV SUDO_ASKPASS TMPDIR
 umask 077
 
@@ -76,7 +76,7 @@ as_user() {
     local user=$1
     shift
     /usr/bin/sudo -n -H -u "$user" -- /usr/bin/env -i PATH="$PATH" USER="$user" LOGNAME="$user" HOME="/Users/$user" \
-        PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1 "$@"
+        PARCELA_NO_TRUST=1 DO_NOT_TRACK=1 "$@"
 }
 job_pid() {
     launchctl print "system/$1" | awk '$1=="pid" && $2=="=" {pid=$3} END {if (pid <= 1) exit 1; print pid}'

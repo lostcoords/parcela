@@ -8,7 +8,7 @@ Include your operating system and the output of `parcela --version`. Keep the `-
 
 If a URL fails on another device, say which sharing option you used and whether the app opens on the host.
 
-For common fixes, choose [native troubleshooting](/docs/troubleshooting) or the [published CLI guide](/docs/released#command-help).
+For common fixes, see [Troubleshooting](/docs/troubleshooting).
 
 ## Keep private details out of issues
 

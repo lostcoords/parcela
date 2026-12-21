@@ -19,11 +19,11 @@ Open `http://127.0.0.1:3000`. In this development mode [Tensaku](https://tensaku
 
 ### Preview a checkout with Parcela
 
-From the repository root, run `parcela --version`. On the native build, review `parcela init` and run `parcela up`. For the [published CLI](https://parcela.run/docs/released), run `parcela up --detach --no-share`. Open the HTTPS address the command prints.
+From the repository root, review `parcela init` and run `parcela up`. Open the HTTPS address the command prints.
 
 The project runs the Rails server and a CSS watcher. The setup hook checks gems and runs `npm ci`. The prestart hook builds the CSS. Run `parcela down` to stop both services.
 
-Supervised previews disable Tensaku and detailed error pages, even on loopback. Rails accepts hostnames from `PARCELA_CANDIDATE_HOSTS` and `PARCELA_SHARE_HOSTS`. These lists let Rails recognize the host if you later approve a share. They don't grant access.
+Supervised previews disable Tensaku and detailed error pages, even on loopback. Rails accepts hostnames from `PARCELA_CANDIDATE_HOSTS`. This lets Rails recognize the host if you later approve a share. The list grants no access.
 
 ## Find the source
 
@@ -34,7 +34,7 @@ Supervised previews disable Tensaku and detailed error pages, even on loopback. 
 | Navigation, titles and descriptions | `app/models/docs.rb` |
 | Architecture diagrams | `app/views/diagrams/*.mmd` and `mermaid.mjs` |
 | Contributor guide, operating skill or site guide | `CONTRIBUTING.md`, `.agents/skills/parcela/SKILL.md` or `docs/README.md` at the repository root |
-| Examples | `examples/native/` for the tutorial and `examples/docs-demo/` for the published CLI fixture |
+| Examples | `examples/native/` for the tutorial |
 | Downloadable files | `lib/downloads.rb` |
 | Tool icons | `config/brands.json` and `app/models/brands.rb` |
 
@@ -70,11 +70,11 @@ npm run cards
 npm run test:browser
 ```
 
-The Rails suite builds to a temporary directory. It checks the page list, metadata, links, import maps, search, diagrams, examples, skill snippet, sitemap and schema downloads. The JavaScript suite checks the Worker, telemetry validation and social card size. Playwright intercepts requests for the built pages and uses a mock clipboard. It checks navigation, search and layout from 320 to 1920 pixels.
+The Rails suite builds to a temporary directory. It checks the page list, metadata, links, import maps, search, diagrams, examples, skill download, sitemap and schema downloads. The JavaScript suite checks the Worker and social card size. Playwright intercepts requests for the built pages and uses a mock clipboard. It checks navigation, search and layout from 320 to 1920 pixels.
 
 The production build writes `target/docs` at the repository root. `npm run cards` reads `cards.json` there and draws a 1200 by 630 image per page under `target/docs/og` using resvg.
 
-Run `seo/check` from the repository root to check the search inventory. Run `scripts/check` for the embedded skill and CLI tests. The native installation guest runs the Python example. `scripts/check-live docs-example` runs the published demo with Caddy and isolated state.
+Run `seo/check` from the repository root to check the search inventory. Run `scripts/check` for the CLI tests. The installation guest runs the Python example.
 
 ## Style the pages
 
@@ -93,7 +93,7 @@ The site uses `data-theme="dark"` and `darkreader-lock`. The header, social card
 
 ## Check machine-readable pages
 
-Request `/llms.txt` for the agent guide. Follow a page's alternate link or request `Accept: text/markdown`. Check for `Vary: Accept` on the canonical URL and a 404 for an unknown route. The [OpenAPI schema](https://parcela.run/openapi.json) describes the read-only docs catalog. The published CLI sends command events to a separate endpoint.
+Request `/llms.txt` for the agent guide. Follow a page's alternate link or request `Accept: text/markdown`. Check for `Vary: Accept` on the canonical URL and a 404 for an unknown route. The [OpenAPI schema](https://parcela.run/openapi.json) describes the read-only docs catalog.
 
 To check the complete Worker, build the site and run Wrangler locally on an unused loopback port without production secrets. Set `PARCELA_DOCS_TEST_PORT` to that port and run `npm test`. The integration test compares the catalog with the served HTML and Markdown.
 
@@ -101,4 +101,4 @@ To check the complete Worker, build the site and run Wrangler locally on an unus
 
 The Documentation workflow checks the site, builds it and draws social cards. A push to `main` that matches its path filters triggers deployment. `wrangler.jsonc` configures the `parcela-site` Worker and static assets. The workflow reads the repository's `CLOUDFLARE_API_TOKEN` secret.
 
-The site serves the published installer, its schema and the separate native schemas under `/schema/native/`. The build also includes `_headers`, `robots.txt`, `sitemap.xml` and `404.html`. The Worker handles page requests, API routes and missing paths. Cloudflare serves the remaining assets directly.
+The site serves the configuration and status schemas under `/schema/native/`. The build also includes `_headers`, `robots.txt`, `sitemap.xml` and `404.html`. The Worker handles page requests, API routes and missing paths. Cloudflare serves the remaining assets directly.

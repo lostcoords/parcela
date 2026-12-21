@@ -98,7 +98,7 @@ Withdrawal cannot erase content already delivered to the reviewer.
 ## Verification
 
 ```sh
-cargo test --offline --locked --features native --lib -- review::authority
+cargo test --offline --locked --lib -- review::authority
 ```
 
 Unit tests exercise synthetic OAuth exchange, callback replay, malformed

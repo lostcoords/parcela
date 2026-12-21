@@ -460,18 +460,11 @@ fn invalid_reservations_and_unsupported_features_fail_during_planning() {
     let mut fixture = Fixture::new(APP);
     fixture.manifest.services.get_mut("web").unwrap().wildcard = true;
     assert!(fixture.plan().unwrap_err().to_string().contains("wildcard"));
-    let shared = Fixture::new(&format!("{APP}sharing: {{lan: true}}\n"));
-    assert!(
-        shared
-            .plan()
-            .unwrap_err()
-            .to_string()
-            .contains("project sharing")
-    );
-    let compose = Fixture::new(
+    assert!(Manifest::parse(&format!("{APP}sharing: {{lan: true}}\n")).is_err());
+    let compose = Manifest::parse(
         "version: 1\nproject: shop\nservices:\n  db:\n    compose: {file: compose.yaml, services: [db]}\n",
     );
-    assert!(compose.plan().unwrap_err().to_string().contains("Compose"));
+    assert!(compose.unwrap_err().to_string().contains("Compose"));
     let mut fixture = Fixture::new(APP);
     fixture
         .manifest
@@ -1322,7 +1315,8 @@ fn polling_an_exiting_session_never_confuses_exit_with_an_owner_change() {
             .arg0(&token)
             .env_clear()
             .current_dir(dir.path())
-            .stdin(Stdio::piped());
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         // SAFETY: setsid changes only the new child's session and takes no pointers.
         unsafe {
             command.pre_exec(|| {
@@ -1333,6 +1327,12 @@ fn polling_an_exiting_session_never_confuses_exit_with_an_owner_change() {
             });
         }
         let mut child = command.spawn().unwrap();
+        // Match the real leader's startup handshake. Wait for cat to
+        // execute before inspecting argv, then race only the exit below.
+        child.stdin.as_mut().unwrap().write_all(b"R").unwrap();
+        let mut ready = [0];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        assert_eq!(ready, *b"R");
         let identity = Identity::read(child.id()).unwrap().unwrap();
         assert!(signal_session(&identity, &token, 0).unwrap());
         drop(child.stdin.take());

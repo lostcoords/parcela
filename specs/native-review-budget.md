@@ -106,8 +106,8 @@ credential warning. An unreadable database disables execution.
 ## Reproduce
 
 ```sh
-cargo test --offline --locked --features native --lib -- review::budget process::
-cargo test --offline --locked --features native --example native-review-browser
+cargo test --offline --locked --lib -- review::budget process::
+cargo test --offline --locked --example native-review-browser
 ```
 
 These tests use temporary private directories, distinct synthetic account

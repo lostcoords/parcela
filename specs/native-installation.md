@@ -1,10 +1,10 @@
 # Testing a native installation
 
-The candidate is a separate build of the Parcela executable. Use a disposable machine. The [release gates](native-ingress.md#delivery-and-release-gates) still apply. Keep an existing installation, its applications and its trust store separate.
+The default build includes local installation and the Rust edge. Use a disposable machine. The [release gates](native-ingress.md#delivery-and-release-gates) still apply. Keep an existing installation, its applications and its trust store separate.
 
 ## Reproduce the Linux check
 
-On an Arch Linux x86-64 builder with KVM, QEMU, a matching kernel and TCP diagnostics modules, run the test as an ordinary user. Pass the signed Arch bootstrap and packages with their adjacent detached signatures. Use packages from a consistent snapshot. The script verifies the inputs against the Arch keyring, builds with the locked Cargo graph and the `native` feature and boots an isolated RAM filesystem without a network card. Only the guest installer changes accounts or jobs.
+On an Arch Linux x86-64 builder with KVM, QEMU, a matching kernel and TCP diagnostics modules, run the test as an ordinary user. Pass the signed Arch bootstrap and packages with their adjacent detached signatures. Use packages from a consistent snapshot. The script verifies the inputs against the Arch keyring, builds the default executable with the locked Cargo graph and boots an isolated RAM filesystem without a network card. Only the guest installer changes accounts or jobs.
 
 ```sh
 scripts/check-install-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"

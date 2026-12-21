@@ -1,8 +1,6 @@
 //! One explicit replacement, driven by the owner's normal loop. Never put the
 //! slot back into Pending: a crash is not permission for a successor to retry.
-use super::{
-    Condition, Kind, PROBE_TIMEOUT, Probe, Program, Running, STOP_GRACE, State, Supervisor, native,
-};
+use super::{Condition, Kind, PROBE_TIMEOUT, Probe, STOP_GRACE, State, Supervisor, native};
 use crate::process::{self, Identity};
 use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
@@ -18,24 +16,11 @@ pub(crate) struct Restart {
 }
 
 impl Supervisor {
-    /// A replacement can time out while its new process is still up. Do not
-    /// report the previous worker's health while the new probe is failing.
-    pub(in crate::environment) fn replacement_unhealthy(&self) -> bool {
-        self.nodes.iter().zip(&self.slots).any(|(node, slot)| {
-            node.kind == Kind::Service
-                && slot.restarts > 0
-                && (!matches!(slot.state, State::Running(_)) || !slot.healthy)
-        })
-    }
-
     pub(super) fn restart_index(&self, name: &str) -> Result<usize> {
         let index = self.position(name).context("unknown service in this run")?;
         let node = &self.nodes[index];
         ensure!(
-            !self.stopping
-                && node.kind == Kind::Service
-                && matches!(node.program, Program::Shell(_))
-                && node.stop.is_none(),
+            !self.stopping && node.kind == Kind::Service && node.stop.is_none(),
             "restart SERVICE requires a regular service without a custom stop command"
         );
         ensure!(
@@ -86,7 +71,7 @@ impl Supervisor {
             index,
             previous,
             began: Instant::now(),
-            preflighted: node.launch.is_none(),
+            preflighted: false,
             next_check: 0,
             probing: None,
             spawned: false,
@@ -134,7 +119,7 @@ impl Supervisor {
                     if restart.probing.is_none() {
                         ensure!(slot.probe.is_none(), "dependency {name} is being checked");
                         let (task, gate) = native::Task::launch(node, check, None)?;
-                        slot.probe = Some((Running::Native(task), Instant::now()));
+                        slot.probe = Some((task, Instant::now()));
                         restart.probing = Some(dependency);
                         self.authorize(gate, record)?;
                         return Ok(false);
@@ -176,7 +161,7 @@ impl Supervisor {
 
     pub(crate) fn cancel_restart_probe(&mut self, restart: &mut Restart) -> Result<()> {
         if let Some(index) = restart.probing.take()
-            && let Some((probe, _)) = self.slots[index].probe.take()
+            && let Some((mut probe, _)) = self.slots[index].probe.take()
         {
             probe.abort()?;
         }
@@ -185,17 +170,6 @@ impl Supervisor {
 
     /// Reap and probe through normal ticks. The owner persists any new child
     /// immediately, including its new birth identity, before acknowledging.
-    pub(in crate::environment) fn advance_restart(
-        &mut self,
-        restart: &mut Restart,
-    ) -> Result<Option<u32>> {
-        ensure!(
-            self.nodes[restart.index].launch.is_none(),
-            "native restart requires durable registration"
-        );
-        self.advance_registered(restart, |_| Ok(()))
-    }
-
     pub(crate) fn advance_registered(
         &mut self,
         restart: &mut Restart,
@@ -220,15 +194,11 @@ impl Supervisor {
             if !slot.healthy {
                 return Ok(None);
             }
-            if let Some(Probe::Http { port, .. }) = node.probe {
-                if node.launch.is_some() {
-                    slot.listener
-                        .as_ref()
-                        .context("missing verified HTTP listener")?
-                        .revalidate()?;
-                } else if process::listener_identity(port, &[identity.pid])?.is_empty() {
-                    return Ok(None);
-                }
+            if let Some(Probe::Http { .. }) = node.probe {
+                slot.listener
+                    .as_ref()
+                    .context("missing verified HTTP listener")?
+                    .revalidate()?;
             }
             return Ok(Some(identity.pid));
         }
@@ -239,14 +209,7 @@ impl Supervisor {
                 Some(t) if t.elapsed() >= STOP_GRACE => libc::SIGKILL,
                 Some(_) => return Ok(None),
             };
-            match running {
-                Running::Own(child) => child.signal(signal, true)?,
-                Running::Native(task) => task.signal(signal)?,
-                Running::Adopted => {
-                    let identity = slot.identity.as_ref().context("missing process identity")?;
-                    process::signal_verified(identity, signal, true)?;
-                }
-            }
+            running.signal(signal)?;
             slot.terminated.get_or_insert_with(Instant::now);
             if slot.listener.take().is_some() {
                 slot.healthy = false;
@@ -278,19 +241,13 @@ impl Supervisor {
             }
         }
         if let Some(Probe::Http { port, .. }) = node.probe {
-            let free = if node.launch.is_some() {
-                !process::VerifiedListener::bound(port)?
-            } else {
-                process::Listeners::inspect([port])?.on(port)?.is_empty()
-            };
-            ensure!(free, "service port {port} is occupied");
+            ensure!(
+                !process::VerifiedListener::bound(port)?,
+                "service port {port} is occupied"
+            );
         }
-        if self.nodes[index].launch.is_some() {
-            if !self.probe_dependencies(restart, &mut record)? {
-                return Ok(None);
-            }
-        } else {
-            self.check_dependencies(index)?;
+        if !self.probe_dependencies(restart, &mut record)? {
+            return Ok(None);
         }
         self.spawn(index, &mut record)?;
         let slot = &mut self.slots[index];

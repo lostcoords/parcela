@@ -1,47 +1,4 @@
 // The documentation API and Markdown views read only the static Kiln build.
-// Only anonymous CLI usage events can be forwarded to PostHog.
-const POSTHOG = 'https://us.i.posthog.com/i/v0/e/';
-const LIMIT = 2048;
-
-const fields = {
-  schema: (value) => value === 1,
-  event: (value) => value === 'command',
-  command: (value) => typeof value === 'string' && /^([a-z]+( [a-z]+)?)?$/.test(value) && value.length <= 32,
-  flags: (value) => Array.isArray(value) && value.length <= 24 && value.every((flag) => typeof flag === 'string' && /^--[a-z][a-z-]{0,31}$/.test(flag)),
-  exit: (value) => Number.isInteger(value) && value >= -1 && value <= 255,
-  duration: (value) => ['<1s', '1-5s', '5-30s', '30s-2m', '>2m'].includes(value),
-  version: (value) => typeof value === 'string' && /^\d+\.\d+\.\d+(\+[0-9a-z.]{1,40})?$/.test(value),
-  channel: (value) => value === 'stable' || value === 'nightly',
-  os: (value) => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value),
-  arch: (value) => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value),
-  install: (value) => ['install.sh', 'homebrew', 'cargo', 'mise', 'unknown'].includes(value),
-  ci: (value) => typeof value === 'boolean',
-  terminal: (value) => typeof value === 'boolean',
-  json: (value) => typeof value === 'boolean',
-  install_id: (value) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value),
-};
-
-// The event with exactly the documented fields, or null when anything is missing or off.
-export function validate(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const event = {};
-  for (const [name, valid] of Object.entries(fields)) {
-    if (!valid(body[name])) return null;
-    event[name] = body[name];
-  }
-  return Object.keys(body).length === Object.keys(fields).length ? event : null;
-}
-
-export function capture(event, key) {
-  const { install_id: distinctId, event: name, ...properties } = event;
-  return {
-    api_key: key,
-    event: name,
-    distinct_id: distinctId,
-    properties: { ...properties, $process_person_profile: false, $geoip_disable: true, $ip: null },
-  };
-}
-
 function failure(request, status, code, message, headers = {}) {
   const body = request.method === 'HEAD' ? null : JSON.stringify({ error: { code, message } });
   return new Response(body, {
@@ -52,32 +9,6 @@ function failure(request, status, code, message, headers = {}) {
 
 function wrongMethod(request, allow) {
   return failure(request, 405, 'method_not_allowed', 'Allowed methods: ' + allow + '.', { allow });
-}
-
-async function telemetry(request, env, context) {
-  if (request.method !== 'POST') return wrongMethod(request, 'POST');
-  let event;
-  try {
-    const bytes = new Uint8Array(LIMIT);
-    let size = 0;
-    for await (const chunk of request.body ?? []) {
-      if (size + chunk.length > LIMIT) return failure(request, 413, 'too_large', 'Event exceeds 2048 bytes.');
-      bytes.set(chunk, size);
-      size += chunk.length;
-    }
-    event = validate(JSON.parse(new TextDecoder().decode(bytes.subarray(0, size))));
-  } catch {
-    event = null;
-  }
-  if (!event) return failure(request, 400, 'invalid_event', 'Invalid telemetry event.');
-  if (env.POSTHOG_KEY) {
-    context.waitUntil(fetch(POSTHOG, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(capture(event, env.POSTHOG_KEY)),
-    }).catch(() => {}));
-  }
-  return new Response(null, { status: 204 });
 }
 
 // Require an explicit Markdown preference. Browsers and generic HTTP clients get HTML.
@@ -153,9 +84,8 @@ async function page(request, env, path) {
 }
 
 export default {
-  async fetch(request, env, context) {
+  async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    if (path === '/api/telemetry') return telemetry(request, env, context);
     if (path === '/api' || path.startsWith('/api/')) return api(request, env, path);
     if (!['GET', 'HEAD'].includes(request.method)) return wrongMethod(request, 'GET, HEAD');
     return page(request, env, path);

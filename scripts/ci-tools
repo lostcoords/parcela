@@ -1,29 +1,24 @@
 #!/bin/sh
-# Install jj for checkout tests and optionally Caddy for the live suites.
+# Install jj for checkout tests.
 set -eu
 # Native sibling creation requires "jj workspace add --no-colocate".
 JJ_VERSION=0.46.0
-CADDY_VERSION=2.11.7
 BIN="$HOME/.local/bin"
 mkdir -p "$BIN"
 # SHA-256 digests from the corresponding GitHub release assets.
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)
-    jj=x86_64-unknown-linux-musl caddy=linux_amd64
-    jj_sha=fce0271158e665ceb82dc66c5eb95b1728649094e9133074f3b5baece345fc08
-    caddy_sha=727b91701a392de6ebc5027509f548bf39979e5216340d0faed8fa5e69c84f8b ;;
+    jj=x86_64-unknown-linux-musl
+    jj_sha=fce0271158e665ceb82dc66c5eb95b1728649094e9133074f3b5baece345fc08 ;;
   Linux-aarch64)
-    jj=aarch64-unknown-linux-musl caddy=linux_arm64
-    jj_sha=80e28f7501c11e50e0ca06cd6a1fa1d982cff9cc59bfe4411a9d36aa501d867e
-    caddy_sha=d8fc6d179a5d283028a472a5618564f6ad8a86fed513e64f032b3b0b7cc45e42 ;;
+    jj=aarch64-unknown-linux-musl
+    jj_sha=80e28f7501c11e50e0ca06cd6a1fa1d982cff9cc59bfe4411a9d36aa501d867e ;;
   Darwin-arm64)
-    jj=aarch64-apple-darwin caddy=mac_arm64
-    jj_sha=43daa37ce0f9716cdf6fb65a29cbcae74a3160aef048cf3cb3d166d41cb4ab58
-    caddy_sha=cda3030e5d5b13eb9f0b6fb541037f633bddd958c070c5f561d7a5cccb581665 ;;
+    jj=aarch64-apple-darwin
+    jj_sha=43daa37ce0f9716cdf6fb65a29cbcae74a3160aef048cf3cb3d166d41cb4ab58 ;;
   Darwin-x86_64)
-    jj=x86_64-apple-darwin caddy=mac_amd64
-    jj_sha=10d941de276c7c5074ef5d395312813b4575f4ce92cb9c0b05738efb90bd3b60
-    caddy_sha=110c53e5c093e4cfce6eda787f94f23bef913c309f620fab26b4f678031841ad ;;
+    jj=x86_64-apple-darwin
+    jj_sha=10d941de276c7c5074ef5d395312813b4575f4ce92cb9c0b05738efb90bd3b60 ;;
   *) echo "unsupported runner $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 archive=$(mktemp)
@@ -40,8 +35,4 @@ if [ -n "${GITHUB_PATH:-}" ]; then
 fi
 if [ -n "${GITHUB_ENV:-}" ]; then
   printf 'PARCELA_TEST_JJ=%s/jj\n' "$BIN" >> "$GITHUB_ENV"
-fi
-if [ "${1:-}" != --jj-only ]; then
-  get "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_$caddy.tar.gz" caddy "$caddy_sha"
-  "$BIN/caddy" version
 fi

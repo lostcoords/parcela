@@ -106,7 +106,7 @@ reads cannot provide an atomic snapshot or instant notice of external
 changes. Rate limits, service errors and stalled reads can end access.
 
 ```sh
-cargo test --offline --locked --features native --lib -- review::authority
+cargo test --offline --locked --lib -- review::authority
 ```
 
 The wire fixture binds an ephemeral loopback port and verifies TLS against

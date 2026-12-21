@@ -118,9 +118,9 @@ pub fn init(path: &Path, args: Init) -> Result<Value> {
         serde_json::to_string(&name)?,
         serde_json::to_string(command)?,
     );
-    let parsed = Manifest::parse_native(&yaml).context("invalid project label or web command")?;
+    let parsed = Manifest::parse(&yaml).context("invalid project label or web command")?;
     ensure!(
-        parsed.processes["web"].command == command,
+        parsed.processes["web"].command.as_deref() == Some(command),
         "cannot represent this shell command exactly in YAML"
     );
     if args.write {
@@ -149,7 +149,7 @@ pub fn init(path: &Path, args: Init) -> Result<Value> {
 }
 
 fn project_manifest(source: &Path) -> Result<Manifest> {
-    Manifest::parse_native(&document(source)?)
+    Manifest::parse(&document(source)?)
         .with_context(|| format!("invalid {}", source.join("parcela.yaml").display()))
 }
 

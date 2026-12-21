@@ -28,7 +28,7 @@ class SiteTest < ActiveSupport::TestCase
     assert_includes guide, "When to use Parcela"
     assert_includes guide, "parcela --version"
     assert_includes guide, "parcela --json status --wait"
-    assert_includes guide, "--no-share"
+    assert_includes guide, "Sharing needs a separate grant"
     catalog.each do |summary|
       slug = summary.fetch("slug")
       doc = JSON.parse(output.join("api/docs", "#{slug}.json").read)
@@ -98,14 +98,14 @@ class SiteTest < ActiveSupport::TestCase
     assert_includes output.join("robots.txt").read, "Sitemap: https://parcela.run/sitemap.xml"
   end
 
-  test "downloads, the installer and the schema are served as is" do
+  test "downloads and project schemas are served as is" do
     Downloads::FILES.each do |name, source|
       assert_equal REPOSITORY.join(source).binread, output.join("assets", name).binread, "download #{name}"
     end
-    assert_equal Rails.root.join("install.sh").read, output.join("install.sh").read
-    assert_equal Rails.root.join("schema/v1.json").read, output.join("schema/v1.json").read
-    assert_equal 5, Downloads::NATIVE_SCHEMAS.size
-    Downloads::NATIVE_SCHEMAS.each do |url, source|
+    assert_not output.join("install.sh").exist?
+    assert_not output.join("schema/v1.json").exist?
+    assert_equal 5, Downloads::ROOT.size
+    Downloads::ROOT.each do |url, source|
       bytes = REPOSITORY.join(source).binread
       assert_equal bytes, output.join(url.delete_prefix("/")).binread
       status, headers, body = Downloads.new.call("PATH_INFO" => url)
@@ -115,13 +115,13 @@ class SiteTest < ActiveSupport::TestCase
     end
   end
 
-  test "the homepage separates the native examples from the published installer" do
+  test "the homepage points to the machine installation" do
     page = Nokogiri::HTML5(html(Docs::HOME))
     assert_equal HomeHelper::AGENT_NAMES, page.css(".hero .agent").map { it.text.squish }
     assert_equal 1, page.css('.hero .agent[data-state="current"]').size
     assert_includes page.at_css(".hero .demo figcaption").text, "two branches"
     assert_equal ["parcela --version"] * 2, page.css(".version-command code").map(&:text)
-    assert page.at_css('.hero a[href="/docs/released"]')
+    assert page.at_css('.hero a[href="/docs/installation"]')
     assert_equal %w[main gallery], page.css(".demo-branch code").map(&:text)
     assert_equal %w[shop-k4h7nv2q5z.localhost:1443/prints gallery-shop-p3v6wc4m7h.localhost:1443/prints], page.css(".demo-address code").map(&:text)
     assert_nil page.at_css("#setup")
@@ -156,11 +156,9 @@ class SiteTest < ActiveSupport::TestCase
     assert_includes tutorial, 'parcela -C "$demo/hello" down'
   end
 
-  test "the rendered Claude skill install block matches the guide" do
-    guide = Rails.root.join("app/views/pages/worktrees.html.md").read
-    install = guide[/### Install the skill for Claude Code\n.*?```sh\n(.*?)\n```/m, 1]
-    blocks = Nokogiri::HTML5(html(Docs.find("worktrees"))).css("pre").map { it.text.rstrip }
-    assert_includes blocks, install
+  test "the worktree guide links to the operating skill" do
+    page = Nokogiri::HTML5(html(Docs.find("worktrees")))
+    assert page.at_css('a[href="/assets/parcela-skill.txt"]')
   end
 
   test "shared and inline diagrams render as self-contained images with expandable source" do

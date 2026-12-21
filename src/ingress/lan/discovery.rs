@@ -1,9 +1,7 @@
 //! One Avahi group per active publication. A daemon failure ends the
 //! grant. Never auto-rename a conflicting origin or retry on another link.
-use crate::{
-    ingress::{Access, Binding, Claim, Entry, Registry, lease::Route, lifetime::Deadline},
-    share::lan::{Conflict, avahi},
-};
+mod avahi;
+use crate::ingress::{Access, Binding, Claim, Entry, Registry, lease::Route, lifetime::Deadline};
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::CString,
@@ -235,3 +233,12 @@ mod tests {
         }
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct Conflict;
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("mDNS name conflict")
+    }
+}
+impl std::error::Error for Conflict {}

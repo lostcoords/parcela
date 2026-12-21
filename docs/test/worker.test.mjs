@@ -1,30 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import worker, { validate, capture } from '../worker.mjs';
+import worker from '../worker.mjs';
 import { renderCard } from '../og.mjs';
-
-const event = {
-  schema: 1, event: 'command', command: 'proxy install', flags: ['--json'], exit: 0, duration: '<1s',
-  version: '0.5.0', channel: 'stable', os: 'macos', arch: 'aarch64', install: 'homebrew',
-  ci: false, terminal: true, json: true, install_id: '4208b56a-3d78-451f-8c9d-889a2e13a766',
-};
-
-test('a CLI event is accepted and anything else is rejected', () => {
-  assert.deepEqual(validate(event), event);
-  assert.equal(validate({ ...event, install: 'mise' }).install, 'mise');
-  for (const [name, value] of [['path', '/Users/me'], ['command', 'up /Users/me'], ['flags', ['--name=client']], ['version', '1.0.0 /tmp'], ['install_id', 'me@example.com']]) {
-    assert.equal(validate({ ...event, [name]: value }), null, `${name}=${JSON.stringify(value)} is rejected`);
-  }
-  assert.equal(capture(event, 'key').properties.$process_person_profile, false, 'events are anonymous');
-});
-
-test('the endpoint takes valid events and refuses the rest', async () => {
-  const respond = (body) => worker.fetch(new Request('https://parcela.run/api/telemetry', { method: 'POST', body }), {}, { waitUntil() {} });
-  assert.equal((await respond(JSON.stringify(event))).status, 204);
-  assert.equal((await respond('{"schema":1}')).status, 400);
-  assert.equal((await respond('x'.repeat(5000))).status, 413);
-});
 
 test('cards are 1200x630', () => {
   const png = renderCard({ title: 'Configuration', description: 'Parcela reads parcela.yaml from the root of your checkout.' });
@@ -123,8 +101,7 @@ test('API errors are JSON, describe permitted methods and keep input private', a
   for (const [path, method, status, allow, body] of [
     ['/api', 'GET', 404], ['/api/private', 'GET', 404], ['/api/docs/private', 'GET', 404],
     ['/api/docs/cli%2Fprivate', 'GET', 404], ['/api/docs/cli', 'POST', 405, 'GET, HEAD'],
-    ['/api/telemetry', 'GET', 405, 'POST'], ['/api/telemetry', 'POST', 400, undefined, 'private'],
-    ['/api/telemetry', 'POST', 413, undefined, 'private' + 'é'.repeat(1024)],
+    ['/api/telemetry', 'POST', 404, undefined, 'private'],
   ]) {
     const response = await request(path, { method, body });
     assert.equal(response.status, status);

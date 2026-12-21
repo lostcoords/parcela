@@ -1,21 +1,20 @@
 //! Fixed, offline KVM test fixture. Never invoked by a Parcela CLI.
-#[cfg(not(all(feature = "native", target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn main() {
     eprintln!("Requires the native Linux x86-64 KVM review fixture");
     std::process::exit(2);
 }
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_review/mismatch.rs"]
 mod mismatch;
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use parcela::{
-        environment::supervisor::{self, Supervisor},
-        process::VerifiedListener,
+        process::{Identity, OwnedChild, VerifiedListener},
         review::channel::{APP_PORT, serve_guest},
     };
     use std::{fs, path::Path, time::Duration};
@@ -65,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         }
         return std::future::pending().await;
     }
-    let command = match mode {
+    let command: Vec<String> = match mode {
         "static-site-v1" => vec![
             "/usr/bin/python3".into(),
             "-ISB".into(),
@@ -80,22 +79,28 @@ async fn main() -> anyhow::Result<()> {
         ],
         _ => anyhow::bail!("unsupported offline recipe"),
     };
-    let mut inputs = std::collections::BTreeMap::from([("PORT".into(), APP_PORT.to_string())]);
+    let mut inputs: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::from([("PORT".into(), APP_PORT.to_string())]);
     if mode == "vite-hmr-v1" {
         inputs.insert("TMPDIR".into(), "/runtime".into());
     }
-    let recipe = supervisor::literal("app", &command, &inputs, Path::new("/app"));
-    let mut supervisor = Supervisor::new(vec![recipe], Path::new("/runtime"))?;
+    // This fixture runs only inside the disposable guest. Keep guest output
+    // off the control channel and execute the fixed recipe without a shell.
+    let log = fs::File::create_new("/runtime/app.log")?;
+    let mut app = OwnedChild::spawn_logged(
+        std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .current_dir("/app")
+            .env_clear()
+            .envs(inputs),
+        log,
+    )?;
+    let identity = Identity::read(app.id())?.context("app exited")?;
     let mut tick = interval(Duration::from_millis(40));
     let listener = timeout(Duration::from_secs(5), async {
         loop {
             tick.tick().await;
-            supervisor.tick(|_| Ok(()))?;
-            let app = supervisor
-                .children()
-                .remove("app")
-                .context("app not started")?;
-            let identity = app.identity.context("app exited")?;
+            ensure!(app.poll()?.is_none(), "app exited");
             if let Some(listener) = VerifiedListener::pin(&identity, APP_PORT)? {
                 break anyhow::Ok(listener);
             }
@@ -113,21 +118,16 @@ async fn main() -> anyhow::Result<()> {
         tokio::select! {
             result = &mut channel => break result,
             _ = tick.tick() => {
-                supervisor.tick(|_| Ok(()))?;
-                ensure!(supervisor.finished().is_none(), "app exited");
+                ensure!(app.poll()?.is_none(), "app exited");
             }
         }
     };
-    supervisor.stop();
-    while supervisor.finished().is_none() {
-        tick.tick().await;
-        supervisor.tick(|_| Ok(()))?;
-    }
+    app.stop(libc::SIGTERM)?;
     result?;
     Ok(())
 }
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
     use anyhow::{Context, ensure};
     use parcela::review::source::MAX_BUNDLE;
@@ -208,7 +208,7 @@ fn extract(boot: &str, mode: &str) -> anyhow::Result<Option<&'static [u8; 8]>> {
 /// The full bundle and recipe were verified before creating any path.
 /// No project process exists yet. Create each private directory exactly
 /// once, parent first, and never accept a preexisting tree.
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn write_source(
     app: &std::path::Path,
     files: &[parcela::review::source::Record<'_>],
@@ -240,7 +240,7 @@ fn write_source(
     Ok(())
 }
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn static_site(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result<()> {
     use anyhow::ensure;
     ensure!(
@@ -285,7 +285,7 @@ fn static_site(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result<
     Ok(())
 }
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn vite_recipe(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result<()> {
     anyhow::ensure!(
         files.len() == 2
@@ -297,7 +297,7 @@ fn vite_recipe(files: &[parcela::review::source::Record<'_>]) -> anyhow::Result<
     Ok(())
 }
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn python_recipe<'a>(
     data: &'a [u8],
     expected: &str,
@@ -313,7 +313,7 @@ fn python_recipe<'a>(
     Ok(files)
 }
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn verify_mismatch(data: &[u8], supplied: &str) -> anyhow::Result<()> {
     // Require both outcomes for the same unmodified firmware bytes.
     // Restore the broker's digest independently of any bytes read here.
@@ -325,7 +325,7 @@ fn verify_mismatch(data: &[u8], supplied: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use super::*;
     use parcela::review::source::{MAX_BUNDLE, Record};

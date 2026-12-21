@@ -128,7 +128,7 @@ impl JjSibling {
             ])
             .arg(&file))?;
         ensure!(
-            config::Manifest::parse_native(&document)?.project.id == source.project_id,
+            config::Manifest::parse(&document)?.project.id == source.project_id,
             "recorded jj project changed"
         );
         Ok(Self {

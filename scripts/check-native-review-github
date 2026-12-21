@@ -11,7 +11,7 @@ directory=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/.."
 build=$(mktemp)
 trap 'rm -f -- "$build"' EXIT
-cargo test --offline --locked --features native --lib --no-run --message-format=json >"$build"
+cargo test --offline --locked --lib --no-run --message-format=json >"$build"
 binary=$(python3 -I -S - "$build" <<'PY'
 import json,sys
 with open(sys.argv[1],encoding="utf-8") as source:

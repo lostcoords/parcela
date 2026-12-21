@@ -30,8 +30,8 @@ fn preview_does_not_guess_the_stack_write_files_or_run_commands() {
     assert_eq!(preview["project"], "shop-demo");
     assert_eq!(preview["written"], false);
     assert_eq!(preview["example"], true);
-    let manifest = Manifest::parse_native(preview["yaml"].as_str().unwrap()).unwrap();
-    assert_eq!(manifest.processes["web"].command, EXAMPLE);
+    let manifest = Manifest::parse(preview["yaml"].as_str().unwrap()).unwrap();
+    assert_eq!(manifest.processes["web"].command.as_deref(), Some(EXAMPLE));
     let prompt = init(
         &dir,
         Init {
@@ -93,9 +93,9 @@ fn preview_matches_atomic_write_even_for_yaml_metacharacters() {
     assert_eq!(written["written"], true);
     let yaml = fs::read_to_string(&file).unwrap();
     assert_eq!(preview["yaml"], yaml);
-    let manifest = Manifest::parse_native(&yaml).unwrap();
+    let manifest = Manifest::parse(&yaml).unwrap();
     assert_eq!(manifest.project.name, "true");
-    assert_eq!(manifest.processes["web"].command, command);
+    assert_eq!(manifest.processes["web"].command.as_deref(), Some(command));
     assert!(manifest.hooks.iter().next().is_none());
     assert!(init(&dir, write("replacement")).is_err());
     assert_eq!(preview["yaml"], fs::read_to_string(&file).unwrap());
@@ -133,10 +133,7 @@ hooks:
     let review = init(&nested, Init::default())?;
     assert_eq!(review["path"], json!(file));
     assert_eq!(review["written"], false);
-    assert_eq!(
-        review["plan"],
-        plan::commands(&Manifest::parse_native(source)?)
-    );
+    assert_eq!(review["plan"], plan::commands(&Manifest::parse(source)?));
     assert!(review.get("yaml").is_none());
     let summary = crate::machine::cli::review_text(&review);
     for term in ["private-value", "service-secret"] {

@@ -2,7 +2,7 @@
 
 Put the commands your team runs in `parcela.yaml`. Put values specific to your login in a private file. The administrator chooses the machine's HTTPS port and who may share an app.
 
-These examples use the native build. Both builds accept `version: 1`. The [published CLI](/docs/released#project-files) uses a different schema.
+Use `version: 1` for the project file.
 
 ## Project file
 
@@ -145,7 +145,7 @@ Set `DOCKER_HOST` in the private inputs to the approved local Docker socket. A h
 
 ## Tasks
 
-In the native build, run one-off tasks with the project's own tools. The `tasks` field and `parcela run` belong to the [published CLI](/docs/released#project-files). A command you run in your terminal won't automatically receive a supervised service's private inputs.
+Run one-off tasks with the project's own tools. Commands you run in your terminal won't automatically receive a supervised service's private inputs.
 
 ## Account settings
 

@@ -16,14 +16,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - name: Prepare native test tools
         run: |
-          scripts/ci-tools --jj-only
+          scripts/ci-tools
           echo "TMPDIR=$(cd "${TMPDIR:-/tmp}" && pwd -P)/" >> "$GITHUB_ENV"
+      - run: scripts/check
       - run: scripts/check-native
       - name: Verify Apple listener ownership and read-only trust checks
         if: runner.os == 'macOS'
@@ -60,68 +63,10 @@ jobs:
           cache-dependency-path: transport/tsnet/go.sum
       - name: Prepare the private build and schema checks
         run: |
-          scripts/ci-tools --jj-only
+          scripts/ci-tools
           sudo apt-get update
           sudo apt-get install -y python3-fastjsonschema
           (cd transport/tsnet && go mod download)
       - run: scripts/check-native --private
         env:
           PYTHONPATH: /usr/lib/python3/dist-packages
-  reference-streams:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - name: Reproduce the published v0.14.0 WebSocket regression
-        run: |
-          mkdir -p target/reference
-          cd target/reference
-          curl -fsSL -o parcela.tar.gz https://github.com/lostcoords/parcela/releases/download/v0.14.0/parcela-x86_64-unknown-linux-gnu.tar.gz
-          echo '779aa3d0b685e4cb27da5c09a9caa499a3d18bcd92b3b3eaed9a3136c3c446ab  parcela.tar.gz' | sha256sum -c -
-          curl -fsSL -o caddy.tar.gz https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz
-          echo '0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75  caddy.tar.gz' | sha512sum -c -
-          tar xzf parcela.tar.gz --strip-components=1 parcela-x86_64-unknown-linux-gnu/parcela
-          tar xzf caddy.tar.gz caddy
-          ../../scripts/check-reference ./parcela --caddy "$PWD/caddy"
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Install jj and Caddy
-        run: scripts/ci-tools
-      - run: scripts/check
-      - uses: actions/setup-node@v4
-        if: runner.os == 'Linux'
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
-      - name: Enable dashboard and widget browser checks
-        if: runner.os == 'Linux'
-        working-directory: docs
-        run: |
-          npm ci
-          npx playwright install --with-deps chromium
-          echo "PARCELA_PLAYWRIGHT_MODULE=$PWD/node_modules/playwright" >> "$GITHUB_ENV"
-      - name: Live suites against real Caddy
-        run: scripts/check-live --jobs 4 ${{ matrix.os == 'macos-latest' && 'core docs-example service-sets ports recovery upgrades' || '' }}
-        env:
-          # The upgrades suite lists earlier releases through the GitHub API.
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Logs from the failed live fixtures
-        if: failure()
-        run: |
-          for root in /tmp/pcl-live-*; do
-            find "$root" -name '*.log' -size +0 | head -20 | while read -r log; do
-              echo "== $log"; tail -40 "$log"
-            done
-          done

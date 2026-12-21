@@ -483,7 +483,7 @@ fn pending_stops<'a>(launch: &Launch, report: &'a Report) -> Result<Vec<&'a str>
         // relationship to the one-shot hook.
         return Ok(Vec::new());
     }
-    let manifest = Manifest::parse_native(&launch.document)
+    let manifest = Manifest::parse(&launch.document)
         .map_err(|_| anyhow::anyhow!("cleanup_uncertain: cannot read saved service stops"))?;
     Ok(report
         .children

@@ -2,7 +2,7 @@
 
 One administrator installs the native build and enrolls each developer's existing login. After that, developers run Parcela as themselves. The installation owns HTTPS. The application runs with the permissions of the developer who started it.
 
-**The native build is a Linux pilot.** Its archives are unsigned. Use a clean test machine and a trusted build. The [published CLI](/docs/released) has its own installer. A full native macOS installation still needs verification.
+**This is a Linux pilot.** Archives are unsigned. Use a clean test machine and a trusted build. A full macOS installation still needs verification.
 
 ![Both logins use the same HTTPS listener. Each account has its own user service and private state.](../diagrams/native-ownership.mmd)
 

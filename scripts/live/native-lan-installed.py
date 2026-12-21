@@ -511,7 +511,7 @@ def browsers():
             net = ["ip", "netns", "exec", "visitor"] if role == "visitor" else []
             return subprocess.Popen([*net, "setpriv", "--reuid=" + login, "--regid=" + login, "--init-groups",
                                      "env", "-i", "HOME=/home/" + login, "USER=" + login, "PATH=/usr/local/bin:/usr/bin",
-                                     "PARCELA_NO_TRUST=1", "PARCELA_NO_UPDATE=1", "DO_NOT_TRACK=1",
+                                     "PARCELA_NO_TRUST=1", "DO_NOT_TRACK=1",
                                      "PARCELA_CHROMIUM_EXECUTABLE=" + binary, "node",
                                      "/suite/check-lan-installed.mjs", role], stdin=reader, stdout=writer,
                                     cwd=home(login))

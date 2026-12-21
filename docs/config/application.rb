@@ -9,7 +9,7 @@ Bundler.require(*Rails.groups)
 # Another login can open a loopback URL. A candidate host can also become
 # reachable after startup. Keep the source editor off supervised previews.
 module Preview
-  HOSTS = %w[PARCELA_SHARE_HOSTS PARCELA_CANDIDATE_HOSTS].flat_map { |key| ENV.fetch(key, "").split(",") }.uniq.freeze
+  HOSTS = ENV.fetch("PARCELA_CANDIDATE_HOSTS", "").split(",").uniq.freeze
   SUPERVISED = HOSTS.any? || !ENV["PARCELA_ENVIRONMENT_ID"].to_s.empty?
 end
 

@@ -25,10 +25,7 @@ jobs:
     timeout-minutes: 90
     env:
       ROUNDS: ${{ inputs.rounds || '3' }}
-      # The randomized parser tests in src/fuzz.rs, far longer than on every push.
-      PARCELA_FUZZ_ROUNDS: '20000'
-      PARCELA_CHAOS_ROUNDS: '20'
-      GITHUB_TOKEN: ${{ github.token }}
+      PARCELA_NO_TRUST: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,20 +33,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: scripts/ci-tools
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - run: cargo test --locked --no-run
+      - run: cargo build --locked --example native-ingress
       - name: Rounds
         run: |
-          live=""
-          if [ "$RUNNER_OS" = macOS ]; then live="core service-sets ports recovery upgrades"; fi
           failed=0
           for round in $(seq "$ROUNDS"); do
             if ! cargo test --locked > "test-$round.log" 2>&1; then
               failed=1
               grep -E '^test .* FAILED$|panicked at' "test-$round.log" | sed "s/^/round $round: /" | tee -a failures.txt
             fi
-            if ! scripts/check-live $live > "live-$round.log" 2>&1; then
+            if ! node scripts/check-native.mjs target/debug/examples/native-ingress > "live-$round.log" 2>&1; then
               failed=1
-              grep -E 'FAILED|FAIL \(' "live-$round.log" | sed "s/^/round $round: /" | tee -a failures.txt
+              tail -40 "live-$round.log" | sed "s/^/round $round: /" | tee -a failures.txt
             fi
           done
           if [ -s failures.txt ]; then
@@ -62,5 +61,4 @@ jobs:
           name: stress-${{ matrix.os }}-${{ matrix.runner }}
           path: |
             *.log
-            /tmp/pcl-live-*/**/*.log
           if-no-files-found: ignore

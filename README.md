@@ -17,16 +17,11 @@
 
 Keep your main branch running while you try a change in a Git worktree or jj workspace. Parcela starts the servers and workers in each checkout, waits for them to respond and prints an HTTPS address for each web service. Stop one checkout and the other keeps running.
 
-## Which build do you have?
+## Install Parcela
 
-Run `parcela --version` on the machine with your code.
+This branch builds a single Rust CLI and HTTPS edge. Follow the [Linux pilot guide](docs/app/views/pages/installation.html.md) to install once and enroll each developer. Archives are unsigned. See the [release checklist](specs/native-ingress-evidence.md) for open checks, including macOS installation.
 
-| Version | How to get started |
-| --- | --- |
-| Contains `-native` | Follow the [Linux pilot guide](docs/app/views/pages/installation.html.md). An administrator installs Parcela once and enrolls each developer's login. The built-in Rust proxy serves HTTPS. |
-| Published 0.14.x | Use the [published CLI guide](docs/app/views/pages/released.html.md) for Homebrew, the download script and upgrades from 0.13. This build uses Caddy on Linux and macOS. |
-
-The commands below use the native build. Its archives are unsigned. See the [release checklist](specs/native-ingress-evidence.md) for the checks still open, including installation on macOS.
+Earlier published binaries use a different setup. Check `parcela --version` before following these instructions. There is no automatic migration of running services or project data.
 
 ## Start an app
 
@@ -79,7 +74,7 @@ Only run code you trust in a worktree. The [pull request inbox](docs/app/views/p
 
 - [Project configuration](docs/app/views/pages/configuration.html.md) and [CLI commands](docs/app/views/pages/cli.html.md)
 - [Worktrees and coding agents](docs/app/views/pages/worktrees.html.md) and [operating skill](.agents/skills/parcela/SKILL.md)
-- [Troubleshooting](docs/app/views/pages/troubleshooting.html.md) and [telemetry by build](docs/app/views/pages/telemetry.html.md)
+- [Troubleshooting](docs/app/views/pages/troubleshooting.html.md) and [privacy](docs/app/views/pages/privacy.html.md)
 - [Published documentation](https://parcela.run/docs) and [changelog](CHANGELOG.md)
 
 ## License

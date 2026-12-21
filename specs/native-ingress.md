@@ -6,19 +6,19 @@
 
 ## Decision
 
-Ship **one Parcela executable per platform, one administrator-provisioned installation per machine, one native Rust HTTPS service and one registration per participating OS account**. Use the same setup on a laptop and on Tower. Developers run normal commands without elevation. A machine with one developer has one enrolled account. A second account adds a namespace and a private execution agent, with no additional HTTPS server.
+Ship **one Parcela executable per platform, one administrator-provisioned installation per machine, one native Rust HTTPS service and one registration per participating OS account**. Use the same setup on a laptop and on Tower. Developers run normal commands without elevation. A machine with one developer has one enrolled account. A second account adds a namespace and a private user service, with no additional HTTPS server.
 
-Replace Caddy for Parcela traffic. Use maintained HTTP, TLS and certificate libraries. Implement the small set of proxy policies that Parcela owns. Remove the separate Caddy download, admin socket, config renderer, per-user HTTPS servers, local relay and domain bridge from the final product. An unrelated operator proxy can continue serving its own sites.
+The Rust edge handles all Parcela traffic using maintained HTTP, TLS and certificate libraries. An unrelated operator proxy can continue serving its own sites.
 
 **What changes for the user.** An administrator installs Parcela once. The developer runs `parcela up` in a checkout and receives a local URL. The same command on a second checkout gives it a distinct origin and leaves the first browser session connected. Publishing is a separate choice. Ordinary users never configure the proxy.
 
 **One way to share a trusted workspace.** Every trusted workspace starts local. Select the running app and share it with a LAN or tailnet audience. Tailnet access uses one embedded Parcela device per installation. All accounts, worktrees and review links use that same device. No Tailscale software, login, domain or internet access is required for local development.
 
-The [v0.14 architecture](../docs/app/views/pages/architecture.html.md) and [sharing specification](sharing.md) document the current system. No installation, trust, route or credential changes follow from accepting this document. Commands below describe the target CLI.
+See the [architecture](../docs/app/views/pages/architecture.html.md) for the current implementation. Commands below describe the target CLI. Building the source leaves existing installations, trust, routes and credentials untouched.
 
 ### What the independent review changed
 
-**Start with local development.** Prove native routing, browser isolation, recovery and local machine enrollment first. Keep remote sharing and review execution disabled in the new build until each has passed its own tests. Keep the released product on its maintained backend during this work. There is no runtime backend selector.
+**Start with local development.** Prove native routing, browser isolation, recovery and local machine enrollment first. Keep remote sharing and review execution disabled in the new build until each has passed its own tests. Build each optional integration only for its own checks until it passes.
 
 - The owner CLI and one trusted dashboard per account handle privileged actions. An optional widget only shows context and links to the dashboard. The app never receives a control credential.
 - A workspace owns stable origins and data. Its services can restart independently. A browser grant can end while the app stays up. A browser can retain data after the grant ends.
@@ -163,7 +163,7 @@ sequenceDiagram
 
 The candidate keeps the account file optional. It accepts version 1 with `max_runs` and `data_location` only. The agent checks the owner file on each new launch and saves the data choice with the first registration. The dashboard saves appearance preferences separately. See [account limits and storage](native-installation.md#set-personal-limits-and-storage).
 
-Use the [native schemas and examples](schema/README.md) for each input and the JSON status contract. The installer generates the machine file from explicit options or an administrator’s policy request. A laptop user never needs to edit it. Account and project settings never enter a privileged parser as executable instructions. Keep one-off tasks in the project's own tools. Native `init` rejects the released CLI’s `tasks` and sharing sections during offline review.
+Use the [native schemas and examples](schema/README.md) for each input and the JSON status contract. The installer generates the machine file from explicit options or an administrator’s policy request. A laptop user never needs to edit it. Account and project settings never enter a privileged parser as executable instructions. Keep one-off tasks in the project's own tools. Native `init` rejects v0.14’s `tasks` and sharing sections during offline review.
 
 ## Sharing and identity
 
@@ -280,7 +280,7 @@ Forward app HTML unchanged in the first native milestone. Add the read-only widg
 
 A human or authorized agent creates an independently editable checkout, starts a run and can leave its URL and diagnostics for review. The supervisor owns the processes after the CLI exits. Reopening a stopped workspace uses current commands and data policy. A workspace can outlive several runs and branches. Losing a lease never deletes files.
 
-Keep trusted development native in this release. A worktree has one supervisor and can run several services. Worktrees under the same OS account share that account's authority. For an agent handoff, leave the checkout, run, URL and diagnostics for the next person. No moving live processes between machines, guest snapshots or shared development VMs. [Current guest measurements](../examples/pr-review/capacity.md) cover tiny apps only.
+Keep trusted development native in this release. A worktree has one supervisor and can run several services. Worktrees under the same OS account share that account's authority. For an agent handoff, leave the checkout, run, URL and diagnostics for the next person. No moving live processes between machines, guest snapshots or shared development VMs. See the [review budget](native-review-budget.md) for guest limits.
 
 ### GitHub previews
 
@@ -335,7 +335,7 @@ Let the operator cap simultaneous guests, CPU, memory and maximum lifetime. Repo
 
 **Inside the VM.** Boot one pinned source snapshot. A small launcher starts its services and connects a private channel to the one approved HTTP listener on guest loopback. The app can use an internal database, worker and API. The host maps each preview name to exactly one launch and channel. The guest never chooses a destination on Tower. No Git worktree manager, nested Parcela server, second proxy, DNS, TLS or Tailscale registration inside the VM. Keep any separate frontend and API behind the app's own entry point.
 
-**Current versus target.** The [current dashboard capture](../docs/app/views/pages/worktrees.html.md#capture-an-offline-pr-preview) and [team viewer](../examples/pr-review/team-previews.md) use guest Chromium and images. Their security properties do not carry over to direct delivery. The new release has one preview mechanism. Keep it disabled until [B10–B12](native-ingress-contract.md#one-execution-path-for-pull-requests) and the [direct browser tests](native-ingress-urls.md#proof-before-release) pass. GitHub metadata remains usable without a VM. Linux x86-64 with KVM remains the execution target. Do not silently send code to another machine.
+**Preview delivery.** Use the [direct guest channel](native-review-channel.md) only in isolated checks until [B10–B12](native-ingress-contract.md#one-execution-path-for-pull-requests) and the [direct browser tests](native-ingress-urls.md#proof-before-release) pass. GitHub metadata remains usable without a VM. Linux x86-64 with KVM remains the execution target. Do not silently send code to another machine.
 
 ## Clean installation
 

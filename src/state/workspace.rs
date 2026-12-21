@@ -1,4 +1,4 @@
-//! Checkout pins and local endpoint validation shared by both launch paths.
+//! Checkout pins and local endpoint validation.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};

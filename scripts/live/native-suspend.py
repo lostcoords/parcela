@@ -30,7 +30,7 @@ def require_guest():
 
 def install():
     os.environ.update(PATH="/usr/local/bin:/usr/bin", HOME="/root", PARCELA_NO_TRUST="1",
-                      PARCELA_NO_UPDATE="1", DO_NOT_TRACK="1", NO_COLOR="1")
+                      DO_NOT_TRACK="1", NO_COLOR="1")
     for path in ("/var/tmp", "/var/lib", "/var/log", "/usr/local/bin"):
         Path(path).mkdir(parents=True, exist_ok=True)
     for path in ("/tmp", "/var/tmp"):

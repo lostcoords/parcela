@@ -143,6 +143,15 @@ class Candidate(unittest.TestCase):
         self.assertEqual(package.select_features(LINUX, "native-tailnet,native-lan"),
                          ["native", "native-lan", "native-tailnet"])
 
+    def test_core_archive_has_no_cargo_feature_switch(self):
+        core = package.select_features(LINUX, "native")
+        self.assertEqual(core, ["native"])
+        options = package.cargo_options(LINUX, core)
+        self.assertNotIn("--features", options)
+        private = package.select_features(LINUX, "native-tailnet,native-lan")
+        self.assertEqual(package.cargo_options(LINUX, private),
+                         options + ["--features", "native-lan,native-tailnet"])
+
     def test_build_refuses_the_actual_vm_substitution_and_guest_key(self):
         edge = self.root / "src/machine/edge"
         transport = self.root / "transport/tsnet"

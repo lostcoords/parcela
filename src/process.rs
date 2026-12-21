@@ -1,5 +1,5 @@
 //! Process identity, ownership and signals: birth identities that survive PID reuse, process
-//! groups, native TCP admission for the account agent and signal handling.
+//! groups, native TCP admission for the user service and signal handling.
 #[cfg(target_os = "macos")]
 mod darwin;
 mod verified;
@@ -9,9 +9,7 @@ use signal_hook::{
     flag,
 };
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::unix::process::{CommandExt, ExitStatusExt},
-    path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
@@ -34,17 +32,6 @@ pub(crate) fn reexec() -> Result<Command> {
     {
         Ok(Command::new(std::env::current_exe()?))
     }
-}
-
-/// This binary, or the one installed in its place: Linux reports a replaced executable as
-/// `PATH (deleted)`, and an upgrade puts the new release at `PATH`.
-pub(crate) fn installed_executable() -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?;
-    if current.exists() {
-        return Some(current);
-    }
-    let replaced = current.to_str()?.strip_suffix(" (deleted)")?;
-    Some(PathBuf::from(replaced)).filter(|path| path.is_file())
 }
 
 pub struct Signals {
@@ -84,20 +71,6 @@ pub struct OwnedChild {
     ended: bool,
 }
 impl OwnedChild {
-    pub fn spawn(command: &mut Command) -> Result<Self> {
-        Self::spawn_with_stderr(command, Stdio::inherit())
-    }
-    pub fn spawn_with_stderr(command: &mut Command, stderr: impl Into<Stdio>) -> Result<Self> {
-        command
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::inherit())
-            .stderr(stderr);
-        Ok(Self {
-            child: command.spawn().context("launch foreground child")?,
-            ended: false,
-        })
-    }
     /// Starts `command` in its own process group with stdout and stderr in `log`.
     pub fn spawn_logged(command: &mut Command, log: std::fs::File) -> Result<Self> {
         command
@@ -119,9 +92,6 @@ impl OwnedChild {
             ended: false,
         }
     }
-    pub fn detach(mut self) {
-        self.ended = true;
-    }
     pub fn id(&self) -> u32 {
         self.child.id()
     }
@@ -130,20 +100,9 @@ impl OwnedChild {
         self.ended |= result.is_some();
         Ok(result)
     }
-    pub fn signal(&mut self, signal: i32, group: bool) -> Result<()> {
-        ensure!(self.poll()?.is_none(), "child already exited");
-        let pid = self.child.id() as i32;
-        // SAFETY: an unreaped retained live child cannot have its PID reused.
-        let result = unsafe { libc::kill(if group { -pid } else { pid }, signal) };
-        ensure!(
-            result == 0,
-            "cannot signal retained child: {}",
-            std::io::Error::last_os_error()
-        );
-        Ok(())
-    }
+    #[cfg(any(target_os = "macos", test))]
     /// SIGKILL to the whole group and reap at once, for a child nothing waits on.
-    pub fn kill_now(mut self) {
+    fn kill_now(mut self) {
         if !self.ended && self.poll().is_ok_and(|status| status.is_none()) {
             // SAFETY: the unreaped direct child still owns its PID/group identity.
             unsafe {
@@ -190,18 +149,6 @@ pub fn exit_code(status: ExitStatus) -> i32 {
     status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(SIGTERM))
-}
-
-/// Where `program` resolves: itself when it is a path, else the first match on PATH.
-pub fn on_path(program: &str) -> Option<std::path::PathBuf> {
-    if program.contains('/') {
-        return std::path::Path::new(program)
-            .is_file()
-            .then(|| program.into());
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
 }
 
 /// Capture a bounded diagnostic command with a deadline and a retained child identity.
@@ -339,223 +286,6 @@ fn read_capture(
         stderr: err,
     })
 }
-pub fn version(binary: &str, argument: &str) -> Result<String> {
-    let output = capture(Command::new(binary).arg(argument), Duration::from_secs(3), 65536)
-        .with_context(|| format!("{binary} unavailable; supply an explicit backend binary (ordinary commands never install tools)"))?;
-    ensure!(
-        output.status.success(),
-        "backend version probe failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-/// Verify the listener itself, not merely an HTTP answer at an allocated port.
-pub fn listener_identity(port: u16, roots: &[u32]) -> Result<Vec<u32>> {
-    Listeners::inspect([port])?.owned(port, roots)
-}
-
-/// Every LISTEN socket on a set of ports, from one lsof call.
-/// lsof is a diagnosed prerequisite for this initial Unix TCP implementation.
-#[derive(Debug, Clone)]
-pub struct Listeners(Vec<Listener>);
-#[derive(Debug, Clone)]
-struct Listener {
-    pid: u32,
-    port: u16,
-    name: String,
-    /// The loopback address that reaches this socket, or None outside loopback and wildcards.
-    loopback: Option<IpAddr>,
-}
-impl Listeners {
-    pub fn inspect(ports: impl IntoIterator<Item = u16>) -> Result<Self> {
-        // One -i per port, which lsof ORs: lsof 4.99.7 aborts on a comma-separated port list.
-        let ports: Vec<_> = ports
-            .into_iter()
-            .map(|port| format!("-iTCP:{port}"))
-            .collect();
-        if ports.is_empty() {
-            return Ok(Self(Vec::new()));
-        }
-        // Bounded, so an `lsof` stuck on a network mount never stalls the owner.
-        let output = capture(
-            Command::new(lsof())
-                .arg("-nP")
-                .args(&ports)
-                .args(["-sTCP:LISTEN", "-Fptn"]),
-            Duration::from_secs(10),
-            4 << 20,
-        )
-        .context("lsof is required to verify TCP listener ownership")?;
-        // lsof exits 1 when any -i selection matched nothing, even while printing
-        // the ports that did match: an idle port is not an inspection failure.
-        ensure!(
-            output.status.success() || output.status.code() == Some(1),
-            "lsof listener inspection failed"
-        );
-        Self::parse(&String::from_utf8(output.stdout)?)
-    }
-    fn parse(text: &str) -> Result<Self> {
-        let mut pid = 0;
-        let mut family = None;
-        let mut found = Vec::new();
-        for line in text.lines() {
-            if let Some(value) = line.strip_prefix('p') {
-                pid = value.parse()?;
-            } else if line.starts_with('f') {
-                family = None;
-            } else if let Some(value) = line.strip_prefix('t') {
-                family = Some(value);
-            } else if let Some(name) = line.strip_prefix('n') {
-                let (host, port) = name
-                    .rsplit_once(':')
-                    .with_context(|| format!("unexpected lsof listener {name}"))?;
-                let loopback = match (host, family) {
-                    ("*", Some("IPv4")) => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                    ("*", Some("IPv6")) => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
-                    _ => match host.trim_start_matches('[').trim_end_matches(']').parse() {
-                        Ok(IpAddr::V4(Ipv4Addr::LOCALHOST | Ipv4Addr::UNSPECIFIED)) => {
-                            Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
-                        }
-                        Ok(IpAddr::V6(Ipv6Addr::LOCALHOST | Ipv6Addr::UNSPECIFIED)) => {
-                            Some(IpAddr::V6(Ipv6Addr::LOCALHOST))
-                        }
-                        _ => None,
-                    },
-                };
-                found.push(Listener {
-                    pid,
-                    port: port
-                        .parse()
-                        .with_context(|| format!("unexpected lsof listener {name}"))?,
-                    name: name.into(),
-                    loopback,
-                });
-            }
-        }
-        Ok(Self(found))
-    }
-    /// The sockets on `port`. Each must be loopback (`127.0.0.1`, `::1`) or a wildcard
-    /// (`0.0.0.0`, `::`, `*`). Wildcard binds are accepted without a warning: the application
-    /// chose that exposure, and Parcela still routes only through loopback.
-    pub fn on(&self, port: u16) -> Result<Vec<(u32, IpAddr)>> {
-        self.0
-            .iter()
-            .filter(|listener| listener.port == port)
-            .map(|listener| {
-                let loopback = listener.loopback.with_context(|| {
-                    format!(
-                        "backend must listen on loopback or a wildcard at port {port}, found {}",
-                        listener.name
-                    )
-                })?;
-                Ok((listener.pid, loopback))
-            })
-            .collect()
-    }
-    /// The live listeners on `port`, which must all belong to the process tree of one of `roots`.
-    pub fn owned(&self, port: u16, roots: &[u32]) -> Result<Vec<u32>> {
-        let mut found = Vec::new();
-        for (pid, _) in self.on(port)? {
-            let Some(identity) = Identity::read(pid)? else {
-                continue;
-            };
-            let owned = descendant(pid, roots)?;
-            if !identity.alive() {
-                continue;
-            }
-            ensure!(
-                owned,
-                "allocated endpoint was acquired by a foreign listener; refusing route registration"
-            );
-            found.push(pid);
-        }
-        found.sort_unstable();
-        found.dedup();
-        Ok(found)
-    }
-    /// The loopback address that reaches the backend on `port`, preferring IPv4.
-    pub fn address(&self, port: u16) -> Result<SocketAddr> {
-        let listeners = self.on(port)?;
-        let ip = if listeners.is_empty() || listeners.iter().any(|(_, ip)| ip.is_ipv4()) {
-            IpAddr::V4(Ipv4Addr::LOCALHOST)
-        } else {
-            IpAddr::V6(Ipv6Addr::LOCALHOST)
-        };
-        Ok(SocketAddr::new(ip, port))
-    }
-}
-
-/// Who listens on `port`, for messages: "caddy (pid 123)", or "another process" when lsof
-/// cannot see it.
-pub fn port_holder(port: u16) -> String {
-    let Ok(output) = Command::new(lsof())
-        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"])
-        .output()
-    else {
-        return "another process".into();
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let pid = text.lines().find_map(|line| line.strip_prefix('p'));
-    let command = text.lines().find_map(|line| line.strip_prefix('c'));
-    match (pid, command) {
-        (Some(pid), Some(command)) => format!("{command} (pid {pid})"),
-        _ => "another process".into(),
-    }
-}
-fn lsof() -> &'static str {
-    if std::path::Path::new("/usr/sbin/lsof").exists() {
-        "/usr/sbin/lsof"
-    } else {
-        "lsof"
-    }
-}
-
-fn descendant(mut pid: u32, roots: &[u32]) -> Result<bool> {
-    for _ in 0..32 {
-        if roots.contains(&pid) {
-            return Ok(true);
-        }
-        if pid <= 1 {
-            return Ok(false);
-        }
-        let Some(parent) = parent_of(pid)? else {
-            return Ok(false);
-        };
-        pid = parent;
-    }
-    Ok(false)
-}
-
-#[cfg(target_os = "linux")]
-fn parent_of(pid: u32) -> Result<Option<u32>> {
-    Ok(LinuxProcess::read(pid)?.map(|process| process.parent))
-}
-
-#[cfg(target_os = "macos")]
-fn parent_of(pid: u32) -> Result<Option<u32>> {
-    // The released listener check can walk up to a protected ancestor
-    // (e.g. sshd). Stop there and classify the listener as foreign.
-    match darwin::Process::read(pid) {
-        Ok(process) => Ok(process.map(|p| p.parent)),
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn parent_of(pid: u32) -> Result<Option<u32>> {
-    let output = Command::new("ps")
-        .args(["-o", "ppid=", "-p", &pid.to_string()])
-        .output()?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
-}
-
 #[cfg(target_os = "linux")]
 fn open_pidfd(pid: u32) -> Result<std::os::fd::OwnedFd> {
     use std::{
@@ -666,18 +396,6 @@ pub(crate) use darwin::{AuditToken, drain_session, launch_fds, signal_session};
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn signal_session(_: &Identity, _: &str, _: i32) -> Result<bool> {
     anyhow::bail!("native session control requires macOS or Linux")
-}
-
-/// Signals the process, or with `group` its process group, only while `identity` still names
-/// it: the pid is re-read just before the signal. A pid from disk is never signaled on its own.
-pub fn signal_verified(identity: &Identity, signal: i32, group: bool) -> Result<bool> {
-    if Identity::read(identity.pid)?.as_ref() != Some(identity) {
-        return Ok(false);
-    }
-    let pid = identity.pid as i32;
-    // SAFETY: kill has no pointers; the identity check above narrows pid reuse to the gap
-    // between two system calls.
-    Ok(unsafe { libc::kill(if group { -pid } else { pid }, signal) } == 0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -980,17 +698,6 @@ mod tests {
         Ok(())
     }
 
-    fn on(text: &str, port: u16) -> Result<Vec<(u32, IpAddr)>> {
-        Listeners::parse(text)?.on(port)
-    }
-    fn loopbacks(text: &str, port: u16) -> Vec<(u32, String)> {
-        on(text, port)
-            .unwrap()
-            .into_iter()
-            .map(|(pid, loopback)| (pid, loopback.to_string()))
-            .collect()
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_identity_ignores_parentheses_and_raw_bytes_in_process_names() {
@@ -1004,82 +711,5 @@ mod tests {
         assert_eq!(process.group, unsafe { libc::getpgrp() } as u32);
         assert!(LinuxProcess::parse(b"123 (test) S 1 2").is_err());
         assert!(LinuxProcess::parse(b"123 (test) Z 1 2").unwrap().is_none());
-    }
-
-    #[test]
-    fn ipv4_loopback_reaches_ipv4_loopback() {
-        assert_eq!(
-            loopbacks("p10\nf3\ntIPv4\nn127.0.0.1:3000\n", 3000),
-            [(10, "127.0.0.1".into())]
-        );
-    }
-    #[test]
-    fn ipv6_loopback_reaches_ipv6_loopback() {
-        assert_eq!(
-            loopbacks("p10\nf3\ntIPv6\nn[::1]:3000\n", 3000),
-            [(10, "::1".into())]
-        );
-    }
-    #[test]
-    fn localhost_bind_reports_both_families() {
-        assert_eq!(
-            loopbacks(
-                "p10\nf3\ntIPv4\nn127.0.0.1:3000\nf4\ntIPv6\nn[::1]:3000\n",
-                3000
-            ),
-            [(10, "127.0.0.1".into()), (10, "::1".into())]
-        );
-    }
-    #[test]
-    fn macos_wildcards_take_their_family_from_the_type_field() {
-        assert_eq!(
-            loopbacks("p10\nf3\ntIPv4\nn*:3000\np11\nf5\ntIPv6\nn*:3000\n", 3000),
-            [(10, "127.0.0.1".into()), (11, "::1".into())]
-        );
-    }
-    #[test]
-    fn literal_wildcards_are_accepted() {
-        assert_eq!(
-            loopbacks(
-                "p10\nf3\ntIPv4\nn0.0.0.0:3000\nf4\ntIPv6\nn[::]:3000\n",
-                3000
-            ),
-            [(10, "127.0.0.1".into()), (10, "::1".into())]
-        );
-    }
-    #[test]
-    fn non_loopback_addresses_are_refused() {
-        for name in ["192.168.1.20:3000", "[fe80::1]:3000", "127.0.0.2:3000"] {
-            assert_eq!(
-                on(&format!("p10\nf3\ntIPv4\nn{name}\n"), 3000)
-                    .unwrap_err()
-                    .to_string(),
-                format!("backend must listen on loopback or a wildcard at port 3000, found {name}")
-            );
-        }
-    }
-    #[test]
-    fn one_snapshot_answers_each_port_on_its_own() {
-        let text = "p10\nf3\ntIPv4\nn127.0.0.1:3000\np11\nf4\ntIPv4\nn192.168.1.20:3001\nf5\ntIPv6\nn[::1]:3002\n";
-        assert_eq!(loopbacks(text, 3000), [(10, "127.0.0.1".into())]);
-        assert_eq!(loopbacks(text, 3002), [(11, "::1".into())]);
-        assert!(loopbacks(text, 3003).is_empty());
-        assert_eq!(
-            on(text, 3001).unwrap_err().to_string(),
-            "backend must listen on loopback or a wildcard at port 3001, found 192.168.1.20:3001"
-        );
-        let snapshot = Listeners::parse(text).unwrap();
-        assert_eq!(snapshot.address(3002).unwrap().to_string(), "[::1]:3002");
-        assert_eq!(
-            snapshot.address(3003).unwrap().to_string(),
-            "127.0.0.1:3003"
-        );
-    }
-    #[test]
-    fn untyped_wildcard_is_refused() {
-        assert_eq!(
-            on("p10\nf3\nn*:3000\n", 3000).unwrap_err().to_string(),
-            "backend must listen on loopback or a wildcard at port 3000, found *:3000"
-        );
     }
 }

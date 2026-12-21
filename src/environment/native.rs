@@ -40,15 +40,12 @@ impl Launch {
     /// Refuse a mixture of launch contexts, including a plan constructed for
     /// a different resource root. Check on adoption as well as fresh start.
     pub(super) fn scope<'a>(nodes: &'a [Node], runtime: &Path) -> Result<Option<&'a Self>> {
-        let Some(launch) = nodes.iter().find_map(|node| node.launch.as_ref()) else {
+        let Some(first) = nodes.first() else {
             return Ok(None);
         };
+        let launch = &first.launch;
         ensure!(
-            launch.runtime == runtime
-                && nodes.iter().all(|node| node
-                    .launch
-                    .as_ref()
-                    .is_some_and(|context| Arc::ptr_eq(context, launch))),
+            launch.runtime == runtime && nodes.iter().all(|node| Arc::ptr_eq(&node.launch, launch)),
             "process graph contains a different launch context"
         );
         Ok(Some(launch))
@@ -125,7 +122,7 @@ pub(super) fn prepare(nodes: &[Node], runtime: &Path) -> Result<()> {
     }
     if nodes
         .first()
-        .and_then(|node| node.launch.as_ref())
+        .map(|node| &node.launch)
         .is_some_and(|launch| launch.workspace.checkout.data_home.is_none())
     {
         private::directory(&runtime.join("data"))?;
@@ -258,9 +255,7 @@ pub(crate) fn teardown(
 ) -> Result<Vec<Node>> {
     manifest.validate()?;
     ensure!(
-        !manifest.has_project_sharing()
-            && manifest.compose().is_none()
-            && inputs.candidates.is_empty(),
+        manifest.compose().is_none() && inputs.candidates.is_empty(),
         "teardown requires a local project without Compose"
     );
     let hook = manifest
@@ -271,14 +266,14 @@ pub(crate) fn teardown(
     let mut env = workspace_environment(approved, runtime, inputs)?;
     project_environment(&mut env, manifest.environment.iter(), inputs)?;
     Ok(vec![Node {
-        launch: Some(Arc::new(Launch {
+        launch: Arc::new(Launch {
             workspace: approved.clone(),
             runtime: runtime.to_owned(),
             ports: BTreeMap::new(),
-        })),
+        }),
         name: "teardown".into(),
         kind: supervisor::Kind::Hook,
-        program: supervisor::Program::Shell(hook.command.clone()),
+        command: hook.command.clone(),
         working_dir: approved.checkout.source.clone(),
         env,
         depends_on: Vec::new(),
@@ -305,14 +300,10 @@ pub(crate) fn plan(
     );
     manifest.validate()?;
     ensure!(
-        !manifest.has_project_sharing(),
-        "remove project sharing, only an explicit action on a live run can publish a service"
-    );
-    ensure!(
         manifest.compose().is_none(),
         "native Compose support requires verified engine and published-port ownership"
     );
-    manifest.check_native_commands()?;
+    manifest.check_commands()?;
     let mut base = workspace_environment(approved, runtime, inputs)?;
     let workspace = &approved.checkout;
     let candidates = &inputs.candidates;
@@ -364,6 +355,7 @@ pub(crate) fn plan(
         ensure!(seen_origins.insert(origin), "duplicate candidate origin");
     }
     let mut nodes = supervisor::graph(
+        &launch,
         manifest,
         endpoints,
         &workspace.source,
@@ -400,7 +392,6 @@ pub(crate) fn plan(
                 .trim_start_matches("https://")
                 .to_owned();
         }
-        node.launch = Some(launch.clone());
     }
     Ok(nodes)
 }

@@ -2,9 +2,9 @@
 
 To run a second copy of your app, open its checkout and run `parcela up`. Each checkout gets its own processes and local HTTPS addresses. Two copies can still write to the same database.
 
-## Which build do you have?
+## Before you start
 
-Run `parcela --version`. A version containing `-native` uses the administrator-installed build described here. It's available for testing on Linux. If you installed Parcela with Homebrew or the download script, see the [published CLI guide](/docs/released).
+These instructions cover the [machine installation](/docs/installation), available for testing on Linux. Check `parcela --version`. Earlier published binaries use a different setup.
 
 ## Start an app
 

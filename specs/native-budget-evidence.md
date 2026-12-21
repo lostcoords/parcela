@@ -8,7 +8,7 @@ scripts/check-native-budget-vm "$VM"/archlinux-bootstrap-x86_64.tar.zst \
   /var/cache/pacman/pkg/openssl-3.6.5-1-x86_64.pkg.tar.zst
 ```
 
-The guest kernel needs fanotify permission events for the blocked file check. To test an existing core archive, put `--archive "$CORE_ARCHIVE"` before the bootstrap path. By default the harness verifies the signatures and builds `cargo build --locked --features native --bin parcela --release`. It boots a RAM-only systemd guest with no network adapter, shared disk or host ports. All installation, account creation and removal happen inside the guest. The client verifies the exact leaf name with the guest's exported CA. No system trust is added. The installed listener pair uses port 32443 and the backend range is 28000–28100.
+The guest kernel needs fanotify permission events for the blocked file check. To test an existing core archive, put `--archive "$CORE_ARCHIVE"` before the bootstrap path. By default the harness verifies the signatures and builds `cargo build --locked --bin parcela --release`. It boots a RAM-only systemd guest with no network adapter, shared disk or host ports. All installation, account creation and removal happen inside the guest. The client verifies the exact leaf name with the guest's exported CA. No system trust is added. The installed listener pair uses port 32443 and the backend range is 28000–28100.
 
 ## Rig
 

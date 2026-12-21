@@ -1,4 +1,4 @@
-//! The release candidate is a separate build, with one HTTPS implementation.
+//! Parcela command dispatch.
 //! Administrative commands run before any account or project discovery.
 mod access;
 mod admin;

@@ -21,11 +21,11 @@ done
 if [[ ${mode:-} == --review-vm ]]; then
     name=review::fixture::installed::serve
     "$test_driver" --list --exact --ignored "$name" | grep -Fxq "$name: test"
-    (cd "$base" && cargo build --locked --offline --features native --example native-review-channel)
+    (cd "$base" && cargo build --locked --offline --example native-review-channel)
     install -m755 "${CARGO_TARGET_DIR:-$base/target}/debug/examples/native-review-channel" "$root/budget"
 fi
 install -m755 "$test_driver" "$root/driver"
-(cd "$base" && cargo build --locked --offline --features native --example native-review-guest)
+(cd "$base" && cargo build --locked --offline --example native-review-guest)
 (
     image=$root/image
     mkdir -m700 "$image"

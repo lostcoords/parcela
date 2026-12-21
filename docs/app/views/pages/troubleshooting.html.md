@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Check `parcela --version` before changing anything. These steps apply to the native build. If your CLI uses Caddy, see [the published CLI guide](/docs/released).
+Check `parcela --version` and `parcela doctor` before changing anything.
 
 ## Start with the affected checkout
 

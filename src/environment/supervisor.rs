@@ -1,4 +1,4 @@
-//! Runs one generation's processes: services, hooks and sharing publishers. Each process gets its
+//! Runs one generation's processes: services and hooks. Each process gets its
 //! own process group and log file. A process starts once its dependencies have started, answered
 //! their readiness check or, for hooks, exited 0. Shutdown goes in reverse dependency order.
 //!
@@ -8,18 +8,16 @@ pub(crate) mod restart;
 pub(crate) mod status;
 use super::native;
 use crate::{
-    process::{self, Identity, ListenerStamp, OwnedChild, VerifiedListener},
+    process::{Identity, ListenerStamp, VerifiedListener},
     project::config::Manifest,
-    state::registry::Endpoint,
+    state::workspace::Endpoint,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::os::unix::process::CommandExt;
+
 use std::{
     collections::BTreeMap,
-    net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -28,8 +26,6 @@ use std::{
 pub enum Kind {
     Service,
     Hook,
-    /// `--lan` and `--tailscale` publishers, retried when they fail.
-    Publisher,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,28 +45,14 @@ pub enum Probe {
     Exec(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Program {
-    /// Run with `bash -c`, or `sh -c` where there is no bash.
-    Shell(String),
-    /// `parcela run -- argv`, run as is.
-    Argv(Vec<String>),
-    /// Only the host can choose the daemon and the private target.
-    Serve {
-        daemon: Box<crate::share::Tailnet>,
-        port: u16,
-        target: String,
-    },
-}
-
 #[derive(Clone)]
 pub struct Node {
-    pub(super) launch: Option<Arc<native::Launch>>,
+    pub(super) launch: Arc<native::Launch>,
     pub name: String,
     pub kind: Kind,
-    pub program: Program,
+    pub command: String,
     pub working_dir: PathBuf,
-    /// Complete environment for a native launch, overrides for a v0.14 launch.
+    /// Complete environment for this command.
     pub env: BTreeMap<String, String>,
     pub depends_on: Vec<(String, Condition)>,
     /// Checked until the service passes its explicit startup readiness check.
@@ -92,76 +74,8 @@ impl std::fmt::Debug for Node {
     }
 }
 
-impl Node {
-    fn configure(&self, command: &mut Command) -> Result<()> {
-        anyhow::ensure!(
-            self.launch.is_none(),
-            "native commands require durable registration"
-        );
-        command.current_dir(&self.working_dir);
-        if self.kind != Kind::Publisher {
-            super::variables::command_env(command, &self.env);
-        }
-        Ok(())
-    }
-}
-
-/// The graph for one run of `up`. Commands reach the shell unexpanded, so `$PORT` is each HTTP
-/// service's own variable. Hooks run after the services they depend on, and every other service
-/// waits for the last hook. `env` is the run's environment; each HTTP service adds its `PORT`.
-pub fn plan(
-    manifest: &Manifest,
-    endpoints: &[Endpoint],
-    env: &BTreeMap<String, String>,
-    source: &Path,
-    runtime: &Path,
-    setup: bool,
-    shared: &BTreeMap<String, Program>,
-) -> Result<Vec<Node>> {
-    let mut env = env.clone();
-    env.remove("PORT");
-    let mut nodes = graph(
-        manifest,
-        endpoints,
-        source,
-        runtime,
-        setup,
-        |name, endpoint| {
-            let mut environment = env.clone();
-            if let Some(endpoint) = endpoint {
-                environment.insert("PORT".into(), endpoint.backend_port.to_string());
-            }
-            if let Some(process) = manifest.processes.get(name) {
-                for (key, value) in &process.env {
-                    let resolved = crate::environment::variables::resolve(key, value, &env)?;
-                    environment.insert(key.clone(), resolved);
-                }
-            }
-            Ok(environment)
-        },
-    )?;
-    // Concurrent `tailscale serve` changes can lose a race on the serve config, so a failed
-    // publisher tries again.
-    for (name, command) in shared {
-        nodes.push(Node {
-            launch: None,
-            name: name.clone(),
-            kind: Kind::Publisher,
-            program: command.clone(),
-            working_dir: source.to_owned(),
-            env: env.clone(),
-            depends_on: Vec::new(),
-            probe: None,
-            max_restarts: 10,
-            stop: None,
-        });
-    }
-    Ok(nodes)
-}
-
-/// Build the shared dependency graph while each launch path supplies its
-/// own environment and service identities. No commands run during planning.
 pub(super) fn graph(
+    launch: &Arc<native::Launch>,
     manifest: &Manifest,
     endpoints: &[Endpoint],
     source: &Path,
@@ -199,13 +113,13 @@ pub(super) fn graph(
             .context("non-UTF-8 runtime path")?
             .replace('\'', "'\\''");
         nodes.push(Node {
-            launch: None,
+            launch: launch.clone(),
             name: name.into(),
             kind: Kind::Hook,
-            program: Program::Shell(format!(
+            command: format!(
                 "(\n{}\n)\nstatus=$?\nprintf %s \"$status\" > '{exit}'\nexit \"$status\"",
                 hook.command
-            )),
+            ),
             working_dir: source.to_owned(),
             env: environment(name, None)?,
             depends_on,
@@ -236,10 +150,10 @@ pub(super) fn graph(
             depends_on.push((hook.into(), Condition::Completed));
         }
         nodes.push(Node {
-            launch: None,
+            launch: launch.clone(),
             name: name.clone(),
             kind: Kind::Service,
-            program: Program::Shell(process.command.clone()),
+            command: process.command.clone().context("expected a host command")?,
             working_dir: process
                 .working_dir
                 .as_ref()
@@ -252,27 +166,6 @@ pub(super) fn graph(
         });
     }
     Ok(nodes)
-}
-
-/// The one process of `parcela run -- argv`.
-pub fn literal(
-    service: &str,
-    argv: &[String],
-    env: &BTreeMap<String, String>,
-    source: &Path,
-) -> Node {
-    Node {
-        launch: None,
-        name: service.into(),
-        kind: Kind::Service,
-        program: Program::Argv(argv.to_vec()),
-        working_dir: source.to_owned(),
-        env: env.clone(),
-        depends_on: Vec::new(),
-        probe: None,
-        max_restarts: 0,
-        stop: None,
-    }
 }
 
 /// Where a hook writes its exit code when it finishes.
@@ -334,48 +227,17 @@ enum State {
     Pending,
     /// Waiting to restart.
     Backoff(Instant),
-    Running(Running),
+    Running(native::Task),
     /// The exit code, unknown for an adopted process that is gone.
     Exited(Option<i32>),
     /// A dependency stopped before it could satisfy this process.
     Skipped,
 }
-enum Running {
-    Own(OwnedChild),
-    Adopted,
-    Native(native::Task),
-}
-
-impl Running {
-    fn guard(&self) -> Option<native::Guard> {
-        match self {
-            Self::Native(task) => Some(task.guard.clone()),
-            _ => None,
-        }
-    }
-
-    fn poll(&mut self) -> Result<Option<Option<i32>>> {
-        match self {
-            Self::Own(child) => Ok(child.poll()?.map(|status| Some(process::exit_code(status)))),
-            Self::Native(task) => task.poll(),
-            Self::Adopted => anyhow::bail!("adopted process requires a birth identity"),
-        }
-    }
-
-    fn abort(self) -> Result<()> {
-        match self {
-            Self::Own(child) => child.kill_now(),
-            Self::Native(mut task) => task.abort()?,
-            Self::Adopted => anyhow::bail!("cannot abort a detached command"),
-        }
-        Ok(())
-    }
-}
 
 /// A node's `stop` command.
 enum Stop {
     Due,
-    Running(Running, Instant),
+    Running(native::Task, Instant),
     /// The exit code; `None` when it was killed or could not start.
     Done(Option<i32>),
 }
@@ -438,7 +300,7 @@ struct Slot {
     lost_listener: Option<LostListener>,
     restarts: u32,
     next_probe: Instant,
-    probe: Option<(Running, Instant)>,
+    probe: Option<(native::Task, Instant)>,
     probe_failure: Option<ProbeFailure>,
     terminated: Option<Instant>,
     stop: Stop,
@@ -518,7 +380,7 @@ impl Slot {
             };
         };
         self.probe_failure = Some(ProbeFailure::LostListener(*port));
-        let State::Running(Running::Native(task)) = &self.state else {
+        let State::Running(task) = &self.state else {
             anyhow::bail!("missing supervised command for {}", node.name)
         };
         if let Some(sent) = lost.draining {
@@ -556,8 +418,7 @@ impl Slot {
     // A native service can be stopped for a live replacement. Never
     // mistake the resulting signal for a spontaneous failure.
     fn service_exit(&self, node: &Node) -> Option<ServiceExit> {
-        if node.launch.is_some()
-            && node.kind == Kind::Service
+        if node.kind == Kind::Service
             && self.terminated.is_none()
             && let State::Exited(code) = self.state
         {
@@ -612,7 +473,7 @@ impl ServiceExit {
 }
 
 fn exit_message(name: &str, code: i32) -> String {
-    if cfg!(feature = "native") && code == 127 {
+    if code == 127 {
         return format!(
             "{name} exited with code 127. Check parcela logs for a missing command. To refresh PATH, run parcela up from a terminal in the stopped checkout."
         );
@@ -625,16 +486,14 @@ pub struct Supervisor {
     slots: Vec<Slot>,
     runtime: PathBuf,
     logs: PathBuf,
-    shell: PathBuf,
     stopping: bool,
 }
 impl Supervisor {
     /// A graph whose processes have not started, in the environment's runtime directory. The
     /// previous run's logs are removed.
     pub fn new(nodes: Vec<Node>, runtime: &Path) -> Result<Self> {
-        if native::Launch::scope(&nodes, runtime)?.is_some() {
-            native::prepare(&nodes, runtime)?;
-        }
+        native::Launch::scope(&nodes, runtime)?;
+        native::prepare(&nodes, runtime)?;
         crate::environment::logs::reset(&crate::environment::logs::directory(runtime))?;
         Ok(Self::adopt(nodes, runtime, &BTreeMap::new()))
     }
@@ -647,9 +506,8 @@ impl Supervisor {
             .iter()
             .map(|node| {
                 let child = children.get(&node.name);
-                let activity = child.filter(|_| node.launch.is_some()).map(|c| &c.native);
-                let adopt =
-                    |guard: &native::Guard| Running::Native(native::Task::adopt(guard.clone()));
+                let activity = child.map(|c| &c.native);
+                let adopt = |guard: &native::Guard| native::Task::adopt(guard.clone());
                 let state = match (child, activity, child.and_then(|c| c.identity.as_ref())) {
                     (None, _, _) => State::Pending,
                     (_, Some(activity), Some(identity)) => State::Running(adopt(&native::Guard {
@@ -657,7 +515,6 @@ impl Supervisor {
                         token: activity.command.unwrap_or_default(),
                     })),
                     (Some(child), _, _) if child.exit.is_some() => State::Exited(child.exit),
-                    (_, _, Some(identity)) if identity.alive() => State::Running(Running::Adopted),
                     _ => State::Exited(hook_code(runtime, node)),
                 };
                 Slot {
@@ -695,25 +552,15 @@ impl Supervisor {
                 }
             })
             .collect();
-        let shell = if nodes.iter().any(|node| node.launch.is_some()) {
-            PathBuf::from("/bin/sh")
-        } else {
-            process::on_path("bash").unwrap_or_else(|| "/bin/sh".into())
-        };
         Self {
             nodes,
             slots,
             runtime: runtime.to_owned(),
             logs: crate::environment::logs::directory(runtime),
-            shell,
             stopping: children
                 .values()
                 .any(|c| c.native.stop.is_some() || c.native.stop_failed),
         }
-    }
-
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.nodes.iter().map(|node| node.name.as_str())
     }
 
     /// The processes that started, for the owner record.
@@ -735,28 +582,28 @@ impl Supervisor {
                         restarts: slot.restarts,
                         stopped: matches!(slot.stop, Stop::Done(Some(0))),
                         native: native::Activity {
-                            completed_probe: node.launch.is_some()
-                                && matches!(slot.state, State::Exited(Some(0)))
+                            completed_probe: matches!(slot.state, State::Exited(Some(0)))
                                 && slot.healthy
                                 && matches!(node.probe, Some(Probe::Exec(_))),
-                            intentional_exit: node.launch.is_some()
-                                && matches!(slot.state, State::Exited(_))
+                            intentional_exit: matches!(slot.state, State::Exited(_))
                                 && slot.terminated.is_some(),
                             lost_listener: slot
                                 .lost_listener
                                 .as_ref()
                                 .map(|lost| lost.stamp.clone()),
                             command: match &slot.state {
-                                State::Running(Running::Native(task)) => Some(task.guard.token),
+                                State::Running(task) => Some(task.guard.token),
                                 _ => None,
                             },
-                            probe: slot.probe.as_ref().and_then(|(running, _)| running.guard()),
+                            probe: slot
+                                .probe
+                                .as_ref()
+                                .map(|(running, _)| running.guard.clone()),
                             stop: match &slot.stop {
-                                Stop::Running(running, _) => running.guard(),
+                                Stop::Running(running, _) => Some(running.guard.clone()),
                                 _ => None,
                             },
-                            stop_failed: node.launch.is_some()
-                                && matches!(slot.stop, Stop::Done(None | Some(1..))),
+                            stop_failed: matches!(slot.stop, Stop::Done(None | Some(1..))),
                         },
                     },
                 )
@@ -764,34 +611,9 @@ impl Supervisor {
             .collect()
     }
 
-    /// The live processes this graph started, as roots of its process tree.
-    pub fn roots(&self) -> Vec<u32> {
-        self.slots
-            .iter()
-            .filter(|slot| matches!(slot.state, State::Running(_)))
-            .filter_map(|slot| slot.identity.as_ref().map(|identity| identity.pid))
-            .collect()
-    }
-
-    /// The route alone is insufficient while a foreground publisher is
-    /// backing off, or after a daemon identity change prevented respawn.
-    pub(super) fn serve_running(&self, count: usize) -> bool {
-        self.nodes
-            .iter()
-            .zip(&self.slots)
-            .filter(|(node, slot)| {
-                matches!(node.program, Program::Serve { .. })
-                    && matches!(slot.state, State::Running(_))
-                    && slot.terminated.is_none()
-            })
-            .count()
-            == count
-    }
-
-    /// Advances the graph once: reaps exits, restarts publishers, checks readiness, starts what
+    /// Advances the graph once: reaps exits, checks readiness, starts what
     /// is unblocked and skips what never can start. Calls `started` right after each spawn, so the
-    /// owner records a process before the next one starts. For native jobs
-    /// this must commit durably before returning, including while stopping.
+    /// owner records a process before the next one starts. This must commit durably before returning, including while stopping.
     /// The gate releases no project code until that callback succeeds.
     pub fn tick(&mut self, mut started: impl FnMut(&Self) -> Result<()>) -> Result<bool> {
         let mut changed = self.reap()?;
@@ -862,78 +684,33 @@ impl Supervisor {
 
     fn spawn(&mut self, index: usize, started: &mut impl FnMut(&Self) -> Result<()>) -> Result<()> {
         let node = &self.nodes[index];
-        if node.launch.is_some() {
-            let Program::Shell(script) = &node.program else {
-                anyhow::bail!("unsupported native command");
-            };
-            // A final hook preserves the preceding service logs. Use a key
-            // outside the project service namespace, even for a project
-            // with a service literally named teardown.
-            let log_name = if node.kind == Kind::Hook && node.name == "teardown" {
-                "hooks_teardown"
-            } else {
-                &node.name
-            };
-            let log = crate::environment::logs::open(&self.logs, log_name)?;
-            let (task, gate) = native::Task::launch(node, script, Some(log))?;
-            let slot = &mut self.slots[index];
-            let was_started = slot.started;
-            slot.identity = Some(task.guard.identity.clone());
-            slot.healthy = false;
-            slot.listener = None;
-            slot.lost_listener = None;
-            slot.probe_failure = None;
-            slot.started = true;
-            slot.state = State::Running(Running::Native(task));
-            if let Err(error) = self.authorize(gate, started) {
-                let slot = &mut self.slots[index];
-                slot.started = was_started;
-                slot.identity = None;
-                slot.state = State::Exited(None);
-                return Err(error);
-            }
-            return Ok(());
-        }
-        let mut command = match &node.program {
-            Program::Shell(script) => {
-                let mut command = Command::new(&self.shell);
-                command.arg("-c").arg(script);
-                command
-            }
-            Program::Serve {
-                daemon,
-                port,
-                target,
-            } => match daemon.publisher(*port, target) {
-                Ok(command) => command,
-                Err(error) if self.slots[index].restarts > 0 => {
-                    crate::paint::Paint::note(&format!("{} withdrawn: {error}", node.name));
-                    self.slots[index].state = State::Exited(Some(1));
-                    return started(self);
-                }
-                Err(error) => return Err(error),
-            },
-            Program::Argv(argv) => {
-                let mut command = Command::new(
-                    argv.first()
-                        .context("literal command argv required after --")?,
-                );
-                command.args(&argv[1..]);
-                command
-            }
+        // A final hook preserves the preceding service logs. Use a key
+        // outside the project service namespace, even for a project
+        // with a service literally named teardown.
+        let log_name = if node.kind == Kind::Hook && node.name == "teardown" {
+            "hooks_teardown"
+        } else {
+            &node.name
         };
-        node.configure(&mut command)?;
-        let log = crate::environment::logs::open(&self.logs, &node.name)?;
-        let child = OwnedChild::spawn_logged(&mut command, log)
-            .with_context(|| format!("start {}", node.name))?;
-        let identity = Identity::read(child.id())?;
+        let log = crate::environment::logs::open(&self.logs, log_name)?;
+        let (task, gate) = native::Task::launch(node, &node.command, Some(log))?;
         let slot = &mut self.slots[index];
-        slot.identity = identity;
+        let was_started = slot.started;
+        slot.identity = Some(task.guard.identity.clone());
         slot.healthy = false;
         slot.listener = None;
+        slot.lost_listener = None;
+        slot.probe_failure = None;
         slot.started = true;
-        slot.state = State::Running(Running::Own(child));
-        started(self)
+        slot.state = State::Running(task);
+        if let Err(error) = self.authorize(gate, started) {
+            let slot = &mut self.slots[index];
+            slot.started = was_started;
+            slot.identity = None;
+            slot.state = State::Exited(None);
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn authorize(
@@ -950,13 +727,9 @@ impl Supervisor {
         let mut changed = false;
         for (node, slot) in self.nodes.iter().zip(&mut self.slots) {
             let exit = match &mut slot.state {
-                State::Running(running @ (Running::Own(_) | Running::Native(_))) => running
+                State::Running(running) => running
                     .poll()?
                     .map(|code| code.or_else(|| hook_code(&self.runtime, node))),
-                State::Running(Running::Adopted) => {
-                    (!slot.identity.as_ref().is_some_and(Identity::alive))
-                        .then(|| hook_code(&self.runtime, node))
-                }
                 _ => continue,
             };
             let Some(code) = exit else {
@@ -973,22 +746,20 @@ impl Supervisor {
                 .lost_listener
                 .as_ref()
                 .is_some_and(|lost| lost.draining.is_some());
-            if node.launch.is_some() {
-                slot.identity = None;
-                // A stop command can end the service before we signal it.
-                if self.stopping && node.kind == Kind::Service {
-                    slot.terminated.get_or_insert_with(Instant::now);
-                }
-                // A completed, successful exec check can unblock a later
-                // dependent. Never retain health from a failed command.
-                slot.healthy = slot.terminated.is_none()
-                    && code == Some(0)
-                    && slot.healthy
-                    && matches!(node.probe, Some(Probe::Exec(_)));
-                slot.lost_listener = None;
-                slot.probe_failure = None;
+            slot.identity = None;
+            // A stop command can end the service before we signal it.
+            if self.stopping && node.kind == Kind::Service {
+                slot.terminated.get_or_insert_with(Instant::now);
             }
-            if let Some((child, _)) = slot.probe.take() {
+            // A completed, successful exec check can unblock a later
+            // dependent. Never retain health from a failed command.
+            slot.healthy = slot.terminated.is_none()
+                && code == Some(0)
+                && slot.healthy
+                && matches!(node.probe, Some(Probe::Exec(_)));
+            slot.lost_listener = None;
+            slot.probe_failure = None;
+            if let Some((mut child, _)) = slot.probe.take() {
                 child.abort()?;
             }
             if slot.listener.take().is_some() {
@@ -1005,12 +776,6 @@ impl Supervisor {
                 continue;
             }
             slot.state = State::Exited(code);
-            if !self.stopping && node.kind == Kind::Publisher && code != Some(0) {
-                crate::paint::Paint::note(&format!(
-                    "{} stopped after {} restarts; that share is no longer published",
-                    node.name, slot.restarts
-                ));
-            }
             if !self.stopping && node.kind == Kind::Service {
                 let failure = slot
                     .service_exit(node)
@@ -1047,38 +812,38 @@ impl Supervisor {
                 });
             let node = &self.nodes[index];
             let slot = &mut self.slots[index];
-            if node.launch.is_some() && matches!(node.probe, Some(Probe::Http { .. })) {
+            if matches!(node.probe, Some(Probe::Http { .. })) {
                 changed |= slot.check_http(node, &self.logs, now)?;
                 continue;
             }
             // An already-ready native worker can have a request-specific
             // probe. Restart polls it, while reap and stop still drain it.
-            if node.launch.is_some() && slot.healthy {
+            if slot.healthy {
                 continue;
             }
-            if slot.healthy || !awaited || !matches!(slot.state, State::Running(_)) {
-                if let Some((child, _)) = slot.probe.take() {
+            if !awaited || !matches!(slot.state, State::Running(_)) {
+                if let Some((mut child, _)) = slot.probe.take() {
                     child.abort()?;
-                    changed |= node.launch.is_some();
+                    changed = true;
                 }
                 continue;
             }
             if let Some((child, started)) = &mut slot.probe {
                 if let Some(status) = child.poll()? {
                     slot.healthy = status == Some(0);
-                    if node.launch.is_some() && !slot.healthy {
+                    if !slot.healthy {
                         slot.probe_failure = Some(ProbeFailure::Exec(status));
                     }
                     slot.probe = None;
-                    changed |= node.launch.is_some();
+                    changed = true;
                 } else if started.elapsed() >= PROBE_TIMEOUT
-                    && let Some((child, _)) = slot.probe.take()
+                    && let Some((mut child, _)) = slot.probe.take()
                 {
                     child.abort()?;
-                    if node.launch.is_some() {
+                    {
                         slot.probe_failure = Some(ProbeFailure::ExecTimeout);
                     }
-                    changed |= node.launch.is_some();
+                    changed = true;
                 }
                 continue;
             }
@@ -1086,36 +851,12 @@ impl Supervisor {
                 continue;
             }
             slot.next_probe = now + PROBE_PERIOD;
-            match &node.probe {
-                Some(Probe::Http { port, host, path }) => {
-                    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, *port));
-                    let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, *port));
-                    slot.healthy = crate::http::readiness(address, host, path)
-                        .or_else(|_| crate::http::readiness(v6, host, path))
-                        .unwrap_or(false);
-                }
-                Some(Probe::Exec(check)) if node.launch.is_some() => {
-                    let (task, gate) = native::Task::launch(node, check, None)?;
-                    slot.probe_failure = None;
-                    slot.probe = Some((Running::Native(task), now));
-                    self.authorize(gate, record)?;
-                    changed = true;
-                }
-                Some(Probe::Exec(check)) => {
-                    let mut command = Command::new(&self.shell);
-                    command
-                        .arg("-c")
-                        .arg(check)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .process_group(0);
-                    node.configure(&mut command)?;
-                    let child =
-                        OwnedChild::from_child(command.spawn().context("start a readiness check")?);
-                    slot.probe = Some((Running::Own(child), now));
-                }
-                None => {}
+            if let Some(Probe::Exec(check)) = &node.probe {
+                let (task, gate) = native::Task::launch(node, check, None)?;
+                slot.probe_failure = None;
+                slot.probe = Some((task, now));
+                self.authorize(gate, record)?;
+                changed = true;
             }
         }
         Ok(changed)
@@ -1132,7 +873,7 @@ impl Supervisor {
                     // owner could not collect an exit code. See failure().
                     State::Exited(_) if slot.service_exit(node).is_some() => return None,
                     State::Exited(Some(0)) => node.probe.is_none() || slot.healthy,
-                    State::Running(_) => node.kind == Kind::Publisher || slot.healthy,
+                    State::Running(_) => slot.healthy,
                     _ => false,
                 };
                 (!ready).then(|| match &slot.probe_failure {
@@ -1176,7 +917,7 @@ impl Supervisor {
             };
             match (node.kind, &slot.state) {
                 (Kind::Hook, State::Exited(Some(0))) => None,
-                (Kind::Hook, State::Exited(Some(127))) if node.launch.is_some() => {
+                (Kind::Hook, State::Exited(Some(127))) => {
                     Some(exit_message(&format!("hooks.{}", node.name), 127))
                 }
                 (Kind::Hook, State::Exited(Some(code))) => Some(format!(
@@ -1191,10 +932,10 @@ impl Supervisor {
                     node.name,
                     dependency()
                 )),
-                (Kind::Service, State::Exited(_)) if node.launch.is_some() && !self.stopping => {
+                (Kind::Service, State::Exited(_)) if !self.stopping => {
                     slot.service_exit(node)?.failure(&node.name)
                 }
-                _ if !starting || matches!(node.program, Program::Argv(_)) => None,
+                _ if !starting => None,
                 // A one-shot process, like an asset build, may finish during startup.
                 (Kind::Service, State::Exited(Some(0) | None))
                     if node.probe.is_none()
@@ -1219,7 +960,7 @@ impl Supervisor {
     }
 
     /// The exit code once every process has exited and, while stopping, every `stop` command
-    /// finished: a literal `run`'s own, else the first nonzero one.
+    /// finished. Return the first nonzero exit code, or zero on success.
     pub fn finished(&self) -> Option<i32> {
         if !self
             .slots
@@ -1229,24 +970,16 @@ impl Supervisor {
         {
             return None;
         }
-        let codes = self
-            .nodes
-            .iter()
-            .zip(&self.slots)
-            .filter_map(|(node, slot)| match slot.state {
-                State::Exited(code) => Some((node, code.unwrap_or(1))),
-                _ => None,
-            });
-        let mut first = 0;
-        for (node, code) in codes {
-            if matches!(node.program, Program::Argv(_)) {
-                return Some(code);
-            }
-            if first == 0 {
-                first = code;
-            }
-        }
-        Some(first)
+        Some(
+            self.slots
+                .iter()
+                .find_map(|slot| match slot.state {
+                    State::Exited(Some(0)) | State::Skipped => None,
+                    State::Exited(code) => Some(code.unwrap_or(1)),
+                    _ => unreachable!(),
+                })
+                .unwrap_or(0),
+        )
     }
 
     /// Stops starting processes and begins the ordered shutdown, which `tick` carries on.
@@ -1309,40 +1042,19 @@ impl Supervisor {
                 None if started.elapsed() < STOP_COMMAND_TIMEOUT => return Ok(false),
                 None => None,
             };
-            if let Stop::Running(child, _) = std::mem::replace(&mut slot.stop, Stop::Done(code))
+            if let Stop::Running(mut child, _) = std::mem::replace(&mut slot.stop, Stop::Done(code))
                 && code.is_none()
             {
                 child.abort()?;
             }
             return Ok(true);
         }
-        if node.launch.is_some() {
-            let log = crate::environment::logs::open(&self.logs, &node.name)?;
-            let script = node.stop.as_deref().context("missing stop command")?;
-            let (task, gate) = native::Task::launch(node, script, Some(log))?;
-            slot.stop = Stop::Running(Running::Native(task), Instant::now());
-            self.authorize(gate, record)?;
-            return Ok(true);
-        }
-        let mut command = Command::new(&self.shell);
-        command
-            .arg("-c")
-            .arg(node.stop.as_deref().unwrap_or_default());
-        let spawned = node
-            .configure(&mut command)
-            .and_then(|_| crate::environment::logs::open(&self.logs, &node.name))
-            .and_then(|log| OwnedChild::spawn_logged(&mut command, log));
-        slot.stop = match spawned {
-            Ok(child) => Stop::Running(Running::Own(child), Instant::now()),
-            Err(error) => {
-                crate::paint::Paint::note(&format!(
-                    "could not run services.{}.stop: {error:#}",
-                    node.name
-                ));
-                Stop::Done(None)
-            }
-        };
-        Ok(matches!(slot.stop, Stop::Done(_)))
+        let log = crate::environment::logs::open(&self.logs, &node.name)?;
+        let script = node.stop.as_deref().context("missing stop command")?;
+        let (task, gate) = native::Task::launch(node, script, Some(log))?;
+        slot.stop = Stop::Running(task, Instant::now());
+        self.authorize(gate, record)?;
+        Ok(true)
     }
 
     /// Stops each process once nothing that depends on it is still running or stopping: first
@@ -1352,9 +1064,7 @@ impl Supervisor {
     fn stop_tick(&mut self, record: &mut impl FnMut(&Self) -> Result<()>) -> Result<bool> {
         let mut changed = false;
         for slot in &mut self.slots {
-            if matches!(slot.probe, Some((Running::Native(_), _)))
-                && let Some((probe, _)) = slot.probe.take()
-            {
+            if let Some((mut probe, _)) = slot.probe.take() {
                 probe.abort()?;
                 changed = true;
             }
@@ -1393,337 +1103,10 @@ impl Supervisor {
             if signal == libc::SIGTERM {
                 slot.terminated = Some(Instant::now());
             }
-            match &mut slot.state {
-                State::Running(Running::Own(child)) => {
-                    let _ = child.signal(signal, true);
-                }
-                State::Running(Running::Native(task)) => task.signal(signal)?,
-                State::Running(Running::Adopted) => {
-                    if let Some(identity) = &slot.identity {
-                        process::signal_verified(identity, signal, true)?;
-                    }
-                }
-                _ => {}
+            if let State::Running(task) = &slot.state {
+                task.signal(signal)?;
             }
         }
         Ok(changed)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn node(name: &str, script: &str, depends_on: &[(&str, Condition)]) -> Node {
-        Node {
-            launch: None,
-            name: name.into(),
-            kind: if name.starts_with("hook") {
-                Kind::Hook
-            } else {
-                Kind::Service
-            },
-            program: Program::Shell(script.into()),
-            working_dir: std::env::temp_dir(),
-            env: BTreeMap::new(),
-            depends_on: depends_on
-                .iter()
-                .map(|(name, condition)| ((*name).into(), *condition))
-                .collect(),
-            probe: None,
-            max_restarts: 0,
-            stop: None,
-        }
-    }
-
-    fn run_until(supervisor: &mut Supervisor, done: impl Fn(&Supervisor) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done(supervisor) {
-            assert!(Instant::now() < deadline, "graph did not settle");
-            supervisor.tick(|_| Ok(())).unwrap();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    #[test]
-    fn hooks_gate_services_and_a_failed_hook_skips_them() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let logs = crate::environment::logs::directory(temp.path());
-        let mut supervisor = Supervisor::new(
-            vec![
-                node("hook-a", "echo prepared", &[]),
-                node("hook-b", "exit 3", &[("hook-a", Condition::Completed)]),
-                node("web", "sleep 30", &[("hook-b", Condition::Completed)]),
-            ],
-            temp.path(),
-        )
-        .unwrap();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-        assert_eq!(
-            supervisor.failure(true).unwrap(),
-            "hooks.hook-b failed with exit code 3; its output is above"
-        );
-        assert_eq!(supervisor.list()["services"][2]["status"], "skipped");
-        assert_eq!(
-            crate::environment::logs::tail(&logs, "hook-a", 5).unwrap(),
-            ["prepared"]
-        );
-    }
-
-    #[test]
-    fn a_healthy_dependency_starts_its_dependents_and_shutdown_reverses_the_order() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let ready = temp.path().join("web-ready");
-        let order = temp.path().join("order");
-        let mut db = node(
-            "db",
-            "trap 'echo db >> order; exit 0' TERM; : > db-ready; while :; do sleep 0.05; done",
-            &[],
-        );
-        db.working_dir = temp.path().to_owned();
-        db.probe = Some(Probe::Exec("test -f db-ready".into()));
-        let mut web = node(
-            "web",
-            "trap 'echo web >> order; exit 0' TERM; : > web-ready; while :; do sleep 0.05; done",
-            &[("db", Condition::Healthy)],
-        );
-        web.working_dir = temp.path().to_owned();
-        let mut supervisor = Supervisor::new(vec![db, web], temp.path()).unwrap();
-        // A PID can be visible before the shell has installed its TERM trap.
-        run_until(&mut supervisor, |s| s.roots().len() == 2 && ready.exists());
-        supervisor.stop();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-        assert_eq!(std::fs::read_to_string(&order).unwrap(), "web\ndb\n");
-        assert_eq!(supervisor.finished(), Some(0));
-    }
-
-    #[test]
-    fn a_dependent_restart_requires_fresh_readiness_after_adoption() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let ready = temp.path().join("ready");
-        std::fs::write(&ready, "").unwrap();
-        let mut db = node("db", "exec sleep 30", &[]);
-        db.working_dir = temp.path().to_owned();
-        db.probe = Some(Probe::Exec("test -f ready".into()));
-        let mut worker = node(
-            "worker",
-            "echo started >> starts",
-            &[("db", Condition::Healthy)],
-        );
-        worker.working_dir = temp.path().to_owned();
-        let mut first = Supervisor::new(vec![db, worker], temp.path()).unwrap();
-        run_until(&mut first, |s| {
-            matches!(s.slots[1].state, State::Exited(Some(0)))
-        });
-
-        std::fs::remove_file(&ready).unwrap();
-        let mut recovered = Supervisor::adopt(first.nodes.clone(), temp.path(), &first.children());
-        run_until(&mut recovered, |s| s.slots[0].probe.is_some());
-        run_until(&mut recovered, |s| s.slots[0].probe.is_none());
-        assert_eq!(recovered.list()["services"][0]["status"], "running");
-        assert_eq!(recovered.list()["services"][1]["restartable"], false);
-        assert!(recovered.prepare_restart("worker").is_err());
-
-        std::fs::write(ready, "").unwrap();
-        run_until(&mut recovered, |s| s.slots[0].healthy);
-        assert_eq!(recovered.list()["services"][1]["restartable"], true);
-        let mut restart = recovered.prepare_restart("worker").unwrap();
-        // A dependency can lose readiness while the old group drains.
-        recovered.slots[0].healthy = false;
-        assert_eq!(
-            recovered
-                .advance_restart(&mut restart)
-                .unwrap_err()
-                .to_string(),
-            "dependency db is not ready"
-        );
-        assert!(!restart.spawned);
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("starts")).unwrap(),
-            "started\n"
-        );
-
-        run_until(&mut recovered, |s| s.slots[0].healthy);
-        let mut retry = recovered.prepare_restart("worker").unwrap();
-        recovered.advance_restart(&mut retry).unwrap();
-        run_until(&mut recovered, |s| {
-            matches!(s.slots[1].state, State::Exited(Some(0)))
-        });
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("starts")).unwrap(),
-            "started\nstarted\n"
-        );
-        first.stop();
-        run_until(&mut first, |s| s.finished().is_some());
-    }
-
-    #[test]
-    fn a_started_service_must_still_be_running_for_a_dependent_restart() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let mut supervisor = Supervisor::new(
-            vec![
-                node("db", "exit 0", &[]),
-                node("worker", "exit 0", &[("db", Condition::Started)]),
-            ],
-            temp.path(),
-        )
-        .unwrap();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-        assert_eq!(supervisor.children()["worker"].exit, Some(0));
-        assert_eq!(
-            supervisor.restart_index("worker").unwrap_err().to_string(),
-            "dependency db has stopped"
-        );
-    }
-
-    #[test]
-    fn startup_failures_count_only_until_the_run_is_ready() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let mut web = node("web", "exit 2", &[]);
-        web.probe = Some(Probe::Http {
-            port: 1,
-            host: "web.localhost".into(),
-            path: "/".into(),
-        });
-        let build = node("build", "true", &[]);
-        let mut supervisor = Supervisor::new(vec![web, build], temp.path()).unwrap();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-        assert_eq!(
-            supervisor.failure(true).unwrap(),
-            "web exited with code 2 before it was ready; its output is above"
-        );
-        assert_eq!(supervisor.failure(false), None);
-        assert!(
-            supervisor
-                .children()
-                .values()
-                .all(|child| child.exit.is_some())
-        );
-    }
-
-    #[test]
-    fn a_hook_waiting_for_its_dependency_is_not_running() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let mut db = node("db", "sleep 30", &[]);
-        db.probe = Some(Probe::Exec("false".into()));
-        let mut supervisor = Supervisor::new(
-            vec![db, node("hook-a", "true", &[("db", Condition::Healthy)])],
-            temp.path(),
-        )
-        .unwrap();
-        run_until(&mut supervisor, |s| s.roots().len() == 1);
-        assert!(!supervisor.hooks_running());
-        supervisor.stop();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-    }
-
-    #[test]
-    fn a_publisher_restarts_after_a_failure_up_to_its_limit() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let mut publisher = node("parcela-lan-web", "exit 1", &[]);
-        publisher.kind = Kind::Publisher;
-        publisher.max_restarts = 2;
-        let mut supervisor = Supervisor::new(vec![publisher], temp.path()).unwrap();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-        assert_eq!(supervisor.children()["parcela-lan-web"].restarts, 2);
-    }
-
-    #[test]
-    fn an_adopted_process_is_stopped_through_its_verified_group() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let mut first = Supervisor::new(vec![node("web", "sleep 30", &[])], temp.path()).unwrap();
-        run_until(&mut first, |s| s.roots().len() == 1);
-        let children = first.children();
-        let identity = children["web"].identity.clone().unwrap();
-        // The first owner "dies" without stopping its child.
-        for slot in &mut first.slots {
-            if let State::Running(Running::Own(child)) =
-                std::mem::replace(&mut slot.state, State::Skipped)
-            {
-                child.detach();
-            }
-        }
-        let mut second =
-            Supervisor::adopt(vec![node("web", "sleep 30", &[])], temp.path(), &children);
-        assert_eq!(second.roots(), [identity.pid]);
-        second.stop();
-        run_until(&mut second, |s| s.finished().is_some());
-        assert!(!identity.alive());
-    }
-
-    #[test]
-    fn a_stop_command_runs_after_its_dependents_stopped_and_before_the_signal() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let order = temp.path().join("order");
-        // Each shell marks itself ready once its trap is set, so the signal cannot arrive first.
-        let script = |name: &str| {
-            format!(
-                "trap 'echo {name} >> {}; exit 0' TERM; touch {}; while :; do sleep 0.05; done",
-                order.display(),
-                temp.path().join(format!("{name}.ready")).display()
-            )
-        };
-        let mut db = node("db", &script("db"), &[]);
-        db.stop = Some(format!("echo stop >> {}", order.display()));
-        let web = node("web", &script("web"), &[("db", Condition::Started)]);
-        let mut supervisor = Supervisor::new(vec![db, web], temp.path()).unwrap();
-        let ready = |name: &str| temp.path().join(format!("{name}.ready")).exists();
-        run_until(&mut supervisor, |_| ready("db") && ready("web"));
-        supervisor.stop();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-        assert_eq!(std::fs::read_to_string(&order).unwrap(), "web\nstop\ndb\n");
-        assert!(supervisor.children()["db"].stopped);
-        assert_eq!(supervisor.stop_failure(), None);
-    }
-
-    #[test]
-    fn a_service_that_already_exited_still_runs_its_stop_command() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let marker = temp.path().join("stopped");
-        let mut deps = node("deps", "exit 0", &[]);
-        deps.stop = Some(format!("touch {}", marker.display()));
-        let mut supervisor = Supervisor::new(vec![deps], temp.path()).unwrap();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-        assert!(!marker.exists());
-        supervisor.stop();
-        run_until(&mut supervisor, |s| s.finished().is_some());
-        assert!(marker.exists());
-    }
-
-    #[test]
-    fn a_failed_stop_command_is_reported_and_runs_again_for_a_successor() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let attempts = temp.path().join("attempts");
-        let deps = || {
-            let mut deps = node("deps", "exit 0", &[]);
-            deps.stop = Some(format!(
-                "echo try >> {0}; test $(wc -l < {0}) -ge 2",
-                attempts.display()
-            ));
-            deps
-        };
-        let mut first = Supervisor::new(vec![deps()], temp.path()).unwrap();
-        run_until(&mut first, |s| s.finished().is_some());
-        first.stop();
-        run_until(&mut first, |s| s.finished().is_some());
-        assert_eq!(
-            first.stop_failure().unwrap(),
-            "services.deps.stop failed with exit code 1; see parcela logs deps"
-        );
-        let children = first.children();
-        assert!(!children["deps"].stopped);
-        let mut second = Supervisor::adopt(vec![deps()], temp.path(), &children);
-        second.stop();
-        run_until(&mut second, |s| s.finished().is_some());
-        assert_eq!(second.stop_failure(), None);
-        let children = second.children();
-        assert!(children["deps"].stopped);
-        let mut third = Supervisor::adopt(vec![deps()], temp.path(), &children);
-        third.stop();
-        run_until(&mut third, |s| s.finished().is_some());
-        assert_eq!(
-            std::fs::read_to_string(&attempts).unwrap().lines().count(),
-            2
-        );
     }
 }

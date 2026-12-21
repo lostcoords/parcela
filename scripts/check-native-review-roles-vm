@@ -9,7 +9,7 @@ set -euo pipefail
     echo "Usage: $0 ARCH_BOOTSTRAP PYTHON_PACKAGE OPENSSL_PACKAGE BUBBLEWRAP_PACKAGE QEMU_PACKAGE..." >&2
     exit 2
 }
-export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+export PARCELA_NO_TRUST=1 DO_NOT_TRACK=1
 base=$(cd "$(dirname "$0")/.." && pwd)
 mode=roles
 guest="$base/scripts/live/native-review-roles.py"

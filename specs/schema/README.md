@@ -1,6 +1,6 @@
 # Native configuration and status
 
-Use these files from a candidate checkout for local editor validation. The [published v1 project schema](../../docs/schema/v1.json) still describes the released CLI. Both read a version 1 project, with different supported features. Check `parcela --version` before choosing a schema.
+Use the schemas from the same revision as your Parcela executable for local editor validation. A project version number alone cannot distinguish the current format from the one published with v0.14.
 
 | Author | File or command | Local schema | Example and full validation |
 | --- | --- | --- | --- |

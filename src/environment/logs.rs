@@ -1,8 +1,6 @@
-//! Each process of a run writes its output to `<runtime>/log/processes/<name>.log`. These read
-//! them back: a tail for `parcela logs`, and a follower for `logs --follow` and the owner's echo.
+//! Private per-process logs for the run supervisor, CLI and dashboard.
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::BTreeMap,
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -69,32 +67,9 @@ pub fn names(directory: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// The last `count` lines `name` wrote, reading back from the end only as far as they reach.
-pub fn tail(directory: &Path, name: &str, count: usize) -> Result<Vec<String>> {
-    ensure!(valid(name), "invalid process name {name:?}");
-    let mut file = read_private(&directory.join(format!("{name}.log")))?;
-    let length = file.metadata()?.len();
-    let mut window = 64 * 1024u64;
-    let bytes = loop {
-        let start = length.saturating_sub(window);
-        file.seek(SeekFrom::Start(start))?;
-        let mut bytes = Vec::new();
-        file.by_ref().take(length - start).read_to_end(&mut bytes)?;
-        if start == 0 {
-            break bytes;
-        }
-        // More newlines than lines wanted: the first, possibly cut, line is not among them.
-        if bytes.iter().filter(|byte| **byte == b'\n').count() > count {
-            let first = bytes
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(0, |end| end + 1);
-            break bytes.split_off(first);
-        }
-        window *= 4;
-    };
-    let lines: Vec<String> = String::from_utf8_lossy(&bytes).lines().map(clean).collect();
-    Ok(lines[lines.len().saturating_sub(count)..].to_vec())
+#[cfg(test)]
+pub(crate) fn tail(directory: &Path, name: &str, count: usize) -> Result<Vec<String>> {
+    bounded_tail(directory, name, count, 64 * 1024)
 }
 
 /// A control response has a fixed budget even if the last line is unbounded.
@@ -135,128 +110,6 @@ pub(crate) fn bounded_tail(
     Ok(output)
 }
 
-/// Reads new complete lines from every log in a directory, including logs that appear later.
-pub struct Follower {
-    directory: PathBuf,
-    files: BTreeMap<String, Followed>,
-    /// Logs present when following started are read from this many lines before their end, or
-    /// from the start with None.
-    back: Option<usize>,
-    /// Copy a log to `<name>.log.1` and empty it once it grows past this many bytes.
-    limit: Option<u64>,
-}
-struct Followed {
-    file: File,
-    offset: u64,
-    partial: Vec<u8>,
-}
-impl Follower {
-    pub fn new(directory: &Path, back: Option<usize>, limit: Option<u64>) -> Self {
-        Self {
-            directory: directory.to_owned(),
-            files: BTreeMap::new(),
-            back,
-            limit,
-        }
-    }
-
-    /// Calls `emit` with each new line, in name order per call. Missing logs are skipped.
-    pub fn poll(&mut self, mut emit: impl FnMut(&str, &str)) -> Result<()> {
-        for name in names(&self.directory)? {
-            if !self.files.contains_key(&name) {
-                let Ok(mut file) = read_private(&self.directory.join(format!("{name}.log"))) else {
-                    continue;
-                };
-                let offset = match self.back {
-                    Some(lines) => {
-                        let mut bytes = Vec::new();
-                        file.read_to_end(&mut bytes)?;
-                        start_of_last(&bytes, lines) as u64
-                    }
-                    None => 0,
-                };
-                self.files.insert(
-                    name.clone(),
-                    Followed {
-                        file,
-                        offset,
-                        partial: Vec::new(),
-                    },
-                );
-            }
-        }
-        self.back = None;
-        for (name, followed) in &mut self.files {
-            let length = followed.file.metadata()?.len();
-            // Emptied by rotation or a new run: start again from the top.
-            if length < followed.offset {
-                followed.offset = 0;
-                followed.partial.clear();
-            }
-            followed.file.seek(SeekFrom::Start(followed.offset))?;
-            let mut bytes = Vec::new();
-            followed.file.read_to_end(&mut bytes)?;
-            followed.offset += bytes.len() as u64;
-            followed.partial.extend_from_slice(&bytes);
-            while let Some(end) = followed.partial.iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = followed.partial.drain(..=end).collect();
-                emit(name, &clean(&String::from_utf8_lossy(&line[..end])));
-            }
-            // Output without newlines is shown in pieces rather than held without bound.
-            if followed.partial.len() > LINE_LIMIT {
-                let line = std::mem::take(&mut followed.partial);
-                emit(name, &clean(&String::from_utf8_lossy(&line)));
-            }
-            if let Some(limit) = self.limit
-                && followed.offset > limit
-            {
-                let path = self.directory.join(format!("{name}.log"));
-                // Through a new file and a rename, so a link at `.log.1` is replaced, not followed.
-                let previous = self.directory.join(format!("{name}.log.1"));
-                let partial = self.directory.join(format!(".{name}.log.1.part"));
-                let _ = std::fs::remove_file(&partial);
-                let mut copy = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(&partial)?;
-                std::io::copy(&mut read_private(&path)?, &mut copy)?;
-                std::fs::rename(&partial, &previous)?;
-                // The writer appends, so it continues at the start of the emptied file.
-                OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(&path)?
-                    .set_len(0)?;
-                followed.offset = 0;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Where the last `lines` complete lines of `bytes` begin; the end for none.
-fn start_of_last(bytes: &[u8], lines: usize) -> usize {
-    let complete = bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |end| end + 1);
-    if lines == 0 {
-        return complete;
-    }
-    bytes[..complete]
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, byte)| **byte == b'\n')
-        .nth(lines)
-        .map_or(0, |(index, _)| index + 1)
-}
-
-/// Longest piece of output shown without a newline.
-const LINE_LIMIT: usize = 64 * 1024;
-
 fn read_private(path: &Path) -> Result<File> {
     Ok(OpenOptions::new()
         .read(true)
@@ -264,7 +117,7 @@ fn read_private(path: &Path) -> Result<File> {
         .open(path)?)
 }
 
-/// Names are manifest keys, hooks or `parcela-` publishers: no path separators or dots.
+/// Names are manifest keys or hooks: no path separators or dots.
 fn valid(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -356,70 +209,17 @@ mod tests {
     }
 
     #[test]
-    fn a_tail_reads_back_only_as_far_as_its_lines() {
-        let temp = tempfile::TempDir::new().unwrap();
+    fn tail_bounds_long_lines_and_marks_truncation() -> Result<()> {
+        let temp = tempfile::tempdir()?;
         let directory = temp.path();
-        let mut web = open(directory, "web").unwrap();
-        for line in 0..20_000 {
-            writeln!(web, "line {line:05} {}", "x".repeat(20)).unwrap();
-        }
-        write!(web, "partial").unwrap();
-        let x = "x".repeat(20);
+        let mut web = open(directory, "web")?;
+        writeln!(web, "{}", "x".repeat(8192))?;
+        write!(web, "partial")?;
         assert_eq!(
-            tail(directory, "web", 3).unwrap(),
-            [
-                format!("line 19998 {x}"),
-                format!("line 19999 {x}"),
-                "partial".into()
-            ]
+            bounded_tail(directory, "web", 2, 12)?,
+            ["[earlier output truncated]", "xxxx", "partial"]
         );
-        let many = tail(directory, "web", 5000).unwrap();
-        assert_eq!(many.len(), 5000);
-        assert_eq!(many[0], format!("line 15001 {x}"));
-        assert_eq!(tail(directory, "web", 30_000).unwrap().len(), 20_001);
-    }
-
-    #[test]
-    fn a_follower_reads_new_lines_and_starts_over_after_rotation() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let directory = temp.path();
-        let mut web = open(directory, "web").unwrap();
-        writeln!(web, "old").unwrap();
-        let mut follower = Follower::new(directory, Some(0), Some(16));
-        let mut seen = Vec::new();
-        follower
-            .poll(|name, line| seen.push(format!("{name}:{line}")))
-            .unwrap();
-        assert!(seen.is_empty());
-        write!(web, "one\ntw").unwrap();
-        let mut api = open(directory, "api").unwrap();
-        writeln!(api, "up").unwrap();
-        follower
-            .poll(|name, line| seen.push(format!("{name}:{line}")))
-            .unwrap();
-        assert_eq!(seen, ["api:up", "web:one"]);
-        writeln!(web, "o and more than the limit").unwrap();
-        follower
-            .poll(|name, line| seen.push(format!("{name}:{line}")))
-            .unwrap();
-        assert_eq!(seen.last().unwrap(), "web:two and more than the limit");
-        assert_eq!(
-            std::fs::metadata(directory.join("web.log")).unwrap().len(),
-            0
-        );
-        assert!(directory.join("web.log.1").exists());
-        writeln!(web, "after").unwrap();
-        follower
-            .poll(|name, line| seen.push(format!("{name}:{line}")))
-            .unwrap();
-        assert_eq!(seen.last().unwrap(), "web:after");
-        assert_eq!(names(directory).unwrap(), ["api", "web"]);
-        assert_eq!(tail(directory, "web", 5).unwrap(), ["after"]);
-        let mut from_tail = Vec::new();
-        Follower::new(directory, Some(1), None)
-            .poll(|name, line| from_tail.push(format!("{name}:{line}")))
-            .unwrap();
-        assert_eq!(from_tail, ["api:up", "web:after"]);
-        assert_eq!(start_of_last(b"a\nb\nc\npartial", 2), 2);
+        assert_eq!(bounded_tail(directory, "web", 1, 12)?, ["partial"]);
+        Ok(())
     }
 }

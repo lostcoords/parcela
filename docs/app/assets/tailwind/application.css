@@ -16,7 +16,6 @@
   --font-mono: "Parcela Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 }
 
-/* Shared with the local dashboard. */
 :root,
 html[data-theme="dark"] {
   color-scheme: dark;

@@ -119,13 +119,21 @@ def rust_notices(report):
     return "\n".join(lines) + "\n"
 
 
+def cargo_options(target, features):
+    # Archive manifests include the core capability. Cargo only names opt-ins.
+    options = ["--frozen", "--target", target, "--no-default-features"]
+    if features[1:]:
+        options.extend(["--features", ",".join(features[1:])])
+    return options
+
+
 def build_binary(target, features, options):
     messages = run("cargo", "build", *options, "--release", "--target-dir", OUT / "build",
                    "--bin", "parcela", "--message-format=json-render-diagnostics")
     binary = OUT / "build" / target / "release/parcela"
     artifacts = [json.loads(line) for line in messages.splitlines()]
     [artifact] = [item for item in artifacts if item.get("executable") == str(binary)]
-    enabled = set(features)
+    enabled = set(features[1:])
     if "native-tailnet" in enabled:
         enabled.update(("native-headless", "private-ingress"))
     require(set(artifact["features"]) == enabled and not artifact["profile"]["test"]
@@ -139,12 +147,12 @@ def build(target, features, supplied):
     check_sources()
     commit, source = revision(supplied)
     os.environ.update(GOENV="off", GOWORK="off", GOTOOLCHAIN="local", GOPROXY="off",
-                      PARCELA_NO_TRUST="1", PARCELA_NO_UPDATE="1", PARCELA_CONFIG="/dev/null")
+                      PARCELA_NO_TRUST="1")
     rustc = run("rustc", "-vV")
     require(f"host: {target}" in rustc.splitlines(), "use a native Rust toolchain")
     about = run("cargo", "about", "--version")
     require(about == "cargo-about 0.9.2", "need cargo-about 0.9.2")
-    options = ["--frozen", "--target", target, "--no-default-features", "--features", " ".join(features)]
+    options = cargo_options(target, features)
     if "native-tailnet" in features:
         subprocess.run(["go", "mod", "verify"], cwd=ROOT / "transport/tsnet", check=True,
                        stdout=sys.stderr)

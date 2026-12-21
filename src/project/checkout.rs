@@ -2,7 +2,6 @@
 use super::git;
 use crate::{process, project::config, project::discovery};
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -12,26 +11,11 @@ use std::{
     time::Duration,
 };
 
-#[derive(Debug, Serialize)]
-pub struct CreatedCheckout {
+#[derive(Debug)]
+pub(crate) struct CreatedCheckout {
     pub root: PathBuf,
     pub source: PathBuf,
-    pub vcs: &'static str,
     pub revision: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-}
-
-/// The shared CLI and dashboard default. Reviewing it must not create any directories.
-pub fn default_destination(source: &Path, name: &str) -> Result<PathBuf> {
-    let main = config::main_checkout(source).context("checkout creation needs Git or jj")?;
-    let leaf = checkout_leaf(&main, name)?;
-    Ok(
-        match crate::state::host::Host::current()?.worktrees_directory()? {
-            Some(directory) => directory.join(leaf),
-            None => main.with_file_name(leaf),
-        },
-    )
 }
 
 fn checkout_leaf(main: &Path, name: &str) -> Result<String> {
@@ -47,35 +31,6 @@ fn repository(source: &Path) -> Result<&Path> {
                 || path.join(".git").symlink_metadata().is_ok()
         })
         .context("checkout creation needs a Git repository or jj workspace")
-}
-
-pub(crate) fn default_revision(source: &Path) -> Result<&'static str> {
-    Ok(
-        if repository(source)?.join(".jj").symlink_metadata().is_ok() {
-            "@"
-        } else {
-            "HEAD"
-        },
-    )
-}
-
-pub enum StartPoint<'a> {
-    Revision(Option<&'a str>),
-    Branch(&'a str),
-    NewBranch {
-        branch: &'a str,
-        revision: Option<&'a str>,
-    },
-}
-
-/// Create a checkout without moving existing branches, running services, or copying ignored files.
-pub fn create(
-    source: &Path,
-    directory: Option<&Path>,
-    name: &str,
-    start: StartPoint<'_>,
-) -> Result<CreatedCheckout> {
-    create_at(source, Placement::Configured(directory), name, start)
 }
 
 /// Native selection stops at the nearest checkout, including a broken or
@@ -106,16 +61,11 @@ pub(crate) fn create_jj_sibling(
     registered: &[PathBuf],
 ) -> Result<CreatedCheckout> {
     let sibling = sibling_directory(source, name, registered)?;
-    create_at(
-        source,
-        Placement::Sibling(&sibling),
-        name,
-        StartPoint::Revision(None),
-    )
+    create_at(source, Placement::Sibling(&sibling), name)
 }
 
 /// A native checkout is always a sibling of the selected repository, even
-/// when the manifest lives below its root or a legacy profile points elsewhere.
+/// when the manifest lives below its root.
 pub(crate) fn sibling_directory(
     source: &Path,
     name: &str,
@@ -129,7 +79,7 @@ pub(crate) fn sibling_directory(
         !registered.iter().any(|path| path.starts_with(&sibling)),
         "path_conflict: a registered workspace still owns a path in {sibling:?}. Inspect parcela status --worktrees before creating a new checkout"
     );
-    destination(source, root, Placement::Sibling(&sibling), name)
+    destination(root, Placement::Sibling(&sibling))
 }
 
 /// The owner browser can request a name, never a path, branch or revset.
@@ -209,7 +159,7 @@ impl GitSibling {
         );
         let text = std::str::from_utf8(&output.stdout)
             .context("commit a UTF-8 parcela.yaml to local HEAD")?;
-        let manifest = config::Manifest::parse_native(text)
+        let manifest = config::Manifest::parse(text)
             .context("commit a valid parcela.yaml to local HEAD before using parcela create")?;
         ensure!(
             manifest.project.id == project_id,
@@ -232,12 +182,7 @@ impl GitSibling {
     }
 
     pub fn create(&self, source: &Path, name: &str) -> Result<CreatedCheckout> {
-        let created = create_at(
-            source,
-            Placement::Reviewed(self),
-            name,
-            StartPoint::Revision(Some(&self.commit)),
-        )?;
+        let created = create_at(source, Placement::Reviewed(self), name)?;
         ensure!(
             created.revision == self.commit && created.root == self.directory,
             "checkout changed. Inspect the retained checkout at {}",
@@ -281,111 +226,60 @@ fn regular_manifest(source: &Path) -> Result<bool> {
 
 #[derive(Clone, Copy)]
 enum Placement<'a> {
-    Configured(Option<&'a Path>),
     Sibling(&'a Path),
     Reviewed(&'a GitSibling),
 }
 
-fn create_at(
-    source: &Path,
-    placement: Placement<'_>,
-    name: &str,
-    start: StartPoint<'_>,
-) -> Result<CreatedCheckout> {
+fn create_at(source: &Path, placement: Placement<'_>, name: &str) -> Result<CreatedCheckout> {
     config::dns_label(name)?;
-    let sibling = !matches!(placement, Placement::Configured(_));
     let source = source.canonicalize()?;
     let repository = repository(&source)?;
     let jj = repository.join(".jj").symlink_metadata().is_ok();
-    let git_command = |root: &Path| match placement {
-        Placement::Reviewed(plan) => checkout_git(root, plan.agent),
-        _ => git(root),
-    };
-    if sibling {
-        ensure!(
-            jj == matches!(placement, Placement::Sibling(_)),
-            "repository_changed"
-        );
-        let metadata = repository
-            .join(if jj { ".jj" } else { ".git" })
-            .symlink_metadata()?;
-        ensure!(
-            metadata.is_dir() || !jj && metadata.is_file(),
-            "invalid repository metadata. No VCS fallback was attempted"
-        );
-    }
-    let (mut command, revision, branch) = if jj {
-        ensure!(
-            repository.join(".jj").is_dir(),
-            "invalid jj metadata; no Git fallback performed"
-        );
-        let StartPoint::Revision(revision) = start else {
-            anyhow::bail!("--branch and --new-branch require a Git repository without jj");
-        };
-        ensure!(
-            !discovery::discover(&source)?
-                .iter()
-                .any(|checkout| checkout.name.as_deref() == Some(name)),
-            "jj workspace {name} already exists"
-        );
-        let mut command = Command::new("jj");
-        command.arg("--repository").arg(repository).args([
-            "workspace",
-            "add",
-            "--name",
-            name,
-            "--revision",
-            revision.unwrap_or("@"),
-        ]);
-        if sibling {
-            command.arg("--no-colocate");
+    ensure!(
+        jj == matches!(placement, Placement::Sibling(_)),
+        "repository_changed"
+    );
+    let metadata = repository
+        .join(if jj { ".jj" } else { ".git" })
+        .symlink_metadata()?;
+    ensure!(
+        metadata.is_dir() || !jj && metadata.is_file(),
+        "invalid repository metadata. No VCS fallback was attempted"
+    );
+    let (mut command, revision) = match placement {
+        Placement::Sibling(_) => {
+            ensure!(
+                !discovery::discover(&source)?
+                    .iter()
+                    .any(|checkout| checkout.name.as_deref() == Some(name)),
+                "jj workspace {name} already exists"
+            );
+            let mut command = Command::new("jj");
+            command.arg("--repository").arg(repository).args([
+                "workspace",
+                "add",
+                "--name",
+                name,
+                "--revision",
+                "@",
+                "--no-colocate",
+            ]);
+            (command, None)
         }
-        (command, None, None)
-    } else {
-        let mut command = git_command(repository);
-        if let Placement::Reviewed(plan) = placement {
+        Placement::Reviewed(plan) => {
+            let mut command = checkout_git(repository, plan.agent);
             disable_checkout_filters(repository, &mut command, plan.agent)?;
+            command.args(["worktree", "add", "--no-guess-remote", "--detach"]);
+            (command, Some(&plan.commit))
         }
-        command.args(["worktree", "add", "--no-guess-remote"]);
-        let (target, branch) = match start {
-            StartPoint::Revision(revision) => {
-                command.arg("--detach");
-                let commit = match placement {
-                    Placement::Reviewed(plan) => plan.commit.clone(),
-                    _ => git_commit(repository, revision)?,
-                };
-                (commit, None)
-            }
-            StartPoint::Branch(branch) => {
-                check_branch(repository, branch)?;
-                capture(git(repository).args([
-                    "show-ref",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{branch}"),
-                ]))
-                .with_context(|| {
-                    format!("no local Git branch {branch:?}; use --new-branch to create one")
-                })?;
-                (branch.into(), Some(branch.to_owned()))
-            }
-            StartPoint::NewBranch { branch, revision } => {
-                check_branch(repository, branch)?;
-                command.args(["-b", branch]);
-                (git_commit(repository, revision)?, Some(branch.to_owned()))
-            }
-        };
-        (command, Some(target), branch)
     };
-    let destination = destination(&source, repository, placement, name)?;
-    if sibling {
-        // Both VCS tools accept pre-existing empty directories. Claim the
-        // name exclusively so a concurrent creator cannot enter this tree.
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&destination)
-            .with_context(|| format!("reserve new checkout {}", destination.display()))?;
-    }
+    let destination = destination(repository, placement)?;
+    // Both VCS tools accept pre-existing empty directories. Claim the
+    // name exclusively so a concurrent creator cannot enter this tree.
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&destination)
+        .with_context(|| format!("reserve new checkout {}", destination.display()))?;
     command.arg(&destination).args(revision);
     capture(&mut command).with_context(|| {
         format!(
@@ -407,95 +301,39 @@ fn create_at(
         "project directory is missing or redirected in the new revision; checkout retained at {}",
         root.display()
     );
-    if sibling {
-        let retained = || {
-            format!(
-                "parcela.yaml missing or redirected in the new revision. Checkout retained at {}",
-                root.display()
-            )
-        };
-        ensure!(
-            regular_manifest(&source).with_context(retained)?,
-            "{}",
-            retained()
-        );
-    }
-    let revision = if jj {
-        capture(Command::new("jj").arg("--repository").arg(&root).args([
-            "--ignore-working-copy",
-            "--no-pager",
-            "log",
-            "--no-graph",
-            "-r",
-            "@-",
-            "--template",
-            "commit_id",
-        ]))?
-    } else {
-        capture(git_command(&root).args(["rev-parse", "HEAD"]))?
+    let retained = || {
+        format!(
+            "parcela.yaml missing or redirected in the new revision. Checkout retained at {}",
+            root.display()
+        )
+    };
+    ensure!(
+        regular_manifest(&source).with_context(retained)?,
+        "{}",
+        retained()
+    );
+    let revision = match placement {
+        Placement::Sibling(_) => {
+            capture(Command::new("jj").arg("--repository").arg(&root).args([
+                "--ignore-working-copy",
+                "--no-pager",
+                "log",
+                "--no-graph",
+                "-r",
+                "@-",
+                "--template",
+                "commit_id",
+            ]))?
+        }
+        Placement::Reviewed(plan) => {
+            capture(checkout_git(&root, plan.agent).args(["rev-parse", "HEAD"]))?
+        }
     };
     Ok(CreatedCheckout {
         root,
         source,
-        vcs: if jj { "jj" } else { "git" },
         revision: revision.trim().into(),
-        branch,
     })
-}
-
-/// A branch review must not create refs or expose repository diagnostics to the browser.
-pub(crate) fn review_branch(
-    source: &Path,
-    branch: &str,
-    new: bool,
-) -> Result<String, &'static str> {
-    let unavailable = "Cannot inspect the local Git repository.";
-    let root = repository(source).map_err(|_| unavailable)?;
-    if default_revision(source).map_err(|_| unavailable)? != "HEAD" {
-        return Err("Branch selection requires a Git repository without jj.");
-    }
-    check_branch(root, branch).map_err(|_| "Enter a valid local branch name.")?;
-    let reference = format!("refs/heads/{branch}");
-    // A pattern can include nested refs. Match the complete ref before using its commit.
-    let refs = capture(git(root).args([
-        "for-each-ref",
-        "--format=%(refname) %(objectname) %(if)%(worktreepath)%(then)busy%(end)",
-        &reference,
-    ]))
-    .map_err(|_| unavailable)?;
-    let found = refs.lines().find_map(|line| {
-        let (name, rest) = line.split_once(' ')?;
-        (name == reference).then(|| rest.split_once(' ')).flatten()
-    });
-    match (new, found) {
-        (true, None) => {
-            git_commit(root, None).map_err(|_| "Commit your changes before creating a new branch.")
-        }
-        (true, Some(_)) => Err("This local branch already exists."),
-        (false, None) => Err("This local branch does not exist."),
-        (false, Some((commit, ""))) => Ok(commit.to_owned()),
-        (false, Some(_)) => Err("This branch is already checked out in a worktree."),
-    }
-}
-
-fn check_branch(repository: &Path, branch: &str) -> Result<()> {
-    // Git can expand checkout shorthand such as @{-1}. Require a literal local name.
-    let checked = capture(git(repository).args(["check-ref-format", "--branch", branch]))?;
-    ensure!(
-        checked.trim_end() == branch,
-        "expected a literal Git branch name"
-    );
-    Ok(())
-}
-
-fn git_commit(repository: &Path, revision: Option<&str>) -> Result<String> {
-    let pinned = capture(git(repository).args([
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
-        &format!("{}^{{commit}}", revision.unwrap_or("HEAD")),
-    ]))?;
-    Ok(pinned.trim().to_owned())
 }
 
 /// A tracked .gitattributes file can select an external command even when
@@ -549,28 +387,10 @@ fn require_git_manifest(root: &Path, source: &Path, commit: &str, agent: bool) -
     Ok(blob.to_owned())
 }
 
-fn destination(
-    source: &Path,
-    repository: &Path,
-    placement: Placement<'_>,
-    name: &str,
-) -> Result<PathBuf> {
+fn destination(repository: &Path, placement: Placement<'_>) -> Result<PathBuf> {
     let path = match placement {
         Placement::Sibling(path) => path.to_owned(),
         Placement::Reviewed(plan) => plan.directory.clone(),
-        Placement::Configured(directory) => {
-            let default = default_destination(source, name)?;
-            let path = directory.unwrap_or(&default);
-            // The dashboard passes the reviewed default explicitly. Custom parents must already exist.
-            if path == default {
-                let parent = path
-                    .parent()
-                    .context("checkout destination needs a parent directory")?;
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("create {}", parent.display()))?;
-            }
-            path.to_owned()
-        }
     };
     let parent = path
         .parent()

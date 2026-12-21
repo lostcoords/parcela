@@ -42,9 +42,9 @@ pub trait Guest: Backend + sealed::Guest {
     fn launch_id(&self) -> Uuid;
 }
 
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 impl sealed::Guest for crate::review::channel::ReviewChannel {}
-#[cfg(all(feature = "native", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 impl Guest for crate::review::channel::ReviewChannel {
     fn launch_id(&self) -> Uuid {
         self.launch()

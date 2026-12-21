@@ -2,7 +2,6 @@
 use crate::{
     project::config::{self, Data, Manifest},
     state::private,
-    state::registry::{Registry, Workspace},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{
@@ -153,19 +152,6 @@ impl Snapshot {
         Ok((&self.metadata.environment, hex(&hash)))
     }
 
-    pub fn restore(
-        &self,
-        registry: &Registry,
-        manifest: &Manifest,
-        workspace: &Workspace,
-    ) -> Result<()> {
-        let _locks = registry.lock_stopped(workspace)?;
-        registry.check_source(workspace)?;
-        let staged = self.stage_restore(&registry.runtime_path(workspace), manifest)?;
-        registry.check_source(workspace)?;
-        staged.publish()
-    }
-
     /// The caller holds the target's lifecycle locks and has verified its
     /// checkout, stopped state and ownership of this runtime.
     pub(crate) fn stage_restore(
@@ -215,24 +201,6 @@ impl Snapshot {
         }
         Ok(restore)
     }
-}
-
-pub fn save(
-    registry: &Registry,
-    manifest: &Manifest,
-    workspace: &Workspace,
-    name: &str,
-) -> Result<Info> {
-    let _locks = registry.lock_stopped(workspace)?;
-    registry.check_source(workspace)?;
-    save_stopped(
-        registry.state_path(),
-        &registry.runtime_path(workspace),
-        manifest,
-        &workspace.id,
-        &workspace.source,
-        name,
-    )
 }
 
 /// The caller holds the source's lifecycle locks and has verified its

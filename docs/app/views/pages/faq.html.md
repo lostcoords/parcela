@@ -2,7 +2,7 @@
 
 ## Which instructions should I follow?
 
-Run `parcela --version`. A version containing `-native` uses the [machine installation](/docs/installation). Homebrew and the public download script install the [published CLI](/docs/released), which uses Caddy.
+These instructions cover the [machine installation](/docs/installation). Check `parcela --version` before making changes to a machine with an older release.
 
 ## Do I need a server for a laptop?
 
@@ -42,8 +42,8 @@ Avoid running it under your login. A pull request can change setup scripts and c
 
 ## Upgrade Parcela
 
-For the native build, ask the administrator to [preview the upgrade](/docs/installation#upgrade-or-remove-parcela). For the published CLI, follow [the instructions for your installation method](/docs/released#upgrade-parcela).
+Ask the administrator to [preview the upgrade](/docs/installation#upgrade-or-remove-parcela).
 
 ## Remove Parcela
 
-`parcela down` stops the app and preserves its data. To release the name of a checkout you no longer use, [retire it in the dashboard](/docs/worktrees#retire-a-checkout). Only an administrator can [remove the native installation](/docs/installation#upgrade-or-remove-parcela). For the published CLI, use [the 0.14 removal steps](/docs/released#remove-parcela).
+`parcela down` stops the app and preserves its data. To release a name, [retire the checkout in the dashboard](/docs/worktrees#retire-a-checkout). Only an administrator can [remove Parcela](/docs/installation#upgrade-or-remove-parcela).

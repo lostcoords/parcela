@@ -281,7 +281,7 @@ impl Binding {
         context: Engine,
     ) -> Result<Self> {
         ensure!(
-            !compose.started.is_empty() && compose.ports.is_empty() && compose.routes.is_empty(),
+            !compose.started.is_empty(),
             "only resolved Compose projects without published ports can be inspected"
         );
         let names = |items: &Vec<String>| -> Result<BTreeSet<String>> {

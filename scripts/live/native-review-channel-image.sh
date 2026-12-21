@@ -27,7 +27,7 @@ fi
 [[ -x $emulator/bin/qemu-system-x86_64 && -d $emulator/share/qemu ]] || exit 2
 
 base=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null DO_NOT_TRACK=1
+export PARCELA_NO_TRUST=1 DO_NOT_TRACK=1
 tmp=$(mktemp -d -t parcela-review-channel.XXXXXXXX)
 clean_review_image() {
     chmod -R u+rwX "$tmp"

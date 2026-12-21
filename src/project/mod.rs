@@ -3,10 +3,8 @@ pub mod checkout;
 pub mod compose;
 pub mod config;
 pub mod discovery;
-pub(crate) mod github;
 pub mod review;
 pub mod snapshots;
-pub mod startup;
 
 /// Every Git operation addresses the chosen checkout, even when a caller
 /// (for example a Git hook) exports paths for a different repository.

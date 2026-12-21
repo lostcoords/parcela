@@ -164,7 +164,7 @@ pub(super) fn review(account: &Account, item: &Item, names: Retirement) -> Resul
     let teardown = last_launch(account, item)
         .ok()
         .flatten()
-        .and_then(|l| Manifest::parse_native(&l.document).ok())
+        .and_then(|l| Manifest::parse(&l.document).ok())
         .filter(|m| m.project.id == checkout.project_id)
         .map(|m| m.hooks.teardown.is_some());
     let inventory = data::retirement(account, &checkout.resource());

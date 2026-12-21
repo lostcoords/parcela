@@ -1,5 +1,4 @@
-//! Native HTTPS. The released CLI stays on its maintained backend while
-//! the machine and account boundaries are exercised independently.
+//! HTTPS admission, routing and forwarding for the installation.
 pub(crate) const DASHBOARD_STREAMS: usize = 8;
 
 mod backend;

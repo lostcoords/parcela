@@ -99,7 +99,7 @@ fn isolated_engine() -> Result<()> {
     };
     private::directory(&inv.state)?;
     let mut manifest = Manifest::parse(
-        "version: 1\nproject: shop\nservices:\n  deps:\n    compose:\n      file: compose.yaml\n      services: [web, worker]\n",
+        "version: 1\nproject: shop\nservices:\n  app: {command: ./dev, depends_on: [deps]}\n  deps:\n    compose:\n      file: compose.yaml\n      services: [web, worker]\n",
     )?;
     let compose = manifest
         .processes
@@ -300,14 +300,22 @@ hooks:
             .depends_on
             .is_empty()
     );
-    assert!(
-        project
-            .host
-            .processes
-            .values()
-            .all(|p| !p.command.contains("docker"))
-    );
+    assert!(project.host.processes.values().all(|p| {
+        p.command
+            .as_ref()
+            .is_some_and(|cmd| !cmd.contains("docker"))
+    }));
     assert!(manifest.compose().is_some());
+    let dependency = manifest
+        .processes
+        .values()
+        .find(|p| p.compose.is_some())
+        .unwrap();
+    assert!(
+        dependency.command.is_none()
+            && dependency.healthcheck.is_none()
+            && dependency.stop.is_none()
+    );
     inputs.insert("DOCKER_CONTEXT".into(), Some("whatever".into()));
     assert!(read(&inputs).is_err());
     inputs.remove("DOCKER_CONTEXT");

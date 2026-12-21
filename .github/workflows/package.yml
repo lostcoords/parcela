@@ -1,0 +1,37 @@
+name: Package
+# Build on the target host. These unsigned archives are inputs for the
+# installation checks. Publishing and machine installation are separate.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare the locked dependencies and notice generator
+        run: |
+          cargo fetch --locked
+          cargo install --locked --features cli cargo-about@0.9.2
+      - name: Build and verify the core archive
+        id: package
+        run: |
+          archive=$(scripts/package-native --revision "$GITHUB_SHA")
+          scripts/package-native --verify "$archive" --revision "$GITHUB_SHA"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parcela-core-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.archive }}.sha256

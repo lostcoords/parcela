@@ -50,11 +50,9 @@ module Docs
       Page.new("installation", "Installation", "Verify a native Linux archive, preview the machine policy and enroll operating system accounts."),
       Page.new("how-it-works", "How it works", "See why a checkout keeps its address after a restart and where a browser request goes."),
       Page.new("architecture", "Architecture", "See how one HTTPS edge serves several accounts and why each account starts its own run supervisors."),
-      Page.new("faq", "FAQ", "Find answers about laptop setup, language runtimes, database access and upgrades."),
-      Page.new("telemetry", "Telemetry", "Check which builds send command events, what the events include and how to turn them off.")
+      Page.new("faq", "FAQ", "Find answers about laptop setup, language runtimes, database access and upgrades.")
     ]),
     Group.new("More", [
-      Page.new("released", "Published CLI 0.14.x", "Install, upgrade and use the published Caddy build on Linux or macOS."),
       Page.new("contributing", "Contribute to Parcela", "Find the relevant code, choose an isolated test and record what you verified.", REPOSITORY.join("CONTRIBUTING.md"))
     ])
   ].freeze
@@ -64,7 +62,7 @@ module Docs
   INFO = [
     Page.new("about", "About Parcela", "Who builds Parcela, what runs on your computer and how to check the source and license."),
     Page.new("contact", "Contact the maintainers", "Report a Parcela bug, suggest a change or ask for help without posting private project details."),
-    Page.new("privacy", "Privacy", "What stays on your machine, what the CLI reports and how to turn off telemetry.")
+    Page.new("privacy", "Privacy", "What stays on your machine, what sharing exposes and what the site measures.")
   ].freeze
 
   # Every page: the landing page, the sidebar, and pages linked from the docs but not listed.
@@ -72,7 +70,7 @@ module Docs
     HOME,
     *INFO,
     *GROUPS.flat_map(&:pages),
-    Page.new("operating-skill", "Operating skill", "Instructions for coding agents working with the native and published builds. Check the version before starting a checkout.", REPOSITORY.join(".agents/skills/parcela/SKILL.md")),
+    Page.new("operating-skill", "Operating skill", "Instructions for coding agents working with enrolled accounts. Check the version before starting a checkout.", REPOSITORY.join(".agents/skills/parcela/SKILL.md")),
     Page.new("docs-site", "Build the documentation site", "Edit the guides, preview a page and check the static Rails build before publishing.", Rails.root.join("README.md"))
   ].freeze
 
@@ -95,11 +93,9 @@ module Docs
 
         Run `parcela --version` on the machine that holds the checkout. Match the commands to the installed build.
 
-        - For `-native`, read [Get started](#{Kiln.config.url}/docs/getting-started.md). Review `parcela init` and `parcela doctor`.
-          With permission, run `parcela up` in the checkout with the project's usual tools on PATH. Check `parcela --json status --wait` for readiness and addresses.
-          A new run starts locally. Sharing needs a separate grant.
-        - For the [published CLI](#{Kiln.config.url}/docs/released.md), check `parcela --skill` and `parcela sharing`.
-          With permission, run `parcela up --detach --no-share` for a local start and `parcela url` for its address.
+        Read [Get started](#{Kiln.config.url}/docs/getting-started.md). Review `parcela init` and `parcela doctor`.
+        With permission, run `parcela up` in the checkout with the project's usual tools on PATH. Check `parcela --json status --wait` for readiness and addresses.
+        A new run starts locally. Sharing needs a separate grant.
 
         Keep credentials and dashboard links private. Stop only the intended run. See the [operating skill](#{Kiln.config.url}/docs/operating-skill.md).
 

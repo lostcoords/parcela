@@ -1,5 +1,4 @@
-//! Files only this user can read: private directories, atomic writes, advisory locks and the
-//! identity of a file or socket, so Parcela never removes one it did not create.
+//! Private directories, atomic writes, advisory locks and file identity checks.
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File, OpenOptions},
@@ -37,21 +36,11 @@ pub fn existing_directory(path: &Path) -> Result<()> {
     );
     Ok(())
 }
-/// Only update an existing marker created by the owner. Older runs have none.
-pub fn mark_activity(runtime: &Path) {
-    let path = runtime.join("activity");
-    if let Ok(marker) = open_private(&path, false) {
-        let _ = marker.set_modified(std::time::SystemTime::now());
-    }
-}
 fn file(path: &Path) -> Result<File> {
-    open_private(path, true)
-}
-fn open_private(path: &Path, create: bool) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
-        .create(create)
+        .create(true)
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -131,9 +120,6 @@ impl Lock {
     pub fn try_acquire(path: &Path) -> Result<Option<Self>> {
         Self::try_lock(file(path)?)
     }
-    pub(crate) fn acquire_existing(path: &Path) -> Result<Self> {
-        Self::try_lock(open_private(path, false)?)?.context("ownership lock is busy")
-    }
     fn try_lock(file: File) -> Result<Option<Self>> {
         // SAFETY: fd is held by file; flock does not retain a pointer.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -146,10 +132,7 @@ impl Lock {
         Err(error.into())
     }
     pub fn wait(path: &Path) -> Result<Self> {
-        Self::wait_for(path, std::time::Duration::from_secs(5))
-    }
-    pub fn wait_for(path: &Path, timeout: std::time::Duration) -> Result<Self> {
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             match Self::acquire(path) {
                 Ok(lock) => return Ok(lock),
@@ -163,13 +146,6 @@ pub fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     write_bytes(path, &serde_json::to_vec_pretty(value)?)
 }
 pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_mode(path, bytes, 0o600)
-}
-/// A private script, executable from the moment it appears at `path`.
-pub fn write_executable(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_mode(path, bytes, 0o700)
-}
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let parent = path.parent().context("file needs a parent directory")?;
     directory(parent)?;
     if path.exists() {
@@ -180,7 +156,7 @@ fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(mode)
+            .mode(0o600)
             .open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -285,10 +261,6 @@ impl Identity {
         );
         Ok(Self::from_metadata(&metadata))
     }
-    /// Device numbers can change across boots; the caller must prove the old boot ended.
-    pub(crate) fn same_inode(&self, other: &Self) -> bool {
-        self.inode == other.inode
-    }
     pub fn matches(&self, path: &Path) -> bool {
         Self::read(path).is_ok_and(|actual| actual == *self)
     }
@@ -318,21 +290,6 @@ impl Identity {
             "cannot inspect ownership lock: {error}"
         );
         Ok(true)
-    }
-    pub fn remove_socket(&self, path: &Path) -> Result<()> {
-        use std::os::unix::fs::FileTypeExt;
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
-        ensure!(
-            metadata.file_type().is_socket() && *self == Self::from_metadata(&metadata),
-            "socket was replaced; preserving {}",
-            path.display()
-        );
-        fs::remove_file(path)?;
-        Ok(())
     }
 }
 

@@ -4,12 +4,9 @@ If your app already uses port 3000, a second checkout needs a different port. Pa
 
 LOST COORDS builds Parcela for local development. You can use an ordinary checkout, a Git worktree or a jj workspace. You choose where each copy stores its data. You don't need a Parcela account.
 
-## Which build do I have?
+## Who runs the server?
 
-Run `parcela --version`.
-
-- The [published CLI](/docs/released) uses Caddy on macOS and Linux. Each user runs a separate HTTPS server.
-- A version containing `-native` identifies the [native build](/docs), available for testing on Linux. One administrator installs the HTTPS server for the machine. Your project commands still run as you.
+An administrator [installs the HTTPS server](/docs/installation) once for the machine. Your project commands still run as you.
 
 ## Source and license
 

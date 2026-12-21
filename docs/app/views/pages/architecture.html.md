@@ -2,7 +2,7 @@
 
 Two developers can open different copies of `shop` on the same HTTPS port. One machine service checks the requested name. Each developer's account controls which process can answer for its own checkout.
 
-This page describes the native Linux pilot. The [published CLI](/docs/released) still runs a separate Caddy proxy per login. The two builds have separate installers and no automatic fallback between them.
+A single Rust HTTPS edge serves all enrolled accounts. The dashboard assets ship inside the executable.
 
 ## Ownership
 

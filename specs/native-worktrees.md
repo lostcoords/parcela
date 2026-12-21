@@ -132,7 +132,7 @@ for its full path and both IDs.
 Use the [offline Linux installation fixture](native-installation.md#reproduce-the-linux-check). Include signed Git, jj and runtime dependency packages to exercise both VCS paths in the guest. The fixture prints exactly which kinds of checkout it tested. The PostgreSQL check uses its own private network, PID and mount namespaces and an explicit local socket.
 
 ```sh
-PARCELA_NO_TRUST=1 cargo test --locked --features native --lib -- machine::checkout project::discovery machine::account::catalog machine::account::dashboard::worktree machine::data::tests
+PARCELA_NO_TRUST=1 cargo test --locked --lib -- machine::checkout project::discovery machine::account::catalog machine::account::dashboard::worktree machine::data::tests
 PARCELA_CHROMIUM_EXECUTABLE=/usr/bin/chromium node tests/fixtures/hmr/check-dashboard.mjs
 PARCELA_CHROMIUM_EXECUTABLE=/opt/brave-bin/brave node tests/fixtures/hmr/check-dashboard.mjs
 scripts/check-install-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL" "$GIT_PACKAGE" "$JJ_PACKAGE" "$ZLIB_NG"

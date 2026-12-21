@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 [[ $EUID == 0 && $PPID == 1 && $0 == /check ]] && grep -qw parcelavm /proc/cmdline || exit 2
 trap 'echo "FAILED line $LINENO"; journalctl -b --no-pager -n 18 -u parcela-edge -u parcela-issuer -u avahi-daemon' ERR
-export PATH=/usr/local/bin:/usr/bin HOME=/root PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 DO_NOT_TRACK=1
+export PATH=/usr/local/bin:/usr/bin HOME=/root PARCELA_NO_TRUST=1 DO_NOT_TRACK=1
 mkdir -p /var/tmp /var/log /var/lib /usr/local/bin
 chmod 1777 /tmp /var/tmp
 [[ $(ip -o link show | wc -l) == 1 ]]

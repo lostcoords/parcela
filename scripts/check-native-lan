@@ -3,12 +3,12 @@
 # No host network, daemon, account, trust store or privileged port is used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null
+export PARCELA_NO_TRUST=1
 fixture=$(cargo test --locked --lib --features native-lan --no-run --message-format=json |
     python3 -c 'import json, sys
 target, = (m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable"))
 print(target)')
-exec env -i PATH=/usr/bin:/bin HOME=/tmp PARCELA_NO_TRUST=1 PARCELA_NO_UPDATE=1 PARCELA_CONFIG=/dev/null \
+exec env -i PATH=/usr/bin:/bin HOME=/tmp PARCELA_NO_TRUST=1 \
     PARCELA_TEST_HOST_NETNS="$(readlink /proc/self/ns/net)" \
     timeout 65s unshare --user --map-auto --map-root-user --mount --net --pid --fork --mount-proc --kill-child \
     bash -euo pipefail -s 3<"$fixture" 4<scripts/live/native-lan.py <<'NAMESPACE'
